@@ -34,10 +34,13 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     source,
                     command: (*command).to_owned(),
                     real: (*real).to_owned(),
-                    version_text: version.trim().to_owned(),
+                    version_text: strip_ansi(version).trim().to_owned(),
                     npm: None,
                     desktop_cli: None,
                     bun: None,
+                    vite_plus: None,
+                    brew: None,
+                    empty_version_exit_zero: false,
                     link_child: None,
                     windows: false,
                 });
@@ -78,6 +81,39 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                         link: (*link).to_owned(),
                         package_name: (*package_name).trim().to_owned(),
                     });
+                }
+            }
+            ["VP", command, vp, package_name] => {
+                for cand in facts
+                    .candidates
+                    .iter_mut()
+                    .filter(|c| c.command == *command)
+                {
+                    cand.vite_plus.get_or_insert(VitePlusFacts {
+                        vp: (*vp).trim().to_owned(),
+                        package_name: (*package_name).trim().to_owned(),
+                    });
+                }
+            }
+            ["BREW", command, brew] => {
+                let brew = brew.trim();
+                for cand in facts
+                    .candidates
+                    .iter_mut()
+                    .filter(|c| c.command == *command)
+                {
+                    if !brew.is_empty() {
+                        cand.brew.get_or_insert_with(|| brew.to_owned());
+                    }
+                }
+            }
+            ["VEMPTY", command] => {
+                for cand in facts
+                    .candidates
+                    .iter_mut()
+                    .filter(|c| c.command == *command)
+                {
+                    cand.empty_version_exit_zero = true;
                 }
             }
             ["SHIM", command, cli] => {
@@ -161,6 +197,50 @@ pub fn is_link_child(cand: &Candidate) -> bool {
 pub(crate) fn link_child_kind(cand: &Candidate) -> Option<InstallKind> {
     is_link_child(cand)
         .then(|| InstallKind::OpenCodexLinkChild(cand.link_child.unwrap_or_default()))
+}
+
+/// Removes ANSI CSI (`\x1b[...m`) and OSC (`\x1b]...(\x07|\x1b\\)`) escape sequences so colored
+/// `--version` output parses cleanly.
+#[must_use]
+pub fn strip_ansi(input: &str) -> String {
+    if !input.contains('\x1b') {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\x07' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
+        }
+    }
+    out
 }
 
 /// Reads one POSIX single-quoted word (`'a'"'"'b'` too); None for anything else.

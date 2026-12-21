@@ -641,12 +641,36 @@ impl LiveFleetBackend {
         login_path: &str,
         version: &str,
     ) -> Result<OcxPlan, String> {
-        let script = runtime_install::plan_command(install, login_path, version);
-        // The plan resolves the version with a registry query (OpenCodex: 12 s timeout).
-        let out = self
-            .run_runtime_script(target, &script, Duration::from_secs(60))
+        let out = if self.windows_local(target) {
+            let native =
+                crate::service::runtime_install_windows::plan_command(install, login_path, version);
+            let mut cmd = native.command();
+            cmd.kill_on_drop(true);
+            let output = tokio::time::timeout(
+                Duration::from_secs(60),
+                goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+            )
             .await
-            .map_err(|e| format!("OpenCodex's update plan on {}: {e}", where_label(target)))?;
+            .map_err(|_| {
+                format!(
+                    "OpenCodex's update plan on {}: the command timed out after 60s",
+                    where_label(target)
+                )
+            })?
+            .map_err(|e| {
+                format!(
+                    "OpenCodex's update plan on {}: could not start the command: {e}",
+                    where_label(target)
+                )
+            })?;
+            ScriptOutput::from(output)
+        } else {
+            let script = runtime_install::plan_command(install, login_path, version);
+            // The plan resolves the version with a registry query (OpenCodex: 12 s timeout).
+            self.run_runtime_script(target, &script, Duration::from_secs(60))
+                .await
+                .map_err(|e| format!("OpenCodex's update plan on {}: {e}", where_label(target)))?
+        };
         if out.code != Some(0) {
             return Err(format!(
                 "OpenCodex's update plan on {} {}",
@@ -958,10 +982,17 @@ pub(super) fn install_snapshot(
     } else if current.is_none() {
         (
             false,
-            Some(format!(
-                "GOAT could not read the version of {}, so it will not update it.",
-                install.command
-            )),
+            Some(if install.empty_version_exit_zero {
+                format!(
+                    "{} returned empty version output (exit 0; the binary may be damaged or unsigned), so GOAT will not update it.",
+                    install.command
+                )
+            } else {
+                format!(
+                    "GOAT could not read the version of {}, so it will not update it.",
+                    install.command
+                )
+            }),
         )
     } else if let Err(miss) = latest {
         (false, Some(miss.reason().to_owned()))
@@ -1006,7 +1037,7 @@ pub(super) fn runs_ocx(install: &RuntimeInstall) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    base == "ocx" || base == "ocx.exe"
+    matches!(base.as_str(), "ocx" | "ocx.exe" | "ocx.cmd")
 }
 
 pub(super) fn same_version(a: &str, b: &str) -> bool {

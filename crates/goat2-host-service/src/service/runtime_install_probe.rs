@@ -107,14 +107,15 @@ emit() {{\n\
       case \"$pr\" in */node_modules/*) real=$pr ;; esac\n\
     fi\n\
   fi\n\
-  v=\n\
+  v=; vempty=0\n\
   base=${{cmd##*/}}\n\
   case \",$prog,\" in\n\
     *\",$base,\"*) if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>\"${{verr:-/dev/null}}\"); then\n\
       [ -n \"$vo\" ] || [ -z \"$verr\" ] || vo=$(head -c 4096 \"$verr\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
-      [ -z \"$vo\" ] || v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
+      if [ -z \"$vo\" ]; then vempty=1; else v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi; fi ;;\n\
   esac\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
+  [ \"$vempty\" = 1 ] && printf 'VEMPTY\\t%s\\n' \"$cmd\"\n\
   case \"$real\" in\n\
     */lib/node_modules/*)\n\
       pre=${{real%%/lib/node_modules/*}}\n\
@@ -134,6 +135,16 @@ emit() {{\n\
     case \"$broot\" in */.bun) isbun=1 ;; esac\n\
     if [ -n \"${{BUN_INSTALL:-}}\" ] && [ \"$broot\" = \"${{BUN_INSTALL%/}}\" ]; then isbun=1; fi\n\
   fi\n\
+  if [ \"$isbun\" = 0 ] && [ -n \"$real\" ]; then\n\
+    case \"$real\" in\n\
+      */.bun/install/global/node_modules/*) broot=${{real%%/install/global/node_modules/*}}; isbun=1 ;;\n\
+    esac\n\
+    if [ \"$isbun\" = 0 ] && [ -n \"${{BUN_INSTALL:-}}\" ]; then\n\
+      case \"$real\" in\n\
+        \"${{BUN_INSTALL%/}}/install/global/node_modules/\"*) broot=${{BUN_INSTALL%/}}; isbun=1 ;;\n\
+      esac\n\
+    fi\n\
+  fi\n\
   if [ \"$isbun\" = 1 ] && [ -n \"$real\" ]; then\n\
     bun=\n\
     if [ -x \"$broot/bin/bun\" ]; then bun=\"$broot/bin/bun\"; else bun=$(command -v bun 2>/dev/null || true); fi\n\
@@ -142,6 +153,11 @@ emit() {{\n\
     [ -L \"$cmd\" ] && lnk=$(readlink \"$cmd\" 2>/dev/null)\n\
     pj=\n\
     case \"$real\" in\n\
+      */install/global/node_modules/*)\n\
+        nm=${{real%%/install/global/node_modules/*}}/install/global/node_modules; rest=${{real#*/install/global/node_modules/}}\n\
+        seg1=${{rest%%/*}}; r2=${{rest#*/}}; seg2=${{r2%%/*}}\n\
+        case \"$seg1\" in @*) pdir=\"$nm/$seg1/$seg2\" ;; *) pdir=\"$nm/$seg1\" ;; esac\n\
+        pj=$(tr ',' '\\n' < \"$pdir/package.json\" 2>/dev/null | sed -n 's/^[[:space:]{{]*\"name\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' | head -n 1) ;;\n\
       */node_modules/*)\n\
         nm=${{real%/node_modules/*}}/node_modules; rest=${{real##*/node_modules/}}\n\
         seg1=${{rest%%/*}}; r2=${{rest#*/}}; seg2=${{r2%%/*}}\n\
@@ -149,6 +165,47 @@ emit() {{\n\
         pj=$(tr ',' '\\n' < \"$pdir/package.json\" 2>/dev/null | sed -n 's/^[[:space:]{{]*\"name\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' | head -n 1) ;;\n\
     esac\n\
     printf 'BUN\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$cmd\" \"$broot\" \"$broot_real\" \"$bun\" \"$lnk\" \"$pj\"\n\
+  fi\n\
+  isvp=0; vproot=\n\
+  case \"$real\" in\n\
+    */.vite-plus/*) vproot=\"${{real%%/.vite-plus/*}}/.vite-plus\"; isvp=1 ;;\n\
+    */.local/share/vite-plus/*) vproot=\"${{real%%/.local/share/vite-plus/*}}/.local/share/vite-plus\"; isvp=1 ;;\n\
+  esac\n\
+  if [ \"$isvp\" = 0 ]; then\n\
+    case \"$cmd\" in\n\
+      */.vite-plus/*) vproot=\"${{cmd%%/.vite-plus/*}}/.vite-plus\"; isvp=1 ;;\n\
+      */.local/share/vite-plus/*) vproot=\"${{cmd%%/.local/share/vite-plus/*}}/.local/share/vite-plus\"; isvp=1 ;;\n\
+    esac\n\
+  fi\n\
+  if [ \"$isvp\" = 1 ]; then\n\
+    vp_bin=\n\
+    for vc in \"$vproot/bin/vp\" \"${{cmd%/*}}/vp\" \"$HOME/.vite-plus/bin/vp\" \"$HOME/.local/share/vite-plus/bin/vp\" \"$(command -v vp 2>/dev/null || true)\"; do\n\
+      case \"$vc\" in /*) [ -x \"$vc\" ] && {{ vp_bin=$vc; break; }} ;; esac\n\
+    done\n\
+    vp_pj=\n\
+    case \"$real\" in\n\
+      */lib/node_modules/*)\n\
+        vnm=${{real%%/lib/node_modules/*}}/lib/node_modules; vrest=${{real#*/lib/node_modules/}}\n\
+        vs1=${{vrest%%/*}}; vr2=${{vrest#*/}}; vs2=${{vr2%%/*}}\n\
+        case \"$vs1\" in @*) vpdir=\"$vnm/$vs1/$vs2\" ;; *) vpdir=\"$vnm/$vs1\" ;; esac\n\
+        vp_pj=$(tr ',' '\\n' < \"$vpdir/package.json\" 2>/dev/null | sed -n 's/^[[:space:]{{]*\"name\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' | head -n 1) ;;\n\
+    esac\n\
+    printf 'VP\\t%s\\t%s\\t%s\\n' \"$cmd\" \"$vp_bin\" \"$vp_pj\"\n\
+  fi\n\
+  brew_pre=\n\
+  case \"$real\" in\n\
+    */Cellar/*) brew_pre=${{real%%/Cellar/*}} ;;\n\
+    */Caskroom/*) brew_pre=${{real%%/Caskroom/*}} ;;\n\
+  esac\n\
+  if [ -n \"$brew_pre\" ]; then\n\
+    brew_bin=\n\
+    if [ -x \"$brew_pre/bin/brew\" ]; then\n\
+      brew_bin=\"$brew_pre/bin/brew\"\n\
+    else\n\
+      brew_bin=$(command -v brew 2>/dev/null || true)\n\
+      case \"$brew_bin\" in /*) [ -x \"$brew_bin\" ] || brew_bin= ;; *) brew_bin= ;; esac\n\
+    fi\n\
+    printf 'BREW\\t%s\\t%s\\n' \"$cmd\" \"$brew_bin\"\n\
   fi\n\
   if [ -n \"$real\" ] && head -c 4096 \"$real\" 2>/dev/null | head -n 2 | grep -qx '{DESKTOP_SHIM_MARKER}'; then\n\
     cli=$(head -c 16384 \"$real\" | sed -n 's/^_ocx_cli=//p' | head -n 1)\n\
@@ -188,6 +245,15 @@ for pair in {programs}; do\n\
     done\n\
     IFS=$old_ifs; set +f\n\
   fi\n\
+  for a in $(printf '%s' \"$progs\" | tr ',' ' '); do\n\
+    [ \"$a\" = \"$path_prog\" ] && continue\n\
+    ap=$(command -v \"$a\" 2>/dev/null || true)\n\
+    case \"$ap\" in /*)\n\
+      if [ \"$ap\" != \"$p\" ] && [ -f \"$ap\" ] && [ -x \"$ap\" ]; then\n\
+        emit \"$rt\" next \"$ap\" \"$progs\"\n\
+      fi ;;\n\
+    esac\n\
+  done\n\
 done\n\
 emit {OPENCODEX} desktop \"$HOME/.opencodex-desktop/bin/ocx\" ocx\n\
 lc_seen=\n\

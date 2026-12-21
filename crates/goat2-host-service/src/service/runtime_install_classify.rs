@@ -33,6 +33,150 @@ pub fn npm_global_prefix(real: &str, package: &str) -> Option<String> {
     Some(prefix.to_owned())
 }
 
+/// Whether `name` is a safe Homebrew formula or cask token (`grok-build`, `codex`, `node@22`):
+/// non-empty, bounded, never starts with `-` or `.`, no `..`, and only `[A-Za-z0-9@._+-]`.
+#[must_use]
+pub(crate) fn is_valid_homebrew_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('-')
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'+' | b'-'))
+}
+
+/// Extracts `(name, is_cask)` from a Homebrew real path (`.../Caskroom/<cask>/<ver>/...` or
+/// `.../Cellar/<formula>/<ver>/...`).
+fn homebrew_target(real: &str) -> Option<(String, bool)> {
+    let parts: Vec<&str> = real.split('/').collect();
+    for window in parts.windows(3) {
+        let is_cask = match window[0] {
+            "Caskroom" => true,
+            "Cellar" => false,
+            _ => continue,
+        };
+        let name = window[1];
+        if !window[2].is_empty() && is_valid_homebrew_name(name) {
+            return Some((name.to_owned(), is_cask));
+        }
+    }
+    None
+}
+
+/// A Vite+-managed global CLI (`~/.vite-plus/` or `~/.local/share/vite-plus/`): updated with
+/// `<vp> install -g <pkg>@latest` (exact `<pkg>@<version>` for OpenCodex).
+fn vite_plus_kind(runtime: &str, name: &str, cand: &Candidate) -> Option<InstallKind> {
+    let in_vp = cand.real.contains("/.vite-plus/")
+        || cand.real.contains("/.local/share/vite-plus/")
+        || cand.command.contains("/.vite-plus/")
+        || cand.command.contains("/.local/share/vite-plus/");
+    if !in_vp {
+        return None;
+    }
+    if runtime == "pi"
+        && (cand.real.contains(&format!("/{DEPRECATED_PI_PACKAGE}/"))
+            || cand
+                .vite_plus
+                .as_ref()
+                .is_some_and(|vp| vp.package_name == DEPRECATED_PI_PACKAGE))
+    {
+        return Some(InstallKind::Refused(format!(
+            "pi at {} is managed by Vite+ under deprecated {DEPRECATED_PI_PACKAGE}; migrate it with vp.",
+            cand.command
+        )));
+    }
+    let Some(package) = npm_package(runtime) else {
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} is managed by Vite+; update it with vp.",
+            cand.command
+        )));
+    };
+    if let Some(vp) = cand.vite_plus.as_ref() {
+        if !vp.package_name.is_empty() && vp.package_name != package {
+            return Some(InstallKind::Refused(format!(
+                "{name} at {} is managed by Vite+, whose package.json names {} instead of {package}; update it with vp.",
+                cand.command, vp.package_name
+            )));
+        }
+        if vp.vp.starts_with('/') {
+            return Some(InstallKind::VitePlusGlobal {
+                vp: vp.vp.clone(),
+                package,
+            });
+        }
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} is managed by Vite+, but GOAT found no vp binary to update it with.",
+            cand.command
+        )));
+    }
+    Some(InstallKind::Refused(format!(
+        "{name} at {} is managed by Vite+; update it with vp.",
+        cand.command
+    )))
+}
+
+/// A Homebrew formula or cask install (`Cellar/<formula>/...` or `Caskroom/<cask>/...`).
+/// OpenCodex stays refused because Homebrew cannot pin an exact release version for Home-first updates.
+fn homebrew_kind(runtime: &str, name: &str, cand: &Candidate) -> Option<InstallKind> {
+    if !cand.real.contains("/Cellar/") && !cand.real.contains("/Caskroom/") {
+        return None;
+    }
+    if runtime == OPENCODEX {
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} is managed by Homebrew; update it with brew upgrade.",
+            cand.command
+        )));
+    }
+    let Some((target, cask)) = homebrew_target(&cand.real) else {
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} is managed by Homebrew; update it with brew upgrade.",
+            cand.command
+        )));
+    };
+    let Some(brew) = cand.brew.as_deref().filter(|b| b.starts_with('/')) else {
+        let kind = if cask { "cask" } else { "formula" };
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} is managed by Homebrew ({kind} {target}), but GOAT found no brew binary to update it with.",
+            cand.command
+        )));
+    };
+    Some(InstallKind::Homebrew {
+        brew: brew.to_owned(),
+        name: target,
+        cask,
+    })
+}
+
+/// Whether `cand` is Grok's CLI (or its unified `agent-host`) answering to `agent` rather than
+/// Cursor Agent.
+fn is_grok_cli(cand: &Candidate) -> bool {
+    let real = cand.real.as_str();
+    let basename = real.rsplit('/').next().unwrap_or("");
+    let lower_ver = cand.version_text.to_ascii_lowercase();
+    let first_line = lower_ver
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(str::trim)
+        .unwrap_or("");
+    real.contains("/.grok/")
+        || real.contains("/node_modules/@xai-official/grok/")
+        || real
+            .split('/')
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|parts| parts[0] == "Caskroom" && parts[1].starts_with("grok"))
+        || basename.starts_with("grok")
+        || basename == "agent-host"
+        || basename.starts_with("agent-host-")
+        || first_line.starts_with("grok ")
+        || first_line == "grok"
+        || first_line.contains("[unified]")
+        || first_line.contains("grok-cli")
+        || lower_ver.contains("xai-official/grok")
+}
+
 /// A manager that owns the install even where its layout looks like a global npm prefix (Homebrew
 /// formulae under `Cellar/<f>/<v>/libexec/lib/node_modules`, Nix's `buildNpmPackage`, Volta's
 /// package images, an app's bundled `lib/node_modules`), so it is checked before the npm kinds.
@@ -284,20 +428,17 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
             "agy is not installed as a CLI here: Antigravity runs GOAT's own managed ACP runtime. Install the standalone agy CLI to update it directly.".into(),
         );
     }
-    let basename = real.rsplit('/').next().unwrap_or("");
-    if runtime == "cursor"
-        && (real.contains("/.grok/")
-            || real
-                .split('/')
-                .collect::<Vec<_>>()
-                .windows(2)
-                .any(|parts| parts[0] == "Caskroom" && parts[1].starts_with("grok"))
-            || basename.starts_with("grok"))
-    {
+    if runtime == "cursor" && is_grok_cli(cand) {
         return InstallKind::OtherProgram(format!(
             "agent at {} is Grok's CLI, not Cursor Agent.",
             cand.command
         ));
+    }
+    if let Some(kind) = vite_plus_kind(runtime, name, cand) {
+        return kind;
+    }
+    if let Some(kind) = homebrew_kind(runtime, name, cand) {
+        return kind;
     }
     if let Some(reason) = foreign_manager(name, &cand.command, real) {
         return InstallKind::Refused(reason);
@@ -359,14 +500,10 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         // ~/.local/share/cursor-agent/versions/<v>/ and links agent and cursor-agent to it;
         // `agent update` installs the latest release the same way (#4749).
         "cursor" if real.contains("/cursor-agent/versions/") => InstallKind::native(&["update"]),
-        "grok" if real.contains("/.grok/") => InstallKind::Refused(format!(
-            "grok at {} was installed with xAI's installer (x.ai/cli/install.sh); run that installer again to update it.",
-            cand.command
-        )),
-        "omo" if base == "omo" && real.contains("/.local/bin/") => InstallKind::Refused(format!(
-            "omo at {} was installed with omo's installer (get.omo.dev); run that installer again to update it.",
-            cand.command
-        )),
+        // xAI's installer keeps grok under ~/.grok/ and supports built-in `grok update`.
+        "grok" if real.contains("/.grok/") => InstallKind::native(&["update"]),
+        // Standalone OmO binaries in ~/.local/bin support built-in `omo update`.
+        "omo" if base == "omo" && real.contains("/.local/bin/") => InstallKind::native(&["update"]),
         "agy" if base != "agy" => InstallKind::Refused(format!(
             "agy is not installed as a CLI here: Antigravity runs {}.",
             cand.command
@@ -393,15 +530,28 @@ fn classify_opencodex(cand: &Candidate) -> InstallKind {
         return InstallKind::OpenCodexDesktop;
     }
     let real = cand.real.as_str();
+    if let Some(kind) = vite_plus_kind(OPENCODEX, "OpenCodex", cand) {
+        return kind;
+    }
     if let Some(reason) = foreign_manager("OpenCodex", &cand.command, real) {
         return InstallKind::Refused(reason);
     }
-    // OpenCodex's own `ocx update` runs the npm of its prefix, so that npm must be there.
+    // Prefer OpenCodex's own orchestrated `ocx update` when its prefix's npm reports the same
+    // prefix; when npm reports another global prefix (e.g. ~/.npmrc prefix=~/.local while ocx
+    // lives in a sibling Node's writable lib/node_modules) or lacks its own bin/npm, update it
+    // explicitly with `npm install -g --prefix <owning_prefix> @bitkyc08/opencodex@<version>`.
     if let Some(prefix) = npm_global_prefix(real, OPENCODEX_PACKAGE) {
-        return match npm_for_prefix("OpenCodex", cand, &prefix, false) {
-            Ok(_) => InstallKind::OpenCodexPackage {
+        if npm_for_prefix("OpenCodex", cand, &prefix, false).is_ok() {
+            return InstallKind::OpenCodexPackage {
                 installer: "npm",
                 npm_prefix: Some(prefix),
+            };
+        }
+        return match npm_for_prefix("OpenCodex", cand, &prefix, true) {
+            Ok(npm) => InstallKind::NpmGlobal {
+                prefix,
+                package: OPENCODEX_PACKAGE,
+                npm,
             },
             Err(why) => InstallKind::Refused(why),
         };

@@ -397,6 +397,8 @@ impl FleetUpdater {
             auto_update: Vec::new(),
         };
 
+        self.record_local_check(&result);
+
         if !record {
             return result;
         }

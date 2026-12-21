@@ -47,9 +47,85 @@ impl AutoUpdateRunner {
         now.saturating_sub(since) >= policy::MAX_HOME_SERVER_WAIT_MS
     }
 
-    /// The last round's state, as peers and the Update dialog show it.
+    /// The last round's state, as peers and the Update dialog show it. Reconciles any latched
+    /// failure entries whose target version has already been reached by a manual or out-of-band
+    /// update observed in the latest local check.
     pub fn state(&self) -> Option<FleetAutoUpdateState> {
+        if let Some(check) = self.updater.latest_local_check() {
+            self.clear_resolved_failures(&check);
+        }
         self.lock().last.clone()
+    }
+
+    /// Prunes any latched failure entries (`failures`, `gave_up_reasons`, `last_failure`, and
+    /// stale red `Failed` banner in `last`) whose probed local installed version is already `>=`
+    /// the failed target version. Returns `true` when any stale entry was cleared.
+    pub fn clear_resolved_failures(&self, check: &FleetUpdateCheckResult) -> bool {
+        let mut probed: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+        for entry in &check.runtimes {
+            if entry.host == "local"
+                && let Some(cur) = entry.current_version.as_deref()
+            {
+                probed.insert(entry.id.as_str(), cur);
+            }
+        }
+        for entry in &check.app_and_servers {
+            if entry.host == "local"
+                && entry.kind == FleetServerKind::HostServer
+                && let Some(cur) = entry.current_version.as_deref()
+            {
+                probed.insert(entry.id.as_str(), cur);
+            }
+        }
+        if probed.is_empty() {
+            return false;
+        }
+        let caught_up = |current: &str, target: &str| {
+            policy::version_at_least(current, target)
+                || super::super::fleet_latest::compare_versions(current, target)
+                    .is_some_and(|ord| ord != std::cmp::Ordering::Less)
+        };
+        let mut record = self.lock();
+        let resolved_keys: Vec<String> = record
+            .failures
+            .keys()
+            .filter(|key| {
+                let Some((id, target_ver)) = key.rsplit_once('@') else {
+                    return false;
+                };
+                probed.get(id).is_some_and(|cur| caught_up(cur, target_ver))
+            })
+            .cloned()
+            .collect();
+        if resolved_keys.is_empty() {
+            return false;
+        }
+        for key in &resolved_keys {
+            record.failures.remove(key);
+            record.gave_up_reasons.remove(key);
+        }
+        if record.failures.is_empty() {
+            record.not_before_ms = 0;
+            record.last_failure = None;
+            if let Some(last) = record.last.as_mut() {
+                last.needs_person = None;
+                let stale_failure_wait = last.outcome == FleetAutoUpdateOutcome::Waiting
+                    && last
+                        .detail
+                        .as_deref()
+                        .is_some_and(|d| d.starts_with("Retrying after a failure:"));
+                if last.outcome == FleetAutoUpdateOutcome::Failed || stale_failure_wait {
+                    last.outcome = FleetAutoUpdateOutcome::UpToDate;
+                    last.detail = None;
+                    last.next_attempt_at = None;
+                    last.at = Some(goat2_host_kit::util::rfc3339_from_ms(self.host.now_ms()));
+                }
+            }
+        }
+        let snapshot = record.clone();
+        drop(record);
+        self.save(&snapshot);
+        true
     }
 
     pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Record> {
@@ -127,6 +203,7 @@ impl AutoUpdateRunner {
                 ));
             }
         };
+        self.clear_resolved_failures(&check);
         // A part of this machine's check that failed (the runtime probe on Windows) stays visible:
         // a round that has nothing else to do says so instead of "up to date".
         let partial_failure = check

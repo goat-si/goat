@@ -479,7 +479,7 @@ async fn this_windows_machine_checks_and_updates_npm_and_native_runtimes_without
     let cli = nodejs.join("node_modules/npm/bin/npm-cli.js");
     assert!(
         runs.contains(&format!(
-            "node.exe {} install -g --prefix {} --allow-scripts=@openai/codex @openai/codex@0.174.0",
+            "node.exe {} install -g --prefix {} --include=optional --allow-scripts=@openai/codex @openai/codex@0.174.0",
             cli.display(),
             npm_prefix.display()
         )),
@@ -1066,6 +1066,7 @@ fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
         command: "/home/u/.local/bin/agy".into(),
         real: "/home/u/.local/bin/agy".into(),
         version_text: "1.5.22".into(),
+        empty_version_exit_zero: false,
         kind,
         shadowed: Vec::new(),
         first_on_path: true,

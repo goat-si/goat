@@ -4,18 +4,34 @@
 use super::*;
 
 impl LiveFleetBackend {
-    /// [Self::opencodex_role] on Windows: the Desktop install's own `ocx.exe`, started natively.
+    /// [Self::opencodex_role] on Windows: the Desktop or native `ocx.exe`, or an npm `ocx.cmd`
+    /// resolved via its cmd-shim without `cmd.exe`, started natively.
     pub(super) async fn opencodex_role_windows(
         &self,
         install: &RuntimeInstall,
         login_path: Option<&str>,
     ) -> RoleRead {
         let mut last = RoleRead::Unknown("no OpenCodex command to ask".into());
+        let cmd_path = std::path::Path::new(&install.command);
+        let (program, lead): (std::path::PathBuf, Vec<std::ffi::OsString>) = if cmd_path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+        {
+            match goat2_engine_api::windows_shim::resolve_on_host(
+                cmd_path,
+                login_path.map(std::ffi::OsStr::new),
+                std::env::var_os("PATHEXT").as_deref(),
+            ) {
+                Some(launch) => launch.into_parts(),
+                None => (cmd_path.to_path_buf(), Vec::new()),
+            }
+        } else {
+            (cmd_path.to_path_buf(), Vec::new())
+        };
         for args in [&["link", "status", "--json"][..], &["status", "--json"][..]] {
-            let mut cmd = crate::service::runtime_install_windows::native_command(
-                std::path::Path::new(&install.command),
-            );
-            cmd.args(args).kill_on_drop(true);
+            let mut cmd = crate::service::runtime_install_windows::native_command(&program);
+            cmd.args(&lead).args(args).kill_on_drop(true);
             if let Some(path) = login_path {
                 cmd.env("PATH", path);
             }

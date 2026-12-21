@@ -166,10 +166,11 @@ pub(super) fn extract_version_token(raw: &str) -> Option<String> {
 pub(super) const MAX_VERSION_TEXT_BYTES: usize = 128;
 
 /// The version in a command's output: a JSON `version` field, else the first `1.2…` token on any
-/// line, else a line that is a bare number (`42`, `v42`). None for anything else: a warning or an
-/// error message is never a version (#4769).
+/// line, else a line that is a bare number (`42`, `v42`). ANSI escape sequences are stripped first.
+/// None for anything else: a warning or an error message is never a version (#4769).
 pub(super) fn extract_version_text(raw: &str) -> Option<String> {
-    let lines: Vec<&str> = raw
+    let clean = runtime_install::strip_ansi(raw);
+    let lines: Vec<&str> = clean
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())

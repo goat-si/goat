@@ -6,14 +6,23 @@
 /// failures; None for anything a later attempt may fix (network, a busy file, a timeout).
 #[must_use]
 pub fn needs_person(error: &str) -> Option<String> {
-    // Cursor Agent's `agent update` without a signed-in account (macmini-cf, 2026-12-16).
-    if error.contains("[unauthenticated]") {
+    let lower = error.to_ascii_lowercase();
+    // Cursor Agent's `agent update` without a signed-in account (macmini-cf, macmini).
+    if lower.contains("[unauthenticated]")
+        || lower.contains("not authenticated")
+        || lower.contains("not logged in")
+        || lower.contains("authentication required")
+        || lower.contains("please sign in")
+        || (lower.contains("agent update") && lower.contains("unauthenticated"))
+    {
         return Some(
             "Not signed in on that machine: sign in there first (Cursor Agent: agent login), then update it again".to_owned(),
         );
     }
     // npm's own codes when this user may not write the install folder (lidge, 2026-12-16).
-    if error.contains("EACCES") || error.contains("EPERM") {
+    // On Windows, Node/libuv reports EPERM for locked/in-use files (running .exe, antivirus,
+    // Desktop proxy) even inside a writable user folder; do not mislabel those as EACCES.
+    if error.contains("EACCES") || (error.contains("EPERM") && !is_windows_file_lock_eperm(error)) {
         let folder =
             npm_error_path(error).map_or_else(|| "the install folder".to_owned(), |p| p.to_owned());
         return Some(format!(
@@ -32,6 +41,25 @@ pub fn needs_person(error: &str) -> Option<String> {
         ));
     }
     None
+}
+
+/// True when an `EPERM` failure looks like a Windows in-use / sharing-violation file lock rather
+/// than a Unix folder-ownership refusal (e.g. `EPERM: operation not permitted, unlink/rename`
+/// referencing a Windows drive path or `.exe`, or `EBUSY`).
+fn is_windows_file_lock_eperm(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    let has_windows_path = error
+        .as_bytes()
+        .windows(3)
+        .any(|w| w[0].is_ascii_alphabetic() && w[1] == b':' && (w[2] == b'\\' || w[2] == b'/'))
+        || lower.contains(".exe")
+        || lower.contains("opencodex desktop");
+    has_windows_path
+        && (lower.contains("unlink")
+            || lower.contains("rename")
+            || lower.contains("rmdir")
+            || lower.contains("ebusy")
+            || lower.contains("operation not permitted"))
 }
 
 /// `error` with what the person must do put first, when [needs_person] knows it.
@@ -85,5 +113,22 @@ mod tests {
         let once = explain(unauth.to_owned());
         assert!(once.ends_with(&format!("({unauth})")), "{once}");
         assert_eq!(explain(once.clone()), once);
+    }
+
+    #[test]
+    fn cursor_auth_variants_need_person_and_windows_file_lock_eperm_is_not_eacces() {
+        for auth in [
+            "agent update exited with code 1: Error: Update failed: [UNAUTHENTICATED]",
+            "agent update exited with code 1: Not authenticated. Please run agent login.",
+            "agent update exited with code 1: User is not logged in",
+        ] {
+            assert!(
+                needs_person(auth).is_some_and(|m| m.contains("agent login")),
+                "{auth}"
+            );
+        }
+        // Windows EPERM when a running .exe / Desktop binary is locked is NOT a folder ownership error.
+        let win_lock = "ocx update --desktop --json on this machine exited with code 1: Error: EPERM: operation not permitted, unlink 'C:\\Users\\super\\AppData\\Local\\OpenCodex\\ocx.exe'";
+        assert_eq!(needs_person(win_lock), None);
     }
 }

@@ -2971,3 +2971,59 @@ fn grok_agent_never_appears_as_cursor_update() {
         assert!(row.reason.as_deref().unwrap().contains("Grok"));
     }
 }
+
+#[test]
+fn extract_version_text_strips_ansi_escape_codes() {
+    assert_eq!(
+        extract_version_text("\x1b[32m1.0.2\x1b[0m\n").as_deref(),
+        Some("1.0.2")
+    );
+    assert_eq!(
+        extract_version_text("\x1b[1mopencode\x1b[0m \x1b[36mv1.2.3\x1b[0m\n").as_deref(),
+        Some("1.2.3")
+    );
+}
+
+#[test]
+fn opencode_empty_exit_zero_surfaces_damaged_or_unsigned_diagnostic() {
+    let output = "CAND\topencode\tpath\t/Users/junny/.bun/bin/opencode\t/Users/junny/.bun/install/global/node_modules/opencode-ai/bin/opencode\t\n\
+                  BUN\t/Users/junny/.bun/bin/opencode\t/Users/junny/.bun\t/Users/junny/.bun\t/Users/junny/.bun/bin/bun\t../install/global/node_modules/opencode-ai/bin/opencode\topencode-ai\n\
+                  VEMPTY\t/Users/junny/.bun/bin/opencode\n";
+    let facts = runtime_install::parse_probe(output);
+    let install = runtime_install::installs(&facts)
+        .into_iter()
+        .find(|r| r.runtime == "opencode")
+        .unwrap();
+    let snap = install_snapshot(
+        &install,
+        None,
+        Ok("1.0.2".into()),
+        true,
+        &RoleRead::Standalone,
+    );
+    assert!(!snap.selectable);
+    let reason = snap.reason.unwrap();
+    assert!(
+        reason.contains("empty version output") && reason.contains("damaged or unsigned"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn runs_ocx_recognizes_unix_and_windows_npm_cmd_shims() {
+    let mk = |cmd: &str| RuntimeInstall {
+        row: OPENCODEX_RUNTIME.into(),
+        runtime: OPENCODEX_RUNTIME.into(),
+        command: cmd.into(),
+        real: cmd.into(),
+        version_text: "2.100.12".into(),
+        empty_version_exit_zero: false,
+        kind: runtime_install::InstallKind::OpenCodexDesktop,
+        shadowed: Vec::new(),
+        first_on_path: true,
+    };
+    assert!(runs_ocx(&mk("/usr/local/bin/ocx")));
+    assert!(runs_ocx(&mk(r"C:\Users\super\.local\bin\ocx.exe")));
+    assert!(runs_ocx(&mk(r"C:\Users\super\AppData\Roaming\npm\ocx.cmd")));
+    assert!(!runs_ocx(&mk("/Applications/OpenCodex.app")));
+}

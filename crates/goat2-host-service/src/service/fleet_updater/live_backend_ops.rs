@@ -474,11 +474,10 @@ impl FleetBackend for LiveFleetBackend {
         // plan reads its on-disk update mutex, lease and marker (updateInFlight), and the update
         // is bound to that plan (--expect-plan), so a second controller, a restarted GOAT or an
         // earlier unverified update (exit 12) never starts another one.
-        let plan_token = if !windows
-            && matches!(
-                install.kind,
-                runtime_install::InstallKind::OpenCodexPackage { .. }
-            ) {
+        let plan_token = if matches!(
+            install.kind,
+            runtime_install::InstallKind::OpenCodexPackage { .. }
+        ) {
             match budget
                 .run(
                     "ocx update --plan",
@@ -501,10 +500,11 @@ impl FleetBackend for LiveFleetBackend {
         let (label, mut out) = if windows {
             // Windows: a native program (node.exe with npm-cli.js, or the CLI's own updater),
             // never a shell (runtime_install_windows).
-            let native = crate::service::runtime_install_windows::update_command(
+            let native = crate::service::runtime_install_windows::update_command_with_plan(
                 &install,
                 &login_path,
                 version,
+                plan_token.as_deref(),
             )?;
             // npm: the machine's npm lock first, held until the installer ends (#4769). It waits as
             // long as another installer may still be waited for.

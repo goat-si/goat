@@ -73,6 +73,11 @@ fn managed_elsewhere(name: &str, command: &str, real: &str) -> Option<String> {
 
 fn npm_kind(name: &str, cand: &Candidate, npm: &NpmFacts, package: &'static str) -> InstallKind {
     let prefix = &npm.prefix;
+    if !npm.writable {
+        return InstallKind::Refused(format!(
+            "{name} is an npm package under {prefix}, but this user cannot write {prefix}, so npm would fail with EACCES. Update it as that folder's owner or reinstall it under a prefix this user owns."
+        ));
+    }
     let (Some(node), Some(npm_cli)) = (npm.node.as_ref(), npm.npm_cli.as_ref()) else {
         return InstallKind::Refused(format!(
             "{name} is an npm package under {prefix}, but GOAT found no npm (node.exe with npm-cli.js) to update it with."
@@ -88,6 +93,90 @@ fn npm_kind(name: &str, cand: &Candidate, npm: &NpmFacts, package: &'static str)
         node: node.clone(),
         npm_cli: npm_cli.clone(),
     }
+}
+
+fn is_grok_cli_windows(cand: &Candidate) -> bool {
+    let norm = normalized(&cand.real);
+    let base = norm.rsplit('/').next().unwrap_or("");
+    let lower_ver = cand.version_text.to_ascii_lowercase();
+    let first_line = lower_ver
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(str::trim)
+        .unwrap_or("");
+    norm.contains("/.grok/")
+        || norm.contains("/node_modules/@xai-official/grok/")
+        || base.starts_with("grok")
+        || base == "agent-host"
+        || base == "agent-host.exe"
+        || base.starts_with("agent-host-")
+        || first_line.starts_with("grok ")
+        || first_line == "grok"
+        || first_line.contains("[unified]")
+        || first_line.contains("grok-cli")
+        || lower_ver.contains("xai-official/grok")
+}
+
+fn bun_kind_windows(name: &str, cand: &Candidate, package: &'static str) -> Option<InstallKind> {
+    let bun = cand.bun.as_ref()?;
+    if bun.root.is_empty() {
+        return None;
+    }
+    if bun.package_name != package {
+        return None;
+    }
+    if !super::super::runtime_install::is_absolute_record_path(&bun.bun) {
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} was installed with bun, but GOAT found no bun.exe in {}\\bin or on PATH.",
+            cand.command, bun.root
+        )));
+    }
+    Some(InstallKind::BunGlobal {
+        root: bun.root.clone(),
+        bun: bun.bun.clone(),
+        package,
+        relink: None,
+    })
+}
+
+fn vite_plus_kind_windows(runtime: &str, name: &str, cand: &Candidate) -> Option<InstallKind> {
+    let norm_real = normalized(&cand.real);
+    let norm_cmd = normalized(&cand.command);
+    let in_vp = norm_real.contains("/.vite-plus/")
+        || norm_real.contains("/vite-plus/")
+        || norm_cmd.contains("/.vite-plus/")
+        || norm_cmd.contains("/vite-plus/");
+    if !in_vp {
+        return None;
+    }
+    let Some(package) = npm_package(runtime) else {
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} is managed by Vite+; update it with vp.",
+            cand.command
+        )));
+    };
+    let Some(vp) = cand.vite_plus.as_ref() else {
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} is managed by Vite+; update it with vp.",
+            cand.command
+        )));
+    };
+    if !vp.package_name.is_empty() && vp.package_name != package {
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} is managed by Vite+, whose package.json names {} instead of {package}; update it with vp.",
+            cand.command, vp.package_name
+        )));
+    }
+    if !super::super::runtime_install::is_absolute_record_path(&vp.vp) {
+        return Some(InstallKind::Refused(format!(
+            "{name} at {} is managed by Vite+, but GOAT found no vp.exe to update it with.",
+            cand.command
+        )));
+    }
+    Some(InstallKind::VitePlusGlobal {
+        vp: vp.vp.clone(),
+        package,
+    })
 }
 
 /// The install kind of a candidate the Windows probe found.
@@ -110,7 +199,56 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         if cand.desktop_cli.is_some() {
             return InstallKind::OpenCodexDesktop;
         }
+        if let Some(kind) = vite_plus_kind_windows(OPENCODEX, "OpenCodex", cand) {
+            return kind;
+        }
+        if let Some(package) = npm_package(OPENCODEX)
+            && let Some(kind) = bun_kind_windows("OpenCodex", cand, package)
+        {
+            return kind;
+        }
+        if let Some(reason) = managed_elsewhere("OpenCodex", &cand.command, &cand.real) {
+            return InstallKind::Refused(reason);
+        }
+        if extension_of(Path::new(&cand.command)) == "ps1" {
+            return InstallKind::Refused(format!(
+                "PATHEXT lists .PS1 before .CMD here, so {} is what PATH finds for OpenCodex; GOAT does not start PowerShell scripts. Put .PS1 after .CMD in PATHEXT.",
+                cand.command
+            ));
+        }
+        if let Some(package) = npm_package(OPENCODEX)
+            && let Some(npm) = cand.npm.as_ref()
+        {
+            return npm_kind("OpenCodex", cand, npm, package);
+        }
+        let norm = normalized(&cand.real);
+        if extension_of(Path::new(&cand.command)) == "exe"
+            && !norm.contains("/node_modules/")
+            && (norm.ends_with("/.local/bin/ocx.exe")
+                || norm.contains("/.opencodex/")
+                || norm.ends_with("/opencodex/bin/ocx.exe")
+                || norm.contains("/programs/opencodex/"))
+        {
+            return InstallKind::OpenCodexPackage {
+                installer: "native",
+                npm_prefix: None,
+            };
+        }
         return InstallKind::Refused(OPENCODEX_WINDOWS.into());
+    }
+    if runtime == "cursor" && is_grok_cli_windows(cand) {
+        return InstallKind::OtherProgram(format!(
+            "agent at {} is Grok's CLI (xAI's installer installs grok and agent), not Cursor Agent.",
+            cand.command
+        ));
+    }
+    if let Some(kind) = vite_plus_kind_windows(runtime, name, cand) {
+        return kind;
+    }
+    if let Some(package) = npm_package(runtime)
+        && let Some(kind) = bun_kind_windows(name, cand, package)
+    {
+        return kind;
     }
     // A manager's own layout wins over an npm-shaped one inside it (a pnpm or Volta tree).
     if let Some(reason) = managed_elsewhere(name, &cand.command, &cand.real) {
@@ -175,18 +313,8 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         "opencode" if norm.contains("/.opencode/bin/") => {
             native(InstallKind::native(&["upgrade", "--method", "curl"]))
         }
-        "cursor" if norm.contains("/.grok/") => InstallKind::OtherProgram(format!(
-            "agent at {} is Grok's CLI (xAI's installer installs grok and agent), not Cursor Agent.",
-            cand.command
-        )),
-        "grok" if norm.contains("/.grok/") => InstallKind::Refused(format!(
-            "grok at {} was installed with xAI's installer (x.ai/cli/install.ps1); run that installer again to update it.",
-            cand.command
-        )),
-        "omo" if norm.ends_with("/.local/bin/omo.exe") => InstallKind::Refused(format!(
-            "omo at {} was installed with omo's installer (get.omo.dev); run that installer again to update it.",
-            cand.command
-        )),
+        "grok" if norm.contains("/.grok/") => native(InstallKind::native(&["update"])),
+        "omo" if norm.ends_with("/.local/bin/omo.exe") => native(InstallKind::native(&["update"])),
         // Cursor's Windows installer keeps the agent in %LOCALAPPDATA%\cursor-agent behind .cmd
         // launchers, which GOAT does not start (no shell); the agent updates itself there.
         "cursor" if norm.contains("/cursor-agent/") => InstallKind::Refused(format!(

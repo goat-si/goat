@@ -1715,3 +1715,72 @@ async fn a_pending_server_keeps_the_cursor_action_out_of_its_summary() {
     assert!(record.pending_server.is_some());
     assert!(record.last_failure.is_none());
 }
+
+/// macmini live bug: once a runtime is manually updated to `>=` its failed target version, a
+/// re-check clears both the latched `failures` map entry and the stale red `Failed` banner.
+#[tokio::test(start_paused = true)]
+async fn stale_failed_three_times_clears_when_probed_version_catches_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auto-update.json");
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes(
+        "local",
+        vec![runtime(
+            "cursor",
+            None,
+            "2026.09.18-9a7762b",
+            "2026.12.15-99da7c2",
+        )],
+    );
+    fleet.fail.lock().unwrap().push("local:cursor".into());
+    *fleet.failure_detail.lock().unwrap() = Some("transient network error".into());
+    let host = Arc::new(FakeHost::new(false));
+    let updater = Arc::new(FleetUpdater::new(
+        Arc::clone(&fleet) as Arc<dyn FleetBackend>
+    ));
+    let runner = AutoUpdateRunner::new(
+        Arc::clone(&updater),
+        Arc::clone(&host) as Arc<dyn AutoUpdateHost>,
+        Some(path.clone()),
+    );
+
+    // Fail 3 times so `local:cursor@2026.12.15-99da7c2` reaches GaveUp ("failed 3 times").
+    for _ in 0..3 {
+        let _ = runner.run_round().await;
+        tokio::time::advance(Duration::from_secs(600)).await;
+        host.later(policy::MAX_BACKOFF_MS);
+    }
+    let latched = runner.run_round().await;
+    assert_eq!(latched.outcome, FleetAutoUpdateOutcome::Failed);
+    assert!(
+        latched
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("failed 3 times"),
+        "{latched:?}"
+    );
+
+    // User manually updates Cursor out-of-band to 2026.12.15-99da7c2 and clicks "Check again".
+    let mut updated_row = runtime("cursor", None, "2026.12.15-99da7c2", "2026.12.15-99da7c2");
+    updated_row.selectable = false;
+    updated_row.reason = Some("up_to_date".into());
+    fleet.set_runtimes("local", vec![updated_row]);
+    let _ = updater
+        .check_with_force(true, Some(vec!["local".into()]), true)
+        .await;
+
+    let cleared = runner.state().expect("state present");
+    assert_eq!(
+        cleared.outcome,
+        FleetAutoUpdateOutcome::UpToDate,
+        "{cleared:?}"
+    );
+    assert!(cleared.detail.is_none(), "{cleared:?}");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["failures"], serde_json::json!({}));
+    assert_eq!(saved["last"]["outcome"], serde_json::json!("up_to_date"));
+}

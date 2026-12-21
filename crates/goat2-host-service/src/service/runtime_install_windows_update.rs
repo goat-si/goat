@@ -35,12 +35,38 @@ impl NativeUpdate {
     }
 }
 
+/// OpenCodex's read-only plan for a native Windows `ocx.exe` (`ocx.exe update --plan --json --version <v>`).
+#[must_use]
+pub fn plan_command(install: &RuntimeInstall, login_path: &str, version: &str) -> NativeUpdate {
+    NativeUpdate {
+        label: format!("ocx update --plan --json --version {version}"),
+        program: PathBuf::from(&install.command),
+        args: ["update", "--plan", "--json", "--version", version]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+        path: OsString::from(login_path),
+        env: Vec::new(),
+        env_remove: Vec::new(),
+    }
+}
+
 /// The native command updating `install` to `version` under `login_path`; Err with the reason
 /// for an install GOAT does not update.
 pub fn update_command(
     install: &RuntimeInstall,
     login_path: &str,
     version: &str,
+) -> Result<NativeUpdate, String> {
+    update_command_with_plan(install, login_path, version, None)
+}
+
+/// [update_command] with an optional OpenCodex plan token for native Windows `ocx.exe` updates.
+pub fn update_command_with_plan(
+    install: &RuntimeInstall,
+    login_path: &str,
+    version: &str,
+    plan_token: Option<&str>,
 ) -> Result<NativeUpdate, String> {
     if let Some(why) = install.refusal() {
         return Err(why);
@@ -65,12 +91,77 @@ pub fn update_command(
                     "-g",
                     "--prefix",
                     prefix.as_str(),
+                    "--include=optional",
                     &format!("--allow-scripts={package}"),
                     &spec,
                 ]
                 .into_iter()
                 .map(OsString::from)
                 .collect(),
+                env: Vec::new(),
+                env_remove: Vec::new(),
+            })
+        }
+        InstallKind::BunGlobal {
+            root, bun, package, ..
+        } => {
+            let spec = if install.runtime == OPENCODEX {
+                format!("{package}@{version}")
+            } else {
+                format!("{package}@latest")
+            };
+            let bun_path = PathBuf::from(bun);
+            Ok(NativeUpdate {
+                label: format!("bun add -g {spec} (BUN_INSTALL={root})"),
+                path: with_first(bun_path.parent(), OsStr::new(login_path)),
+                program: bun_path,
+                args: ["add", "-g", spec.as_str()]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect(),
+                env: vec![(OsString::from("BUN_INSTALL"), OsString::from(root))],
+                env_remove: Vec::new(),
+            })
+        }
+        InstallKind::VitePlusGlobal { vp, package } => {
+            let spec = if install.runtime == OPENCODEX {
+                format!("{package}@{version}")
+            } else {
+                format!("{package}@latest")
+            };
+            let vp_path = PathBuf::from(vp);
+            Ok(NativeUpdate {
+                label: format!("vp install -g {spec}"),
+                path: with_first(vp_path.parent(), OsStr::new(login_path)),
+                program: vp_path,
+                args: ["install", "-g", spec.as_str()]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect(),
+                env: Vec::new(),
+                env_remove: Vec::new(),
+            })
+        }
+        InstallKind::OpenCodexPackage { installer, .. } => {
+            let Some(token) = plan_token.filter(|t| is_plan_token(t)) else {
+                return Err("an OpenCodex update needs the token of its plan".to_owned());
+            };
+            Ok(NativeUpdate {
+                label: format!("ocx update --yes --json --version {version} ({installer} install)"),
+                program: PathBuf::from(&install.command),
+                args: [
+                    "update",
+                    "--yes",
+                    "--json",
+                    "--version",
+                    version,
+                    "--expect-plan",
+                    token,
+                ]
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+                path: OsString::from(login_path),
                 env: Vec::new(),
                 env_remove: Vec::new(),
             })
@@ -157,6 +248,18 @@ pub async fn current_version(install: &RuntimeInstall, login_path: &str) -> Resu
                 return Err(format!("{} is gone", install.command));
             }
             package_version(Path::new(prefix), package).unwrap_or_default()
+        }
+        InstallKind::BunGlobal { root, package, .. } => {
+            if !Path::new(&install.command).is_file() {
+                return Err(format!("{} is gone", install.command));
+            }
+            match package_version(&Path::new(root).join("install").join("global"), package) {
+                Some(ver) => ver,
+                None => native_output(Path::new(&install.command), OsStr::new(login_path))
+                    .await
+                    .filter(|out| !out.trim().is_empty())
+                    .unwrap_or_default(),
+            }
         }
         // All of stdout, as the POSIX version_command reads it: the version reader looks at every
         // line (a `{"version":..}` line, a version under a banner).

@@ -379,6 +379,9 @@ pub struct FleetUpdater {
     config: FleetUpdaterConfig,
     /// Short-held snapshot cache; NEVER locked across `.await`.
     cache: Mutex<Option<CachedFleetSnapshot>>,
+    /// Most recent check result containing local rows (including `member_report`), so
+    /// [`crate::service::auto_update::AutoUpdateRunner`] can immediately clear resolved failure state.
+    last_local_check: Mutex<Option<FleetUpdateCheckResult>>,
     probes: ProbeCache,
     probe_changed: Arc<Notify>,
     probe_semaphore: Arc<Semaphore>,
@@ -418,6 +421,7 @@ impl FleetUpdater {
             backend,
             config,
             cache: Mutex::new(None),
+            last_local_check: Mutex::new(None),
             probes: Arc::new(Mutex::new(HashMap::new())),
             probe_changed: Arc::new(Notify::new()),
             probe_semaphore,
@@ -440,6 +444,25 @@ impl FleetUpdater {
     #[must_use]
     pub fn child_link(&self) -> &Arc<super::opencodex_child_link::ChildLinkSupervisor> {
         &self.child_link
+    }
+
+    /// Most recent check snapshot that probed local rows (including `member_report`).
+    pub(crate) fn latest_local_check(&self) -> Option<FleetUpdateCheckResult> {
+        self.last_local_check
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(super) fn record_local_check(&self, result: &FleetUpdateCheckResult) {
+        let has_local = result.runtimes.iter().any(|r| r.host == "local")
+            || result.app_and_servers.iter().any(|s| s.host == "local");
+        if has_local {
+            *self
+                .last_local_check
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
+        }
     }
 
     /// This machine's own OpenCodex Home links (decommission; [FleetBackend::local_home_links]).

@@ -165,6 +165,15 @@ pub struct BunFacts {
     pub package_name: String,
 }
 
+/// A binary managed by Vite+ (`~/.vite-plus` or `~/.local/share/vite-plus`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VitePlusFacts {
+    /// Absolute path to the `vp` executable, empty when none was found.
+    pub vp: String,
+    /// The `name` in the package.json when the real path sits in `lib/node_modules`, else empty.
+    pub package_name: String,
+}
+
 /// One binary the probe found, with what is known about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
@@ -179,6 +188,12 @@ pub struct Candidate {
     pub desktop_cli: Option<String>,
     /// Set when the command sits in a Bun global bin folder.
     pub bun: Option<BunFacts>,
+    /// Set when the command sits in a Vite+ home or XDG data folder.
+    pub vite_plus: Option<VitePlusFacts>,
+    /// Absolute path to `brew` when the real path sits in Homebrew's Cellar or Caskroom.
+    pub brew: Option<String>,
+    /// True when `<cmd> --version` exited 0 with empty stdout and stderr (e.g. wrapper swallowed SIGKILL).
+    pub empty_version_exit_zero: bool,
     /// What an `ocx-child` answered to `status --json`; set only for an `ocx-child`.
     pub link_child: Option<LinkChildStatus>,
     /// Found by the Windows probe (runtime_install_windows), classified by its rules.
@@ -221,7 +236,7 @@ mod parse;
 pub(crate) use parse::link_child_kind;
 #[cfg(test)]
 use parse::unquote_sh;
-pub use parse::{is_link_child, parse_link_child_status, parse_probe};
+pub use parse::{is_link_child, parse_link_child_status, parse_probe, strip_ansi};
 
 // ---------------------------------------------------------------------------------------------
 // Install kinds
@@ -256,6 +271,16 @@ pub enum InstallKind {
         bun: String,
         package: &'static str,
         relink: Option<(String, String)>,
+    },
+    /// A Vite+ (`vp`) global package: updated by `<vp> install -g <package>@latest` (or exact
+    /// `<package>@<version>` for OpenCodex).
+    VitePlusGlobal { vp: String, package: &'static str },
+    /// A Homebrew formula (`Cellar/<name>/...`) or cask (`Caskroom/<name>/...`): updated by
+    /// `<brew> upgrade [--cask] <name>` with non-interactive environment.
+    Homebrew {
+        brew: String,
+        name: String,
+        cask: bool,
     },
     /// A global npm package on Windows: updated by running `node` with `npm_cli` (the npm whose
     /// `prefix -g` is `prefix`), no shell (runtime_install_windows).
@@ -358,10 +383,13 @@ pub fn ocx_too_old(version_text: &str) -> String {
     )
 }
 
-/// The first `x.y.z` in a version text (`opencodex 2.100.12` -> [2, 100, 12]).
+/// The first `x.y.z` in a version text (`opencodex 2.100.12` -> [2, 100, 12]), ignoring ANSI
+/// escape sequences.
 #[must_use]
 pub fn version_triple(text: &str) -> Option<[u64; 3]> {
-    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+    let clean = strip_ansi(text);
+    clean
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
         .find_map(|word| {
             let mut parts = word.split('.');
             let mut out = [0u64; 3];
@@ -377,6 +405,7 @@ pub const GOAT1_MANAGED: &str = "Managed by GOAT 1: this OpenCodex is the releas
 #[path = "runtime_install_classify.rs"]
 mod classify;
 use classify::is_desktop_path;
+pub(crate) use classify::is_valid_homebrew_name;
 pub use classify::{classify, is_cursor_ide_launcher, npm_global_prefix};
 
 /// One install the fleet updater shows as one row, updatable or not.
@@ -389,6 +418,8 @@ pub struct RuntimeInstall {
     /// The command's resolved real path (empty for an app bundle row).
     pub real: String,
     pub version_text: String,
+    /// True when `<command> --version` exited 0 with empty stdout and stderr.
+    pub empty_version_exit_zero: bool,
     pub kind: InstallKind,
     /// Other copies of the same program on the login PATH, after this one (commands).
     pub shadowed: Vec<String>,
@@ -433,6 +464,7 @@ fn install_of(row: &str, cand: &Candidate) -> RuntimeInstall {
         command: cand.command.clone(),
         real: cand.real.clone(),
         version_text: cand.version_text.clone(),
+        empty_version_exit_zero: cand.empty_version_exit_zero,
         kind: classify(&cand.runtime, cand),
         shadowed: Vec::new(),
         first_on_path: true,
@@ -446,6 +478,7 @@ fn app_install(row: &str, app: &DesktopApp) -> RuntimeInstall {
         command: app.path.clone(),
         real: String::new(),
         version_text: app.version.clone().unwrap_or_default(),
+        empty_version_exit_zero: false,
         kind: InstallKind::OpenCodexDesktop,
         shadowed: Vec::new(),
         first_on_path: true,
@@ -520,19 +553,68 @@ fn working_candidate<'a>(
     facts: &'a ProbeFacts,
     runtime: &str,
 ) -> &'a Candidate {
+    // When another product owns the first alias (e.g. Grok's `agent` shadowing `cursor-agent`),
+    // prefer a genuine copy found on PATH or via a later alias (`Source::Next`).
+    if matches!(classify(runtime, chosen), InstallKind::OtherProgram(_))
+        && let Some(real_copy) = facts.candidates.iter().find(|c| {
+            c.runtime == runtime
+                && matches!(c.source, Source::Path | Source::Next)
+                && !(runtime == "cursor" && is_cursor_ide_launcher(c))
+                && !matches!(classify(runtime, c), InstallKind::OtherProgram(_))
+        })
+    {
+        return real_copy;
+    }
     if !chosen.version_text.is_empty() {
         return chosen;
     }
     facts
         .candidates
         .iter()
-        .find(|c| c.runtime == runtime && c.source == Source::Path && !c.version_text.is_empty())
+        .find(|c| {
+            c.runtime == runtime
+                && c.source == Source::Path
+                && !c.version_text.is_empty()
+                && !matches!(classify(runtime, c), InstallKind::OtherProgram(_))
+        })
         .or_else(|| {
             facts.candidates.iter().find(|c| {
-                c.runtime == runtime && c.source == Source::Next && !c.version_text.is_empty()
+                c.runtime == runtime
+                    && c.source == Source::Next
+                    && !c.version_text.is_empty()
+                    && !matches!(classify(runtime, c), InstallKind::OtherProgram(_))
             })
         })
         .unwrap_or(chosen)
+}
+
+/// True when two Windows paths are sibling npm shims in the exact same directory for the same
+/// command stem (e.g. `AppData\Roaming\npm\ocx` and `AppData\Roaming\npm\ocx.cmd` or `.ps1`),
+/// which belong to one npm global package install rather than shadowing each other.
+pub(crate) fn same_windows_npm_shim_pair(a: &str, b: &str) -> bool {
+    if !super::runtime_install_windows::is_windows_absolute(a)
+        || !super::runtime_install_windows::is_windows_absolute(b)
+    {
+        return false;
+    }
+    let split = |p: &str| -> Option<(String, String, String)> {
+        let norm = super::runtime_install_windows::normalized(p);
+        let (dir, file) = norm.rsplit_once('/')?;
+        let (stem, ext) = match file.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => (s, e),
+            _ => (file, ""),
+        };
+        Some((dir.to_owned(), stem.to_owned(), ext.to_owned()))
+    };
+    let (Some((dir_a, stem_a, ext_a)), Some((dir_b, stem_b, ext_b))) = (split(a), split(b)) else {
+        return false;
+    };
+    let shim_ext = |e: &str| matches!(e, "" | "cmd" | "ps1");
+    dir_a == dir_b
+        && stem_a == stem_b
+        && shim_ext(&ext_a)
+        && shim_ext(&ext_b)
+        && (ext_a == "cmd" || ext_b == "cmd")
 }
 
 /// Records the other copies of `install`'s program on the login PATH (the PATH's first match when
@@ -541,7 +623,9 @@ fn working_candidate<'a>(
 /// not change what runs (cc-09, 2026-12-05: an npm Codex below ~/.local/bin/codex).
 fn with_other_copies(install: &mut RuntimeInstall, facts: &ProbeFacts, first: Option<&Candidate>) {
     let same = |command: &str, real: &str| {
-        command == install.command || (!real.is_empty() && real == install.real)
+        command == install.command
+            || (!real.is_empty() && real == install.real)
+            || same_windows_npm_shim_pair(command, &install.command)
     };
     let mut others: Vec<(String, String)> = Vec::new();
     install.first_on_path = first.is_none_or(|c| same(&c.command, &c.real));

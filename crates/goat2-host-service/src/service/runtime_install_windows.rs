@@ -27,15 +27,14 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use super::runtime_install::{
-    Candidate, InstallKind, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS, RuntimeInstall,
-    RuntimeLocations, Source, link_child_kind, npm_package, parse_link_child_status,
-    program_aliases, program_of,
+    BunFacts, Candidate, InstallKind, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS,
+    RuntimeInstall, RuntimeLocations, Source, VitePlusFacts, is_plan_token, link_child_kind,
+    npm_package, parse_link_child_status, program_aliases, program_of, same_windows_npm_shim_pair,
 };
 
-/// Why OpenCodex is not updated on Windows: its pinned update runs through its own POSIX
-/// launcher flow (plan, then `ocx update --expect-plan` under `sh`).
+/// Why an unrecognized OpenCodex install is not updated on Windows.
 pub const OPENCODEX_WINDOWS: &str =
-    "GOAT does not update OpenCodex on Windows yet; run ocx update on that machine.";
+    "GOAT does not update this OpenCodex install on Windows yet; run ocx update on that machine.";
 
 /// How long a `--version` or `npm prefix -g` may take.
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
@@ -201,6 +200,62 @@ pub fn real_path(path: &Path) -> String {
         .unwrap_or(text)
 }
 
+/// If `path` is an extensionless or `.ps1` npm shim with a sibling `<stem>.cmd` npm cmd-shim
+/// pointing to an existing target, returns that `.cmd` shim (e.g. `AppData\Roaming\npm\ocx` ->
+/// `AppData\Roaming\npm\ocx.cmd`).
+#[must_use]
+pub fn resolve_windows_npm_shim(path: &Path) -> Option<PathBuf> {
+    let ext = extension_of(path);
+    if !ext.is_empty() && ext != "ps1" {
+        return None;
+    }
+    let dir = path.parent()?;
+    let stem = path.file_stem()?.to_string_lossy();
+    if stem.is_empty() {
+        return None;
+    }
+    ["cmd", "CMD"]
+        .into_iter()
+        .map(|e| dir.join(format!("{stem}.{e}")))
+        .find(|p| p.is_file() && npm_shim_with_target(p))
+}
+
+/// Verifies whether the current user can create and delete files inside `dir` using a real atomic
+/// probe file (never `metadata().permissions().readonly()`, which false-positives on Windows
+/// directories that carry the cosmetic read-only attribute).
+#[must_use]
+pub fn dir_writable(dir: &Path) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    if !dir.is_dir() {
+        return false;
+    }
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".goat2-write-probe-{}-{seq}", std::process::id()));
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    match created {
+        Ok(file) => {
+            drop(file);
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Whether `prefix` (and its `node_modules` folder, if present) is writable by this user.
+#[must_use]
+pub fn npm_prefix_writable(prefix: &Path) -> bool {
+    if !dir_writable(prefix) {
+        return false;
+    }
+    let modules = prefix.join("node_modules");
+    !modules.is_dir() || dir_writable(&modules)
+}
+
 /// The npm prefix that owns `package` for a candidate: the folder before
 /// `node_modules\<package>\` in its real path (a binary inside the package), else the shim's own folder
 /// when it holds `node_modules\<package>\package.json` and the shim itself starts that package
@@ -219,12 +274,15 @@ pub fn npm_prefix_of(command: &Path, real: &str, package: &str) -> Option<PathBu
         // Cut the original (case-preserved) text at the same character count.
         PathBuf::from(&real[..index])
     } else {
-        if !SHIM_EXTENSIONS.contains(&extension_of(command).as_str())
-            || !shim_starts(command, package)
-        {
+        let shim = if SHIM_EXTENSIONS.contains(&extension_of(command).as_str()) {
+            command.to_path_buf()
+        } else {
+            resolve_windows_npm_shim(command)?
+        };
+        if !shim_starts(&shim, package) {
             return None;
         }
-        command.parent()?.to_path_buf()
+        shim.parent()?.to_path_buf()
     };
     package_version(&prefix, package)?;
     Some(prefix)
@@ -421,7 +479,7 @@ async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFac
         node: None,
         npm_cli: None,
         path_npm: None,
-        writable: false,
+        writable: npm_prefix_writable(prefix),
     };
     let mut candidates = npm_candidates(prefix, path, extensions);
     // A shim GOAT cannot read may own the prefix although another node on PATH has an npm.
@@ -526,6 +584,135 @@ fn with_first(first: Option<&Path>, path: &OsStr) -> OsString {
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
 }
 
+fn bun_facts_windows(
+    command: &Path,
+    real: &str,
+    package: Option<&str>,
+    path: &OsStr,
+    extensions: &[String],
+) -> Option<(BunFacts, Option<String>)> {
+    let norm_real = normalized(real);
+    let bun_env = std::env::var_os("BUN_INSTALL")
+        .map(|v| v.to_string_lossy().into_owned())
+        .filter(|v| !v.is_empty());
+
+    let root = if let Some(idx) = norm_real.find("/install/global/node_modules/") {
+        let before = &norm_real[..idx];
+        let matches_bun = before.ends_with("/.bun")
+            || bun_env
+                .as_deref()
+                .is_some_and(|env| normalized(env) == before);
+        matches_bun.then(|| PathBuf::from(&real[..idx]))
+    } else if let Some(parent) = command.parent() {
+        let p_norm = normalized(&parent.to_string_lossy());
+        if p_norm.ends_with("/.bun/bin")
+            || bun_env
+                .as_deref()
+                .is_some_and(|env| format!("{}/bin", normalized(env)) == p_norm)
+        {
+            parent.parent().map(Path::to_path_buf)
+        } else {
+            None
+        }
+    } else {
+        None
+    }?;
+
+    let root_real = real_path(&root);
+    let bun_exe = ["bun.exe", "bun.EXE"]
+        .into_iter()
+        .map(|name| root.join("bin").join(name))
+        .find(|p| p.is_file())
+        .or_else(|| {
+            path_hits("bun", path, extensions)
+                .into_iter()
+                .find(|p| matches!(extension_of(p).as_str(), "exe" | "com"))
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let global_root = root.join("install").join("global");
+    let (pkg_name, pkg_ver) = if let Some(package) = package {
+        match package_version(&global_root, package) {
+            Some(ver) => (package.to_owned(), Some(ver)),
+            None => (String::new(), None),
+        }
+    } else {
+        (String::new(), None)
+    };
+
+    Some((
+        BunFacts {
+            root: root.to_string_lossy().into_owned(),
+            root_real,
+            bun: bun_exe,
+            link: String::new(),
+            package_name: pkg_name,
+        },
+        pkg_ver,
+    ))
+}
+
+fn vite_plus_facts_windows(
+    command: &Path,
+    real: &str,
+    path: &OsStr,
+    extensions: &[String],
+) -> Option<VitePlusFacts> {
+    let cmd_str = command.to_string_lossy();
+    let norm_real = normalized(real);
+    let norm_cmd = normalized(&cmd_str);
+    let root = [
+        (real, norm_real.as_str(), "/.vite-plus/"),
+        (real, norm_real.as_str(), "/vite-plus/"),
+        (cmd_str.as_ref(), norm_cmd.as_str(), "/.vite-plus/"),
+        (cmd_str.as_ref(), norm_cmd.as_str(), "/vite-plus/"),
+    ]
+    .into_iter()
+    .find_map(|(orig, norm, marker)| {
+        let idx = norm.find(marker)?;
+        Some(PathBuf::from(&orig[..idx + marker.len() - 1]))
+    })?;
+
+    let mut vp_candidates = vec![root.join("bin").join("vp.exe")];
+    if let Some(parent) = command.parent() {
+        vp_candidates.push(parent.join("vp.exe"));
+    }
+    let vp_exe = vp_candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .or_else(|| {
+            path_hits("vp", path, extensions)
+                .into_iter()
+                .find(|p| matches!(extension_of(p).as_str(), "exe" | "com"))
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let package_name = norm_real
+        .find("/node_modules/")
+        .and_then(|idx| {
+            let after = &real[idx + "/node_modules/".len()..];
+            let mut parts = after.split(['/', '\\']).filter(|s| !s.is_empty());
+            let seg1 = parts.next()?;
+            let mut pkg_dir = PathBuf::from(&real[..idx]).join("node_modules").join(seg1);
+            if seg1.starts_with('@') {
+                pkg_dir.push(parts.next()?);
+            }
+            let text = std::fs::read_to_string(pkg_dir.join("package.json")).ok()?;
+            let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+            json.get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+
+    Some(VitePlusFacts {
+        vp: vp_exe,
+        package_name,
+    })
+}
+
 async fn candidate(
     runtime: &str,
     source: Source,
@@ -543,6 +730,9 @@ async fn candidate(
         npm: None,
         desktop_cli: None,
         bun: None,
+        vite_plus: None,
+        brew: None,
+        empty_version_exit_zero: false,
         link_child: None,
         windows: true,
     };
@@ -557,6 +747,16 @@ async fn candidate(
     {
         cand.desktop_cli = Some(cand.command.clone());
     }
+    cand.vite_plus = vite_plus_facts_windows(command, &real, path, extensions);
+    if let Some((bun, pkg_ver)) =
+        bun_facts_windows(command, &real, npm_package(runtime), path, extensions)
+    {
+        cand.bun = Some(bun);
+        if let Some(ver) = pkg_ver {
+            cand.version_text = ver;
+            return cand;
+        }
+    }
     if let Some(package) = npm_package(runtime)
         && let Some(prefix) = npm_prefix_of(command, &real, package)
     {
@@ -564,7 +764,9 @@ async fn candidate(
         cand.npm = Some(npm_facts(&prefix, path, extensions).await);
         return cand;
     }
-    cand.version_text = native_version(command, path).await;
+    let (ver, empty_zero) = native_version_probe(command, path).await;
+    cand.version_text = ver;
+    cand.empty_version_exit_zero = empty_zero;
     cand
 }
 
@@ -634,29 +836,52 @@ pub async fn probe_in(
     for (runtime, recorded) in record.iter().flat_map(|r| r.binaries.iter()) {
         let file = PathBuf::from(recorded);
         if program_of(runtime).is_some() && file.is_file() {
+            let file = resolve_windows_npm_shim(&file).unwrap_or(file);
             facts
                 .candidates
                 .push(candidate(runtime, Source::Provider, &file, path, &extensions).await);
         }
     }
     for (runtime, _) in RUNTIME_PROGRAMS {
-        let hits = program_aliases(runtime)
-            .iter()
-            .map(|program| launch_order(program, path, &extensions, std_folders))
-            .find(|hits| !hits.is_empty())
-            .unwrap_or_default();
-        let Some((first, rest)) = hits.split_first() else {
+        let aliases = program_aliases(runtime);
+        let mut primary: Option<(PathBuf, Vec<PathBuf>)> = None;
+        let mut alt_hits: Vec<PathBuf> = Vec::new();
+        for program in aliases {
+            let hits = launch_order(program, path, &extensions, std_folders);
+            if hits.is_empty() {
+                continue;
+            }
+            if primary.is_none() {
+                let mut iter = hits.into_iter();
+                if let Some(first) = iter.next() {
+                    primary = Some((first, iter.collect()));
+                }
+            } else if let Some(alt) = hits.into_iter().next() {
+                alt_hits.push(alt);
+            }
+        }
+        let Some((first, rest)) = primary else {
             continue;
         };
+        let first_str = first.to_string_lossy().into_owned();
         facts
             .candidates
-            .push(candidate(runtime, Source::Path, first, path, &extensions).await);
+            .push(candidate(runtime, Source::Path, &first, path, &extensions).await);
+        for alt in alt_hits {
+            if alt != first {
+                facts
+                    .candidates
+                    .push(candidate(runtime, Source::Next, &alt, path, &extensions).await);
+            }
+        }
         for other in rest {
-            facts.also.push((
-                (*runtime).to_owned(),
-                other.to_string_lossy().into_owned(),
-                real_path(other),
-            ));
+            let other_str = other.to_string_lossy().into_owned();
+            if same_windows_npm_shim_pair(&first_str, &other_str) {
+                continue;
+            }
+            facts
+                .also
+                .push(((*runtime).to_owned(), other_str, real_path(&other)));
         }
     }
     // OpenCodex Remote Link's agent: its fixed places, then PATH; each read natively (its
@@ -683,7 +908,8 @@ pub async fn probe_in(
 #[path = "runtime_install_windows_update.rs"]
 mod update;
 pub use update::{
-    NativeUpdate, claude_direct_retry, current_version, desktop_headless, update_command,
+    NativeUpdate, claude_direct_retry, current_version, desktop_headless, plan_command,
+    update_command, update_command_with_plan,
 };
 
 #[cfg(test)]
@@ -692,7 +918,7 @@ mod tests;
 
 #[path = "runtime_install_windows_version.rs"]
 mod version;
-use version::native_output;
 pub use version::native_version;
 #[cfg(test)]
 use version::version_lines;
+use version::{native_output, native_version_probe};

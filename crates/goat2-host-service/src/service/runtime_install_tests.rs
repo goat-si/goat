@@ -419,6 +419,7 @@ fn opencodex_versions_gate_the_pinned_update() {
         command: "/p/bin/ocx".into(),
         real: "/p/lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs".into(),
         version_text: version.into(),
+        empty_version_exit_zero: false,
         kind: InstallKind::OpenCodexPackage {
             installer: "pnpm",
             npm_prefix: None,
@@ -1222,6 +1223,9 @@ fn posix(runtime: &str, real: &str, npm_prefix: Option<&str>) -> InstallKind {
         desktop_cli: None,
         link_child: None,
         bun: None,
+        vite_plus: None,
+        brew: None,
+        empty_version_exit_zero: false,
         windows: false,
     };
     classify(runtime, &cand)
@@ -1338,11 +1342,14 @@ fn grok_and_omo_are_runtimes_with_their_own_installs() {
             "{runtime}"
         );
     }
-    refused_by(
+    assert_eq!(
         posix("grok", "/u/.grok/downloads/grok-1.0.96", None),
-        "xAI's installer",
+        InstallKind::native(&["update"])
     );
-    refused_by(posix("omo", "/u/.local/bin/omo", None), "omo's installer");
+    assert_eq!(
+        posix("omo", "/u/.local/bin/omo", None),
+        InstallKind::native(&["update"])
+    );
     // xAI's installer also links `agent` to Grok: that is not Cursor Agent.
     refused_by(
         posix("cursor", "/u/.grok/downloads/grok-1.0.96", None),
@@ -1757,4 +1764,300 @@ fn an_unwritable_prefix_refusal_names_this_user() {
         .unwrap();
     let why = row.refusal().unwrap();
     assert!(why.contains("this user cannot write /usr"), "{why}");
+}
+
+/// Gap 2 (macmini & mac-studio): Vite+-managed CLIs under ~/.vite-plus or ~/.local/share/vite-plus
+/// update via `vp install -g <pkg>@latest` when `vp` is installed.
+#[cfg(unix)]
+#[test]
+fn vite_plus_global_cli_updates_with_vp_install() {
+    let m = Machine::new();
+    let vp_root = m.home.join(".local/share/vite-plus");
+    let vp = vp_root.join("bin/vp");
+    exe(
+        &vp,
+        &format!(
+            "#!/bin/sh\necho \"vp $* PATH1=$(echo \"$PATH\" | cut -d: -f1)\" >> '{}'\n",
+            m.log.display()
+        ),
+    );
+    let entry = vp_root.join("js_runtime/node/26.14.0/lib/node_modules/@openai/codex/bin/codex.js");
+    exe(&entry, &cli("vp-codex", "codex-cli 0.178.0", &m.log));
+    std::fs::write(
+        vp_root.join("js_runtime/node/26.14.0/lib/node_modules/@openai/codex/package.json"),
+        r#"{"name":"@openai/codex","version":"0.178.0"}"#,
+    )
+    .unwrap();
+    link(&entry, &vp_root.join("bin/codex"));
+    m.record(&[&vp_root.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    let codex = row(&rows, "codex");
+    let update = update_command(codex, &m.login_path(), "0.179.0", None)
+        .unwrap_or_else(|why| panic!("expected Vite+ update, got refusal: {why}"));
+    assert!(
+        update.label.contains("vp install -g @openai/codex@latest"),
+        "{}",
+        update.label
+    );
+    assert_eq!(m.run(&update.script).0, 0);
+    assert!(
+        m.log().starts_with("vp install -g @openai/codex@latest "),
+        "{}",
+        m.log()
+    );
+}
+
+/// Gap 3 (macmini): Homebrew Caskroom (`grok-build`) runs `brew upgrade --cask grok-build` (never
+/// the unrelated `grok` formula), and Cellar formulas run `brew upgrade <formula>`.
+#[cfg(unix)]
+#[test]
+fn homebrew_formula_and_cask_update_with_brew_upgrade() {
+    let m = Machine::new();
+    let brew_root = m.root.join("opt/homebrew");
+    let brew = brew_root.join("bin/brew");
+    exe(
+        &brew,
+        &format!(
+            "#!/bin/sh\necho \"brew $* AUTO=$HOMEBREW_NO_AUTO_UPDATE NI=$NONINTERACTIVE\" >> '{}'\n",
+            m.log.display()
+        ),
+    );
+    let grok_bin = brew_root.join("Caskroom/grok-build/2.0.21/grok");
+    exe(&grok_bin, &cli("brew-grok", "grok 2.0.21", &m.log));
+    link(&grok_bin, &brew_root.join("bin/grok"));
+
+    let codex_bin =
+        brew_root.join("Cellar/codex/0.178.0/libexec/lib/node_modules/@openai/codex/bin/codex.js");
+    exe(&codex_bin, &cli("brew-codex", "codex-cli 0.178.0", &m.log));
+    link(&codex_bin, &brew_root.join("bin/codex"));
+
+    m.record(&[&brew_root.join("bin")], &[]);
+    let rows = installs(&m.probe());
+
+    let grok = row(&rows, "grok");
+    let grok_upd = update_command(grok, &m.login_path(), "2.0.22", None)
+        .unwrap_or_else(|why| panic!("expected Homebrew cask update, got refusal: {why}"));
+    assert_eq!(grok_upd.label, "brew upgrade --cask grok-build");
+    assert_eq!(m.run(&grok_upd.script).0, 0);
+
+    let codex = row(&rows, "codex");
+    let codex_upd = update_command(codex, &m.login_path(), "0.179.0", None)
+        .unwrap_or_else(|why| panic!("expected Homebrew formula update, got refusal: {why}"));
+    assert_eq!(codex_upd.label, "brew upgrade codex");
+    assert_eq!(m.run(&codex_upd.script).0, 0);
+
+    let log = m.log();
+    assert!(
+        log.contains("brew upgrade --cask grok-build AUTO=0 NI=1\n"),
+        "{log}"
+    );
+    assert!(log.contains("brew upgrade codex AUTO=0 NI=1\n"), "{log}");
+}
+
+/// Gap 4 (macmini): Bun global installs work even when the provider recorded the resolved path or
+/// when the binary lives in a nested platform sub-package under install/global/node_modules/<pkg>.
+#[cfg(unix)]
+#[test]
+fn bun_global_resolved_real_path_and_nested_platform_package_update_with_bun_add() {
+    let m = Machine::new();
+    let bun_bin = m.home.join(".bun/bin");
+    exe(
+        &bun_bin.join("bun"),
+        &format!(
+            "#!/bin/sh\necho \"bun $* BUN_INSTALL=$BUN_INSTALL\" >> '{}'\n",
+            m.log.display()
+        ),
+    );
+    // Claude installed via Bun global, recorded by its resolved real path (Source::Provider).
+    let claude_entry = m
+        .home
+        .join(".bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js");
+    exe(&claude_entry, &cli("bun-claude", "2.1.0", &m.log));
+    std::fs::write(
+        m.home
+            .join(".bun/install/global/node_modules/@anthropic-ai/claude-code/package.json"),
+        r#"{"name":"@anthropic-ai/claude-code","version":"2.1.0"}"#,
+    )
+    .unwrap();
+    link(&claude_entry, &bun_bin.join("claude"));
+
+    // OpenCode symlinked to a nested platform sub-package inside opencode-ai/node_modules/.
+    let opencode_entry = m
+        .home
+        .join(".bun/install/global/node_modules/opencode-ai/node_modules/opencode-darwin-arm64/bin/opencode");
+    exe(&opencode_entry, &cli("bun-opencode", "1.0.1", &m.log));
+    std::fs::write(
+        m.home
+            .join(".bun/install/global/node_modules/opencode-ai/package.json"),
+        r#"{"name":"opencode-ai","version":"1.0.1"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        m.home
+            .join(".bun/install/global/node_modules/opencode-ai/node_modules/opencode-darwin-arm64/package.json"),
+        r#"{"name":"opencode-darwin-arm64","version":"1.0.1"}"#,
+    )
+    .unwrap();
+    link(&opencode_entry, &bun_bin.join("opencode"));
+
+    m.record(&[&bun_bin], &[("claude", &claude_entry)]);
+    let rows = installs(&m.probe());
+
+    let claude = row(&rows, "claude");
+    let claude_upd = update_command(claude, &m.login_path(), "2.2.0", None)
+        .unwrap_or_else(|why| panic!("expected Bun update for claude: {why}"));
+    assert_eq!(m.run(&claude_upd.script).0, 0);
+
+    let opencode = row(&rows, "opencode");
+    let opencode_upd = update_command(opencode, &m.login_path(), "1.0.2", None)
+        .unwrap_or_else(|why| panic!("expected Bun update for nested opencode: {why}"));
+    assert_eq!(m.run(&opencode_upd.script).0, 0);
+
+    let log = m.log();
+    assert!(
+        log.contains("bun add -g @anthropic-ai/claude-code@latest "),
+        "{log}"
+    );
+    assert!(log.contains("bun add -g opencode-ai@latest "), "{log}");
+}
+
+/// Gap 5 (workout-box): OpenCodex under a writable sibling Node prefix whose `npm prefix -g`
+/// reports another prefix (`~/.local`) updates explicitly with `npm install -g --prefix <owning>`.
+#[cfg(unix)]
+#[test]
+fn opencodex_npm_prefix_mismatch_updates_with_explicit_prefix() {
+    let m = Machine::new();
+    let elsewhere = m.home.join(".local");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let prefix = m.npm_prefix(
+        "node-v24",
+        OPENCODEX_PACKAGE,
+        "ocx",
+        "2.100.12",
+        Some(&elsewhere),
+    );
+    m.record(&[&prefix.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    let ocx = row(&rows, OPENCODEX);
+    let update = update_command(ocx, &m.login_path(), "2.100.14", None)
+        .unwrap_or_else(|why| panic!("expected explicit --prefix update for ocx: {why}"));
+    assert_eq!(m.run(&update.script).0, 0);
+    assert_eq!(
+        m.log(),
+        format!(
+            "node-v24-npm install -g --prefix {p} --include=optional --allow-scripts={OPENCODEX_PACKAGE} {OPENCODEX_PACKAGE}@2.100.14 PATH1={p}/bin\n",
+            p = prefix.display()
+        )
+    );
+}
+
+/// Gap 6: xAI-installed `grok` (`~/.grok/...`) and standalone `omo` (`~/.local/bin/omo`) use their
+/// built-in self-update commands (`grok update`, `omo update`) rather than refusing or piping curl.
+#[cfg(unix)]
+#[test]
+fn grok_and_omo_native_installs_self_update_safely() {
+    let m = Machine::new();
+    let grok = m.home.join(".grok/bin/grok");
+    exe(&grok, &cli("native-grok", "grok 1.0.115", &m.log));
+    let omo = m.home.join(".local/bin/omo");
+    exe(&omo, &cli("native-omo", "omo 1.2.0", &m.log));
+    m.record(&[grok.parent().unwrap(), omo.parent().unwrap()], &[]);
+    let rows = installs(&m.probe());
+
+    let grok_row = row(&rows, "grok");
+    let grok_upd = update_command(grok_row, &m.login_path(), "1.0.116", None)
+        .unwrap_or_else(|why| panic!("expected grok self-update: {why}"));
+    assert_eq!(grok_upd.label, "grok update");
+    assert_eq!(m.run(&grok_upd.script).0, 0);
+
+    let omo_row = row(&rows, "omo");
+    let omo_upd = update_command(omo_row, &m.login_path(), "1.2.1", None)
+        .unwrap_or_else(|why| panic!("expected omo self-update: {why}"));
+    assert_eq!(omo_upd.label, "omo update");
+    assert_eq!(m.run(&omo_upd.script).0, 0);
+
+    let log = m.log();
+    assert!(log.contains("native-grok update "), "{log}");
+    assert!(log.contains("native-omo update "), "{log}");
+}
+
+/// Gap 7A: When Grok's `agent` shadows `agent` on PATH, Cursor finds the real `cursor-agent` alias.
+#[cfg(unix)]
+#[test]
+fn cursor_finds_real_cursor_agent_when_grok_owns_agent() {
+    let m = Machine::new();
+    let local_bin = m.home.join(".local/bin");
+    let grok_host = m.home.join(".grok/downloads/agent-host-2.0.21");
+    exe(
+        &grok_host,
+        &cli("grok-agent", "grok 2.0.21 [unified]", &m.log),
+    );
+    link(&grok_host, &local_bin.join("agent"));
+
+    let real_cursor = m
+        .home
+        .join(".local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent");
+    exe(
+        &real_cursor,
+        &cli("real-cursor", "2026.12.04-3564be9", &m.log),
+    );
+    link(&real_cursor, &local_bin.join("cursor-agent"));
+
+    m.record(&[&local_bin], &[]);
+    let rows = installs(&m.probe());
+    let cursor = row(&rows, "cursor");
+    assert_eq!(
+        cursor.command,
+        local_bin.join("cursor-agent").display().to_string()
+    );
+    assert_eq!(cursor.version_text, "2026.12.04-3564be9");
+    assert_eq!(cursor.refusal(), None);
+}
+
+/// Gap 3 security: Homebrew formula/cask name validation rejects flags and path traversal, and
+/// OpenCodex under Homebrew remains refused (cannot pin exact Home-first version).
+#[test]
+fn homebrew_rejects_invalid_names_and_keeps_opencodex_refused() {
+    assert!(is_valid_homebrew_name("grok-build"));
+    assert!(is_valid_homebrew_name("node@22"));
+    assert!(!is_valid_homebrew_name(""));
+    assert!(!is_valid_homebrew_name("--cask"));
+    assert!(!is_valid_homebrew_name("../evil"));
+    assert!(!is_valid_homebrew_name("bad;name"));
+
+    let mut ocx = Candidate {
+        runtime: OPENCODEX.to_owned(),
+        source: Source::Path,
+        command: "/opt/homebrew/bin/ocx".to_owned(),
+        real: "/opt/homebrew/Cellar/opencodex/2.100.12/bin/ocx".to_owned(),
+        version_text: "2.100.12".to_owned(),
+        npm: None,
+        desktop_cli: None,
+        bun: None,
+        vite_plus: None,
+        brew: Some("/opt/homebrew/bin/brew".to_owned()),
+        empty_version_exit_zero: false,
+        link_child: None,
+        windows: false,
+    };
+    refused_by(classify(OPENCODEX, &ocx), "Homebrew");
+
+    ocx.runtime = "codex".to_owned();
+    ocx.real = "/opt/homebrew/Cellar/--evil/1.0.0/bin/codex".to_owned();
+    refused_by(classify("codex", &ocx), "Homebrew");
+}
+
+/// Gap 7B (macmini): when `opencode --version` exits 0 with empty stdout and stderr (e.g. a Node
+/// wrapper swallowing SIGKILL of an unsigned binary), the probe records `empty_version_exit_zero`.
+#[cfg(unix)]
+#[test]
+fn opencode_exit_zero_empty_stdout_is_flagged_by_probe() {
+    let m = Machine::new();
+    let local_bin = m.home.join(".local/bin");
+    exe(&local_bin.join("opencode"), "#!/bin/sh\nexit 0\n");
+    m.record(&[&local_bin], &[]);
+    let rows = installs(&m.probe());
+    let opencode = row(&rows, "opencode");
+    assert_eq!(opencode.version_text, "");
+    assert!(opencode.empty_version_exit_zero);
 }

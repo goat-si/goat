@@ -14,6 +14,9 @@ fn cand(runtime: &str, command: &str, real: &str, npm: Option<NpmFacts>) -> Cand
         desktop_cli: None,
         link_child: None,
         bun: None,
+        vite_plus: None,
+        brew: None,
+        empty_version_exit_zero: false,
         windows: true,
     }
 }
@@ -29,7 +32,7 @@ fn npm(reported: &str, found: bool) -> NpmFacts {
         npm_cli: found
             .then(|| r"C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js".to_owned()),
         path_npm: None,
-        writable: false,
+        writable: true,
     }
 }
 
@@ -91,6 +94,7 @@ fn an_npm_reporting_another_prefix_updates_this_one_and_no_npm_is_refused() {
         command: shim.clone(),
         real: shim.clone(),
         version_text: "0.170.0".into(),
+        empty_version_exit_zero: false,
         kind,
         shadowed: Vec::new(),
         first_on_path: true,
@@ -146,12 +150,9 @@ fn claude_codes_native_windows_install_updates_itself() {
 
 #[test]
 fn opencodex_and_unknown_installs_are_refused_honestly() {
-    let ocx = format!(r"{PREFIX}\ocx.cmd");
+    let ocx = r"C:\Tools\custom\ocx.exe";
     assert_eq!(
-        classify(
-            OPENCODEX,
-            &cand(OPENCODEX, &ocx, &ocx, Some(npm(PREFIX, true)))
-        ),
+        classify(OPENCODEX, &cand(OPENCODEX, ocx, ocx, None)),
         InstallKind::Refused(OPENCODEX_WINDOWS.into())
     );
     let grok = r"C:\Users\super\.grok\bin\agy.exe";
@@ -309,6 +310,7 @@ fn install_of(runtime: &str, command: &str, kind: InstallKind) -> RuntimeInstall
         command: command.into(),
         real: command.into(),
         version_text: String::new(),
+        empty_version_exit_zero: false,
         kind,
         shadowed: Vec::new(),
         first_on_path: true,
@@ -363,9 +365,9 @@ fn native_windows_installs_update_through_their_own_exe() {
         "never a script launcher",
     );
     let grok = r"C:\Users\a\.grok\bin\grok.exe";
-    refused_by(
+    assert_eq!(
         classify("grok", &cand("grok", grok, grok, None)),
-        "xAI's installer",
+        InstallKind::native(&["update"])
     );
     let agent = r"C:\Users\a\.grok\bin\agent.exe";
     refused_by(
@@ -373,9 +375,9 @@ fn native_windows_installs_update_through_their_own_exe() {
         "Grok's CLI",
     );
     let omo = r"C:\Users\a\.local\bin\omo.exe";
-    refused_by(
+    assert_eq!(
         classify("omo", &cand("omo", omo, omo, None)),
-        "omo's installer",
+        InstallKind::native(&["update"])
     );
 }
 
@@ -718,4 +720,241 @@ async fn the_windows_probe_reads_a_planted_ocx_child() {
         })
     );
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+}
+
+/// Gap 1 + desktop-7ita50e: Windows OpenCodex npm installs (`AppData\Roaming\npm\ocx.cmd` and
+/// sibling extensionless `ocx`) update via WindowsNpm without false shadowing, and native `ocx.exe`
+/// classifies as an updatable OpenCodex package.
+#[test]
+fn windows_opencodex_npm_and_native_and_sibling_shim_pair() {
+    let mut writable_npm = npm(PREFIX, true);
+    writable_npm.writable = true;
+    let ocx_cmd = format!(r"{PREFIX}\ocx.cmd");
+    let kind = classify(
+        OPENCODEX,
+        &cand(OPENCODEX, &ocx_cmd, &ocx_cmd, Some(writable_npm.clone())),
+    );
+    assert_eq!(
+        kind,
+        InstallKind::WindowsNpm {
+            prefix: PREFIX.to_owned(),
+            package: "@bitkyc08/opencodex",
+            node: r"C:\Program Files\nodejs\node.exe".to_owned(),
+            npm_cli: r"C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js".to_owned(),
+        }
+    );
+    let install = install_of(OPENCODEX, &ocx_cmd, kind);
+    let update = update_command(&install, r"C:\Windows", "2.100.14").unwrap();
+    let args: Vec<String> = update
+        .args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.iter().any(|a| a == "--include=optional"), "{args:?}");
+    assert!(
+        args.iter().any(|a| a == "@bitkyc08/opencodex@2.100.14"),
+        "{args:?}"
+    );
+
+    // Sibling extensionless `ocx` and `ocx.cmd` in the same npm folder must NOT shadow each other.
+    let ocx_bare = format!(r"{PREFIX}\ocx");
+    let facts = ProbeFacts {
+        candidates: vec![cand(
+            OPENCODEX,
+            &ocx_cmd,
+            &ocx_cmd,
+            Some(writable_npm.clone()),
+        )],
+        also: vec![(OPENCODEX.to_owned(), ocx_bare.clone(), ocx_bare)],
+        ..ProbeFacts::default()
+    };
+    let rows = crate::service::runtime_install::installs(&facts);
+    let row = rows.iter().find(|r| r.row == OPENCODEX).unwrap();
+    assert!(
+        row.shadowed.is_empty(),
+        "sibling npm shim pair must not shadow itself: {:?}",
+        row.shadowed
+    );
+
+    // Unwritable Windows npm prefix is refused cleanly before npm runs.
+    let mut ro_npm = writable_npm;
+    ro_npm.writable = false;
+    refused_by(
+        classify(
+            OPENCODEX,
+            &cand(OPENCODEX, &ocx_cmd, &ocx_cmd, Some(ro_npm)),
+        ),
+        "cannot write",
+    );
+
+    // Native standalone `ocx.exe` on Windows is updatable.
+    let native_ocx = r"C:\Users\super\.local\bin\ocx.exe";
+    let mut native_cand = cand(OPENCODEX, native_ocx, native_ocx, None);
+    native_cand.version_text = "opencodex 2.100.12".to_owned();
+    assert_eq!(
+        classify(OPENCODEX, &native_cand),
+        InstallKind::OpenCodexPackage {
+            installer: "native",
+            npm_prefix: None,
+        }
+    );
+}
+
+/// Gap 6 on Windows: xAI `grok.exe` and standalone `omo.exe` self-update via `update`.
+#[test]
+fn windows_grok_and_omo_native_installs_self_update() {
+    let grok = r"C:\Users\a\.grok\bin\grok.exe";
+    assert_eq!(
+        classify("grok", &cand("grok", grok, grok, None)),
+        InstallKind::native(&["update"])
+    );
+    let omo = r"C:\Users\a\.local\bin\omo.exe";
+    assert_eq!(
+        classify("omo", &cand("omo", omo, omo, None)),
+        InstallKind::native(&["update"])
+    );
+}
+
+/// Gaps 1, 2, 4 on Windows: Bun globals, Vite+ globals, native `ocx.exe` plan/update, and the
+/// real temp-file write probe (`dir_writable`).
+#[test]
+fn windows_bun_vite_plus_native_ocx_and_write_probe() {
+    use crate::service::runtime_install::{BunFacts, VitePlusFacts};
+    // Bun global on Windows.
+    let mut claude = cand(
+        "claude",
+        r"C:\Users\a\.bun\bin\claude.exe",
+        r"C:\Users\a\.bun\bin\claude.exe",
+        None,
+    );
+    claude.bun = Some(BunFacts {
+        root: r"C:\Users\a\.bun".to_owned(),
+        root_real: r"C:\Users\a\.bun".to_owned(),
+        bun: r"C:\Users\a\.bun\bin\bun.exe".to_owned(),
+        link: String::new(),
+        package_name: "@anthropic-ai/claude-code".to_owned(),
+    });
+    let bun_kind = classify("claude", &claude);
+    assert_eq!(
+        bun_kind,
+        InstallKind::BunGlobal {
+            root: r"C:\Users\a\.bun".to_owned(),
+            bun: r"C:\Users\a\.bun\bin\bun.exe".to_owned(),
+            package: "@anthropic-ai/claude-code",
+            relink: None,
+        }
+    );
+    let bun_upd = update_command(
+        &install_of("claude", &claude.command, bun_kind),
+        r"C:\Windows",
+        "2.2.0",
+    )
+    .unwrap();
+    assert_eq!(
+        bun_upd.program,
+        PathBuf::from(r"C:\Users\a\.bun\bin\bun.exe")
+    );
+    assert_eq!(
+        bun_upd.args,
+        ["add", "-g", "@anthropic-ai/claude-code@latest"]
+            .map(OsString::from)
+            .to_vec()
+    );
+    assert_eq!(
+        bun_upd.env,
+        [(
+            OsString::from("BUN_INSTALL"),
+            OsString::from(r"C:\Users\a\.bun")
+        )]
+    );
+
+    // Vite+ global on Windows.
+    let mut codex = cand(
+        "codex",
+        r"C:\Users\a\.vite-plus\bin\codex.exe",
+        r"C:\Users\a\.vite-plus\bin\codex.exe",
+        None,
+    );
+    codex.vite_plus = Some(VitePlusFacts {
+        vp: r"C:\Users\a\.vite-plus\bin\vp.exe".to_owned(),
+        package_name: "@openai/codex".to_owned(),
+    });
+    let vp_kind = classify("codex", &codex);
+    assert_eq!(
+        vp_kind,
+        InstallKind::VitePlusGlobal {
+            vp: r"C:\Users\a\.vite-plus\bin\vp.exe".to_owned(),
+            package: "@openai/codex",
+        }
+    );
+    let vp_upd = update_command(
+        &install_of("codex", &codex.command, vp_kind),
+        r"C:\Windows",
+        "0.179.0",
+    )
+    .unwrap();
+    assert_eq!(
+        vp_upd.program,
+        PathBuf::from(r"C:\Users\a\.vite-plus\bin\vp.exe")
+    );
+    assert_eq!(
+        vp_upd.args,
+        ["install", "-g", "@openai/codex@latest"]
+            .map(OsString::from)
+            .to_vec()
+    );
+
+    // Native Windows ocx.exe plan and update command.
+    let mut ocx = install_of(
+        OPENCODEX,
+        r"C:\Users\a\.local\bin\ocx.exe",
+        InstallKind::OpenCodexPackage {
+            installer: "native",
+            npm_prefix: None,
+        },
+    );
+    ocx.version_text = "opencodex 2.100.12".to_owned();
+    let plan = plan_command(&ocx, r"C:\Windows", "2.100.14");
+    assert_eq!(
+        plan.args,
+        ["update", "--plan", "--json", "--version", "2.100.14"]
+            .map(OsString::from)
+            .to_vec()
+    );
+    let ocx_upd = update_command_with_plan(
+        &ocx,
+        r"C:\Windows",
+        "2.100.14",
+        Some("tok_0123456789abcdef"),
+    )
+    .unwrap();
+    assert_eq!(
+        ocx_upd.args,
+        [
+            "update",
+            "--yes",
+            "--json",
+            "--version",
+            "2.100.14",
+            "--expect-plan",
+            "tok_0123456789abcdef"
+        ]
+        .map(OsString::from)
+        .to_vec()
+    );
+
+    // Real temp-file write probe verifies actual writability and leaves no probe file behind.
+    let dir = tempfile::tempdir().unwrap();
+    assert!(dir_writable(dir.path()));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(!dir_writable(&dir.path().join("missing")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro = dir.path().join("readonly");
+        std::fs::create_dir(&ro).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(!dir_writable(&ro));
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }

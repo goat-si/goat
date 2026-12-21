@@ -30,6 +30,12 @@ fn bin_dir(kind: &InstallKind) -> Option<String> {
             ..
         } => Some(format!("{prefix}/bin")),
         InstallKind::BunGlobal { root, .. } => Some(format!("{root}/bin")),
+        InstallKind::VitePlusGlobal { vp, .. } => Path::new(vp)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned()),
+        InstallKind::Homebrew { brew, .. } => Path::new(brew)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned()),
         _ => None,
     }
 }
@@ -117,6 +123,46 @@ pub fn update_command(
             label: format!("bun add -g {package}@latest (BUN_INSTALL={root})"),
             script: bun_script(&path, root, bun, package, relink.as_ref()),
         }),
+        InstallKind::VitePlusGlobal { vp, package } => {
+            let spec = if install.runtime == OPENCODEX {
+                format!("{package}@{version}")
+            } else {
+                format!("{package}@latest")
+            };
+            Ok(UpdateCommand {
+                label: format!("vp install -g {spec}"),
+                script: format!(
+                    "{path}exec {} install -g {} </dev/null\n",
+                    sh_quote(vp),
+                    sh_quote(&spec)
+                ),
+            })
+        }
+        InstallKind::Homebrew { brew, name, cask } => {
+            if !is_valid_homebrew_name(name) {
+                return Err(format!("invalid Homebrew package name: {name}"));
+            }
+            let env = "HOMEBREW_NO_AUTO_UPDATE=0; HOMEBREW_NO_ENV_HINTS=1; HOMEBREW_NO_INSTALL_CLEANUP=1; NONINTERACTIVE=1; export HOMEBREW_NO_AUTO_UPDATE HOMEBREW_NO_ENV_HINTS HOMEBREW_NO_INSTALL_CLEANUP NONINTERACTIVE\n";
+            if *cask {
+                Ok(UpdateCommand {
+                    label: format!("brew upgrade --cask {name}"),
+                    script: format!(
+                        "{path}{env}exec {} upgrade --cask {} </dev/null\n",
+                        sh_quote(brew),
+                        sh_quote(name)
+                    ),
+                })
+            } else {
+                Ok(UpdateCommand {
+                    label: format!("brew upgrade {name}"),
+                    script: format!(
+                        "{path}{env}exec {} upgrade {} </dev/null\n",
+                        sh_quote(brew),
+                        sh_quote(name)
+                    ),
+                })
+            }
+        }
         InstallKind::OpenCodexDesktopHeadless => Ok(UpdateCommand {
             label: "ocx update --desktop --json (OpenCodex Desktop)".to_owned(),
             script: desktop_headless_command(install, login_path, false),
