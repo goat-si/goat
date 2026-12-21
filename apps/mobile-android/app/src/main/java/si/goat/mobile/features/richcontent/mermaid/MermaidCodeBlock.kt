@@ -2,6 +2,7 @@ package si.goat.mobile.features.richcontent.mermaid
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -10,20 +11,24 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,7 +49,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -66,11 +70,13 @@ import si.goat.mobile.features.richcontent.code.CodeBlockFrame
 import si.goat.mobile.features.richcontent.code.CodeBlockHeaderButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.rememberActiveThemeLocale
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
 
 private val ContentPadding = 12.dp
 private val DirectionToggleIconSize = 16.dp
+private val LightboxActionIconSize = 20.dp
 
 /** LRU render cache capacity matching RN `DIAGRAM_CACHE_LIMIT = 64` (`mermaidDiagrams.ts:23`). */
 internal const val MAX_MERMAID_RENDER_CACHE_ENTRIES: Int = 64
@@ -134,6 +140,19 @@ internal suspend fun computeMermaidRenderState(
     }
 }
 
+internal suspend fun renderMermaidBitmapAsync(
+    layout: MermaidLayout,
+    theme: MermaidThemePalette,
+    longestSidePx: Int = MERMAID_EXPORT_LONGEST_SIDE_PX,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): Bitmap = withContext(dispatcher) {
+    renderMermaidToBitmap(
+        layout = layout,
+        theme = theme,
+        longestSidePx = longestSidePx,
+    )
+}
+
 /**
  * Offline Mermaid diagram renderer porting RN `apps/mobile/src/native/MermaidCodeBlock.tsx`
  * using the iOS trunk offline parser/layout and Compose Canvas vector rendering.
@@ -150,8 +169,9 @@ internal suspend fun computeMermaidRenderState(
  *   main thread on [Dispatchers.Default], matching RN's `Suspense` fallback.
  * - Error state: `"Unable to render diagram: {message}"` above selectable monospace source.
  * - Diagram scales to width keeping its aspect ratio; tapping renders a 3072px longest-side Bitmap
- *   on the code block background and opens [ImageLightboxView] in a full-screen [Dialog] with an
- *   optional fullscreen `Vertical / Original` toggle for originally horizontal graphs.
+ *   off the main thread on the active theme's code block background and opens [ImageLightboxView]
+ *   in a full-screen [Dialog] with both PNG sharing and an optional fullscreen `Vertical / Original`
+ *   toggle for originally horizontal graphs.
  */
 @Composable
 fun MermaidCodeBlock(
@@ -160,11 +180,11 @@ fun MermaidCodeBlock(
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
+    val activeLocale = rememberActiveThemeLocale()
     val haptic = LocalHapticFeedback.current
     val theme = remember(colors) { MermaidThemePalette.from(colors) }
-    val isKorean = remember(configuration) {
-        configuration.locales.takeIf { !it.isEmpty }?.get(0)?.language == "ko"
+    val isKorean = remember(activeLocale) {
+        activeLocale.language.equals("ko", ignoreCase = true)
     }
 
     val cachedState = remember(code) { MermaidRenderCache.get(code) }
@@ -185,14 +205,40 @@ fun MermaidCodeBlock(
 
     var showCode by remember(code) { mutableStateOf(false) }
     var orientationOverride by remember(code) { mutableStateOf(MermaidOrientationOverride.AUTO) }
-    var expandedBitmap by remember(code) { mutableStateOf<Bitmap?>(null) }
+    var isExpanded by remember(code) { mutableStateOf(false) }
     var expandedUseVertical by remember(code) { mutableStateOf(false) }
+    var expandedBitmap by remember(code) { mutableStateOf<Bitmap?>(null) }
     val mermaidLabel = stringResource(R.string.artifacts_kind_mermaid)
     val mermaidDiagramTitle = stringResource(R.string.mermaid_diagram_title)
     val openFullscreenHint = stringResource(R.string.mermaid_open_fullscreen_hint)
 
     val canReflowOrientation =
         readyState?.canReflowPortraitVertical == true && readyState.portraitVerticalLayout != null
+    val expandedLayout = readyState?.let { ready ->
+        if (canReflowOrientation && expandedUseVertical) {
+            ready.portraitVerticalLayout
+        } else {
+            ready.originalLayout
+        }
+    }
+
+    LaunchedEffect(isExpanded, expandedLayout, theme) {
+        if (!isExpanded || expandedLayout == null) {
+            expandedBitmap = null
+            return@LaunchedEffect
+        }
+        // Release the prior 3072px bitmap before allocating the next one on Dispatchers.Default.
+        expandedBitmap = null
+        val rendered = renderMermaidBitmapAsync(
+            layout = expandedLayout,
+            theme = theme,
+            longestSidePx = MERMAID_EXPORT_LONGEST_SIDE_PX,
+            dispatcher = Dispatchers.Default,
+        )
+        if (isExpanded) {
+            expandedBitmap = rendered
+        }
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val viewportWidthDp = maxWidth.value
@@ -278,11 +324,7 @@ fun MermaidCodeBlock(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         expandedUseVertical = useVertical
-                                        expandedBitmap = renderMermaidToBitmap(
-                                            layout = layout,
-                                            theme = theme,
-                                            longestSidePx = MERMAID_EXPORT_LONGEST_SIDE_PX,
-                                        )
+                                        isExpanded = true
                                     },
                                 )
                                 .semantics {
@@ -322,67 +364,115 @@ fun MermaidCodeBlock(
         }
     }
 
-    val activeBitmap = expandedBitmap
-    if (activeBitmap != null) {
-        val orientationSuffix = if (expandedUseVertical) "v" else "o"
-        val lightboxItem = remember(activeBitmap, mermaidDiagramTitle, orientationSuffix) {
-            LightboxImageItem(
-                id = "mermaid-${code.hashCode()}-$orientationSuffix",
-                title = mermaidDiagramTitle,
-                contentDescription = mermaidDiagramTitle,
-                mimeType = "image/png",
-                source = LightboxImageSource.BitmapSource(activeBitmap.asImageBitmap()),
-            )
+    if (isExpanded) {
+        val shareBitmap: (Bitmap) -> Unit = { bitmap ->
+            val stream = ByteArrayOutputStream()
+            if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                RichContentSharing.shareBytes(
+                    context = context,
+                    fileName = "Mermaid diagram.png",
+                    mimeType = "image/png",
+                    bytes = stream.toByteArray(),
+                )
+            }
         }
+        val activeBitmap = expandedBitmap
         Dialog(
-            onDismissRequest = { expandedBitmap = null },
+            onDismissRequest = { isExpanded = false },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
             ),
         ) {
-            ImageLightboxView(
-                images = listOf(lightboxItem),
-                onDismiss = { expandedBitmap = null },
-                onShare = {
-                    val stream = ByteArrayOutputStream()
-                    if (activeBitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
-                        RichContentSharing.shareBytes(
-                            context = context,
-                            fileName = "Mermaid diagram.png",
-                            mimeType = "image/png",
-                            bytes = stream.toByteArray(),
-                        )
-                    }
-                },
-                headerActions = if (canReflowOrientation && readyState?.portraitVerticalLayout != null) {
-                    {
-                        MermaidDirectionToggleButton(
-                            useVertical = expandedUseVertical,
-                            isKorean = isKorean,
-                            tint = GoatTokens.DarkPrimaryInk,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val nextVertical = !expandedUseVertical
-                                val nextLayout = if (nextVertical) {
-                                    readyState.portraitVerticalLayout
-                                } else {
-                                    readyState.originalLayout
-                                }
-                                expandedUseVertical = nextVertical
-                                expandedBitmap = renderMermaidToBitmap(
-                                    layout = nextLayout,
-                                    theme = theme,
-                                    longestSidePx = MERMAID_EXPORT_LONGEST_SIDE_PX,
+            if (activeBitmap != null) {
+                val orientationSuffix = if (expandedUseVertical) "v" else "o"
+                val lightboxItem = remember(activeBitmap, mermaidDiagramTitle, orientationSuffix) {
+                    LightboxImageItem(
+                        id = "mermaid-${code.hashCode()}-$orientationSuffix",
+                        title = mermaidDiagramTitle,
+                        contentDescription = mermaidDiagramTitle,
+                        mimeType = "image/png",
+                        source = LightboxImageSource.BitmapSource(activeBitmap.asImageBitmap()),
+                    )
+                }
+                ImageLightboxView(
+                    images = listOf(lightboxItem),
+                    onDismiss = { isExpanded = false },
+                    onShare = { shareBitmap(activeBitmap) },
+                    headerActions = if (canReflowOrientation) {
+                        {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                MermaidDirectionToggleButton(
+                                    useVertical = expandedUseVertical,
+                                    isKorean = isKorean,
+                                    tint = GoatTokens.DarkPrimaryInk,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        expandedUseVertical = !expandedUseVertical
+                                    },
                                 )
-                            },
-                        )
-                    }
-                } else {
-                    null
-                },
-            )
+                                MermaidLightboxShareButton(
+                                    tint = GoatTokens.DarkPrimaryInk,
+                                    onClick = { shareBitmap(activeBitmap) },
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(GoatTokens.DarkScreen),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        color = GoatTokens.DarkPrimaryInk,
+                        strokeWidth = 2.dp,
+                    )
+                }
+            }
         }
+    }
+}
+
+/**
+ * Monochrome 48dp Share action matching [ImageLightboxView]'s top chrome so fullscreen PNG export
+ * remains available alongside the orientation toggle for horizontal Mermaid diagrams.
+ */
+@Composable
+private fun MermaidLightboxShareButton(
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shareLabel = stringResource(R.string.media_share_image)
+    Box(
+        modifier = modifier
+            .size(GoatTokens.MinTouchTarget)
+            .clip(CircleShape)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = shareLabel,
+                onClick = onClick,
+            )
+            .semantics {
+                contentDescription = shareLabel
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Share,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(LightboxActionIconSize),
+        )
     }
 }
 

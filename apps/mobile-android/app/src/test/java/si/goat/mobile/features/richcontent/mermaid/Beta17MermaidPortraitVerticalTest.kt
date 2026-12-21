@@ -1,7 +1,11 @@
 package si.goat.mobile.features.richcontent.mermaid
 
+import androidx.compose.ui.graphics.toArgb
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -456,6 +460,42 @@ class Beta17MermaidPortraitVerticalTest {
         val koOrig = MermaidOrientationPolicy.toggleCopy(useVertical = false, isKorean = true)
         assertEquals("세로", koVert.activeLabel)
         assertEquals("원본", koOrig.activeLabel)
+    }
+
+    @Test
+    fun renderMermaidBitmapAsync_dispatchesOffMainThreadAndReflectsLightDarkThemeSwitch() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        var dispatchedBlocks = 0
+        val trackingDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                dispatchedBlocks++
+                testDispatcher.dispatch(context, block)
+            }
+        }
+
+        val diagram = (MermaidParser.parse(horizontalKoreanSubgraphFlowchart) as MermaidParseResult.Ready).diagram
+        val portraitLayout = MermaidLayoutEngine.layoutForViewport(diagram, viewportWidthDp = 390f)
+        val lightTheme = MermaidThemePalette.from(GoatTokens.LightColors)
+        val darkTheme = MermaidThemePalette.from(GoatTokens.DarkColors)
+
+        val lightBitmap = renderMermaidBitmapAsync(
+            layout = portraitLayout,
+            theme = lightTheme,
+            longestSidePx = 512,
+            dispatcher = trackingDispatcher,
+        )
+        val darkBitmap = renderMermaidBitmapAsync(
+            layout = portraitLayout,
+            theme = darkTheme,
+            longestSidePx = 512,
+            dispatcher = trackingDispatcher,
+        )
+
+        assertTrue("Expected bitmap export to dispatch onto worker dispatcher", dispatchedBlocks >= 2)
+        assertEquals(lightTheme.background.toArgb(), lightBitmap.getPixel(0, 0))
+        assertEquals(darkTheme.background.toArgb(), darkBitmap.getPixel(0, 0))
+        assertTrue(lightBitmap.height > lightBitmap.width)
+        assertTrue(darkBitmap.height > darkBitmap.width)
     }
 
     private fun rectsOverlap(a: MermaidRect, b: MermaidRect): Boolean =
