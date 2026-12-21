@@ -150,8 +150,9 @@ public final class LibraryTabModel {
         if let explicit = machines.first(where: { $0.id == candidate }) {
             return explicit
         }
-        let connected = machines.filter(Self.isConnected)
-        if let remembered = machines.first(where: { $0.id == lastMachineID }),
+        let connected = machines.filter { Self.isConnected($0) && !Self.isRemoteMachineID($0.id) }
+        if let lastMachineID, !Self.isRemoteMachineID(lastMachineID),
+           let remembered = machines.first(where: { $0.id == lastMachineID }),
            Self.isConnected(remembered) || connected.isEmpty {
             return remembered
         }

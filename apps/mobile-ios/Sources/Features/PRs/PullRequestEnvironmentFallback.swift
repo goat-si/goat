@@ -44,7 +44,8 @@ public enum PullRequestEnvironmentFallback {
         let connectedIDs = Set(environments.filter(\.isConnected).map(\.id))
         guard !connectedIDs.isEmpty else { return nil }
 
-        let repoFull = target.repository.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawRepo = target.repository.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let repoFull = rawRepo.hasSuffix(".git") ? String(rawRepo.dropLast(4)) : rawRepo
         let repoBase = repoFull.split(separator: "/").last.map(String.init) ?? repoFull
         let ownProjectName = projects
             .first(where: { $0.environmentId == target.environmentId && $0.projectId == target.projectId })?
@@ -53,7 +54,8 @@ public enum PullRequestEnvironmentFallback {
         let matchingCopy = projects.first { project in
             guard project.environmentId != target.environmentId,
                   connectedIDs.contains(project.environmentId) else { return false }
-            let name = project.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rawName = project.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let name = rawName.hasSuffix(".git") ? String(rawName.dropLast(4)) : rawName
             if !repoFull.isEmpty && (name == repoFull || name == repoBase) {
                 return true
             }

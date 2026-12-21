@@ -324,6 +324,9 @@ public final class PullRequestsViewModel {
                ),
                fallbackEnv != requestedEnvID {
                 preferences.selectEnvironment(fallbackEnv)
+                // Keep `lastLoadedFiltersDocument` in sync immediately so `PullRequestsView.onChange`
+                // does not schedule a duplicate reload racing this fallback pass.
+                lastLoadedFiltersDocument = preferences.filtersDocument
                 await performLoad(refresh: refresh, scheduledToken: nil, allowOnlineFallback: false)
                 return
             }

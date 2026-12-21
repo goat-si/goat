@@ -155,11 +155,16 @@ struct LibraryBotFilesSectionView: View {
                                     )
                                     if let artifactID = entry.artifactID, let onOpenArtifact {
                                         Button {
+                                            let cachedRecord = ArtifactRecordCache.shared.record(
+                                                machineID: machine.id,
+                                                artifactID: artifactID
+                                            )
                                             onOpenArtifact(
                                                 ArtifactViewerRoute(
                                                     machineID: machine.id,
                                                     machineLabel: machine.name,
-                                                    artifactID: artifactID
+                                                    artifactID: artifactID,
+                                                    record: cachedRecord
                                                 )
                                             )
                                         } label: {
@@ -198,12 +203,14 @@ struct LibraryBotFilesSectionView: View {
                         .font(.caption.weight(selected ? .semibold : .medium))
                         .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
                         .padding(.horizontal, 12)
-                        .frame(minHeight: 32)
+                        .padding(.vertical, 6)
                         .background(selected ? palette.groupedCard.color : palette.card.color)
                         .clipShape(Capsule())
                         .overlay(
                             Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                         )
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)

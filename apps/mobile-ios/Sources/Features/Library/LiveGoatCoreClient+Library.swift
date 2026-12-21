@@ -34,8 +34,39 @@ extension LiveGoatCoreClient: GoatLibraryClientProtocol {
     }
 
     public func loadBotNotes(machineID: String, botID: String) async throws -> BotNotesSnapshot {
-        let resolvedBotID = botID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "main" : botID
-        return try await listBotNotes(environmentID: machineID, botID: resolvedBotID)
+        let explicit = botID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryID = explicit.isEmpty ? resolveMainBotID(for: machineID) : explicit
+        do {
+            return try await listBotNotes(environmentID: machineID, botID: primaryID)
+        } catch {
+            // If no explicit bot ID was supplied and the fallback main ID ("goat") returned not-found
+            // on a legacy host whose main bot is named "main", retry once with "main".
+            let lower = error.localizedDescription.lowercased()
+            if explicit.isEmpty, primaryID == "goat",
+               lower.contains("not found") || lower.contains("botnotfound") || lower.contains("unknown bot") {
+                return try await listBotNotes(environmentID: machineID, botID: "main")
+            }
+            throw error
+        }
+    }
+
+    /// Resolves the host's actual main bot ID (`isMain` profile -> `poolOwner.mainBotID` -> first
+    /// profile -> GOAT 2 default `"goat"`), never blindly sending `"main"` to a GOAT 2 host.
+    internal func resolveMainBotID(for machineID: String) -> String {
+        let botSnap = frames.botSettings.snapshot(for: machineID)
+        if !botSnap.botsByID.isEmpty {
+            let parsed = frames.parsedBotProfiles(environmentID: machineID, botsByID: botSnap.botsByID)
+            if let main = parsed.first(where: \.isMain), !main.id.isEmpty {
+                return main.id
+            }
+            if let first = parsed.first, !first.id.isEmpty {
+                return first.id
+            }
+        }
+        if let poolMain = frames.catalog.poolOwner(for: machineID)?.mainBotID, !poolMain.isEmpty {
+            return poolMain
+        }
+        return "goat"
     }
 
     public func loadBotFiles(machineID: String) async throws -> [LibraryBotFileEntry] {

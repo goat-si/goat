@@ -62,8 +62,10 @@ public final class ForegroundPresenceStore: @unchecked Sendable {
         lock.withLock { current = next }
     }
 
-    /// Updates app lifecycle activity without clobbering the currently tracked `mode` / on-screen conversation
-    /// when returning to active foreground.
+    /// Updates app lifecycle activity without erasing the tracked on-screen conversation (`S1-01`).
+    /// `toClientPresenceState()` gates `activeThreadIDs` on `isAppActive && isVisible`, and
+    /// `ForegroundNotificationPolicy` gates active-conversation matching on `isVisible`, so returning
+    /// from `.inactive` (Notification Center / Control Center / Face ID) preserves the open thread/bot.
     @discardableResult
     public func setAppLifecycle(active: Bool, visible: Bool) -> ForegroundPresenceSnapshot {
         lock.withLock {
@@ -71,9 +73,9 @@ public final class ForegroundPresenceStore: @unchecked Sendable {
                 isAppActive: active,
                 isVisible: visible,
                 mode: current.mode,
-                activeThreadIDs: visible ? current.activeThreadIDs : [],
-                activeBotID: visible ? current.activeBotID : nil,
-                activeEnvironmentID: visible ? current.activeEnvironmentID : nil
+                activeThreadIDs: current.activeThreadIDs,
+                activeBotID: current.activeBotID,
+                activeEnvironmentID: current.activeEnvironmentID
             )
             current = next
             return next
@@ -234,6 +236,7 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private let applyBadgeCount: @Sendable (Int) -> Void
     private var hasWorkspaceSync = false
+    private var pairedHostCount: Int?
     private var onlineHostIDs: Set<String> = []
     private var badgeCountByHostID: [String: Int] = [:]
     private var lastAppliedBadgeCount: Int?
@@ -280,12 +283,25 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
         lock.withLock { aggregateLocked() }
     }
 
+    /// Records the known paired host count (e.g. from persisted machine store) so cold background
+    /// silent-dismiss wakes know whether the device is single-host or multi-host before sockets connect.
+    public func setKnownPairedHostCount(_ count: Int) {
+        lock.withLock {
+            pairedHostCount = max(0, count)
+        }
+    }
+
     /// Reconciles the authoritative online host set and per-host actionable ask counts from the live
     /// workspace snapshot, excluding offline hosts and parent-routed items.
+    ///
+    /// Fails closed (does not wipe OS badge to `0`) while `isLiveWorkspaceLoaded == false` (cold hot-shell
+    /// hydration) or while paired hosts exist but none are online yet (connecting / airplane mode).
+    /// Clears the OS badge to `0` when the live workspace confirms zero paired machines remain.
     @discardableResult
     public func syncWorkspaceHosts(
         machines: [MachineSummary],
-        inboxItems: [InboxDecisionItem]
+        inboxItems: [InboxDecisionItem],
+        isLiveWorkspaceLoaded: Bool = true
     ) -> Int {
         let onlineIDs = Set(
             machines
@@ -298,6 +314,26 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
             countsByHost[item.machineID, default: 0] += 1
         }
         let (aggregate, shouldApply): (Int, Bool) = lock.withLock {
+            pairedHostCount = machines.count
+            // Fail closed on cold hot-shell hydration or before live feeds have loaded.
+            guard isLiveWorkspaceLoaded else {
+                return (aggregateLocked(), false)
+            }
+            // Zero paired machines confirmed by live workspace -> clear OS badge to 0.
+            if machines.isEmpty {
+                hasWorkspaceSync = true
+                onlineHostIDs = []
+                badgeCountByHostID = [:]
+                let changed = lastAppliedBadgeCount != 0
+                lastAppliedBadgeCount = 0
+                return (0, changed)
+            }
+            // Paired hosts exist, but none are connected yet (connecting / offline / airplane mode):
+            // fail closed so pending lock-screen APNs badges are never wiped to 0.
+            if onlineIDs.isEmpty {
+                onlineHostIDs = []
+                return (aggregateLocked(), false)
+            }
             hasWorkspaceSync = true
             onlineHostIDs = onlineIDs
             badgeCountByHostID = countsByHost
@@ -314,7 +350,8 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
 
     /// Applies a single host's `notification_dismissed` badge report without clobbering other connected
     /// online hosts. Returns the resulting aggregate badge count, or `nil` when the update was ignored
-    /// (missing badge or anonymous single-host dismiss in a multi-host session).
+    /// (missing badge, offline/connecting fail-closed state, or pre-sync / anonymous dismiss that could
+    /// clobber a multi-host OS badge to `0`).
     @discardableResult
     public func applyHostDismiss(
         environmentID: String?,
@@ -327,22 +364,41 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
         let decision: (aggregate: Int, shouldApply: Bool)? = lock.withLock {
             if let envID = trimmedEnv, !envID.isEmpty {
                 if hasWorkspaceSync {
+                    // Fail closed if paired hosts exist but none are currently online.
+                    if onlineHostIDs.isEmpty && (pairedHostCount ?? 0) > 0 {
+                        return nil
+                    }
                     // Only update counts for currently connected online hosts; ignore stale offline hosts.
                     if onlineHostIDs.contains(envID) {
                         badgeCountByHostID[envID] = sanitized
                     }
-                } else {
-                    badgeCountByHostID[envID] = sanitized
+                    let total = aggregateLocked()
+                    let changed = lastAppliedBadgeCount != total
+                    lastAppliedBadgeCount = total
+                    return (total, changed)
                 }
-                let total = aggregateLocked()
+
+                // Pre-sync (cold background silent APNs wake before workspace sockets connect):
+                // record this host's count, but NEVER clobber the OS badge to 0 unless explicitly single-host.
+                badgeCountByHostID[envID] = sanitized
+                let total = badgeCountByHostID.values.reduce(0) { $0 + max(0, $1) }
+                if total == 0, (pairedHostCount ?? 2) > 1 {
+                    return nil
+                }
                 let changed = lastAppliedBadgeCount != total
                 lastAppliedBadgeCount = total
                 return (total, changed)
             }
 
             // Anonymous dismiss push (no environmentId): never clobber a multi-host aggregate.
-            let knownHostCount = hasWorkspaceSync ? onlineHostIDs.count : badgeCountByHostID.count
-            guard knownHostCount <= 1 else {
+            let knownHostCount = max(
+                pairedHostCount ?? 0,
+                hasWorkspaceSync ? onlineHostIDs.count : badgeCountByHostID.count
+            )
+            if hasWorkspaceSync && onlineHostIDs.isEmpty && (pairedHostCount ?? 0) > 0 {
+                return nil
+            }
+            guard knownHostCount <= 1, (hasWorkspaceSync || pairedHostCount == 1) else {
                 return nil
             }
             if let soleHost = hasWorkspaceSync ? onlineHostIDs.first : badgeCountByHostID.keys.first {
@@ -364,6 +420,7 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
     public func reset() {
         lock.withLock {
             hasWorkspaceSync = false
+            pairedHostCount = nil
             onlineHostIDs.removeAll()
             badgeCountByHostID.removeAll()
             lastAppliedBadgeCount = nil
@@ -372,6 +429,9 @@ public final class MultiHostBadgeCoordinator: @unchecked Sendable {
 
     private func aggregateLocked() -> Int {
         if hasWorkspaceSync {
+            if onlineHostIDs.isEmpty && (pairedHostCount ?? 0) > 0 {
+                return lastAppliedBadgeCount ?? 0
+            }
             return onlineHostIDs.reduce(0) { $0 + max(0, badgeCountByHostID[$1] ?? 0) }
         }
         return badgeCountByHostID.values.reduce(0) { $0 + max(0, $1) }
@@ -499,6 +559,13 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     public func applicationWillResignActive(_ application: UIApplication) {
         ComposerDraftStore.live.flushIfPending()
         bootstrap.suspensionDriver.handleWillResignActive()
+        let updated = ForegroundPresenceStore.shared.setAppLifecycle(active: false, visible: true)
+        bootstrap.recordPendingPresence(updated.toClientPresenceState())
+    }
+
+    public func applicationDidEnterBackground(_ application: UIApplication) {
+        ComposerDraftStore.live.flushIfPending()
+        bootstrap.suspensionDriver.handleDidEnterBackground()
         let updated = ForegroundPresenceStore.shared.setAppLifecycle(active: false, visible: false)
         bootstrap.recordPendingPresence(updated.toClientPresenceState())
     }

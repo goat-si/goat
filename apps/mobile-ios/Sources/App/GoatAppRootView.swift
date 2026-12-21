@@ -300,6 +300,9 @@ public struct GoatAppRootView: View {
             .onChange(of: workspaceViewModel.inboxItems) { _, _ in
                 syncMultiHostBadge()
             }
+            .onChange(of: workspaceViewModel.loadPhase) { _, _ in
+                syncMultiHostBadge()
+            }
             .onAppear {
                 if let pending = PendingNotificationDeepLinkStore.shared.takePending() {
                     _ = workspaceViewModel.navigator.open(pending)
@@ -355,10 +358,11 @@ public struct GoatAppRootView: View {
     }
 
     private func syncMultiHostBadge() {
-        guard !workspaceViewModel.machines.isEmpty else { return }
+        let isLiveLoaded = (workspaceViewModel.loadPhase == .loaded) && !workspaceViewModel.didHydrateFromHotShell
         _ = MultiHostBadgeCoordinator.shared.syncWorkspaceHosts(
             machines: workspaceViewModel.machines,
-            inboxItems: workspaceViewModel.inboxItems
+            inboxItems: workspaceViewModel.inboxItems,
+            isLiveWorkspaceLoaded: isLiveLoaded
         )
     }
 }

@@ -209,7 +209,7 @@ public final class PullRequestDetailViewModel {
         let stackResult = await stackRes
         let threadsResult = await threadsRes
         let guideResult = await guideRes
-        guard generation == loadGeneration else { return }
+        guard generation == loadGeneration, !Task.isCancelled else { return }
 
         let needsOnlineFallback: Bool = {
             switch detailResult {
@@ -229,10 +229,12 @@ public final class PullRequestDetailViewModel {
                )
            ),
            generation == loadGeneration,
+           !Task.isCancelled,
            applyOnlineFallback(environments: page.environments, projects: page.projects) {
             await performLoadAll(allowOnlineFallback: false)
             return
         }
+        guard generation == loadGeneration, !Task.isCancelled else { return }
 
         switch detailResult {
         case .success(let loaded):

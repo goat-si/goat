@@ -24,7 +24,7 @@ public final class LibraryBotNotesFooterModel {
     public init(
         client: any GoatLibraryClientProtocol,
         machineID: String,
-        botID: String = "main"
+        botID: String = ""
     ) {
         self.client = client
         self.machineID = machineID
@@ -109,7 +109,7 @@ public struct LibraryBotNotesFooterView: View {
         client: any GoatLibraryClientProtocol,
         connected: Bool,
         botName: String = "GOAT Bot",
-        botID: String = "main",
+        botID: String = "",
         onOpenNotes: (() -> Void)? = nil
     ) {
         self.connected = connected

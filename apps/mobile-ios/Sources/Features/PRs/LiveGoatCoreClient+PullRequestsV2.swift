@@ -311,6 +311,19 @@ extension LiveGoatCoreClient {
             _ = lock.withLock { cachedPRListPagesByKey.removeValue(forKey: cacheKey) }
         }
 
+        if targetEnvs.isEmpty && !state.order.isEmpty {
+            return PullRequestListPage(
+                items: [],
+                nextCursor: nil,
+                environments: envOptions,
+                projects: projectOptions,
+                labelFacets: [],
+                authorFacets: [],
+                errors: [],
+                hasProviders: true
+            )
+        }
+
         let envsToQuery = targetEnvs.isEmpty ? [try resolveEnvironmentID(explicit: nil)] : targetEnvs
         var queryPlans: [(panel: PanelTransportContext, projectID: String, projectName: String?, cwd: String)] = []
         var errors: [String] = []

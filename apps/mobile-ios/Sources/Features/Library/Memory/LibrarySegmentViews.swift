@@ -169,6 +169,7 @@ struct LibrarySegmentContent: View {
                         connected: LibraryTabModel.isConnected(machine),
                         onOpenNotes: onOpenNotes
                     )
+                    .id("bot-notes:\(machine.id)")
                 }
             }
         }

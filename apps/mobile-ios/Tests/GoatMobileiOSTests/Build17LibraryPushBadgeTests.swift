@@ -497,6 +497,110 @@ final class Build17LibraryPushBadgeTests: XCTestCase {
         XCTAssertEqual(model.threads.map(\.id), [t2.id])
         XCTAssertNotNil(model.errorMessage)
     }
+
+    // MARK: - R1 C-Gate Regression Tests (P0-1, P0-2, P1-1)
+
+    func testMultiHostBadgeFailsClosedOnColdStartAllOfflinePreSyncAndClearsWhenLastMachineUnpaired() {
+        let recorder = Build17BadgeRecorder()
+        let coordinator = MultiHostBadgeCoordinator { count in
+            recorder.record(count)
+        }
+
+        // 1. Pre-sync cold background silent APNs dismiss (badgeCount=0) with unknown paired count
+        //    must fail closed and NEVER call applyBadgeCount(0).
+        XCTAssertNil(coordinator.applyHostDismiss(environmentID: "host-1", reportedBadgeCount: 0))
+        XCTAssertNil(recorder.last)
+
+        // 2. Cold hot-shell hydration (isLiveWorkspaceLoaded=false) must NEVER wipe OS badge to 0.
+        let connectingHost = MachineSummary(
+            id: "host-1",
+            name: "Host 1",
+            transportLabel: "Pen Relay",
+            status: .connecting,
+            activeThreadCount: 1
+        )
+        _ = coordinator.syncWorkspaceHosts(machines: [connectingHost], inboxItems: [], isLiveWorkspaceLoaded: false)
+        XCTAssertNil(recorder.last)
+
+        // 3. Live workspace with paired hosts all offline/connecting must fail closed (no 0 wipe).
+        _ = coordinator.syncWorkspaceHosts(machines: [connectingHost], inboxItems: [], isLiveWorkspaceLoaded: true)
+        XCTAssertNil(recorder.last)
+
+        // 4. Online sync applies real count (2), then all hosts go offline -> fail closed (badge stays 2).
+        let onlineHost = MachineSummary(
+            id: "host-1",
+            name: "Host 1",
+            transportLabel: "Direct LAN",
+            status: .online,
+            activeThreadCount: 2
+        )
+        let asks = [
+            InboxDecisionItem(id: "a1", threadID: "t1", kind: .approval, title: "A1", summary: "", requiresBiometricApproval: false, machineID: "host-1"),
+            InboxDecisionItem(id: "a2", threadID: "t2", kind: .approval, title: "A2", summary: "", requiresBiometricApproval: false, machineID: "host-1"),
+        ]
+        XCTAssertEqual(coordinator.syncWorkspaceHosts(machines: [onlineHost], inboxItems: asks, isLiveWorkspaceLoaded: true), 2)
+        XCTAssertEqual(recorder.last, 2)
+
+        _ = coordinator.syncWorkspaceHosts(machines: [connectingHost], inboxItems: [], isLiveWorkspaceLoaded: true)
+        XCTAssertEqual(recorder.last, 2, "Going offline must not clobber existing OS badge to 0")
+
+        // 5. Unpairing the last machine (live workspace confirms machines == []) cleanly clears badge to 0.
+        XCTAssertEqual(coordinator.syncWorkspaceHosts(machines: [], inboxItems: [], isLiveWorkspaceLoaded: true), 0)
+        XCTAssertEqual(recorder.last, 0)
+
+        // 6. Single-host cold start explicitly knowing pairedHostCount == 1 may apply 0.
+        let singleHostRecorder = Build17BadgeRecorder()
+        let singleCoordinator = MultiHostBadgeCoordinator { singleHostRecorder.record($0) }
+        singleCoordinator.setKnownPairedHostCount(1)
+        XCTAssertEqual(singleCoordinator.applyHostDismiss(environmentID: "host-only", reportedBadgeCount: 0), 0)
+        XCTAssertEqual(singleHostRecorder.last, 0)
+    }
+
+    func testForegroundPresenceStorePreservesActiveConversationAcrossResignAndBecomeActive() {
+        let store = ForegroundPresenceStore()
+        let scopedThread = HostScopedThreadID.format(environmentID: "env-studio", threadID: "bot-session-1")
+        store.update(
+            ForegroundPresenceSnapshot(
+                isAppActive: true,
+                isVisible: true,
+                mode: "bots",
+                activeThreadIDs: [scopedThread],
+                activeBotID: "goat",
+                activeEnvironmentID: "env-studio"
+            )
+        )
+
+        // Resign active (Notification Center / Control Center / Face ID): inactive but still visible.
+        let inactive = store.setAppLifecycle(active: false, visible: true)
+        XCTAssertFalse(inactive.isAppActive)
+        XCTAssertTrue(inactive.isVisible)
+        XCTAssertEqual(inactive.activeThreadIDs, [scopedThread])
+        XCTAssertEqual(inactive.toClientPresenceState().activeThreadIDs, [], "Inactive presence must not claim focused activeThreadIDs")
+
+        // Background: not visible, yet retains route until root view clears or returns foreground.
+        let background = store.setAppLifecycle(active: false, visible: false)
+        XCTAssertFalse(background.isVisible)
+        XCTAssertEqual(background.toClientPresenceState().activeThreadIDs, [])
+
+        // Returning active immediately restores the open conversation's activeThreadIDs!
+        let restored = store.setAppLifecycle(active: true, visible: true)
+        XCTAssertEqual(restored.activeThreadIDs, [scopedThread])
+        XCTAssertEqual(restored.activeBotID, "goat")
+        XCTAssertEqual(restored.toClientPresenceState().activeThreadIDs, [scopedThread])
+    }
+
+    func testLibraryBotNotesFooterDefaultsToEmptyBotIDForHostMainBotResolution() async {
+        let client = Build17StubLibraryClient(
+            botNotes: BotNotesSnapshot(revision: "r1", notes: [BotNoteEntry(index: 0, text: "Use Korean")]),
+            botFiles: [],
+            archivedThreads: []
+        )
+        let model = LibraryBotNotesFooterModel(client: client, machineID: "env-studio")
+        XCTAssertEqual(model.botID, "", "Empty botID lets live client resolve the host's real main bot ID (e.g. 'goat') instead of hardcoding 'main'")
+        await model.load(connected: true)
+        let requested = await client.lastRequestedBotNotesBotID
+        XCTAssertEqual(requested, "")
+    }
 }
 
 // MARK: - Test Doubles
@@ -542,6 +646,7 @@ private actor Build17StubLibraryClient: GoatLibraryClientProtocol {
     private let botFiles: [LibraryBotFileEntry]
     private var archived: [ThreadSummary]
     private(set) var deletedThreadIDs: [String] = []
+    private(set) var lastRequestedBotNotesBotID: String?
     private var deleteError: (any Error)?
 
     init(botNotes: BotNotesSnapshot, botFiles: [LibraryBotFileEntry], archivedThreads: [ThreadSummary]) {
@@ -558,7 +663,10 @@ private actor Build17StubLibraryClient: GoatLibraryClientProtocol {
     func readHostMemoryFile(machineID: String, path: String) async throws -> HostMemoryFileDocument {
         throw HostMemoryLocalError.readUnavailable
     }
-    func loadBotNotes(machineID: String, botID: String) async throws -> BotNotesSnapshot { botNotes }
+    func loadBotNotes(machineID: String, botID: String) async throws -> BotNotesSnapshot {
+        lastRequestedBotNotesBotID = botID
+        return botNotes
+    }
     func loadBotFiles(machineID: String) async throws -> [LibraryBotFileEntry] { botFiles }
     func loadArchivedThreads(machineID: String) async -> [ThreadSummary] { archived }
     func deleteArchivedThread(machineID: String, threadID: String) async throws {

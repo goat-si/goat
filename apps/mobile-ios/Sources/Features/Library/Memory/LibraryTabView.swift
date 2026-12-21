@@ -117,6 +117,16 @@ public struct LibraryTabView: View {
             }
             segmentedControl
             pathRow(machine: machine)
+            if let current = machine,
+               !LibraryTabModel.isConnected(current),
+               let fallback = model.onlineFallbackMachine(
+                   in: machines,
+                   current: current,
+                   threads: workspace.untrackedThreads
+               ),
+               fallback.id != current.id {
+                onlineFallbackBanner(offline: current, online: fallback)
+            }
             LibrarySegmentContent(
                 segment: segment,
                 machine: contentMachine,
@@ -277,6 +287,46 @@ public struct LibraryTabView: View {
                 }
             }
         }
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private func onlineFallbackBanner(offline: MachineSummary, online: MachineSummary) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.iconMuted.color)
+                .accessibilityHidden(true)
+            Text("\(offline.name) is offline")
+                .font(.footnote)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Button {
+                let shared = LibrarySharedSelection(workspace: workspace)
+                model.chooseMachine(online.id, sharedID: shared.id, revision: shared.revision)
+            } label: {
+                Text("Switch to \(online.name)")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(palette.groupedCard.color)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Switch to online machine \(online.name)")
+            .accessibilityIdentifier("library-online-fallback-button")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .librarySurface(palette, radius: 14)
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.bottom, 10)
     }
