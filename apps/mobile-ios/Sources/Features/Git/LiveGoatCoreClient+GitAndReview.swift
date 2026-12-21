@@ -58,7 +58,11 @@ extension LiveGoatCoreClient {
         let parsedEnv = HostScopedThreadID.environmentID(from: thread.threadId)
         let panel = try resolvePanelTransport(for: explicitEnv.isEmpty ? parsedEnv : explicitEnv)
         let rawThreadID = HostScopedThreadID.rawThreadID(from: thread.threadId)
-        let meta = frames.threadCardMetadata(environmentID: panel.logicalEnvironmentID, rawThreadID: rawThreadID)
+        let meta = frames.threadCardMetadata(
+            environmentID: panel.transportEnvironmentID,
+            rawThreadID: rawThreadID,
+            remoteMachineNodeID: panel.remoteMachine?.nodeID
+        )
         let cwd: String = {
             if let root = meta?.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
                !root.isEmpty, root != "." {
@@ -557,7 +561,11 @@ extension LiveGoatCoreClient {
         rawThreadID: String,
         fallbackCwd: String
     ) -> ThreadGitStatusSnapshot {
-        let meta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
+        let meta = frames.threadCardMetadata(
+            environmentID: transportEnvID,
+            rawThreadID: rawThreadID,
+            remoteMachineNodeID: envID != transportEnvID ? envID : nil
+        )
         let workingTree = gs["workingTree"] as? [String: Any]
         let rawFiles = (workingTree?["files"] as? [[String: Any]])
             ?? (gs["workingTreeFiles"] as? [[String: Any]])

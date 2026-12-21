@@ -268,7 +268,12 @@ actor LiveCloudAccountClient: CloudAccountClient {
     func loadSnapshot() async throws -> CloudAccountSnapshot {
         let (_, vault, service) = try await context()
         if session == nil, let raw = try vault.readMobileSecret(key: Self.sessionKey) {
-            session = try JSONDecoder().decode(MobileSession.self, from: Data(raw.utf8))
+            let decoded = try JSONDecoder().decode(MobileSession.self, from: Data(raw.utf8))
+            session = decoded
+            CloudAuthSessionNotification.postSessionUpdated(
+                accountID: decoded.accountId,
+                entitlement: decoded.entitlement
+            )
         }
         if let pending, Self.now >= cloudApprovalDeadlineMs(pending) { self.pending = nil }
         if room == nil, let session, session.roomKey != nil { try? join(session, service) }

@@ -272,9 +272,17 @@ extension LiveGoatCoreClient {
     }
 
     public func loadThreadChrome(threadID: String) async throws -> ThreadChromeSnapshot {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let summary = try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: nil)
-        let meta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let envID = route.transportEnvID
+        let logicalEnvID = route.logicalEnvID
+        let rawThreadID = route.rawThreadID
+        let isRemote = route.remoteMachine != nil
+        let summary = try await fetchThreadSummary(environmentID: logicalEnvID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: nil)
+        let meta = frames.threadCardMetadata(
+            environmentID: envID,
+            rawThreadID: rawThreadID,
+            remoteMachineNodeID: route.remoteMachine?.nodeID
+        )
         let resolvedProjectID = meta?.projectID ?? (summary.projectID.isEmpty ? nil : summary.projectID)
         let workspaceAvailable = (meta?.workspaceRoot ?? summary.projectWorkspaceRoot) != nil
         let sideChatRole: ThreadSideChatRole
@@ -283,8 +291,20 @@ extension LiveGoatCoreClient {
         } else {
             sideChatRole = .mainThread(canOpen: false)
         }
+        let mergeBackTarget: ThreadMergeBackTarget? = {
+            guard !isRemote,
+                  summary.lineageRelationship == "fork",
+                  let parentID = summary.lineageParentThreadID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !parentID.isEmpty,
+                  summary.runState != .running,
+                  summary.runState != .needsApproval,
+                  frames.botSettings.runtimeStore.activeRunID(environmentID: logicalEnvID, rawThreadID: rawThreadID) == nil else {
+                return nil
+            }
+            return ThreadMergeBackTarget(targetThreadID: parentID, runID: nil)
+        }()
         return ThreadChromeSnapshot(
-            threadID: HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID),
+            threadID: HostScopedThreadID.format(environmentID: logicalEnvID, threadID: rawThreadID),
             projectId: resolvedProjectID,
             isDraft: false,
             hasThread: true,
@@ -293,6 +313,9 @@ extension LiveGoatCoreClient {
             canOpenFiles: workspaceAvailable,
             canOpenTerminal: workspaceAvailable,
             canOperateTerminal: workspaceAvailable,
+            mergeBackAvailable: mergeBackTarget != nil,
+            mergeBackTarget: mergeBackTarget,
+            isRemoteMachineThread: isRemote,
             sideChat: sideChatRole
         )
     }

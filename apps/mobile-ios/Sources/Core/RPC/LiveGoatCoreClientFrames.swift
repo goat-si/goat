@@ -295,11 +295,6 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         lock.withLock { threadRequestTargetsByID[requestID] }
     }
 
-    func threadCardMetadata(environmentID: String, rawThreadID: String) -> LiveThreadCardMetadata? {
-        let scoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
-        return lock.withLock { cardsByEnv[environmentID]?[scoped]?.metadata }
-    }
-
     func liveCardMetadataByRawID(environmentID: String) -> [String: LiveThreadCardMetadata] {
         lock.withLock {
             var out: [String: LiveThreadCardMetadata] = [:]
@@ -316,7 +311,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     /// Deterministic card precedence for relayed-vs-direct & multi-hub deduplication:
     /// direct paired host ALWAYS beats relayed copy; among relayed copies prefer higher appliedSeq,
     /// then newer updatedMs, then lexicographically smallest transport environment ID.
-    private static func shouldPreferCard(_ lhs: CardEntry, over rhs: CardEntry) -> Bool {
+    static func shouldPreferCard(_ lhs: CardEntry, over rhs: CardEntry) -> Bool {
         if lhs.isDirect != rhs.isDirect { return lhs.isDirect }
         if lhs.appliedSeq != rhs.appliedSeq { return lhs.appliedSeq > rhs.appliedSeq }
         if lhs.updatedMs != rhs.updatedMs { return lhs.updatedMs > rhs.updatedMs }

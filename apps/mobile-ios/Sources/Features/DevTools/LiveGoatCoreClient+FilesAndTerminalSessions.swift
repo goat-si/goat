@@ -274,13 +274,38 @@ extension LiveGoatCoreClient {
             scopedOrRawThreadID: threadID
         )
         let envID = target.transportEnvironmentID
-        let meta = frames.threadCardMetadata(environmentID: envID, rawThreadID: target.fullThreadID)
-            ?? frames.threadCardMetadata(environmentID: envID, rawThreadID: target.wireThreadID)
-        guard let script = frames.botSettings.runtimeStore.projectScript(
+        let remoteNodeID = target.remoteMachine?.nodeID
+        let meta = frames.threadCardMetadata(
             environmentID: envID,
-            projectID: meta?.projectID,
-            scriptID: scriptID
-        ) else {
+            rawThreadID: target.wireThreadID,
+            remoteMachineNodeID: remoteNodeID
+        )
+        let resolvedScript: LiveProjectScriptRecord? = {
+            if let remoteNodeID {
+                if let remoteMatch = frames.botSettings.runtimeStore.projectScript(
+                    environmentID: remoteNodeID,
+                    projectID: meta?.projectID,
+                    scriptID: scriptID
+                ) {
+                    return remoteMatch
+                }
+                if let canonicalRemoteEnv = frames.catalog.transportEnvironmentID(forLocalNodeID: remoteNodeID),
+                   canonicalRemoteEnv != remoteNodeID {
+                    return frames.botSettings.runtimeStore.projectScript(
+                        environmentID: canonicalRemoteEnv,
+                        projectID: meta?.projectID,
+                        scriptID: scriptID
+                    )
+                }
+                return nil
+            }
+            return frames.botSettings.runtimeStore.projectScript(
+                environmentID: envID,
+                projectID: meta?.projectID,
+                scriptID: scriptID
+            )
+        }()
+        guard let script = resolvedScript else {
             throw GoatCoreError.rpcFailure(message: "Project script '\(scriptID)' is not configured on this computer.")
         }
         var payload: [String: Any] = [
@@ -386,9 +411,13 @@ extension LiveGoatCoreClient {
             } else {
                 canonicalThreadID = rawID
             }
-            let meta = frames.threadCardMetadata(environmentID: transportEnvID, rawThreadID: rawID)
-                ?? frames.threadCardMetadata(environmentID: envID, rawThreadID: rawID)
-            let projRoot = thread.projectID.isEmpty ? nil : projectsByEnv[transportEnvID]?[thread.projectID]
+            let meta = frames.threadCardMetadata(
+                environmentID: transportEnvID,
+                rawThreadID: rawID,
+                remoteMachineNodeID: remoteNodeID ?? (envID != transportEnvID ? envID : nil)
+            )
+            let projRoot = (thread.projectID.isEmpty ? nil : projectsByEnv[transportEnvID]?[thread.projectID])
+                ?? thread.projectWorkspaceRoot
             return TerminalLauncherThreadInfo(
                 threadId: canonicalThreadID,
                 environmentId: transportEnvID,

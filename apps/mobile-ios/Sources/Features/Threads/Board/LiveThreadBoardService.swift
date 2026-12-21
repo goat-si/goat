@@ -17,13 +17,28 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         self.projector = projector
     }
 
+    private static func encodeBoardPayload(
+        _ payload: [String: Any],
+        remoteMachine: RemoteMachineWireTarget?
+    ) -> String {
+        var wire = payload
+        if let remoteMachine {
+            wire["machine"] = remoteMachine.wireObject
+        }
+        return LiveGoatCoreClientProjections.encodeJSON(wire)
+    }
+
     public func fetchBoard(threadID: String) async throws -> ThreadBoardSnapshot {
         let live = try await mobileLiveClient(client)
-        let (envID, rawThreadID) = try live.resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let route = try live.resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let envID = route.transportEnvID
+        let logicalEnvID = route.logicalEnvID
+        let rawThreadID = route.rawThreadID
+        let remoteMachine = route.remoteMachine
 
-        let listParams = LiveGoatCoreClientProjections.encodeJSON([
+        let listParams = Self.encodeBoardPayload([
             "action": ["action": "list_for_thread", "threadId": rawThreadID],
-        ])
+        ], remoteMachine: remoteMachine)
         let listRaw = try await live.performCanonicalRPC(
             environmentID: envID, method: "board_action", paramsJSON: listParams, clientRequestID: UUID().uuidString
         )
@@ -33,15 +48,19 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         let listedBoards = (listResultObj["boards"] as? [[String: Any]]) ?? []
         let summaryObj = listedBoards.first?["summary"] as? [String: Any]
         let discoveredBoardID = (summaryObj?["boardId"] as? String)
-            ?? live.frames.botSettings.boardEvents.cachedBoardID(environmentID: envID, rawThreadID: rawThreadID)
+            ?? live.frames.botSettings.boardEvents.cachedBoardID(environmentID: logicalEnvID, rawThreadID: rawThreadID)
             ?? "brd_\(rawThreadID)"
 
         live.frames.botSettings.boardEvents.recordBoardMapping(
-            environmentID: envID, boardID: discoveredBoardID, rawThreadID: rawThreadID
+            environmentID: envID,
+            boardID: discoveredBoardID,
+            rawThreadID: rawThreadID,
+            logicalEnvironmentID: logicalEnvID,
+            remoteMachine: remoteMachine
         )
         wireBoardBrokerLifecycleCallbacks(live: live)
 
-        let subParams = LiveGoatCoreClientProjections.encodeJSON(["boardId": discoveredBoardID, "v2": true])
+        let subParams = Self.encodeBoardPayload(["boardId": discoveredBoardID, "v2": true], remoteMachine: remoteMachine)
         let subRaw: String?
         do {
             subRaw = try await live.performCanonicalRPC(
@@ -62,6 +81,8 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             live: live,
             projector: projector,
             environmentID: envID,
+            logicalEnvironmentID: logicalEnvID,
+            remoteMachine: remoteMachine,
             boardID: discoveredBoardID,
             threadID: threadID,
             fallbackTitle: fallbackTitle,
@@ -81,13 +102,19 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         broker.setLifecycleCallbacks(
             onResyncNeeded: { [weak live, weak self] envID, boardID in
                 guard let live else { return }
+                let boardRoute = live.frames.botSettings.boardEvents.boardRoute(forBoardID: boardID)
+                let transportEnvID = boardRoute?.transportEnvironmentID ?? envID
+                let logicalEnvID = boardRoute?.logicalEnvironmentID ?? envID
+                let remoteMachine = boardRoute?.remoteMachine
                 Task.detached(priority: .userInitiated) {
-                    let existing = live.frames.botSettings.boardEvents.cachedSnapshot(environmentID: envID, boardID: boardID)
+                    let existing = live.frames.botSettings.boardEvents.cachedSnapshot(environmentID: transportEnvID, boardID: boardID)
                     do {
                         let refreshed = try await Self.loadFullBoardSnapshotStatic(
                             live: live,
                             projector: projector,
-                            environmentID: envID,
+                            environmentID: transportEnvID,
+                            logicalEnvironmentID: logicalEnvID,
+                            remoteMachine: remoteMachine,
                             boardID: boardID,
                             threadID: existing?.threadID ?? "",
                             fallbackTitle: existing?.title ?? "Thread board"
@@ -95,16 +122,16 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
                         if let scope = refreshed.scope {
                             self?.scopeLock.withLock { self?.scopeByBoardID[boardID] = scope }
                         }
-                        live.frames.botSettings.boardEvents.recordSnapshot(environmentID: envID, snapshot: refreshed.snapshot)
+                        live.frames.botSettings.boardEvents.recordSnapshot(environmentID: transportEnvID, snapshot: refreshed.snapshot)
                         var subPayload: [String: Any] = ["boardId": boardID, "v2": true]
                         if let epoch = refreshed.epoch, !epoch.isEmpty {
                             subPayload["epoch"] = epoch
                             subPayload["afterSeq"] = refreshed.snapshot.highWaterSeq
                         }
                         _ = try await live.performCanonicalRPC(
-                            environmentID: envID,
+                            environmentID: transportEnvID,
                             method: "subscribe_board",
-                            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(subPayload),
+                            paramsJSON: Self.encodeBoardPayload(subPayload, remoteMachine: remoteMachine),
                             clientRequestID: nil
                         )
                     } catch is CancellationError {
@@ -123,12 +150,15 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
                     }
                 }
                 guard let live else { return }
+                let boardRoute = live.frames.botSettings.boardEvents.boardRoute(forBoardID: boardID)
+                let transportEnvID = boardRoute?.transportEnvironmentID ?? envID
+                let remoteMachine = boardRoute?.remoteMachine
                 Task.detached(priority: .utility) {
                     do {
                         _ = try await live.performCanonicalRPC(
-                            environmentID: envID,
+                            environmentID: transportEnvID,
                             method: "unsubscribe_board",
-                            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["boardId": boardID]),
+                            paramsJSON: Self.encodeBoardPayload(["boardId": boardID], remoteMachine: remoteMachine),
                             clientRequestID: nil
                         )
                     } catch is CancellationError {
@@ -145,6 +175,8 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         live: LiveGoatCoreClient,
         projector: RustThreadBoardProjectorBridge,
         environmentID envID: String,
+        logicalEnvironmentID: String? = nil,
+        remoteMachine: RemoteMachineWireTarget? = nil,
         boardID discoveredBoardID: String,
         threadID: String,
         fallbackTitle: String,
@@ -159,9 +191,9 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
 
         let membersRaw = try await live.performCanonicalRPC(
             environmentID: envID, method: "board_action",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
+            paramsJSON: Self.encodeBoardPayload([
                 "action": ["action": "members", "input": ["boardId": discoveredBoardID]],
-            ]),
+            ], remoteMachine: remoteMachine),
             clientRequestID: UUID().uuidString
         )
         guard let membersObj = unwrapResult(membersRaw) else {
@@ -169,9 +201,9 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         }
         let readRaw = try await live.performCanonicalRPC(
             environmentID: envID, method: "board_action",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
+            paramsJSON: Self.encodeBoardPayload([
                 "action": ["action": "read", "input": ["boardId": discoveredBoardID]],
-            ]),
+            ], remoteMachine: remoteMachine),
             clientRequestID: UUID().uuidString
         )
         guard let readObj = unwrapResult(readRaw) else {
@@ -179,9 +211,9 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         }
         let planRaw = try await live.performCanonicalRPC(
             environmentID: envID, method: "board_action",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
+            paramsJSON: Self.encodeBoardPayload([
                 "action": ["action": "plan_read", "input": ["boardId": discoveredBoardID]],
-            ]),
+            ], remoteMachine: remoteMachine),
             clientRequestID: UUID().uuidString
         )
         guard let planResultObj = unwrapResult(planRaw) else {
@@ -190,11 +222,12 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
 
         let boardEpoch = (readObj["epoch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             .nilIfEmpty
+        let machineID = logicalEnvironmentID ?? remoteMachine?.nodeID ?? envID
         let scope = boardEpoch.map {
             ThreadBoardProjectorScope(
                 accountGeneration: 1,
                 environmentID: envID,
-                machineID: envID,
+                machineID: machineID,
                 boardID: discoveredBoardID,
                 epoch: $0
             )
@@ -272,7 +305,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         clientRequestID: String
     ) async throws -> ThreadBoardPost {
         let live = try await mobileLiveClient(client)
-        guard let envID = live.frames.botSettings.boardEvents.environmentID(forBoardID: boardID) else {
+        guard let boardRoute = live.frames.botSettings.boardEvents.boardRoute(forBoardID: boardID) else {
             throw GoatCoreError.rpcFailure(message: "Board '\(boardID)' is not bound to an active host; reload the board first.")
         }
         let wireKind: String = switch draft.kind {
@@ -297,9 +330,9 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             input["broadcast"] = true
         }
         let raw = try await live.performCanonicalRPC(
-            environmentID: envID,
+            environmentID: boardRoute.transportEnvironmentID,
             method: "board_action",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["action": ["action": "post", "input": input]]),
+            paramsJSON: Self.encodeBoardPayload(["action": ["action": "post", "input": input]], remoteMachine: boardRoute.remoteMachine),
             clientRequestID: clientRequestID
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
@@ -323,19 +356,19 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
 
     public func resolvePost(boardID: String, postID: String) async throws -> ThreadBoardPost {
         let live = try await mobileLiveClient(client)
-        guard let envID = live.frames.botSettings.boardEvents.environmentID(forBoardID: boardID) else {
+        guard let boardRoute = live.frames.botSettings.boardEvents.boardRoute(forBoardID: boardID) else {
             throw GoatCoreError.rpcFailure(message: "Board '\(boardID)' is not bound to an active host; reload the board first.")
         }
         _ = try await live.performCanonicalRPC(
-            environmentID: envID,
+            environmentID: boardRoute.transportEnvironmentID,
             method: "board_action",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON([
+            paramsJSON: Self.encodeBoardPayload([
                 "action": ["action": "ack", "input": ["boardId": boardID, "eventId": postID, "state": "resolved"]],
-            ]),
+            ], remoteMachine: boardRoute.remoteMachine),
             clientRequestID: UUID().uuidString
         )
         if let existing = live.frames.botSettings.boardEvents
-            .cachedSnapshot(environmentID: envID, boardID: boardID)?
+            .cachedSnapshot(environmentID: boardRoute.transportEnvironmentID, boardID: boardID)?
             .posts.first(where: { $0.id == postID }) {
             return existing.resolving()
         }

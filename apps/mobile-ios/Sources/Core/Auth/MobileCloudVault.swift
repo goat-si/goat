@@ -27,22 +27,26 @@ enum CloudRoomNetworkState: String, CaseIterable, Equatable, Sendable {
 /// Device-lock errors (`errSecInteractionNotAllowed`) and other OS failures always fail closed.
 final class MobileCloudKeychainStorage: @unchecked Sendable {
     static let defaultService = "si.goat.native.mobile-cloud.v1"
+    private static let signedMobileSessionKey = "signed-mobile-session"
 
     let accessGroup: String?
     let service: String
     private let backend: any KeychainStorageBackend
+    private let notificationCenter: NotificationCenter
     private let lock = NSLock()
     private var usedDefaultAccessGroupFallback = false
 
     init(
         group: String?,
         service: String = MobileCloudKeychainStorage.defaultService,
-        backend: any KeychainStorageBackend = SecurityFrameworkKeychainBackend()
+        backend: any KeychainStorageBackend = SecurityFrameworkKeychainBackend(),
+        notificationCenter: NotificationCenter = .default
     ) {
         let trimmed = group?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.accessGroup = (trimmed?.isEmpty == false) ? trimmed : nil
         self.service = service
         self.backend = backend
+        self.notificationCenter = notificationCenter
     }
 
     var isUsingDefaultAccessGroupFallback: Bool {
@@ -123,6 +127,9 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
         try writeWithFallback(operation: "write", accepted: [errSecSuccess]) { group in
             backend.upsert(writeItem(key: key, data: data, accessGroup: group))
         }
+        if key == Self.signedMobileSessionKey {
+            CloudAuthSessionNotification.postFromEncodedSessionJSON(value, center: notificationCenter)
+        }
     }
 
     func addSecretIfAbsent(key: String, valueData: Data) throws {
@@ -146,6 +153,9 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             try throwForStatus(status, operation: "delete")
             return
+        }
+        if key == Self.signedMobileSessionKey {
+            CloudAuthSessionNotification.postSessionCleared(center: notificationCenter)
         }
     }
 }
