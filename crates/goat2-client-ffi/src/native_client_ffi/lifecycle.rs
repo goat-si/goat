@@ -102,6 +102,9 @@ impl MegazordInner {
             let shell_prep = self.shell_cache.begin_resign();
             (epoch, conv_prep, shell_prep)
         };
+        self.shell_cache
+            .shell_write_queue()
+            .notify_lifecycle_changed();
 
         // Call into `goat2-client-cache` and Supervisor completely outside `self.lifecycle` so a
         // blocked SQLite open/reopen or re-entrant listener can NEVER stall `background_time_expiring`.
@@ -129,32 +132,100 @@ impl MegazordInner {
         let start = Instant::now();
         let wait_deadline =
             start + Duration::from_millis(deadline_ms.saturating_add(QUIESCE_WAIT_OVERHEAD_MS));
-        // Before pausing writes and clearing queued jobs, give already-enqueued async
-        // `shell_write_queue` mutations a bounded chance to flush durably within `deadline_ms`.
-        // Emergency `deadline_ms == 0` (`background_time_expiring`) skips this flush completely.
-        if deadline_ms > 0 && self.cache_writes_enabled.load(Ordering::Acquire) {
-            let flush_deadline = start + Duration::from_millis(deadline_ms);
+        // Snapshot the current lifecycle epoch BEFORE flushing `shell_write_queue` so a concurrent
+        // `resume_writes` / `shutdown` / `background_time_expiring` can wake the flush immediately
+        // and supersede this quiesce without epoch inversion. Cap pre-quiesce flush to `deadline_ms / 2`
+        // so dual-pool SQLite drains and WAL checkpoints always retain at least half the budget.
+        let (pre_epoch, should_flush) = {
+            let _life = self
+                .lifecycle
+                .lock()
+                .map_err(|_| FfiNativeClientError::Poisoned)?;
+            let pre = self.lifecycle_epoch.load(Ordering::SeqCst);
+            let flush = deadline_ms > 0
+                && !self.shutdown_started.load(Ordering::SeqCst)
+                && self.cache_writes_enabled.load(Ordering::Acquire);
+            (pre, flush)
+        };
+        if should_flush {
+            let flush_budget_ms = (deadline_ms / 2).max(1);
+            let flush_deadline = start + Duration::from_millis(flush_budget_ms);
             let _ = self
                 .shell_cache
                 .shell_write_queue()
-                .wait_drained_until(flush_deadline);
+                .wait_drained_until_while(flush_deadline, || {
+                    self.is_epoch_current(pre_epoch) && !self.shutdown_started.load(Ordering::SeqCst)
+                });
         }
         let remaining_deadline_ms = (start + Duration::from_millis(deadline_ms))
             .saturating_duration_since(Instant::now())
             .as_millis()
             .try_into()
             .unwrap_or(u64::MAX);
-        let (epoch, conv_prep, shell_prep) = {
+        let prep_or_superseded = {
             let _life = self
                 .lifecycle
                 .lock()
                 .map_err(|_| FfiNativeClientError::Poisoned)?;
-            let epoch = self.lifecycle_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-            self.cache_writes_enabled.store(false, Ordering::SeqCst);
-            let conv_prep = self.conversation_cache.begin_background_quiesce();
-            let shell_prep = self.shell_cache.begin_background_quiesce();
-            (epoch, conv_prep, shell_prep)
+            if should_flush
+                && (!self.is_epoch_current(pre_epoch)
+                    || self.shutdown_started.load(Ordering::SeqCst))
+            {
+                None
+            } else {
+                let epoch = self.lifecycle_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                self.cache_writes_enabled.store(false, Ordering::SeqCst);
+                let conv_prep = self.conversation_cache.begin_background_quiesce();
+                let shell_prep = self.shell_cache.begin_background_quiesce();
+                Some((epoch, conv_prep, shell_prep))
+            }
         };
+        let Some((epoch, conv_prep, shell_prep)) = prep_or_superseded else {
+            // Superseded by a newer lifecycle transition (e.g. `resume_writes` or `shutdown`)
+            // while draining `shell_write_queue`: do NOT bump epoch or clobber active state.
+            let conv_gen = self.conversation_cache.generation();
+            let shell_gen = self.shell_cache.generation();
+            let conv_report = CacheQuiesceReport {
+                outcome: CacheQuiesceOutcome::Stale,
+                generation: conv_gen,
+                phase: self.conversation_cache.phase(),
+                drained_writes: 0,
+                cancelled_writes: 0,
+                interrupted_reads: 0,
+                deadline_expired: false,
+                checkpoint: None,
+                resumed_during_drain: true,
+                open_connections_after: self.conversation_cache.open_connection_count(),
+                active_transactions_after: self.conversation_cache.active_transaction_count(),
+                close_failures: 0,
+                elapsed_micros: start.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
+            };
+            let shell_report = CacheQuiesceReport {
+                outcome: CacheQuiesceOutcome::Stale,
+                generation: shell_gen,
+                phase: self.shell_cache.phase(),
+                drained_writes: 0,
+                cancelled_writes: 0,
+                interrupted_reads: 0,
+                deadline_expired: false,
+                checkpoint: None,
+                resumed_during_drain: true,
+                open_connections_after: self.shell_cache.open_connection_count(),
+                active_transactions_after: self.shell_cache.active_transaction_count(),
+                close_failures: 0,
+                elapsed_micros: start.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
+            };
+            return Ok(self.build_quiesce_report(
+                Some(pre_epoch),
+                conv_report,
+                false,
+                shell_report,
+                false,
+            ));
+        };
+        self.shell_cache
+            .shell_write_queue()
+            .notify_lifecycle_changed();
         self.run_dual_quiesce(
             epoch,
             conv_prep,
@@ -183,6 +254,9 @@ impl MegazordInner {
             let shell_prep = self.shell_cache.begin_background_quiesce();
             (epoch, conv_prep, shell_prep)
         };
+        self.shell_cache
+            .shell_write_queue()
+            .notify_lifecycle_changed();
         self.run_dual_quiesce(epoch, conv_prep, shell_prep, 0, wait_deadline, now_ms)
     }
 
@@ -419,6 +493,9 @@ impl MegazordInner {
             self.cache_writes_enabled.store(true, Ordering::SeqCst);
             (epoch, conv_prep, shell_prep)
         };
+        self.shell_cache
+            .shell_write_queue()
+            .notify_lifecycle_changed();
 
         // Call into `goat2-client-cache`, Pen failback, Supervisor, Workspace, and flush dirty
         // shell cards completely outside `self.lifecycle` for blocking/callback steps, while
@@ -455,8 +532,15 @@ impl MegazordInner {
             let _ = self.thread_session.set_active_surface(surface);
         }
         if still_valid() {
-            // Flush any dirty shell cards accumulated while backgrounded now that both pools resumed.
-            let _ = self.flush_dirty_shell_cards_internal();
+            // Offload any dirty shell cards accumulated while backgrounded via `db_worker` so
+            // foreground resume never stalls the OS lifecycle thread behind `shell_write_queue`.
+            let has_dirty = self
+                .lock_runtime()
+                .map(|g| !g.dirty_shell_cards.is_empty())
+                .unwrap_or(false);
+            if has_dirty {
+                self.db_worker.enqueue_flush_dirty_cards(&self.self_weak);
+            }
         }
 
         Ok(FfiNativeLifecycleReport {
@@ -516,6 +600,9 @@ impl MegazordInner {
             self.pen.set_failback_paused(true);
             self.set_runtime_foreground(false)?;
         }
+        self.shell_cache
+            .shell_write_queue()
+            .notify_lifecycle_changed();
         // Release `self.lifecycle` BEFORE Pen shutdown, Supervisor transitions, and SQLite close so
         // re-entrant foreign wake/socket/supervisor callbacks can NEVER deadlock!
         self.pen.shutdown();
@@ -871,6 +958,91 @@ mod tests {
                 }
             )),
             "AppBackground/AppResigning FreezeSubscriptions must be purged on resume_writes: {pumped:?}"
+        );
+    }
+
+    #[test]
+    fn r1_resume_during_pre_quiesce_shell_flush_wakes_immediately_without_epoch_inversion() {
+        use std::sync::{Condvar, Mutex};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("lifecycle_flush_race.sqlite");
+        let inner = MegazordInner::new(default_native_client_config(
+            conv_path.to_string_lossy().into_owned(),
+        ))
+        .expect("inner");
+
+        // Block `goat-shell-writer` inside a gate job so `quiesce_and_close_internal(500)` enters
+        // `wait_drained_until_while`.
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let g_worker = Arc::clone(&gate);
+        inner.shell_cache.shell_write_queue().enqueue(move || {
+            let (m, cv) = &*g_worker;
+            let mut st = m.lock().expect("gate lock");
+            st.0 = true;
+            cv.notify_all();
+            while !st.1 {
+                let (next, _) = cv.wait_timeout(st, Duration::from_secs(5)).expect("wait");
+                st = next;
+            }
+        });
+        {
+            let (m, cv) = &*gate;
+            let mut st = m.lock().expect("gate lock");
+            while !st.0 {
+                st = cv.wait(st).expect("wait started");
+            }
+        }
+
+        // Start `quiesce_and_close_internal(500)` on a worker thread, then fire `resume_writes`
+        // while it is waiting on `wait_drained_until_while`.
+        let i_q = Arc::clone(&inner);
+        let q_handle = std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let rep = i_q
+                .quiesce_and_close_internal(500, 1_000)
+                .expect("quiesce");
+            (rep, t0.elapsed())
+        });
+
+        // Give quiesce a brief moment to enter `wait_drained_until_while`, then resume!
+        // discipline-allow: test-fixed-sleep overlap so resume_writes interrupts quiesce during wait_drained_until_while
+        std::thread::sleep(Duration::from_millis(20));
+        let _ = inner.resume_writes_internal(1_050).expect("resume");
+
+        let (q_rep, elapsed) = q_handle.join().expect("join quiesce");
+
+        // Release gate job so `goat-shell-writer` exits cleanly.
+        {
+            let (m, cv) = &*gate;
+            let mut st = m.lock().expect("gate lock");
+            st.1 = true;
+            cv.notify_all();
+        }
+
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "resume_writes must wake quiesce's pre-flush wait immediately without stalling 250ms+: {elapsed:?}"
+        );
+        assert!(
+            !q_rep.safe_to_suspend,
+            "superseded quiesce must return safe_to_suspend=false: {q_rep:?}"
+        );
+        assert!(
+            inner.cache_writes_enabled.load(Ordering::SeqCst),
+            "winning resume_writes must keep cache_writes_enabled=true"
+        );
+        assert!(
+            !inner.pen.is_failback_paused(),
+            "winning resume_writes must keep failback_paused=false"
+        );
+        assert!(
+            inner
+                .lock_runtime()
+                .expect("runtime")
+                .runtime
+                .is_foreground(),
+            "winning resume_writes must keep runtime foreground=true"
         );
     }
 }

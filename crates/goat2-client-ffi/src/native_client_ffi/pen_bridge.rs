@@ -97,6 +97,8 @@ impl InternalPenSocketBridge {
     }
 }
 
+static NEXT_ZSTD_OFFER_SEQ: AtomicU64 = AtomicU64::new(1);
+
 impl PenSocketListener for InternalPenSocketBridge {
     fn on_open(
         &self,
@@ -107,18 +109,22 @@ impl PenSocketListener for InternalPenSocketBridge {
         let Some(inner) = self.inner.upgrade() else {
             return Ok(());
         };
+        // Offer `client_ws.zstd/1` (+ pinned dict) BEFORE `attach_socket_internal` publishes
+        // `SocketStateChanged { connected: true }` so `transport_negotiate` is deterministically
+        // frame #0 in `slot.outbound` even when `wake_armed == false` and a concurrent
+        // `drain_changes` immediately enqueues `subscribe_cards`.
+        // Use a bounded `req_id` (`<= 48` bytes) so valid 128-byte `socket_id`s never trip
+        // `record_zstd_offer`'s 128-byte `req_id` cap.
+        if !self.is_speech {
+            let seq = NEXT_ZSTD_OFFER_SEQ.fetch_add(1, Ordering::Relaxed);
+            let req_id = format!("zstd-{generation}-{seq}");
+            let _ = inner.pen.offer_zstd_for_socket(&socket_id, req_id, false);
+        }
         let now_ms = self.current_ts_ms();
-        match inner.attach_socket_core(&self.environment_id, &socket_id, now_ms) {
-            Ok((outcome, pending_wake)) => {
+        match inner.attach_socket_internal(&self.environment_id, &socket_id, now_ms) {
+            Ok(outcome) => {
                 self.attachment_epoch
                     .store(outcome.attachment_epoch, Ordering::SeqCst);
-                if !self.is_speech {
-                    let req_id = format!("zstd-{socket_id}-{generation}-{}", outcome.attachment_epoch);
-                    let _ = inner.pen.offer_zstd_for_socket(&socket_id, req_id, false);
-                }
-                if let Some(pending) = pending_wake {
-                    let _ = inner.deliver_wake(pending);
-                }
                 Ok(())
             }
             Err(_) => Err(PenListenerError::Failed {
@@ -774,6 +780,26 @@ mod tests {
                 .iter()
                 .any(|f| f.contains("transport_negotiate")),
             "speech socket must NEVER offer client_ws.zstd/1: {speech_frames:?}"
+        );
+
+        // 3. Max-length 128-byte `socket_id` must still negotiate `client_ws.zstd/1` cleanly
+        //    (bounded `req_id` never exceeds `record_zstd_offer`'s 128-byte limit).
+        let max_len_socket_id = "s".repeat(128);
+        inner.pen.insert_test_active_slot(&max_len_socket_id, false);
+        let long_bridge =
+            InternalPenSocketBridge::new(Arc::downgrade(&inner), "env-long".into(), 10_200);
+        long_bridge
+            .on_open(max_len_socket_id.clone(), 9, PenPathKind::Relay)
+            .expect("on_open 128-byte socket_id");
+        let long_frames = inner.pen.drain_test_outbound_text(&max_len_socket_id);
+        let long_first: serde_json::Value =
+            serde_json::from_str(long_frames.first().expect("zstd offer queued"))
+                .expect("parse long offer");
+        assert_eq!(long_first["type"], "transport_negotiate");
+        let req_id_str = long_first["reqId"].as_str().expect("reqId string");
+        assert!(
+            !req_id_str.is_empty() && req_id_str.len() <= 128,
+            "req_id must stay within 128-byte limit: {req_id_str:?}"
         );
     }
 }

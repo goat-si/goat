@@ -127,18 +127,24 @@ impl ShellWriteQueue {
                     .queue
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                q.jobs.pop_front()
+                let Some(entry) = q.jobs.pop_front() else {
+                    break;
+                };
+                // Mark `in_flight = true` across execution of popped jobs so concurrent
+                // `clear_queued()` / `wait_idle_until()` / `wait_drained_until()` never observe
+                // the queue as idle while this synchronous caller is still running SQLite writes.
+                q.in_flight = true;
+                entry
             };
-            let Some((seq, next)) = pending else {
-                break;
-            };
+            let (seq, next) = pending;
             let _ = catch_unwind(AssertUnwindSafe(next));
             let mut q = self
                 .shared
                 .queue
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if q.jobs.is_empty() && !q.in_flight {
+            q.in_flight = false;
+            if q.jobs.is_empty() {
                 q.completed_seq = q.enqueued_seq;
             } else {
                 q.completed_seq = q.completed_seq.max(seq);
@@ -202,16 +208,32 @@ impl ShellWriteQueue {
         }
     }
 
+    /// Wake any thread blocked in [`Self::wait_drained_until_while`] after a lifecycle transition.
+    pub(crate) fn notify_lifecycle_changed(&self) {
+        let _q = self
+            .shared
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.shared.idle_cv.notify_all();
+    }
+
     /// Wait until all jobs enqueued prior to this call (including any currently in-flight job)
-    /// have completed on the worker, bounded strictly by `deadline`. Returns `true` when drained.
-    pub(crate) fn wait_drained_until(&self, deadline: Instant) -> bool {
+    /// have completed, bounded strictly by `deadline` and aborted immediately if `keep_waiting`
+    /// returns `false` (e.g. a concurrent lifecycle epoch bump) or the queue shuts down.
+    /// Returns `true` only when every pre-existing job actually completed.
+    pub(crate) fn wait_drained_until_while(
+        &self,
+        deadline: Instant,
+        mut keep_waiting: impl FnMut() -> bool,
+    ) -> bool {
         let mut q = self
             .shared
             .queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let target_seq = q.enqueued_seq;
-        while !q.shutdown && q.completed_seq < target_seq {
+        while !q.shutdown && q.completed_seq < target_seq && keep_waiting() {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
@@ -225,10 +247,10 @@ impl ShellWriteQueue {
                 .unwrap_or_else(PoisonError::into_inner);
             q = next_q;
             if wait_res.timed_out() {
-                return q.shutdown || q.completed_seq >= target_seq;
+                return q.completed_seq >= target_seq;
             }
         }
-        true
+        q.completed_seq >= target_seq
     }
 
     /// Wait until any currently in-flight worker job finishes, bounded by `deadline`.

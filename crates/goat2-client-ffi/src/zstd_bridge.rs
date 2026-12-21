@@ -6,10 +6,13 @@
 //! - Independent per-frame compression (no cross-frame context takeover).
 //! - Fail-closed secret-frame bypass (only allowlisted non-secret frame types without secret markers
 //!   may compress; everything else transmits as uncompressed UTF-8 JSON or `TAG_IDENTITY`).
-//! - Zip-bomb guard: `declared_decoded_len <= HOST_FRAME_MAX_BYTES` (8 MiB), `window_log_max(23)`,
-//!   and bounded read of `declared_decoded_len + 1` bytes with exact length and UTF-8 checks.
+//! - Zip-bomb guard: `declared_decoded_len <= HOST_FRAME_MAX_BYTES` (8 MiB), RFC 8878
+//!   `window_log_max(23)` validation across every frame, exact declared-length check (rejecting
+//!   mismatches before allocation), bounded streaming fallback for unpledged frames `> 64 KiB`,
+//!   and strict UTF-8 validation.
 
 use std::cell::RefCell;
+use std::io::Read as _;
 use std::sync::LazyLock;
 
 use goat2_contracts::{
@@ -394,15 +397,21 @@ const ZSTD_FRAME_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 /// Minimum RFC 8878 `Window_Descriptor` exponent offset (`ZSTD_WINDOWLOG_ABSOLUTEMIN`).
 const ZSTD_WINDOW_LOG_MIN: u32 = 10;
 
-/// Enforce RFC 8878 frame header limits (`window_size <= 2^Z1_WINDOW_LOG_MAX` and pledged content
-/// size `<= declared`) BEFORE allocating `Vec::with_capacity(declared)` or invoking
-/// `ZSTD_decompressDCtx` (libzstd's bulk API skips `ZSTD_d_windowLogMax` because it decompresses
-/// directly into the caller's bounded output buffer).
-fn validate_zstd_frame_header(payload: &[u8], declared: usize) -> Result<(), BridgeError> {
-    if payload.len() < 5 || payload[0..4] != ZSTD_FRAME_MAGIC {
+/// Threshold above which unpledged zstd frames (missing `Frame_Content_Size`) fall back to
+/// bounded streaming decompression so a tiny wire frame claiming `declared = 8 MiB` cannot force
+/// an upfront 8 MiB allocation before libzstd inspects blocks.
+const Z1_UNPLEDGED_BULK_MAX_BYTES: usize = 64 * 1024;
+
+/// Parse and enforce RFC 8878 limits on one Zstandard frame header at `slice`:
+/// - Standard frame magic only (skippable frames and garbage are rejected with 1007).
+/// - `window_size <= 2^Z1_WINDOW_LOG_MAX` (8 MiB).
+///
+/// Returns the frame's pledged `Frame_Content_Size` (`None` when omitted by a streaming encoder).
+fn parse_single_zstd_frame_header(slice: &[u8]) -> Result<Option<u64>, BridgeError> {
+    if slice.len() < 5 || slice[0..4] != ZSTD_FRAME_MAGIC {
         return Err(refused(1007, "bad client_ws.zstd payload"));
     }
-    let fhd = payload[4];
+    let fhd = slice[4];
     if (fhd & 0x08) != 0 {
         return Err(refused(1007, "bad client_ws.zstd payload"));
     }
@@ -418,7 +427,7 @@ fn validate_zstd_frame_header(payload: &[u8], declared: usize) -> Result<(), Bri
     let max_window_bytes = 1u64 << Z1_WINDOW_LOG_MAX;
 
     if !single_segment {
-        let Some(&wl_byte) = payload.get(pos) else {
+        let Some(&wl_byte) = slice.get(pos) else {
             return Err(refused(1007, "bad client_ws.zstd payload"));
         };
         pos += 1;
@@ -436,31 +445,31 @@ fn validate_zstd_frame_header(payload: &[u8], declared: usize) -> Result<(), Bri
     pos = pos
         .checked_add(dict_id_len)
         .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?;
-    if pos > payload.len() {
+    if pos > slice.len() {
         return Err(refused(1007, "bad client_ws.zstd payload"));
     }
 
     let pledged_fcs: Option<u64> = match fcs_id {
         0 if single_segment => Some(u64::from(
-            *payload
+            *slice
                 .get(pos)
                 .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?,
         )),
         0 => None,
         1 => {
-            let b = payload
+            let b = slice
                 .get(pos..pos + 2)
                 .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?;
             Some(u64::from(u16::from_le_bytes([b[0], b[1]])) + 256)
         }
         2 => {
-            let b = payload
+            let b = slice
                 .get(pos..pos + 4)
                 .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?;
             Some(u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
         }
         _ => {
-            let b = payload
+            let b = slice
                 .get(pos..pos + 8)
                 .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?;
             Some(u64::from_le_bytes([
@@ -469,14 +478,93 @@ fn validate_zstd_frame_header(payload: &[u8], declared: usize) -> Result<(), Bri
         }
     };
     if let Some(fcs) = pledged_fcs
-        && (fcs > declared as u64 || (single_segment && fcs > max_window_bytes))
+        && single_segment
+        && fcs > max_window_bytes
     {
+        return Err(refused(1007, "bad client_ws.zstd payload"));
+    }
+    Ok(pledged_fcs)
+}
+
+/// Walk EVERY concatenated Zstandard frame in `payload` using `ZSTD_findFrameCompressedSize`,
+/// enforcing RFC 8878 `window_log_max = 23` and rejecting skippable frames on every frame (not
+/// just frame #0). Returns `true` when every frame pledged a content size (already verified to
+/// sum to `declared` exactly), or `false` when any frame omitted `Frame_Content_Size`.
+fn validate_zstd_frames(payload: &[u8], declared: usize) -> Result<bool, BridgeError> {
+    if payload.is_empty() {
+        return Err(refused(1007, "bad client_ws.zstd payload"));
+    }
+    let declared_u64 = declared as u64;
+    let mut offset = 0usize;
+    let mut total_pledged: Option<u64> = Some(0);
+
+    while offset < payload.len() {
+        let slice = &payload[offset..];
+        let fcs = parse_single_zstd_frame_header(slice)?;
+        let frame_len = zstd::zstd_safe::find_frame_compressed_size(slice)
+            .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?;
+        if frame_len == 0 || frame_len > slice.len() {
+            return Err(refused(1007, "bad client_ws.zstd payload"));
+        }
+        match (total_pledged, fcs) {
+            (Some(acc), Some(v)) => {
+                let sum = acc.checked_add(v).ok_or_else(|| {
+                    refused(1007, "client_ws.zstd payload mismatches declared size")
+                })?;
+                if sum > declared_u64 {
+                    return Err(refused(
+                        1007,
+                        "client_ws.zstd payload mismatches declared size",
+                    ));
+                }
+                total_pledged = Some(sum);
+            }
+            _ => {
+                total_pledged = None;
+            }
+        }
+        offset += frame_len;
+    }
+
+    if let Some(sum) = total_pledged {
+        if sum != declared_u64 {
+            return Err(refused(
+                1007,
+                "client_ws.zstd payload mismatches declared size",
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn decode_zstd_streaming_bounded(
+    payload: &[u8],
+    declared: usize,
+    use_dict: bool,
+) -> Result<Vec<u8>, BridgeError> {
+    let mut decoder = if use_dict {
+        zstd::stream::read::Decoder::with_prepared_dictionary(payload, &DICT_DECODER)
+            .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?
+    } else {
+        zstd::stream::read::Decoder::with_buffer(payload)
+            .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?
+    };
+    decoder
+        .window_log_max(Z1_WINDOW_LOG_MAX)
+        .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?;
+    let mut out = Vec::with_capacity(declared.min(Z1_UNPLEDGED_BULK_MAX_BYTES));
+    decoder
+        .take(declared as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| refused(1007, "bad client_ws.zstd payload"))?;
+    if out.len() != declared {
         return Err(refused(
             1007,
             "client_ws.zstd payload mismatches declared size",
         ));
     }
-    Ok(())
+    Ok(out)
 }
 
 fn decode_zstd_bounded(
@@ -484,7 +572,12 @@ fn decode_zstd_bounded(
     declared: usize,
     use_dict: bool,
 ) -> Result<Vec<u8>, BridgeError> {
-    validate_zstd_frame_header(payload, declared)?;
+    let exact_pledged = validate_zstd_frames(payload, declared)?;
+    if !exact_pledged && declared > Z1_UNPLEDGED_BULK_MAX_BYTES {
+        // Streaming-encoded frame without pledged content size and > 64 KiB declared: avoid
+        // upfront `Vec::with_capacity(declared)` amplification by using bounded streaming decode.
+        return decode_zstd_streaming_bounded(payload, declared, use_dict);
+    }
     let mut out = Vec::with_capacity(declared);
     let decoded_len = if use_dict {
         DICT_DECOMPRESSOR.with(|cell| {
@@ -793,6 +886,72 @@ mod tests {
                 .close_code(),
             1007,
             "frame requiring window_log > 23 must be rejected with 1007"
+        );
+
+        // 6b. Multi-frame bypass: empty single-segment frame (fcs=0) concatenated with a window_log=24
+        //     frame MUST ALSO be rejected with 1007 (every concatenated frame is validated!).
+        let empty_frame_bytes = compress_raw(b"").expect("compress empty");
+        let mut concat_wlog24 = Vec::with_capacity(empty_frame_bytes.len() + stream_packed.len());
+        concat_wlog24.extend_from_slice(&empty_frame_bytes);
+        concat_wlog24.extend_from_slice(&stream_packed);
+        let concat_envelope =
+            write_envelope(Z1_TAG_ZSTD_RAW, payload_src.len(), &concat_wlog24).unwrap();
+        assert_eq!(
+            decode_z1(&concat_envelope, ClientWsZstdMode::Raw)
+                .unwrap_err()
+                .close_code(),
+            1007,
+            "multi-frame payload smuggling window_log > 23 in frame #2 must be rejected with 1007"
+        );
+
+        // 6c. Skippable frame smuggling MUST be rejected with 1007.
+        let mut skippable = vec![0x50, 0x2A, 0x4D, 0x18, 0x00, 0x00, 0x00, 0x00];
+        skippable.extend_from_slice(&raw_after[Z1_HEADER_LEN..]);
+        let skippable_env = write_envelope(Z1_TAG_ZSTD_RAW, json_a.len(), &skippable).unwrap();
+        assert_eq!(
+            decode_z1(&skippable_env, ClientWsZstdMode::Raw)
+                .unwrap_err()
+                .close_code(),
+            1007,
+            "skippable zstd frames must be rejected with 1007"
+        );
+
+        // 6d. Unpledged streaming frame (valid window_log <= 23) with declared > 64 KiB decodes
+        //     via bounded streaming fallback, while bogus declared = 8 MiB fails with 1007.
+        let mut unpledged_ok_enc = zstd::stream::write::Encoder::new(Vec::new(), 1).expect("enc");
+        unpledged_ok_enc.window_log(18).expect("wlog 18");
+        std::io::Write::write_all(&mut unpledged_ok_enc, payload_src.as_bytes()).expect("write");
+        let unpledged_ok_packed = unpledged_ok_enc.finish().expect("finish");
+        let unpledged_ok_frame =
+            write_envelope(Z1_TAG_ZSTD_RAW, payload_src.len(), &unpledged_ok_packed).unwrap();
+        assert_eq!(
+            decode_z1(&unpledged_ok_frame, ClientWsZstdMode::Raw).unwrap(),
+            payload_src
+        );
+        let unpledged_bogus = write_envelope(
+            Z1_TAG_ZSTD_RAW,
+            limits::HOST_FRAME_MAX_BYTES,
+            &unpledged_ok_packed,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_z1(&unpledged_bogus, ClientWsZstdMode::Raw)
+                .unwrap_err()
+                .close_code(),
+            1007
+        );
+        // Pledged frame claiming declared = 8 MiB (fcs < declared) is rejected before allocation!
+        let pledged_bogus = write_envelope(
+            Z1_TAG_ZSTD_RAW,
+            limits::HOST_FRAME_MAX_BYTES,
+            &raw_after[Z1_HEADER_LEN..],
+        )
+        .unwrap();
+        assert_eq!(
+            decode_z1(&pledged_bogus, ClientWsZstdMode::Raw)
+                .unwrap_err()
+                .close_code(),
+            1007
         );
 
         // 7. Invalid header / flags / unknown tag -> 1002; invalid UTF-8 -> 1007.

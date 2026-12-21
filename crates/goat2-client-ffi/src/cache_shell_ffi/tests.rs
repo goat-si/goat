@@ -514,3 +514,103 @@ fn quiesce_and_shutdown_signal_store_immediately_without_stalling_behind_shell_w
         cv.notify_all();
     }
 }
+
+#[test]
+fn run_serialized_sync_marks_in_flight_so_clear_queued_cannot_wake_waiters_early() {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = CacheShellHandle::new(
+        dir.path()
+            .join("shell_sync_inflight.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+        default_cache_shell_config(),
+    )
+    .expect("handle");
+
+    // 1. Block `goat-shell-writer` inside job #1, enqueue job #2 behind it, then release job #1
+    //    only AFTER a thread is waiting on `run_serialized_sync` — or simpler: block job #1 so
+    //    job #2 stays queued, wait until job #1 finishes, no — let job #1 notify a thread that
+    //    calls `run_serialized_sync`, which acquires `serial` right after job #1 and pops job #2!
+    let j1_gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let j2_gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let queue = handle.shell_write_queue();
+
+    let g1 = Arc::clone(&j1_gate);
+    queue.enqueue(move || {
+        let (m, cv) = &*g1;
+        let mut st = m.lock().expect("g1");
+        st.0 = true;
+        cv.notify_all();
+        while !st.1 {
+            let (next, _) = cv.wait_timeout(st, Duration::from_secs(5)).expect("wait");
+            st = next;
+        }
+    });
+    // Wait until job #1 is in-flight on the worker thread.
+    {
+        let (m, cv) = &*j1_gate;
+        let mut st = m.lock().expect("g1");
+        while !st.0 {
+            st = cv.wait(st).expect("wait j1 started");
+        }
+    }
+
+    // Enqueue job #2 while job #1 holds `serial`.
+    let g2 = Arc::clone(&j2_gate);
+    queue.enqueue(move || {
+        let (m, cv) = &*g2;
+        let mut st = m.lock().expect("g2");
+        st.0 = true;
+        cv.notify_all();
+        while !st.1 {
+            let (next, _) = cv.wait_timeout(st, Duration::from_secs(5)).expect("wait");
+            st = next;
+        }
+    });
+
+    // Spawn a `run_serialized_sync` caller waiting on `serial`, then release job #1.
+    let q_sync = Arc::clone(&queue);
+    let sync_thread = std::thread::spawn(move || {
+        q_sync.run_serialized_sync(|| ());
+    });
+    {
+        let (m, cv) = &*j1_gate;
+        let mut st = m.lock().expect("g1");
+        st.1 = true;
+        cv.notify_all();
+    }
+
+    // Wait until job #2 starts running (whether popped by `run_serialized_sync` or worker).
+    {
+        let (m, cv) = &*j2_gate;
+        let mut st = m.lock().expect("g2");
+        while !st.0 {
+            st = cv.wait(st).expect("wait j2 started");
+        }
+    }
+
+    // While job #2 is still running, `clear_queued()` MUST NOT mark it idle or complete!
+    queue.clear_queued();
+    assert!(
+        !queue.wait_idle_until(Instant::now() + Duration::from_millis(25)),
+        "wait_idle_until must stay false while popped job is still executing"
+    );
+    assert!(
+        !queue.wait_drained_until_while(Instant::now() + Duration::from_millis(25), || true),
+        "wait_drained_until_while must stay false while popped job is still executing"
+    );
+
+    // Release job #2 and verify waiters succeed immediately.
+    {
+        let (m, cv) = &*j2_gate;
+        let mut st = m.lock().expect("g2");
+        st.1 = true;
+        cv.notify_all();
+    }
+    sync_thread.join().expect("join sync");
+    assert!(queue.wait_idle_until(Instant::now() + Duration::from_secs(1)));
+    assert!(queue.wait_drained_until_while(Instant::now() + Duration::from_secs(1), || true));
+}
