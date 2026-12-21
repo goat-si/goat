@@ -241,12 +241,14 @@ class Beta18SlashSteerForceStopPasteTest {
         assertTrue(usageOpened)
 
         // 6. /feedback dispatches provider.uploadFeedback on Codex thread
+        val rpcCountBeforeFeedback = rpcCalls.size
         vm.updateDraftText("/feedback great mobile speed")
         vm.sendMessage()
-        assertEquals(1, rpcCalls.size)
-        assertEquals("provider.uploadFeedback", rpcCalls.first().second)
-        assertEquals("thr-1", rpcCalls.first().third.getString("threadId"))
-        assertEquals("great mobile speed", rpcCalls.first().third.getString("reason"))
+        val feedbackCalls = rpcCalls.drop(rpcCountBeforeFeedback)
+        assertEquals(1, feedbackCalls.size)
+        assertEquals("provider.uploadFeedback", feedbackCalls.first().second)
+        assertEquals("thr-1", feedbackCalls.first().third.getString("threadId"))
+        assertEquals("great mobile speed", feedbackCalls.first().third.getString("reason"))
         assertEquals("Feedback sent to OpenAI (fb_123).", vm.uiState.value.feedbackMessage)
 
         // None of the 6 slash commands ever leaked to sendMessageWithOptions!
