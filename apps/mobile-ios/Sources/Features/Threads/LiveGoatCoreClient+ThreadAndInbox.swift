@@ -18,7 +18,7 @@ extension LiveGoatCoreClient {
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, paramsJSON: paramsJSON)
+        let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, method: "resolve_request", paramsJSON: paramsJSON)
         if resolvedRoute == nil {
             _ = try bridge.enqueueOutbox(
                 entryID: "approval-\(target.requestID)-\(clientRequestID)",
@@ -142,7 +142,7 @@ extension LiveGoatCoreClient {
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, paramsJSON: paramsJSON)
+        let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, method: "resolve_request", paramsJSON: paramsJSON)
         if resolvedRoute == nil {
             _ = try bridge.enqueueOutbox(
                 entryID: "dismiss-\(target.requestID)-\(clientRequestID)",
@@ -285,18 +285,24 @@ extension LiveGoatCoreClient {
                         forScopedID: scoped
                     )
                 }
-                ensureRemoteProvidersSubscribed(
-                    transportEnvironmentID: envID,
-                    remoteNodeID: remoteNodeID,
-                    remoteMachineName: target.remoteMachineName
-                )
             }
             let params = buildReadPageParamsJSON(
                 target: target,
                 before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
                 limit: ThreadHistoryPageMerger.defaultPageLimit
             )
-            pageJSON = try await performCanonicalRPC(environmentID: envID, method: "read_page", paramsJSON: params)
+            if let remoteNodeID = target.remoteMachineNodeID,
+               (frames.catalog.liveModelsByEnvironment()[logicalEnvID]?.models.isEmpty ?? true) {
+                async let hydrateTask: Void = ensureRemoteProvidersHydrated(
+                    transportEnvironmentID: envID,
+                    remoteNodeID: remoteNodeID,
+                    remoteMachineName: target.remoteMachineName
+                )
+                pageJSON = try await performCanonicalRPC(environmentID: envID, method: "read_page", paramsJSON: params)
+                await hydrateTask
+            } else {
+                pageJSON = try await performCanonicalRPC(environmentID: envID, method: "read_page", paramsJSON: params)
+            }
         }
 
         let parsedPage = mergeLatestPageParsedWithHistoryCache(

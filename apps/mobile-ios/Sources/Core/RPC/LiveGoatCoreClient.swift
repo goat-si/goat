@@ -78,7 +78,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var socketGenerationByEnv: [String: UInt64] = [:]
     var connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
-    var subscribedRemoteProvidersByEnv: [String: Set<String>] = [:]
+    var inFlightRemoteProviderHydrationTasks: [String: Task<Void, Never>] = [:]
     var maxSeqByScopedThread: [String: UInt64] = [:]
     var cachedBotsRawJSONByEnv: [String: String] = [:]
     var cachedRemotePoolBotsByHub: [String: (revisionKey: String, rawJSON: String)] = [:]
@@ -288,9 +288,6 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in
             self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner)
         }
-        frames.onRemoteFleetChanged = { [weak self] envID in
-            self?.syncRemoteProvidersSubscriptions(forTransport: envID)
-        }
         frames.onProvidersUpdated = { [weak self] envID in
             self?.handleRemoteProvidersUpdated(environmentID: envID)
         }
@@ -340,8 +337,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let burst = workspaceBurstWorkItem
             workspaceBurstWorkItem = nil
             workspaceBurstGeneration &+= 1
-            let tasks = Array(remotePoolHubRetryTaskByHub.values)
+            let tasks = Array(remotePoolHubRetryTaskByHub.values) + Array(inFlightRemoteProviderHydrationTasks.values)
             remotePoolHubRetryTaskByHub.removeAll()
+            inFlightRemoteProviderHydrationTasks.removeAll()
             remotePoolHubRetryTokenByHub.removeAll()
             remotePoolHubRetryPendingHubs.removeAll()
             let activeRefresh = remotePoolBotsRefreshTask

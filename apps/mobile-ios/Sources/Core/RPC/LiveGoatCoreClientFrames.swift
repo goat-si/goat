@@ -222,7 +222,6 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
     var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
     var onHostStatusPoolOwnerUpdated: (@Sendable (_ environmentID: String, _ owner: LivePoolOwnerRecord?) -> Void)?
-    var onRemoteFleetChanged: (@Sendable (_ transportEnvironmentID: String) -> Void)?
     var onProvidersUpdated: (@Sendable (_ targetEnvironmentID: String) -> Void)?
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
     var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
@@ -763,6 +762,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             seenPhoneAlertOrder.removeAll { $0.hasPrefix(alertPrefix) }
             seenTempWebAlertKeys = seenTempWebAlertKeys.filter { !$0.hasPrefix(alertPrefix) }
             seenTempWebAlertOrder.removeAll { $0.hasPrefix(alertPrefix) }
+            bufferedTemporaryWebSessionAlerts.removeAll { $0.environmentID == environmentID }
             return removedKeys.compactMap { scoped in
                 winningLifecycleLocked(forScopedID: scoped).map { (scoped, $0.record) }
             }

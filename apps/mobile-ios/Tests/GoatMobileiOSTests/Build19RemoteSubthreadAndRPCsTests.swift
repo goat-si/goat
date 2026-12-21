@@ -286,6 +286,43 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
         return (client, bridge, socketID, keychainBackend)
     }
 
+    private func remoteAntigravityProvidersPayload() -> [[String: Any]] {
+        [
+            [
+                "instanceId": "antigravity",
+                "driver": "antigravity",
+                "displayName": "Antigravity",
+                "enabled": true,
+                "probe": [
+                    "models": [
+                        [
+                            "slug": "gemini-4-neon",
+                            "name": "Gemini 4 Neon",
+                            "isDefault": true,
+                            "capabilities": [
+                                "supportsReasoning": true,
+                                "optionDescriptors": [
+                                    [
+                                        "id": "reasoningEffort",
+                                        "label": "Reasoning effort",
+                                        "type": "select",
+                                        "role": "reasoning",
+                                        "options": [
+                                            ["id": "low", "label": "Low"],
+                                            ["id": "medium", "label": "Medium"],
+                                            ["id": "high", "label": "High", "isDefault": true],
+                                            ["id": "xhigh", "label": "Max"],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]
+    }
+
     private func emitRemoteAntigravityProviders(
         bridge: RecordingBridge,
         socketID: String,
@@ -299,66 +336,27 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
                 "type": "providers",
                 "subId": "sub-providers-\(nodeID)",
                 "machine": ["nodeId": nodeID, "name": name],
-                "providers": [
-                    [
-                        "instanceId": "antigravity",
-                        "driver": "antigravity",
-                        "displayName": "Antigravity",
-                        "enabled": true,
-                        "probe": [
-                            "models": [
-                                [
-                                    "slug": "gemini-4-neon",
-                                    "name": "Gemini 4 Neon",
-                                    "isDefault": true,
-                                    "capabilities": [
-                                        "supportsReasoning": true,
-                                        "optionDescriptors": [
-                                            [
-                                                "id": "reasoningEffort",
-                                                "label": "Reasoning effort",
-                                                "type": "select",
-                                                "role": "reasoning",
-                                                "options": [
-                                                    ["id": "low", "label": "Low"],
-                                                    ["id": "medium", "label": "Medium"],
-                                                    ["id": "high", "label": "High", "isDefault": true],
-                                                    ["id": "xhigh", "label": "Max"],
-                                                ],
-                                            ],
-                                        ],
-                                    ],
-                                ],
-                            ],
-                        ],
-                    ],
-                ],
+                "providers": remoteAntigravityProvidersPayload(),
             ])
         )
     }
 
-    // MARK: - P0-9: Uncached Remote Subthread Real Title, Machine Name, Model/Reasoning & subscribe_providers { machine }
+    // MARK: - P0-9: Uncached Remote Subthread Real Title, Machine Name, Model/Reasoning & Phone-Safe Remote Provider Hydration
 
-    func testRemoteSubthreadWithoutCachedCardHydratesRealTitleMachineModelAndSubscribesProviders() async throws {
-        let (client, bridge, socketID, _) = try await makeConnectedHubClient(remoteSettings: true)
+    func testRemoteSubthreadWithoutCachedCardHydratesRealTitleMachineModelViaPhoneAllowedRPC() async throws {
+        let (client, bridge, _, _) = try await makeConnectedHubClient(remoteSettings: true)
 
-        // 1. Active remote peers (`lidge`, `macbookpro2`) must receive `subscribe_providers { machine }`.
-        let remoteProvSubs = bridge.recordedSubscriptions.filter {
+        // 1. Paired phone sockets must NEVER send LocalUiOnly `subscribe_providers { machine }` (`phone_policy.rs:522`).
+        let forbiddenRemoteProvSubs = bridge.recordedSubscriptions.filter {
             $0.topic == "subscribe_providers" && $0.params?["machine"] != nil
         }
-        let subscribedRemoteNodes = Set(remoteProvSubs.compactMap {
-            ($0.params?["machine"] as? [String: Any])?["nodeId"] as? String
-        })
-        XCTAssertTrue(subscribedRemoteNodes.contains(Self.lidgeNodeID), "Expected subscribe_providers { machine: lidge }")
-        XCTAssertTrue(subscribedRemoteNodes.contains(Self.mbp2NodeID), "Expected subscribe_providers { machine: macbookpro2 }")
-        XCTAssertFalse(subscribedRemoteNodes.contains("offline-peer"), "Offline peer should not be eagerly subscribed")
+        XCTAssertTrue(
+            forbiddenRemoteProvSubs.isEmpty,
+            "Paired phone socket must never emit LocalUiOnly subscribe_providers { machine }"
+        )
 
-        // 2. Remote `providers` frame stores models under `lidge` logical nodeID (without polluting Hub).
-        emitRemoteAntigravityProviders(bridge: bridge, socketID: socketID, nodeID: Self.lidgeNodeID, name: "lidge")
-        XCTAssertEqual(client.frames.catalog.liveModelsByEnvironment()[Self.lidgeNodeID]?.models.map(\.id), ["gemini-4-neon"])
-        XCTAssertEqual(client.frames.catalog.liveModelsByEnvironment()[Self.hubEnvID]?.models.map(\.id), ["pi-default"])
-
-        // 3. Open an uncached remote subthread via `env-hub::goat2-remote:lidge:thr_sub_99`.
+        // 2. Open an uncached remote subthread via `env-hub::goat2-remote:lidge:thr_sub_99`.
+        //    `loadThreadDetail` hydrates `lidge` providers via phone-allowed `get_machine_new_thread_options { machine }`!
         let latestPageJSON = LiveGoatCoreClientProjections.encodeJSON([
             "type": "page",
             "threadId": "thr_sub_99",
@@ -443,7 +441,16 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
                 ],
             ],
         ])
+        let remoteOptionsJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "machineNewThreadOptions": [
+                "projects": [],
+                "providers": remoteAntigravityProvidersPayload(),
+            ],
+        ])
         bridge.inner.rpcResponder = { method, paramsJSON in
+            if method == "get_machine_new_thread_options" {
+                return (true, remoteOptionsJSON, nil)
+            }
             guard method == "read_page" else { return (true, "{}", nil) }
             let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)
             let before = LiveGoatCoreClientProjections.uint64Value(obj?["before"]) ?? 0
@@ -452,6 +459,18 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
 
         let remoteScopedID = "\(Self.hubEnvID)::goat2-remote:\(Self.lidgeNodeID):thr_sub_99"
         let detail = try await client.loadThreadDetail(threadID: remoteScopedID, machineID: nil)
+
+        // Verify phone-allowed `get_machine_new_thread_options { machine: lidge }` hydrated `lidge` catalog without polluting Hub.
+        let optionsRPC = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "get_machine_new_thread_options" }))
+        XCTAssertEqual(optionsRPC.environmentID, Self.hubEnvID)
+        XCTAssertEqual((optionsRPC.params["machine"] as? [String: Any])?["nodeId"] as? String, Self.lidgeNodeID)
+        XCTAssertEqual(client.frames.catalog.liveModelsByEnvironment()[Self.lidgeNodeID]?.models.map(\.id), ["gemini-4-neon"])
+        XCTAssertEqual(client.frames.catalog.liveModelsByEnvironment()[Self.hubEnvID]?.models.map(\.id), ["pi-default"])
+
+        // Still ZERO LocalUiOnly `subscribe_providers { machine }` frames emitted!
+        XCTAssertTrue(
+            bridge.recordedSubscriptions.filter { $0.topic == "subscribe_providers" && $0.params?["machine"] != nil }.isEmpty
+        )
 
         // Header title & machine MUST reflect `lidge`, NOT `"Thread"` / `"thr_sub_99"` / `"jun's MacBook Pro"`.
         XCTAssertEqual(detail.summary.title, "Remote Build 19 Audit (lidge)")
@@ -581,81 +600,63 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
         )
     }
 
-    // MARK: - P0-1: Central performCanonicalRPCInternal Remote Fleet Peer Routing & `"machine"` Injection
+    // MARK: - P0-1: Central performCanonicalRPCInternal Phone-Allowed Remote Routing & Strict Rejection of Local-Only Frames
 
-    func testPerformCanonicalRPCInternalRoutesRemotePeerRPCsWithMachineAndPreservesHostIsolation() async throws {
+    func testPerformCanonicalRPCInternalRoutesPhoneAllowedRemoteRPCsAndBlocksLocalOnlyAndClosedFrames() async throws {
         let (client, bridge, _, _) = try await makeConnectedHubClient(remoteSettings: true)
         bridge.clearRecords()
         bridge.inner.rpcResponder = { method, _ in
             switch method {
-            case "browse_directory":
-                return (true, #"{"directoryBrowse":{"parentPath":"/srv","entries":[{"name":"goat","fullPath":"/srv/goat"}]}}"#, nil)
-            case "create_directory":
-                return (true, #"{"directoryCreated":{"fullPath":"/srv/newdir"}}"#, nil)
             case "workspace_read_file":
                 return (true, #"{"workspaceFile":{"exists":false}}"#, nil)
-            case "read_appearance":
-                return (true, #"{"appearance":{"themeMode":"dark"}}"#, nil)
-            case "list_bot_notes":
-                return (true, #"{"notes":{"revision":"1","notes":[]}}"#, nil)
-            case "list_app_event_catalog":
-                return (true, #"{"appEventCatalog":[]}"#, nil)
             case "rescan_global_skills":
                 return (true, #"{"globalSkills":{"globalSkillsDir":"/srv/skills","skills":[]}}"#, nil)
-            case "artifact_list":
-                return (true, #"{"artifactList":{"artifacts":[]}}"#, nil)
+            case "get_machine_new_thread_options":
+                return (true, #"{"machineNewThreadOptions":{"projects":[],"providers":[]}}"#, nil)
             default:
                 return (true, #"{"ok":true}"#, nil)
             }
         }
 
-        // 1. Projects & ProjectOverview remote RPCs
-        try await client.updateProjectOverviewMember(
-            environmentID: Self.lidgeNodeID,
-            projectID: "proj-lidge-1",
-            update: SettingsProjectOverviewMemberUpdate(title: "Remote Repo", pinned: true, archived: nil)
-        )
-        try await client.deleteProjectOverviewMember(environmentID: Self.lidgeNodeID, projectID: "proj-lidge-1", force: true)
+        // 1. Phone-allowed remote-routable RPCs succeed via Hub transport with injected `"machine"`.
         _ = try await client.loadProjectOverviewActionsFile(environmentID: Self.lidgeNodeID, workspaceRoot: "/srv/goat")
+        _ = try await client.rescanGlobalSkills(environmentID: Self.lidgeNodeID, threadID: "thr-skills-1")
+        for (method, paramsJSON) in [
+            ("git_status", #"{"cwd":"/srv/goat"}"#),
+            ("vcs_diff", #"{"threadId":"thr-1","scope":"all"}"#),
+            ("terminal_list", #"{"threadId":"thr-1"}"#),
+            ("pull_request_list", #"{"cwd":"/srv/goat"}"#),
+            ("change_thread", #"{"threadId":"thr-1","runtimeMode":"full-access"}"#),
+            ("board_action", #"{"action":{"kind":"list"}}"#),
+            ("resolve_request", #"{"threadId":"thr-1","requestId":"req-1","outcome":"accept"}"#),
+            ("forge_providers", #"{"threadId":"thr-1"}"#),
+            ("get_machine_new_thread_options", "{}"),
+        ] {
+            _ = try await client.performCanonicalRPC(
+                environmentID: Self.lidgeNodeID,
+                method: method,
+                paramsJSON: paramsJSON,
+                clientRequestID: UUID().uuidString
+            )
+        }
 
-        // 2. FolderBrowsing remote RPCs
-        let folderClient = LiveProjectFolderBrowsingClient(client: client)
-        let listing = try await folderClient.browse(environmentID: Self.lidgeNodeID, partialPath: "/srv")
-        XCTAssertEqual(listing.entries.map(\.name), ["goat"])
-        let createdFolder = try await folderClient.createFolder(environmentID: Self.lidgeNodeID, parentPath: "/srv", name: "newdir")
-        XCTAssertEqual(createdFolder, "newdir")
-
-        // 3. SettingsHost & SecondarySettingsOps remote RPCs
-        let appearance = try await client.readHostAppearance(environmentID: Self.lidgeNodeID)
-        XCTAssertEqual(appearance.themeMode, .dark)
-        _ = try await client.listBotNotes(environmentID: Self.lidgeNodeID, botID: "bot-main")
-        _ = try await client.listAppEventCatalog(environmentID: Self.lidgeNodeID)
-        _ = try await client.rescanGlobalSkills(environmentID: Self.lidgeNodeID)
-
-        // 4. Direct canonical RPC for remote peer (Artifacts / ProviderAccounts / Notes / Memory / BotSettings path)
-        _ = try await client.performCanonicalRPC(
-            environmentID: Self.lidgeNodeID,
-            method: "artifact_list",
-            paramsJSON: #"{"limit":50}"#,
-            clientRequestID: UUID().uuidString
-        )
-
-        let expectedMethods = [
-            "update_project",
-            "delete_project",
+        let expectedRoutedMethods = [
             "workspace_read_file",
-            "browse_directory",
-            "create_directory",
-            "read_appearance",
-            "list_bot_notes",
-            "list_app_event_catalog",
             "rescan_global_skills",
-            "artifact_list",
+            "git_status",
+            "vcs_diff",
+            "terminal_list",
+            "pull_request_list",
+            "change_thread",
+            "board_action",
+            "resolve_request",
+            "forge_providers",
+            "get_machine_new_thread_options",
         ]
-        for method in expectedMethods {
+        for method in expectedRoutedMethods {
             let rpc = try XCTUnwrap(
                 bridge.recordedRPCs.first(where: { $0.method == method }),
-                "Expected remote RPC '\(method)' to be dispatched over Hub transport"
+                "Expected phone-allowed remote RPC '\(method)' to be dispatched over Hub transport"
             )
             XCTAssertEqual(rpc.environmentID, Self.hubEnvID, "'\(method)' must ride Hub transport socket")
             let machine = try XCTUnwrap(rpc.params["machine"] as? [String: Any], "'\(method)' must inject 'machine'")
@@ -663,7 +664,52 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
             XCTAssertEqual(machine["name"] as? String, "lidge")
         }
 
-        // 5. Direct paired host RPC must NOT inject `"machine"`.
+        // 2. Closed non-machine frames, open host-local frames (which would silently mutate the Hub!),
+        //    and phone-policy LocalUiOnly-with-machine frames MUST fail closed with .environmentOffline and send ZERO wire RPCs.
+        bridge.clearRecords()
+        let forbiddenRemoteMethods: [(String, String)] = [
+            // Closed frames without `machine` (`deny_unknown_fields`)
+            ("update_project", #"{"projectId":"p1","title":"x"}"#),
+            ("delete_project", #"{"projectId":"p1","force":true}"#),
+            ("read_appearance", "{}"),
+            ("update_appearance", #"{"themeAction":{"kind":"resetToDefault"}}"#),
+            ("list_app_event_catalog", "{}"),
+            ("create_attachment_upload_url", #"{"attachment":{"type":"image","name":"a.png","mimeType":"image/png","sizeBytes":10}}"#),
+            // Open frames without `machine` (would silently execute on Hub!)
+            ("list_bot_notes", #"{"botId":"bot-1"}"#),
+            ("write_bot_notes", #"{"botId":"bot-1","text":"hi"}"#),
+            ("proactive_action", #"{"action":{"kind":"get_status"}}"#),
+            ("search_threads", #"{"query":"hello"}"#),
+            // Phone-policy LocalUiOnly when `machine: Some(_)`
+            ("artifact_list", #"{"limit":50}"#),
+            ("browse_directory", #"{"partialPath":"/srv"}"#),
+            ("create_directory", #"{"parentPath":"/srv","name":"x"}"#),
+            ("update_settings", #"{"defaultExecutionMachine":"hub"}"#),
+            ("refresh_providers", #"{"instanceId":"codex"}"#),
+            ("memory_list_files", #"{"includeConflicts":true}"#),
+            ("computer_use_permissions", "{}"),
+            ("rescan_global_skills", "{}"), // LocalUiOnly without threadId (`phone_policy.rs:470`)
+            ("forge_providers", "{}"),      // LocalUiOnly without threadId (`phone_policy.rs:84`)
+        ]
+        for (method, paramsJSON) in forbiddenRemoteMethods {
+            do {
+                _ = try await client.performCanonicalRPC(
+                    environmentID: Self.lidgeNodeID,
+                    method: method,
+                    paramsJSON: paramsJSON,
+                    clientRequestID: UUID().uuidString
+                )
+                XCTFail("Expected environmentOffline for non-relayed / LocalUiOnly method '\(method)'")
+            } catch let err as GoatCoreError {
+                XCTAssertEqual(err, .environmentOffline(environmentID: Self.lidgeNodeID), "Wrong error for '\(method)'")
+            }
+        }
+        XCTAssertTrue(
+            bridge.recordedRPCs.isEmpty,
+            "Forbidden remote RPCs must never hit the wire: \(bridge.recordedRPCs.map(\.method))"
+        )
+
+        // 3. Direct paired host RPC must NOT inject `"machine"`.
         bridge.clearRecords()
         _ = try await client.performCanonicalRPC(
             environmentID: Self.hubEnvID,
@@ -675,12 +721,12 @@ final class Build19RemoteSubthreadAndRPCsTests: XCTestCase {
         XCTAssertEqual(localRPC.environmentID, Self.hubEnvID)
         XCTAssertNil(localRPC.params["machine"], "Direct Hub RPC must never inject remote 'machine'")
 
-        // 6. Offline peer / unknown host must STILL fail with environmentOffline (strict host isolation).
+        // 4. Offline peer / unknown host must STILL fail with environmentOffline (strict host isolation).
         do {
             _ = try await client.performCanonicalRPC(
                 environmentID: "offline-peer",
-                method: "read_appearance",
-                paramsJSON: "{}",
+                method: "git_status",
+                paramsJSON: #"{"cwd":"/srv"}"#,
                 clientRequestID: UUID().uuidString
             )
             XCTFail("Expected environmentOffline for offline fleet peer")
