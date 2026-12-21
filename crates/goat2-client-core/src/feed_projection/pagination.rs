@@ -355,12 +355,16 @@ pub fn project_history_backfill(
     let obj = val
         .as_object()
         .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
-    if let Some(frame_type) = obj.get("type").and_then(Value::as_str)
-        && frame_type != "history_backfill"
-    {
-        return Err(FeedProjectionError::InvalidJson(format!(
-            "expected history_backfill frame, got `{frame_type}`"
-        )));
+    match obj.get("type").and_then(Value::as_str) {
+        Some("history_backfill") => {}
+        Some(other) => {
+            return Err(FeedProjectionError::InvalidJson(format!(
+                "expected history_backfill frame, got `{other}`"
+            )));
+        }
+        None => {
+            return Err(FeedProjectionError::MissingField("type"));
+        }
     }
     let req_id = obj
         .get("reqId")

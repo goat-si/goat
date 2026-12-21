@@ -442,3 +442,89 @@ fn terminal_binary_grant_enforces_schema_binary_mutual_exclusion_and_malformed_c
         }
     ));
 }
+
+#[test]
+fn cgate_r1_regressions_in_flight_offer_rejection_half_sb_atomicity_and_settled_latch() {
+    // P1 #1: T1 offer while a Z1/SchemaBinary offer is already in flight MUST be rejected so
+    // the first offer's reply is never shadowed.
+    let mgr = PenTransportManager::new(PenTransportConfig::default()).unwrap();
+    mgr.insert_test_active_slot("sock-inflight-z1", false);
+    mgr.offer_client_ws_zstd("sock-inflight-z1".into(), "r-z1".into(), false)
+        .unwrap();
+    assert!(matches!(
+        mgr.offer_terminal_binary("sock-inflight-z1".into(), "r-t1".into()),
+        Err(PenTransportError::InvalidArgument { .. })
+    ));
+
+    mgr.insert_test_active_slot("sock-inflight-sb", false);
+    mgr.offer_schema_binary("sock-inflight-sb".into(), "r-sb".into())
+        .unwrap();
+    assert!(matches!(
+        mgr.offer_terminal_binary("sock-inflight-sb".into(), "r-t1".into()),
+        Err(PenTransportError::InvalidArgument { .. })
+    ));
+
+    // P1 #2: Half-SchemaBinary combined grant or duplicate tokens MUST fail closed atomically
+    // without partially activating T1.
+    let mut neg_half = SocketNegotiationState::default();
+    let mut term_half = TerminalBinaryNegotiation::default();
+    let _ = record_transport_capabilities_offer(
+        &mut neg_half,
+        &mut term_half,
+        "r-half".into(),
+        false,
+        true,
+        true,
+    )
+    .unwrap();
+    observe_socket_text_grant(
+        &mut neg_half,
+        &mut term_half,
+        &json!({
+            "type": "transport_negotiated",
+            "reqId": "r-half",
+            "granted": ["codec/schema-binary-v1", TERMINAL_WS_BINARY_CAP]
+        })
+        .to_string(),
+    );
+    assert!(!neg_half.schema_binary_granted());
+    assert!(!term_half.is_granted());
+
+    // Duplicate token in grant also rejected atomically.
+    let mut neg_dup = SocketNegotiationState::default();
+    let mut term_dup = TerminalBinaryNegotiation::default();
+    let _ = record_transport_capabilities_offer(
+        &mut neg_dup,
+        &mut term_dup,
+        "r-dup".into(),
+        false,
+        false,
+        true,
+    )
+    .unwrap();
+    observe_socket_text_grant(
+        &mut neg_dup,
+        &mut term_dup,
+        &json!({
+            "type": "transport_negotiated",
+            "reqId": "r-dup",
+            "granted": [TERMINAL_WS_BINARY_CAP, TERMINAL_WS_BINARY_CAP]
+        })
+        .to_string(),
+    );
+    assert!(!term_dup.is_granted());
+
+    // P1 #3: After a matched error/rejected reply on a SchemaBinary+T1 offer, `term` latches
+    // settled and `neg` is reset so no second offer can ever leak stale `offered_caps`.
+    assert!(matches!(
+        record_transport_capabilities_offer(
+            &mut neg_half,
+            &mut term_half,
+            "r-second".into(),
+            true,
+            false,
+            false,
+        ),
+        Err(PenTransportError::InvalidArgument { .. })
+    ));
+}

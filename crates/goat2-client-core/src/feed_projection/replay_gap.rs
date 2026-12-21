@@ -53,7 +53,9 @@ struct HeldBackfillSession {
     cursor_seq: u64,
     replay_gap: Option<ProjectedReplayGap>,
     in_flight_req_id: Option<String>,
+    in_flight_machine_node_id: Option<String>,
     last_error: Option<String>,
+    inherited_has_more: bool,
     has_older: bool,
     touch_seq: u64,
 }
@@ -249,7 +251,9 @@ impl ThreadReplayBackfillStore {
                 cursor_seq: projected.cursor_seq,
                 replay_gap: None,
                 in_flight_req_id: None,
+                in_flight_machine_node_id: None,
                 last_error: None,
+                inherited_has_more: false,
                 has_older: false,
                 touch_seq: touch,
             });
@@ -259,14 +263,22 @@ impl ThreadReplayBackfillStore {
             && entry.cursor_epoch != projected.cursor_epoch;
         if epoch_changed {
             entry.replay_gap = None;
-            entry.in_flight_req_id = None;
-            entry.last_error = None;
+            entry.inherited_has_more = false;
             entry.has_older = false;
         }
+        // Every `ThreadCaughtUp` starts a fresh subscription generation (matching RN
+        // `threadMethod.ts`), so any pre-resubscribe in-flight backfill request must be
+        // invalidated and never allowed to shrink or erase a newly merged gap.
+        entry.in_flight_req_id = None;
+        entry.in_flight_machine_node_id = None;
+        entry.last_error = None;
         entry.cursor_epoch = projected.cursor_epoch;
         entry.cursor_seq = projected.cursor_seq;
         entry.replay_gap = merge_replay_gap(entry.replay_gap.as_ref(), incoming_gap);
-        entry.has_older = entry.has_older || entry.replay_gap.is_some() || inherited_has_more;
+        if projected.inherited_history.is_some() {
+            entry.inherited_has_more = inherited_has_more;
+        }
+        entry.has_older = entry.has_older || entry.replay_gap.is_some() || entry.inherited_has_more;
         entry.touch_seq = touch;
 
         Ok(Self::snapshot_of(&key, entry))
@@ -350,6 +362,7 @@ impl ThreadReplayBackfillStore {
             normalized_max_bytes,
         )?;
         entry.in_flight_req_id = Some(req_id.to_owned());
+        entry.in_flight_machine_node_id = normalized_machine.as_ref().map(|m| m.node_id.clone());
         entry.last_error = None;
         entry.touch_seq = touch;
 
@@ -392,7 +405,10 @@ impl ThreadReplayBackfillStore {
                 has_older: false,
             });
         };
-        if entry.in_flight_req_id.as_deref() != Some(projected.req_id.as_str()) {
+        let machine_matches = projected.machine.as_ref().map(|m| m.node_id.as_str())
+            == entry.in_flight_machine_node_id.as_deref();
+        if entry.in_flight_req_id.as_deref() != Some(projected.req_id.as_str()) || !machine_matches
+        {
             return Ok(HistoryBackfillApplyOutcome {
                 applied: false,
                 thread_id: projected.thread_id,
@@ -405,6 +421,7 @@ impl ThreadReplayBackfillStore {
             });
         }
         entry.in_flight_req_id = None;
+        entry.in_flight_machine_node_id = None;
         entry.last_error = None;
         entry.replay_gap = advance_replay_gap(
             entry.replay_gap.as_ref(),
@@ -412,7 +429,8 @@ impl ThreadReplayBackfillStore {
             projected.has_more,
             projected.next_before_seq,
         );
-        entry.has_older = entry.replay_gap.is_some() || projected.has_more;
+        entry.has_older =
+            entry.replay_gap.is_some() || projected.has_more || entry.inherited_has_more;
         entry.touch_seq = touch;
 
         Ok(HistoryBackfillApplyOutcome {
@@ -448,6 +466,7 @@ impl ThreadReplayBackfillStore {
             return false;
         }
         entry.in_flight_req_id = None;
+        entry.in_flight_machine_node_id = None;
         entry.last_error = Some(error_message.to_owned());
         entry.touch_seq = touch;
         true
@@ -471,6 +490,7 @@ impl ThreadReplayBackfillStore {
         let touch = self.next_touch();
         let entry = self.sessions.get_mut(&key)?;
         if let Some(ref gap) = entry.replay_gap {
+            let prev_gap = Some(gap.clone());
             let min_line_seq = line_seqs.iter().copied().min();
             if requested_before_seq == gap.to_seq.checked_add(1) {
                 entry.replay_gap = advance_replay_gap(Some(gap), line_seqs, has_more, None);
@@ -478,7 +498,11 @@ impl ThreadReplayBackfillStore {
             {
                 entry.replay_gap = None;
             }
-            entry.has_older = entry.replay_gap.is_some() || has_more;
+            if entry.replay_gap != prev_gap {
+                entry.in_flight_req_id = None;
+                entry.in_flight_machine_node_id = None;
+            }
+            entry.has_older = entry.replay_gap.is_some() || has_more || entry.inherited_has_more;
         }
         entry.touch_seq = touch;
         Some(Self::snapshot_of(&key, entry))
@@ -502,6 +526,8 @@ impl ThreadReplayBackfillStore {
             && oldest_retained_seq > gap.to_seq
         {
             entry.replay_gap = None;
+            entry.in_flight_req_id = None;
+            entry.in_flight_machine_node_id = None;
             entry.has_older = true;
         }
         entry.touch_seq = touch;

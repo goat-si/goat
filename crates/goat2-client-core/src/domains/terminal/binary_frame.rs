@@ -98,8 +98,6 @@ pub fn is_terminal_binary_frame(bytes: &[u8]) -> bool {
 }
 
 /// Encodes one `terminal_output` frame into a `T1` binary envelope.
-// discipline-allow: suppression-reason mirrors exact 7 wire header/body fields of a T1 terminal_output frame
-#[allow(clippy::too_many_arguments)]
 pub fn encode_terminal_output(
     sub_id: &str,
     terminal_id: &str,

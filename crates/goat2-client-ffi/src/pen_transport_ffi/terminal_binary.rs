@@ -8,7 +8,9 @@ use goat2_client_core::domains::terminal::{
     TERMINAL_WS_BINARY_CAP, decode_terminal_output, is_terminal_binary_frame,
 };
 use goat2_contracts::{CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP, CLIENT_WS_ZSTD_DICT_PREFIX};
-use goat2_mobile_transport::capability::{CODEC_SCHEMA_BINARY_V1, FLOW_CREDIT_WINDOW_V1};
+use goat2_mobile_transport::capability::{
+    CODEC_SCHEMA_BINARY_V1, FLOW_CREDIT_WINDOW_V1, MAX_OFFER_TOKENS,
+};
 use goat2_mobile_transport::pen::client::{
     InboundBinaryOutcome, InboundBinaryProcessor, MAX_WS_FRAME_BYTES, OutboundWsFrame,
     SocketNegotiationState, ZstdGrantMode,
@@ -26,21 +28,33 @@ const MAX_REQ_ID_BYTES: usize = 128;
 /// Lock order invariant: ALWAYS lock `slot.negotiation` BEFORE `slot.terminal_binary`.
 #[derive(Debug, Default)]
 pub(super) struct TerminalBinaryNegotiation {
+    /// Outstanding combined/T1-including offer reqId owned by this module.
     offered_req_id: Option<String>,
+    /// Outstanding non-T1 offer reqId sent directly through `SocketNegotiationState`.
+    external_offer_req_id: Option<String>,
     offered_terminal_binary: bool,
     offered_zstd: bool,
     offered_zstd_dict: bool,
     offered_schema_binary: bool,
+    /// Latched once any matched `transport_negotiated` reply settles this socket's negotiation.
+    settled: bool,
     granted: bool,
 }
 
 impl TerminalBinaryNegotiation {
     pub(super) fn has_offered_or_granted(&self) -> bool {
-        self.offered_req_id.is_some() || self.granted
+        self.offered_req_id.is_some()
+            || self.external_offer_req_id.is_some()
+            || self.settled
+            || self.granted
     }
 
     pub(super) fn is_granted(&self) -> bool {
         self.granted
+    }
+
+    pub(super) fn record_external_offer(&mut self, req_id: String) {
+        self.external_offer_req_id = Some(req_id);
     }
 
     pub(super) fn withdraw_offer(&mut self, req_id: &str) {
@@ -50,6 +64,9 @@ impl TerminalBinaryNegotiation {
             self.offered_zstd = false;
             self.offered_zstd_dict = false;
             self.offered_schema_binary = false;
+        }
+        if self.external_offer_req_id.as_deref() == Some(req_id) {
+            self.external_offer_req_id = None;
         }
     }
 }
@@ -129,6 +146,8 @@ pub(super) fn record_transport_capabilities_offer(
         term.offered_zstd = include_zstd;
         term.offered_zstd_dict = include_zstd;
         term.offered_schema_binary = include_schema_binary;
+    } else {
+        term.record_external_offer(req_id);
     }
     Ok(frame)
 }
@@ -142,6 +161,15 @@ pub(super) fn observe_socket_text_grant(
     text: &str,
 ) {
     let Some(expected_req_id) = term.offered_req_id.clone() else {
+        if let Some(ext_req_id) = term.external_offer_req_id.clone()
+            && text.contains("transport_negotiated")
+            && let Ok(val) = serde_json::from_str::<Value>(text)
+            && val.get("type").and_then(Value::as_str) == Some("transport_negotiated")
+            && val.get("reqId").and_then(Value::as_str) == Some(ext_req_id.as_str())
+        {
+            term.external_offer_req_id = None;
+            term.settled = true;
+        }
         neg.observe_text_grant(text);
         return;
     };
@@ -168,7 +196,8 @@ pub(super) fn observe_socket_text_grant(
         return;
     }
 
-    // Consume pending offer slot regardless of grant validity (matches SocketNegotiationState).
+    // Consume pending offer slot and latch `settled = true` so no second offer can ever be sent
+    // on this socket after a matched host `transport_negotiated` reply.
     let offered_terminal = term.offered_terminal_binary;
     let offered_zstd = term.offered_zstd;
     let offered_zstd_dict = term.offered_zstd_dict;
@@ -178,13 +207,18 @@ pub(super) fn observe_socket_text_grant(
     term.offered_zstd = false;
     term.offered_zstd_dict = false;
     term.offered_schema_binary = false;
+    term.settled = true;
 
     if reply.error.is_some() {
-        neg.withdraw_offer(&expected_req_id);
+        *neg = SocketNegotiationState::default();
         return;
     }
 
-    // Reject any grant containing a token this socket never offered.
+    // Enforce token count ceiling and reject duplicate or unoffered tokens atomically.
+    if reply.granted.len() > MAX_OFFER_TOKENS {
+        *neg = SocketNegotiationState::default();
+        return;
+    }
     let mut offered_set = HashSet::<&str>::new();
     if offered_terminal {
         offered_set.insert(TERMINAL_WS_BINARY_CAP);
@@ -199,30 +233,34 @@ pub(super) fn observe_socket_text_grant(
         offered_set.insert(CODEC_SCHEMA_BINARY_V1);
         offered_set.insert(FLOW_CREDIT_WINDOW_V1);
     }
-    if reply
-        .granted
-        .iter()
-        .any(|t| !offered_set.contains(t.as_str()))
-    {
-        neg.withdraw_offer(&expected_req_id);
-        return;
+    let mut seen_tokens = HashSet::<&str>::with_capacity(reply.granted.len());
+    for token in &reply.granted {
+        if !offered_set.contains(token.as_str()) || !seen_tokens.insert(token.as_str()) {
+            *neg = SocketNegotiationState::default();
+            return;
+        }
     }
 
-    let granted_terminal = reply.granted.iter().any(|t| t == TERMINAL_WS_BINARY_CAP);
-    let granted_sb_codec = reply.granted.iter().any(|t| t == CODEC_SCHEMA_BINARY_V1);
-    let granted_sb_flow = reply.granted.iter().any(|t| t == FLOW_CREDIT_WINDOW_V1);
+    let granted_terminal = seen_tokens.contains(TERMINAL_WS_BINARY_CAP);
+    let granted_sb_codec = seen_tokens.contains(CODEC_SCHEMA_BINARY_V1);
+    let granted_sb_flow = seen_tokens.contains(FLOW_CREDIT_WINDOW_V1);
+    // Reject half-SchemaBinary pairs atomically so T1 never partially activates on a malformed grant.
+    if granted_sb_codec != granted_sb_flow {
+        *neg = SocketNegotiationState::default();
+        return;
+    }
     let granted_sb_pair = granted_sb_codec && granted_sb_flow;
 
     // Host invariant (`transport_negotiation.rs:172`): SchemaBinary S2 framing and T1 binary PTY
     // framing are mutually exclusive. Fail closed atomically if a host grants both.
     if granted_terminal && granted_sb_pair {
-        neg.withdraw_offer(&expected_req_id);
+        *neg = SocketNegotiationState::default();
         return;
     }
 
     // Validate zstd + dict consistency atomically before activating terminal_ws.binary/1 so a
     // malformed combined grant never partially activates T1.
-    let granted_zstd = reply.granted.iter().any(|t| t == CLIENT_WS_ZSTD_CAP);
+    let granted_zstd = seen_tokens.contains(CLIENT_WS_ZSTD_CAP);
     let dict_tokens: Vec<&str> = reply
         .granted
         .iter()
@@ -230,12 +268,12 @@ pub(super) fn observe_socket_text_grant(
         .filter(|t| t.starts_with(CLIENT_WS_ZSTD_DICT_PREFIX))
         .collect();
     if !dict_tokens.is_empty() && !granted_zstd {
-        neg.withdraw_offer(&expected_req_id);
+        *neg = SocketNegotiationState::default();
         return;
     }
     let has_unexpected_dict = dict_tokens.len() != 1 || dict_tokens[0] != CLIENT_WS_ZSTD_DICT_CAP;
     if !reply.dict_mismatch && granted_zstd && !dict_tokens.is_empty() && has_unexpected_dict {
-        neg.withdraw_offer(&expected_req_id);
+        *neg = SocketNegotiationState::default();
         return;
     }
 
@@ -372,7 +410,9 @@ impl PenTransportManager {
                     .terminal_binary
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                neg.withdraw_offer(&req_id);
+                // Reset `neg` cleanly on QueueFull rollback (since zero prior offers/grants existed)
+                // so `record_schema_binary_offer`'s `offered_caps` can never leak into a later offer.
+                *neg = SocketNegotiationState::default();
                 term.withdraw_offer(&req_id);
                 return Err(PenTransportError::QueueFull {
                     reason: e.to_string(),

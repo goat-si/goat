@@ -471,9 +471,7 @@ pub fn pen_decode_terminal_binary_frame(
 }
 
 /// Encodes one `T1` (`terminal_ws.binary/1`) binary PTY output frame (round-trip / test harness support).
-// discipline-allow: suppression-reason mirrors exact 7 wire fields of a T1 terminal_output frame across UniFFI
 #[uniffi::export]
-#[allow(clippy::too_many_arguments)]
 pub fn pen_encode_terminal_binary_frame(
     sub_id: String,
     terminal_id: String,

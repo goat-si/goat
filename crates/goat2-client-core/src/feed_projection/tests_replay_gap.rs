@@ -257,10 +257,11 @@ fn replay_backfill_store_round_trips_real_contract_frames_without_blanking() {
         "type": "history_backfill",
         "reqId": "req-bf-2",
         "threadId": "thr-1",
-        "lines": [{ "seq": 11, "ts": 1, "type": "turn_started", "runId": "r1" }],
+        "lines": [{ "v": 1, "seq": 11, "at": "2026-12-21T00:00:02Z", "type": "goal.updated", "goal": null }],
         "hasMore": false
     })
     .to_string();
+    assert!(serde_json::from_str::<HostFrame>(&slice2_json).is_ok());
     let res2 = store
         .apply_history_backfill_json("env-1", &slice2_json)
         .expect("apply slice2");
@@ -340,4 +341,173 @@ fn replay_backfill_store_handles_failure_retry_epoch_change_page_reconcile_and_e
         .unwrap();
     assert_eq!(switched.cursor_epoch, "ep-2");
     assert_eq!(switched.replay_gap, None);
+}
+
+#[test]
+fn cgate_r1_regressions_in_flight_invalidation_inherited_has_more_machine_match_and_type_check() {
+    // P3 #8: project_history_backfill strictly requires type == "history_backfill".
+    assert!(
+        project_history_backfill(
+            &json!({ "reqId": "r1", "threadId": "t1", "lines": [], "hasMore": false }).to_string()
+        )
+        .is_err()
+    );
+    assert!(
+        project_history_backfill(
+            &json!({ "type": 123, "reqId": "r1", "threadId": "t1", "lines": [], "hasMore": false })
+                .to_string()
+        )
+        .is_err()
+    );
+
+    let mut store = ThreadReplayBackfillStore::new();
+    let caught_with_inherited = json!({
+        "type": "thread_caught_up",
+        "subId": "sub-1",
+        "threadId": "thr-cgate",
+        "cursor": { "epoch": "ep-1", "seq": 80 },
+        "inheritedHistory": {
+            "status": "resolved",
+            "segments": [],
+            "nextCursor": {
+                "v": 1,
+                "threadId": "thr_parent",
+                "epoch": "ep-parent",
+                "lineageHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "segment": 0,
+                "through": 42
+            }
+        },
+        "replayGap": {
+            "fromSeq": 11,
+            "toSeq": 50,
+            "omittedCount": 40,
+            "cursor": { "epoch": "ep-1", "seq": 50 }
+        }
+    })
+    .to_string();
+    store
+        .apply_thread_caught_up_json("env-1", &caught_with_inherited)
+        .unwrap();
+
+    // P1 #4: in-flight req-1 for [11..=50] MUST be invalidated when a same-epoch caught_up widens gap to [11..=150].
+    let _ = store
+        .begin_history_backfill("env-1", "thr-cgate", "req-1", None, 100, None)
+        .unwrap();
+    let widened_caught_up = json!({
+        "type": "thread_caught_up",
+        "subId": "sub-2",
+        "threadId": "thr-cgate",
+        "cursor": { "epoch": "ep-1", "seq": 180 },
+        "replayGap": {
+            "fromSeq": 101,
+            "toSeq": 150,
+            "omittedCount": 50,
+            "cursor": { "epoch": "ep-1", "seq": 150 }
+        }
+    })
+    .to_string();
+    let widened = store
+        .apply_thread_caught_up_json("env-1", &widened_caught_up)
+        .unwrap();
+    assert_eq!(widened.in_flight_req_id, None);
+    assert_eq!(widened.replay_gap.as_ref().unwrap().from_seq, 11);
+    assert_eq!(widened.replay_gap.as_ref().unwrap().to_seq, 150);
+
+    // Late response for stale req-1 MUST be ignored so [51..=150] is never erased!
+    let stale_res = store
+        .apply_history_backfill_json(
+            "env-1",
+            &json!({
+                "type": "history_backfill",
+                "reqId": "req-1",
+                "threadId": "thr-cgate",
+                "lines": [{ "v": 1, "seq": 11, "at": "2026-12-21T00:00:00Z", "type": "goal.updated", "goal": null }],
+                "hasMore": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert!(!stale_res.applied);
+    assert_eq!(
+        store
+            .state("env-1", "thr-cgate")
+            .unwrap()
+            .replay_gap
+            .as_ref()
+            .unwrap()
+            .to_seq,
+        150
+    );
+
+    // P2 #6: remote machine backfill MUST verify machine.nodeId matches before applying.
+    let remote = WireMachineRef {
+        node_id: "node-a".into(),
+        name: "Mac A".into(),
+    };
+    let _ = store
+        .begin_history_backfill("env-1", "thr-cgate", "req-remote", Some(&remote), 100, None)
+        .unwrap();
+    let wrong_machine = store
+        .apply_history_backfill_json(
+            "env-1",
+            &json!({
+                "type": "history_backfill",
+                "reqId": "req-remote",
+                "threadId": "thr-cgate",
+                "machine": { "nodeId": "node-b", "name": "Mac B" },
+                "lines": [],
+                "hasMore": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert!(!wrong_machine.applied);
+    let missing_machine = store
+        .apply_history_backfill_json(
+            "env-1",
+            &json!({
+                "type": "history_backfill",
+                "reqId": "req-remote",
+                "threadId": "thr-cgate",
+                "lines": [],
+                "hasMore": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert!(!missing_machine.applied);
+
+    // P2 #5: matching remote completion clears local replayGap while PRESERVING has_older from inheritedHistory!
+    let right_machine = store
+        .apply_history_backfill_json(
+            "env-1",
+            &json!({
+                "type": "history_backfill",
+                "reqId": "req-remote",
+                "threadId": "thr-cgate",
+                "machine": { "nodeId": "node-a", "name": "Mac A" },
+                "lines": [{ "v": 1, "seq": 11, "at": "2026-12-21T00:00:00Z", "type": "goal.updated", "goal": null }],
+                "hasMore": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert!(right_machine.applied);
+    assert_eq!(right_machine.replay_gap, None);
+    assert!(
+        right_machine.has_older,
+        "inherited_has_more must keep has_older = true after local replayGap finishes"
+    );
+
+    // P1 #4 (eviction & reconcile): in-flight req is cleared when eviction clears the gap.
+    store
+        .apply_thread_caught_up_json("env-1", &caught_with_inherited)
+        .unwrap();
+    let _ = store
+        .begin_history_backfill("env-1", "thr-cgate", "req-evict", None, 100, None)
+        .unwrap();
+    let evicted = store.note_window_evicted("env-1", "thr-cgate", 51).unwrap();
+    assert_eq!(evicted.in_flight_req_id, None);
+    assert_eq!(evicted.replay_gap, None);
 }

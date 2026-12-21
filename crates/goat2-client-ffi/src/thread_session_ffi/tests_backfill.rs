@@ -98,11 +98,26 @@ fn thread_session_handle_exposes_latest_first_replay_gap_and_backfill_without_bl
         Err(FfiActivityError::Conflict { .. })
     ));
 
-    // Apply partial slice -> advances gap from [21..=100] to [21..=60].
+    // Missing machine origin for a remote backfill request is safely ignored (`applied == false`).
+    let wrong_origin = json!({
+        "type": "history_backfill",
+        "reqId": "req-ffi-1",
+        "threadId": "thr-1",
+        "lines": [],
+        "hasMore": false
+    })
+    .to_string();
+    let ignored = handle
+        .apply_history_backfill_json("env-1".into(), wrong_origin)
+        .expect("parse wrong origin");
+    assert!(!ignored.applied);
+
+    // Apply partial slice from matching remote machine -> advances gap from [21..=100] to [21..=60].
     let slice1 = json!({
         "type": "history_backfill",
         "reqId": "req-ffi-1",
         "threadId": "thr-1",
+        "machine": { "nodeId": "node-studio", "name": "Mac Studio" },
         "lines": [
             { "v": 1, "seq": 61, "at": "2026-12-21T00:00:00Z", "type": "goal.updated", "goal": null }
         ],

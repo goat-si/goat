@@ -230,7 +230,7 @@ impl PenTransportManager {
         }
         let frame = {
             let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
-            let term = slot
+            let mut term = slot
                 .terminal_binary
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -239,17 +239,23 @@ impl PenTransportManager {
                     reason: "transport already offered".into(),
                 });
             }
-            neg.record_zstd_offer(req_id.clone(), include_schema_binary)
+            let frame = neg
+                .record_zstd_offer(req_id.clone(), include_schema_binary)
                 .map_err(|e| PenTransportError::InvalidArgument {
                     reason: e.to_string(),
-                })?
+                })?;
+            term.record_external_offer(req_id.clone());
+            frame
         };
         if let Err(e) = slot.outbound.try_push(OutboundWsFrame::Text(frame)) {
-            // The offer never left: take it back so the socket can offer again.
-            slot.negotiation
+            // The offer never left: take it back cleanly across both negotiation states.
+            let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+            let mut term = slot
+                .terminal_binary
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .withdraw_offer(&req_id);
+                .unwrap_or_else(|e| e.into_inner());
+            *neg = SocketNegotiationState::default();
+            term.withdraw_offer(&req_id);
             return Err(PenTransportError::QueueFull {
                 reason: e.to_string(),
             });
@@ -660,7 +666,7 @@ impl PenTransportManager {
             let slot = self.lookup_active_slot(&socket_id)?;
             let frame = {
                 let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
-                let term = slot
+                let mut term = slot
                     .terminal_binary
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
@@ -669,17 +675,26 @@ impl PenTransportManager {
                         reason: "transport already offered".into(),
                     });
                 }
-                neg.record_schema_binary_offer(req_id).map_err(|e| {
-                    PenTransportError::InvalidArgument {
+                let frame = neg
+                    .record_schema_binary_offer(req_id.clone())
+                    .map_err(|e| PenTransportError::InvalidArgument {
                         reason: e.to_string(),
-                    }
-                })?
+                    })?;
+                term.record_external_offer(req_id.clone());
+                frame
             };
-            slot.outbound
-                .try_push(OutboundWsFrame::Text(frame))
-                .map_err(|e| PenTransportError::QueueFull {
+            if let Err(e) = slot.outbound.try_push(OutboundWsFrame::Text(frame)) {
+                let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                let mut term = slot
+                    .terminal_binary
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *neg = SocketNegotiationState::default();
+                term.withdraw_offer(&req_id);
+                return Err(PenTransportError::QueueFull {
                     reason: e.to_string(),
-                })?;
+                });
+            }
             self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
             Ok(())
         })
