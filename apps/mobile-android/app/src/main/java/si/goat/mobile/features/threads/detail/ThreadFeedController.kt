@@ -740,27 +740,23 @@ class ThreadFeedController(
 
     fun loadOlderHistory() {
         val current = coreClient.observeThread(threadId).value
-        if (current != null && isSnapshotAtHistoryCap(current)) return
-        if (!olderHistoryInFlight.compareAndSet(false, true)) return
+        if ((current != null && isSnapshotAtHistoryCap(current)) || !olderHistoryInFlight.compareAndSet(false, true)) return
         scope.launch {
-            try {
-                report(coreClient.loadOlderThreadHistory(threadId))
-            } finally {
-                olderHistoryInFlight.set(false)
-            }
+            try { report(coreClient.loadOlderThreadHistory(threadId)) } finally { olderHistoryInFlight.set(false) }
         }
     }
 
     private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult) {
         bump { it.copy(respondingRequestId = requestId, errorMessage = null) }
+        val clearIfActive = {
+            if (local.value.respondingRequestId == requestId) {
+                bump { s -> if (s.respondingRequestId == requestId) s.copy(respondingRequestId = null) else s }
+            }
+        }
         val job = scope.launch {
             try {
-                val result = try {
-                    call()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Throwable) {
-                    CoreActionResult.Rejected("Could not send the response (${error::class.simpleName}).")
+                val result = try { call() } catch (c: CancellationException) { throw c } catch (e: Throwable) {
+                    CoreActionResult.Rejected("Could not send the response (${e::class.simpleName}).")
                 }
                 if (result == CoreActionResult.Accepted) onAccepted()
                 bump { state ->
@@ -771,21 +767,9 @@ class ThreadFeedController(
                         errorMessage = errorText(result).takeUnless { closed },
                     )
                 }
-            } finally {
-                if (local.value.respondingRequestId == requestId) {
-                    bump { state ->
-                        if (state.respondingRequestId == requestId) state.copy(respondingRequestId = null) else state
-                    }
-                }
-            }
+            } finally { clearIfActive() }
         }
-        job.invokeOnCompletion { cause ->
-            if (cause != null && local.value.respondingRequestId == requestId) {
-                bump { state ->
-                    if (state.respondingRequestId == requestId) state.copy(respondingRequestId = null) else state
-                }
-            }
-        }
+        job.invokeOnCompletion { cause -> if (cause != null) clearIfActive() }
     }
 
     private fun report(result: CoreActionResult) {
