@@ -17,7 +17,7 @@ public enum SettingsCrashSection: Equatable, Sendable {
 
 /// Diagnostics. RN features/diagnostics/SettingsDiagnosticsRouteScreen.tsx.
 /// A nil crash source is the unavailable state: nothing is attached that can receive crash payloads.
-/// A nil stream source hides Thread streams (ThreadStreamsSection.tsx always renders; native has no store).
+/// A nil stream source hides Thread streams in isolated unit tests; production wires `LiveStreamDiagnosticsStore.shared`.
 @Observable
 @MainActor
 public final class SettingsDiagnosticsViewModel {

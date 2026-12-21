@@ -127,6 +127,14 @@ extension LiveGoatCoreClient {
                 method: NotesHubRPCMethod.list,
                 params: [:]
             )
+            if let root = LiveGoatCoreClientProjections.parseJSONObject(raw) {
+                let container = (root["result"] as? [String: Any])
+                    ?? (root["value"] as? [String: Any])
+                    ?? root
+                if let errorMsg = Self.parseNotesHubErrorMessage(container, defaultMessage: "Could not load notes.") {
+                    throw GoatCoreError.rpcFailure(message: errorMsg)
+                }
+            }
             if let hubFeed = Self.parseNotesHubListResponse(rawJSON: raw, canOperate: canWriteHub) {
                 NotesHubCapabilityRegistry.setWritable(canWriteHub, client: self, environmentID: panel.logicalEnvironmentID)
                 return hubFeed
@@ -238,6 +246,14 @@ extension LiveGoatCoreClient {
                 method: NotesHubRPCMethod.read,
                 params: ["path": path]
             )
+            if let root = LiveGoatCoreClientProjections.parseJSONObject(raw) {
+                let container = (root["result"] as? [String: Any])
+                    ?? (root["value"] as? [String: Any])
+                    ?? root
+                if let errorMsg = Self.parseNotesHubErrorMessage(container, defaultMessage: "Could not read note.") {
+                    throw GoatCoreError.rpcFailure(message: errorMsg)
+                }
+            }
             if let doc = Self.parseNotesHubDocumentIfPresent(
                 environmentID: panel.logicalEnvironmentID,
                 fallbackPath: path,
@@ -373,6 +389,14 @@ extension LiveGoatCoreClient {
                 method: NotesHubRPCMethod.update,
                 params: payload
             )
+            if let root = LiveGoatCoreClientProjections.parseJSONObject(raw) {
+                let container = (root["result"] as? [String: Any])
+                    ?? (root["value"] as? [String: Any])
+                    ?? root
+                if let errorMsg = Self.parseNotesHubErrorMessage(container, defaultMessage: "Could not update note.") {
+                    throw GoatCoreError.rpcFailure(message: errorMsg)
+                }
+            }
             if let doc = Self.parseNotesHubDocumentIfPresent(
                 environmentID: logicalEnvID,
                 fallbackPath: path,
