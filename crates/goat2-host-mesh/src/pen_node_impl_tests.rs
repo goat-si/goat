@@ -80,13 +80,13 @@ async fn the_task_lookup_queries_this_accounts_task_and_nothing_else() {
 }
 
 #[test]
-fn only_rust_refuses_the_service_refresh() {
+fn phase4_service_refresh_is_allowed_for_both_go_and_rust() {
     assert_eq!(refresh_refused(&ImplSelection::GO), None);
     assert_eq!(
         refresh_refused(&ImplSelection::from_value(Some("other".as_ref()))),
         None
     );
-    assert!(refresh_refused(&ImplSelection::RUST).is_some());
+    assert_eq!(refresh_refused(&ImplSelection::RUST), None);
 }
 
 #[cfg(unix)]

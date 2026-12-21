@@ -6,6 +6,18 @@ use super::*;
 
 const BUNDLED: &str = "pen 0.1.0-nightly.20261207.5";
 
+fn write_exe(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, content).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 fn features(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -81,7 +93,7 @@ fn service_target_keeps_a_link_that_reaches_the_bundled_file() {
     let home = dir.path();
     let bundled = home.join("app").join("goat2-pen");
     std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let bin = home.join(".local").join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let old = home.join("old-goat2-pen");
@@ -157,7 +169,7 @@ fn fake(answer: fn(&str, &[OsString]) -> Result<String, String>) -> Fake {
 async fn launchd_definition_is_repointed_at_the_bundled_file_and_reloaded() {
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let plist = dir.path().join("si.goat.goat2.pen.plist");
     let file = ServiceFile {
         manager: Manager::Launchd,
@@ -203,7 +215,7 @@ async fn launchd_bootstrap_is_retried_while_the_old_job_still_exits() {
     static TRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let file = ServiceFile {
         manager: Manager::Launchd,
         path: dir.path().join("x.plist"),
@@ -280,7 +292,7 @@ async fn launchd_definition_already_on_the_bundled_file_only_restarts_and_foreig
 async fn systemd_unit_is_rewritten_reloaded_and_restarted() {
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let unit = dir.path().join("goat2-pen.service");
     std::fs::write(
         &unit,
@@ -353,7 +365,7 @@ async fn a_launchd_job_that_will_not_load_the_new_program_goes_back_to_the_old_o
     static TRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let file = ServiceFile {
         manager: Manager::Launchd,
         path: dir.path().join("x.plist"),
@@ -389,7 +401,7 @@ async fn a_systemd_unit_whose_restart_fails_goes_back_to_the_old_program() {
     static RESTARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let unit = dir.path().join("goat2-pen.service");
     let old = "[Service]\nExecStart=\"/old/goat2-pen\" up --foreground --service\n";
     std::fs::write(&unit, old).unwrap();
@@ -440,7 +452,7 @@ fn lasting() -> Temporary {
 async fn a_launchd_job_whose_new_program_never_answers_goes_back_to_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let file = ServiceFile {
         manager: Manager::Launchd,
         path: dir.path().join("x.plist"),
@@ -479,7 +491,7 @@ async fn a_launchd_job_whose_new_program_never_answers_goes_back_to_the_old_one(
 async fn a_systemd_unit_whose_new_program_never_answers_goes_back_to_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let unit = dir.path().join("goat2-pen.service");
     let old = "[Service]\nExecStart=\"/old/goat2-pen\" up --foreground --service\n";
     std::fs::write(&unit, old).unwrap();
@@ -568,7 +580,7 @@ async fn a_systemd_unit_is_never_pointed_at_the_appimage_mount() {
     for folder in [bundled.parent().unwrap(), bin.as_path()] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let appimage = Temporary {
         appdir: Some(mount.clone()),
         read_only: |_| false,
@@ -608,7 +620,7 @@ async fn a_systemd_unit_is_never_pointed_at_the_appimage_mount() {
         );
     }
     let lasting_copy = home.join("goat2-pen-copy");
-    std::fs::write(&lasting_copy, "new").unwrap();
+    write_exe(&lasting_copy, "new");
     // The last case above left no link.
     std::os::unix::fs::symlink(&lasting_copy, &link).unwrap();
     std::fs::write(&unit, old).unwrap();

@@ -342,9 +342,6 @@ pub async fn refresh_service(
     commands: &dyn ServiceCommands,
     ready: &dyn NodeReady,
 ) -> Result<Refreshed, String> {
-    if let Some(why) = refresh_refused(goat2_mesh::pen::impl_selection()) {
-        return Err(why.into());
-    }
     let temporary = Temporary::of_this_process();
     refresh_service_with(file, bundled, home, &temporary, commands, ready).await
 }
@@ -399,8 +396,11 @@ pub async fn refresh_service_with(
         ));
     }
     let repoint = target != current;
-    if repoint && !target.is_file() {
-        return Err(format!("{} is not there; left as it is", target.display()));
+    if repoint && !crate::pen_links::is_executable_file(&target) {
+        return Err(format!(
+            "{} is not there or not executable; left as it is",
+            target.display()
+        ));
     }
     match file.manager {
         Manager::Launchd => {
