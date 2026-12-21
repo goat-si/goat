@@ -1,10 +1,13 @@
-//! Tightly scoped 9-route paired-phone device-preview sub-router (`P0-13`).
+//! Tightly scoped 12-route paired-phone device-preview sub-router (`P0-13`, Build 19 `P0-C7`).
 //!
-//! Proxies ONLY the 9 mobile-safe device-preview routes to this running host's verified loopback
-//! HTTP server (`127.0.0.1:<port>` with internal `ui_token` Bearer auth). Desktop-only routes
-//! (`/api/device/{configure,open,close,erase,detail,events,pause,resume,adb/*,android/*}`,
+//! Proxies ONLY the 12 mobile-safe device-preview routes (9 original HTTP routes +
+//! `POST /api/device/input`, `GET /api/device-hub/vendor/serve-emu/ws`, `GET /ws/device-stream`)
+//! to this running host's verified loopback HTTP/WS server (`127.0.0.1:<port>` with internal
+//! `ui_token` Bearer auth) or fenced `WsHost::command(DeviceSettings::PhoneInput)`. Desktop-only
+//! routes (`/api/device/{configure,open,close,erase,detail,events,pause,resume,adb/*,android/*}`,
 //! `/api/device/physical-ios/{agent-token,input-ticket,{udid}/{stream.hevc,input,control-mode,...}}`,
-//! `/api/device-hub/ticket`, `/api/device-hub/{*other}`) are never mounted here and stay 404.
+//! `/api/device-hub/ticket`, `/api/device-hub/vendor/serve-sim/helper/ws`, `/api/device-hub/{*other}`)
+//! are never mounted here and stay 404.
 //!
 //! Security invariants:
 //! - Mounted behind `require_paired_phone` AND `require_owner_phone_device_preview_access`:
@@ -38,21 +41,29 @@ use crate::account_http::read_bounded_body;
 use crate::api::WsHost;
 use crate::ws::phone::{PhoneAddr, PhoneAuth, PhoneDeliveryClient, live_host_bound_port};
 
+#[path = "phone_device_preview_input.rs"]
+mod input;
+#[path = "phone_device_preview_ws_codec.rs"]
+mod ws_codec;
+#[path = "phone_device_preview_ws.rs"]
+mod ws_proxy;
+
 const MAX_LIST_BODY_BYTES: usize = 16 * 1024;
 const MAX_SHUTDOWN_BODY_BYTES: usize = 16 * 1024;
-const MAX_ACTION_BODY_BYTES: usize = 64 * 1024;
-const MAX_JSON_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_ACTION_BODY_BYTES: usize = 64 * 1024;
+pub(super) const MAX_JSON_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SCREENSHOT_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
-const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
-struct PhoneDevicePreviewState {
-    host: Arc<dyn WsHost>,
-    auth: PhoneAuth,
+pub(super) struct PhoneDevicePreviewState {
+    pub(super) host: Arc<dyn WsHost>,
+    pub(super) auth: PhoneAuth,
     data_dir: Option<PathBuf>,
     bound_port: Option<u16>,
     http: reqwest::Client,
+    pub(super) ws_slots: Arc<tokio::sync::Semaphore>,
 }
 
 fn build_loopback_client() -> reqwest::Client {
@@ -66,7 +77,7 @@ fn build_loopback_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
-/// Builds the tightly scoped 9-route paired-phone device-preview sub-router.
+/// Builds the tightly scoped 12-route paired-phone device-preview sub-router.
 pub(super) fn router(
     host: Arc<dyn WsHost>,
     auth: PhoneAuth,
@@ -79,12 +90,17 @@ pub(super) fn router(
         data_dir,
         bound_port: bound_port.filter(|&port| port != 0),
         http: build_loopback_client(),
+        ws_slots: Arc::new(tokio::sync::Semaphore::new(
+            ws_proxy::MAX_DEVICE_PREVIEW_WS_SESSIONS,
+        )),
     };
     Router::new()
         .route("/api/device/state", get(get_state))
         .route("/api/device/list", post(post_list))
         .route("/api/device/action", post(post_action))
+        .route("/api/device/input", post(input::post_input))
         .route("/api/device/shutdown", post(post_shutdown))
+        .route("/ws/device-stream", get(ws_proxy::get_device_stream))
         .route(
             "/api/device/physical-ios/devices",
             get(get_physical_ios_devices),
@@ -105,6 +121,10 @@ pub(super) fn router(
             "/api/device-hub/vendor/serve-emu/api/screenshot",
             get(get_serve_emu_screenshot),
         )
+        .route(
+            "/api/device-hub/vendor/serve-emu/ws",
+            get(ws_proxy::get_serve_emu_ws),
+        )
         .with_state(state)
         .route_layer(axum::middleware::from_fn_with_state(
             auth,
@@ -112,7 +132,7 @@ pub(super) fn router(
         ))
 }
 
-fn attach_security_headers(resp: &mut Response) {
+pub(super) fn attach_security_headers(resp: &mut Response) {
     let headers = resp.headers_mut();
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));
@@ -122,7 +142,7 @@ fn attach_security_headers(resp: &mut Response) {
     );
 }
 
-fn error_json(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+pub(super) fn error_json(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     let mut resp = (
         status,
         axum::Json(json!({
@@ -141,7 +161,10 @@ fn live_access_denied_response(denied: LiveAccessDenied) -> Response {
     error_json(StatusCode::FORBIDDEN, denied.reason(), denied.message())
 }
 
-fn owner_device_preview_admitted(auth: &PhoneAuth, delivery: &PhoneDeliveryClient) -> bool {
+pub(super) fn owner_device_preview_admitted(
+    auth: &PhoneAuth,
+    delivery: &PhoneDeliveryClient,
+) -> bool {
     if auth.gate.is_closed() {
         return false;
     }
@@ -189,7 +212,7 @@ async fn require_owner_phone_device_preview_access(
 }
 
 /// Fail-closed admission against `remoteLiveAccess.devices`.
-fn admit_device_live_access(
+pub(super) fn admit_device_live_access(
     host: &dyn WsHost,
     need: LiveAccessMode,
 ) -> Result<LiveAccessTicket, Box<Response>> {
@@ -205,13 +228,13 @@ fn admit_device_live_access(
         .map_err(|denied| Box::new(live_access_denied_response(denied)))
 }
 
-fn check_ticket(ticket: &LiveAccessTicket) -> Result<(), Box<Response>> {
+pub(super) fn check_ticket(ticket: &LiveAccessTicket) -> Result<(), Box<Response>> {
     ticket
         .check()
         .map_err(|denied| Box::new(live_access_denied_response(denied)))
 }
 
-fn reject_any_query(query: Option<&str>) -> Result<(), Box<Response>> {
+pub(super) fn reject_any_query(query: Option<&str>) -> Result<(), Box<Response>> {
     if query.is_some_and(|q| !q.is_empty()) {
         return Err(Box::new(error_json(
             StatusCode::BAD_REQUEST,
@@ -237,7 +260,7 @@ fn validate_physical_ios_udid(raw: &str) -> Result<String, Box<Response>> {
     Ok(raw.to_ascii_uppercase())
 }
 
-fn is_valid_hub_device_id(raw: &str) -> bool {
+pub(super) fn is_valid_hub_device_id(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 128
         && !raw.contains("..")
@@ -247,7 +270,7 @@ fn is_valid_hub_device_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-fn is_valid_retry_host_id(raw: &str) -> bool {
+pub(super) fn is_valid_retry_host_id(raw: &str) -> bool {
     raw == "local"
 }
 
@@ -307,7 +330,7 @@ fn validate_hub_screenshot_query(raw_query: Option<&str>) -> Result<String, Box<
     Ok(serializer.finish())
 }
 
-fn resolve_loopback_target(
+pub(super) fn resolve_loopback_target(
     state: &PhoneDevicePreviewState,
 ) -> Result<(u16, String), Box<Response>> {
     let ui_token = state.host.ui_token();
@@ -337,7 +360,7 @@ fn resolve_loopback_target(
     Ok((port, ui_token))
 }
 
-async fn read_validated_json_body(
+pub(super) async fn read_validated_json_body(
     headers: &HeaderMap,
     body: Body,
     max_bytes: usize,
@@ -368,7 +391,7 @@ async fn read_validated_json_body(
     Ok(bytes.to_vec())
 }
 
-async fn proxy_loopback(
+pub(super) async fn proxy_loopback(
     state: &PhoneDevicePreviewState,
     client: &PhoneDeliveryClient,
     ticket: &LiveAccessTicket,
@@ -829,3 +852,7 @@ async fn get_serve_emu_screenshot(
 #[cfg(test)]
 #[path = "phone_device_preview_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "phone_device_preview_ws_tests.rs"]
+mod ws_tests;

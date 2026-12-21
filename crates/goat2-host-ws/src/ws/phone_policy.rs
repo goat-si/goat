@@ -92,27 +92,19 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::DeviceSettings { .. }
         // Fleet > Routing's Remote MCP Connect for another machine is desktop-only.
         | ClientFrame::FleetRouting { .. } => PhoneFramePolicy::LocalUiOnly,
-        // Durable artifacts (ART-UX, owner 2026-12-08): a phone or the owner's hosted web views this
-        // host's artifacts (list, versions, text, a render and its storage bridge) through the same
-        // Pen session it reads threads with; another machine's artifacts it reads from that machine
-        // itself (1-hop), never through this host. Local artifact changes require operate scope.
+        // Durable artifacts (ART-UX, Build 19 Hub-pivoted alignment):
+        // - Local reads stay open to orchestration:read (including read-only TemporaryWeb);
+        // - Hub-pivoted (`machine: Some(_)`) reads & safe mutations require an Owner pairing holding
+        //   the corresponding scope (`OwnerScopes`), keeping TemporaryWeb strictly local-only;
+        // - ArtifactCreate requires Owner + orchestration:operate; ArtifactPromote reads from a
+        //   thread workspace into the artifact store and requires Owner + orchestration:operate +
+        //   filesystem:read; ArtifactSaveToWorkspace writes host disk directly and stays LocalUiOnly.
         ClientFrame::SubscribeArtifacts { machine: None, .. }
         | ClientFrame::ArtifactList { machine: None, .. }
         | ClientFrame::ArtifactGet { machine: None, .. }
         | ClientFrame::ArtifactReadText { machine: None, .. }
         | ClientFrame::ArtifactRenderOpen { machine: None, .. } => {
             PhoneFramePolicy::Scope("orchestration:read")
-        }
-        ClientFrame::ArtifactSaveToWorkspace { .. } => PhoneFramePolicy::LocalUiOnly,
-        // Pinning a version on this host (mobile Artifacts, 2026-12-10) holds it from retention: a
-        // write, so it needs the operate scope a read-only pairing lacks. The text never changes.
-        ClientFrame::ArtifactSetPinned { machine: None, .. }
-        | ClientFrame::ArtifactDelete { machine: None, .. }
-        | ClientFrame::ArtifactRename { machine: None, .. }
-        | ClientFrame::ArtifactRestore { machine: None, .. }
-        | ClientFrame::ArtifactUpdate { machine: None, .. }
-        | ClientFrame::ArtifactSetStarred { machine: None, .. } => {
-            PhoneFramePolicy::Scope("orchestration:operate")
         }
         ClientFrame::SubscribeArtifacts {
             machine: Some(_), ..
@@ -123,41 +115,55 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ArtifactGet {
             machine: Some(_), ..
         }
-        | ClientFrame::ArtifactSetPinned {
-            machine: Some(_), ..
-        }
-        | ClientFrame::ArtifactDelete { machine: Some(_), .. }
-        | ClientFrame::ArtifactRename { machine: Some(_), .. }
-        | ClientFrame::ArtifactRestore { machine: Some(_), .. }
-        | ClientFrame::ArtifactUpdate { machine: Some(_), .. }
-        | ClientFrame::ArtifactSetStarred { machine: Some(_), .. }
         | ClientFrame::ArtifactReadText {
             machine: Some(_), ..
         }
         | ClientFrame::ArtifactRenderOpen {
             machine: Some(_), ..
-        } => PhoneFramePolicy::LocalUiOnly,
-        // Another machine's project list (ui_remote_panels.projects/1) and a remote thread's MCP app request
-        // (ui_thread_control.mcp_apps/1) are desktop-only: a phone reaches every machine itself (1-hop) and never
-        // pivots through a host to another.
-        ClientFrame::SubscribeProjects {
-            machine: Some(_), ..
+        } => PhoneFramePolicy::OwnerScopes(&["orchestration:read"]),
+        ClientFrame::ArtifactSaveToWorkspace { .. } => PhoneFramePolicy::LocalUiOnly,
+        ClientFrame::ArtifactSetPinned { machine: None, .. }
+        | ClientFrame::ArtifactDelete { machine: None, .. }
+        | ClientFrame::ArtifactRename { machine: None, .. }
+        | ClientFrame::ArtifactRestore { machine: None, .. }
+        | ClientFrame::ArtifactUpdate { machine: None, .. }
+        | ClientFrame::ArtifactSetStarred { machine: None, .. } => {
+            PhoneFramePolicy::Scope("orchestration:operate")
         }
-        | ClientFrame::McpAppRequest {
-            machine: Some(_), ..
-        } => PhoneFramePolicy::LocalUiOnly,
-        // Another machine's memory (Settings > Memory) is desktop-only: a phone reaches every machine
-        // itself (1-hop) and never pivots through a host to another.
+        ClientFrame::ArtifactSetPinned { machine: Some(_), .. }
+        | ClientFrame::ArtifactDelete { machine: Some(_), .. }
+        | ClientFrame::ArtifactRename { machine: Some(_), .. }
+        | ClientFrame::ArtifactRestore { machine: Some(_), .. }
+        | ClientFrame::ArtifactUpdate { machine: Some(_), .. }
+        | ClientFrame::ArtifactSetStarred { machine: Some(_), .. }
+        | ClientFrame::ArtifactCreate { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
+        }
+        ClientFrame::ArtifactPromote { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "filesystem:read"])
+        }
+        // Hub-pivoted project feed (`subscribe_projects` with `machine: Some(_)`) requires Owner +
+        // `orchestration:read`; remote MCP app execution stays desktop-only.
+        ClientFrame::SubscribeProjects { machine: Some(_), .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:read"])
+        }
+        ClientFrame::McpAppRequest { machine: Some(_), .. } => PhoneFramePolicy::LocalUiOnly,
+        // Hub-pivoted memory reads (`machine: Some(_)`) require Owner + `memory:read`; all remote
+        // memory writes and maintenance stay desktop-only (`LocalUiOnly`).
         ClientFrame::SubscribeMemory { machine: Some(_), .. }
         | ClientFrame::MemoryListFiles { machine: Some(_), .. }
         | ClientFrame::MemoryReadFile { machine: Some(_), .. }
-        | ClientFrame::MemoryWriteFile { machine: Some(_), .. }
         | ClientFrame::MemorySearch { machine: Some(_), .. }
+        | ClientFrame::MemoryExternalSources { machine: Some(_), .. }
+        | ClientFrame::MemoryListHistoryRuns { machine: Some(_), .. }
+        | ClientFrame::MemoryEffectivePrompt { machine: Some(_), .. } => {
+            PhoneFramePolicy::OwnerScopes(&["memory:read"])
+        }
+        ClientFrame::MemoryWriteFile { machine: Some(_), .. }
         | ClientFrame::MemoryForget { machine: Some(_), .. }
         | ClientFrame::MemorySyncNow { machine: Some(_), .. }
         | ClientFrame::MemoryCompact { machine: Some(_), .. }
         | ClientFrame::MemoryRebuildIndex { machine: Some(_), .. }
-        | ClientFrame::MemoryExternalSources { machine: Some(_), .. }
         | ClientFrame::MemoryExternalSourceAdd { machine: Some(_), .. }
         | ClientFrame::MemoryExternalSourceRefresh { machine: Some(_), .. }
         | ClientFrame::MemoryExternalSourceRemove { machine: Some(_), .. }
@@ -165,11 +171,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemoryCancelDream { machine: Some(_), .. }
         | ClientFrame::MemoryDreamPending { machine: Some(_), .. }
         | ClientFrame::MemoryDreamResolve { machine: Some(_), .. }
-        | ClientFrame::MemoryListHistoryRuns { machine: Some(_), .. }
         | ClientFrame::MemoryRevertRun { machine: Some(_), .. }
         | ClientFrame::MemoryRemoveFile { machine: Some(_), .. }
-        | ClientFrame::MemorySemanticAction { machine: Some(_), .. }
-        | ClientFrame::MemoryEffectivePrompt { machine: Some(_), .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::MemorySemanticAction { machine: Some(_), .. } => {
+            PhoneFramePolicy::LocalUiOnly
+        }
         // Generic Bots & Channels settings remain desktop-only. The paired reader's Hub roster,
         // an owner phone's model-only change of a Pool-mapped Hub bot, and relayed Hub bot actions
         // (BotChatTab, ResetBotMemory, ClearSession) are admitted separately
@@ -517,15 +523,17 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             }
         }
 
-        // Conditionally allowed on paired phones: local reads stay allowed (`orchestration:read`),
-        // while remote-machine reads (`machine: Some(_)`) stay desktop-only so a phone never pivots via a hub.
+        // Local reads stay open to `orchestration:read` (including read-only TemporaryWeb);
+        // Hub-pivoted (`machine: Some(_)`) reads require an Owner phone with `orchestration:read`
+        // so RN and Native mobile can hydrate remote fleet catalog/settings while TemporaryWeb
+        // stays strictly local-only.
         ClientFrame::SubscribeProviders { machine, .. }
         | ClientFrame::RefreshProviders { machine, .. }
         | ClientFrame::SubscribeSettings { machine, .. } => {
             if machine.is_none() {
                 PhoneFramePolicy::Scope("orchestration:read")
             } else {
-                PhoneFramePolicy::LocalUiOnly
+                PhoneFramePolicy::OwnerScopes(&["orchestration:read"])
             }
         }
         // Codex hooks: remote-machine requests, arbitrary folder probes (`cwd`), and all
@@ -756,10 +764,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RespondWorktreeCleanupPreview { .. }
         | ClientFrame::CleanWorktreeBuildArtifacts { .. }
         | ClientFrame::SubscribeStorageCleanup { .. }
-        // - Durable artifact writes stay with the local UI (ART-UX 2026-12-08: the hosted web and phones
-        //   view artifacts and manage retention pins, see the read arm above)
-        | ClientFrame::ArtifactCreate { .. }
-        | ClientFrame::ArtifactPromote { .. }
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
@@ -978,3 +982,7 @@ pub fn temporary_web_frame_allowed(frame: &ClientFrame) -> bool {
 #[cfg(test)]
 #[path = "phone_policy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "phone_policy_hub_tests.rs"]
+mod hub_tests;

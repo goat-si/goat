@@ -52,6 +52,8 @@ const ROUTES: &[(&str, Wire)] = &[
     // UI, phone and peer WebSockets: frames are budgeted by tests/wire_budget.rs.
     ("/ws", Wire::Stream),
     ("/ws/control/media", Wire::Stream),
+    ("/ws/device-stream", Wire::Stream),
+    ("/api/device-hub/vendor/serve-emu/ws", Wire::Stream),
     ("/ws/speech/{session_id}", Wire::Stream),
     ("/ws/speech/live/{session_id}", Wire::Stream),
     ("/ws/speech/live/v2/{session_id}", Wire::Stream),

@@ -343,36 +343,44 @@ fn phone_fleet_update_check_is_local_read_only() {
     ));
 }
 
-/// Another machine's project list and a remote thread's MCP app request are desktop-only: a phone reaches
-/// every machine itself (1-hop) and never pivots through a host to another. Without `machine` both stay
-/// what they were on the phone.
+/// Hub-pivoted `subscribe_projects` requires Owner + `orchestration:read` (TemporaryWeb denied),
+/// while a remote thread's `mcp_app_request` stays strictly `LocalUiOnly`.
 #[test]
 fn a_paired_phone_never_reaches_another_machine_s_projects_or_app_views() {
     let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
     let machine = json!({"nodeId": "mbp-hub", "name": "Hub"});
-    for local in [
-        json!({"type": "subscribe_projects", "subId": "p1"}),
-        json!({"type": "mcp_app_request", "reqId": "r", "clientRequestId": "c", "threadId": "t",
-            "itemId": "i", "request": {"op": "call_tool", "name": "n", "arguments": {}}}),
-    ] {
-        let local_frame: ClientFrame = serde_json::from_value(local.clone()).unwrap();
-        assert!(
-            phone_frame_allowed_for_scopes(&local_frame, &every_scope),
-            "{local}"
-        );
-        let mut remote = local;
-        remote["machine"] = machine.clone();
-        let remote_frame: ClientFrame = serde_json::from_value(remote.clone()).unwrap();
-        assert_eq!(
-            phone_frame_policy(&remote_frame),
-            PhoneFramePolicy::LocalUiOnly,
-            "{remote}"
-        );
-        assert!(
-            !phone_frame_allowed_for_scopes(&remote_frame, &every_scope),
-            "{remote}"
-        );
-    }
+    let local_proj: ClientFrame =
+        serde_json::from_value(json!({"type": "subscribe_projects", "subId": "p1"})).unwrap();
+    assert!(phone_frame_allowed_for_scopes(&local_proj, &every_scope));
+    let remote_proj: ClientFrame = serde_json::from_value(
+        json!({"type": "subscribe_projects", "subId": "p1", "machine": machine}),
+    )
+    .unwrap();
+    assert_eq!(
+        phone_frame_policy(&remote_proj),
+        PhoneFramePolicy::OwnerScopes(&["orchestration:read"])
+    );
+    assert!(phone_frame_allowed_for_scopes(&remote_proj, &every_scope));
+    assert!(!temporary_web_frame_allowed(&remote_proj));
+
+    let local_app = json!({"type": "mcp_app_request", "reqId": "r", "clientRequestId": "c", "threadId": "t",
+        "itemId": "i", "request": {"op": "call_tool", "name": "n", "arguments": {}}});
+    let local_app_frame: ClientFrame = serde_json::from_value(local_app.clone()).unwrap();
+    assert!(phone_frame_allowed_for_scopes(
+        &local_app_frame,
+        &every_scope
+    ));
+    let mut remote_app = local_app;
+    remote_app["machine"] = machine;
+    let remote_app_frame: ClientFrame = serde_json::from_value(remote_app).unwrap();
+    assert_eq!(
+        phone_frame_policy(&remote_app_frame),
+        PhoneFramePolicy::LocalUiOnly
+    );
+    assert!(!phone_frame_allowed_for_scopes(
+        &remote_app_frame,
+        &every_scope
+    ));
 }
 
 #[test]
@@ -428,16 +436,18 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
             !phone_frame_allowed_for_scopes(&read, &["memory:read"]),
             "{sample}"
         );
-        // Another machine's artifacts: read from that machine itself (1-hop), never through this host.
+        // Hub-pivoted artifact reads require Owner + orchestration:read (TemporaryWeb blocked).
         let mut remote = sample.clone();
         remote["machine"] = json!({"nodeId":"peer","name":"Peer"});
+        let remote_read = frame(remote);
         assert_eq!(
-            phone_frame_policy(&frame(remote)),
-            PhoneFramePolicy::LocalUiOnly,
+            phone_frame_policy(&remote_read),
+            PhoneFramePolicy::OwnerScopes(&["orchestration:read"]),
             "{sample}"
         );
+        assert!(!temporary_web_frame_allowed(&remote_read));
     }
-    // A pin is a retention write: operate scope on this host, desktop-only for another machine.
+    // A pin is a retention write: operate scope on this host, Owner + operate when Hub-pivoted.
     let pin = json!({"type":"artifact_set_pinned","artifactId":id,"version":1,"pinned":true});
     let local_pin = frame(pin.clone());
     assert_eq!(
@@ -454,21 +464,32 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
     ));
     let mut remote_pin = pin;
     remote_pin["machine"] = json!({"nodeId":"peer","name":"Peer"});
+    let remote_pin_frame = frame(remote_pin);
     assert_eq!(
-        phone_frame_policy(&frame(remote_pin)),
+        phone_frame_policy(&remote_pin_frame),
+        PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
+    );
+    assert!(!temporary_web_frame_allowed(&remote_pin_frame));
+    // ArtifactCreate requires Owner + operate; ArtifactPromote requires Owner + operate + fs:read;
+    // ArtifactSaveToWorkspace writes host disk and stays strictly LocalUiOnly.
+    assert_eq!(
+        phone_frame_policy(&frame(
+            json!({"type":"artifact_create","title":"a","kind":"html","text":"a"})
+        )),
+        PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
+    );
+    assert_eq!(
+        phone_frame_policy(&frame(
+            json!({"type":"artifact_promote","threadId":"t","path":"a"})
+        )),
+        PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "filesystem:read"])
+    );
+    assert_eq!(
+        phone_frame_policy(&frame(
+            json!({"type":"artifact_save_to_workspace","artifactId":id,"threadId":"t","path":"a"})
+        )),
         PhoneFramePolicy::LocalUiOnly
     );
-    for sample in [
-        json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
-        json!({"type":"artifact_promote","threadId":"t","path":"a"}),
-        json!({"type":"artifact_save_to_workspace","artifactId":id,"threadId":"t","path":"a"}),
-    ] {
-        assert_eq!(
-            phone_frame_policy(&frame(sample.clone())),
-            PhoneFramePolicy::LocalUiOnly,
-            "{sample}"
-        );
-    }
     let remote_save = frame(
         json!({"type":"artifact_save_to_workspace","artifactId":id,"threadId":"t","path":"a","machine":{"nodeId":"peer","name":"Peer"}}),
     );
@@ -499,10 +520,12 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
         ));
         let mut remote = sample;
         remote["machine"] = json!({"nodeId":"peer","name":"Peer"});
+        let remote_frame = frame(remote);
         assert_eq!(
-            phone_frame_policy(&frame(remote)),
-            PhoneFramePolicy::LocalUiOnly
+            phone_frame_policy(&remote_frame),
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
         );
+        assert!(!temporary_web_frame_allowed(&remote_frame));
     }
     let feed: ClientFrame =
         serde_json::from_value(json!({"type":"subscribe_artifacts","subId":"a"})).unwrap();
@@ -516,8 +539,9 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
     .unwrap();
     assert_eq!(
         phone_frame_policy(&remote_feed),
-        PhoneFramePolicy::LocalUiOnly
+        PhoneFramePolicy::OwnerScopes(&["orchestration:read"])
     );
+    assert!(!temporary_web_frame_allowed(&remote_feed));
 }
 
 #[test]
