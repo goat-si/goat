@@ -202,7 +202,7 @@ class Beta9LibArtPrsLiveFixesTest {
         return Triple(bridge, LiveLibraryAndMemoryClients(client.runtime, LiveRichContentHost(client.runtime, penHttp)), envId)
     }
 
-    // ---- P0-8: Guard all 7 LocalUiOnly webhook / app-event / git-delete RPCs ----
+    // ---- P0-8: Guard all 6 LocalUiOnly webhook / app-event RPCs (git_delete_branch now routes remotely per P0-A1) ----
 
     @Test
     fun p0_8_localUiOnlyRpcs_guardRemoteNonHubHostsAndLatchRefusals() = runTest {
@@ -214,7 +214,6 @@ class Beta9LibArtPrsLiveFixesTest {
             clients.listAppEventCatalog("peer-remote-1"),
             clients.listAppEventAttempts("peer-remote-1", "sched-1"),
             clients.testAppEventTask("peer-remote-1", "sched-1", text = "hello"),
-            clients.gitDeleteBranch("peer-remote-1", "/work/repo", "feat/old", force = false, threadId = "t1"),
         )
         remoteResults.forEachIndexed { idx, res ->
             assertTrue("Remote LocalUiOnly RPC #$idx must fail locally: $res", res is CoreValueResult.Failure)
@@ -254,7 +253,6 @@ class Beta9LibArtPrsLiveFixesTest {
             clients.listAppEventCatalog(hubEnvId),
             clients.listAppEventAttempts(hubEnvId, "sched-1"),
             clients.testAppEventTask(hubEnvId, "sched-1", text = "hi"),
-            clients.gitDeleteBranch(hubEnvId, "/work/repo", "feat/old"),
         ).forEach { res ->
             assertTrue("Latched LocalUiOnly RPC must fail locally", res is CoreValueResult.Failure)
             assertEquals("local_ui_only", (res as CoreValueResult.Failure).errorCode)

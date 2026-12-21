@@ -22,6 +22,7 @@ internal class LiveGoatRichContentArtifacts(
     private val host: LiveGoatRichContentHost,
 ) {
     private val cachesByEnv = ConcurrentHashMap<String, ArtifactKeyValueStore>()
+    private val artifactSubRoutesById = ConcurrentHashMap<String, Pair<String, String>>()
 
     suspend fun openArtifactCache(environmentId: String): HostCallResult<ArtifactKeyValueStore> {
         val trimmed = environmentId.trim()
@@ -123,20 +124,32 @@ internal class LiveGoatRichContentArtifacts(
         }
     }
 
-    /** Subscribes to `subscribe_artifacts` strictly 1-hop (`phone_policy.rs:94-142`). */
+    /** Subscribes to `subscribe_artifacts` directly on an attached host or via Hub + `machine` for relayed peers. */
     fun subscribeArtifacts(environmentId: String): String? {
-        val envId = environmentId.trim()
-        if (envId.isEmpty() || host.runtime.resolveAttachedSocket(envId) == null) return null
-        return host.runtime.subscribeOnHostWithId("artifacts:$envId", envId, "subscribe_artifacts", null)
+        val envId = environmentId.trim().ifEmpty { return null }
+        val (transportEnv, machineRef) = host.runtime.resolveTransportAndMachine(envId)
+        if (transportEnv.isNullOrBlank() || host.runtime.resolveAttachedSocket(transportEnv) == null) return null
+        val params = machineRef?.let { JSONObject().put("machine", it) }
+        val subId = host.runtime.subscribeOnHostWithId("artifacts:$envId", transportEnv, "subscribe_artifacts", params)
+            ?: return null
+        artifactSubRoutesById[subId] = transportEnv to envId
+        return subId
     }
 
     fun unsubscribeArtifacts(environmentId: String, subId: String) {
         val trimmedSub = subId.trim()
-        if (trimmedSub.isNotEmpty()) host.runtime.unsubscribeOnHost(environmentId.trim(), trimmedSub)
+        if (trimmedSub.isEmpty()) return
+        val transportEnv = artifactSubRoutesById.remove(trimmedSub)?.first
+            ?: host.runtime.resolveTransportAndMachine(environmentId.trim()).first
+            ?: environmentId.trim()
+        host.runtime.unsubscribeOnHost(transportEnv, trimmedSub)
     }
 
-    fun handleArtifactUpdatedFrame(environmentId: String, frame: JSONObject): ArtifactInvalidationEvent? =
-        ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(environmentId, frame)
+    fun handleArtifactUpdatedFrame(environmentId: String, frame: JSONObject): ArtifactInvalidationEvent? {
+        val subId = frame.optNonNullString("subId").trim()
+        val logicalEnv = if (subId.isNotEmpty()) artifactSubRoutesById[subId]?.second ?: environmentId else environmentId
+        return ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(logicalEnv, frame)
+    }
 
     suspend fun createArtifact(
         environmentId: String,

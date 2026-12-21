@@ -530,10 +530,60 @@ internal class LiveBotRoster(
         )
     }
 
-    /**
-     * Rust `phone_policy.rs:180` classifies `CreateBot { machine: Some(_) }` as `LocalUiOnly`,
-     * and Auto-Hub (#6860 / #6827) requires bot creation to target the directly paired Hub owner.
-     */
+    private data class RemoteBotCreationContext(
+        val transportEnvId: String,
+        val transportSocketId: String,
+        val machineRef: JSONObject,
+        val models: Map<String, BotCreationModel>,
+        val mainModelJson: String?,
+        val operateAllowed: Boolean,
+    )
+
+    private fun resolveRemoteBotCreationContext(targetEnvId: String): RemoteBotCreationContext? {
+        if (targetEnvId.isBlank() || paired(targetEnvId) || isActiveReadyPoolHub(targetEnvId) != null) return null
+        val targetHost = workspace.value.hosts.firstOrNull { it.id == targetEnvId }
+        val fleetPeer = runtime.frames.fleetState.relayHubForMachine(targetEnvId)
+        val peerOnline = when {
+            targetHost != null -> targetHost.isOnline && !targetHost.authExpired
+            fleetPeer != null -> fleetPeer.isOnline
+            else -> false
+        }
+        if (!peerOnline) return null
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(targetEnvId)
+        if (transportEnv.isNullOrBlank() || machineRef == null) return null
+        val hubHost = workspace.value.hosts.firstOrNull { it.id == transportEnv }
+        if (hubHost != null && (!hubHost.isOnline || hubHost.authExpired)) return null
+        val attached = runtime.resolveAttachedSocket(transportEnv) ?: return null
+        val hubState = machines.value[transportEnv]
+        val operateAllowed = hubState != null && hubState.socket == attached.socketId && hubState.operate
+        val remoteState = machines.value[targetEnvId]
+        val models = LinkedHashMap<String, BotCreationModel>()
+        remoteState?.models?.let { models.putAll(it) }
+        if (models.isEmpty()) {
+            for (m in runtime.frames.usageAndCatalog.availableModels(targetEnvId)) {
+                val inst = m.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val key = JSONObject().put("instanceId", inst).put("model", m.id).toString()
+                models[key] = BotCreationModel(key, "${m.label} · $inst")
+            }
+        }
+        val mainModelJson = remoteState?.profiles?.values?.singleOrNull { it.entry.isMain }?.modelJson
+            ?: models.values.firstOrNull()?.id
+        return RemoteBotCreationContext(transportEnv, attached.socketId, machineRef, models, mainModelJson, operateAllowed)
+    }
+
+    private fun resolveModelSelectionJson(
+        requestedModelId: String?,
+        models: Map<String, BotCreationModel>,
+        fallbackMainModelJson: String?,
+    ): String? {
+        if (requestedModelId == null) return fallbackMainModelJson
+        models[requestedModelId]?.id?.let { return it }
+        val clean = requestedModelId.trim()
+        return models.values.firstOrNull { entry ->
+            runCatching { JSONObject(entry.id).optString("model") == clean }.getOrDefault(false)
+        }?.id
+    }
+
     override fun botCreationAvailability(id: String): BotCreationAvailability {
         val hub = resolveBotCreationTarget(id)
         if (hub.blockedMessage != null) {
@@ -548,26 +598,28 @@ internal class LiveBotRoster(
         val effectiveId = hub.resolvedEnvironmentId ?: id
         val directState = live(effectiveId)
         if (directState != null) {
-            if (!directState.operate) {
-                return BotCreationAvailability(
-                    canCreate = false,
-                    reason = "You don't have permission to add bots on this computer.",
-                    targetEnvironmentId = effectiveId,
-                    selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
-                    poolTarget = hub.target,
-                )
-            }
-            if (!writable(directState)) {
-                return BotCreationAvailability(
-                    canCreate = false,
-                    reason = "No bot model is available.",
-                    targetEnvironmentId = effectiveId,
-                    selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
-                    poolTarget = hub.target,
-                )
+            val reason = when {
+                !directState.operate -> "You don't have permission to add bots on this computer."
+                !writable(directState) -> "No bot model is available."
+                else -> null
             }
             return BotCreationAvailability(
-                canCreate = true,
+                canCreate = reason == null,
+                reason = reason,
+                targetEnvironmentId = effectiveId,
+                selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
+                poolTarget = hub.target,
+            )
+        }
+        resolveRemoteBotCreationContext(effectiveId)?.let { remote ->
+            val reason = when {
+                !remote.operateAllowed -> "You don't have permission to add bots on this computer."
+                remote.models.isEmpty() && remote.mainModelJson == null -> "No bot model is available."
+                else -> null
+            }
+            return BotCreationAvailability(
+                canCreate = reason == null,
+                reason = reason,
                 targetEnvironmentId = effectiveId,
                 selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
                 poolTarget = hub.target,
@@ -595,15 +647,21 @@ internal class LiveBotRoster(
         val hub = resolveBotCreationTarget(environmentId)
         if (hub.blockedMessage != null) return BotCreationCapabilities()
         val effectiveId = hub.resolvedEnvironmentId ?: environmentId
-        val state = live(effectiveId)?.takeIf(::writable) ?: return BotCreationCapabilities()
-        return BotCreationCapabilities(models = state.models.isNotEmpty(), accent = true, generateAvatar = true, uploadAvatar = true)
+        live(effectiveId)?.takeIf(::writable)?.let { state ->
+            return BotCreationCapabilities(models = state.models.isNotEmpty(), accent = true, generateAvatar = true, uploadAvatar = true)
+        }
+        val remote = resolveRemoteBotCreationContext(effectiveId)
+            ?.takeIf { it.operateAllowed && (it.models.isNotEmpty() || it.mainModelJson != null) }
+            ?: return BotCreationCapabilities()
+        return BotCreationCapabilities(models = remote.models.isNotEmpty(), accent = true, generateAvatar = false, uploadAvatar = false)
     }
 
     override fun botCreationModels(environmentId: String): List<BotCreationModel> {
         val hub = resolveBotCreationTarget(environmentId)
         if (hub.blockedMessage != null) return emptyList()
         val effectiveId = hub.resolvedEnvironmentId ?: environmentId
-        return live(effectiveId)?.models?.values?.toList().orEmpty()
+        live(effectiveId)?.let { return it.models.values.toList() }
+        return resolveRemoteBotCreationContext(effectiveId)?.models?.values?.toList().orEmpty()
     }
 
     override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String) =
@@ -615,18 +673,29 @@ internal class LiveBotRoster(
             return CoreValueResult.Failure(hub.blockedMessage, isUnavailable = true)
         }
         val targetEnvId = hub.resolvedEnvironmentId ?: environmentId
-        if (!paired(targetEnvId)) {
+        val remoteCtx = if (!paired(targetEnvId)) resolveRemoteBotCreationContext(targetEnvId) else null
+        if (!paired(targetEnvId) && remoteCtx == null) {
             return CoreValueResult.Failure(
                 "Pair this computer directly or use desktop to add bots.",
                 isUnavailable = true,
             )
         }
-        val directState = live(targetEnvId)?.takeIf(::writable)
-            ?: return CoreValueResult.Failure("This computer is unavailable for bot creation.", true)
-        val models = directState.models
-        val profiles = directState.profiles
-        val selection = if (profile.modelId != null) models[profile.modelId]?.id
-            else profiles.values.singleOrNull { it.entry.isMain }?.modelJson
+        val directState = if (remoteCtx == null) {
+            live(targetEnvId)?.takeIf(::writable)
+                ?: return CoreValueResult.Failure("This computer is unavailable for bot creation.", true)
+        } else null
+        if (remoteCtx != null && !remoteCtx.operateAllowed) {
+            return CoreValueResult.Failure("You don't have permission to add bots on this computer.", isUnavailable = true)
+        }
+        val selection = if (directState != null) {
+            resolveModelSelectionJson(
+                profile.modelId,
+                directState.models,
+                directState.profiles.values.singleOrNull { it.entry.isMain }?.modelJson,
+            )
+        } else {
+            resolveModelSelectionJson(profile.modelId, remoteCtx!!.models, remoteCtx.mainModelJson)
+        }
         if (selection == null) return CoreValueResult.Failure("Choose an available bot model.")
         if (requestId.isBlank() || profile.name.isBlank() ||
             (profile.color != null && !HEX_COLOR_REGEX.matches(profile.color)) ||
@@ -642,14 +711,20 @@ internal class LiveBotRoster(
         }
         val params = JSONObject().put("name", profile.name.trim()).put("purpose", profile.purpose)
             .put("face", face).put("modelSelection", JSONObject(selection))
-        val expectedSocket = directState.socket
-        val response = runtime.performCanonicalRpc(targetEnvId, "create_bot", params, requestId)
+            .apply { remoteCtx?.machineRef?.let { put("machine", it) } }
+        val dispatchEnv = remoteCtx?.transportEnvId ?: targetEnvId
+        val expectedSocket = remoteCtx?.transportSocketId ?: directState!!.socket
+        val response = runtime.performCanonicalRpc(dispatchEnv, "create_bot", params, requestId)
         if (response is CoreValueResult.Failure) return response
         val result = runCatching { JSONObject((response as CoreValueResult.Success).value) }.getOrNull()
         val bot = result?.optJSONObject("bot")
         val key = bot?.string("botId") ?: result?.string("botId")
         val thread = bot?.string("sessionThreadId") ?: result?.string("threadId")
-        val socketStillValid = live(targetEnvId)?.socket == expectedSocket
+        val socketStillValid = if (remoteCtx != null) {
+            runtime.resolveAttachedSocket(dispatchEnv)?.socketId == expectedSocket
+        } else {
+            live(targetEnvId)?.socket == expectedSocket
+        }
         if (key == null || thread == null || !socketStillValid) {
             return CoreValueResult.Failure("Couldn't confirm bot creation. Check your bots before retrying.")
         }

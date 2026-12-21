@@ -524,19 +524,62 @@ internal class LiveNewTaskAndHistoryCalls(
         threadId: String? = null,
         projectIds: List<String>? = null,
     ): CoreValueResult<List<ThreadMessageSearchMatch>> {
-        val targets = environmentIds.ifEmpty { runtime.workspaceFlow.value.hosts.map { it.id } }
-            .map { envId -> runtime.resolveTransportAndMachine(envId).first ?: envId }
-            .distinct()
         val trimmedQuery = query.trim().take(200)
-        if (targets.isEmpty() || trimmedQuery.codePointCount(0, trimmedQuery.length) < 2) return CoreValueResult.Success(emptyList())
+        if (trimmedQuery.codePointCount(0, trimmedQuery.length) < 2) return CoreValueResult.Success(emptyList())
         val cleanScope = scope?.trim()?.lowercase()?.takeIf { it in setOf("thread", "subtree", "project", "all") }
-        val rawThreadId = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it).threadId }
+        val parsedThread = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it) }
+        val rawThreadId = parsedThread?.threadId?.takeIf { it.isNotBlank() }
+        val isThreadOrSubtree = cleanScope == "thread" || cleanScope == "subtree"
+        if (isThreadOrSubtree && rawThreadId.isNullOrBlank()) {
+            return CoreValueResult.Failure("Search scope '$cleanScope' requires a threadId.", errorCode = "invalid_request")
+        }
+        if (cleanScope == "project" && projectIds.isNullOrEmpty()) {
+            return CoreValueResult.Failure("Search scope 'project' requires projectIds.", errorCode = "invalid_request")
+        }
+        val explicitFilter = environmentIds.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
+        val requested = when {
+            isThreadOrSubtree && !parsedThread?.environmentId.isNullOrBlank() -> listOf(parsedThread!!.environmentId)
+            explicitFilter.isNotEmpty() -> explicitFilter.toList()
+            else -> runtime.workspaceFlow.value.hosts.map { it.id }
+        }
+        if (requested.isEmpty()) return CoreValueResult.Success(emptyList())
+        val targetsByTransport = LinkedHashMap<String, Pair<Boolean, LinkedHashSet<String>>>()
+        for (envId in requested) {
+            val (transport, machineRef) = runtime.resolveTransportAndMachine(envId)
+            val key = transport?.takeIf { it.isNotBlank() } ?: envId
+            val entry = targetsByTransport.getOrPut(key) { false to LinkedHashSet() }
+            val remoteId = machineRef?.optNonNullString("nodeId")?.trim().orEmpty()
+            if (remoteId.isNotEmpty()) {
+                entry.second.add(remoteId)
+            } else {
+                targetsByTransport[key] = true to entry.second
+            }
+        }
+        // ws.rs:193-199: thread/subtree scopes search only the receiving host's local cards and forbid `hosts`.
+        val dispatchTargets = if (isThreadOrSubtree) {
+            val directOnly = targetsByTransport.filterValues { (includeLocal, _) -> includeLocal }
+            if (directOnly.isEmpty()) {
+                return CoreValueResult.Failure(
+                    "Thread-scoped search requires a direct connection to this computer.",
+                    isUnavailable = true,
+                    errorCode = "not_available",
+                )
+            }
+            directOnly
+        } else {
+            targetsByTransport
+        }
         val matches = coroutineScope {
-            targets.map { transportEnv ->
+            dispatchTargets.entries.map { (transportEnv, routing) ->
+                val (includeLocal, remoteHosts) = routing
                 async {
                     val params = JSONObject().put("query", trimmedQuery).put("limit", 30).apply {
                         if (cleanScope != null) put("scope", cleanScope)
-                        if ((cleanScope == "thread" || cleanScope == "subtree") && !rawThreadId.isNullOrBlank()) put("threadId", rawThreadId)
+                        if (isThreadOrSubtree) {
+                            put("threadId", rawThreadId)
+                        } else if (!includeLocal && remoteHosts.isNotEmpty()) {
+                            put("hosts", JSONArray(remoteHosts.take(32)))
+                        }
                         if (cleanScope == "project" && !projectIds.isNullOrEmpty()) put("projectIds", JSONArray(projectIds.take(200)))
                     }
                     val res = runtime.performCanonicalRpc(transportEnv, "search_threads", params, freshCid())
@@ -548,22 +591,24 @@ internal class LiveNewTaskAndHistoryCalls(
                     buildList(arr.length()) {
                         for (i in 0 until arr.length()) {
                             val h = arr.optJSONObject(i) ?: continue
+                            val hitEnv = h.optNonNullString("host").trim().ifEmpty { transportEnv }
+                            if (explicitFilter.isNotEmpty() && hitEnv !in explicitFilter) continue
                             add(
                                 ThreadMessageSearchMatch(
-                                    environmentId = h.optString("host").ifBlank { transportEnv },
-                                    threadId = h.optString("threadId"),
-                                    messageId = h.optString("messageId").ifBlank { "hit-$i" },
-                                    source = h.optString("source", "assistant"),
-                                    snippet = h.optString("snippet"),
-                                    quality = if (h.has("quality")) h.optDouble("quality") else null,
-                                    hits = if (h.has("hits")) h.optInt("hits") else null,
-                                    messageCreatedAt = if (h.isNull("messageCreatedAt")) null else h.optString("messageCreatedAt").ifBlank { null },
+                                    environmentId = hitEnv,
+                                    threadId = h.optNonNullString("threadId"),
+                                    messageId = h.optNonNullString("messageId").ifBlank { "hit-$i" },
+                                    source = h.optNonNullString("source").ifBlank { "assistant" },
+                                    snippet = h.optNonNullString("snippet"),
+                                    quality = if (h.has("quality") && !h.isNull("quality")) h.optDouble("quality") else null,
+                                    hits = if (h.has("hits") && !h.isNull("hits")) h.optInt("hits") else null,
+                                    messageCreatedAt = h.optNonNullString("messageCreatedAt").ifBlank { null },
                                 ),
                             )
                         }
                     }
                 }
-            }.awaitAll().flatten()
+            }.awaitAll().flatten().distinctBy { Triple(it.environmentId, it.threadId, it.messageId) }
         }
         return CoreValueResult.Success(matches)
     }
