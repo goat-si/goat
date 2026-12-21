@@ -125,7 +125,7 @@ fn a_pending_registration_holds_up_no_other_append() {
             std::time::Instant::now() < deadline,
             "the registration never became live"
         );
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::yield_now();
     }
     let appending_b = append(&b);
     assert!(

@@ -248,7 +248,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         while registry.redact("LATE_CANARY") != "[REDACTED]" {
             assert!(Instant::now() < deadline, "the value never became live");
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::yield_now();
         }
         let later = registry.publishing();
         drop(registry.publication());

@@ -67,8 +67,9 @@ Class C4 (durability path, lock order, new dependency edge `goat2-thread-store -
    redacted under the guard against one consistent set of live values (registrations and drops
    cannot interleave with it), and `reseal_tool_outputs` still compares the generation under the
    guard. The bytes written and published afterwards are that redacted copy; nothing after the
-   redaction reads the live values. A value registered after the redaction cannot occur in the batch,
-   because a value is handed out only after its registration returns.
+   redaction reads the live values. (Amended after code review round 2: the plan's claim that a value
+   registered after the redaction cannot occur in the batch does not hold for stored MCP credentials,
+   so registrations now wait for earlier publications through tickets; see Decisions.)
 6. Tests first (they must fail on the baseline):
    - `crates/goat2-thread-store/tests/sync_off_async_workers.rs`: 2-worker runtime, two appends to two
      threads blocked in the held sync barrier, then a third task answers a oneshot within the deadline;
@@ -124,12 +125,55 @@ Verifiers: `cargo test --locked -p goat2-thread-store`, targeted `cargo test --l
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `perf/host-append-off-tokio-runtime` | lane L3 | this entry | (pending) |
+| `perf/host-append-off-tokio-runtime` | lane L3 | this entry, base `2da68aee7d` | see the final commit on the branch (2026-12-21), not merged (coordinator review) |
+
+Commits: `6e0bdfea2a` (appends and log syncs off the workers, guard narrowed), `d65eb93d2f` (lock-wait
+helper, host-core line trim), `3c7fc885dd` (contended store locks off the workers, checked admission),
+`f0fc0ac31b` (publication tickets), then a test-only commit replacing two 1 ms poll sleeps.
 
 ## Verification Proofs
 
-(pending)
+Observed on this lane machine (Linux, 4 cores), 2026-12-21:
+
+- Tests written first and seen failing on the code without the fix:
+  - `cargo test -p goat2-thread-store --test sync_off_async_workers` before `SyncGroup::sync` moved off the
+    workers: `a_held_log_sync_leaves_the_async_workers_free` FAILED "a task on the runtime could not run
+    while two appends waited at the sync barrier"; with the old store `lock()` helper,
+    `readers_waiting_for_a_slot_held_across_a_sync_leave_the_async_workers_free` FAILED "a task could not
+    run while two readers waited for a slot".
+  - `cargo test -p goat2-host-core --lib publish_off_worker_tests` with the baseline `host_publish.rs`:
+    `appends_waiting_for_a_publish_order_leave_the_async_workers_free` FAILED "a task could not run while
+    two appends waited for the publish order"; the first registration test FAILED "the registration
+    waited for another append's disk sync". With the pre-ticket code (`3c7fc885dd`):
+    `a_pending_registration_holds_up_no_other_append` FAILED "the registration returned before the held
+    append was published". `concurrent_appends_publish_in_order` passes on every version (it guards the
+    ordering that must not change).
+- Gates on `f0fc0ac31b`: `cargo test --locked -p goat2-thread-store` 56 suites, 481 passed, 0 failed,
+  2 ignored; `cargo test --locked -p goat2-host-secrets` 205 passed, 0 failed; `cargo test --locked -p
+  goat2-host-core --lib` 688 passed, 0 failed, 1 ignored; `cargo fmt --all -- --check` exit 0; `cargo
+  clippy --locked -p goat2-thread-store -p goat2-host-secrets -p goat2-host-core --all-targets -- -D
+  warnings` exit 0; `node scripts/check-ratchets.ts` exit 0 (`host-core-src-lines` 91491 / 91495).
+  `node scripts/check-discipline.ts origin/goat2 HEAD` flagged the 1 ms poll sleep in the host test; the
+  follow-up commit replaces both poll sleeps with `yield_now` (results in the lane report).
+- Load: 50 runs each of the host-core publish tests, the thread-store sync tests and the approval values
+  tests with `RUST_TEST_THREADS=4` and a busy loop on each of the 4 cores: 0 failures.
+
+NOT RUN: `cargo test --workspace` and the other crates' suites; the goat2-host integration tests
+(`crates/goat2-host/tests`); macOS (the `F_FULLFSYNC` group path itself is unchanged, its wait now runs
+inside `off_async_workers`); a live Nightly profile after the change; CI.
 
 ## Open Gaps
 
-(pending)
+1. Live proof: profile a Nightly host built from this branch under the same load and compare the
+   event-loop stall histogram and `__psynch_mutexwait` share with the reported baseline.
+2. `off_async_workers` panics in a Tokio `LocalSet` on a multi-thread runtime, or with a multi-thread
+   handle entered inside a current-thread executor (Tokio exposes no check). None exists in production
+   today; a future store write from such a context must not be added.
+3. `block_in_place` costs a blocking-pool handoff per contended store lock and per append; not measured.
+   If it shows in profiles, contended waits could spin briefly before moving off the worker.
+4. Work outside these paths still blocks on workers where it did before: `attention::flush` after a timer
+   wake, store reads that load a log on first touch (`ensure_ready`), and callers of `Store` methods that
+   do not lock (or wait) on a contended mutex.
+5. Review: the plan audit and two code review rounds (Codex `gpt-6.1-terra` xhigh) ran; the publication
+   ticket fix answering round 2's P1 had no third round (AGENTS.md caps review at two rounds). It is part
+   of the coordinator's C4 review.
