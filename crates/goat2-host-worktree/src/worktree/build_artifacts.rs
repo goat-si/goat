@@ -225,15 +225,20 @@ pub fn count_dsyms(worktree: &Path, deadline: Option<Instant>) -> Option<u32> {
     Some(count)
 }
 
-/// Bytes of `folders` in `worktree`; None when one was not measured within `limits`.
+/// Bytes of `folders` in `worktree`; None when one was not measured within `limits`. A size
+/// measured in the last ten minutes is reused, and a folder whose walk gave no answer then is not
+/// walked again (P0-1: every inventory used to walk `node_modules` and `target` from zero).
 fn measure_folders(worktree: &Path, folders: &[String], limits: &Limits) -> Option<u64> {
     let mut total: u64 = 0;
     for folder in folders {
-        total = total.saturating_add(
-            disk_usage::measure(&worktree.join(folder), limits)
-                .ok()?
-                .bytes,
-        );
+        let path = worktree.join(folder);
+        let usage = match disk_usage::cached(&path) {
+            Some(usage) => usage,
+            None => {
+                disk_usage::measure_and_remember(&path, limits, "inventory.buildArtifacts").ok()?
+            }
+        };
+        total = total.saturating_add(usage.bytes);
     }
     Some(total)
 }
@@ -413,7 +418,9 @@ pub async fn clean(
                     continue;
                 }
             }
-            let size = disk_usage::measure(&path, &limits).ok().map(|u| u.bytes);
+            let size = disk_usage::measure(&path, &limits, "buildArtifacts.clean")
+                .ok()
+                .map(|u| u.bytes);
             if !still_inside(&canonical, &folder) {
                 kept.push(format!("{folder}: changed while it was checked"));
                 continue;
@@ -431,6 +438,7 @@ pub async fn clean(
                 }
             }
         }
+        // The worktree and every folder measured inside it.
         disk_usage::forget(&worktree);
         (removed, bytes, kept)
     })
