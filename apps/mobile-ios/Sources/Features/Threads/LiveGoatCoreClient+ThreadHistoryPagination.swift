@@ -459,7 +459,11 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let feedSource = hydrateCachedAttachmentPreviews(environmentID: envID, feed: rawFeedSource)
         let isSideChat = (cardMeta?.sideChatOfThreadID ?? summary.sideChatOfThreadID) != nil
         let sideChatAllowed = !isOffline && !isSideChat
+        let liveLifecycle = frames.threadList.lifecycleRecord(forScopedID: summary.id)
+            ?? frames.threadList.lifecycleRecord(forScopedID: scoped)
         let queueAndHold = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: parsedPage.lines)
+        let resolvedQueueRevision = liveLifecycle?.queueRevision ?? queueAndHold.queueRevision
+        let resolvedHeldNativeTurnID = liveLifecycle?.heldNativeTurnID ?? queueAndHold.heldNativeTurnID
         return ThreadDetailSnapshot(
             summary: summary,
             messages: hydratedMessages,
@@ -477,8 +481,8 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             hasMoreHistory: parsedPage.hasMore,
             oldestHistorySeq: parsedPage.oldestSeq,
             hostQueuedInputs: queueAndHold.queuedInputs,
-            hostQueueRevision: queueAndHold.queueRevision,
-            heldNativeTurnID: queueAndHold.heldNativeTurnID
+            hostQueueRevision: resolvedQueueRevision,
+            heldNativeTurnID: resolvedHeldNativeTurnID
         )
     }
 }

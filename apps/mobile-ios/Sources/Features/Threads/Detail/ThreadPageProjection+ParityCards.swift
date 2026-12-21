@@ -272,41 +272,269 @@ extension LiveGoatCoreClientProjections {
         return (gen, runID)
     }
 
-    /// Extracts canonical host queue state (`fold.queuedInputs`, `card.queueRevision`) and held turn ID
-    /// (`card.startHold.nativeTurnId`) from the latest `checkpoint` log line (P0-4, P1-8).
+    /// Replays canonical host queue state (`checkpoint.fold` + post-checkpoint `input.*`/`run.*`/`request.*`
+    /// events, matching `packages/goat2-client/src/queueFold.ts` & `crates/goat2-thread-store/src/fold.rs`)
+    /// and extracts fallback `queueRevision` / `startHold.nativeTurnId` from any `checkpoint.card`.
     static func extractQueueAndHoldState(
         from rawEntries: [[String: Any]]
     ) -> (queuedInputs: [ThreadQueuedInputSummary], queueRevision: UInt64?, heldNativeTurnID: String?) {
+        var activeRunID: String?
+        var activeRunInputIDs: [String] = []
+        var activeRunReachedEngine = false
         var queuedInputs: [ThreadQueuedInputSummary] = []
+        var steeredInputs: [ThreadQueuedInputSummary] = []
+        var pendingSteers: [ThreadQueuedInputSummary] = []
+        var startingInputIDs: [String] = []
+        var heldInputsByRequestID: [String: [ThreadQueuedInputSummary]] = [:]
+        var openResendRequestIDs: Set<String> = []
         var queueRevision: UInt64?
         var heldNativeTurnID: String?
 
-        for entry in rawEntries.reversed() {
+        func parseQueuedItem(_ item: [String: Any]) -> ThreadQueuedInputSummary? {
+            guard let id = (item["inputId"] as? String)?.parityTrimmedNonEmpty else { return nil }
+            return ThreadQueuedInputSummary(
+                inputID: id,
+                text: (item["text"] as? String) ?? "",
+                mode: (item["mode"] as? String) ?? "followup"
+            )
+        }
+
+        func take(from list: inout [ThreadQueuedInputSummary], inputID: String) -> ThreadQueuedInputSummary? {
+            guard let idx = list.firstIndex(where: { $0.inputID == inputID }) else { return nil }
+            return list.remove(at: idx)
+        }
+
+        func isActive(_ runID: String?) -> Bool {
+            guard let runID, let activeRunID else { return false }
+            return runID == activeRunID
+        }
+
+        func holdInputs(_ items: [ThreadQueuedInputSummary], forRunID runID: String) {
+            let reqID = "resend:\(runID)"
+            openResendRequestIDs.insert(reqID)
+            var existing = heldInputsByRequestID[reqID] ?? []
+            existing.append(contentsOf: items)
+            heldInputsByRequestID[reqID] = existing
+        }
+
+        for entry in rawEntries {
             let tag = ((entry["type"] as? String) ?? "").lowercased()
-            guard tag == "checkpoint" else { continue }
-            if let fold = entry["fold"] as? [String: Any],
-               let rawQueued = fold["queuedInputs"] as? [[String: Any]] {
-                queuedInputs = rawQueued.compactMap { item in
-                    guard let id = (item["inputId"] as? String)?.parityTrimmedNonEmpty else { return nil }
-                    return ThreadQueuedInputSummary(
-                        inputID: id,
-                        text: (item["text"] as? String) ?? "",
-                        mode: (item["mode"] as? String) ?? "followup"
-                    )
-                }
-            }
-            if let card = entry["card"] as? [String: Any] {
-                queueRevision = uint64Value(card["queueRevision"])
-                if let startHold = card["startHold"] as? [String: Any] {
-                    let reason = ((startHold["reason"] as? String) ?? "").lowercased()
-                    if reason.isEmpty || reason == "unowned_turn" {
-                        heldNativeTurnID = (startHold["nativeTurnId"] as? String)?.parityTrimmedNonEmpty
+            switch tag {
+            case "checkpoint":
+                if let fold = entry["fold"] as? [String: Any] {
+                    activeRunID = (fold["activeRunId"] as? String)?.parityTrimmedNonEmpty
+                    activeRunInputIDs = (fold["activeRunInputIds"] as? [String]) ?? []
+                    activeRunReachedEngine = (fold["activeRunReachedEngine"] as? Bool) ?? false
+                    queuedInputs = ((fold["queuedInputs"] as? [[String: Any]]) ?? []).compactMap(parseQueuedItem)
+                    steeredInputs = ((fold["steeredInputs"] as? [[String: Any]]) ?? []).compactMap(parseQueuedItem)
+                    pendingSteers = ((fold["pendingSteers"] as? [[String: Any]]) ?? []).compactMap(parseQueuedItem)
+                    startingInputIDs = (fold["startingInputIds"] as? [String]) ?? []
+                    heldInputsByRequestID = [:]
+                    if let rawHeld = fold["heldInputs"] as? [[String: Any]] {
+                        for hold in rawHeld {
+                            guard let reqID = (hold["requestId"] as? String)?.parityTrimmedNonEmpty else { continue }
+                            let items = ((hold["inputs"] as? [[String: Any]]) ?? []).compactMap(parseQueuedItem)
+                            heldInputsByRequestID[reqID] = items
+                        }
+                    }
+                    openResendRequestIDs = []
+                    if let openReqs = fold["openRequests"] as? [[String: Any]] {
+                        for req in openReqs {
+                            if ((req["kind"] as? String) ?? "").lowercased() == "resend",
+                               let reqID = (req["requestId"] as? String)?.parityTrimmedNonEmpty {
+                                openResendRequestIDs.insert(reqID)
+                            }
+                        }
                     }
                 }
+                if let card = entry["card"] as? [String: Any] {
+                    queueRevision = uint64Value(card["queueRevision"])
+                    if let startHold = card["startHold"] as? [String: Any] {
+                        let reason = ((startHold["reason"] as? String) ?? "").lowercased()
+                        if reason.isEmpty || reason == "unowned_turn" {
+                            heldNativeTurnID = (startHold["nativeTurnId"] as? String)?.parityTrimmedNonEmpty
+                        } else {
+                            heldNativeTurnID = nil
+                        }
+                    } else {
+                        heldNativeTurnID = nil
+                    }
+                }
+                continue
+
+            case "input.steering":
+                guard let id = (entry["inputId"] as? String)?.parityTrimmedNonEmpty else { break }
+                if let taken = take(from: &queuedInputs, inputID: id) {
+                    pendingSteers.append(taken)
+                }
+
+            case "input.steer_read":
+                guard let id = (entry["inputId"] as? String)?.parityTrimmedNonEmpty else { break }
+                steeredInputs.removeAll { $0.inputID == id }
+
+            case "input.accepted":
+                guard let id = (entry["inputId"] as? String)?.parityTrimmedNonEmpty else { break }
+                let known = queuedInputs.contains { $0.inputID == id }
+                    || steeredInputs.contains { $0.inputID == id }
+                    || pendingSteers.contains { $0.inputID == id }
+                    || heldInputsByRequestID.values.contains { list in list.contains { $0.inputID == id } }
+                if !known {
+                    queuedInputs.append(ThreadQueuedInputSummary(
+                        inputID: id,
+                        text: (entry["text"] as? String) ?? "",
+                        mode: (entry["mode"] as? String) ?? "followup"
+                    ))
+                    if (entry["startsRun"] as? Bool) == true {
+                        startingInputIDs.append(id)
+                    }
+                }
+
+            case "input.changed":
+                guard let id = (entry["inputId"] as? String)?.parityTrimmedNonEmpty else { break }
+                if (entry["startsRun"] as? Bool) == false {
+                    startingInputIDs.removeAll { $0 == id }
+                }
+                if (entry["cancelled"] as? Bool) == true {
+                    _ = take(from: &queuedInputs, inputID: id)
+                    break
+                }
+                guard let idx = queuedInputs.firstIndex(where: { $0.inputID == id }) else { break }
+                let existing = queuedInputs[idx]
+                let updated = ThreadQueuedInputSummary(
+                    inputID: existing.inputID,
+                    text: (entry["text"] as? String) ?? existing.text,
+                    mode: (entry["mode"] as? String) ?? existing.mode
+                )
+                queuedInputs[idx] = updated
+                if let posU64 = uint64Value(entry["position"]) {
+                    let posNum = Int(min(posU64, UInt64(Int.max)))
+                    queuedInputs.remove(at: idx)
+                    let targetIdx = min(posNum, queuedInputs.count)
+                    queuedInputs.insert(updated, at: targetIdx)
+                }
+
+            case "input.delivered":
+                guard let id = (entry["inputId"] as? String)?.parityTrimmedNonEmpty else { break }
+                startingInputIDs.removeAll { $0 == id }
+                let isSteer = ((entry["as"] as? String) ?? "").lowercased() == "steer"
+                let outcome = ((entry["outcome"] as? String) ?? "").lowercased()
+                let runID = (entry["runId"] as? String)?.parityTrimmedNonEmpty
+                switch outcome {
+                case "accepted":
+                    let taken = isSteer
+                        ? (take(from: &pendingSteers, inputID: id) ?? take(from: &queuedInputs, inputID: id))
+                        : take(from: &queuedInputs, inputID: id)
+                    if isSteer, let taken {
+                        steeredInputs.append(taken)
+                    }
+                    if !isSteer && isActive(runID) {
+                        activeRunReachedEngine = true
+                    }
+                case "declined":
+                    activeRunInputIDs.removeAll { $0 == id }
+                    if isSteer, let pending = take(from: &pendingSteers, inputID: id) {
+                        queuedInputs.insert(pending, at: 0)
+                    }
+                    if isSteer && !queuedInputs.contains(where: { $0.inputID == id }),
+                       let steered = take(from: &steeredInputs, inputID: id) {
+                        queuedInputs.append(ThreadQueuedInputSummary(
+                            inputID: steered.inputID,
+                            text: steered.text,
+                            mode: "followup"
+                        ))
+                    }
+                case "refused":
+                    activeRunInputIDs.removeAll { $0 == id }
+                    _ = take(from: &queuedInputs, inputID: id)
+                    if isSteer {
+                        _ = take(from: &pendingSteers, inputID: id)
+                    }
+                default:
+                    activeRunInputIDs.removeAll { $0 == id }
+                    let taken = isSteer
+                        ? (take(from: &pendingSteers, inputID: id)
+                            ?? take(from: &queuedInputs, inputID: id)
+                            ?? take(from: &steeredInputs, inputID: id))
+                        : take(from: &queuedInputs, inputID: id)
+                    if let taken, let runID {
+                        holdInputs([taken], forRunID: runID)
+                    }
+                }
+
+            case "run.started":
+                activeRunID = (entry["runId"] as? String)?.parityTrimmedNonEmpty
+                activeRunInputIDs = (entry["inputIds"] as? [String]) ?? []
+                activeRunReachedEngine = false
+                steeredInputs = []
+
+            case "run.accepted", "item.completed":
+                let runID = (entry["runId"] as? String)?.parityTrimmedNonEmpty
+                if isActive(runID) {
+                    activeRunReachedEngine = true
+                }
+
+            case "request.opened":
+                let kind = ((entry["kind"] as? String) ?? "").lowercased()
+                let runID = (entry["runId"] as? String)?.parityTrimmedNonEmpty
+                if kind != "resend" && isActive(runID) {
+                    activeRunReachedEngine = true
+                }
+                if kind == "resend", let reqID = (entry["requestId"] as? String)?.parityTrimmedNonEmpty {
+                    openResendRequestIDs.insert(reqID)
+                }
+
+            case "request.resolved":
+                guard let reqID = (entry["requestId"] as? String)?.parityTrimmedNonEmpty else { break }
+                openResendRequestIDs.remove(reqID)
+                if let held = heldInputsByRequestID.removeValue(forKey: reqID),
+                   ((entry["outcome"] as? String) ?? "").lowercased() == "resend" {
+                    queuedInputs = held + queuedInputs
+                }
+
+            case "run.finished":
+                let runID = (entry["runId"] as? String)?.parityTrimmedNonEmpty
+                guard isActive(runID), let finishedRunID = runID else { break }
+                let runInputs = activeRunInputIDs
+                activeRunInputIDs = []
+                let outcome = ((entry["outcome"] as? String) ?? "").lowercased()
+                let unknownOutcome = outcome != "completed" && outcome != "failed" && outcome != "interrupted"
+                let resendOpen = openResendRequestIDs.contains("resend:\(finishedRunID)")
+                if activeRunReachedEngine {
+                    for id in runInputs {
+                        _ = take(from: &queuedInputs, inputID: id)
+                    }
+                } else if unknownOutcome || resendOpen {
+                    var held: [ThreadQueuedInputSummary] = []
+                    for id in runInputs {
+                        if let taken = take(from: &queuedInputs, inputID: id) {
+                            held.append(taken)
+                        }
+                    }
+                    holdInputs(held, forRunID: finishedRunID)
+                }
+                if !pendingSteers.isEmpty {
+                    let pending = pendingSteers
+                    pendingSteers = []
+                    holdInputs(pending, forRunID: finishedRunID)
+                }
+                activeRunID = nil
+                activeRunReachedEngine = false
+
+            default:
+                break
             }
-            break
+
+            if !startingInputIDs.isEmpty {
+                let activeSet = Set(activeRunInputIDs)
+                let queuedSet = Set(queuedInputs.map(\.inputID))
+                startingInputIDs.removeAll { !queuedSet.contains($0) || activeSet.contains($0) }
+            }
         }
-        return (queuedInputs, queueRevision, heldNativeTurnID)
+
+        let activeSet = Set(activeRunInputIDs)
+        let startingSet = Set(startingInputIDs)
+        let visibleQueued = queuedInputs.filter { !activeSet.contains($0.inputID) && !startingSet.contains($0.inputID) }
+        return (visibleQueued, queueRevision, heldNativeTurnID)
     }
 
     static func attachSecretRequest(

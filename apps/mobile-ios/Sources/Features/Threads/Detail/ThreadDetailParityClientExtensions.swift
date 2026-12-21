@@ -146,9 +146,13 @@ extension LiveGoatCoreClient: ThreadDetailParityActionsClient {
             guard InboxViewModel.cardIsValid(submission.card) else {
                 throw GoatCoreError.rpcFailure(message: "Enter valid card details before saving.")
             }
+            let normalizedNumber = (submission.card["number"] ?? "")
+                .replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: "-", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             return [
                 "type": "save_card",
-                "number": (submission.card["number"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                "number": normalizedNumber,
                 "expiryMonth": (submission.card["expiryMonth"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                 "expiryYear": (submission.card["expiryYear"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                 "cvc": (submission.card["cvc"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines),

@@ -498,27 +498,80 @@ final class Build17ThreadDetailParityTests: XCTestCase {
         }
     }
 
-    private func makeLoadedDetail(
-        messages: [ThreadMessageItem],
-        outboxEntries: [OutboxMessageEntry] = []
-    ) -> ThreadDetailSnapshot {
+    // MARK: - R2 Regression Tests: Live ThreadCard Overlays, Mid-Run Queue Fold & Card Number Normalization
+
+    func testLiveThreadCardLifecycleParsesStartHoldAndQueueRevisionAndPreservesAcrossMarkRead() {
+        let store = LiveThreadListCatalogStore()
+        let liveCard: [String: Any] = [
+            "id": "thr-live-hold", "status": "queued", "appliedSeq": 42, "queueRevision": 7,
+            "startHold": ["reason": "unowned_turn", "nativeTurnId": "turn-live-99"],
+        ]
+        let parsed = LiveThreadListCatalogStore.parseLifecycleRecord(
+            from: liveCard, transportEnvironmentID: "mac-studio", rawThreadID: "thr-live-hold",
+            status: .waiting, branch: nil, providerInstanceID: nil, updatedAtMs: 1_700_000_000_000
+        )
+        XCTAssertEqual(parsed.queueRevision, 7)
+        XCTAssertEqual(parsed.heldNativeTurnID, "turn-live-99")
+        store.recordLifecycle(parsed, forScopedID: "mac-studio::thr-live-hold")
+        store.markLocallyVisited(scopedID: "mac-studio::thr-live-hold", visitedAtMs: 1_700_000_001_000)
+        let afterRead = store.lifecycleRecord(forScopedID: "mac-studio::thr-live-hold")
+        XCTAssertEqual(afterRead?.queueRevision, 7)
+        XCTAssertEqual(afterRead?.heldNativeTurnID, "turn-live-99")
+        let fencedParsed = LiveThreadListCatalogStore.parseLifecycleRecord(
+            from: ["id": "thr-fenced", "fenced": ["reason": "disconnected"], "startHold": ["reason": "unowned_turn", "nativeTurnId": "turn-ignored"]],
+            transportEnvironmentID: "mac-studio", rawThreadID: "thr-fenced", status: .ready, branch: nil, providerInstanceID: nil, updatedAtMs: 0
+        )
+        XCTAssertNil(fencedParsed.heldNativeTurnID)
+    }
+
+    func testExtractQueueAndHoldStateFoldsMidRunInputEventsAfterCheckpoint() {
+        let lines: [[String: Any]] = [
+            [
+                "type": "checkpoint", "seq": 10,
+                "fold": [
+                    "activeRunId": "run-1", "activeRunInputIds": ["in-0"], "activeRunReachedEngine": true,
+                    "queuedInputs": [["inputId": "in-1", "text": "First queued", "mode": "followup"]],
+                ],
+                "card": ["queueRevision": 2],
+            ],
+            ["type": "input.accepted", "seq": 11, "inputId": "in-2", "text": "Second queued", "mode": "followup"],
+            ["type": "input.accepted", "seq": 12, "inputId": "in-start", "text": "Admitted start", "mode": "followup", "startsRun": true],
+            ["type": "input.accepted", "seq": 13, "inputId": "in-cancel", "text": "Will cancel", "mode": "followup"],
+            ["type": "input.changed", "seq": 14, "inputId": "in-cancel", "cancelled": true],
+            ["type": "input.changed", "seq": 15, "inputId": "in-2", "text": "Edited second", "position": 0],
+            ["type": "input.steering", "seq": 16, "inputId": "in-2"],
+            ["type": "input.delivered", "seq": 17, "inputId": "in-2", "runId": "run-1", "as": "steer", "outcome": "declined"],
+            ["type": "input.changed", "seq": 18, "inputId": "in-start", "startsRun": false],
+            ["type": "input.accepted", "seq": 19, "inputId": "in-delivered", "text": "Delivered steer", "mode": "steer"],
+            ["type": "input.delivered", "seq": 20, "inputId": "in-delivered", "runId": "run-1", "as": "steer", "outcome": "accepted"],
+        ]
+        let state = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: lines)
+        XCTAssertEqual(state.queueRevision, 2)
+        XCTAssertEqual(state.queuedInputs.map(\.inputID), ["in-2", "in-1", "in-start"])
+        XCTAssertEqual(state.queuedInputs.first?.text, "Edited second")
+        let afterNextRun = LiveGoatCoreClientProjections.extractQueueAndHoldState(
+            from: lines + [["type": "run.started", "seq": 21, "runId": "run-2", "inputIds": ["in-2"]]]
+        )
+        XCTAssertEqual(afterNextRun.queuedInputs.map(\.inputID), ["in-1", "in-start"])
+    }
+
+    func testEncodeThreadSecretRequestAnswerNormalizesCardNumber() throws {
+        let submission = InboxSecretSubmission(card: [
+            "number": "4242 4242-4242 4242", "expiryMonth": "12", "expiryYear": "2030", "cvc": "123", "name": "Ada Lovelace",
+        ])
+        let encoded = try LiveGoatCoreClient.encodeThreadSecretRequestAnswer(submission: submission, expectedKind: .card)
+        XCTAssertEqual(encoded["type"] as? String, "save_card")
+        XCTAssertEqual(encoded["number"] as? String, "4242424242424242")
+        XCTAssertEqual(encoded["name"] as? String, "Ada Lovelace")
+    }
+
+    private func makeLoadedDetail(messages: [ThreadMessageItem], outboxEntries: [OutboxMessageEntry] = []) -> ThreadDetailSnapshot {
         ThreadDetailSnapshot(
             summary: ThreadSummary(
-                id: "thr-b17",
-                title: "Build 17 Test Thread",
-                projectName: "goat",
-                machineName: "Mac Studio",
-                previewText: "",
-                runState: .idle,
-                unreadCount: 0,
-                isPinned: false,
-                machineID: "mac-studio",
-                projectID: "proj-goat"
+                id: "thr-b17", title: "Build 17 Test Thread", projectName: "goat", machineName: "Mac Studio",
+                previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio", projectID: "proj-goat"
             ),
-            messages: messages,
-            activeModelLabel: "Codex",
-            outboxEntries: outboxEntries,
-            isStreamingActive: false
+            messages: messages, activeModelLabel: "Codex", outboxEntries: outboxEntries, isStreamingActive: false
         )
     }
 }
@@ -607,106 +660,45 @@ private final class Build17ParitySpyClient: GoatCoreClientForwarding, GoatThread
         lock.withLock { dismissedUsageLimitIDs.append(requestID) }
     }
 
-    func controlThreadGoal(threadID: String, action: ThreadGoalControlAction) async throws -> ThreadGoalControlResult {
-        ThreadGoalControlResult(goal: nil, cleared: true)
-    }
-
-    func controlThreadPersistence(threadID: String, action: ThreadPersistenceControlAction, expectedRunID: String) async throws -> ThreadPersistenceControlResult {
-        ThreadPersistenceControlResult(threadID: threadID, runID: expectedRunID)
-    }
-
-    func mergeBackThread(threadID: String, targetThreadID: String, runID: String?) async throws -> ThreadMergeBackResult {
-        ThreadMergeBackResult(threadID: threadID, targetThreadID: targetThreadID, runID: runID)
-    }
-
-    func restoreThreadWorkspace(threadID: String, mode: ThreadWorkspaceRestoreMode) async throws -> ThreadWorkspaceRestoreResult {
-        ThreadWorkspaceRestoreResult(threadID: threadID, worktreePath: "/repo", branch: "main", headSHA: "abc", restoredFrom: mode.rawValue, setupScript: "none", startedFrom: nil)
-    }
-
-    func changeThreadWorkspace(threadID: String, strategy: ThreadWorkspaceStrategy, expectedWorktreePath: ThreadWorkspaceExpectation, expectedBranch: ThreadWorkspaceExpectation) async throws -> ThreadWorkspaceChangeResult {
-        ThreadWorkspaceChangeResult(threadID: threadID)
-    }
-
+    func controlThreadGoal(threadID: String, action: ThreadGoalControlAction) async throws -> ThreadGoalControlResult { ThreadGoalControlResult(goal: nil, cleared: true) }
+    func controlThreadPersistence(threadID: String, action: ThreadPersistenceControlAction, expectedRunID: String) async throws -> ThreadPersistenceControlResult { ThreadPersistenceControlResult(threadID: threadID, runID: expectedRunID) }
+    func mergeBackThread(threadID: String, targetThreadID: String, runID: String?) async throws -> ThreadMergeBackResult { ThreadMergeBackResult(threadID: threadID, targetThreadID: targetThreadID, runID: runID) }
+    func restoreThreadWorkspace(threadID: String, mode: ThreadWorkspaceRestoreMode) async throws -> ThreadWorkspaceRestoreResult { ThreadWorkspaceRestoreResult(threadID: threadID, worktreePath: "/repo", branch: "main", headSHA: "abc", restoredFrom: mode.rawValue, setupScript: "none", startedFrom: nil) }
+    func changeThreadWorkspace(threadID: String, strategy: ThreadWorkspaceStrategy, expectedWorktreePath: ThreadWorkspaceExpectation, expectedBranch: ThreadWorkspaceExpectation) async throws -> ThreadWorkspaceChangeResult { ThreadWorkspaceChangeResult(threadID: threadID) }
     func reorderQueuedMessages(threadID: String, inputIDs: [String], expectedQueueRevision: UInt64?) async throws -> ThreadQueueStateSnapshot {
         lock.withLock { reorderedCalls.append((threadID, inputIDs, expectedQueueRevision)) }
-        return ThreadQueueStateSnapshot(
-            threadID: threadID,
-            queueRevision: (expectedQueueRevision ?? 0) + 1,
-            held: false,
-            queuedInputs: inputIDs.map { ThreadQueuedInputSummary(inputID: $0, text: $0, mode: "followup") }
-        )
+        return ThreadQueueStateSnapshot(threadID: threadID, queueRevision: (expectedQueueRevision ?? 0) + 1, held: false, queuedInputs: inputIDs.map { ThreadQueuedInputSummary(inputID: $0, text: $0, mode: "followup") })
     }
-
     func promoteQueuedToSteer(threadID: String, inputID: String) async throws -> ThreadPromoteToSteerResult {
         lock.withLock { promotedInputIDs.append(inputID) }
         return ThreadPromoteToSteerResult(threadID: threadID, inputID: inputID, accepted: true, queueState: nil)
     }
-
     func stopHeldTurn(threadID: String, nativeTurnID: String) async throws -> ThreadStopHeldTurnOutcome {
         lock.withLock { stoppedHeldTurnIDs.append(nativeTurnID) }
         return .stopping
     }
-
     func revertThreadCheckpoint(threadID: String, turn: Int?, restoreFiles: Bool, undo: Bool?) async throws -> ThreadCheckpointRevertResult {
-        if lock.withLock({ failCheckpointRevert }) {
-            throw GoatCoreError.rpcFailure(message: "Checkpoint busy")
-        }
+        if lock.withLock({ failCheckpointRevert }) { throw GoatCoreError.rpcFailure(message: "Checkpoint busy") }
         lock.withLock { revertedCalls.append((threadID, turn, restoreFiles, undo)) }
-        return ThreadCheckpointRevertResult(
-            threadID: threadID,
-            revertedToTurn: turn,
-            restoredFiles: restoreFiles,
-            restoredCommit: "deadbeef",
-            undoAvailable: undo != true
-        )
+        return ThreadCheckpointRevertResult(threadID: threadID, revertedToTurn: turn, restoredFiles: restoreFiles, restoredCommit: "deadbeef", undoAvailable: undo != true)
     }
-
-    func approveWorktreeScript(threadID: String, expectedRunID: String, expectedDigest: String) async throws -> ThreadApproveWorktreeScriptResult {
-        ThreadApproveWorktreeScriptResult(threadID: threadID, runID: expectedRunID)
-    }
-
+    func approveWorktreeScript(threadID: String, expectedRunID: String, expectedDigest: String) async throws -> ThreadApproveWorktreeScriptResult { ThreadApproveWorktreeScriptResult(threadID: threadID, runID: expectedRunID) }
     func resyncThreadItem(environmentID: String?, subID: String, itemID: String) async throws {}
-
     func retryThread(threadID: String, skipSetup: Bool?, expectedRunID: String?) async throws -> ThreadRetryResult {
         lock.withLock { retriedRuns.append((threadID, expectedRunID)) }
         return ThreadRetryResult(threadID: threadID, runID: expectedRunID, accepted: true)
     }
-
-    func loadVcsCommits(threadID: String, runID: String?) async throws -> LocalGitCommitListSnapshot {
-        LocalGitCommitListSnapshot(threadID: threadID, commits: [], truncated: false)
-    }
-
-    func writeWorkspaceFile(
-        environmentID: String?, cwd: String, threadID: String, relativePath: String,
-        contents: String, expectedVersion: String?, textFormat: WorkspaceFileTextFormat?
-    ) async throws -> WorkspaceFileWrittenResult {
+    func loadVcsCommits(threadID: String, runID: String?) async throws -> LocalGitCommitListSnapshot { LocalGitCommitListSnapshot(threadID: threadID, commits: [], truncated: false) }
+    func writeWorkspaceFile(environmentID: String?, cwd: String, threadID: String, relativePath: String, contents: String, expectedVersion: String?, textFormat: WorkspaceFileTextFormat?) async throws -> WorkspaceFileWrittenResult {
         lock.withLock { writtenWorkspaceFiles.append((environmentID, cwd, relativePath, contents)) }
         return WorkspaceFileWrittenResult(relativePath: relativePath, version: "v1")
     }
-
-    func deleteGitBranch(environmentID: String?, cwd: String, branch: String, force: Bool?, threadID: String?) async throws -> GitDeleteBranchOutcome {
-        GitDeleteBranchOutcome(branch: branch, forced: force ?? false, deletedSHA: "abc123")
-    }
-
-    func preparePullRequestThread(environmentID: String?, cwd: String, reference: String, mode: GitPreparePullRequestMode, threadID: String?) async throws -> GitPreparePullRequestThreadOutcome {
-        throw GoatCoreError.coreBindingNotAttached(operation: "preparePullRequestThread")
-    }
-
-    func loadPullRequestDiffFileContents(target: GoatPullRequestTarget, commit: String?, changeType: PullRequestDiffChangeType, oldPath: String, newPath: String) async throws -> PullRequestDiffFileContentsSnapshot {
-        throw GoatCoreError.coreBindingNotAttached(operation: "loadPullRequestDiffFileContents")
-    }
-
-    func refreshVcsUpstream(environmentID: String?, cwd: String, threadID: String?, includePR: Bool?, includeBranchChanges: Bool?) async throws -> ThreadGitStatusSummary {
-        throw GoatCoreError.coreBindingNotAttached(operation: "refreshVcsUpstream")
-    }
-
-    func loadWorkspaceGitStatus(environmentID: String?, cwd: String, threadID: String?) async throws -> WorkspaceGitStatusSnapshot {
-        throw GoatCoreError.coreBindingNotAttached(operation: "loadWorkspaceGitStatus")
-    }
-
-    func searchWorkspaceContents(environmentID: String?, cwd: String, query: String, limit: Int, caseSensitive: Bool, wholeWord: Bool, useRegex: Bool, threadID: String?) async throws -> WorkspaceSearchContentsSnapshot {
-        throw GoatCoreError.coreBindingNotAttached(operation: "searchWorkspaceContents")
-    }
+    func deleteGitBranch(environmentID: String?, cwd: String, branch: String, force: Bool?, threadID: String?) async throws -> GitDeleteBranchOutcome { GitDeleteBranchOutcome(branch: branch, forced: force ?? false, deletedSHA: "abc123") }
+    func preparePullRequestThread(environmentID: String?, cwd: String, reference: String, mode: GitPreparePullRequestMode, threadID: String?) async throws -> GitPreparePullRequestThreadOutcome { throw GoatCoreError.coreBindingNotAttached(operation: "preparePullRequestThread") }
+    func loadPullRequestDiffFileContents(target: GoatPullRequestTarget, commit: String?, changeType: PullRequestDiffChangeType, oldPath: String, newPath: String) async throws -> PullRequestDiffFileContentsSnapshot { throw GoatCoreError.coreBindingNotAttached(operation: "loadPullRequestDiffFileContents") }
+    func refreshVcsUpstream(environmentID: String?, cwd: String, threadID: String?, includePR: Bool?, includeBranchChanges: Bool?) async throws -> ThreadGitStatusSummary { throw GoatCoreError.coreBindingNotAttached(operation: "refreshVcsUpstream") }
+    func loadWorkspaceGitStatus(environmentID: String?, cwd: String, threadID: String?) async throws -> WorkspaceGitStatusSnapshot { throw GoatCoreError.coreBindingNotAttached(operation: "loadWorkspaceGitStatus") }
+    func searchWorkspaceContents(environmentID: String?, cwd: String, query: String, limit: Int, caseSensitive: Bool, wholeWord: Bool, useRegex: Bool, threadID: String?) async throws -> WorkspaceSearchContentsSnapshot { throw GoatCoreError.coreBindingNotAttached(operation: "searchWorkspaceContents") }
 }
 
 private final class Build17FleetSpyClient: GoatCoreClientForwarding, GoatCoreNewTaskFleetClient, @unchecked Sendable {
