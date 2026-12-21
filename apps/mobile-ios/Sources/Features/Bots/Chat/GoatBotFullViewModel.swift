@@ -149,6 +149,11 @@ public final class GoatBotFullViewModel {
     var loadTask: Task<Void, Never>? { didSet { taskBox.set("load", loadTask) } }
     var streamTask: Task<Void, Never>? { didSet { taskBox.set("stream", streamTask) } }
     var homeTask: Task<Void, Never>? { didSet { taskBox.set("home", homeTask) } }
+    var syncObserverTask: Task<Void, Never>? { didSet { taskBox.set("syncObserver", syncObserverTask) } }
+    var syncTimeoutTask: Task<Void, Never>? { didSet { taskBox.set("syncTimeout", syncTimeoutTask) } }
+    var awaitingSync = false
+    var rosterSyncRetryInFlight = false
+    var syncRetryTimeoutNanoseconds: UInt64 = 12_000_000_000
     var nextClientKey = 0
     var sentAttachmentsByKey: [String: [ComposerAttachmentItem]] = [:]
     var optimisticBaselineUserCountByKey: [String: Int] = [:]
@@ -194,7 +199,7 @@ public final class GoatBotFullViewModel {
 
     /// P6G3-05: the route named a bot the loaded list does not have (RN "This bot isn't available.").
     public var botUnavailable: Bool {
-        guard let requestedBotID, bot == nil, loadPhase == .loaded else { return false }
+        guard let requestedBotID, bot == nil, loadPhase == .loaded, !awaitingSync else { return false }
         // The named machine decides: the same id on another machine is a different bot.
         return !bots.contains { isRequested($0, id: requestedBotID) }
     }
@@ -217,9 +222,18 @@ public final class GoatBotFullViewModel {
     public func start() async {
         guard loadPhase == .idle else { return }
         loadPhase = .loading
-        let seededBotID = bot?.id
+        let seededBot = bot
+        let seededBotID = seededBot?.id
+        let seededMachineID = seededBot?.machineID
         let seededChatID = chatID
-        if seededBotID != nil, seededChatID != nil {
+        let canSpeculativeLoad: Bool = {
+            guard let seededBot, seededChatID != nil else { return false }
+            if service is ClientGoatBotFullService {
+                return HostScopedThreadID.parse(canonicalServiceBotID(for: seededBot)) != nil
+            }
+            return true
+        }()
+        if canSpeculativeLoad {
             let captured = generation
             loadTask?.cancel()
             loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
@@ -231,22 +245,35 @@ public final class GoatBotFullViewModel {
                 return
             }
             bots = listed
-            // A named bot never falls back to another one (GoatBotRouteScreen.tsx:266-274).
-            let target = requestedBotID.map { id in
-                listed.first { isRequested($0, id: id) }
-            } ?? listed.first
+            let target = selectTargetBot(from: listed)
             guard let first = target else {
+                let syncing = await service.isRosterSyncing(machineID: requestedMachineID)
+                guard !Task.isCancelled else {
+                    if rows.isEmpty && loadPhase == .loading { loadPhase = .idle }
+                    return
+                }
                 bot = nil
                 chats = []
                 chatID = nil
                 loadTask?.cancel()
                 streamTask?.cancel()
+                if syncing {
+                    awaitingSync = true
+                    loadPhase = .loading
+                    armSyncRecovery(boundedWait: true)
+                    return
+                }
+                awaitingSync = false
                 loadPhase = .loaded
+                if service is ClientGoatBotFullService {
+                    armSyncRecovery(boundedWait: false)
+                }
                 return
             }
+            clearSyncRecovery()
             // If seeded bot and primary chat already match, reconcile metadata in place without clearing rows or double-loading.
             if let seededBotID, let seededChatID,
-               first.id == seededBotID,
+               matchesSeededBot(first, seededBotID: seededBotID, seededMachineID: seededMachineID),
                first.chats.first?.id == seededChatID {
                 bot = first
                 chats = first.chats
@@ -275,6 +302,40 @@ public final class GoatBotFullViewModel {
         }
     }
 
+    func selectTargetBot(from listed: [GoatBotFullBot]) -> GoatBotFullBot? {
+        // A named bot never falls back to another one (GoatBotRouteScreen.tsx:266-274).
+        if let id = requestedBotID {
+            return listed.first { isRequested($0, id: id) }
+        }
+        if let machineID = requestedMachineID {
+            if let matched = listed.first(where: { $0.machineID == machineID && $0.isMain })
+                ?? listed.first(where: { $0.machineID == machineID }) {
+                return matched
+            }
+        }
+        return listed.first(where: \.isMain) ?? listed.first
+    }
+
+    func canonicalServiceBotID(for bot: GoatBotFullBot) -> String {
+        if HostScopedThreadID.parse(bot.id) != nil { return bot.id }
+        if service is ClientGoatBotFullService,
+           let machineID = bot.machineID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !machineID.isEmpty {
+            return HostScopedThreadID.format(environmentID: machineID, threadID: bot.id)
+        }
+        return bot.id
+    }
+
+    private func matchesSeededBot(_ candidate: GoatBotFullBot, seededBotID: String, seededMachineID: String?) -> Bool {
+        if candidate.id == seededBotID { return true }
+        let candidateRaw = HostScopedThreadID.rawThreadID(from: candidate.id)
+        let seededRaw = HostScopedThreadID.rawThreadID(from: seededBotID)
+        guard candidateRaw == seededRaw else { return false }
+        let candidateEnv = HostScopedThreadID.parse(candidate.id)?.environmentID ?? candidate.machineID
+        let seededEnv = HostScopedThreadID.parse(seededBotID)?.environmentID ?? seededMachineID
+        return candidateEnv == seededEnv
+    }
+
     /// Opens a bot's main chat and its Home (the roster's entry point).
     public func open(botID: String) {
         guard let target = bots.first(where: { $0.id == botID }) else { return }
@@ -283,6 +344,13 @@ public final class GoatBotFullViewModel {
 
     /// The named bot on the named machine; a bot whose machine is unknown never stands in for a named machine.
     func isRequested(_ candidate: GoatBotFullBot, id: String) -> Bool {
+        if let reqScoped = HostScopedThreadID.parse(id) {
+            if let machine = requestedMachineID, reqScoped.environmentID != machine { return false }
+            if candidate.id == id { return true }
+            let candidateEnv = HostScopedThreadID.parse(candidate.id)?.environmentID ?? candidate.machineID
+            return candidateEnv == reqScoped.environmentID
+                && HostScopedThreadID.rawThreadID(from: candidate.id) == reqScoped.threadID
+        }
         guard requestedMachineID == nil || candidate.machineID == requestedMachineID else { return false }
         if candidate.id == id { return true }
         guard let machine = requestedMachineID,
@@ -371,9 +439,11 @@ public final class GoatBotFullViewModel {
     public func retry() {
         banner = nil
         guard bot != nil else {
+            clearSyncRecovery()
+            startTask?.cancel()
             loadTask?.cancel()
             loadPhase = .idle
-            loadTask = Task { [weak self] in await self?.start() }
+            startTask = Task { [weak self] in await self?.start() }
             return
         }
         let captured = generation
@@ -387,8 +457,9 @@ public final class GoatBotFullViewModel {
 
     func loadChat(generation captured: Int) async {
         guard let bot, let chatID else { return }
+        let serviceBotID = canonicalServiceBotID(for: bot)
         do {
-            let snapshot = try await service.loadChat(botID: bot.id, chatID: chatID)
+            let snapshot = try await service.loadChat(botID: serviceBotID, chatID: chatID)
             guard captured == generation, !Task.isCancelled else { return }
             apply(snapshot: snapshot)
             loadPhase = .loaded
@@ -429,7 +500,7 @@ public final class GoatBotFullViewModel {
         streamTask?.cancel()
         streamEpoch += 1
         let epoch = streamEpoch
-        let stream = service.chatEvents(botID: bot.id, chatID: chatID)
+        let stream = service.chatEvents(botID: canonicalServiceBotID(for: bot), chatID: chatID)
         streamTask = Task { [weak self] in
             do {
                 for try await event in stream {

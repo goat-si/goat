@@ -23,7 +23,7 @@ extension LiveGoatCoreClientFrames {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
         }
-        var workspaceChanged = botSettings.handleFrame(frameType, root: root, environmentID: environmentID)
+        var workspaceChanged = botSettings.handleFrame(frameType, root: root, rawJSON: rawJSON, environmentID: environmentID)
         var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
         var cardsCaughtUpEnv: String?
         switch frameType {
@@ -88,12 +88,12 @@ extension LiveGoatCoreClientFrames {
             workspaceChanged = true
 
         case "bot_upsert":
-            if botSettings.handleFrame("bot_changed", root: root, environmentID: environmentID) {
+            if botSettings.handleFrame("bot_changed", root: root, rawJSON: rawJSON, environmentID: environmentID) {
                 workspaceChanged = true
             }
 
         case "bot_delete":
-            if botSettings.handleFrame("bot_removed", root: root, environmentID: environmentID) {
+            if botSettings.handleFrame("bot_removed", root: root, rawJSON: rawJSON, environmentID: environmentID) {
                 workspaceChanged = true
             }
 
@@ -106,6 +106,7 @@ extension LiveGoatCoreClientFrames {
             threadList.updateHostStatus(from: root, environmentID: environmentID)
             catalog.updatePoolOwner(from: root, environmentID: environmentID)
             catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            onHostStatusPoolOwnerUpdated?(environmentID, catalog.poolOwner(for: environmentID))
             workspaceChanged = true
 
         case "cards_reset":

@@ -12,20 +12,20 @@ use crate::error::SandboxError;
 use crate::policy::is_unix_absolute;
 
 /// Maximum symlink indirections followed when resolving dangling symlinks.
-const MAX_SYMLINK_HOPS: usize = 16;
+pub(crate) const MAX_SYMLINK_HOPS: usize = 16;
 
 /// Home folders that hold keys: a write root may not be one, contain one, or sit inside one.
-const HOME_KEY_STORES: &[&str] = &[".ssh", ".gnupg"];
+pub(crate) const HOME_KEY_STORES: &[&str] = &[".ssh", ".gnupg"];
 
 /// GOAT's data folders in the home (host token, thread store, settings): the same rule as
 /// [HOME_KEY_STORES], except for folders strictly inside [GOAT_WORKTREES_DIR], where GOAT-managed
 /// worktrees live.
-const GOAT_DATA_DIRS: &[&str] = &[".goat2", ".goat2-dev", ".goat2-release"];
-const GOAT_WORKTREES_DIR: &str = "worktrees";
+pub(crate) const GOAT_DATA_DIRS: &[&str] = &[".goat2", ".goat2-dev", ".goat2-release"];
+pub(crate) const GOAT_WORKTREES_DIR: &str = "worktrees";
 
 /// Critical system and top-level Unix roots that must never be granted broad write
 /// access via `write_paths` (either directly or through symlink resolution).
-const FORBIDDEN_WRITE_ROOTS: &[&str] = &[
+pub(crate) const FORBIDDEN_WRITE_ROOTS: &[&str] = &[
     "/",
     "/etc",
     "/usr",
@@ -97,7 +97,7 @@ fn resolve_symlink_target_lexically(link_parent: &Path, target: &Path) -> Option
     }
 }
 
-fn is_symlink_loop_error(err: &io::Error) -> bool {
+pub(crate) fn is_symlink_loop_error(err: &io::Error) -> bool {
     #[cfg(unix)]
     if err.raw_os_error() == Some(libc::ELOOP) {
         return true;
@@ -521,6 +521,16 @@ pub(crate) fn validate_resolved_write_path(resolved: &Path) -> Result<(), Sandbo
     }
     Ok(())
 }
+
+#[path = "unix_paths_raw.rs"]
+mod raw;
+#[cfg(target_os = "linux")]
+pub(crate) use raw::validate_resolved_write_os_path;
+#[cfg(unix)]
+pub(crate) use raw::{
+    canonicalize_unix_os_path, is_static_forbidden_write_root_bytes, validate_unix_write_os_path,
+};
+pub(crate) use raw::{is_same_or_ancestor_bytes, normalize_lexical_unix_bytes};
 
 #[cfg(test)]
 mod tests {

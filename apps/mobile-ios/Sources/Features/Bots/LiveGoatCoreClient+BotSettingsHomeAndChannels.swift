@@ -132,11 +132,34 @@ extension LiveGoatCoreClient {
         let claimTargets = targets.filter { snapshotsByEnv[$0.id]?.goatBotHomeCapability == true }
         let poolTargets = targets.filter { snapshotsByEnv[$0.id]?.poolBrainSupported == true }
 
+        // 0. Ready Raft Pool ownership (`host_status.poolOwner.phase == "ready"`) resolves immediately
+        //    even if a slow peer out of a 20-host fleet has not delivered `settings` yet (`P0-3`).
+        let orderedConnected = targets.filter(\.connected)
+        if let readyOwnerNodeID: String = orderedConnected.compactMap({ target in
+            snapshotsByEnv[target.id]?.poolOwner?.nodeID ?? frames.catalog.poolOwner(for: target.id)?.nodeID
+        }).first {
+            let matched = matchPairedEnvironmentID(readyOwnerNodeID, state: state)
+            let homeID = matched ?? readyOwnerNodeID
+            let channelsTargetID = matched
+            return ResolvedBotSettingsHomeState(
+                supported: true,
+                hasClaimCapableHost: !claimTargets.isEmpty,
+                resolutionKnown: true,
+                homeID: homeID,
+                channelsTargetID: channelsTargetID,
+                channelsTargetHostStatusReceived: channelsTargetID.flatMap { snapshotsByEnv[$0]?.hostStatusReceived } ?? false,
+                proactiveEnvironmentID: matched,
+                targets: targets
+            )
+        }
+
         // 1. `goatBotHome` capability claims (RN `resolveGoatBotHome` + `pickGoatBotEnvironment`).
         if !claimTargets.isEmpty {
-            let waitingOnSettings = claimTargets.contains { target in
-                target.connected && snapshotsByEnv[target.id]?.settingsReceived != true
-            }
+            let connectedClaims = claimTargets.filter(\.connected)
+            let receivedClaims = connectedClaims.filter { snapshotsByEnv[$0.id]?.settingsReceived == true }
+            // Only wait when NO connected `goatBotHome` host has delivered `settings` yet so 1 slow peer
+            // out of 20 cannot stall the entire fleet (`P0-3`).
+            let waitingOnSettings = !connectedClaims.isEmpty && receivedClaims.isEmpty
             if waitingOnSettings {
                 return ResolvedBotSettingsHomeState(
                     supported: true,

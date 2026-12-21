@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -286,7 +289,7 @@ internal fun GoatBotUserBubble(
                                     disabledContentColor = colors.foregroundMuted,
                                 ),
                             ) {
-                                Text("Retry", style = MaterialTheme.typography.labelLarge)
+                                Text(stringResource(R.string.library_rn_1c79d42e902ff431), style = MaterialTheme.typography.labelLarge)
                             }
                         }
                         if (onEdit != null) {
@@ -295,7 +298,7 @@ internal fun GoatBotUserBubble(
                                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                 colors = ButtonDefaults.textButtonColors(contentColor = colors.foreground),
                             ) {
-                                Text("Edit", style = MaterialTheme.typography.labelLarge)
+                                Text(stringResource(R.string.action_edit), style = MaterialTheme.typography.labelLarge)
                             }
                         }
                         if (onDiscard != null) {
@@ -304,7 +307,7 @@ internal fun GoatBotUserBubble(
                                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                 colors = ButtonDefaults.textButtonColors(contentColor = colors.foregroundMuted),
                             ) {
-                                Text("Discard", style = MaterialTheme.typography.labelLarge)
+                                Text(stringResource(R.string.library_rn_bf5602410d695db3), style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }

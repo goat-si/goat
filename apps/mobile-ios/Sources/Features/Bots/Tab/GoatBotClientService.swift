@@ -24,6 +24,7 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotDeleteRoutine(botID: String, routineID: String) async throws
     func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState
     func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data
+    func goatBotIsSyncing(machineID: String?) -> Bool
 }
 
 private func unattached(_ operation: String) -> GoatCoreError { .coreBindingNotAttached(operation: operation) }
@@ -65,6 +66,7 @@ public extension GoatBotClientCalls {
     func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data {
         throw unattached("loadBotAvatar")
     }
+    func goatBotIsSyncing(machineID: String?) -> Bool { false }
 }
 
 /// Stands in for a client that has no bot calls: every call takes the failing default.
@@ -123,5 +125,8 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     }
     public func updateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
         try await calls.goatBotUpdateModel(botID: botID, chatID: chatID, configuration: configuration)
+    }
+    public func isRosterSyncing(machineID: String?) async -> Bool {
+        calls.goatBotIsSyncing(machineID: machineID)
     }
 }

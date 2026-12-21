@@ -40,9 +40,9 @@ fun isDeviceMediaUri(path: String): Boolean {
  * understood by [si.goat.mobile.core.media.LiveMediaHostCalls], keeping draft/cache keys scoped to the peer.
  */
 internal class FleetRoutedMediaHostCalls(
-    private val delegate: MediaHostCalls,
-    private val peerEnvironmentId: String,
-    private val wireTarget: String,
+    internal val delegate: MediaHostCalls,
+    internal val peerEnvironmentId: String,
+    internal val wireTarget: String,
 ) : MediaHostCalls {
     private fun route(envId: String): String = if (envId == peerEnvironmentId) wireTarget else envId
 

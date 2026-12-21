@@ -261,7 +261,7 @@ function mapWebhookEndpoint(view: ScheduledTaskView): ScheduledTaskWebhookEndpoi
     decodeWebhookUnavailableReasonOption(view.webhookUrlUnavailableReason),
   );
   return {
-    path: url ?? `/webhooks/${view.scheduledTaskId}`,
+    path: url ?? `/v1/hooks/${view.scheduledTaskId}`,
     url,
     ...(unavailableReason !== undefined ? { urlUnavailableReason: unavailableReason } : {}),
     hasSecret: view.webhookSignature !== null || view.webhookSignatureSecretRef !== null,

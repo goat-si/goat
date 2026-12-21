@@ -6,6 +6,7 @@ import SwiftUI
 /// Delete is omitted because the client has no thread-delete call.
 public struct SettingsArchivedThreadsPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsArchivedThreadsViewModel
 
     public init(model: SettingsArchivedThreadsViewModel) {
@@ -13,6 +14,7 @@ public struct SettingsArchivedThreadsPage: View {
     }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         List {
             if let errorTitle = model.errorTitle {
                 Section {
@@ -54,7 +56,7 @@ public struct SettingsArchivedThreadsPage: View {
                             .accessibilityElement(children: .combine)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if let label = model.unarchiveAccessibility(for: row.id) {
-                                    Button("Unarchive") { Task { await model.unarchive(row.id) } }
+                                    Button(GoatL10n.string(.threadsUnarchive, locale: effectiveLocale)) { Task { await model.unarchive(row.id) } }
                                         .accessibilityLabel(label)
                                 }
                             }
@@ -72,13 +74,13 @@ public struct SettingsArchivedThreadsPage: View {
         #endif
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
-        .navigationTitle(SettingsRouteName.settingsArchive.title)
+        .navigationTitle(SettingsRouteName.settingsArchive.localizedTitle(locale: effectiveLocale))
         .searchable(text: $model.searchQuery, prompt: "Search archived threads")
         .refreshable { await model.refresh() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Menu("Environment") {
+                    Menu(GoatL10n.string(.paletteHintEnvironment, locale: effectiveLocale)) {
                         Button("All environments") { model.selectEnvironment(nil) }
                         ForEach(model.environments) { environment in
                             Button(environment.label) { model.selectEnvironment(environment.id) }
@@ -103,16 +105,18 @@ public struct SettingsArchivedThreadsPage: View {
 /// The archive load error with Try again (RN ArchivedThreadsScreen.tsx error state).
 struct SettingsArchiveErrorRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let title: String
     let message: String?
     let retry: () -> Void
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.body.weight(.bold)).foregroundStyle(palette.danger.color)
             if let message {
                 Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
             }
-            Button("Try again", action: retry)
+            Button(GoatL10n.string(.actionRetry, locale: effectiveLocale), action: retry)
         }
         // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
         .buttonStyle(.settingsRowAction)

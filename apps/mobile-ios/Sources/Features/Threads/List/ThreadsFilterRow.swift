@@ -3,6 +3,7 @@ import SwiftUI
 /// RN `ThreadListFilters` (`ThreadListFilters.tsx:293-456`): Machine pill, Terminals, All projects, reset.
 struct ThreadsFilterRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let machines: [MachineSummary]
     let selectedMachineName: String?
     let needsYouCount: Int
@@ -30,8 +31,12 @@ struct ThreadsFilterRow: View {
                                      needsYouCount: needsYouCount, isActive: selectedMachineName != nil,
                                      onTap: onMachines)
                 if showsTerminalsChip {
+                    let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                    let terminalsLabel = GoatL10n.isKoreanLocale(effectiveLocale)
+                        ? GoatL10n.string(.terminalTitle, locale: effectiveLocale)
+                        : "Terminals"
                     Button(action: onToggleTerminals) {
-                        RNCompactChip(label: terminalsCount.map { "Terminals \($0)" } ?? "Terminals",
+                        RNCompactChip(label: terminalsCount.map { "\(terminalsLabel) \($0)" } ?? terminalsLabel,
                                       isSelected: terminalsSelected, isGlass: true) {
                             Image(systemName: "terminal")
                                 .font(.footnote.weight(.medium))
@@ -110,6 +115,7 @@ struct ThreadsFilterRow: View {
 /// RN `ProjectPickerSheet` (`ThreadListFilters.tsx:40-291`): searchable "Projects" form sheet; the query clears on close.
 struct ThreadsProjectPickerSheet: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     let projects: [ThreadProjectOption]
     let selected: String?
@@ -148,7 +154,9 @@ struct ThreadsProjectPickerSheet: View {
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Close")
+                        .accessibilityLabel(
+                            GoatL10n.string(.actionClose, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                        )
                 }
             }
             #if os(iOS)
@@ -182,15 +190,17 @@ struct ThreadsProjectPickerSheet: View {
 /// RN `WorkspaceSearchField` for Threads: autofocus on open, clear refocuses, the search key dismisses the keyboard.
 struct ThreadsSearchField: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Binding var text: String
     @FocusState private var focused: Bool
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            TextField("Search threads", text: $text)
+            TextField(GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale), text: $text)
                 .focused($focused)
                 .submitLabel(.search)
                 .onSubmit { focused = false }

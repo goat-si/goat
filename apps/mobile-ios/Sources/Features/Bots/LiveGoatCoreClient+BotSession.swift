@@ -20,8 +20,19 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
     /// RN ensureGoat2Bot + multi-host / remote Pool Hub bot discovery.
     public func goatBotList() async throws -> [GoatBotFullBot] {
         let home = resolveBotSettingsHomeState()
-        guard home.resolutionKnown else { return [] }
         let machineState = botSettingsMachineSnapshot()
+        if !home.resolutionKnown {
+            let hasReadyBotSource = machineState.order.contains { envID in
+                guard machineState.statuses[envID] == .online else { return false }
+                let snap = frames.botSettings.snapshot(for: envID)
+                if snap.poolOwner != nil || frames.catalog.poolOwner(for: envID) != nil || snap.settingsReceived {
+                    return true
+                }
+                if !snap.botsByID.isEmpty || !snap.remoteHubBotsByNodeID.isEmpty { return true }
+                return lock.withLock { cachedBotsRawJSONByEnv[envID] != nil }
+            }
+            guard hasReadyBotSource else { return [] }
+        }
         let saved = goatBotSelection()
 
         var collected: [GoatBotFullBot] = []
@@ -57,12 +68,28 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         var localEnvFetchJobs: [String] = []
         var localProfilesByEnv: [String: [[String: Any]]] = [:]
 
+        var directOnlineNodes = Set<String>()
+        for env in orderedPairedEnvs {
+            directOnlineNodes.insert(env)
+            if let node = machineState.records[env]?.nodeID, !node.isEmpty {
+                directOnlineNodes.insert(node)
+            }
+            if let local = frames.catalog.localNodeID(forTransport: env), !local.isEmpty {
+                directOnlineNodes.insert(local)
+            }
+        }
+
         for env in orderedPairedEnvs {
             let envSnap = frames.botSettings.snapshot(for: env)
+            let localNode = machineState.records[env]?.nodeID
+            let isSecondary = isRemotePoolSecondary(environmentID: env, localNodeID: localNode, botSnap: envSnap)
+            let remoteHubID: String? = isSecondary
+                ? (envSnap.poolOwner?.nodeID ?? frames.catalog.poolOwner(for: env)?.nodeID)
+                : nil
 
-            if let poolOwner = envSnap.poolOwner, poolOwner.isRemoteHub,
-               plannedHubIDs.insert(poolOwner.nodeID).inserted {
-                let hubNodeID = poolOwner.nodeID
+            if let hubNodeID = remoteHubID,
+               !directOnlineNodes.contains(hubNodeID),
+               plannedHubIDs.insert(hubNodeID).inserted {
                 let cachedLive = envSnap.remoteHubBotsByNodeID[hubNodeID]?.values
                     .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0) } ?? []
                 if !cachedLive.isEmpty {
@@ -83,8 +110,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             }
 
             // Secondary hosts relaying a remote Pool Hub do not own active local bots
-            // (send_owner.rs rejects sends on retired local bots when poolOwner.isRemoteHub).
-            if envSnap.poolOwner?.isRemoteHub == true {
+            // (send_owner.rs rejects sends on retired local bots when poolOwner is a remote Hub).
+            if isSecondary {
                 continue
             }
 
@@ -174,12 +201,17 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         // Reassemble in deterministic `orderedPairedEnvs` order.
         for env in orderedPairedEnvs {
             let envSnap = frames.botSettings.snapshot(for: env)
+            let localNode = machineState.records[env]?.nodeID
+            let isSecondary = isRemotePoolSecondary(environmentID: env, localNodeID: localNode, botSnap: envSnap)
+            let remoteHubID: String? = isSecondary
+                ? (envSnap.poolOwner?.nodeID ?? frames.catalog.poolOwner(for: env)?.nodeID)
+                : nil
 
-            if let poolOwner = envSnap.poolOwner, poolOwner.isRemoteHub,
-               coveredHubNodeIDs.insert(poolOwner.nodeID).inserted,
-               let remoteProfiles = remoteProfilesByHub[poolOwner.nodeID],
+            if let hubNodeID = remoteHubID,
+               !directOnlineNodes.contains(hubNodeID),
+               coveredHubNodeIDs.insert(hubNodeID).inserted,
+               let remoteProfiles = remoteProfilesByHub[hubNodeID],
                !remoteProfiles.isEmpty {
-                let hubNodeID = poolOwner.nodeID
                 let hubLabel = botSettingsMachineLabel(for: hubNodeID, home: home, state: machineState)
                 let built = buildFullBots(
                     profiles: remoteProfiles,
@@ -193,7 +225,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
                 }
             }
 
-            if envSnap.poolOwner?.isRemoteHub == true {
+            if isSecondary {
                 continue
             }
 
@@ -312,7 +344,10 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         // Path B: remote Pool Hub bot relayed through a connected paired secondary host.
         for transportEnv in machineState.order where machineState.statuses[transportEnv] == .online {
             let envSnap = frames.botSettings.snapshot(for: transportEnv)
-            guard let owner = envSnap.poolOwner, owner.isRemoteHub, owner.nodeID == env else { continue }
+            let localNode = machineState.records[transportEnv]?.nodeID
+            guard let owner = envSnap.poolOwner,
+                  owner.isRemoteHub || (owner.nodeID != transportEnv && owner.nodeID != localNode),
+                  owner.nodeID == env else { continue }
             guard owner.roster.isEmpty || owner.contains(botID: raw) else { continue }
             let profile: [String: Any]?
             if let json = envSnap.remoteHubBotsByNodeID[env]?[raw] {

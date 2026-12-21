@@ -1,5 +1,8 @@
 package si.goat.mobile.features.devtools.terminal
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -160,12 +163,12 @@ fun TerminalScreen(
             },
             confirmButton = {
                 TextButton(onClick = viewModel::confirmKillSession) {
-                    Text("Kill Session", color = colors.danger)
+                    Text(stringResource(R.string.terminal_kill_session), color = colors.danger)
                 }
             },
             dismissButton = {
                 TextButton(onClick = viewModel::cancelKillSession) {
-                    Text("Cancel", color = colors.foreground)
+                    Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground)
                 }
             },
         )
@@ -176,11 +179,17 @@ fun TerminalScreen(
     val headerSubtitle = projectSubtitle?.takeIf { it.isNotBlank() }
         ?: activeSession?.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 
+    val openNewTerminalLabel = stringResource(R.string.threads_terminals_open_new)
+    val disableLineWrapLabel = stringResource(R.string.rich_code_disable_line_wrap)
+    val clearScrollbackLabel = stringResource(R.string.terminal_clear_scrollback)
     val optionsMenuItems = remember(
         state.sessions,
         activeSession?.sessionId,
         state.softWrapEnabled,
         hasActiveSession,
+        openNewTerminalLabel,
+        disableLineWrapLabel,
+        clearScrollbackLabel,
     ) {
         buildList<GoatMenuItem> {
             if (state.sessions.isNotEmpty()) {
@@ -205,7 +214,7 @@ fun TerminalScreen(
             add(
                 GoatMenuAction(
                     id = "terminal-new",
-                    title = "Open new terminal",
+                    title = openNewTerminalLabel,
                     subtitle = headerSubtitle?.let { "Start another shell in $it" } ?: "Start another shell",
                     icon = Icons.Rounded.Add,
                     onClick = { viewModel.createSession() },
@@ -229,7 +238,7 @@ fun TerminalScreen(
                         ),
                         GoatMenuAction(
                             id = "terminal-wrap",
-                            title = if (state.softWrapEnabled) "Disable line wrap" else "Enable line wrap",
+                            title = if (state.softWrapEnabled) disableLineWrapLabel else "Enable line wrap",
                             icon = Icons.AutoMirrored.Rounded.WrapText,
                             enabled = hasActiveSession,
                             selected = state.softWrapEnabled,
@@ -237,7 +246,7 @@ fun TerminalScreen(
                         ),
                         GoatMenuAction(
                             id = "terminal-clear",
-                            title = "Clear scrollback",
+                            title = clearScrollbackLabel,
                             icon = Icons.Rounded.DeleteOutline,
                             enabled = hasActiveSession,
                             onClick = viewModel::clearScrollback,
@@ -297,7 +306,7 @@ fun TerminalScreen(
                     icon = Icons.Rounded.Warning,
                     headline = "Terminal unavailable",
                     detail = load.message,
-                    primaryLabel = "Retry",
+                    primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431),
                     onPrimaryClick = viewModel::load,
                 )
             }
@@ -360,7 +369,10 @@ fun TerminalScreen(
                                         ),
                                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                     ) {
-                                        Text(if (state.isReconnecting) "Reconnecting…" else "Reconnect")
+                                        Text(
+                                            if (state.isReconnecting) stringResource(R.string.threads_status_reconnecting)
+                                            else stringResource(R.string.machines_reconnect),
+                                        )
                                     }
                                 }
                             }
@@ -395,7 +407,7 @@ fun TerminalScreen(
                                             ),
                                             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                         ) {
-                                            Text("Retry")
+                                            Text(stringResource(R.string.library_rn_1c79d42e902ff431))
                                         }
                                         OutlinedButton(
                                             onClick = viewModel::discardFailedInputs,
@@ -403,7 +415,7 @@ fun TerminalScreen(
                                             border = BorderStroke(GoatTokens.BorderWidth, colors.dangerBorder),
                                             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                         ) {
-                                            Text("Discard", color = colors.danger)
+                                            Text(stringResource(R.string.library_rn_bf5602410d695db3), color = colors.danger)
                                         }
                                     }
                                 }

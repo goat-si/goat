@@ -46,6 +46,9 @@ public final class PullRequestsViewModel {
     @ObservationIgnored private var cachedFilterSignature: FilterSignature?
     @ObservationIgnored private var filterGeneration: UInt64 = 0
     @ObservationIgnored private var filterTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var activeScheduledLoadToken: UInt64?
+    @ObservationIgnored private var nextScheduledLoadToken: UInt64 = 0
     @ObservationIgnored private var listGeneration: UInt64 = 0
     @ObservationIgnored private var facetsEnvironmentID: String?
 
@@ -242,7 +245,49 @@ public final class PullRequestsViewModel {
 
     // MARK: - Loading & Pagination
 
+    /// Schedules a list reload, cancelling any superseded scheduled reload task first.
+    @discardableResult
+    public func scheduleLoad(refresh: Bool = false) -> Task<Void, Never> {
+        scheduledLoadTask?.cancel()
+        nextScheduledLoadToken &+= 1
+        let token = nextScheduledLoadToken
+        activeScheduledLoadToken = token
+        let task = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            defer {
+                if self.activeScheduledLoadToken == token {
+                    self.scheduledLoadTask = nil
+                    self.activeScheduledLoadToken = nil
+                }
+            }
+            await self.performLoad(refresh: refresh, scheduledToken: token)
+        }
+        scheduledLoadTask = task
+        return task
+    }
+
+    /// Cancels any pending scheduled reload or off-MainActor filter task (e.g. on view disappear).
+    public func cancelPendingLoad() {
+        scheduledLoadTask?.cancel()
+        scheduledLoadTask = nil
+        activeScheduledLoadToken = nil
+        filterTask?.cancel()
+        filterTask = nil
+    }
+
     public func load(refresh: Bool = false) async {
+        await performLoad(refresh: refresh, scheduledToken: nil)
+    }
+
+    private func performLoad(refresh: Bool, scheduledToken: UInt64?) async {
+        guard !Task.isCancelled else { return }
+        if let scheduledToken {
+            guard activeScheduledLoadToken == scheduledToken else { return }
+        } else {
+            scheduledLoadTask?.cancel()
+            scheduledLoadTask = nil
+            activeScheduledLoadToken = nil
+        }
         listGeneration &+= 1
         let gen = listGeneration
         let querySnapshot = searchQuery
@@ -291,6 +336,9 @@ public final class PullRequestsViewModel {
 
     public func pullToRefresh() async {
         guard !isRefreshing else { return }
+        scheduledLoadTask?.cancel()
+        scheduledLoadTask = nil
+        activeScheduledLoadToken = nil
         isRefreshing = true
         defer { isRefreshing = false }
 

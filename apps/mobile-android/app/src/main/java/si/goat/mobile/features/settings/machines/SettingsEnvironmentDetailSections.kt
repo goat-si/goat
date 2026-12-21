@@ -1,5 +1,8 @@
 package si.goat.mobile.features.settings.machines
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -124,11 +127,12 @@ internal fun WorktreeCleanupSectionContent(
     val allowed = detail.canUpdateSettings
     val preview = detail.worktreePreview
     val colors = GoatTheme.colors
-    DetailSectionCard("Worktree cleanup") {
+    DetailSectionCard(stringResource(R.string.settings_suite_worktree_cleanup)) {
+        val offLabel = stringResource(R.string.settings_suite_off)
         CleanupNumberRow(
             label = "Keep most recent worktrees",
             value = settings.worktreeKeepRecent,
-            emptyLabel = "Off",
+            emptyLabel = offLabel,
             enabled = allowed,
             onCommit = viewModel::updateWorktreeKeepRecent,
         )
@@ -136,7 +140,7 @@ internal fun WorktreeCleanupSectionContent(
         CleanupNumberRow(
             label = "Clean up after unused days",
             value = settings.worktreeAfterDays,
-            emptyLabel = "Off",
+            emptyLabel = offLabel,
             enabled = allowed,
             onCommit = viewModel::updateWorktreeAfterDays,
         )
@@ -304,7 +308,7 @@ internal fun EnvironmentGoatSection(
         }
         HorizontalDivider(color = colors.divider)
         DetailActionRow(
-            label = "Check for updates",
+            label = stringResource(R.string.settings_suite_check_for_updates),
             disabled = state.isDisabled,
             loading = state.pendingAction == "check",
             leadingIcon = Icons.Outlined.Refresh,
@@ -333,9 +337,9 @@ internal fun EnvironmentProvidersSection(
 ) {
     val colors = GoatTheme.colors
     val providerAccountsTarget = SettingsTarget.Page(SettingsRoute.PROVIDER_ACCOUNTS)
-    DetailSectionCard("Providers") {
+    DetailSectionCard(stringResource(R.string.settings_suite_providers)) {
         DetailActionRow(
-            label = "Refresh providers",
+            label = stringResource(R.string.settings_suite_refresh_providers),
             disabled = state.isBusy || !detail.canRead,
             loading = state.pendingAction == "refresh",
             leadingIcon = Icons.Outlined.Refresh,

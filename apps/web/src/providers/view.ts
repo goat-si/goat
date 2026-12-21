@@ -29,6 +29,18 @@ export const isUnserved = (e: ServerProviderEntry) => !e.enabled && e.probe.stat
  * until the re-probe lands. */
 export const isProbeChecking = (p: ServerProviderEntry["probe"]) => p.status === "warning" && /^Checking/.test(p.message ?? "");
 
+/** Probe failures rooted in provider home materialization, private-home permissions, or unsupported
+ * platform home layout cannot be fixed by reinstalling the CLI binary (#6803). */
+export function isNonReinstallableFailure(message?: string | null): boolean {
+  if (!message) return false;
+  return (
+    message.includes("Failed to materialize the Codex shadow home")
+    || message.includes("Could not prepare this provider's private home folder")
+    || message.includes("could not make its Claude home private")
+    || message.includes("symlinks are not supported on this platform")
+  );
+}
+
 export function providerState(e: ServerProviderEntry): ProviderState {
   if (e.install && INSTALLING.has(e.install.phase)) {
     const pct = e.install.totalBytes ? Math.round((e.install.downloadedBytes / e.install.totalBytes) * 100) : null;

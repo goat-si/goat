@@ -5,6 +5,7 @@ import SwiftUI
 /// cleanly in Light and Dark modes.
 public struct PullRequestsListContentView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Bindable public var viewModel: PullRequestsViewModel
     public let onSelectEntry: ((PullRequestListEntry) -> Void)?
@@ -18,6 +19,10 @@ public struct PullRequestsListContentView: View {
         self.viewModel = viewModel
         self.onSelectEntry = onSelectEntry
         self.onOpenFilterSearch = onOpenFilterSearch
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     private var entries: [PullRequestListEntry] {
@@ -125,7 +130,7 @@ public struct PullRequestsListContentView: View {
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
-                GoatSecondaryButton("Try again") {
+                GoatSecondaryButton(GoatL10n.string(.actionRetry, locale: effectiveLocale)) {
                     Task { await viewModel.loadMore(retry: true) }
                 }
                 .accessibilityLabel("Retry loading more pull requests")
@@ -136,7 +141,7 @@ public struct PullRequestsListContentView: View {
         } else if viewModel.hasMore {
             HStack {
                 Spacer()
-                GoatSecondaryButton("Load more") {
+                GoatSecondaryButton(GoatL10n.string(.threadsLoadMore, locale: effectiveLocale)) {
                     Task { await viewModel.loadMore() }
                 }
                 .accessibilityLabel("Load more pull requests")
@@ -177,6 +182,7 @@ public struct PullRequestsListContentView: View {
 /// Participates directly in the host navigation stack without adding modal chrome or legacy controls.
 public struct PullRequestsView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable public var viewModel: PullRequestsViewModel
     public let onJumpToDiff: ((PrDetailItem) -> Void)?
 
@@ -189,6 +195,7 @@ public struct PullRequestsView: View {
     }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         ScrollView {
             PullRequestsListContentView(viewModel: viewModel)
         }
@@ -206,7 +213,7 @@ public struct PullRequestsView: View {
         #else
         .searchable(text: $viewModel.searchQuery, prompt: "Search pull requests")
         #endif
-        .navigationTitle("Pull requests")
+        .navigationTitle(GoatL10n.string(.prTitle, locale: effectiveLocale))
         .task(id: ObjectIdentifier(viewModel)) {
             if viewModel.loadState == .idle {
                 await viewModel.load()
@@ -235,11 +242,14 @@ public struct PullRequestsView: View {
             await viewModel.load()
         }
         .onChange(of: viewModel.coordinator.listRefreshNonce) { _, _ in
-            Task { await viewModel.load(refresh: false) }
+            viewModel.scheduleLoad(refresh: false)
         }
         .onChange(of: viewModel.preferences.filtersDocument) { _, nextDocument in
             guard nextDocument != viewModel.lastLoadedFiltersDocument else { return }
-            Task { await viewModel.load(refresh: false) }
+            viewModel.scheduleLoad(refresh: false)
+        }
+        .onDisappear {
+            viewModel.cancelPendingLoad()
         }
         .confirmationDialog(
             viewModel.pendingConfirmation?.dialogTitle ?? "",
@@ -256,7 +266,7 @@ public struct PullRequestsView: View {
                 ) {
                     Task { await viewModel.confirmPendingAction() }
                 }
-                Button("Cancel", role: .cancel) {
+                Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {
                     viewModel.cancelConfirmation()
                 }
             }

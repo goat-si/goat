@@ -379,7 +379,7 @@ internal fun NewTaskSelectionRow(
                 }
             }
         }
-        if (selected) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = colors.foreground, modifier = Modifier.size(18.dp))
+        if (selected) Icon(Icons.Rounded.Check, contentDescription = stringResource(R.string.w11f_remote_selected), tint = colors.foreground, modifier = Modifier.size(18.dp))
         trailing?.invoke()
     }
 }
@@ -460,8 +460,10 @@ internal fun NewTaskAlertDialog(alert: NewTaskAlert, onDismiss: () -> Unit) {
         text = alert.message?.let { message -> { Text(message, color = colors.foregroundMuted) } },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val okLabel = stringResource(R.string.a8_composer_ok)
                 alert.buttons.forEach { button ->
-                    TextButton(onClick = { onDismiss(); button.onClick() }) { Text(button.label, color = colors.foreground) }
+                    val resolvedLabel = if (button.label == "OK") okLabel else button.label
+                    TextButton(onClick = { onDismiss(); button.onClick() }) { Text(resolvedLabel, color = colors.foreground) }
                 }
             }
         },
@@ -501,7 +503,7 @@ internal fun NewTaskPromptDialog(
                 )
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = colors.foreground) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground) } },
         confirmButton = { TextButton(onClick = { onDismiss(); onConfirm(value) }) { Text(confirmLabel, color = colors.foreground) } },
     )
 }

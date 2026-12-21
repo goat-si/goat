@@ -150,6 +150,18 @@ const ROUTES: &[(&str, Wire)] = &[
         ),
     ),
     (
+        "/healthz",
+        Wire::Exempt(
+            "isolated webhook listener liveness probe (GOAT2_WEBHOOK_LISTEN_ADDR): a fixed 48-byte JSON body",
+        ),
+    ),
+    (
+        "fallback:not_found",
+        Wire::Exempt(
+            "isolated webhook listener: an empty 404 for every path and method it does not serve",
+        ),
+    ),
+    (
         "/lifecycle/cua/status",
         Wire::Exempt("computer-use helper status on loopback, small JSON read per check"),
     ),

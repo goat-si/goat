@@ -51,13 +51,14 @@ internal class LiveGoatCoreClientReconnect(
 
     private fun eligible(id: String, supersedePending: Boolean = true): Boolean =
         foreground &&
+            hostLookup(id)?.isEnabled == true &&
             !isConnected(id) &&
             !isRevoked(id) &&
             !isUserDisconnected(id) &&
             (supersedePending || !hasPendingSocket(id))
 
     private fun retry(id: String, supersedePending: Boolean = true) = synchronized(dialLock(id)) {
-        val host = hostLookup(id) ?: return
+        val host = hostLookup(id)?.takeIf { it.isEnabled } ?: return
         if (!eligible(id, supersedePending)) return
         try {
             reconnectHost(host)
@@ -133,6 +134,7 @@ internal class LiveGoatCoreClientReconnect(
                 hasPendingSocket(environmentId) ||
                 userDisconnectedEnvs.contains(environmentId) ||
                 revokedEnvs.contains(environmentId) ||
+                hostLookup(environmentId)?.isEnabled != true ||
                 !foreground
             ) {
                 return@launch
@@ -150,6 +152,7 @@ internal class LiveGoatCoreClientReconnect(
         if (!foreground) return
         val activeId = activeEnvironmentIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
         val targets = allHostsProvider()
+            .filter { it.isEnabled }
             .map { it.environmentId }
             .filter { eligible(it, supersedePending) }
             .sortedByDescending { it == activeId }

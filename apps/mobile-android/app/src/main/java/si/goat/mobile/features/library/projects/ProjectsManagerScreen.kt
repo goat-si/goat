@@ -1,5 +1,8 @@
 package si.goat.mobile.features.library.projects
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -59,12 +62,13 @@ fun ProjectsManagerScreen(
                 }
             },
             dismissButton = {
+                val cancelLabel = stringResource(R.string.action_cancel)
                 TextButton(
                     onClick = viewModel::cancelRemoval,
                     enabled = !state.removing,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Cancel" },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = cancelLabel },
                 ) {
-                    Text("Cancel", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+                    Text(cancelLabel, color = colors.foreground, style = MaterialTheme.typography.labelMedium)
                 }
             },
             containerColor = colors.card,
@@ -81,11 +85,12 @@ fun ProjectsManagerScreen(
                 Text(alert.message, color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
             },
             confirmButton = {
+                val okLabel = stringResource(R.string.action_ok)
                 TextButton(
                     onClick = viewModel::dismissAlert,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "OK" },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = okLabel },
                 ) {
-                    Text("OK", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+                    Text(okLabel, color = colors.foreground, style = MaterialTheme.typography.labelMedium)
                 }
             },
             containerColor = colors.card,
@@ -162,12 +167,12 @@ private fun ProjectGroupCard(
             )
         }
         // SettingsProjectOverviewRouteScreen.tsx:400
-        Text("Checkouts", color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.settings_suite_checkouts), color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
         group.members.forEach { member ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     // SettingsProjectOverviewRouteScreen.tsx:416
-                    member.environmentLabel ?: "Environment",
+                    member.environmentLabel ?: stringResource(R.string.palette_hint_environment),
                     color = colors.foreground,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -178,14 +183,15 @@ private fun ProjectGroupCard(
                 )
                 if (showCheckout) {
                     val canRemove = !removing && member.canOperate
-                    val label = "Remove checkout " + member.workspaceRoot
+                    val removeCheckoutLabel = stringResource(R.string.settings_suite_remove_checkout)
+                    val label = "$removeCheckoutLabel ${member.workspaceRoot}"
                     TextButton(
                         onClick = { onRemoveCheckout(member.key) },
                         enabled = canRemove,
                         modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = label },
                     ) {
                         Text(
-                            "Remove checkout",
+                            removeCheckoutLabel,
                             color = if (canRemove) colors.danger else colors.danger.copy(alpha = 0.4f),
                             style = MaterialTheme.typography.labelMedium,
                         )
@@ -194,7 +200,7 @@ private fun ProjectGroupCard(
             }
         }
         // SettingsProjectOverviewRouteScreen.tsx:454
-        Text("Danger", color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.settings_suite_danger), color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
         Column {
             TextButton(
                 onClick = onRemoveGroup,

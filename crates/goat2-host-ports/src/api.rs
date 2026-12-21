@@ -136,6 +136,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Data directory under which owner-only remote invocation audit logs are written
+    /// (`<data_dir>/audit/remote-calls.jsonl`); None disables audit writing on synthetic test hosts.
+    fn audit_data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Whether this host serves `codex_hooks` (`list` and `update`) for Codex hook approval.
     fn codex_hooks_served(&self) -> bool {
         false

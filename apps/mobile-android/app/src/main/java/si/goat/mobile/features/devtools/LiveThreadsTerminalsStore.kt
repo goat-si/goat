@@ -3,6 +3,7 @@ package si.goat.mobile.features.devtools
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -29,6 +30,10 @@ internal class LiveThreadsTerminalsStore(
     private val scanInFlight = AtomicBoolean(false)
     private val lastScanAtMs = AtomicLong(Long.MIN_VALUE)
     private val lastSnapshotPushAtMsByEnv = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val coldStartScannedEnvs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val coldStartQueueLock = Any()
+    private val pendingColdStartEnvs = ArrayDeque<String>()
+    private val coldStartWorkerRunning = AtomicBoolean(false)
 
     override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> = _terminals.asStateFlow()
 
@@ -38,13 +43,100 @@ internal class LiveThreadsTerminalsStore(
         _terminals.value = terminalsByKey.values.toList()
     }
 
+    fun onEnvironmentDisconnected(environmentId: String) {
+        if (environmentId.isNotBlank()) {
+            coldStartScannedEnvs.remove(environmentId)
+            synchronized(coldStartQueueLock) { pendingColdStartEnvs.remove(environmentId) }
+        }
+    }
+
     fun clearEnvironment(environmentId: String) {
         lastSnapshotPushAtMsByEnv.remove(environmentId)
+        coldStartScannedEnvs.remove(environmentId)
+        synchronized(coldStartQueueLock) { pendingColdStartEnvs.remove(environmentId) }
         synchronized(lock) {
             if (terminalsByKey.entries.removeAll { it.value.environmentId == environmentId }) {
                 publishLocked()
             }
         }
+    }
+
+    /**
+     * Enqueues a single bounded cold-start terminal scan per connect epoch for [environmentId]
+     * once initial cards catch up. Drains environments sequentially on one worker so Host 1's
+     * scan or 15s manual-refresh cooldown never starves Hosts 2..20 (P1-5).
+     */
+    fun onCardsCaughtUp(environmentId: String) {
+        if (environmentId.isBlank() || environmentId in coldStartScannedEnvs) return
+        val hasCandidate = runtime.workspaceFlow.value.threads.any { thread ->
+            thread.canOpenTerminal && !thread.isArchived && thread.environmentId == environmentId
+        }
+        if (!hasCandidate) return
+        synchronized(coldStartQueueLock) {
+            if (environmentId !in pendingColdStartEnvs) pendingColdStartEnvs.addLast(environmentId)
+        }
+        startColdStartWorkerIfNeeded()
+    }
+
+    private fun startColdStartWorkerIfNeeded() {
+        if (!coldStartWorkerRunning.compareAndSet(false, true)) return
+        runtime.scope.launch {
+            try {
+                while (true) {
+                    val nextEnv = synchronized(coldStartQueueLock) {
+                        if (pendingColdStartEnvs.isEmpty()) null else pendingColdStartEnvs.removeFirst()
+                    } ?: break
+                    if (nextEnv in coldStartScannedEnvs || !runtime.isConnected(nextEnv)) continue
+                    scanEnvironmentColdStart(nextEnv)
+                }
+            } finally {
+                coldStartWorkerRunning.set(false)
+                val hasMore = synchronized(coldStartQueueLock) { pendingColdStartEnvs.isNotEmpty() }
+                if (hasMore) startColdStartWorkerIfNeeded()
+            }
+        }
+    }
+
+    private suspend fun scanEnvironmentColdStart(environmentId: String) {
+        mergeLiveTerminalFrameSummaries()
+        val scanNowMs = runtime.clockMs()
+        val pushedAt = lastSnapshotPushAtMsByEnv[environmentId]
+        if (pushedAt != null && (scanNowMs - pushedAt) < SCAN_COOLDOWN_MS) {
+            coldStartScannedEnvs.add(environmentId)
+            return
+        }
+        val candidateThreads = runtime.workspaceFlow.value.threads
+            .filter { thread ->
+                thread.environmentId == environmentId &&
+                    thread.canOpenTerminal &&
+                    !thread.isArchived &&
+                    runtime.isConnected(thread.environmentId)
+            }
+            .sortedByDescending { it.updatedEpochMs }
+            .take(MAX_THREADS_TO_POLL)
+        if (candidateThreads.isEmpty()) return
+        for (thread in candidateThreads) {
+            val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
+            val envId = parsed.environmentId.ifBlank { thread.environmentId }
+            val rawTid = parsed.threadId
+            if (envId.isBlank() || rawTid.isBlank()) continue
+            val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(envId)
+            if (transportEnv.isNullOrBlank()) continue
+            val params = JSONObject().put("threadId", rawTid).apply {
+                machineRef?.let { put("machine", it) }
+            }
+            val res = runtime.performCanonicalRpc(
+                explicitEnvironmentId = transportEnv,
+                method = LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_LIST,
+                params = params,
+                clientRequestId = "crq-${UUID.randomUUID()}",
+            )
+            if (res is CoreValueResult.Success) {
+                recordListedJsonForThread(envId, rawTid, res.value)
+            }
+        }
+        coldStartScannedEnvs.add(environmentId)
+        mergeLiveTerminalFrameSummaries()
     }
 
     fun recordOpened(environmentId: String, rawThreadId: String, item: TerminalSessionItem) {
@@ -235,9 +327,14 @@ internal class LiveThreadsTerminalsStore(
                 if (res is CoreValueResult.Success) {
                     recordListedJsonForThread(envId, rawTid, res.value)
                 }
+                coldStartScannedEnvs.add(envId)
             }
             mergeLiveTerminalFrameSummaries()
-            lastScanAtMs.set(runtime.clockMs())
+            // Only arm the 15s scan cooldown when at least one candidate thread was actually polled;
+            // an empty cold-start scan before cards arrive must never block discovery after cards_caught_up.
+            if (candidateThreads.isNotEmpty()) {
+                lastScanAtMs.set(runtime.clockMs())
+            }
             return CoreValueResult.Success(_terminals.value)
         } finally {
             scanInFlight.set(false)

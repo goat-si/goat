@@ -4,10 +4,14 @@ import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
 // plain Electron with cross-OS platform-idiomatic labels/accelerators, safe Open Link / Save Image / Inspect,
 // separator normalization, and non-macOS popup menu-bar hiding.
 import { clipboard, Menu } from "electron";
-import { getWindowExternalOpener } from "./attachMainWindow.ts";
 import { browserContextMenuPrefix } from "./browserContextMenu.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { applyNonMacMenuBarPolicy } from "./linuxChromePolicy.ts";
+import {
+  getWindowExternalOpener,
+  isTrustedMainFrame,
+  type WindowOpenFrameLike,
+} from "./subframeNavigationPolicy.ts";
 
 const SAFE_LINK_PROTOCOLS = new Set(["http:", "https:"]);
 const SAFE_DATA_IMAGE_MIME = new Set([
@@ -303,5 +307,90 @@ export function installGuestContextMenu(
       openExternal: resolveOpenExternal(),
       platform,
     });
+  });
+}
+
+export interface InstallAppWindowContextMenuOptions {
+  readonly openExternal?: ((url: unknown) => Promise<boolean>) | undefined;
+  readonly isAppUrl: (url: string | undefined) => boolean;
+  readonly platform?: NodeJS.Platform | undefined;
+}
+
+/**
+ * Installs a native context menu on the app's own BrowserWindow (main window or thread popout).
+ * Never shows Reload or Download (defaultSession has no download policy) and strips link/image actions
+ * for untrusted/sandboxed subframes (e.g. /live-visual-shell.html, /doc-viewer-shell.html, /artifact-shell.html,
+ * host /api/assets/... & /api/artifacts/render/..., about:srcdoc) to preserve zero-egress isolation and link
+ * confirmation dialogs.
+ */
+export function installAppWindowContextMenu(
+  win: Electron.BrowserWindow,
+  log: (line: string) => void,
+  options: InstallAppWindowContextMenuOptions,
+): void {
+  const contents = win.webContents;
+  if (contextMenuContents.has(contents)) return;
+  contextMenuContents.add(contents);
+  const platform = options.platform ?? process.platform;
+  const resolveOpenExternal = () => options.openExternal ?? getWindowExternalOpener(win);
+  const copyText = (text: string) => {
+    void Promise.resolve(clipboard.writeText(text)).catch(() => log("failed to copy context-menu text"));
+  };
+
+  contents.on("context-menu", (event, params) => {
+    event.preventDefault();
+    if (contents.isDestroyed() || win.isDestroyed()) return;
+
+    const frame = params.frame as WindowOpenFrameLike | null | undefined;
+    const trustedMainFrame =
+      frame !== undefined
+        ? isTrustedMainFrame(contents as never, frame, options.isAppUrl)
+        : options.isAppUrl(contents.getURL());
+
+    const sanitizedParams: GuestContextMenuParamsLike = trustedMainFrame
+      ? params
+      : {
+          ...params,
+          linkURL: "",
+          srcURL: "",
+          mediaType: "none",
+          hasImageContents: false,
+        };
+
+    const openExternal = trustedMainFrame ? resolveOpenExternal() : undefined;
+    const menuTemplate = buildGuestContextMenuTemplate(
+      sanitizedParams,
+      {
+        prefix: [],
+        reload: () => undefined,
+        replaceMisspelling: (suggestion) => {
+          if (!contents.isDestroyed()) contents.replaceMisspelling(suggestion);
+        },
+        ...(openExternal
+          ? {
+              openExternal: (safeUrl: string) => {
+                void openExternal(safeUrl);
+              },
+            }
+          : {}),
+        copyText,
+        copyImage: () => {
+          if (trustedMainFrame && !contents.isDestroyed()) contents.copyImageAt(params.x, params.y);
+        },
+        inspectElement: (x, y) => {
+          if (!contents.isDestroyed()) contents.inspectElement(x, y);
+        },
+      },
+      platform,
+    );
+
+    try {
+      Menu.buildFromTemplate(menuTemplate).popup({
+        window: win,
+        ...(params.frame ? { frame: params.frame } : {}),
+      });
+    } catch (error) {
+      log(`app context menu failed: ${String(error)}`);
+    }
   });
 }

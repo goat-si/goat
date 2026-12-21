@@ -42,18 +42,18 @@ extension LiveGoatCoreClientFrames {
         let updatedRaw = (obj["lastActivityAt"] as? String)?.nonEmptyFrameValue ?? (obj["updatedAt"] as? String)
         let parsedUpdatedMs = Self.parseRFC3339Ms(updatedRaw)
         let updatedAt = parsedUpdatedMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
-        // RN `shellProjection.ts:414-418` + `threadSort.ts:34-43` (`threadLastPromptAt`):
-        // `max(createdAt ?? updatedAt, latestUserAuthoredMessageAt ?? latestUserMessageAt ?? lastActivityAt)`.
+        // RN `threadSort.ts:34-43` (`threadLastPromptAt`):
+        // `max(createdAt, latestUserAuthoredMessageAt !== undefined ? latestUserAuthoredMessageAt : latestUserMessageAt)`.
+        // NEVER fall back to `lastActivityAt` or `updatedAt`, which background activity and child chatter churn.
         let createdAtMs = Self.parseRFC3339Ms(obj["createdAt"] as? String)
-            ?? Self.parseRFC3339Ms(obj["updatedAt"] as? String)
-            ?? parsedUpdatedMs
-        let promptedMs: Int64? = Self.parseRFC3339Ms(obj["latestUserAuthoredMessageAt"] as? String)
-            ?? Self.parseRFC3339Ms(obj["latestUserMessageAt"] as? String)
-            ?? Self.parseRFC3339Ms(obj["lastActivityAt"] as? String)
+        let hasExplicitUserAuthoredKey = obj.keys.contains("latestUserAuthoredMessageAt")
+        let promptedMs: Int64? = hasExplicitUserAuthoredKey
+            ? Self.parseRFC3339Ms(obj["latestUserAuthoredMessageAt"] as? String)
+            : Self.parseRFC3339Ms(obj["latestUserMessageAt"] as? String)
         let lastPromptAtMs = max(createdAtMs ?? 0, promptedMs ?? 0)
         let lastPromptAt: Date? = lastPromptAtMs > 0
             ? Date(timeIntervalSince1970: Double(lastPromptAtMs) / 1000.0)
-            : updatedAt
+            : nil
         let unreadFlag = (obj["unread"] as? Bool) ?? false
         let unreadCount = max(openAsks, unreadFlag ? 1 : 0)
 

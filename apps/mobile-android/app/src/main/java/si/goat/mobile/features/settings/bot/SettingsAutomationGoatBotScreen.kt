@@ -1,5 +1,8 @@
 package si.goat.mobile.features.settings.bot
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -80,13 +83,13 @@ internal fun SettingsGoatBotScreen(
         } else {
             if (homeClaimed) {
                 item {
-                    AutomationInsetSection(title = "Profile") {
+                    AutomationInsetSection(title = stringResource(R.string.settings_suite_profile)) {
                         AutomationValueRow(
                             label = botName,
                             value = when {
-                                !homeConnected -> "Offline"
+                                !homeConnected -> stringResource(R.string.settings_suite_offline)
                                 !prefs.canEditProfile -> "Permission required"
-                                else -> "Edit"
+                                else -> stringResource(R.string.settings_suite_edit)
                             },
                             enabled = homeConnected && prefs.canEditProfile && !state.isMutating,
                             onClick = { editingProfile = true },
@@ -108,7 +111,7 @@ internal fun SettingsGoatBotScreen(
                         !prefs.canEditProfile -> "This device doesn't have permission to change bot memory."
                         else -> null
                     }
-                    AutomationInsetSection(title = "Memory", footer = memoryFooter) {
+                    AutomationInsetSection(title = stringResource(R.string.settings_suite_route_memory), footer = memoryFooter) {
                         activeBots.forEachIndexed { index, bot ->
                             if (index > 0) HorizontalDivider(color = colors.divider)
                             AutomationToggleRow(
@@ -129,12 +132,13 @@ internal fun SettingsGoatBotScreen(
                     }
                 }
                 item {
-                    AutomationInsetSection(title = "Session and memory", footer = resetFeedback) {
+                    val offlineLabel = stringResource(R.string.settings_suite_offline)
+                    AutomationInsetSection(title = stringResource(R.string.settings_suite_session_and_memory), footer = resetFeedback) {
                         activeBots.forEachIndexed { index, bot ->
                             if (index > 0) HorizontalDivider(color = colors.divider)
                             AutomationValueRow(
                                 label = SettingsGoatBotLogic.resetSessionLabel(bot.name, singleBot),
-                                value = if (!homeConnected) "Offline" else null,
+                                value = if (!homeConnected) offlineLabel else null,
                                 enabled = homeConnected && !state.isMutating,
                                 onClick = {
                                     viewModel.apply(
@@ -148,7 +152,7 @@ internal fun SettingsGoatBotScreen(
                             HorizontalDivider(color = colors.divider)
                             AutomationValueRow(
                                 label = SettingsGoatBotLogic.resetMemoryLabel(bot.name, singleBot),
-                                value = if (!homeConnected) "Offline" else null,
+                                value = if (!homeConnected) offlineLabel else null,
                                 destructive = true,
                                 enabled = homeConnected && !state.isMutating,
                                 onClick = {
@@ -161,16 +165,16 @@ internal fun SettingsGoatBotScreen(
                 }
                 if (activeMembers.isNotEmpty()) {
                     item {
-                        AutomationInsetSection(title = "Member bots") {
+                        AutomationInsetSection(title = stringResource(R.string.settings_suite_member_bots)) {
                             activeMembers.forEachIndexed { index, member ->
                                 if (index > 0) HorizontalDivider(color = colors.divider)
                                 val enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating
                                 AutomationValueRow(
                                     label = member.name,
                                     value = when {
-                                        !homeConnected -> "Offline"
+                                        !homeConnected -> stringResource(R.string.settings_suite_offline)
                                         !prefs.canManageMembers || !member.canManage -> "Permission required"
-                                        else -> "Archive"
+                                        else -> stringResource(R.string.settings_suite_archive)
                                     },
                                     destructive = homeConnected && prefs.canManageMembers && member.canManage,
                                     enabled = enabled,
@@ -187,10 +191,10 @@ internal fun SettingsGoatBotScreen(
                         } else {
                             null
                         }
-                        AutomationInsetSection(title = "Archived bots", footer = archivedFooter) {
+                        AutomationInsetSection(title = stringResource(R.string.settings_suite_archived_bots), footer = archivedFooter) {
                             AutomationValueRow(
                                 label = "Archived (${archivedMembers.size})",
-                                value = if (archivedExpanded) "Hide" else "Show",
+                                value = stringResource(if (archivedExpanded) R.string.settings_suite_hide else R.string.settings_suite_show),
                                 enabled = true,
                                 onClick = { archivedExpanded = !archivedExpanded },
                             )
@@ -199,7 +203,7 @@ internal fun SettingsGoatBotScreen(
                                     HorizontalDivider(color = colors.divider)
                                     AutomationValueRow(
                                         label = member.name,
-                                        value = if (!homeConnected) "Offline" else "Restore",
+                                        value = stringResource(if (!homeConnected) R.string.settings_suite_offline else R.string.settings_suite_restore),
                                         enabled = homeConnected && prefs.canManageMembers && member.canManage && !state.isMutating,
                                         onClick = {
                                             viewModel.apply(
@@ -230,7 +234,7 @@ internal fun SettingsGoatBotScreen(
             }
 
             item {
-                AutomationInsetSection(title = "Computers") {
+                AutomationInsetSection(title = stringResource(R.string.settings_suite_computers)) {
                     candidates.forEachIndexed { index, env ->
                         if (index > 0) HorizontalDivider(color = colors.divider)
                         val writable = SettingsGoatBotLogic.isWritable(snapshot, env.id)
@@ -246,7 +250,7 @@ internal fun SettingsGoatBotScreen(
 
             if (homeClaimed) {
                 item {
-                    AutomationInsetSection(title = "Messages") {
+                    AutomationInsetSection(title = stringResource(R.string.settings_suite_messages)) {
                         AutomationToggleRow(
                             label = "Answer with the bot session",
                             subtitle = "Use the bot session to understand and answer messages. Turn off to use reception first.",
@@ -259,7 +263,7 @@ internal fun SettingsGoatBotScreen(
                     }
                 }
                 item {
-                    AutomationInsetSection(title = "Workers") {
+                    AutomationInsetSection(title = stringResource(R.string.settings_suite_workers)) {
                         AutomationToggleRow(
                             label = "Automatically choose a worker computer",
                             subtitle = "Use connected SSH computers with the same repository and model, based on quota and active work. Instructions, notes and named skills go to the selected computer.",
@@ -274,7 +278,7 @@ internal fun SettingsGoatBotScreen(
                 item {
                     val modelAllowed = homeConnected && prefs.canEditModel && !state.isMutating
                     AutomationInsetSection(
-                        title = "Model",
+                        title = stringResource(R.string.settings_suite_model),
                         footer = "The model GOAT Bot uses when it looks into something itself.",
                     ) {
                         AutomationValueRow(

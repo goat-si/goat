@@ -324,23 +324,26 @@ private func zip2<A, B>(_ a: A?, _ b: B?) -> (A, B)? {
     return (a, b)
 }
 
+/// RN `thread-list-v2-group-rows.tsx:16-20` `DOT_CLASS`:
+/// `attention` = adaptive-blue-600-400, `finished` = adaptive-emerald-600-400, `working` = foreground-muted (nil).
+func launchStateDotHex(_ state: LaunchChildState, dark: Bool) -> GoatHexColor? {
+    switch state {
+    case .attention: GoatHexColor(hex: dark ? 0x60A5FA : 0x2563EB)
+    case .finished: GoatHexColor(hex: dark ? 0x34D399 : 0x059669)
+    case .working: nil
+    }
+}
+
 struct LaunchStateDot: View {
     var state: LaunchChildState
     @Environment(\.goatPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Group {
-            switch state {
-            case .attention:
-                Circle().fill(palette.warning.color)
-            case .working:
-                Circle().fill(palette.focus.color)
-            case .finished:
-                Circle().strokeBorder(palette.iconMuted.color, lineWidth: 1)
-            }
-        }
-        .frame(width: 6, height: 6)
-        .accessibilityHidden(true)
+        Circle()
+            .fill(launchStateDotHex(state, dark: colorScheme == .dark)?.color ?? palette.foregroundMuted.color)
+            .frame(width: 6, height: 6)
+            .accessibilityHidden(true)
     }
 }
 

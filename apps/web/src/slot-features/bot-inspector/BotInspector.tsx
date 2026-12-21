@@ -446,7 +446,7 @@ export function BotInspector({
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
               </div>
               {/* W2-Pool Step 3: the primary computer (only with host_status.poolBrain). */}
-              {bot.role === "main" ? <HostPoolPrimaryCard /> : null}
+              {bot.role === "main" ? <HostPoolPrimaryCard onOpenMachines={onOpenMachines} /> : null}
               {suggested.length > 0 ? (
                 <section aria-labelledby={ids + "suggested-title"} data-inspector-section="suggested" className="bh-inspector-section">
                   <div className="bh-section-header">

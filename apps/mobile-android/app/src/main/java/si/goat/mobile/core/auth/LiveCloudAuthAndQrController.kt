@@ -85,6 +85,7 @@ internal class LiveCloudAuthAndQrController(
         val noisePub: String,
         val relays: List<String>,
         val direct: List<String>,
+        val revoked: Boolean = false,
     )
 
     private val lock = Any()
@@ -349,6 +350,13 @@ internal class LiveCloudAuthAndQrController(
                 status = AccountSessionStatus.SIGNED_IN, accountId = accountId, email = email, machines = machines,
                 roomState = if (machines.any { it.online }) AccountRoomState.CONNECTED else AccountRoomState.DISCONNECTED,
             )
+            val pairing = pairingControllerProvider()
+            for (member in memberMetas) {
+                if (member.revoked) continue
+                runCatching {
+                    pairing.mergeCloudMachineMetadata(member.nodeId, member.name, member.noisePub, member.relays, member.direct)
+                }
+            }
             persistMetaLocked()
             CoreValueResult.Success(toCloudAccountSnapshot())
         } catch (t: Throwable) {
@@ -373,31 +381,53 @@ internal class LiveCloudAuthAndQrController(
         ensureHydrated()
         val trimmed = nodeId.trim()
         if (trimmed.isEmpty()) return CoreActionResult.Rejected("Missing machine node id.")
-        pairingControllerProvider().allHosts().firstOrNull { it.nodeId == trimmed || it.environmentId == trimmed }?.let {
-            return onReconnectHost(it.environmentId)
+        val pairing = pairingControllerProvider()
+        val memberMeta = synchronized(lock) { memberMetaByNodeId[trimmed] }
+        val existingHost = pairing.allHosts().firstOrNull { it.nodeId == trimmed || it.environmentId == trimmed }
+        if (existingHost != null) {
+            if (memberMeta != null && !memberMeta.revoked) {
+                runCatching {
+                    pairing.mergeCloudMachineMetadata(memberMeta.nodeId, memberMeta.name, memberMeta.noisePub, memberMeta.relays, memberMeta.direct)
+                }
+            }
+            val isRevoked = workspaceFlow.value.hosts.any { it.id == existingHost.environmentId && it.authExpired }
+            if (!isRevoked) return onReconnectHost(existingHost.environmentId)
         }
         val current = _accountSession.value
         if (current.accountId == null) return CoreActionResult.Unavailable("Sign in to GOAT Cloud before connecting an account machine.")
         val assertionJson = synchronized(lock) { cachedAssertionJson }.orEmpty()
         if (assertionJson.isBlank()) return CoreActionResult.Unavailable("Sign in to GOAT Cloud again to refresh your account assertion.")
-        val memberMeta = synchronized(lock) { memberMetaByNodeId[trimmed] }
-            ?: return CoreActionResult.Unavailable("Machine connection details are not available yet. Refresh account machines.")
+        if (memberMeta == null) return CoreActionResult.Unavailable("Machine connection details are not available yet. Refresh account machines.")
         if (memberMeta.noisePub.isBlank()) return CoreActionResult.Unavailable("Machine public key is missing; pair by QR code instead.")
         val machineName = current.machines.firstOrNull { it.nodeId == trimmed }?.name ?: memberMeta.name
         _accountSession.update { it.copy(busyMachineId = trimmed, error = null) }
         return try {
-            val identity = pairingControllerProvider().getOrCreatePhoneIdentity()
+            val identity = pairing.getOrCreatePhoneIdentity()
             val relays = memberMeta.relays.ifEmpty { runCatching { penPairing.compiledRelays() }.getOrDefault(penChannel.compiledDefaultRelays()) }
+            val dialDirect = if (existingHost != null) (memberMeta.direct + existingHost.direct).distinct() else memberMeta.direct
             val parsed = JSONObject(
                 withContext(ioDispatcher) {
                     penPairing.requestAccountPhoneAdmit(
-                        PenPairingDialRequest(memberMeta.nodeId, memberMeta.noisePub, identity.noiseKeyB64, relays, memberMeta.direct, LiveGoatCoreClientPairing.PEN_SERVICE_NAME, 30_000L),
+                        PenPairingDialRequest(memberMeta.nodeId, memberMeta.noisePub, identity.noiseKeyB64, relays, dialDirect, LiveGoatCoreClientPairing.PEN_SERVICE_NAME, 30_000L),
                         assertionJson, "GOAT Android", "android",
                     )
                 },
             )
             if (parsed.optBoolean("admitted", false)) {
+                val envId = parsed.optString("environmentId", "").trim().ifEmpty { existingHost?.environmentId ?: memberMeta.nodeId }
+                val deviceId = parsed.optString("deviceId", "").trim().ifEmpty { existingHost?.deviceId.orEmpty() }
+                val label = parsed.optString("label", "").trim().ifEmpty { machineName }
+                val upserted = pairing.upsertCloudAdmittedHost(
+                    environmentId = envId,
+                    nodeId = memberMeta.nodeId,
+                    label = label,
+                    remoteNoisePubB64 = memberMeta.noisePub,
+                    deviceId = deviceId,
+                    relays = relays,
+                    direct = memberMeta.direct,
+                )
                 _accountSession.update { it.copy(status = AccountSessionStatus.SIGNED_IN, pendingApproval = null, busyMachineId = null, error = null) }
+                return onReconnectHost(upserted.environmentId)
             } else {
                 val requestId = parsed.optString("requestId", "").trim()
                 val compactCode = parsed.optString("code", "").trim().filter { it in '0'..'9' }
@@ -444,8 +474,9 @@ internal class LiveCloudAuthAndQrController(
             val obj = arr?.optJSONObject(i) ?: continue
             val nodeId = obj.optString("nodeId", "").trim().ifEmpty { continue }
             val name = obj.optString("name", nodeId).trim().ifEmpty { nodeId }
-            machines += AccountMachine(nodeId, name, obj.optBoolean("online", false), obj.optBoolean("revoked", obj.has("revokedAt") && !obj.isNull("revokedAt")))
-            metas += CloudMemberMeta(nodeId, name, obj.optString("noisePub", "").trim(), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("relays")), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("direct")))
+            val revoked = obj.optBoolean("revoked", obj.has("revokedAt") && !obj.isNull("revokedAt"))
+            machines += AccountMachine(nodeId, name, obj.optBoolean("online", false), revoked)
+            metas += CloudMemberMeta(nodeId, name, obj.optString("noisePub", "").trim(), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("relays")), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("direct")), revoked)
         }
         return machines to metas
     }

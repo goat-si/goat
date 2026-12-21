@@ -175,7 +175,7 @@ internal fun AccountDangerZoneCard(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Danger zone",
+            stringResource(R.string.settings_suite_account_danger_zone),
             style = MaterialTheme.typography.labelLarge,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -185,9 +185,9 @@ internal fun AccountDangerZoneCard(
                 if (showUnbind) {
                     val unbindEnabled = busyAction == null
                     val label = when {
-                        busyAction == SettingsAccountBusyAction.UNBIND -> "Unbinding mesh\u2026"
+                        busyAction == SettingsAccountBusyAction.UNBIND -> stringResource(R.string.settings_suite_account_unbinding_mesh)
                         afterDeletionUnbindOnly -> "Finish unbinding mesh"
-                        else -> "Unbind mesh from account"
+                        else -> stringResource(R.string.settings_suite_account_unbind_mesh)
                     }
                     val subtitle = if (afterDeletionUnbindOnly) {
                         "Your cloud account is deleted. Finish clearing the remaining mesh binding on this computer."
@@ -240,12 +240,12 @@ internal fun AccountDangerZoneCard(
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Delete account",
+                                stringResource(R.string.settings_suite_route_account_delete),
                                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.danger,
                             )
                             Text(
-                                "Permanently delete your GOAT Cloud account, relay access, and bindings.",
+                                stringResource(R.string.settings_suite_account_delete_subtitle),
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                                 color = colors.foregroundMuted,
                             )

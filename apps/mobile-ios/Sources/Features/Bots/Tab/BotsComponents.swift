@@ -4,6 +4,7 @@ import SwiftUI
 /// real custom face preset, color, emoji, or uploaded avatar image (`BotFaceAvatarView`).
 struct BotsRosterColumn: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let botsByID: [String: BotRosterItem]
     let sections: BotRosterSections
     let onlyBot: Bool
@@ -32,7 +33,8 @@ struct BotsRosterColumn: View {
                     .padding(.bottom, 20)
             }
             if !sections.unpinned.isEmpty {
-                Text("Bots")
+                let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                Text(GoatL10n.string(.botsTitle, locale: effectiveLocale))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 20)
@@ -63,7 +65,14 @@ struct BotsRosterColumn: View {
     }
 
     private func status(_ bot: BotRosterItem, isMain: Bool, machineNamesByID: [String: String]) -> BotStatusLine {
-        BotStatusLine.resolve(bot, isMain: isMain, now: now, machineNamesByID: machineNamesByID)
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return BotStatusLine.resolve(
+            bot,
+            isMain: isMain,
+            now: now,
+            machineNamesByID: machineNamesByID,
+            locale: effectiveLocale
+        )
     }
 
     @ViewBuilder
@@ -129,6 +138,7 @@ struct BotsRosterColumn: View {
 
 struct PinnedBotFace: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let bot: BotRosterItem
     var isMain: Bool = false
     let status: BotStatusLine
@@ -165,7 +175,7 @@ struct PinnedBotFace: View {
                     HStack(spacing: 4) {
                         Image(systemName: "pin")
                             .font(.system(size: 14))
-                        Text("Unpin")
+                        Text(GoatL10n.string(.threadsUnpin, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                             .font(.system(size: 12))
                     }
                     .foregroundStyle(palette.foregroundMuted.color)

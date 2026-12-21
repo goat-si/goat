@@ -61,7 +61,6 @@ extension LiveGoatCoreClient {
                 return false
             }
             terminalRosterScanInFlight = true
-            terminalRosterLastScanAt = now
             return true
         }
         guard shouldScan else {
@@ -80,7 +79,7 @@ extension LiveGoatCoreClient {
 
         var targets: [LiveTerminalRouteTarget] = []
         var seenTargets = Set<String>()
-        let maxTotalTargets = 12
+        let maxTotalTargets = 24
         let storedEntries = frames.botSettings.terminalSessions.allEntries()
         for entry in storedEntries where connectedEnvs.contains(entry.transportEnvironmentID) {
             guard targets.count < maxTotalTargets else { break }
@@ -103,14 +102,18 @@ extension LiveGoatCoreClient {
         }
         for envID in orderedEnvs {
             guard targets.count < maxTotalTargets else { break }
-            let capForEnv = (envID == activeEnv) ? 4 : 1
+            let capForEnv = (envID == activeEnv) ? 12 : 3
             var countForEnv = 0
-            let envThreads = frames.liveThreads(environmentID: envID)
+            let liveEnvThreads = frames.liveThreads(environmentID: envID)
+            let candidateSource = liveEnvThreads.isEmpty ? hydratedHotShellThreads(machineIDFilter: envID) : liveEnvThreads
+            let envThreads = candidateSource
                 .filter { !$0.isArchived && $0.machineID == envID }
                 .sorted { lhs, rhs in
-                    if lhs.runState == .running, rhs.runState != .running { return true }
-                    if lhs.runState != .running, rhs.runState == .running { return false }
-                    return (lhs.updatedAt ?? .distantPast) > (rhs.updatedAt ?? .distantPast)
+                    let lLive = lhs.runState == .running || lhs.status == .working || lhs.status == .approval || lhs.status == .input
+                    let rLive = rhs.runState == .running || rhs.status == .working || rhs.status == .approval || rhs.status == .input
+                    if lLive != rLive { return lLive }
+                    if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+                    return (lhs.lastPromptAt ?? lhs.updatedAt ?? .distantPast) > (rhs.lastPromptAt ?? rhs.updatedAt ?? .distantPast)
                 }
             for thread in envThreads {
                 guard countForEnv < capForEnv, targets.count < maxTotalTargets else { break }
@@ -126,7 +129,22 @@ extension LiveGoatCoreClient {
             }
         }
 
-        let maxConcurrentRPCs = 2
+        // Cold/warm-start before live cards arrive: request a single follow-up scan once `cards_caught_up`
+        // delivers live threads, and do NOT arm the 15s cooldown on an empty target set.
+        if targets.isEmpty {
+            lock.withLock { terminalRosterNeedsScanOnFirstCards = true }
+            let connectedSet = Set(connectedEnvs)
+            let cached = frames.botSettings.terminalSessions.allItems()
+                .filter { connectedSet.contains($0.environmentID) }
+                .sorted { lhs, rhs in
+                    if lhs.environmentID != rhs.environmentID { return lhs.environmentID < rhs.environmentID }
+                    return lhs.sessionID < rhs.sessionID
+                }
+            return TerminalSnapshot(revision: 1, activeSessionID: cached.first?.sessionID, sessions: cached)
+        }
+
+        let maxConcurrentRPCs = 3
+        var completedResponses = 0
         await withTaskGroup(of: (LiveTerminalRouteTarget, [LiveStoredTerminalSession]?).self) { group in
             var nextIndex = 0
             func enqueueNext() {
@@ -161,6 +179,7 @@ extension LiveGoatCoreClient {
             }
             for await (target, projected) in group {
                 if let projected {
+                    completedResponses += 1
                     frames.botSettings.terminalSessions.reconcile(
                         transportEnvironmentID: target.transportEnvironmentID,
                         remoteNodeID: target.remoteMachine?.nodeID,
@@ -174,6 +193,15 @@ extension LiveGoatCoreClient {
                     )
                 }
                 enqueueNext()
+            }
+        }
+
+        // Arm the 15s cooldown ONLY after the scan completes without cancellation (or with at least one
+        // completed response), so SwiftUI `.task(id:)` cancellation during a 20-host burst never locks out scans.
+        if !Task.isCancelled && completedResponses > 0 {
+            lock.withLock {
+                terminalRosterLastScanAt = Date()
+                terminalRosterNeedsScanOnFirstCards = false
             }
         }
 

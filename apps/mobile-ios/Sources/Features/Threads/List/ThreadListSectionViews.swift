@@ -184,17 +184,19 @@ struct ThreadsMessageView: View {
 /// RN `ThreadUndoNotice` toast: "<Action> thread" with Undo, floating glass, swipe down to dismiss.
 struct ThreadsUndoToast: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let message: String
     let onUndo: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         HStack(spacing: 12) {
             Text(message)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(palette.foreground.color)
             Spacer(minLength: 8)
-            Button("Undo", action: onUndo)
+            Button(GoatL10n.string(.actionUndo, locale: effectiveLocale), action: onUndo)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)

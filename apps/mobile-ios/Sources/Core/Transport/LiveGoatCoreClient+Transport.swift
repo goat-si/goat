@@ -60,7 +60,17 @@ extension LiveGoatCoreClient {
     }
 
     private static let initialHostSubscriptionTopics: [(topic: String, paramsJSON: String?)] = [
-        ("subscribe_cards", LiveGoatCoreClientProjections.encodeJSON(["includeRemote": true])),
+        (
+            "subscribe_cards",
+            LiveGoatCoreClientProjections.encodeJSON([
+                "includeRemote": true,
+                "projectPage": [
+                    "kind": "initial",
+                    "sort": "settled",
+                    "launchChildren": true,
+                ],
+            ])
+        ),
         ("subscribe_projects", nil),
         ("subscribe_providers", nil),
         ("subscribe_inbox", nil),
@@ -69,6 +79,30 @@ extension LiveGoatCoreClient {
         ("subscribe_host_status", nil),
         ("subscribe_settings", nil),
     ]
+
+    /// Enforces `crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`:
+    /// `subscribe_cards` MUST NEVER combine `projectPage` with a non-empty `cursor` (`after`)
+    /// or inline `after` / `options.known`.
+    static func sanitizedSubscriptionParamsJSON(
+        topic: String,
+        paramsJSON: String?,
+        cursor: String?
+    ) -> String? {
+        guard topic == "subscribe_cards",
+              let paramsJSON,
+              var obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
+              obj["projectPage"] != nil else {
+            return paramsJSON
+        }
+        let hasCursor = !(cursor?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasInlineAfter = obj["after"].map { !($0 is NSNull) } ?? false
+        let hasInlineKnown = (obj["options"] as? [String: Any])?["known"].map { !($0 is NSNull) } ?? false
+        guard hasCursor || hasInlineAfter || hasInlineKnown else {
+            return paramsJSON
+        }
+        obj.removeValue(forKey: "projectPage")
+        return obj.isEmpty ? nil : LiveGoatCoreClientProjections.encodeJSON(obj)
+    }
 
     /// Registers initial host topics (first connect) or replays all retained host + thread
     /// subscriptions via Rust `HostRpcClientHandle.replaySubscriptionsForEnvironment` (reconnect).
@@ -121,12 +155,17 @@ extension LiveGoatCoreClient {
     ) -> [(topic: String, paramsJSON: String?, cursor: String?)] {
         var failed: [(topic: String, paramsJSON: String?, cursor: String?)] = []
         for entry in entries {
+            let effectiveParamsJSON = Self.sanitizedSubscriptionParamsJSON(
+                topic: entry.topic,
+                paramsJSON: entry.paramsJSON,
+                cursor: entry.cursor
+            )
             do {
                 try bridge.subscribeTopic(
                     socketID: socketID,
                     environmentID: environmentID,
                     topic: entry.topic,
-                    paramsJSON: entry.paramsJSON,
+                    paramsJSON: effectiveParamsJSON,
                     cursor: entry.cursor
                 )
                 if entry.topic == "subscribe_thread",
@@ -138,6 +177,7 @@ extension LiveGoatCoreClient {
                     lock.withLock { _ = subscribedThreadsByEnv[environmentID, default: []].insert(key) }
                 }
             } catch {
+                GoatCoreLog.warning("subscribeTopic failed env=\(environmentID) socketId=\(socketID) topic=\(entry.topic): \(error)")
                 failed.append(entry)
             }
         }
@@ -572,8 +612,8 @@ extension LiveGoatCoreClient {
                 promoteConnectedSocket(environmentID: envID, socketID: socketID)
                 notifyWorkspaceChanged()
             } else {
-                let isRevoked = (detail ?? "").contains("4401")
-                let closeCode: UInt16? = isRevoked ? 4401 : detail.flatMap(UInt16.init)
+                let closeCode = UniFFINativeClientBridge.parseSocketCloseCode(from: detail)
+                let isRevoked = closeCode == 4401
                 let (wasActive, wasPending, shouldRetry) = lock.withLock { () -> (Bool, Bool, Bool) in
                     let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
                     let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)

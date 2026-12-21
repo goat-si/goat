@@ -480,6 +480,7 @@ internal fun PickerEffortStage(
     onOpenModels: () -> Unit,
     onEffort: (String) -> Unit,
     onMode: (String) -> Unit,
+    onRuntimeMode: (String) -> Unit,
     onTogglePersistent: () -> Unit,
 ) {
     val picker = remember(draft) { ModelPickerState.open(draft) }
@@ -489,7 +490,7 @@ internal fun PickerEffortStage(
         onOpenModels = onOpenModels,
         onEffort = onEffort,
         onMode = onMode,
-        onRuntimeMode = {},
+        onRuntimeMode = onRuntimeMode,
         onTogglePersistent = onTogglePersistent,
     )
 }
@@ -502,11 +503,20 @@ internal fun PickerModelStage(
     onQueryChange: (String) -> Unit,
     onBack: () -> Unit,
     onChoose: (ComposerModelOption) -> Unit,
+    onEffort: (String) -> Unit,
+    onMode: (String) -> Unit,
+    onRuntimeMode: (String) -> Unit,
+    onTogglePersistent: () -> Unit,
+    onToggleShowLegacy: () -> Unit,
+    onToggleManageHidden: () -> Unit,
+    onToggleHidden: (ComposerModelOption) -> Unit,
     onToggleFavorite: (String) -> Unit,
     modifier: Modifier = Modifier,
     listModifier: Modifier = Modifier.height(360.dp),
 ) {
-    val activeModel = models.firstOrNull { it.matchesSelection(picker.draft) } ?: models.firstOrNull()
+    val activeModel = models.firstOrNull { it.matchesSelection(picker.draft) }
+        ?: models.firstOrNull { it.id == picker.draft.modelId }
+        ?: models.firstOrNull()
     PickerModelStage(
         models = models,
         activeModel = activeModel,
@@ -516,13 +526,13 @@ internal fun PickerModelStage(
         onBack = onBack,
         onClose = onBack,
         onChoose = onChoose,
-        onEffort = {},
-        onMode = {},
-        onRuntimeMode = {},
-        onTogglePersistent = {},
-        onToggleShowLegacy = {},
-        onToggleManageHidden = {},
-        onToggleHidden = {},
+        onEffort = onEffort,
+        onMode = onMode,
+        onRuntimeMode = onRuntimeMode,
+        onTogglePersistent = onTogglePersistent,
+        onToggleShowLegacy = onToggleShowLegacy,
+        onToggleManageHidden = onToggleManageHidden,
+        onToggleHidden = onToggleHidden,
         onToggleFavorite = onToggleFavorite,
         modifier = modifier,
         listModifier = listModifier,

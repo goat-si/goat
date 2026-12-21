@@ -203,6 +203,32 @@ async fn refused(port: u16) -> bool {
     TcpStream::connect(("127.0.0.1", port)).await.is_err()
 }
 
+/// Confirms a closed listener's port now refuses connections. Retries briefly on unexpected
+/// connect success because a sibling test in the same process (e.g., spawning `git`) can hold a
+/// `SOCK_CLOEXEC` copy of the closed listener fd between `fork()` and `execve()`, keeping the
+/// kernel listen socket alive for a few milliseconds. Uses real wall-clock backoff via
+/// `spawn_blocking` so it also works under `#[tokio::test(start_paused = true)]`.
+async fn wait_refused(port: u16) -> bool {
+    if refused(port).await {
+        return true;
+    }
+    for &delay_ms in &[0_u64, 1, 2, 5, 10, 20, 30, 50, 100, 150, 200] {
+        if delay_ms == 0 {
+            tokio::task::yield_now().await;
+        } else {
+            let _ = tokio::task::spawn_blocking(move || {
+                // discipline-allow: test-fixed-sleep bounded wall-clock backoff for OS fork/execve SOCK_CLOEXEC fd release in sibling tests, also under start_paused = true
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            })
+            .await;
+        }
+        if refused(port).await {
+            return true;
+        }
+    }
+    false
+}
+
 /// Each listener listens on 127.0.0.1 alone; 8 wait for one machine and 32 in all, a newer sign-in
 /// of the same server replaces its listener instead of taking a slot, and a listener given back
 /// unarmed frees its slot and closes its socket at once.
@@ -242,7 +268,7 @@ async fn listeners_bind_loopback_only_and_are_capped_per_machine_and_in_total() 
     let given_back_port = port_of(&given_back);
     drop(given_back);
     assert_eq!(listeners.open_count(), MAX_TOTAL - 1);
-    assert!(refused(given_back_port).await);
+    assert!(wait_refused(given_back_port).await);
     assert!(listeners.reserve("cap6", "s0").await.is_ok());
 }
 
@@ -263,7 +289,7 @@ async fn an_unanswered_listener_closes_when_its_sign_in_expires() {
     assert!(waited >= MAX_LISTENER_TTL, "{waited:?}");
     assert!(waited < Duration::from_secs(3600), "{waited:?}");
     assert_eq!(listeners.open_count(), 0);
-    assert!(refused(port).await);
+    assert!(wait_refused(port).await);
     assert!(owner.codes().is_empty());
 }
 
@@ -281,7 +307,7 @@ async fn a_sign_out_or_a_newer_sign_in_closes_the_waiting_listener_and_its_conne
 
     listeners.cancel("cancel", "linear").await;
     assert_eq!(listeners.open_count(), 0);
-    assert!(refused(port).await);
+    assert!(wait_refused(port).await);
     live.wait_for(|n| *n == 0).await.unwrap();
     let mut rest = Vec::new();
     assert!(matches!(idle.read_to_end(&mut rest).await, Ok(0) | Err(_)));
@@ -333,7 +359,7 @@ async fn dropping_the_listener_registry_closes_every_listener_and_connection() {
     assert_eq!(*live.borrow(), 0);
     let mut rest = Vec::new();
     assert!(matches!(idle.read_to_end(&mut rest).await, Ok(0) | Err(_)));
-    assert!(refused(first).await && refused(second).await);
+    assert!(wait_refused(first).await && wait_refused(second).await);
     assert!(owner.codes().is_empty());
 }
 
@@ -354,7 +380,7 @@ async fn a_sign_in_replaced_or_signed_out_before_it_is_armed_stays_closed() {
     let signed_out = listeners.reserve("unarmed", "notion").await.unwrap();
     let signed_out_port = port_of(&signed_out);
     listeners.cancel("unarmed", "notion").await;
-    assert!(refused(signed_out_port).await);
+    assert!(wait_refused(signed_out_port).await);
     assert!(!signed_out.arm(STATE.into(), MAX_LISTENER_TTL, owner.clone()));
     assert_eq!(listeners.open_count(), 1);
 }
@@ -568,7 +594,7 @@ async fn only_the_one_matching_answer_is_relayed_and_only_once() {
     let mut live = listeners.live();
     live.wait_for(|n| *n == 0).await.unwrap();
     assert_eq!(listeners.open_count(), 0);
-    assert!(refused(port).await);
+    assert!(wait_refused(port).await);
 }
 
 /// Refused requests of any kind and number (a wrong state, another path, a script's preflight, an
@@ -661,7 +687,7 @@ async fn a_failed_answer_closes_its_listener() {
     assert!(answer.is_err(), "{answer:?}");
     live.wait_for(|n| *n == 0).await.unwrap();
     assert_eq!(listeners.open_count(), 0);
-    assert!(refused(port).await);
+    assert!(wait_refused(port).await);
 }
 
 /// The owner never answers: the browser tab gets the "did not finish" page after [CALLBACK_HOLD],
