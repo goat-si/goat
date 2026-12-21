@@ -15,6 +15,7 @@ public struct ThreadDetailView: View {
     @Bindable public var viewModel: ThreadDetailViewModel
     @State private var chrome: ThreadChromeViewModel
     @State private var floating = ThreadFloatingControlModel()
+    @State private var worktreeSetup = ThreadWorktreeSetupController()
     @State private var floatingWidth: CGFloat = 0
     /// The open find bar's height with its top inset, kept above the band when the feed is short (P16N-02).
     @State private var findBarHeight: CGFloat = 0
@@ -69,6 +70,9 @@ public struct ThreadDetailView: View {
             feedBody
                 .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
                 .environment(\.sentAttachmentLoader, SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef))
+                .environment(\.threadFeedAttachmentURL, viewModel.threadFeedAttachmentURLResolver())
+                .environment(\.threadFeedAttachmentURLLoader, viewModel.makeThreadFeedAttachmentURLLoader())
+                .environment(\.threadFeedAttachmentURLInvalidator, viewModel.makeThreadFeedAttachmentURLInvalidator())
                 .environment(\.threadDeliveryContext, deliveryContext)
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
@@ -118,6 +122,18 @@ public struct ThreadDetailView: View {
                     canOperateThread: floating.backgroundWork?.canOperateThread ?? false,
                     onOpen: openBackgroundWork,
                     onStop: stopBackgroundWork
+                )
+            }
+            // Worktree setup progress/failure card (`B18-THR-01`).
+            if let setupSnapshot = worktreeSetup.visibleSnapshot(for: currentLoadedDetail) {
+                ThreadWorktreeSetupCardView(
+                    snapshot: setupSnapshot,
+                    turnStarted: currentLoadedDetail?.feed?.latestRun?.startedAt != nil,
+                    detailsOpen: worktreeSetup.isSheetPresented,
+                    isCancelling: worktreeSetup.isCancelling,
+                    cancelErrorMessage: worktreeSetup.cancelErrorMessage,
+                    onOpenDetails: { worktreeSetup.isSheetPresented = true },
+                    onCancel: { Task { await worktreeSetup.cancelSetup(viewModel: viewModel) } }
                 )
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
@@ -242,6 +258,18 @@ public struct ThreadDetailView: View {
             ThreadCheckpointRevertSheetView(viewModel: viewModel)
                 .environment(\.goatPalette, palette)
         }
+        .sheet(isPresented: $worktreeSetup.isSheetPresented) {
+            if let snapshot = worktreeSetup.heldSnapshot {
+                ThreadWorktreeSetupSheetView(
+                    snapshot: snapshot,
+                    isCancelling: worktreeSetup.isCancelling,
+                    cancelErrorMessage: worktreeSetup.cancelErrorMessage,
+                    onCancel: { Task { await worktreeSetup.cancelSetup(viewModel: viewModel) } },
+                    onClose: { worktreeSetup.isSheetPresented = false }
+                )
+                .environment(\.goatPalette, palette)
+            }
+        }
         .sheet(isPresented: historySearchPresented) {
             if let history = historySearchViewModel {
                 HistorySearchSheetView(
@@ -254,6 +282,9 @@ public struct ThreadDetailView: View {
                 )
                 .environment(\.goatPalette, palette)
             }
+        }
+        .onChange(of: viewModel.loadState, initial: true) { _, _ in
+            worktreeSetup.sync(with: currentLoadedDetail, threadID: viewModel.threadID)
         }
         .onChange(of: viewModel.messages) { _, messages in
             chrome.updateFindEntries(messages)
@@ -283,9 +314,13 @@ public struct ThreadDetailView: View {
         }
     }
 
+    private var currentLoadedDetail: ThreadDetailSnapshot? {
+        if case .loaded(let detail) = viewModel.loadState { return detail }
+        return nil
+    }
+
     private var loadedMachineID: String {
-        if case .loaded(let detail) = viewModel.loadState { return detail.summary.machineID }
-        return ""
+        currentLoadedDetail?.summary.machineID ?? ""
     }
 
     /// The thread the Git bridge records header actions under (`ThreadChromeDestinations.routed(thread:)`).
