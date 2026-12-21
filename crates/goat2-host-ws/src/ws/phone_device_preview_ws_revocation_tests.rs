@@ -316,26 +316,36 @@ async fn b19_r1_concurrency_cap_non_owner_phone_gate_and_fail_closed_input() {
         other => panic!("expected HTTP 429, got {other:?}"),
     }
 
-    // Closing one socket releases its permit so a new connection succeeds.
+    // Closing one socket releases its permit deterministically once the close handshake & upstream
+    // teardown finish, so a new connection succeeds without any fixed sleep.
+    let closed_wait = h.upstream_ws_closed.notified();
     if let Some(mut one) = sockets.pop() {
         let _ = one.close(None).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while one.next().await.is_some() {}
+        })
+        .await;
         drop(one);
     }
-    let mut reopened = false;
-    for _ in 0..20 {
-        let req = ws_request(
-            h.phone_addr,
-            "/api/device-hub/vendor/serve-emu/ws?device=emulator-reopen&video=0",
-            "owner",
-        );
-        if let Ok((ws, _)) = tokio_tungstenite::connect_async(req).await {
-            sockets.push(ws);
-            reopened = true;
-            break;
+    tokio::time::timeout(Duration::from_secs(2), closed_wait)
+        .await
+        .expect("upstream serve-emu ws must observe close");
+    let reopened = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let req = ws_request(
+                h.phone_addr,
+                "/api/device-hub/vendor/serve-emu/ws?device=emulator-reopen&video=0",
+                "owner",
+            );
+            if let Ok((ws, _)) = tokio_tungstenite::connect_async(req).await {
+                break ws;
+            }
+            tokio::task::yield_now().await;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(reopened, "closing a WS must release its concurrency permit");
+    })
+    .await
+    .expect("closing a WS must release its concurrency permit");
+    sockets.push(reopened);
 
     // PhoneGate::close_all() immediately cuts active WS streams with unauthorized.
     h.gate.close_all();

@@ -197,6 +197,7 @@ pub(super) struct WsHarness {
     pub(super) recorded_http: RecordedHttp,
     upstream_ws_queries: Arc<Mutex<Vec<String>>>,
     pub(super) upstream_ws_rx: mpsc::UnboundedReceiver<UpstreamWsMsg>,
+    pub(super) upstream_ws_closed: Arc<Notify>,
 }
 
 pub(super) async fn spawn_ws_harness(
@@ -231,12 +232,14 @@ pub(super) async fn spawn_ws_harness(
 
     let recorded_http: RecordedHttp = Arc::default();
     let upstream_ws_queries: Arc<Mutex<Vec<String>>> = Arc::default();
+    let upstream_ws_closed = Arc::new(Notify::new());
     let (ws_tx, ws_rx) = mpsc::unbounded_channel::<UpstreamWsMsg>();
 
     let sim_ws_tx = ws_tx.clone();
     let sim_ws_q = upstream_ws_queries.clone();
     let emu_ws_tx = ws_tx.clone();
     let emu_ws_q = upstream_ws_queries.clone();
+    let emu_ws_closed = upstream_ws_closed.clone();
     let http_rec = recorded_http.clone();
 
     let mock_upstream = Router::new()
@@ -293,6 +296,7 @@ pub(super) async fn spawn_ws_harness(
                       ws: WebSocketUpgrade| {
                     let tx = emu_ws_tx.clone();
                     let queries = emu_ws_q.clone();
+                    let closed = emu_ws_closed.clone();
                     async move {
                         if headers
                             .get(AUTHORIZATION)
@@ -324,6 +328,7 @@ pub(super) async fn spawn_ws_harness(
                                     _ => {}
                                 }
                             }
+                            closed.notify_waiters();
                         })
                     }
                 },
@@ -483,6 +488,7 @@ pub(super) async fn spawn_ws_harness(
         recorded_http,
         upstream_ws_queries,
         upstream_ws_rx: ws_rx,
+        upstream_ws_closed,
     }
 }
 
