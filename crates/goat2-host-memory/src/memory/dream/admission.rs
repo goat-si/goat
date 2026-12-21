@@ -113,11 +113,13 @@ impl MemoryDreamEngine {
         recent.0.truncate(MEMORY_DREAM_RECENT_OUTCOMES_MAX);
     }
 
-    /// Records a run that ended with a host error (or a panicking task): a failed report for the
-    /// last-run fields and a failed outcome carrying the error.
-    pub(crate) fn record_failed_run(&self, run_id: String, error: String) {
+    /// Records a run that ended with a host error (or a panicking task): a failed outcome carrying
+    /// the error and, for a real run, a failed report for the last-run fields.
+    pub(crate) fn record_failed_run(&self, run_id: String, error: String, dry_run: bool) {
         let ts = format_rfc3339(Utc::now());
-        self.store_last_report(failed_report(run_id.clone(), &ts));
+        if !dry_run {
+            self.store_last_report(failed_report(run_id.clone(), &ts));
+        }
         self.record_outcome(MemoryDreamRunOutcome {
             run_id,
             status: MemoryDreamStatus::Failed,

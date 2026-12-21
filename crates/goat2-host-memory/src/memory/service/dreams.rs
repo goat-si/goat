@@ -162,15 +162,16 @@ impl MemoryService {
             if let Err(err) = run.await {
                 tracing::error!(target: "goat2_host_memory::memory::dream", run_id = %panicked_id, %err, "background dream run task failed");
                 svc.dream
-                    .record_failed_run(panicked_id, "dream_task_panicked".to_owned());
+                    .record_failed_run(panicked_id, "dream_task_panicked".to_owned(), false);
                 svc.mark_status_dirty();
             }
         });
         crate::memory::dream::running_report(run_id)
     }
 
-    /// Post-run work shared by every transactional run, then the run's published outcome: each
-    /// settled non-dry run except an "already_running" skip, and a failed outcome for an error.
+    /// Post-run work shared by every transactional run, then the run's published outcome: every
+    /// settled run except an "already_running" skip (dry runs too: a "Dream now" may have joined
+    /// one), and a failed outcome for an error.
     async fn settle_transactional_dream(
         &self,
         opts: &TransactionalDreamOptions,
@@ -180,10 +181,9 @@ impl MemoryService {
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(err) => {
-                if !opts.dry_run {
-                    self.dream.record_failed_run(run_id, err.to_string());
-                    self.mark_status_dirty();
-                }
+                self.dream
+                    .record_failed_run(run_id, err.to_string(), opts.dry_run);
+                self.mark_status_dirty();
                 return Err(err);
             }
         };
@@ -238,7 +238,7 @@ impl MemoryService {
                 tracing::warn!(target: "goat2_host_memory::memory::service", %err, "failed to record dreaming run in .history/runs.jsonl");
             }
         }
-        if !opts.dry_run && outcome.note.as_deref() != Some("already_running") {
+        if outcome.note.as_deref() != Some("already_running") {
             self.dream
                 .record_outcome(crate::memory::dream::outcome_of(&outcome));
             self.mark_status_dirty();

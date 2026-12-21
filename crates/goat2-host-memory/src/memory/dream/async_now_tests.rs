@@ -378,5 +378,32 @@ async fn dry_run_dream_now_still_answers_with_its_report() {
         .memory_dream
         .unwrap();
     assert_eq!(report.status, MemoryDreamStatus::Skipped);
-    assert!(svc.dream_engine().recent_outcomes().is_empty());
+    assert!(
+        svc.dream_engine()
+            .recent_outcomes()
+            .iter()
+            .any(|o| o.run_id == report.run_id)
+    );
+}
+
+#[tokio::test]
+async fn dream_now_joining_a_dry_run_still_settles() {
+    let (_dir, svc, gate) = service_with_slow_llm_run();
+    let preview = Arc::clone(&svc);
+    let dry = tokio::spawn(async move {
+        preview
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                dry_run: true,
+                ..Default::default()
+            })
+            .await
+    });
+    wait_until_started(&gate).await;
+    let joined = dream_now_report(&svc).await;
+    assert_eq!(joined.status, MemoryDreamStatus::Running);
+    gate.release.notify_one();
+    let result = dry.await.unwrap().unwrap();
+    assert_eq!(result.report.run_id, joined.run_id);
+    wait_for_outcome(&svc, &joined.run_id).await;
 }
