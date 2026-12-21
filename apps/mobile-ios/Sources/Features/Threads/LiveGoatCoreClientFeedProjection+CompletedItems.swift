@@ -253,6 +253,17 @@ extension LiveGoatCoreClientFeedProjection {
                     outputOmitted: outputOmitted
                 )
                 : []
+            let inputObj = (item["input"] as? [String: Any]) ?? (item["arguments"] as? [String: Any])
+            let turnThreadCards: [ThreadFeedTurnThreadCard] = (lifecycle == .completed)
+                ? TurnThreadCardsExtractor.parseDynamicToolCards(
+                    toolName: name,
+                    inputObj: inputObj,
+                    outputRaw: item["output"] ?? item["result"],
+                    outputMeta: outputMeta,
+                    sourceItemID: id,
+                    outputOmitted: outputOmitted
+                )
+                : []
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
@@ -268,7 +279,8 @@ extension LiveGoatCoreClientFeedProjection {
                 outputOmitted: outputOmitted,
                 inputSummarized: inputSummarized,
                 screenCell: screenCell,
-                turnThreadTargets: turnTargets
+                turnThreadTargets: turnTargets,
+                turnThreadCards: turnThreadCards
             )))
             if let htmlObj = outputMeta?["htmlRender"] as? [String: Any],
                let attID = (htmlObj["attachmentId"] as? String)?.feedTrimmedNonEmpty {
@@ -511,6 +523,7 @@ extension LiveGoatCoreClientFeedProjection {
                     placed: targetMachineNodeID != nil || targetMachineName != nil
                 )]
             } ?? []
+            let turnThreadCard = TurnThreadCardsExtractor.parseThreadCreatedCard(item: item, hostTitle: hostTitle)
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .threadCreated, lifecycle: .completed, action: .threadCreate,
@@ -520,7 +533,8 @@ extension LiveGoatCoreClientFeedProjection {
                 notifiedChildThreadID: targetThreadID,
                 targetMachineNodeID: targetMachineNodeID,
                 targetMachineName: targetMachineName,
-                turnThreadTargets: turnTargets
+                turnThreadTargets: turnTargets,
+                turnThreadCards: turnThreadCard.map { [$0] } ?? []
             )))
 
         default:

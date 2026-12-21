@@ -159,10 +159,17 @@ public struct SubagentRowView: View {
                 }
                 .frame(minHeight: 20)
                 HStack(spacing: 6) {
+                    ThreadChildKindBadge(kind: row.childKind)
+                    if row.isReadOnlyNative {
+                        ThreadReadOnlyNativeBadge()
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 6) {
                     if let driver = details?.providerDriver ?? providerDriver {
                         GoatProviderGlyph(provider: driver, size: 13)
                     } else {
-                        Image(systemName: "person.2").font(.system(size: 12))
+                        Image(systemName: row.childKind.systemImage).font(.system(size: 12))
                     }
                     if let label = agentMetadataLabel(metadata) {
                         Text(label).agentText(size: 13, relativeTo: .caption).lineLimit(1)
@@ -210,6 +217,7 @@ public struct SubagentRowView: View {
 
 public struct ThreadAgentsSheetView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     private let rows: [AgentSheetRow]
     private let detailsByIndex: [Int: ThreadAgentRowDetails]
     private let providerDriverByIndex: [Int: String]
@@ -236,10 +244,17 @@ public struct ThreadAgentsSheetView: View {
         self.onStop = onStop
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     public var body: some View {
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
+        let title = ThreadAgentsGrouping.sheetTitle(for: rows, locale: effectiveLocale)
+        let sections = ThreadAgentsGrouping.indexedRowSections(for: rows, locale: effectiveLocale)
         VStack(alignment: .leading, spacing: 0) {
             ZStack {
-                Text("Agents")
+                Text(title)
                     .agentText(size: 18, weight: .semibold, relativeTo: .title3)
                     .foregroundStyle(palette.foreground.color)
                     .accessibilityAddTraits(.isHeader)
@@ -257,14 +272,14 @@ public struct ThreadAgentsSheetView: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Close agents")
+                    .accessibilityLabel(isKo ? "닫기" : "Close agents")
                 }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 4)
             if rows.isEmpty {
-                Text("No agents in this turn.")
+                Text(isKo ? "이 턴에 실행된 에이전트가 없습니다." : "No agents in this turn.")
                     .agentText(size: 14, relativeTo: .subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -272,23 +287,26 @@ public struct ThreadAgentsSheetView: View {
                     .padding(.top, 24)
             } else {
                 agentSheetList {
-                    VStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                            SubagentRowView(
-                                row: row.model,
-                                elapsed: row.elapsedLabel,
-                                metadata: row.metadata,
-                                openHint: row.openHint,
-                                onOpen: row.openTarget.map { target in { onOpen(target) } },
-                                stop: zip2(row.stop, row.stopConfirmation).map { target, confirmation in
-                                    SubagentRowStop(confirmation: confirmation, stopping: stoppingAgentIDs.contains(target.subagentID)) { onStop(target) }
-                                },
-                                details: detailsByIndex[index],
-                                providerDriver: providerDriverByIndex[index]
-                            )
-                            Rectangle()
-                                .fill(palette.hairlineColor)
-                                .frame(height: 0.5)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(sections) { section in
+                            ThreadAgentsSectionHeaderView(kind: section.kind, title: section.title)
+                            ForEach(section.items, id: \.index) { entry in
+                                SubagentRowView(
+                                    row: entry.row.model,
+                                    elapsed: entry.row.elapsedLabel,
+                                    metadata: entry.row.metadata,
+                                    openHint: entry.row.openHint,
+                                    onOpen: entry.row.openTarget.map { target in { onOpen(target) } },
+                                    stop: zip2(entry.row.stop, entry.row.stopConfirmation).map { target, confirmation in
+                                        SubagentRowStop(confirmation: confirmation, stopping: stoppingAgentIDs.contains(target.subagentID)) { onStop(target) }
+                                    },
+                                    details: detailsByIndex[entry.index],
+                                    providerDriver: providerDriverByIndex[entry.index]
+                                )
+                                Rectangle()
+                                    .fill(palette.hairlineColor)
+                                    .frame(height: 0.5)
+                            }
                         }
                     }
                     // RN ThreadAgentsSheet.tsx:120-123: the list pads 20pt and each row's border sits inside it.
@@ -349,12 +367,15 @@ struct LaunchStateDot: View {
 
 public struct ThreadLaunchGroupRowView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     private let label: String
     private let states: [LaunchChildState]
     private let depth: Int
     private let expanded: Bool
     private let disabled: Bool
     private let showsTrailingDivider: Bool
+    private let soleChildKind: ThreadChildKind?
     private let onToggle: () -> Void
 
     public init(
@@ -364,6 +385,7 @@ public struct ThreadLaunchGroupRowView: View {
         expanded: Bool,
         disabled: Bool = false,
         showsTrailingDivider: Bool = false,
+        soleChildKind: ThreadChildKind? = nil,
         onToggle: @escaping () -> Void
     ) {
         self.label = label
@@ -372,6 +394,7 @@ public struct ThreadLaunchGroupRowView: View {
         self.expanded = expanded
         self.disabled = disabled
         self.showsTrailingDivider = showsTrailingDivider
+        self.soleChildKind = soleChildKind
         self.onToggle = onToggle
     }
 
@@ -379,7 +402,12 @@ public struct ThreadLaunchGroupRowView: View {
         min(max(depth, 0), LaunchFoldConstants.maxIndent)
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     public var body: some View {
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         VStack(spacing: 0) {
             Button(action: onToggle) {
                 HStack(spacing: 0) {
@@ -391,8 +419,16 @@ public struct ThreadLaunchGroupRowView: View {
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(palette.iconMuted.color)
                             .frame(width: 11)
+                        if let soleChildKind {
+                            let style = ThreadChildKindBadgeStyle.resolve(for: soleChildKind, isDark: colorScheme == .dark)
+                            Image(systemName: soleChildKind.systemImage)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(style.foreground.color)
+                                .accessibilityHidden(true)
+                        }
                         Text(label)
-                            .agentText(size: 12, weight: .medium, relativeTo: .caption, digits: true)
+                            .font(GoatL10n.font(size: 12, weight: .medium, locale: effectiveLocale))
+                            .monospacedDigit()
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                         if !states.isEmpty {
@@ -421,13 +457,9 @@ public struct ThreadLaunchGroupRowView: View {
             .buttonStyle(.plain)
             .disabled(disabled)
             .opacity(disabled ? 0.5 : 1)
-            .accessibilityLabel("Launched threads: \(label)")
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityHint(
-                expanded
-                    ? "Collapses the threads this thread launched."
-                    : "Expands the threads this thread launched."
-            )
+            .accessibilityLabel(foldAccessibilityLabel(isKo: isKo))
+            .accessibilityValue(isKo ? (expanded ? "펼쳐짐" : "접힘") : (expanded ? "Expanded" : "Collapsed"))
+            .accessibilityHint(foldAccessibilityHint(isKo: isKo))
 
             if showsTrailingDivider {
                 Rectangle()
@@ -435,6 +467,34 @@ public struct ThreadLaunchGroupRowView: View {
                     .frame(height: GoatTokens.Layout.hairlineWidth)
                     .padding(.leading, 20 + CGFloat(clampedDepth * LaunchFoldConstants.indent))
             }
+        }
+    }
+
+    private func foldAccessibilityLabel(isKo: Bool) -> String {
+        switch soleChildKind {
+        case .subagent:
+            return isKo ? "서브에이전트: \(label)" : "Subagents: \(label)"
+        case .subthread:
+            return isKo ? "하위 스레드: \(label)" : "Subthreads: \(label)"
+        case .sideChat, nil:
+            return isKo ? "하위 항목: \(label)" : "Subthreads and subagents: \(label)"
+        }
+    }
+
+    private func foldAccessibilityHint(isKo: Bool) -> String {
+        switch soleChildKind {
+        case .subagent:
+            return isKo
+                ? (expanded ? "서브에이전트를 접습니다." : "서브에이전트를 펼칩니다.")
+                : (expanded ? "Collapses this thread's subagents." : "Expands this thread's subagents.")
+        case .subthread:
+            return isKo
+                ? (expanded ? "하위 스레드를 접습니다." : "하위 스레드를 펼칩니다.")
+                : (expanded ? "Collapses this thread's launched subthreads." : "Expands this thread's launched subthreads.")
+        case .sideChat, nil:
+            return isKo
+                ? (expanded ? "하위 스레드와 서브에이전트를 접습니다." : "하위 스레드와 서브에이전트를 펼칩니다.")
+                : (expanded ? "Collapses this thread's subthreads and subagents." : "Expands this thread's subthreads and subagents.")
         }
     }
 }

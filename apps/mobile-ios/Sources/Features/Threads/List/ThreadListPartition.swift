@@ -279,8 +279,16 @@ public enum ThreadListPartition {
         ) {
             let children = fold.childrenByParentID[thread.id] ?? []
             let loadedStates = children.map { fold.stateByID[$0.id] ?? .finished }
-            let sameMachineLoadedCount = children.reduce(into: 0) { count, child in
-                if child.machineID == thread.machineID { count += 1 }
+            var sameMachineLoadedCount = 0
+            var subagentCount = 0
+            var subthreadCount = 0
+            for child in children {
+                if child.machineID == thread.machineID { sameMachineLoadedCount += 1 }
+                switch ThreadChildKind.classify(child) {
+                case .subagent: subagentCount += 1
+                case .subthread: subthreadCount += 1
+                case .sideChat, nil: break
+                }
             }
             let rollup = input.launcherRollups[thread.id]
             let launchPage = input.launchPages[thread.id]
@@ -293,7 +301,9 @@ public enum ThreadListPartition {
                 unfoldedAll: unfoldedAll,
                 unfoldedEscaped: unfoldedEscaped,
                 launchPage: launchPage,
-                hostCounts: thread.childCounts
+                hostCounts: thread.childCounts,
+                subagentCount: subagentCount,
+                subthreadCount: subthreadCount
             )
             let hasGroup = resolved.hasGroup
             items.append(.row(ThreadListRowModel(

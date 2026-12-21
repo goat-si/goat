@@ -183,11 +183,18 @@ public enum ThreadLaunchPageResolver {
         unfoldedAll: ThreadLauncherUnfoldedSummary?,
         unfoldedEscaped: ThreadLauncherUnfoldedSummary? = nil,
         launchPage: ThreadLaunchPageTarget?,
-        hostCounts: ThreadChildCounts
+        hostCounts: ThreadChildCounts,
+        subagentCount: Int = 0,
+        subthreadCount: Int = 0
     ) -> (summary: LaunchGroupSummary, hasGroup: Bool, resolvedTotal: Int, resolvedUnsent: Int) {
         let hasRollupOrPage = rollup != nil || launchPage != nil
         if !hasRollupOrPage {
-            let summary = summarizeLaunchGroup(loadedStates, hostCounts: hostCounts)
+            let summary = summarizeLaunchGroup(
+                loadedStates,
+                hostCounts: hostCounts,
+                subagentCount: subagentCount,
+                subthreadCount: subthreadCount
+            )
             // C-Gate P1-1: Host `children.total` includes archived subagents (card.rs:290-314).
             // Never fabricate an empty phantom fold row solely from archived-only counts.
             let hasActiveHostChildren = hostCounts.running > 0 || hostCounts.needsYou > 0
@@ -254,7 +261,9 @@ public enum ThreadLaunchPageResolver {
             attention: attention,
             states: loadedStates,
             text: parts.joined(separator: " · "),
-            dots: dots
+            dots: dots,
+            subagentCount: subagentCount,
+            subthreadCount: subthreadCount
         )
         return (summary, true, totalCount, resolved.hostUnsent)
     }

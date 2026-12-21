@@ -199,6 +199,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let targetMachineName: String?
     /// Threads launched or messaged by this activity (`thread_created` or GOAT thread/task tool calls) for `TurnThreadCardsView`.
     public let turnThreadTargets: [ThreadFeedTurnThreadTarget]
+    /// Inline child/launched thread cards projected from `thread_created` or GOAT `thread.launch` / `create_threads` / `task.create` / `thread.send` calls.
+    public let turnThreadCards: [ThreadFeedTurnThreadCard]
 
     public init(
         id: String,
@@ -236,7 +238,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         screenCell: ThreadScreenCellData? = nil,
         targetMachineNodeID: String? = nil,
         targetMachineName: String? = nil,
-        turnThreadTargets: [ThreadFeedTurnThreadTarget] = []
+        turnThreadTargets: [ThreadFeedTurnThreadTarget] = [],
+        turnThreadCards: [ThreadFeedTurnThreadCard] = []
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -274,6 +277,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         self.targetMachineNodeID = targetMachineNodeID
         self.targetMachineName = targetMachineName
         self.turnThreadTargets = turnThreadTargets
+        self.turnThreadCards = turnThreadCards
     }
 
     /// A failed provider error (RN `item.type === "error" && item.status === "failed"`).

@@ -21,11 +21,59 @@ public struct AgentSnapshot: Identifiable, Sendable, Equatable {
     public var remoteHost: String?; public var remoteThreadID: String?; public var workflowName: String?; public var isWorkflow: Bool
     public var origin: AgentOrigin; public var driver: String?; public var nativeTaskID: String?; public var nativeRefStrong: Bool
     public var startedAt: Date?; public var completedAt: Date?; public var updatedAt: Date
+    public var childKind: ThreadChildKind
+
+    /// True when this agent is provider-native and has no backing GOAT thread (read-only transcript).
+    public var isReadOnlyNative: Bool {
+        origin == .providerNative && childThreadID == nil && remoteThreadID == nil
+    }
+
+    public init(
+        id: String, threadID: String, runID: String?, title: String?, prompt: String,
+        status: AgentStatus, progress: String?, result: String?, childThreadID: String?,
+        remoteHost: String?, remoteThreadID: String?, workflowName: String?, isWorkflow: Bool,
+        origin: AgentOrigin, driver: String?, nativeTaskID: String?, nativeRefStrong: Bool,
+        startedAt: Date?, completedAt: Date?, updatedAt: Date,
+        childKind: ThreadChildKind = .subagent
+    ) {
+        self.id = id; self.threadID = threadID; self.runID = runID; self.title = title; self.prompt = prompt
+        self.status = status; self.progress = progress; self.result = result; self.childThreadID = childThreadID
+        self.remoteHost = remoteHost; self.remoteThreadID = remoteThreadID; self.workflowName = workflowName; self.isWorkflow = isWorkflow
+        self.origin = origin; self.driver = driver; self.nativeTaskID = nativeTaskID; self.nativeRefStrong = nativeRefStrong
+        self.startedAt = startedAt; self.completedAt = completedAt; self.updatedAt = updatedAt
+        self.childKind = childKind
+    }
 }
 public struct AgentTurnRoster: Sendable, Equatable { public var runID: String?; public var turnActive: Bool; public var latestTurn: Bool; public var agents: [AgentSnapshot]; public var liveCount: Int; public var settledCount: Int }
 public struct AgentPillSegment: Sendable, Equatable { public var label: String; public var accessibilityLabel: String }
 public enum AgentRowTone: String, Sendable, Equatable { case working, completed, failed, stopped }
-public struct AgentRowModel: Sendable, Equatable { public var title: String; public var detail: String?; public var statusLabel: String; public var tone: AgentRowTone; public var live: Bool }
+public struct AgentRowModel: Sendable, Equatable {
+    public var title: String
+    public var detail: String?
+    public var statusLabel: String
+    public var tone: AgentRowTone
+    public var live: Bool
+    public var childKind: ThreadChildKind
+    public var isReadOnlyNative: Bool
+
+    public init(
+        title: String,
+        detail: String?,
+        statusLabel: String,
+        tone: AgentRowTone,
+        live: Bool,
+        childKind: ThreadChildKind = .subagent,
+        isReadOnlyNative: Bool = false
+    ) {
+        self.title = title
+        self.detail = detail
+        self.statusLabel = statusLabel
+        self.tone = tone
+        self.live = live
+        self.childKind = childKind
+        self.isReadOnlyNative = isReadOnlyNative
+    }
+}
 public enum AgentStopTarget: Sendable, Equatable { case workflow(threadID: String, subagentID: String); case agent(threadID: String, subagentID: String) }
 public struct AgentStopConfirmation: Sendable, Equatable {
     public var title: String; public var message: String; public var confirmLabel: String; public var failureTitle: String
@@ -75,10 +123,27 @@ public func resolveAgentPillSegment(_ roster: AgentTurnRoster?) -> AgentPillSegm
     guard let roster else { return nil }
     if !roster.turnActive, !roster.latestTurn, roster.liveCount == 0, !roster.agents.contains(where: \.isWorkflow) { return nil }
     let total = roster.agents.count
-    if roster.liveCount > 0 {
-        return AgentPillSegment(label: "\(roster.liveCount)/\(total)", accessibilityLabel: "\(roster.liveCount) of \(total) \(total == 1 ? "agent" : "agents") working")
+    let hasSubagents = roster.agents.contains { $0.childKind != .subthread }
+    let hasSubthreads = roster.agents.contains { $0.childKind == .subthread }
+    let noun: (Int) -> String = { count in
+        if hasSubagents && hasSubthreads {
+            return count == 1 ? "agent or subthread" : "agents and subthreads"
+        }
+        if hasSubthreads {
+            return count == 1 ? "subthread" : "subthreads"
+        }
+        return count == 1 ? "agent" : "agents"
     }
-    return AgentPillSegment(label: "\(roster.settledCount) done", accessibilityLabel: "\(roster.settledCount) \(roster.settledCount == 1 ? "agent" : "agents") done")
+    if roster.liveCount > 0 {
+        return AgentPillSegment(
+            label: "\(roster.liveCount)/\(total)",
+            accessibilityLabel: "\(roster.liveCount) of \(total) \(noun(total)) working"
+        )
+    }
+    return AgentPillSegment(
+        label: "\(roster.settledCount) done",
+        accessibilityLabel: "\(roster.settledCount) \(noun(roster.settledCount)) done"
+    )
 }
 
 public func formatSubagentDisplayTitle(_ title: String) -> String {
@@ -135,7 +200,8 @@ public func subagentCardDetail(_ detail: String?) -> String? {
 private func rowTitle(_ agent: AgentSnapshot) -> String {
     if let title = agent.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return formatSubagentDisplayTitle(title) }
     let prompt = agent.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    return prompt.isEmpty ? "Subagent" : agentPromptTitle(prompt)
+    if !prompt.isEmpty { return agentPromptTitle(prompt) }
+    return agent.childKind == .subthread ? "Subthread" : "Subagent"
 }
 private func rowTone(_ status: AgentStatus) -> AgentRowTone { status.isActive ? .working : status == .completed ? .completed : status == .failed ? .failed : .stopped }
 private func rowStatusLabel(_ status: AgentStatus) -> String {
@@ -143,7 +209,15 @@ private func rowStatusLabel(_ status: AgentStatus) -> String {
 }
 
 public func resolveAgentRow(_ agent: AgentSnapshot) -> AgentRowModel {
-    AgentRowModel(title: rowTitle(agent), detail: subagentCardDetail(subagentDetailPreview(status: agent.status, progress: agent.progress, result: agent.result)), statusLabel: rowStatusLabel(agent.status), tone: rowTone(agent.status), live: agent.status.isActive)
+    AgentRowModel(
+        title: rowTitle(agent),
+        detail: subagentCardDetail(subagentDetailPreview(status: agent.status, progress: agent.progress, result: agent.result)),
+        statusLabel: rowStatusLabel(agent.status),
+        tone: rowTone(agent.status),
+        live: agent.status.isActive,
+        childKind: agent.childKind,
+        isReadOnlyNative: agent.isReadOnlyNative
+    )
 }
 
 public func formatAgentDuration(milliseconds: Double) -> String {
@@ -174,7 +248,7 @@ public func deriveAgentElapsedMs(status: AgentStatus, startedAt: Date?, complete
 }
 
 public func resolveAgentStopTarget(_ agent: AgentSnapshot) -> AgentStopTarget? {
-    guard agent.status.isActive else { return nil }
+    guard agent.status.isActive, agent.childKind == .subagent else { return nil }
     if agent.isWorkflow {
         guard agent.status == .running, agent.origin == .providerNative, agent.driver == "claudeAgent", let task = agent.nativeTaskID, !task.isEmpty else { return nil }
         return .workflow(threadID: agent.threadID, subagentID: agent.id)
@@ -203,7 +277,14 @@ public func resolveAgentOpenTarget(_ agent: AgentSnapshot, environmentID: String
 
 public func resolveAgentSheetRow(_ agent: AgentSnapshot, environmentID: String, resolveHost: (String) -> String?, nowMs: Double, metadata: String?) -> AgentSheetRow {
     let open = resolveAgentOpenTarget(agent, environmentID: environmentID, resolveHost: resolveHost)
-    let hint = open != nil ? "Opens this agent's thread" : agent.remoteHost.map { "Runs on \($0). Connect to it to open this agent's thread." } ?? "Provider-managed agent. Its work appears in the transcript."
+    let isSubthread = agent.childKind == .subthread
+    let hint = open != nil
+        ? (isSubthread ? "Opens this subthread" : "Opens this agent's thread")
+        : agent.remoteHost.map {
+            isSubthread
+                ? "Runs on \($0). Connect to it to open this subthread."
+                : "Runs on \($0). Connect to it to open this agent's thread."
+        } ?? "Provider-managed agent. Its work appears in the transcript."
     let elapsed = deriveAgentElapsedMs(status: agent.status, startedAt: agent.startedAt, completedAt: agent.completedAt, nowMs: nowMs)
     let stop = resolveAgentStopTarget(agent)
     return AgentSheetRow(model: resolveAgentRow(agent), openTarget: open, openHint: hint, metadata: metadata, elapsedLabel: elapsed == nil || elapsed == 0 ? nil : formatAgentDuration(milliseconds: elapsed ?? 0), stop: stop, stopConfirmation: stop.map { agentStopConfirmation(for: agent, target: $0) })

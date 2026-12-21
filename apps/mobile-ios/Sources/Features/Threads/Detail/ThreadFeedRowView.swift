@@ -89,6 +89,7 @@ public struct ThreadFeedRowView: View {
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.locale) private var locale
     @Environment(\.goatActiveThreadRef) private var activeThreadRef
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     public let row: ThreadFeedRow
     @Bindable public var viewModel: ThreadDetailViewModel
     public let disclose: (() -> Void) -> Void
@@ -545,6 +546,21 @@ public struct ThreadFeedRowView: View {
                         try? await client.loadKeptItemOutput(threadID: threadID, itemID: itemID)
                     },
                     onOpen: onOpenArtifact
+                )
+            }
+            if model.showsAssistantMeta, !model.turnThreadCards.isEmpty {
+                // Desktop/RN TurnThreadCards: inline child/launched thread cards beneath the turn's reply,
+                // enriched with live workspace thread status/title/excerpt and kept-output placement recovery.
+                let liveThreads = workspace?.untrackedThreads ?? []
+                TurnThreadCardsStackView(
+                    cards: model.turnThreadCards,
+                    onOpenThread: onOpenThread,
+                    resolveLiveThread: liveThreads.isEmpty ? nil : { card in
+                        TurnThreadCardsExtractor.matchLiveThread(for: card, in: liveThreads)
+                    },
+                    resolveKeptOutput: { [client = viewModel.client, threadID = viewModel.threadID] itemID in
+                        try? await client.loadKeptItemOutput(threadID: threadID, itemID: itemID)
+                    }
                 )
             }
         }
