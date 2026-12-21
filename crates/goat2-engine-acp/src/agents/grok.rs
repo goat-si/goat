@@ -162,7 +162,8 @@ fn prompt_completion(
         Some("rate_limit") => {
             let text = grok_tools::non_empty(agent_result).unwrap_or_default();
             let reset_at = crate::usage_limit::extract_reset_at(&text, Some(payload), &[]);
-            let message = crate::usage_limit::format_usage_limit_message("Grok", reset_at.as_deref());
+            let message =
+                crate::usage_limit::format_usage_limit_message("Grok", reset_at.as_deref());
             FlavorEvent::PromptUsageLimited {
                 session_id,
                 prompt_id,
@@ -1131,7 +1132,9 @@ mod tests {
             vec![FlavorEvent::PromptUsageLimited {
                 session_id: "s".into(),
                 prompt_id: Some("p-rl".into()),
-                message: "Grok usage limit reached (resets at 2026-12-21T18:00:00Z). Try again later.".into(),
+                message:
+                    "Grok usage limit reached (resets at 2026-12-21T18:00:00Z). Try again later."
+                        .into(),
                 reset_at: Some("2026-12-21T18:00:00Z".into()),
             }]
         );

@@ -1403,8 +1403,13 @@ impl Installer {
         target: &BinaryTarget,
         archive_path: &Path,
     ) -> Result<(), Fault> {
-        super::download_resume::download_archive(self.download.as_ref(), agent, target, archive_path)
-            .await
+        super::download_resume::download_archive(
+            self.download.as_ref(),
+            agent,
+            target,
+            archive_path,
+        )
+        .await
     }
 
     /// v1 `AcpRegistrySupport.ts:229-318`: directories holding managed registry commands (package

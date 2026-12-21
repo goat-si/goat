@@ -875,8 +875,7 @@ impl Shared {
             let interrupted = turn.interrupted;
             if let Ok(response) = &result
                 && let Some(usage_val) = response.get("usage")
-                && let Some(parsed) =
-                    prompt_usage::parse_acp_usage(usage_val, self.flavor.driver())
+                && let Some(parsed) = prompt_usage::parse_acp_usage(usage_val, self.flavor.driver())
             {
                 let existing = turn.pending_token_usage.take();
                 turn.pending_token_usage = Some(prompt_usage::merge_prompt_usage(existing, parsed));

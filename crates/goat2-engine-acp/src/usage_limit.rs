@@ -121,7 +121,8 @@ fn extract_timestamp_from_json(
                 }
             }
             for v in map.values() {
-                if let Some(found) = extract_timestamp_from_json(v, depth + 1, budget, extra_secrets)
+                if let Some(found) =
+                    extract_timestamp_from_json(v, depth + 1, budget, extra_secrets)
                 {
                     return Some(found);
                 }
@@ -298,7 +299,8 @@ pub fn classify_prompt_usage_limit(
     error: &PromptError,
     extra_secrets: &[String],
 ) -> Option<(String, Option<String>)> {
-    let safe_msg = sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
+    let safe_msg =
+        sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
     let mut data_strings = Vec::new();
     if let Some(data) = error.data.as_ref() {
         let mut budget = MAX_JSON_NODES;

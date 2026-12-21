@@ -283,10 +283,7 @@ fn match_modern_subagent_name(raw: &str) -> Option<ModernSubagentTool> {
     if trimmed.is_empty() {
         return None;
     }
-    let head = trimmed
-        .split([':', '(', ' '])
-        .next()
-        .unwrap_or(trimmed);
+    let head = trimmed.split([':', '(', ' ']).next().unwrap_or(trimmed);
     for candidate in [trimmed, head] {
         match canonical_tool_key(candidate).as_str() {
             "checksubagent" => return Some(ModernSubagentTool::CheckSubagent),
@@ -308,9 +305,21 @@ fn modern_subagent_tool(
     tool.title
         .as_deref()
         .and_then(match_modern_subagent_name)
-        .or_else(|| meta_tool_name(tool).as_deref().and_then(match_modern_subagent_name))
-        .or_else(|| variant(input).as_deref().and_then(match_modern_subagent_name))
-        .or_else(|| output_type(tool).as_deref().and_then(match_modern_subagent_name))
+        .or_else(|| {
+            meta_tool_name(tool)
+                .as_deref()
+                .and_then(match_modern_subagent_name)
+        })
+        .or_else(|| {
+            variant(input)
+                .as_deref()
+                .and_then(match_modern_subagent_name)
+        })
+        .or_else(|| {
+            output_type(tool)
+                .as_deref()
+                .and_then(match_modern_subagent_name)
+        })
 }
 
 fn is_stop_subagent_tool(tool: &ToolState, input: Option<&Map<String, Value>>) -> bool {
@@ -699,7 +708,14 @@ pub fn killed_background_tasks(tool: &ToolState) -> Vec<BackgroundMutation> {
         && let Some(outcome) = outcome
         && !matches!(
             outcome.as_str(),
-            Some("killed" | "stopped" | "cancelled" | "canceled" | "already_exited" | "already_stopped")
+            Some(
+                "killed"
+                    | "stopped"
+                    | "cancelled"
+                    | "canceled"
+                    | "already_exited"
+                    | "already_stopped"
+            )
         )
     {
         return Vec::new();
@@ -1037,13 +1053,18 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
             return None;
         }
         let raw_out = raw_output(tool);
-        let outcome = raw_out.and_then(|o| o.get("outcome")).or_else(|| {
-            result_record(tool).and_then(|r| r.get("outcome"))
-        });
+        let outcome = raw_out
+            .and_then(|o| o.get("outcome"))
+            .or_else(|| result_record(tool).and_then(|r| r.get("outcome")));
         if let Some(outcome) = outcome.and_then(Value::as_str)
             && !matches!(
                 outcome,
-                "killed" | "stopped" | "cancelled" | "canceled" | "already_exited" | "already_stopped"
+                "killed"
+                    | "stopped"
+                    | "cancelled"
+                    | "canceled"
+                    | "already_exited"
+                    | "already_stopped"
             )
         {
             return None;

@@ -127,13 +127,20 @@ fn parses_valid_and_invalid_content_range_headers() {
         "bytes */*",
         "bytes abc-10/20",
     ] {
-        assert_eq!(parse_content_range(invalid), None, "expected None for {invalid:?}");
+        assert_eq!(
+            parse_content_range(invalid),
+            None,
+            "expected None for {invalid:?}"
+        );
     }
 }
 
 #[test]
 fn exponential_backoff_schedule_doubles_deterministically() {
-    assert_eq!(retry_backoff_delay(0, DOWNLOAD_RETRY_BASE_DELAY), Duration::ZERO);
+    assert_eq!(
+        retry_backoff_delay(0, DOWNLOAD_RETRY_BASE_DELAY),
+        Duration::ZERO
+    );
     assert_eq!(
         retry_backoff_delay(1, DOWNLOAD_RETRY_BASE_DELAY),
         Duration::from_millis(250)
@@ -439,8 +446,10 @@ async fn progress_resets_stalled_retry_budget_and_exhaustion_stops_after_three_s
         observed_offsets: Arc::clone(&offsets),
     };
     let archive_path = dir.path().join("ok.bin");
-    let (agent, target) =
-        test_agent_and_target("https://registry.test/ok.bin", Some(sha256_hex(b"abcdefgh")));
+    let (agent, target) = test_agent_and_target(
+        "https://registry.test/ok.bin",
+        Some(sha256_hex(b"abcdefgh")),
+    );
     download_resumable(
         &transport,
         &agent,

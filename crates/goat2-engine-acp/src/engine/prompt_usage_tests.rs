@@ -251,7 +251,8 @@ fn grok_rate_limit_flavor_event_and_stop_reason_emit_usage_limited() {
     shared.on_flavor_event(FlavorEvent::PromptUsageLimited {
         session_id: "sess-1".into(),
         prompt_id: None,
-        message: "Grok usage limit reached (resets at 2026-12-21T18:00:00Z). Try again later.".into(),
+        message: "Grok usage limit reached (resets at 2026-12-21T18:00:00Z). Try again later."
+            .into(),
         reset_at: Some("2026-12-21T18:00:00Z".into()),
     });
     let emitted: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
@@ -377,7 +378,11 @@ fn config_option_update_refreshes_thinking_options_when_switching_models_mid_ses
     {
         let state = shared.state.lock().unwrap();
         assert_eq!(
-            state.setup.models.as_ref().map(|m| m.current_model_id.as_str()),
+            state
+                .setup
+                .models
+                .as_ref()
+                .map(|m| m.current_model_id.as_str()),
             Some("model-b")
         );
         let thought = state
@@ -394,7 +399,10 @@ fn config_option_update_refreshes_thinking_options_when_switching_models_mid_ses
     else {
         panic!("expected SignedIn");
     };
-    let model_b = models.iter().find(|m| m.slug == "model-b").expect("model-b");
+    let model_b = models
+        .iter()
+        .find(|m| m.slug == "model-b")
+        .expect("model-b");
     let descriptors = model_b
         .capabilities
         .as_ref()
