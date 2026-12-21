@@ -435,3 +435,262 @@ async fn finder_item_copy_from_the_menu_owns_the_clipboard_for_move_here() {
         .expect("paste of the cell's own single item copy");
     assert_eq!(pastes_sent(&log), 2);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn foreground_escalation_revalidates_paste_and_refreshes_copy_baseline() {
+    let dir = tempfile::Builder::new()
+        .prefix("cua-clip-fg-escalate-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let app_writes = dir.path().join("app-clipboard-writes");
+    let bump_on_bg_paste = dir.path().join("bump-on-bg-paste");
+    let extra = format!(
+        r#"
+        if name == "get_window_state":
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{
+                "pid":42,"window_id":7,"window_title":"Doc",
+                "window_bounds":{{"x":0,"y":0,"width":400,"height":300}},
+                "tree_markdown":"- [0] AXWindow \"Doc\"\n  - [1] AXTextArea \"Body\"",
+                "elements_complete":True,"snapshot_id":"snap-clip-fg",
+                "elements":[
+                    {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{{"x":0,"y":0,"w":400,"h":300}}}},
+                    {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXTextArea","label":"Body","frame":{{"x":10,"y":10,"w":300,"h":200}}}}
+                ]
+            }})}})
+            handled = True
+        elif name == "bring_to_front":
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed","activated":True}})}})
+            handled = True
+        elif name == "press_key":
+            key_s = str(args.get("key") or "").lower()
+            is_copy = key_s.endswith("+c")
+            is_paste = key_s.endswith("+v")
+            if args.get("delivery_mode") == "background":
+                if is_paste and os.path.exists({bump_on_bg_paste:?}):
+                    # Simulate the user copying something else while the background paste refused.
+                    os.remove({bump_on_bg_paste:?})
+                    count_path = {app_writes:?}
+                    cur = int(open(count_path).read().strip() or "0") if os.path.exists(count_path) else 0
+                    with open(count_path, "w") as f:
+                        f.write(str(cur + 1))
+                send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{
+                    "effect":"refused",
+                    "code":"background_unavailable",
+                    "request_accepted":False
+                }},"window refuses background key")}})
+            else:
+                if is_copy:
+                    count_path = {app_writes:?}
+                    cur = int(open(count_path).read().strip() or "0") if os.path.exists(count_path) else 0
+                    with open(count_path, "w") as f:
+                        f.write(str(cur + 1))
+                if is_paste:
+                    log_event({{"clipboard_paste_received": args.get("delivery_mode")}})
+                send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed","delivery_mode":args.get("delivery_mode")}})}})
+            handled = True
+"#
+    );
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+    let exe = write_fake_mcp_executable(dir.path(), "clip-fg-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let mut engine = CuaAppEngine::new(Some(launch), None, desk);
+    engine.set_strict_input_guards(true);
+    let board = Arc::new(FakeBoard {
+        app_writes: app_writes.clone(),
+        external: std::sync::atomic::AtomicI64::new(0),
+        write_on_read: std::sync::atomic::AtomicI64::new(0),
+        write_delta: std::sync::atomic::AtomicI64::new(1),
+    });
+    engine.pasteboard = board;
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+    engine
+        .call(clipboard_cell(), AppMethod::GetWindowState, json!({}))
+        .await
+        .expect("observe");
+    engine
+        .call(
+            clipboard_cell(),
+            AppMethod::BringToFront,
+            json!({"settle": false}),
+        )
+        .await
+        .expect("bringToFront");
+
+    // 1. Copy refuses in background -> escalates to foreground -> must refresh copy_before and grant ownership.
+    engine
+        .call(clipboard_cell(), AppMethod::PressKey, json!({"key": "cmd+c"}))
+        .await
+        .expect("escalated copy succeeds and establishes ownership");
+
+    // 2. Paste refuses in background, during which an external clipboard change occurs ->
+    //    foreground escalation retry MUST fail closed with clipboard_paste_blocked.
+    std::fs::write(&bump_on_bg_paste, "1").unwrap();
+    assert_paste_blocked(
+        engine
+            .call(clipboard_cell(), AppMethod::PressKey, json!({"key": "cmd+v"}))
+            .await,
+        "paste after clipboard mutated during background_unavailable refusal",
+    );
+    assert_eq!(pastes_sent(&log), 0, "stale clipboard must never be pasted");
+
+    // 3. Re-copy in foreground escalation, then paste with unchanged clipboard -> succeeds once.
+    engine
+        .call(clipboard_cell(), AppMethod::PressKey, json!({"key": "cmd+c"}))
+        .await
+        .expect("second escalated copy");
+    engine
+        .call(clipboard_cell(), AppMethod::PressKey, json!({"key": "cmd+v"}))
+        .await
+        .expect("escalated paste with intact ownership");
+    assert_eq!(pastes_sent(&log), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_recovery_then_foreground_escalation_revalidates_paste() {
+    let dir = tempfile::Builder::new()
+        .prefix("cua-clip-stale-fg-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let app_writes = dir.path().join("app-clipboard-writes");
+    let obs_counter = dir.path().join("obs-count");
+    let bump_on_bg_paste = dir.path().join("bump-on-bg-paste");
+    let extra = format!(
+        r#"
+        if name == "get_window_state":
+            cpath = {obs_counter:?}
+            n = (int(open(cpath).read().strip() or "0") if os.path.exists(cpath) else 0) + 1
+            open(cpath, "w").write(str(n))
+            tok = "t1" if n == 1 else "t1-fresh"
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{
+                "pid":42,"window_id":7,"window_title":"Doc",
+                "window_bounds":{{"x":0,"y":0,"width":400,"height":300}},
+                "tree_markdown":"- [0] AXWindow \"Doc\"\n  - [1] AXTextArea \"Body\"",
+                "elements_complete":True,"snapshot_id":f"snap-stale-{{n}}",
+                "elements":[
+                    {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{{"x":0,"y":0,"w":400,"h":300}}}},
+                    {{"element_index":1,"element_token":tok,"parent_index":0,"role":"AXTextArea","label":"Body","frame":{{"x":10,"y":10,"w":300,"h":200}}}}
+                ]
+            }})}})
+            handled = True
+        elif name == "bring_to_front":
+            send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed","activated":True}})}})
+            handled = True
+        elif name == "press_key":
+            key_s = str(args.get("key") or "").lower()
+            is_copy = key_s.endswith("+c")
+            is_paste = key_s.endswith("+v")
+            tok = args.get("element_token")
+            if is_copy:
+                count_path = {app_writes:?}
+                cur = int(open(count_path).read().strip() or "0") if os.path.exists(count_path) else 0
+                open(count_path, "w").write(str(cur + 1))
+                send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed"}})}})
+            elif is_paste and tok == "t1":
+                send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{
+                    "effect":"refused",
+                    "code":"stale_reference",
+                    "request_accepted":False
+                }},"element token stale")}})
+            elif is_paste and args.get("delivery_mode") == "background":
+                if os.path.exists({bump_on_bg_paste:?}):
+                    os.remove({bump_on_bg_paste:?})
+                    count_path = {app_writes:?}
+                    cur = int(open(count_path).read().strip() or "0") if os.path.exists(count_path) else 0
+                    open(count_path, "w").write(str(cur + 1))
+                send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{
+                    "effect":"refused",
+                    "code":"background_unavailable",
+                    "request_accepted":False
+                }},"window refuses background key")}})
+            else:
+                if is_paste:
+                    log_event({{"clipboard_paste_received": args.get("delivery_mode")}})
+                send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{"effect":"confirmed"}})}})
+            handled = True
+"#
+    );
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+    let exe = write_fake_mcp_executable(dir.path(), "clip-stale-fg-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+    let mut engine = CuaAppEngine::new(Some(launch), None, desk);
+    engine.set_strict_input_guards(true);
+    engine.pasteboard = Arc::new(FakeBoard {
+        app_writes: app_writes.clone(),
+        external: std::sync::atomic::AtomicI64::new(0),
+        write_on_read: std::sync::atomic::AtomicI64::new(0),
+        write_delta: std::sync::atomic::AtomicI64::new(1),
+    });
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+    let obs = engine
+        .call(clipboard_cell(), AppMethod::GetWindowState, json!({}))
+        .await
+        .expect("observe");
+    let body_ref = obs.value["elements"][1]["elementRef"].clone();
+    engine
+        .call(
+            clipboard_cell(),
+            AppMethod::BringToFront,
+            json!({"settle": false}),
+        )
+        .await
+        .expect("bringToFront");
+    engine
+        .call(clipboard_cell(), AppMethod::PressKey, json!({"key": "cmd+c"}))
+        .await
+        .expect("copy establishes ownership");
+
+    // Stale element recovers -> recovered background paste hits background_unavailable while clipboard
+    // changes -> foreground escalation MUST fail closed with clipboard_paste_blocked.
+    std::fs::write(&bump_on_bg_paste, "1").unwrap();
+    assert_paste_blocked(
+        engine
+            .call(
+                clipboard_cell(),
+                AppMethod::PressKey,
+                json!({"key": "cmd+v", "elementRef": body_ref}),
+            )
+            .await,
+        "stale-recovered paste mutated during background_unavailable refusal",
+    );
+    assert_eq!(pastes_sent(&log), 0, "stale clipboard must never be pasted");
+}

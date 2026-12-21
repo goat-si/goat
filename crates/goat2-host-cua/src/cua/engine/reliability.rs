@@ -801,6 +801,7 @@ impl CuaAppEngine {
         active_foreground_lease: bool,
         driver_version: &str,
     ) -> Result<(InputDispatch, Option<&'static str>, Option<String>), AppError> {
+        let initial_clipboard_intent = inner.clipboard_intent;
         let first = self
             .send_input(
                 inner,
@@ -826,6 +827,14 @@ impl CuaAppEngine {
                 &refused,
             )
         {
+            if let Some(tracker) = inner
+                .cell_trackers
+                .get_mut(&(ctx.thread.clone(), ctx.cell_id.clone()))
+            {
+                tracker.clipboard.observe(self.pasteboard.change_count());
+            }
+            inner.clipboard_copy_before = None;
+            inner.clipboard_intent = initial_clipboard_intent;
             let mut fg_forwarded = forwarded;
             fg_forwarded.insert("delivery_mode".into(), json!("foreground"));
             let escalated = self
@@ -871,6 +880,7 @@ impl CuaAppEngine {
             active_foreground_lease,
             driver_version,
         )?;
+        let recovered_clipboard_intent = inner.clipboard_intent;
         let second = self
             .send_input(
                 inner,
@@ -894,6 +904,14 @@ impl CuaAppEngine {
                     &refused_after_stale,
                 )
             {
+                if let Some(tracker) = inner
+                    .cell_trackers
+                    .get_mut(&(ctx.thread.clone(), ctx.cell_id.clone()))
+                {
+                    tracker.clipboard.observe(self.pasteboard.change_count());
+                }
+                inner.clipboard_copy_before = None;
+                inner.clipboard_intent = recovered_clipboard_intent;
                 let mut fg_retry = retry_fwd;
                 fg_retry.insert("delivery_mode".into(), json!("foreground"));
                 let escalated = self
