@@ -49,6 +49,7 @@ pub mod rpc;
 pub mod scope;
 pub mod stream;
 pub mod supervisor;
+pub mod usage_omitted;
 pub mod workspace;
 
 pub use batcher::{BatcherStats, CoalescedBatch, CoalescedFrameBatcher};
