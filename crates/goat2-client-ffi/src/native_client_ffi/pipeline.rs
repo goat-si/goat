@@ -74,6 +74,7 @@ pub(crate) struct RuntimeState {
     global_min_epoch: u64,
     completed_items: BTreeMap<(String, String, String), (u64, u64)>,
     managed_sockets: BTreeMap<String, (u64, FfiManagedSocketInfo)>,
+    active_attachments: BTreeMap<String, (String, u64)>,
     pub(crate) deferred_supervisor_commands: VecDeque<FfiSupervisorCommand>,
 }
 
@@ -95,8 +96,51 @@ impl RuntimeState {
             global_min_epoch: 0,
             completed_items: BTreeMap::new(),
             managed_sockets: BTreeMap::new(),
+            active_attachments: BTreeMap::new(),
             deferred_supervisor_commands: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn record_active_attachment(
+        &mut self,
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+    ) {
+        if !self.active_attachments.contains_key(&environment_id)
+            && self.active_attachments.len() >= MAX_ENV_EPOCHS
+            && let Some(first_key) = self.active_attachments.keys().next().cloned()
+        {
+            self.active_attachments.remove(&first_key);
+        }
+        self.active_attachments
+            .insert(environment_id, (socket_id, attachment_epoch));
+    }
+
+    pub(crate) fn clear_active_attachment(
+        &mut self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) {
+        if self
+            .active_attachments
+            .get(environment_id)
+            .is_some_and(|(s, e)| s == socket_id && *e == attachment_epoch)
+        {
+            self.active_attachments.remove(environment_id);
+        }
+    }
+
+    pub(crate) fn is_attachment_cached_active(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) -> bool {
+        self.active_attachments
+            .get(environment_id)
+            .is_some_and(|(s, e)| s == socket_id && *e == attachment_epoch)
     }
 
     pub(crate) fn upsert_managed_socket_info(&mut self, info: FfiManagedSocketInfo) {
@@ -704,9 +748,6 @@ pub(crate) struct MegazordInner {
     pub(crate) shutdown_started: AtomicBool,
     /// Set only after both SQLite pools finish closing in `shutdown_internal`.
     pub(crate) shutdown_complete: AtomicBool,
-    /// Serializes sync and offloaded conversation baseline writes so stale offloaded sequences
-    /// can never overwrite a newer synchronous write for the same scope.
-    pub(crate) conv_write_serial: Mutex<()>,
     pub(crate) self_weak: Weak<MegazordInner>,
     pub(crate) db_worker: DbPersistWorker,
     pub(crate) default_include_schema_binary: bool,
@@ -746,7 +787,8 @@ pub(crate) struct MegazordInner {
 impl Drop for MegazordInner {
     fn drop(&mut self) {
         self.cache_writes_enabled.store(false, Ordering::SeqCst);
-        self.db_worker.shutdown();
+        self.db_worker.begin_shutdown();
+        self.db_worker.join_if_idle();
         // Extract any remaining foreign listener before dropping unlocked inside `catch_unwind`
         // so a panicking foreign destructor can never unwind across Rust drop paths.
         let listener = self

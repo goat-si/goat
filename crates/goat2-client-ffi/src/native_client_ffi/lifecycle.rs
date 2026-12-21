@@ -611,8 +611,10 @@ impl MegazordInner {
         self.db_worker.notify_lifecycle_changed();
         // Release `self.lifecycle` BEFORE Pen shutdown, Supervisor transitions, and SQLite close so
         // re-entrant foreign wake/socket/supervisor callbacks can NEVER deadlock!
+        // R1 P2-2: Signal `db_worker.begin_shutdown()` non-blockingly BEFORE `conversation_cache.shutdown()`
+        // interrupts any in-flight SQLite tx, then `join_if_idle()` afterward.
         self.pen.shutdown();
-        self.db_worker.shutdown();
+        self.db_worker.begin_shutdown();
         let _ = self
             .supervisor
             .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Background, now_ms);
@@ -623,6 +625,7 @@ impl MegazordInner {
             .set_active_surface(FfiClientSurface::Background);
 
         let conversations = self.conversation_cache.shutdown();
+        self.db_worker.join_if_idle();
         let shell_store = self.shell_cache.shutdown();
         if self.conversation_cache.open_connection_count() == 0
             && self.conversation_cache.active_transaction_count() == 0

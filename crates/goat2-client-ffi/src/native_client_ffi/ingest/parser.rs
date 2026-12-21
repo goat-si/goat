@@ -3,14 +3,14 @@
 //! Eliminates the redundant double `serde_json::from_str::<Value>` parse (previously once in
 //! `HostRpcClientHandle` and again in `parse_pipeline_frame`) AND eliminates `serde_json::to_string`
 //! re-serialization of `shell_cards`, multipart `inbox` items, and snapshot payloads by borrowing
-//! raw JSON slices directly from the incoming frame via `serde_json::value::RawValue`.
+//! raw JSON slices directly from the incoming frame via `serde_json::value::RawValue` with RFC 8259
+//! last-key-wins semantics.
 
 use std::borrow::Cow;
 
 use goat2_client_core::pipeline::types::{
     InboxPartInfo, ParsedPipelineFrame, ThreadLifecycleEvent,
 };
-use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::error::redact_error_message;
@@ -19,15 +19,15 @@ use crate::rpc_ffi::FfiRpcErrorPayload;
 use super::parser_cards::{
     LogLineFields, decode_log_line_fields, extract_machine_id, format_rfc3339_utc_ms,
     is_json_array, is_json_object, is_non_null, parse_bot_card_raw, parse_log_line_raw,
-    parse_open_requests, parse_thread_card_raw, raw_bool, raw_cow_str, raw_non_empty_str, raw_u32,
-    raw_u64,
+    parse_open_requests, parse_thread_card_raw, raw_bool, raw_cow_str, raw_last_key_wins_struct,
+    raw_non_empty_str, raw_u32, raw_u64,
 };
 
 /// How Step 3 (`HostRpcClientHandle`) should handle a peeked frame without redundantly
 /// DOM-parsing 10 MB snapshot payloads.
 pub(crate) enum RpcPeekRoute<'a> {
     /// Frame carries RPC correlation (`reqId` / `id` / `command_result` / `error` /
-    /// `git_action_progress`): pass full `raw_json` to `HostRpcClientHandle`.
+    /// `git_action_progress` / JSON-RPC `stream.event`): pass full `raw_json` to `HostRpcClientHandle`.
     FullFrame,
     /// Subscription stream frame with an explicit non-null `cursor`: feed only a tiny
     /// `{type, subId, cursor}` header to `HostRpcClientHandle` so cursor tracking stays exact
@@ -42,109 +42,61 @@ pub(crate) enum RpcPeekRoute<'a> {
     Skip,
 }
 
-/// Top-level single-pass borrowed envelope over one host JSON object frame.
-#[derive(Deserialize)]
-pub(crate) struct FrameEnvelope<'a> {
-    #[serde(rename = "type", borrow, default)]
-    pub(crate) frame_type: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) method: Option<&'a RawValue>,
-    #[serde(rename = "reqId", borrow, default)]
-    pub(crate) req_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) id: Option<&'a RawValue>,
-    #[serde(rename = "subId", borrow, default)]
-    pub(crate) sub_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) cursor: Option<&'a RawValue>,
-    #[serde(rename = "threadId", borrow, default)]
-    pub(crate) thread_id: Option<&'a RawValue>,
-    #[serde(rename = "itemId", borrow, default)]
-    pub(crate) item_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) offset: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) text: Option<&'a RawValue>,
-    #[serde(rename = "streamKind", borrow, default)]
-    pub(crate) stream_kind: Option<&'a RawValue>,
-    #[serde(rename = "isFinal", borrow, default)]
-    pub(crate) is_final: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) replace: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) title: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) preview: Option<&'a RawValue>,
-    #[serde(rename = "isRunning", borrow, default)]
-    pub(crate) is_running: Option<&'a RawValue>,
-    #[serde(rename = "needsYou", borrow, default)]
-    pub(crate) needs_you: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) machine: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) line: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) lines: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) epoch: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) fold: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) card: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) cards: Option<&'a RawValue>,
-    #[serde(rename = "clientRequestId", borrow, default)]
-    pub(crate) client_request_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) items: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) part: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) unreadable: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) projects: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) snapshot: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) machines: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) bots: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) entries: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) roster: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) bot: Option<&'a RawValue>,
-    #[serde(rename = "botId", borrow, default)]
-    pub(crate) bot_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) settings: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) seq: Option<&'a RawValue>,
-    #[serde(rename = "runId", borrow, default)]
-    pub(crate) run_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) item: Option<&'a RawValue>,
-    #[serde(rename = "itemType", borrow, default)]
-    pub(crate) item_type: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) outcome: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) status: Option<&'a RawValue>,
-    #[serde(rename = "requestId", borrow, default)]
-    pub(crate) request_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) kind: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) summary: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) error: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) code: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) message: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pub(crate) at: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    /// Top-level single-pass borrowed envelope over one host JSON object frame (RFC 8259
+    /// last-key-wins semantics, matching `serde_json::Value`).
+    pub(crate) struct FrameEnvelope<'a> {
+        pub(crate) frame_type: "type",
+        pub(crate) method: "method",
+        pub(crate) req_id: "reqId",
+        pub(crate) id: "id",
+        pub(crate) sub_id: "subId",
+        pub(crate) cursor: "cursor",
+        pub(crate) thread_id: "threadId",
+        pub(crate) item_id: "itemId",
+        pub(crate) offset: "offset",
+        pub(crate) text: "text",
+        pub(crate) stream_kind: "streamKind",
+        pub(crate) is_final: "isFinal",
+        pub(crate) replace: "replace",
+        pub(crate) title: "title",
+        pub(crate) preview: "preview",
+        pub(crate) is_running: "isRunning",
+        pub(crate) needs_you: "needsYou",
+        pub(crate) machine: "machine",
+        pub(crate) line: "line",
+        pub(crate) lines: "lines",
+        pub(crate) epoch: "epoch",
+        pub(crate) fold: "fold",
+        pub(crate) card: "card",
+        pub(crate) cards: "cards",
+        pub(crate) client_request_id: "clientRequestId",
+        pub(crate) items: "items",
+        pub(crate) part: "part",
+        pub(crate) unreadable: "unreadable",
+        pub(crate) projects: "projects",
+        pub(crate) snapshot: "snapshot",
+        pub(crate) machines: "machines",
+        pub(crate) bots: "bots",
+        pub(crate) entries: "entries",
+        pub(crate) roster: "roster",
+        pub(crate) bot: "bot",
+        pub(crate) bot_id: "botId",
+        pub(crate) settings: "settings",
+        pub(crate) seq: "seq",
+        pub(crate) run_id: "runId",
+        pub(crate) item: "item",
+        pub(crate) item_type: "itemType",
+        pub(crate) outcome: "outcome",
+        pub(crate) status: "status",
+        pub(crate) request_id: "requestId",
+        pub(crate) kind: "kind",
+        pub(crate) summary: "summary",
+        pub(crate) error: "error",
+        pub(crate) code: "code",
+        pub(crate) message: "message",
+        pub(crate) at: "at",
+    }
 }
 
 /// Result of a single-pass top-level JSON peek (stack-allocated, zero heap indirection).
@@ -180,38 +132,33 @@ pub(crate) fn peek_frame_envelope(raw_json: &str) -> PeekResult<'_> {
     }
 }
 
-#[derive(Deserialize)]
-struct RawErrorObj<'a> {
-    #[serde(borrow, default)]
-    code: Option<&'a RawValue>,
-    #[serde(rename = "hostCode", borrow, default)]
-    host_code: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    message: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawErrorObj<'a> {
+        code: "code",
+        host_code: "hostCode",
+        message: "message",
+    }
 }
 
-#[derive(Deserialize)]
-struct RawFold<'a> {
-    #[serde(rename = "activeRunId", borrow, default)]
-    active_run_id: Option<&'a RawValue>,
-    #[serde(rename = "openRequests", borrow, default)]
-    open_requests: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawFold<'a> {
+        active_run_id: "activeRunId",
+        open_requests: "openRequests",
+    }
 }
 
-#[derive(Deserialize)]
-struct RawCardActiveRun<'a> {
-    #[serde(rename = "activeRunId", borrow, default)]
-    active_run_id: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawCardActiveRun<'a> {
+        active_run_id: "activeRunId",
+    }
 }
 
-#[derive(Deserialize)]
-struct RawInboxPart<'a> {
-    #[serde(rename = "snapshotId", borrow, default)]
-    snapshot_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    index: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    last: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawInboxPart<'a> {
+        snapshot_id: "snapshotId",
+        index: "index",
+        last: "last",
+    }
 }
 
 impl<'a> FrameEnvelope<'a> {
@@ -227,7 +174,12 @@ impl<'a> FrameEnvelope<'a> {
             kind.as_deref(),
             Some("command_result" | "error" | "git_action_progress")
         );
-        if is_rpc_type || is_non_null(self.req_id) || is_non_null(self.id) {
+        let is_jsonrpc_stream_event = raw_cow_str(self.method).as_deref() == Some("stream.event");
+        if is_rpc_type
+            || is_jsonrpc_stream_event
+            || is_non_null(self.req_id)
+            || is_non_null(self.id)
+        {
             return RpcPeekRoute::FullFrame;
         }
         if let (Some(type_raw), Some(sub_id_raw), Some(cursor_raw)) =
@@ -398,6 +350,13 @@ impl<'a> FrameEnvelope<'a> {
             }
             "run.started" | "item.completed" | "run.finished" | "request.opened"
             | "request.resolved" | "proposed_plan" => {
+                // Match `goat2_client_core::pipeline::parser::parse_log_line`, which requires
+                // `"type"` (never `"method"`) on top-level lifecycle frames.
+                let Some(explicit_type) = raw_cow_str(self.frame_type) else {
+                    return ParsedPipelineFrame::Other {
+                        frame_type: kind.into_owned(),
+                    };
+                };
                 let Some(thread_id) = raw_non_empty_str(self.thread_id) else {
                     return ParsedPipelineFrame::Other {
                         frame_type: kind.into_owned(),
@@ -405,7 +364,7 @@ impl<'a> FrameEnvelope<'a> {
                 };
                 let machine_node_id = extract_machine_id(self.machine);
                 if let Some(ev) = decode_log_line_fields(
-                    kind.as_ref(),
+                    explicit_type.as_ref(),
                     &LogLineFields {
                         seq: self.seq,
                         run_id: self.run_id,

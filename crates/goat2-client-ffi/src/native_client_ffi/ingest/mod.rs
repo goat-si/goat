@@ -22,7 +22,7 @@ mod streams;
 #[cfg(test)]
 mod tests;
 
-use self::parser::peek_frame_envelope;
+use self::parser::{PeekResult, peek_frame_envelope};
 use self::shell_sync::shell_actions_cover_card;
 
 struct VisibleChunk<'a> {
@@ -82,6 +82,26 @@ impl MegazordInner {
         raw_json: String,
         now_ms: u64,
     ) -> Result<IngestFrameReport, FfiNativeClientError> {
+        let peek = peek_frame_envelope(&raw_json);
+        self.ingest_raw_frame_with_peek(
+            environment_id,
+            socket_id,
+            attachment_epoch,
+            &raw_json,
+            &peek,
+            now_ms,
+        )
+    }
+
+    pub(crate) fn ingest_raw_frame_with_peek(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+        raw_json: &str,
+        peek: &PeekResult<'_>,
+        now_ms: u64,
+    ) -> Result<IngestFrameReport, FfiNativeClientError> {
         self.metrics.inc_rust_internal_event();
 
         // Step 2: Supervisor activity heartbeat (no lock nested).
@@ -91,10 +111,6 @@ impl MegazordInner {
             now_ms,
         );
 
-        // Single-pass `RawValue` envelope peek: replaces the old double `serde_json::Value` DOM
-        // parse across `HostRpcClientHandle` and `parse_pipeline_frame` and avoids `Value::to_string`
-        // re-serialization of card/snapshot payloads.
-        let peek = peek_frame_envelope(&raw_json);
         let peeked_kind = match &peek.envelope {
             Some(env) => env.kind_str().into_owned(),
             None => peek.fallback_kind.to_owned(),
@@ -105,8 +121,8 @@ impl MegazordInner {
             environment_id,
             socket_id,
             attachment_epoch,
-            &raw_json,
-            &peek,
+            raw_json,
+            peek,
         )? {
             return Ok(IngestFrameReport {
                 outcome: early,
@@ -119,7 +135,7 @@ impl MegazordInner {
         // Step 4: Feed legacy/routed stream engine (resync detection & backward compat).
         // Skip cloning `raw_json` on the hot path when no legacy routes are registered.
         if self.engine.has_routes()
-            && let Ok(decision) = self.engine.classify_and_ingest_raw(raw_json.clone())
+            && let Ok(decision) = self.engine.classify_and_ingest_raw(raw_json.to_owned())
             && let Some(resync) = decision.resync_needed
         {
             let mut guard = self.lock_runtime()?;
@@ -131,7 +147,7 @@ impl MegazordInner {
         // Step 5: Decode typed pipeline frame from the already-peeked `RawValue` envelope (zero
         // second full-frame parse) and classify visibility inside pure NativeClientRuntime.
         let parsed = match &peek.envelope {
-            Some(env) => env.decode_pipeline_frame(&raw_json),
+            Some(env) => env.decode_pipeline_frame(raw_json),
             None => ParsedPipelineFrame::Other {
                 frame_type: peek.fallback_kind.to_owned(),
             },

@@ -623,3 +623,308 @@ fn r17b_card_indexes_handle_is_shared_live_and_tracks_ingested_cards() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].thread_id, "thr-2");
 }
+
+#[test]
+fn r17b_r1_card_indexes_preserves_parent_thread_id_and_root_filtering() {
+    use crate::shell_store_ffi::FfiCardQueryFilter;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-lin".into(), "sock-lin".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+
+    handle
+        .ingest_raw_frame(
+            "env-lin".into(),
+            "sock-lin".into(),
+            epoch,
+            json!({
+                "type": "cards",
+                "subId": "s-lin",
+                "cards": [
+                    {"id": "thr-root", "title": "Root", "projectId": "p1", "status": "idle", "updatedAtMs": 500},
+                    {"id": "thr-child-1", "title": "Child ParentRef", "projectId": "p1", "parent": {"threadId": "thr-root"}, "status": "running", "updatedAtMs": 400},
+                    {"id": "thr-child-2", "title": "Child LaunchedBy", "projectId": "p1", "launchedBy": {"threadId": "thr-root", "environmentId": "env-lin"}, "status": "idle", "updatedAtMs": 300}
+                ]
+            })
+            .to_string(),
+            500,
+        )
+        .expect("ingest lineage cards");
+
+    let idx = handle.card_indexes();
+    let roots = idx
+        .query_cards(
+            FfiCardQueryFilter {
+                machine_id: Some("env-lin".into()),
+                root_only: Some(true),
+                ..FfiCardQueryFilter::default()
+            },
+            None,
+            50,
+        )
+        .expect("query roots");
+    assert_eq!(roots.cards.len(), 1, "only thr-root must match root_only");
+    assert_eq!(roots.cards[0].thread_id, "thr-root");
+    assert!(roots.cards[0].is_root);
+
+    let children = idx
+        .query_cards(
+            FfiCardQueryFilter {
+                machine_id: Some("env-lin".into()),
+                parent_thread_id: Some("thr-root".into()),
+                ..FfiCardQueryFilter::default()
+            },
+            None,
+            50,
+        )
+        .expect("query children");
+    assert_eq!(
+        children.cards.len(),
+        2,
+        "both parent and launchedBy children must match parent_thread_id"
+    );
+    assert!(children.cards.iter().all(|c| !c.is_root));
+}
+
+#[test]
+fn r17b_r1_sync_dedups_duplicate_ids_keeping_newest_and_rejects_mismatched_env() {
+    use crate::cache_shell_ffi::FfiShellCard;
+    use crate::native_client_ffi::pipeline::MegazordInner;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-dup".into(), "sock-dup".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+
+    // 2,050 unique cards + duplicate `"thr-dup"` where an OLDER card arrives AFTER a NEWER card.
+    let mut cards: Vec<serde_json::Value> = (0..2_050u64)
+        .map(|i| {
+            json!({
+                "id": format!("thr-u-{i:04}"),
+                "title": format!("U {i}"),
+                "status": "idle",
+                "updatedAtMs": 1_000 + i
+            })
+        })
+        .collect();
+    cards.push(json!({
+        "id": "thr-dup",
+        "title": "Newest Duplicate",
+        "status": "running",
+        "updatedAtMs": 99_999
+    }));
+    cards.push(json!({
+        "id": "thr-dup",
+        "title": "Older Duplicate Should Lose",
+        "status": "idle",
+        "updatedAtMs": 500
+    }));
+
+    handle
+        .ingest_raw_frame(
+            "env-dup".into(),
+            "sock-dup".into(),
+            epoch,
+            json!({
+                "type": "cards",
+                "subId": "s-dup",
+                "cards": cards
+            })
+            .to_string(),
+            200,
+        )
+        .expect("ingest dup snapshot");
+
+    let _ = handle.shell_cards_summary().expect("drain");
+    let shell_gen = handle.shell_cache().generation();
+    let stored = handle
+        .shell_cache()
+        .cards_get(
+            shell_gen,
+            CacheReadClass::Required,
+            "env-dup".into(),
+            "thr-dup".into(),
+        )
+        .expect("get dup")
+        .expect("dup present");
+    assert_eq!(stored.title, "Newest Duplicate");
+    assert_eq!(stored.sort_ts_ms, 99_999);
+
+    // Validation check: mismatched `environment_id` inside >2,000 batch must be rejected cleanly.
+    let dir_val = tempfile::tempdir().expect("tempdir val");
+    let conv = dir_val.path().join("val.sqlite");
+    let inner = MegazordInner::new(default_native_client_config(
+        conv.to_string_lossy().into_owned(),
+    ))
+    .expect("inner");
+    let mut bad_batch: Vec<FfiShellCard> = (0..2_005u64)
+        .map(|i| FfiShellCard {
+            environment_id: "env-a".into(),
+            thread_id: format!("t-{i}"),
+            kind: "thread".into(),
+            title: "ok".into(),
+            subtitle: String::new(),
+            project_id: String::new(),
+            status: "idle".into(),
+            owned: true,
+            unread_count: 0,
+            sort_ts_ms: 100,
+            json_blob: "{}".into(),
+        })
+        .collect();
+    bad_batch[1_500].environment_id = "env-wrong".into();
+    let g = inner.shell_cache.generation();
+    inner.sync_environment_cards_chunked(g, "env-a", &Some("thread".into()), bad_batch);
+    let counts = inner
+        .shell_cache
+        .cards_counts(
+            g,
+            CacheReadClass::Required,
+            FfiShellCardCountFilter {
+                environment_id: None,
+                kind: None,
+                owned_only: false,
+            },
+        )
+        .expect("counts");
+    assert_eq!(
+        counts.total, 0,
+        "mismatched environment_id batch must be rejected without partial writes"
+    );
+}
+
+#[test]
+fn r17b_r1_single_pass_parser_accepts_duplicate_json_keys_last_key_wins() {
+    use crate::native_client_ffi::FfiNativeClientChange;
+    use crate::rpc_ffi::FfiRpcRequestSpec;
+    use goat2_client_core::pipeline::parse_pipeline_frame;
+
+    use super::parser::parse_pipeline_frame_single_pass;
+
+    // 1. Pipeline frame parity with duplicate known keys (last key wins, matching serde_json::Value).
+    let dup_text = r#"{"type":"other","type":"text_append","threadId":"old","threadId":"t-win","itemId":"i1","offset":0,"text":"first","text":"winner"}"#;
+    assert_eq!(
+        parse_pipeline_frame_single_pass(dup_text),
+        parse_pipeline_frame(dup_text)
+    );
+    let dup_card = r#"{"type":"card_changed","card":{"id":"c1","title":"old","title":"new-title","status":"idle","status":"running"}}"#;
+    let parsed_card = parse_pipeline_frame_single_pass(dup_card);
+    match parsed_card {
+        goat2_client_core::pipeline::types::ParsedPipelineFrame::CardsChanged { cards } => {
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].title, "new-title");
+            assert_eq!(cards[0].status, "running");
+        }
+        other => panic!("expected CardsChanged, got {other:?}"),
+    }
+
+    // 2. Duplicate-key RPC response MUST still route into HostRpcClientHandle and settle!
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-r".into(), "sock-r".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+    let out = handle
+        .send_rpc_request(
+            FfiRpcRequestSpec {
+                environment_id: "env-r".into(),
+                method: "read_page".into(),
+                params_json: "{}".into(),
+                timeout_ms: Some(5_000),
+            },
+            "sock-r".into(),
+            epoch,
+            None,
+            false,
+            110,
+        )
+        .expect("send rpc");
+    let req_id = out.request_id.expect("req_id");
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    let dup_rpc = format!(
+        r#"{{"type":"command_result","reqId":"stale","reqId":"{req_id}","ok":false,"ok":true,"value":{{"items":[]}}}}"#
+    );
+    handle
+        .ingest_raw_frame("env-r".into(), "sock-r".into(), epoch, dup_rpc, 120)
+        .expect("ingest dup rpc");
+    let batch = handle.drain_changes(0).expect("drain");
+    assert!(
+        batch.changes.iter().any(|c| matches!(
+            c,
+            FfiNativeClientChange::RpcResponseReceived { request_id, ok: true, .. }
+                if request_id == &req_id
+        )),
+        "duplicate-key command_result must settle RPC request cleanly: {batch:?}"
+    );
+}
+
+#[test]
+fn r17b_r1_failed_dirty_upsert_never_resurrects_card_removed_in_newer_epoch() {
+    use crate::cache_shell_ffi::FfiShellCard;
+    use crate::native_client_ffi::pipeline::MegazordInner;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv = dir.path().join("resurrect.sqlite");
+    let mut cfg = default_native_client_config(conv.to_string_lossy().into_owned());
+    cfg.shell_cache.busy_timeout_ms = 20;
+    let inner = MegazordInner::new(cfg).expect("inner");
+
+    // Seed shell-store.sqlite so the file exists, then pause writes (`will_resign_active`) while
+    // keeping `cache_writes_enabled = true` to deterministically fail `cards_upsert` (Paused)
+    // after `shell_flush_epoch` advances via `card_removed`!
+    let shell_gen = inner.shell_cache.generation();
+    let card = FfiShellCard {
+        environment_id: "env-res".into(),
+        thread_id: "thr-dead".into(),
+        kind: "thread".into(),
+        title: "Soon Deleted".into(),
+        subtitle: String::new(),
+        project_id: "default".into(),
+        status: "running".into(),
+        owned: true,
+        unread_count: 0,
+        sort_ts_ms: 100,
+        json_blob: r#"{"totalUtf16Len":1}"#.into(),
+    };
+    let _ = inner
+        .shell_cache
+        .cards_upsert(
+            shell_gen,
+            crate::cache::CacheWriteClass::Essential,
+            vec![card.clone()],
+        )
+        .expect("seed card");
+
+    // Pause shell_cache so `CacheWriteClass::Optional` upsert returns `Err(Paused)`, and put
+    // `thr-dead` in `dirty_shell_cards` at epoch 0 while bumping `shell_flush_epoch` to 1
+    // (simulating a concurrent `card_removed` advancing the epoch while flush runs!).
+    let resign_prep = inner.shell_cache.begin_resign();
+    let _ = inner.shell_cache.finish_resign(resign_prep);
+    {
+        let mut guard = inner.lock_runtime().expect("runtime");
+        guard.insert_dirty_shell_card_with_epoch(("env-res".into(), "thr-dead".into()), 0, card);
+        guard.shell_flush_epoch = 1;
+    }
+
+    // Flush for max_epoch=Some(0): `cards_upsert` fails (Paused), and MUST drop the epoch-0 card
+    // instead of re-queueing it because `shell_flush_epoch (1) > 0`!
+    let _ = inner
+        .flush_dirty_shell_cards_for_epoch_locked(Some(0))
+        .expect("flush epoch 0");
+
+    let remaining = {
+        let guard = inner.lock_runtime().expect("runtime");
+        guard.dirty_shell_cards.len()
+    };
+    assert_eq!(
+        remaining, 0,
+        "failed dirty upsert from superseded epoch 0 must NOT re-queue into dirty_shell_cards"
+    );
+}

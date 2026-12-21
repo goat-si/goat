@@ -141,7 +141,6 @@ impl MegazordInner {
             lifecycle_epoch: AtomicU64::new(0),
             shutdown_started: AtomicBool::new(false),
             shutdown_complete: AtomicBool::new(false),
-            conv_write_serial: Mutex::new(()),
             self_weak: Weak::clone(weak),
             db_worker: DbPersistWorker::new(),
             default_include_schema_binary,
@@ -394,6 +393,55 @@ impl MegazordInner {
         })
     }
 
+    pub(crate) fn attach_socket_prepare<F>(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        now_ms: u64,
+        build_managed_info: F,
+    ) -> Result<(FfiRpcAttachOutcome, Option<PendingWake>), FfiNativeClientError>
+    where
+        F: FnOnce(u64) -> FfiManagedSocketInfo,
+    {
+        let _ = self.supervisor.on_socket_connected(
+            environment_id.to_owned(),
+            socket_id.to_owned(),
+            None,
+            now_ms,
+        );
+        let outcome = self
+            .rpc
+            .attach_socket(environment_id.to_owned(), socket_id.to_owned())
+            .map_err(|e| FfiNativeClientError::SubsystemFailed {
+                subsystem: "rpc".into(),
+                reason: e.to_string(),
+            })?;
+        let _ = self.composer_outbox.on_socket_reconnected(
+            environment_id.to_owned(),
+            outcome.attachment_epoch,
+            now_ms,
+        );
+        let managed_info = build_managed_info(outcome.attachment_epoch);
+        let wake = {
+            let mut guard = self.lock_runtime()?;
+            guard.record_active_attachment(
+                environment_id.to_owned(),
+                socket_id.to_owned(),
+                outcome.attachment_epoch,
+            );
+            guard.upsert_managed_socket_info(managed_info);
+            guard.runtime.push_socket_state(
+                environment_id.to_owned(),
+                socket_id.to_owned(),
+                true,
+                outcome.attachment_epoch,
+                None,
+            );
+            guard.take_wake()
+        };
+        Ok((outcome, wake))
+    }
+
     pub(crate) fn attach_socket_internal(
         &self,
         environment_id: &str,
@@ -420,6 +468,11 @@ impl MegazordInner {
         );
         let wake = {
             let mut guard = self.lock_runtime()?;
+            guard.record_active_attachment(
+                environment_id.to_owned(),
+                socket_id.to_owned(),
+                outcome.attachment_epoch,
+            );
             guard.runtime.push_socket_state(
                 environment_id.to_owned(),
                 socket_id.to_owned(),
@@ -470,6 +523,7 @@ impl MegazordInner {
         let fence = self.next_stream_epoch();
         {
             let mut guard = self.lock_runtime()?;
+            guard.clear_active_attachment(environment_id, socket_id, attachment_epoch);
             guard.advance_env_epoch(environment_id, fence);
             guard.runtime.clear_environment_run_state(environment_id);
         }

@@ -184,13 +184,20 @@ impl InternalPenSocketBridge {
         text: String,
     ) {
         let now_ms = self.current_ts_ms();
+        let epoch = self.attachment_epoch.load(Ordering::SeqCst);
 
-        // Inline Rust keepalive `ping` -> `pong` reply without bouncing across FFI.
+        // R1 P2-1: Peek ONCE per inbound frame — reuse the peeked envelope for both inline
+        // `ping` -> `pong` handling AND `ingest_raw_frame_with_peek` (never double-peek frames
+        // mentioning `"ping"`), and enforce stale-socket fencing on `ping` replies too.
+        let peek = peek_frame_envelope(&text);
         if self.auto_reply_ping
-            && text.contains("\"ping\"")
-            && let Some(env) = peek_frame_envelope(&text).envelope
+            && let Some(env) = peek.envelope.as_ref()
             && let Some(pong_json) = env.build_pong_reply(now_ms)
         {
+            if !inner.is_rpc_attachment_active(&self.environment_id, &socket_id, epoch) {
+                inner.metrics.inc_offscreen_suppressed();
+                return;
+            }
             inner.metrics.inc_rust_internal_event();
             let _ = inner.supervisor.on_socket_activity(
                 self.environment_id.clone(),
@@ -201,20 +208,12 @@ impl InternalPenSocketBridge {
             return;
         }
 
-        let epoch = self.attachment_epoch.load(Ordering::SeqCst);
-        let need_raw_for_passthrough = self.listener.is_some()
-            && !matches!(self.passthrough_mode, FfiManagedPassthroughMode::None);
-        let raw_copy = if need_raw_for_passthrough {
-            Some(text.clone())
-        } else {
-            None
-        };
-
-        let Ok(report) = inner.ingest_raw_frame_with_report(
+        let Ok(report) = inner.ingest_raw_frame_with_peek(
             &self.environment_id,
             &socket_id,
             epoch,
-            text,
+            &text,
+            &peek,
             now_ms,
         ) else {
             return;
@@ -229,14 +228,14 @@ impl InternalPenSocketBridge {
             FfiManagedPassthroughMode::UnhandledOnly => !report.handled_by_rust,
             FfiManagedPassthroughMode::AllNonPing => true,
         };
-        if should_forward && let (Some(listener), Some(raw_json)) = (&self.listener, raw_copy) {
+        if should_forward && let Some(ref listener) = self.listener {
             let frame = FfiManagedPassthroughFrame {
                 environment_id: self.environment_id.clone(),
                 socket_id,
                 generation,
                 attachment_epoch: epoch,
                 frame_type: report.frame_type,
-                raw_json,
+                raw_json: text,
             };
             let listener = Arc::clone(listener);
             let ok = matches!(
@@ -278,25 +277,29 @@ impl PenSocketListener for InternalPenSocketBridge {
                 .pen
                 .offer_zstd_for_socket(&socket_id, req_id, self.include_schema_binary);
         }
+        // R1 P1-4: Record `self.attachment_epoch` and `managed_socket_info` BEFORE delivering the
+        // `SocketStateChanged { connected: true }` wake so a wake listener calling
+        // `managed_socket_info(socket_id)` or closing re-entrantly always sees live open state!
         let now_ms = self.current_ts_ms();
-        match inner.attach_socket_internal(&self.environment_id, &socket_id, now_ms) {
-            Ok(outcome) => {
-                self.attachment_epoch
-                    .store(outcome.attachment_epoch, Ordering::SeqCst);
-                if let Ok(mut guard) = inner.lock_runtime() {
-                    guard.upsert_managed_socket_info(FfiManagedSocketInfo {
-                        environment_id: self.environment_id.clone(),
-                        socket_id: socket_id.clone(),
-                        generation,
-                        attachment_epoch: outcome.attachment_epoch,
-                        connected: true,
-                        path,
-                        close_code: None,
-                        close_reason: None,
-                        clean: None,
-                        refusal_reason: None,
-                        error: None,
-                    });
+        match inner.attach_socket_prepare(&self.environment_id, &socket_id, now_ms, |epoch| {
+            self.attachment_epoch.store(epoch, Ordering::SeqCst);
+            FfiManagedSocketInfo {
+                environment_id: self.environment_id.clone(),
+                socket_id: socket_id.clone(),
+                generation,
+                attachment_epoch: epoch,
+                connected: true,
+                path,
+                close_code: None,
+                close_reason: None,
+                clean: None,
+                refusal_reason: None,
+                error: None,
+            }
+        }) {
+            Ok((outcome, pending_wake)) => {
+                if let Some(pending) = pending_wake {
+                    let _ = inner.deliver_wake(pending);
                 }
                 if let Some(ref listener) = self.listener {
                     let event = FfiManagedSocketOpenEvent {

@@ -1,13 +1,67 @@
-//! Low-level `RawValue` primitives, RFC 3339 time helpers, and zero-re-serialization card & log
-//! decoders backing [`super::parser`].
+//! Low-level `RawValue` primitives, RFC 8259 last-key-wins borrowed struct macro, RFC 3339 time
+//! helpers, and zero-re-serialization card & log decoders backing [`super::parser`].
 
 use std::borrow::Cow;
 
 use goat2_client_core::pipeline::types::{
     MAX_SHELL_CARD_JSON_BYTES, ParsedShellCard, ThreadLifecycleEvent,
 };
-use serde::Deserialize;
 use serde_json::value::RawValue;
+
+/// Declare a borrowed single-pass `RawValue` struct whose `Deserialize` implementation uses a
+/// lightweight `MapAccess` visitor with RFC 8259 **last-key-wins** semantics (matching
+/// `serde_json::Value` and `goat2_client_core::pipeline::parse_pipeline_frame`, never rejecting
+/// duplicate keys as `invalid_json`).
+macro_rules! raw_last_key_wins_struct {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident<'a> {
+            $( $field_vis:vis $field:ident : $json_key:literal ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Default)]
+        $vis struct $name<'a> {
+            $( $field_vis $field: Option<&'a serde_json::value::RawValue>, )+
+        }
+
+        impl<'de: 'a, 'a> serde::Deserialize<'de> for $name<'a> {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct MapVisitor<'a>(std::marker::PhantomData<&'a ()>);
+
+                impl<'de: 'a, 'a> serde::de::Visitor<'de> for MapVisitor<'a> {
+                    type Value = $name<'a>;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a JSON object")
+                    }
+
+                    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::MapAccess<'de>,
+                    {
+                        let mut out = $name::default();
+                        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                            let val = map.next_value::<&'de serde_json::value::RawValue>()?;
+                            match key.as_ref() {
+                                $( $json_key => out.$field = Some(val), )+
+                                _ => {}
+                            }
+                        }
+                        Ok(out)
+                    }
+                }
+
+                deserializer.deserialize_map(MapVisitor(std::marker::PhantomData))
+            }
+        }
+    };
+}
+
+pub(super) use raw_last_key_wins_struct;
 
 pub(super) fn is_non_null(raw: Option<&RawValue>) -> bool {
     raw.is_some_and(|r| r.get().trim() != "null")
@@ -56,14 +110,12 @@ pub(super) fn raw_u32(raw: Option<&RawValue>) -> Option<u32> {
     raw_u64(raw).and_then(|v| u32::try_from(v).ok())
 }
 
-#[derive(Deserialize)]
-struct RawMachineObj<'a> {
-    #[serde(rename = "nodeId", borrow, default)]
-    node_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    id: Option<&'a RawValue>,
-    #[serde(rename = "environmentId", borrow, default)]
-    environment_id: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawMachineObj<'a> {
+        node_id: "nodeId",
+        id: "id",
+        environment_id: "environmentId",
+    }
 }
 
 pub(super) fn extract_machine_id(raw: Option<&RawValue>) -> Option<String> {
@@ -206,58 +258,34 @@ fn parse_rfc3339_ms(input: &str) -> Option<i64> {
     secs.checked_mul(1_000)?.checked_add(millis)
 }
 
-#[derive(Deserialize)]
-struct RawThreadCard<'a> {
-    #[serde(borrow, default)]
-    id: Option<&'a RawValue>,
-    #[serde(rename = "threadId", borrow, default)]
-    thread_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    machine: Option<&'a RawValue>,
-    #[serde(rename = "environmentId", borrow, default)]
-    environment_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    title: Option<&'a RawValue>,
-    #[serde(rename = "latestAnswerExcerpt", borrow, default)]
-    latest_answer_excerpt: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    preview: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    subtitle: Option<&'a RawValue>,
-    #[serde(rename = "projectId", borrow, default)]
-    project_id: Option<&'a RawValue>,
-    #[serde(rename = "archivedAt", borrow, default)]
-    archived_at: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    archived: Option<&'a RawValue>,
-    #[serde(rename = "needsYou", borrow, default)]
-    needs_you: Option<&'a RawValue>,
-    #[serde(rename = "openAsks", borrow, default)]
-    open_asks: Option<&'a RawValue>,
-    #[serde(rename = "openResends", borrow, default)]
-    open_resends: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    unread: Option<&'a RawValue>,
-    #[serde(rename = "unreadCount", borrow, default)]
-    unread_count: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    status: Option<&'a RawValue>,
-    #[serde(rename = "activeRunId", borrow, default)]
-    active_run_id: Option<&'a RawValue>,
-    #[serde(rename = "isRunning", borrow, default)]
-    is_running: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    owned: Option<&'a RawValue>,
-    #[serde(rename = "updatedAtMs", borrow, default)]
-    updated_at_ms: Option<&'a RawValue>,
-    #[serde(rename = "sortTsMs", borrow, default)]
-    sort_ts_ms: Option<&'a RawValue>,
-    #[serde(rename = "lastActivityAtMs", borrow, default)]
-    last_activity_at_ms: Option<&'a RawValue>,
-    #[serde(rename = "lastActivityAt", borrow, default)]
-    last_activity_at: Option<&'a RawValue>,
-    #[serde(rename = "updatedAt", borrow, default)]
-    updated_at: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawThreadCard<'a> {
+        id: "id",
+        thread_id: "threadId",
+        machine: "machine",
+        environment_id: "environmentId",
+        title: "title",
+        latest_answer_excerpt: "latestAnswerExcerpt",
+        preview: "preview",
+        subtitle: "subtitle",
+        project_id: "projectId",
+        archived_at: "archivedAt",
+        archived: "archived",
+        needs_you: "needsYou",
+        open_asks: "openAsks",
+        open_resends: "openResends",
+        unread: "unread",
+        unread_count: "unreadCount",
+        status: "status",
+        active_run_id: "activeRunId",
+        is_running: "isRunning",
+        owned: "owned",
+        updated_at_ms: "updatedAtMs",
+        sort_ts_ms: "sortTsMs",
+        last_activity_at_ms: "lastActivityAtMs",
+        last_activity_at: "lastActivityAt",
+        updated_at: "updatedAt",
+    }
 }
 
 pub(super) fn parse_thread_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
@@ -355,40 +383,25 @@ pub(super) fn parse_thread_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
     })
 }
 
-#[derive(Deserialize)]
-struct RawBotCard<'a> {
-    #[serde(rename = "botId", borrow, default)]
-    bot_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    machine: Option<&'a RawValue>,
-    #[serde(rename = "environmentId", borrow, default)]
-    environment_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    name: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    title: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    purpose: Option<&'a RawValue>,
-    #[serde(rename = "roleSummary", borrow, default)]
-    role_summary: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    subtitle: Option<&'a RawValue>,
-    #[serde(rename = "archivedAt", borrow, default)]
-    archived_at: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    archived: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    pinned: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    status: Option<&'a RawValue>,
-    #[serde(rename = "unreadCount", borrow, default)]
-    unread_count: Option<&'a RawValue>,
-    #[serde(rename = "updatedAtMs", borrow, default)]
-    updated_at_ms: Option<&'a RawValue>,
-    #[serde(rename = "updatedAt", borrow, default)]
-    updated_at: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawBotCard<'a> {
+        bot_id: "botId",
+        id: "id",
+        machine: "machine",
+        environment_id: "environmentId",
+        name: "name",
+        title: "title",
+        purpose: "purpose",
+        role_summary: "roleSummary",
+        subtitle: "subtitle",
+        archived_at: "archivedAt",
+        archived: "archived",
+        pinned: "pinned",
+        status: "status",
+        unread_count: "unreadCount",
+        updated_at_ms: "updatedAtMs",
+        updated_at: "updatedAt",
+    }
 }
 
 pub(super) fn parse_bot_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
@@ -459,40 +472,28 @@ pub(super) fn parse_bot_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
     })
 }
 
-#[derive(Deserialize)]
-struct RawItemRef<'a> {
-    #[serde(borrow, default)]
-    id: Option<&'a RawValue>,
-    #[serde(rename = "type", borrow, default)]
-    item_type: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawItemRef<'a> {
+        id: "id",
+        item_type: "type",
+    }
 }
 
-#[derive(Deserialize)]
-struct RawLogLine<'a> {
-    #[serde(rename = "type", borrow, default)]
-    line_type: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    seq: Option<&'a RawValue>,
-    #[serde(rename = "runId", borrow, default)]
-    run_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    item: Option<&'a RawValue>,
-    #[serde(rename = "itemId", borrow, default)]
-    item_id: Option<&'a RawValue>,
-    #[serde(rename = "itemType", borrow, default)]
-    item_type: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    outcome: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    status: Option<&'a RawValue>,
-    #[serde(rename = "requestId", borrow, default)]
-    request_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    kind: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    summary: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawLogLine<'a> {
+        line_type: "type",
+        seq: "seq",
+        run_id: "runId",
+        item: "item",
+        item_id: "itemId",
+        item_type: "itemType",
+        id: "id",
+        outcome: "outcome",
+        status: "status",
+        request_id: "requestId",
+        kind: "kind",
+        summary: "summary",
+    }
 }
 
 pub(super) struct LogLineFields<'a> {
@@ -603,12 +604,11 @@ pub(super) fn parse_log_line_raw(raw: &RawValue) -> Option<ThreadLifecycleEvent>
     )
 }
 
-#[derive(Deserialize)]
-struct RawOpenReqObj<'a> {
-    #[serde(rename = "requestId", borrow, default)]
-    request_id: Option<&'a RawValue>,
-    #[serde(borrow, default)]
-    id: Option<&'a RawValue>,
+raw_last_key_wins_struct! {
+    struct RawOpenReqObj<'a> {
+        request_id: "requestId",
+        id: "id",
+    }
 }
 
 pub(super) fn parse_open_requests(raw: Option<&RawValue>) -> (Option<bool>, Vec<String>) {
@@ -648,4 +648,67 @@ pub(super) fn parse_open_requests(raw: Option<&RawValue>) -> (Option<bool>, Vec<
         return (Some(!map.is_empty()), ids);
     }
     (None, Vec::new())
+}
+
+raw_last_key_wins_struct! {
+    struct RawThreadRef<'a> {
+        thread_id: "threadId",
+        environment_id: "environmentId",
+    }
+}
+
+raw_last_key_wins_struct! {
+    struct RawCardLineage<'a> {
+        parent_thread_id: "parentThreadId",
+        parent: "parent",
+        launched_by: "launchedBy",
+        forked_from: "forkedFrom",
+    }
+}
+
+/// Extract `(parent_thread_id, launcher_key)` from a thread card's raw JSON blob for live
+/// [`crate::indexes::CardIndexes`] root/child filtering without constructing a `serde_json::Value`.
+pub(super) fn extract_card_lineage(json_blob: &str) -> (Option<String>, Option<String>) {
+    if !json_blob.trim_start().starts_with('{') {
+        return (None, None);
+    }
+    let Ok(lineage) = serde_json::from_str::<RawCardLineage<'_>>(json_blob) else {
+        return (None, None);
+    };
+
+    let extract_ref_thread = |raw: Option<&RawValue>| -> Option<(String, Option<String>)> {
+        let r = raw?;
+        let s = r.get().trim_start();
+        if s.starts_with('"') {
+            return raw_non_empty_str(Some(r)).map(|id| (id, None));
+        }
+        if s.starts_with('{')
+            && let Ok(obj) = serde_json::from_str::<RawThreadRef<'_>>(r.get())
+        {
+            return raw_non_empty_str(obj.thread_id)
+                .map(|id| (id, raw_non_empty_str(obj.environment_id)));
+        }
+        None
+    };
+
+    let launched = extract_ref_thread(lineage.launched_by);
+    let parent_ref = extract_ref_thread(lineage.parent);
+    let forked_ref = extract_ref_thread(lineage.forked_from);
+
+    let parent_thread_id = raw_non_empty_str(lineage.parent_thread_id)
+        .or_else(|| parent_ref.as_ref().map(|(id, _)| id.clone()))
+        .or_else(|| launched.as_ref().map(|(id, _)| id.clone()))
+        .or_else(|| forked_ref.as_ref().map(|(id, _)| id.clone()));
+
+    let launcher_key = launched
+        .map(|(tid, env)| {
+            if let Some(env_id) = env {
+                format!("{env_id}:{tid}")
+            } else {
+                crate::indexes::child_list_key(tid)
+            }
+        })
+        .or_else(|| parent_thread_id.clone());
+
+    (parent_thread_id, launcher_key)
 }

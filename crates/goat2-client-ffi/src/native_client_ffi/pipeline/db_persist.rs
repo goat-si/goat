@@ -38,11 +38,20 @@ impl DbPersistWorker {
         }
         let shared = Arc::clone(&self.shared);
         let weak = Weak::clone(inner_weak);
-        if let Ok(handle) = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("goat-db-writer".into())
             .spawn(move || db_persist_worker_loop(shared, weak))
         {
-            *guard = Some(handle);
+            Ok(handle) => {
+                *guard = Some(handle);
+            }
+            Err(_) => {
+                // R1 P2-4: Never leave orphaned baselines behind if OS thread spawn fails so
+                // `wait_drained_until_while` does not stall until `flush_deadline`.
+                let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+                q.baselines.clear();
+                self.shared.idle_cv.notify_all();
+            }
         }
     }
 
@@ -152,13 +161,25 @@ impl DbPersistWorker {
         }
     }
 
-    pub(crate) fn shutdown(&self) {
-        {
-            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.shutdown = true;
-            q.baselines.clear();
-            self.shared.work_cv.notify_all();
-            self.shared.idle_cv.notify_all();
+    /// Phase 1 of shutdown (non-blocking): mark the worker shut down and discard queued optional
+    /// baselines BEFORE `conversation_cache.shutdown()` interrupts any in-flight SQLite tx (`P2-2`).
+    pub(crate) fn begin_shutdown(&self) {
+        let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.shutdown = true;
+        q.baselines.clear();
+        self.shared.work_cv.notify_all();
+        self.shared.idle_cv.notify_all();
+    }
+
+    /// Phase 2 of shutdown: join the worker thread only when it has been signalled to shut down
+    /// and is idle, never stalling unboundedly behind an external SQLite lock (`P2-2`).
+    pub(crate) fn join_if_idle(&self) {
+        let idle_and_shutting_down = {
+            let q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.shutdown && !q.in_flight
+        };
+        if !idle_and_shutting_down {
+            return;
         }
         let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(h) = handle
@@ -204,10 +225,6 @@ fn db_persist_worker_loop(shared: Arc<DbPersistShared>, inner_weak: Weak<Megazor
                 return;
             }
             let (scope, submitted_gen, seq, payload) = next_job;
-            let _serial = inner
-                .conv_write_serial
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
             let stale = {
                 let q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
                 q.committed_seq(&scope)

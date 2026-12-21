@@ -1,7 +1,7 @@
 //! Shell-store persistence, chunked `> 2,000` environment card sync, live `CardIndexes`
 //! projection, and always-async dirty shell-card flushing for [`MegazordInner`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 use std::sync::atomic::Ordering;
 
@@ -17,6 +17,7 @@ use crate::shell_store_ffi::{FfiCacheShellCardKey, FfiCardQueryFilter, FfiShellC
 
 use super::super::pipeline::MegazordInner;
 use super::super::types::FfiNativeClientError;
+use super::parser_cards::extract_card_lineage;
 
 /// Bounded safety ceiling for a single `SyncEnvironmentCards` snapshot (`>= 50_000` so real
 /// 21-host fleets streaming `9,630+` cards never truncate while defending against runaway payloads).
@@ -26,6 +27,28 @@ const CARD_INDEX_PAGE_LIMIT: u32 = 256;
 const PRIORITY_FLAG_NEEDS_YOU: u32 = 1 << 0;
 const PRIORITY_FLAG_RUNNING: u32 = 1 << 1;
 const PRIORITY_FLAG_UNREAD: u32 = 1 << 2;
+
+/// Drop guard ensuring `RuntimeState::dirty_flush_enqueued` can never stay latched `true` if a
+/// queued flush closure is evicted (`pop_front`) or dropped on shutdown before running (`P2-4`).
+struct DirtyFlushDropGuard {
+    weak: Weak<MegazordInner>,
+    max_epoch: u64,
+    completed: bool,
+}
+
+impl Drop for DirtyFlushDropGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        if let Some(inner) = self.weak.upgrade()
+            && let Ok(mut guard) = inner.lock_runtime()
+            && guard.shell_flush_epoch == self.max_epoch
+        {
+            guard.dirty_flush_enqueued = false;
+        }
+    }
+}
 
 pub(super) fn shell_actions_cover_card(
     actions: &[ShellPersistAction],
@@ -120,6 +143,8 @@ fn parsed_card_to_index_record(
     if card.unread_count > 0 {
         priority_flags |= PRIORITY_FLAG_UNREAD;
     }
+    let (parent_thread_id, launcher_key) = extract_card_lineage(&card.json_blob);
+    let is_root = parent_thread_id.is_none();
     FfiShellCardRecord {
         machine_id: card
             .environment_id
@@ -127,7 +152,7 @@ fn parsed_card_to_index_record(
             .unwrap_or_else(|| fallback_env.to_owned()),
         thread_id: card.thread_id.clone(),
         project_id: card.project_id.clone(),
-        parent_thread_id: None,
+        parent_thread_id,
         title: card.title.clone(),
         status: card.status.clone(),
         running: card.is_running,
@@ -136,10 +161,69 @@ fn parsed_card_to_index_record(
         updated_at_ms: card.sort_ts_ms.unwrap_or(fallback_ts_ms),
         card_seq: 0,
         payload: card.json_blob.as_bytes().to_vec(),
-        launcher_key: None,
-        is_root: true,
+        launcher_key,
+        is_root,
         priority_flags,
     }
+}
+
+/// Deduplicate cards by `thread_id` keeping the winner with highest `(sort_ts_ms, arrival_index)`
+/// so duplicate IDs never waste slots of `MAX_SYNC_ENVIRONMENT_CARDS` or let an older duplicate
+/// overwrite a newer card during forward chunked upsert (`P1-3`).
+fn dedup_and_bound_ffi_cards(cards: Vec<FfiShellCard>) -> Vec<FfiShellCard> {
+    let mut best_by_id: HashMap<String, (usize, FfiShellCard)> =
+        HashMap::with_capacity(cards.len());
+    for (idx, card) in cards.into_iter().enumerate() {
+        match best_by_id.get_mut(&card.thread_id) {
+            Some((prev_idx, prev_card)) => {
+                if card.sort_ts_ms >= prev_card.sort_ts_ms {
+                    *prev_idx = idx;
+                    *prev_card = card;
+                }
+            }
+            None => {
+                best_by_id.insert(card.thread_id.clone(), (idx, card));
+            }
+        }
+    }
+    let mut out: Vec<FfiShellCard> = best_by_id.into_values().map(|(_, c)| c).collect();
+    if out.len() > MAX_SYNC_ENVIRONMENT_CARDS {
+        out.sort_by(|a, b| {
+            b.sort_ts_ms
+                .cmp(&a.sort_ts_ms)
+                .then_with(|| b.thread_id.cmp(&a.thread_id))
+        });
+        out.truncate(MAX_SYNC_ENVIRONMENT_CARDS);
+    }
+    out
+}
+
+fn dedup_and_bound_index_records(records: Vec<FfiShellCardRecord>) -> Vec<FfiShellCardRecord> {
+    let mut best_by_id: HashMap<String, (usize, FfiShellCardRecord)> =
+        HashMap::with_capacity(records.len());
+    for (idx, rec) in records.into_iter().enumerate() {
+        match best_by_id.get_mut(&rec.thread_id) {
+            Some((prev_idx, prev_rec)) => {
+                if rec.updated_at_ms >= prev_rec.updated_at_ms {
+                    *prev_idx = idx;
+                    *prev_rec = rec;
+                }
+            }
+            None => {
+                best_by_id.insert(rec.thread_id.clone(), (idx, rec));
+            }
+        }
+    }
+    let mut out: Vec<FfiShellCardRecord> = best_by_id.into_values().map(|(_, r)| r).collect();
+    if out.len() > MAX_SYNC_ENVIRONMENT_CARDS {
+        out.sort_by(|a, b| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| b.thread_id.cmp(&a.thread_id))
+        });
+        out.truncate(MAX_SYNC_ENVIRONMENT_CARDS);
+    }
+    out
 }
 
 impl MegazordInner {
@@ -153,7 +237,9 @@ impl MegazordInner {
         // Advance `shell_flush_epoch` and reset `dirty_flush_enqueued` so:
         // 1. Any earlier queued dirty-card flush job ONLY drains entries from `<= old_epoch` and
         //    can NEVER prematurely grab a card inserted AFTER this authoritative shell action.
-        // 2. Any dirty card inserted AFTER this action enqueues a fresh flush job strictly AFTER
+        // 2. Any failed in-flight `cards_upsert` from an older epoch drops superseded entries
+        //    instead of resurrecting deleted/reset cards (`P1-1`).
+        // 3. Any dirty card inserted AFTER this action enqueues a fresh flush job strictly AFTER
         //    this action in FIFO `shell_write_queue`.
         guard.shell_flush_epoch = guard.shell_flush_epoch.saturating_add(1);
         guard.dirty_flush_enqueued = false;
@@ -217,22 +303,21 @@ impl MegazordInner {
                     kind_filter,
                     cards,
                 } => {
-                    if kind_filter.as_deref() == Some("bot") {
+                    if environment_id.is_empty() || kind_filter.as_deref() == Some("bot") {
                         continue;
                     }
-                    let mut records: Vec<FfiShellCardRecord> = cards
-                        .iter()
-                        .filter(|c| c.kind == "thread")
-                        .map(|c| parsed_card_to_index_record(c, environment_id, now_i64))
-                        .collect();
-                    if records.len() > MAX_SYNC_ENVIRONMENT_CARDS {
-                        records.sort_by(|a, b| {
-                            b.updated_at_ms
-                                .cmp(&a.updated_at_ms)
-                                .then_with(|| b.thread_id.cmp(&a.thread_id))
-                        });
-                        records.truncate(MAX_SYNC_ENVIRONMENT_CARDS);
-                    }
+                    let records = dedup_and_bound_index_records(
+                        cards
+                            .iter()
+                            .filter(|c| {
+                                c.kind == "thread"
+                                    && c.environment_id
+                                        .as_deref()
+                                        .is_none_or(|e| e == environment_id)
+                            })
+                            .map(|c| parsed_card_to_index_record(c, environment_id, now_i64))
+                            .collect(),
+                    );
                     let keep_ids: HashSet<&str> =
                         records.iter().map(|r| r.thread_id.as_str()).collect();
                     let mut stale_keys = Vec::new();
@@ -329,13 +414,35 @@ impl MegazordInner {
         Ok(())
     }
 
-    fn sync_environment_cards_chunked(
+    pub(super) fn sync_environment_cards_chunked(
         &self,
         shell_gen: u64,
         environment_id: &str,
         kind_filter: &Option<String>,
-        mut ffi_cards: Vec<FfiShellCard>,
+        ffi_cards: Vec<FfiShellCard>,
     ) {
+        // Match `sync_environment_atomic` validation strictly for BOTH <=2,000 and >2,000 paths (`P1-3`).
+        if environment_id.is_empty() {
+            return;
+        }
+        if let Some(kind) = kind_filter.as_deref()
+            && kind.is_empty()
+        {
+            return;
+        }
+        for card in &ffi_cards {
+            if card.environment_id != environment_id || card.thread_id.is_empty() {
+                return;
+            }
+            if let Some(kind) = kind_filter.as_deref()
+                && card.kind != kind
+            {
+                return;
+            }
+        }
+
+        let ffi_cards = dedup_and_bound_ffi_cards(ffi_cards);
+
         if ffi_cards.len() <= MAX_SHELL_CARD_BATCH_OPS {
             let _ = self.shell_cache.cards_sync_environment(
                 shell_gen,
@@ -345,17 +452,6 @@ impl MegazordInner {
                 ffi_cards,
             );
             return;
-        }
-
-        // Bounded safety ceiling (`50_000`) preserves real 21-host fleets (`9,630+` cards) without
-        // allowing unbounded memory or SQLite churn.
-        if ffi_cards.len() > MAX_SYNC_ENVIRONMENT_CARDS {
-            ffi_cards.sort_by(|a, b| {
-                b.sort_ts_ms
-                    .cmp(&a.sort_ts_ms)
-                    .then_with(|| b.thread_id.cmp(&a.thread_id))
-            });
-            ffi_cards.truncate(MAX_SYNC_ENVIRONMENT_CARDS);
         }
 
         let keep_ids: HashSet<String> = ffi_cards.iter().map(|c| c.thread_id.clone()).collect();
@@ -421,16 +517,22 @@ impl MegazordInner {
             if !self.cache_writes_enabled.load(Ordering::Acquire) {
                 return;
             }
-            let _ = self.shell_cache.cards_apply_delta(
-                shell_gen,
-                CacheWriteClass::Optional,
-                FfiShellCardDelta {
-                    upserts: Vec::new(),
-                    deletes: chunk.to_vec(),
-                    prune_environment_id: None,
-                    prune_before_ts_ms: None,
-                },
-            );
+            if self
+                .shell_cache
+                .cards_apply_delta(
+                    shell_gen,
+                    CacheWriteClass::Optional,
+                    FfiShellCardDelta {
+                        upserts: Vec::new(),
+                        deletes: chunk.to_vec(),
+                        prune_environment_id: None,
+                        prune_before_ts_ms: None,
+                    },
+                )
+                .is_err()
+            {
+                break;
+            }
         }
     }
 
@@ -536,9 +638,14 @@ impl MegazordInner {
             }
         };
         if let Some(max_epoch) = enqueue_epoch {
-            let weak = Weak::clone(&self.self_weak);
+            let mut drop_guard = DirtyFlushDropGuard {
+                weak: Weak::clone(&self.self_weak),
+                max_epoch,
+                completed: false,
+            };
             self.shell_cache.shell_write_queue().enqueue(move || {
-                if let Some(inner) = weak.upgrade() {
+                drop_guard.completed = true;
+                if let Some(inner) = drop_guard.weak.upgrade() {
                     let _ = inner.flush_dirty_shell_cards_for_epoch_locked(Some(max_epoch));
                 }
             });
@@ -554,7 +661,7 @@ impl MegazordInner {
         queue.run_serialized_sync(|| self.flush_dirty_shell_cards_for_epoch_locked(None))
     }
 
-    fn flush_dirty_shell_cards_for_epoch_locked(
+    pub(super) fn flush_dirty_shell_cards_for_epoch_locked(
         &self,
         max_epoch: Option<u64>,
     ) -> Result<u64, FfiNativeClientError> {
@@ -642,7 +749,13 @@ impl MegazordInner {
             .is_err()
         {
             let mut guard = self.lock_runtime()?;
+            let current_epoch = guard.shell_flush_epoch;
             for (epoch, card) in batch {
+                // R1 P1-1: Never re-queue a card from an older `shell_flush_epoch` after a
+                // concurrent `card_removed` / `cards_reset` / authoritative upsert superseded it.
+                if epoch < current_epoch {
+                    continue;
+                }
                 let key = (card.environment_id.clone(), card.thread_id.clone());
                 guard.requeue_dirty_shell_card_if_absent(key, epoch, card);
             }

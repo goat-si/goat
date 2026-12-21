@@ -334,13 +334,20 @@ impl MegazordInner {
         Ok(())
     }
 
-    fn is_rpc_attachment_active(
+    pub(crate) fn is_rpc_attachment_active(
         &self,
         environment_id: &str,
         socket_id: &str,
         attachment_epoch: u64,
     ) -> bool {
         if environment_id.is_empty() || socket_id.is_empty() {
+            return true;
+        }
+        // R1 P2-3: Zero-allocation fast path via `RuntimeState::active_attachments`, falling back
+        // to `self.rpc.snapshot()` only on a cache miss (e.g. direct `rpc().attach_socket` calls).
+        if let Ok(guard) = self.lock_runtime()
+            && guard.is_attachment_cached_active(environment_id, socket_id, attachment_epoch)
+        {
             return true;
         }
         match self.rpc.snapshot() {

@@ -616,3 +616,91 @@ fn r17b_managed_bridge_exposes_path_refusal_inline_ping_and_passthrough_modes() 
     assert_eq!(info_closed.refusal_reason.as_deref(), Some("unlisted"));
     assert_eq!(info_closed.error.as_deref(), Some("noise refusal"));
 }
+
+#[test]
+fn r17b_r1_on_open_records_managed_info_before_wake_and_fences_stale_ping() {
+    use std::sync::atomic::AtomicBool;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conv_path = dir.path().join("wake_order.sqlite");
+    let inner = MegazordInner::new(default_native_client_config(
+        conv_path.to_string_lossy().into_owned(),
+    ))
+    .expect("inner");
+
+    // P1-4: Verify a synchronous wake listener reacting to `SocketStateChanged { connected: true }`
+    // ALREADY observes `managed_socket_info("sock-w1")` with `connected=true`, `path=Direct`, and
+    // `attachment_epoch >= 1`.
+    let saw_info_in_wake = Arc::new(AtomicBool::new(false));
+    struct CheckInfoOnWake {
+        inner: Weak<MegazordInner>,
+        saw: Arc<AtomicBool>,
+    }
+    impl super::super::types::NativeClientWakeListener for CheckInfoOnWake {
+        fn on_native_changes_available(
+            &self,
+            _signal: super::super::types::FfiNativeWakeSignal,
+        ) -> Result<(), super::super::types::FfiNativeListenerError> {
+            if let Some(inner) = self.inner.upgrade()
+                && let Ok(Some(info)) = inner.managed_socket_info_internal("sock-w1")
+                && info.connected
+                && info.path == PenPathKind::Direct
+                && info.attachment_epoch >= 1
+            {
+                self.saw.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+    }
+    let _sub = inner
+        .subscribe_wake_internal(Arc::new(CheckInfoOnWake {
+            inner: Arc::downgrade(&inner),
+            saw: Arc::clone(&saw_info_in_wake),
+        }))
+        .expect("subscribe wake");
+
+    inner.pen.insert_test_active_slot("sock-w1", false);
+    let bridge = InternalPenSocketBridge::new(Arc::downgrade(&inner), "env-w1".into(), 10_000);
+    bridge
+        .on_open("sock-w1".into(), 5, PenPathKind::Direct)
+        .expect("on_open");
+    let _ = inner.pen.drain_test_outbound_text("sock-w1");
+    assert!(
+        saw_info_in_wake.load(Ordering::SeqCst),
+        "managed_socket_info must be recorded BEFORE SocketStateChanged wake fires (P1-4)"
+    );
+
+    // P2-1a: A frame whose text contains `"ping"` must still ingest normally (single peek, never swallowed).
+    bridge
+        .on_text_frame(
+            "sock-w1".into(),
+            5,
+            r#"{"type":"text_append","threadId":"t-ping","itemId":"i1","offset":0,"text":"echo \"ping\" world","isFinal":true}"#.into(),
+        )
+        .expect("text mentioning ping");
+    assert!(
+        inner.pen.drain_test_outbound_text("sock-w1").is_empty(),
+        "text_append mentioning ping must never trigger pong"
+    );
+
+    // P2-1b: After a newer socket supersedes sock-w1, a late `ping` on sock-w1 MUST NOT send `pong`.
+    let _ = inner
+        .attach_socket_internal("env-w1", "sock-w2", 10_500)
+        .expect("supersede socket");
+    let suppressed_before = inner.metrics.snapshot().offscreen_suppressed_events_total;
+    bridge
+        .on_text_frame(
+            "sock-w1".into(),
+            5,
+            r#"{"type":"ping","at":"2026-12-21T12:30:00Z"}"#.into(),
+        )
+        .expect("stale ping");
+    assert!(
+        inner.pen.drain_test_outbound_text("sock-w1").is_empty(),
+        "stale superseded socket must NEVER reply pong to ping (P2-1)"
+    );
+    assert!(
+        inner.metrics.snapshot().offscreen_suppressed_events_total > suppressed_before,
+        "stale ping must increment offscreen_suppressed"
+    );
+}

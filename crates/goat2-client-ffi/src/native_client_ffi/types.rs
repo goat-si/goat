@@ -112,25 +112,25 @@ pub enum FfiManagedPassthroughMode {
 /// Configuration for [`super::NativeClientHandle::open_managed_socket_with_options`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct FfiManagedSocketOptions {
+    /// Which inbound non-ping frames (if any) are forwarded to the optional [`ManagedSocketListener`].
+    pub passthrough_mode: FfiManagedPassthroughMode,
     /// Offer SchemaBinary (`GSB1`) alongside `client_ws.zstd/1` on non-speech sockets.
     /// Defaults to `false` for backward compatibility; set `true` to opt into `GSB1`.
     #[uniffi(default = false)]
     pub include_schema_binary: bool,
-    /// Which inbound non-ping frames (if any) are forwarded to the optional [`ManagedSocketListener`].
-    pub passthrough_mode: FfiManagedPassthroughMode,
     /// Automatically reply `{"type":"pong","at":...}` inline inside Rust on host `ping` frames
     /// without crossing FFI. Defaults to `true`.
     #[uniffi(default = true)]
     pub auto_reply_ping: bool,
 }
 
-/// Default managed socket options (`include_schema_binary = false`, `passthrough_mode = None`,
+/// Default managed socket options (`passthrough_mode = None`, `include_schema_binary = false`,
 /// `auto_reply_ping = true`).
 #[uniffi::export]
 pub fn default_managed_socket_options() -> FfiManagedSocketOptions {
     FfiManagedSocketOptions {
-        include_schema_binary: false,
         passthrough_mode: FfiManagedPassthroughMode::None,
+        include_schema_binary: false,
         auto_reply_ping: true,
     }
 }
