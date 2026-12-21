@@ -89,16 +89,41 @@ public final class LibraryTabModel {
 
     // MARK: - Machine
 
-    /// Online machines first, then by name and id. RN also orders by pin rank and latest activity, which
-    /// the native machine summary does not carry yet (`LibraryTabScreen.tsx:162-169`).
+    /// Online machines first, then connecting, then offline, broken by name and id (`LibraryTabScreen.tsx:162-169`).
     public nonisolated static func orderedMachines(_ machines: [MachineSummary]) -> [MachineSummary] {
         machines.sorted { lhs, rhs in
-            let lhsOnline = isConnected(lhs), rhsOnline = isConnected(rhs)
-            if lhsOnline != rhsOnline { return lhsOnline }
+            let lhsRank = availabilityRank(lhs), rhsRank = availabilityRank(rhs)
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
             let byName = lhs.name.localizedCompare(rhs.name)
             if byName != .orderedSame { return byName == .orderedAscending }
             return lhs.id < rhs.id
         }
+    }
+
+    private nonisolated static func availabilityRank(_ machine: MachineSummary) -> Int {
+        if isConnected(machine) { return 0 }
+        if isConnecting(machine) { return 1 }
+        return 2
+    }
+
+    public nonisolated static func isRemoteMachineID(_ id: String) -> Bool {
+        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("remote:") || lower.hasPrefix("goat2-remote:")
+    }
+
+    /// Returns the best connected online fallback machine when `current` is nil, offline, or a remote peer.
+    public func onlineFallbackMachine(
+        in machines: [MachineSummary],
+        current: MachineSummary?,
+        threads: [ThreadSummary] = []
+    ) -> MachineSummary? {
+        if let current, Self.isConnected(current), !Self.isRemoteMachineID(current.id) {
+            return current
+        }
+        let connected = machines.filter { Self.isConnected($0) && !Self.isRemoteMachineID($0.id) }
+        guard !connected.isEmpty else { return current }
+        return Self.firstInFleetOrder(connected, threads: threads)
+            ?? Self.orderedMachines(connected).first
     }
 
     public nonisolated static func isConnected(_ machine: MachineSummary) -> Bool {
@@ -125,8 +150,9 @@ public final class LibraryTabModel {
         if let explicit = machines.first(where: { $0.id == candidate }) {
             return explicit
         }
-        let connected = machines.filter(Self.isConnected)
-        if let remembered = machines.first(where: { $0.id == lastMachineID }),
+        let connected = machines.filter { Self.isConnected($0) && !Self.isRemoteMachineID($0.id) }
+        if let lastMachineID, !Self.isRemoteMachineID(lastMachineID),
+           let remembered = machines.first(where: { $0.id == lastMachineID }),
            Self.isConnected(remembered) || connected.isEmpty {
             return remembered
         }
@@ -147,9 +173,11 @@ public final class LibraryTabModel {
         return machines.first(where: { $0.id == first?.environmentId })
     }
 
-    /// A pick in Library's Machines sheet stays Library's own and becomes its last machine.
+    /// A pick in Library's Machines sheet stays Library's own and becomes its last browsable machine.
+    /// Remote peer picks never overwrite the remembered browsable host (RN `LibraryTabScreen.tsx:194-195`).
     public func chooseMachine(_ id: String, sharedID: String?, revision: UInt64 = 0) {
         localChoice = (sharedID, revision, id)
+        guard !Self.isRemoteMachineID(id) else { return }
         lastMachineID = id
         store.setLastMachineID(id)
     }

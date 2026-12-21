@@ -54,7 +54,7 @@ public struct PullRequestActionConfirmation: Identifiable, Sendable, Equatable {
 @Observable
 @MainActor
 public final class PullRequestDetailViewModel {
-    public let target: GoatPullRequestTarget
+    public private(set) var target: GoatPullRequestTarget
     public let coordinator: PullRequestCoordinatorStore
 
     public var selectedTab: PullRequestDetailTab
@@ -90,6 +90,7 @@ public final class PullRequestDetailViewModel {
     private var loadGeneration: UInt64 = 0
     private var checksGeneration: UInt64 = 0
     private var stackGeneration: UInt64 = 0
+    private var hasAttemptedOnlineFallback = false
 
     public init(
         target: GoatPullRequestTarget,
@@ -159,9 +160,30 @@ public final class PullRequestDetailViewModel {
         )
     }
 
+    /// Resolves an online fallback target when the requested PR host is offline and another
+    /// connected environment has a checkout of the same repository (RN `usePullRequestEnvironmentFallback.ts`).
+    public func applyOnlineFallback(
+        environments: [PullRequestEnvironmentOption],
+        projects: [PullRequestProjectOption]
+    ) -> Bool {
+        guard let fallback = PullRequestEnvironmentFallback.resolveDetailFallback(
+            target: target,
+            environments: environments,
+            projects: projects
+        ) else {
+            return false
+        }
+        target = fallback
+        return true
+    }
+
     // MARK: - Loading & Refresh
 
     public func loadAll() async {
+        await performLoadAll()
+    }
+
+    private func performLoadAll() async {
         loadGeneration &+= 1
         stackGeneration &+= 1
         let generation = loadGeneration
@@ -188,7 +210,27 @@ public final class PullRequestDetailViewModel {
         let stackResult = await stackRes
         let threadsResult = await threadsRes
         let guideResult = await guideRes
-        guard generation == loadGeneration else { return }
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+
+        let needsOnlineFallback: Bool = {
+            switch detailResult {
+            case .success(let loaded):
+                return !loaded.isConnected
+            case .failure(let error):
+                return PullRequestEnvironmentFallback.isOfflineError(error)
+            }
+        }()
+        if !hasAttemptedOnlineFallback, needsOnlineFallback {
+            hasAttemptedOnlineFallback = true
+            if let catalog = (coordinator.underlyingClient as? any PullRequestEnvironmentCatalogProviding)?
+                .cachedPullRequestEnvironmentsAndProjects(),
+               applyOnlineFallback(environments: catalog.environments, projects: catalog.projects) {
+                guard !Task.isCancelled else { return }
+                await performLoadAll()
+                return
+            }
+        }
+        guard generation == loadGeneration, !Task.isCancelled else { return }
 
         switch detailResult {
         case .success(let loaded):
