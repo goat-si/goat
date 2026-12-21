@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 #if canImport(GoatClientCore)
 import GoatClientCore
 #endif
@@ -146,40 +147,67 @@ public struct GoatBotSuggestion: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Short-lived thread-safe handoff so `GoatBotFullViewModel.sendWithComposerTriggers()` passes an addressed
-/// `GoatBotComposerTarget` cleanly into `LiveGoatCoreClient.goatBotSend` without altering shared service protocols.
+/// Thread-safe handoff keyed strictly by `clientKey` so `GoatBotFullViewModel.sendWithComposerTriggers()`
+/// passes an addressed `GoatBotComposerTarget` into `LiveGoatCoreClient.goatBotSend`.
+/// Never evicts on a short timer (protecting slow video uploads) and retains the target across transient
+/// send failures until `send_input` succeeds (`remove`) or the user discards/edits the failed row.
 final class GoatBotPendingSendTargetBridge: @unchecked Sendable {
     static let shared = GoatBotPendingSendTargetBridge()
-
-    private struct Entry {
-        let target: GoatBotComposerTarget
-        let createdAt: Date
-    }
+    private static let maxEntries = 256
 
     private let lock = NSLock()
-    private var entries: [String: Entry] = [:]
+    private var entries: [String: GoatBotComposerTarget] = [:]
+    private var order: [String] = []
 
-    private static func key(botID: String, chatID: String, text: String) -> String {
-        let rawBot = HostScopedThreadID.rawThreadID(from: botID)
-        return "\(rawBot)|\(chatID)|\(text.trimmingCharacters(in: .whitespacesAndNewlines))"
-    }
-
-    func register(_ target: GoatBotComposerTarget, botID: String, chatID: String, text: String) {
-        let k = Self.key(botID: botID, chatID: chatID, text: text)
-        let now = Date()
+    func register(_ target: GoatBotComposerTarget, clientKey: String) {
+        let key = clientKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
         lock.withLock {
-            entries = entries.filter { now.timeIntervalSince($0.value.createdAt) < 30 }
-            entries[k] = Entry(target: target, createdAt: now)
+            if entries[key] == nil {
+                order.append(key)
+            }
+            entries[key] = target
+            while order.count > Self.maxEntries {
+                let oldest = order.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
         }
     }
 
-    func take(botID: String, chatID: String, text: String) -> GoatBotComposerTarget? {
-        let k = Self.key(botID: botID, chatID: chatID, text: text)
-        let now = Date()
-        return lock.withLock {
-            entries = entries.filter { now.timeIntervalSince($0.value.createdAt) < 30 }
-            return entries.removeValue(forKey: k)?.target
+    func peek(clientKey: String) -> GoatBotComposerTarget? {
+        let key = clientKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        return lock.withLock { entries[key] }
+    }
+
+    func remove(clientKey: String) {
+        let key = clientKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        lock.withLock {
+            entries.removeValue(forKey: key)
+            order.removeAll { $0 == key }
         }
+    }
+}
+
+/// Main-actor observable mirror so SwiftUI re-evaluates `composerSuggestions` the instant
+/// `rescanGlobalSkills` completes asynchronously inside `goatBotLoadChat`.
+@MainActor
+@Observable
+final class GoatBotLiveTriggerSkillsStore {
+    static let shared = GoatBotLiveTriggerSkillsStore()
+    private(set) var revision: UInt64 = 0
+    private var skillsByEnv: [String: [GoatBotTriggerSkill]] = [:]
+
+    func update(_ skills: [GoatBotTriggerSkill], forEnvironmentID envID: String) {
+        skillsByEnv[envID] = skills
+        revision &+= 1
+    }
+
+    func skills(forEnvironmentID envID: String?) -> [GoatBotTriggerSkill] {
+        _ = revision
+        guard let trimmed = envID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return [] }
+        return skillsByEnv[trimmed] ?? []
     }
 }
 
@@ -221,6 +249,9 @@ final class GoatBotLiveTriggerSkillsCache: @unchecked Sendable {
         }
         let now = Date()
         lock.withLock { entries[trimmed] = Entry(fetchedAt: now, skills: mapped) }
+        Task { @MainActor in
+            GoatBotLiveTriggerSkillsStore.shared.update(mapped, forEnvironmentID: trimmed)
+        }
     }
 
     func skills(forEnvironmentID envID: String?) -> [GoatBotTriggerSkill] {
@@ -542,9 +573,19 @@ func goatBotSuggestions(
         }.sorted { lhs, rhs in
             lhs.1 == rhs.1 ? lhs.2 < rhs.2 : lhs.1 > rhs.1
         }.map(\.0)
-        let combined = q.isEmpty
-            ? matchedCommands
-            : matchedCommands + rankBotSkills(sources.skills, query: q, namesOnly: true)
+        let loweredQ = q.lowercased()
+        let matchedSkills: [GoatBotSuggestion]
+        if loweredQ == "skill" {
+            matchedSkills = rankBotSkills(sources.skills, query: "", namesOnly: true)
+        } else if loweredQ.hasPrefix("skill:") {
+            let subQuery = String(q.dropFirst(6))
+            matchedSkills = rankBotSkills(sources.skills, query: subQuery, namesOnly: true)
+        } else if !q.isEmpty {
+            matchedSkills = rankBotSkills(sources.skills, query: q, namesOnly: true)
+        } else {
+            matchedSkills = []
+        }
+        let combined = matchedCommands + matchedSkills
         return Array(combined.prefix(goatBotSuggestionLimit))
     case .pullRequest:
         return []

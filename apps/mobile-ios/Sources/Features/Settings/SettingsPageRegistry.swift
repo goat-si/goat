@@ -181,9 +181,11 @@ extension SettingsPageDestinations {
                 if route == .settingsEnvironmentAgentBehavior,
                    request.params["section"] == "computerUse"
                        || (request.params["threadId"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false),
-                   let opsModel = makeComputerUseAndSkillsViewModel(context: context, request: request) {
-                    return AnyView(SettingsStatefulPage(opsModel) {
-                        SettingsComputerUseAndSkillsView(viewModel: $0)
+                   let secClient = context.client as? any GoatSecondarySettingsClientProtocol {
+                    return AnyView(SettingsStatefulPage(
+                        makeComputerUseAndSkillsViewModel(secClient: secClient, context: context, request: request)
+                    ) { model in
+                        SettingsComputerUseAndSkillsView(viewModel: model)
                     })
                 }
                 let localOpenable: Set<SettingsRouteName> = [
@@ -294,6 +296,15 @@ extension SettingsPageDestinations {
         guard let secClient = context.client as? any GoatSecondarySettingsClientProtocol else {
             return nil
         }
+        return makeComputerUseAndSkillsViewModel(secClient: secClient, context: context, request: request)
+    }
+
+    @MainActor
+    private static func makeComputerUseAndSkillsViewModel(
+        secClient: any GoatSecondarySettingsClientProtocol,
+        context: SettingsPageContext,
+        request: SettingsRouteRequest
+    ) -> SettingsSecondaryOpsViewModel {
         let requestedEnv = request.params["environmentId"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let currentMachines = context.machines()
         let envID = (requestedEnv?.isEmpty == false ? requestedEnv : nil)
@@ -312,8 +323,10 @@ extension SettingsPageDestinations {
     @MainActor
     public static func computerUseAndSkillsBuilder(_ context: SettingsPageContext) -> Builder {
         { (request: SettingsRouteRequest, _: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView in
-            if let model = makeComputerUseAndSkillsViewModel(context: context, request: request) {
-                return AnyView(SettingsStatefulPage(model) {
+            if let secClient = context.client as? any GoatSecondarySettingsClientProtocol {
+                return AnyView(SettingsStatefulPage(
+                    makeComputerUseAndSkillsViewModel(secClient: secClient, context: context, request: request)
+                ) {
                     SettingsComputerUseAndSkillsView(viewModel: $0)
                 })
             }

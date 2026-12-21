@@ -83,10 +83,13 @@ extension GoatBotFullViewModel {
     var resolvedTriggerSources: GoatBotTriggerSources {
         var sources = triggerSources ?? GoatBotTriggerSources(machines: [], threads: [])
         if sources.skills.isEmpty {
-            let cached = GoatBotLiveTriggerSkillsCache.shared.skills(forEnvironmentID: bot?.machineID)
-            if !cached.isEmpty { sources.skills = cached }
+            let live = GoatBotLiveTriggerSkillsStore.shared.skills(forEnvironmentID: bot?.machineID)
+            let fallback = live.isEmpty
+                ? GoatBotLiveTriggerSkillsCache.shared.skills(forEnvironmentID: bot?.machineID)
+                : live
+            if !fallback.isEmpty { sources.skills = fallback }
         }
-        if sources.bots.isEmpty, bots.count > 1 {
+        if sources.bots.isEmpty, !bots.isEmpty {
             let mapped = bots.map { entry in
                 GoatBotTriggerBot(
                     botID: entry.id,
@@ -200,23 +203,62 @@ extension GoatBotFullViewModel {
         case .bot(let typedTarget, let body):
             state.unknownHandle = nil
             let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanBody.isEmpty || !attachments.isEmpty, chatCanSend, let bot, let chatID else { return }
-            GoatBotPendingSendTargetBridge.shared.register(typedTarget, botID: bot.id, chatID: chatID, text: cleanBody)
-            enqueueMessage(cleanBody, attachments: attachments)
+            guard !cleanBody.isEmpty || !attachments.isEmpty, chatCanSend else { return }
+            let staged = attachments
             composerText = ""
             attachments = []
             clearAddressedBotTarget()
+            dispatchAddressedBotMessage(text: cleanBody, attachments: staged, target: typedTarget)
         case .none:
             state.unknownHandle = nil
             if let recipient {
-                guard !trimmed.isEmpty || !attachments.isEmpty, chatCanSend, let bot, let chatID else { return }
-                GoatBotPendingSendTargetBridge.shared.register(recipient, botID: bot.id, chatID: chatID, text: trimmed)
-                enqueueMessage(trimmed, attachments: attachments)
+                guard !trimmed.isEmpty || !attachments.isEmpty, chatCanSend else { return }
+                let staged = attachments
                 composerText = ""
                 attachments = []
                 clearAddressedBotTarget()
+                dispatchAddressedBotMessage(text: trimmed, attachments: staged, target: recipient)
             } else {
                 send()
+            }
+        }
+    }
+
+    /// Sends a cross-bot `@<bot>` addressed message keyed strictly by `clientKey`:
+    /// - Keeps the target registered across transient failures so Retry delivers to the addressed bot.
+    /// - Removes the temporary local row from the source chat once routed (host writes only to target bot's chat).
+    private func dispatchAddressedBotMessage(
+        text: String,
+        attachments sent: [ComposerAttachmentItem],
+        target: GoatBotComposerTarget
+    ) {
+        guard chatCanSend, let bot, let chatID else { return }
+        nextClientKey += 1
+        let key = "local-bot-\(UUID().uuidString)"
+        GoatBotPendingSendTargetBridge.shared.register(target, clientKey: key)
+        let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending)
+        var next = rows
+        next.append(row)
+        replaceRows(next)
+        clearUnreadOnUserSend()
+        sentAttachmentsByKey[key] = sent
+        let captured = generation
+        let botID = bot.id
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.service.send(botID: botID, chatID: chatID, text: text, attachments: sent, clientKey: key)
+                GoatBotPendingSendTargetBridge.shared.remove(clientKey: key)
+                guard captured == self.generation else { return }
+                // Host routed this input to the target bot's session thread; remove the temporary row from source chat.
+                self.sentAttachmentsByKey[key] = nil
+                self.optimisticBaselineUserCountByKey[key] = nil
+                self.replaceRows(self.rows.filter { $0.id != key })
+            } catch {
+                guard captured == self.generation, let index = self.rowIndexByID[key] else { return }
+                let (rejection, reason) = Self.classifySendFailure(error)
+                self.rows[index].delivery = .failed(rejection: rejection, reason: reason)
+                self.refreshFeedRow(at: index)
             }
         }
     }

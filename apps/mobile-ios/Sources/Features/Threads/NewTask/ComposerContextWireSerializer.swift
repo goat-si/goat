@@ -1,6 +1,6 @@
 import Foundation
 
-/// Origin machine reference for a remote mentioned thread (`crates/goat2-contracts/src/context.rs`).
+/// Origin machine reference for a remote mentioned thread (`crates/goat2-contracts/src/context.rs` & `machine.rs`).
 public struct ComposerContextWireMachine: Sendable, Equatable, Hashable {
     public let nodeID: String
     public let name: String
@@ -12,16 +12,21 @@ public struct ComposerContextWireMachine: Sendable, Equatable, Hashable {
 
     public var wireObject: [String: Any]? {
         let trimmedNode = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedNode.isEmpty,
-              trimmedNode.count <= 256,
-              trimmedNode.unicodeScalars.allSatisfy({
-                  ("a"..."z").contains($0) || ("A"..."Z").contains($0)
-                      || ("0"..."9").contains($0) || $0 == "_" || $0 == "-" || $0 == "."
+        let scalars = Array(trimmedNode.unicodeScalars)
+        // `crates/goat2-contracts/src/machine.rs:248-254`: `^[A-Za-z0-9][A-Za-z0-9._-]*$`, 1..=256 scalars.
+        guard let first = scalars.first,
+              scalars.count <= 256,
+              Self.isASCIIAlphaNumeric(first),
+              scalars.allSatisfy({
+                  Self.isASCIIAlphaNumeric($0) || $0 == "_" || $0 == "-" || $0 == "."
               })
         else { return nil }
-        let cleanedName = ComposerContextWireSerializer.sanitizeLabel(name, maxChars: 256)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedName = ComposerContextWireSerializer.sanitizeMachineName(name)
         return ["nodeId": trimmedNode, "name": cleanedName.isEmpty ? trimmedNode : cleanedName]
+    }
+
+    private static func isASCIIAlphaNumeric(_ scalar: Unicode.Scalar) -> Bool {
+        ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar)
     }
 }
 
@@ -88,9 +93,10 @@ public struct ComposerContextWirePrepared: Sendable, Equatable {
 /// `crates/goat2-contracts/src/context.rs` and `apps/web/src/composer/composerCapabilityContext.ts`.
 public enum ComposerContextWireSerializer {
     public static let maxRecords = 32
-    public static let maxMentionIDChars = 128
-    public static let maxLabelChars = 200
-    public static let maxFieldChars = 2048
+    public static let maxMentionIDScalars = 128
+    public static let maxLabelScalars = 200
+    public static let maxFieldScalars = 2048
+    public static let maxMachineNameUTF16 = 256
 
     private static let envelopeOpen = "<goat_context version=\"1\">"
     private static let envelopeClose = "</goat_context>"
@@ -135,6 +141,53 @@ public enum ComposerContextWireSerializer {
         }
     }
 
+    /// Resolves a mentioned thread's logical origin machine relative to `targetEnvironmentID`.
+    /// Returns `nil` when the thread already lives on `targetEnvironmentID` (even if relayed through a paired host).
+    public static func resolveRemoteMachine(
+        remoteMachineNodeID: String?,
+        remoteMachineName: String?,
+        transportEnvironmentID: String,
+        transportLabel: String?,
+        targetEnvironmentID: String
+    ) -> ComposerContextWireMachine? {
+        let trimmedRemote = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originNodeID = (trimmedRemote?.isEmpty == false ? trimmedRemote : nil) ?? transportEnvironmentID
+        guard originNodeID != targetEnvironmentID else { return nil }
+        let label: String
+        if let trimmedRemote, !trimmedRemote.isEmpty {
+            let trimmedRemoteName = remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            label = (trimmedRemoteName?.isEmpty == false ? trimmedRemoteName : nil) ?? originNodeID
+        } else {
+            let trimmedTransport = transportLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+            label = (trimmedTransport?.isEmpty == false ? trimmedTransport : nil) ?? originNodeID
+        }
+        return ComposerContextWireMachine(nodeID: originNodeID, name: label)
+    }
+
+    /// Strips `goat-context://`, `goat-thread://`, and `capability:` links to plain labels for thread title seeding
+    /// so raw `goat-context://v1/app/com.apple.Safari` links never leak into `start_thread.title`.
+    public static func plainTextForTitleSeed(_ text: String) -> String {
+        guard let regex = tokenRegex else { return text }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var output = ""
+        var cursor = 0
+        for match in matches {
+            let full = match.range
+            if full.location > cursor {
+                output += ns.substring(with: NSRange(location: cursor, length: full.location - cursor))
+            }
+            let label = ns.substring(with: match.range(at: 1))
+            output += sanitizeLabel(label)
+            cursor = full.location + full.length
+        }
+        if cursor < ns.length {
+            output += ns.substring(from: cursor)
+        }
+        return output
+    }
+
     /// Extracts canonical `ComposerContextRecord` wire objects (`bot`, `thread`, `app`) and expands
     /// capability mentions (`@Computer`, `@Browser`, `@Phone`) into the `<goat_context version="1">`
     /// envelope outside fenced and inline code. Guarantees zero leaked `goat-context://` URIs in `text`.
@@ -144,13 +197,28 @@ public enum ComposerContextWireSerializer {
         botTarget: GoatBotComposerTarget? = nil
     ) -> ComposerContextWirePrepared {
         var records: [ComposerContextWireRecord] = []
-        var seenMentionIDs: Set<String> = []
+        var usedMentionIDs: Set<String> = []
+        var mentionIDByTargetKey: [String: String] = [:]
         var seenCapabilities: [CapabilitySlug] = []
 
-        func appendRecord(_ record: ComposerContextWireRecord) {
-            guard records.count < maxRecords else { return }
-            guard seenMentionIDs.insert(record.mentionID).inserted else { return }
-            records.append(record)
+        func allocateMentionID(targetKey: String, prefix: String, seed: String) -> (mentionID: String, isNew: Bool)? {
+            if let existing = mentionIDByTargetKey[targetKey] {
+                return (existing, false)
+            }
+            guard records.count < maxRecords else { return nil }
+            let base = makeMentionID(prefix: prefix, seed: seed)
+            var candidate = base
+            var suffix = 2
+            while usedMentionIDs.contains(candidate) {
+                let tag = "_\(suffix)"
+                let maxBase = max(1, maxMentionIDScalars - tag.unicodeScalars.count)
+                let trimmedBase = String(base.unicodeScalars.prefix(maxBase))
+                candidate = trimmedBase + tag
+                suffix += 1
+            }
+            usedMentionIDs.insert(candidate)
+            mentionIDByTargetKey[targetKey] = candidate
+            return (candidate, true)
         }
 
         if let botTarget {
@@ -158,7 +226,9 @@ public enum ComposerContextWireSerializer {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if let validBotID = sanitizeRequiredField(rawBotID) {
                 let cleanName = sanitizeOptionalLabel(botTarget.name)
-                appendRecord(.bot(mentionID: "bot-target", botID: validBotID, name: cleanName))
+                usedMentionIDs.insert("bot-target")
+                mentionIDByTargetKey["bot:\(validBotID)"] = "bot-target"
+                records.append(.bot(mentionID: "bot-target", botID: validBotID, name: cleanName))
             }
         }
 
@@ -166,7 +236,28 @@ public enum ComposerContextWireSerializer {
             rewriteSegment(
                 segment,
                 remoteMachineForThread: remoteMachineForThread,
-                onRecord: appendRecord,
+                registerApp: { bundleID, cleanName in
+                    guard let allocated = allocateMentionID(targetKey: "app:\(bundleID)", prefix: "app", seed: bundleID) else {
+                        return nil
+                    }
+                    if allocated.isNew {
+                        records.append(.app(mentionID: allocated.mentionID, appBundleID: bundleID, name: cleanName))
+                    }
+                    return allocated.mentionID
+                },
+                registerThread: { threadID, cleanTitle, machine in
+                    guard let allocated = allocateMentionID(targetKey: "thread:\(threadID)", prefix: "thread", seed: threadID) else {
+                        return
+                    }
+                    if allocated.isNew {
+                        records.append(.thread(
+                            mentionID: allocated.mentionID,
+                            threadID: threadID,
+                            title: cleanTitle,
+                            machine: machine
+                        ))
+                    }
+                },
                 onCapability: { slug in
                     if !seenCapabilities.contains(slug) {
                         seenCapabilities.append(slug)
@@ -194,7 +285,8 @@ public enum ComposerContextWireSerializer {
     private static func rewriteSegment(
         _ segment: String,
         remoteMachineForThread: (String) -> ComposerContextWireMachine?,
-        onRecord: (ComposerContextWireRecord) -> Void,
+        registerApp: (_ bundleID: String, _ name: String?) -> String?,
+        registerThread: (_ threadID: String, _ title: String?, _ machine: ComposerContextWireMachine?) -> Void,
         onCapability: (CapabilitySlug) -> Void
     ) -> String {
         guard let regex = tokenRegex else { return segment }
@@ -219,29 +311,25 @@ public enum ComposerContextWireSerializer {
             } else if rawHref.hasPrefix("goat-context://v1/app/") {
                 let rawBundle = String(rawHref.dropFirst("goat-context://v1/app/".count))
                 let decodedBundle = rawBundle.removingPercentEncoding ?? rawBundle
-                if let validBundle = sanitizeRequiredField(decodedBundle) {
-                    let mentionID = makeMentionID(prefix: "app", seed: validBundle)
-                    let cleanName = sanitizeOptionalLabel(rawLabel)
-                    onRecord(.app(mentionID: mentionID, appBundleID: validBundle, name: cleanName))
+                let cleanName = sanitizeOptionalLabel(rawLabel)
+                if let validBundle = sanitizeRequiredField(decodedBundle),
+                   let mentionID = registerApp(validBundle, cleanName) {
                     let display = cleanName ?? validBundle
                     output += "[App: \(display); ref=\(mentionID)]"
                 } else {
-                    output += sanitizeLabel(rawLabel, maxChars: maxLabelChars)
+                    output += cleanName ?? sanitizeLabel(rawLabel)
                 }
+            } else if rawHref.hasPrefix("goat-context://") {
+                // Never leak unrecognized `goat-context://` URIs into wire `text`.
+                output += sanitizeLabel(rawLabel)
             } else if rawHref.hasPrefix("goat-thread://v1/") {
                 let rawIDPart = String(rawHref.dropFirst("goat-thread://v1/".count))
                 let decodedID = rawIDPart.removingPercentEncoding ?? rawIDPart
                 let rawThreadID = HostScopedThreadID.rawThreadID(from: decodedID)
                 if let validThreadID = sanitizeRequiredField(rawThreadID) {
-                    let mentionID = makeMentionID(prefix: "thread", seed: validThreadID)
                     let cleanTitle = sanitizeOptionalLabel(rawLabel)
                     let machine = remoteMachineForThread(validThreadID)
-                    onRecord(.thread(
-                        mentionID: mentionID,
-                        threadID: validThreadID,
-                        title: cleanTitle,
-                        machine: machine
-                    ))
+                    registerThread(validThreadID, cleanTitle, machine)
                 }
                 output += original
             } else {
@@ -426,11 +514,12 @@ public enum ComposerContextWireSerializer {
         return output
     }
 
-    // MARK: - Field validation & sanitization (matches crates/goat2-contracts/src/context.rs)
+    // MARK: - Field validation & sanitization (matches crates/goat2-contracts/src/context.rs & machine.rs)
 
     public static func makeMentionID(prefix: String, seed: String) -> String {
         var sanitized = ""
-        sanitized.reserveCapacity(min(seed.count, 96))
+        sanitized.reserveCapacity(min(seed.unicodeScalars.count, 96))
+        var scalarCount = 0
         for scalar in seed.unicodeScalars {
             if ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar)
                 || ("0"..."9").contains(scalar) || scalar == "_" || scalar == "-" {
@@ -438,30 +527,48 @@ public enum ComposerContextWireSerializer {
             } else {
                 sanitized.append("_")
             }
-            if sanitized.count >= 96 { break }
+            scalarCount += 1
+            if scalarCount >= 96 { break }
         }
         let body = sanitized.isEmpty ? "ref" : sanitized
         let combined = "\(prefix)_\(body)"
-        return String(combined.prefix(maxMentionIDChars))
+        return String(combined.unicodeScalars.prefix(maxMentionIDScalars))
     }
 
-    public static func sanitizeLabel(_ raw: String, maxChars: Int = maxLabelChars) -> String {
-        let noControl = String(raw.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
-        return String(noControl.prefix(maxChars))
+    public static func sanitizeLabel(_ raw: String, maxScalars: Int = maxLabelScalars) -> String {
+        let filtered = raw.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        return String(filtered.prefix(maxScalars))
+    }
+
+    public static func sanitizeMachineName(_ raw: String) -> String {
+        let filtered = raw.unicodeScalars.filter { scalar in
+            !CharacterSet.controlCharacters.contains(scalar)
+                && scalar.value != 0x2028
+                && scalar.value != 0x2029
+        }
+        var out = String.UnicodeScalarView()
+        var utf16Count = 0
+        for scalar in filtered {
+            let width = scalar.utf16.count
+            if utf16Count + width > maxMachineNameUTF16 { break }
+            out.append(scalar)
+            utf16Count += width
+        }
+        return String(out).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func sanitizeOptionalLabel(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let clean = sanitizeLabel(raw, maxChars: maxLabelChars).trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = sanitizeLabel(raw, maxScalars: maxLabelScalars).trimmingCharacters(in: .whitespacesAndNewlines)
         return clean.isEmpty ? nil : clean
     }
 
     private static func sanitizeRequiredField(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let noControl = String(trimmed.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
-        let clean = noControl.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean.count <= maxFieldChars else { return nil }
+        let filtered = trimmed.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let clean = String(filtered).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.unicodeScalars.count <= maxFieldScalars else { return nil }
         return clean
     }
 }

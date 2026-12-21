@@ -5,17 +5,36 @@ public struct NewTaskMentionApp: Sendable, Equatable, Hashable, Identifiable {
     public var id: String { bundleID }
     public let bundleID: String
     public let name: String
+    public let aliases: [String]
 
-    public init(bundleID: String, name: String) {
+    public init(bundleID: String, name: String, aliases: [String] = []) {
         self.bundleID = bundleID
         self.name = name
+        self.aliases = aliases
+    }
+}
+
+/// Parsed response from `list_desktop_apps` (`crates/goat2-contracts/src/desktop_apps.rs`).
+public struct NewTaskDesktopAppsListing: Sendable, Equatable {
+    public let apps: [NewTaskMentionApp]
+    public let computerUseEnabled: Bool
+    public let unavailableReason: String?
+
+    public init(
+        apps: [NewTaskMentionApp],
+        computerUseEnabled: Bool = true,
+        unavailableReason: String? = nil
+    ) {
+        self.apps = apps
+        self.computerUseEnabled = computerUseEnabled
+        self.unavailableReason = unavailableReason
     }
 }
 
 /// Optional protocol implemented by `LiveGoatCoreClient` (and forwarding wrappers) so New Task `@app:`
 /// can fetch running/installed CUA desktop apps via `list_desktop_apps` (never called on bare `@`).
 public protocol NewTaskMentionAppsClientProtocol: Sendable {
-    func listNewTaskDesktopApps(environmentID: String) async throws -> [NewTaskMentionApp]
+    func listNewTaskDesktopAppsListing(environmentID: String) async throws -> NewTaskDesktopAppsListing
 }
 
 /// Pure trigger row builders for `NewTaskDraftComposer` (`$`, `@`, `/`) matching Desktop/RN ground truth.
@@ -82,19 +101,27 @@ public enum NewTaskComposerTriggerLogic {
     }
 
     public static func appCandidates(_ apps: [NewTaskMentionApp]) -> [ComposerTriggerCandidate] {
-        apps.compactMap { app in
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "()"))
+        return apps.compactMap { app in
             let bundle = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundle.isEmpty else { return nil }
             let label = app.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? bundle
             let safeLabel = label.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
-            let encoded = bundle.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bundle
+            let encoded = bundle.addingPercentEncoding(withAllowedCharacters: allowed) ?? bundle
+            var aliases = [bundle]
+            for alias in app.aliases {
+                let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, !aliases.contains(trimmed) {
+                    aliases.append(trimmed)
+                }
+            }
             return ComposerTriggerCandidate(
                 id: "app:\(bundle)",
                 kind: .app,
                 title: label,
                 subtitle: bundle == label ? nil : bundle,
                 symbol: "desktopcomputer",
-                aliases: [bundle],
+                aliases: aliases,
                 action: .insert("[\(safeLabel)](goat-context://v1/app/\(encoded))")
             )
         }
@@ -209,6 +236,34 @@ final class NewTaskComposerSkillCache {
     }
 }
 
+/// 15-second TTL cache for `list_desktop_apps` so typing `@app:Safari` never fires an RPC per keystroke.
+@MainActor
+final class NewTaskComposerDesktopAppsCache {
+    static let shared = NewTaskComposerDesktopAppsCache()
+    private static let ttl: TimeInterval = 15
+
+    private struct Entry {
+        let fetchedAt: Date
+        let listing: NewTaskDesktopAppsListing
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    func listing(
+        environmentID: String,
+        client: any NewTaskMentionAppsClientProtocol,
+        forceRefresh: Bool = false
+    ) async throws -> NewTaskDesktopAppsListing {
+        let now = Date()
+        if !forceRefresh, let cached = entries[environmentID], now.timeIntervalSince(cached.fetchedAt) < Self.ttl {
+            return cached.listing
+        }
+        let fetched = try await client.listNewTaskDesktopAppsListing(environmentID: environmentID)
+        entries[environmentID] = Entry(fetchedAt: now, listing: fetched)
+        return fetched
+    }
+}
+
 /// Floating `$`, `@`, `/` trigger popover for `NewTaskDraftComposer`.
 struct NewTaskComposerFloatingMenus: View {
     @Bindable var viewModel: NewTaskDraftViewModel
@@ -217,8 +272,10 @@ struct NewTaskComposerFloatingMenus: View {
     let onApplyText: (_ text: String, _ cursorUTF16: Int) -> Void
 
     @State private var dismissedKey: String?
+    @State private var retryNonce: UInt64 = 0
     @State private var skills: [GlobalSkillRecord] = []
     @State private var apps: [NewTaskMentionApp] = []
+    @State private var computerUnavailableReason: String?
     @State private var files: [FileSearchMatchItem] = []
     @State private var threads: [ThreadSummary] = []
     @State private var isLoading = false
@@ -248,7 +305,7 @@ struct NewTaskComposerFloatingMenus: View {
                 apps: apps,
                 files: files,
                 threads: threads,
-                computerUnavailableReason: nil
+                computerUnavailableReason: computerUnavailableReason
             )
         case .slashCommand:
             return NewTaskComposerTriggerLogic.slashRows(
@@ -265,7 +322,7 @@ struct NewTaskComposerFloatingMenus: View {
         guard let trigger else { return "" }
         let envID = viewModel.project?.environmentId ?? viewModel.environment?.id ?? ""
         let projID = viewModel.project?.id ?? ""
-        return "\(envID)|\(projID)|\(trigger.kind.rawValue)|\(trigger.query)"
+        return "\(envID)|\(projID)|\(trigger.kind.rawValue)|\(trigger.query)|\(retryNonce)"
     }
 
     var body: some View {
@@ -282,10 +339,10 @@ struct NewTaskComposerFloatingMenus: View {
                     errorMessage: errorMessage,
                     onSelect: { row in handleSelect(row, trigger: trigger) },
                     onDismiss: { dismissedKey = triggerKey },
-                    onRetry: errorMessage != nil ? { Task { await loadTriggerData(for: trigger, force: true) } } : nil
+                    onRetry: errorMessage != nil ? { retryNonce &+= 1 } : nil
                 )
                 .task(id: loadKey) {
-                    await loadTriggerData(for: trigger, force: false)
+                    await loadTriggerData(for: trigger, force: retryNonce > 0)
                 }
             }
         }
@@ -314,7 +371,8 @@ struct NewTaskComposerFloatingMenus: View {
     private func loadTriggerData(for trigger: ComposerTrigger, force: Bool) async {
         errorMessage = nil
         let client = viewModel.flow.client
-        let envID = viewModel.project?.environmentId ?? viewModel.environment?.id ?? ""
+        let logicalEnvID = viewModel.project?.environmentId ?? viewModel.environment?.id ?? ""
+        let transportEnvID = viewModel.fleetTarget?.transportEnvironmentId ?? logicalEnvID
         let cwd = (viewModel.workspace.worktreePath ?? viewModel.project?.workspaceRoot)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -340,11 +398,16 @@ struct NewTaskComposerFloatingMenus: View {
             guard !Task.isCancelled else { return }
         }
 
-        if needsApps, !envID.isEmpty, let appsClient = client as? any NewTaskMentionAppsClientProtocol {
+        if needsApps, !logicalEnvID.isEmpty, let appsClient = client as? any NewTaskMentionAppsClientProtocol {
             do {
-                let loadedApps = try await appsClient.listNewTaskDesktopApps(environmentID: envID)
+                let listing = try await NewTaskComposerDesktopAppsCache.shared.listing(
+                    environmentID: logicalEnvID,
+                    client: appsClient,
+                    forceRefresh: force
+                )
                 guard !Task.isCancelled else { return }
-                apps = loadedApps
+                apps = listing.apps
+                computerUnavailableReason = listing.unavailableReason
             } catch is CancellationError {
                 return
             } catch {
@@ -352,11 +415,11 @@ struct NewTaskComposerFloatingMenus: View {
             }
         }
 
-        if needsSkills, !envID.isEmpty {
+        if needsSkills, !transportEnvID.isEmpty {
             do {
                 let loaded = try await NewTaskComposerSkillCache.shared.skills(
-                    environmentID: envID,
-                    cwd: cwd?.isEmpty == true ? nil : cwd,
+                    environmentID: transportEnvID,
+                    cwd: (viewModel.fleetTarget == nil && cwd?.isEmpty == false) ? cwd : nil,
                     client: client,
                     forceRefresh: force
                 )
@@ -395,7 +458,7 @@ struct NewTaskComposerFloatingMenus: View {
                 let page = try await client.searchThreads(
                     query: ThreadSearchQuery(
                         query: threadQuery,
-                        machineID: envID.isEmpty ? nil : envID,
+                        machineID: logicalEnvID.isEmpty ? nil : logicalEnvID,
                         cursor: nil,
                         limit: 12
                     )

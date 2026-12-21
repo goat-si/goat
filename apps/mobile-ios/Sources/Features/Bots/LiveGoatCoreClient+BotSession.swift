@@ -619,7 +619,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
         _ = try requireAttachedSocket(for: confirmed.transportEnvironmentID)
 
-        let botTarget = GoatBotPendingSendTargetBridge.shared.take(botID: botID, chatID: chatID, text: trimmed)
+        let botTarget = GoatBotPendingSendTargetBridge.shared.peek(clientKey: requestID)
         let targetEnvID = confirmed.botEnvironmentID
         let payload = Self.buildGoatBotSendPayload(
             chatID: chatID,
@@ -630,17 +630,16 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             botTarget: botTarget,
             remoteMachineForThread: { rawThreadID in
                 for (_, card) in self.frames.threadList.allLifecycleRecords() where card.rawThreadID == rawThreadID {
-                    if let remoteNode = card.remoteMachineNodeID?.trimmedNonEmpty, remoteNode != targetEnvID {
-                        return ComposerContextWireMachine(
-                            nodeID: remoteNode,
-                            name: card.remoteMachineName?.trimmedNonEmpty ?? remoteNode
-                        )
-                    }
-                    if card.transportEnvironmentID != targetEnvID {
-                        let label = self.frames.hostLabel(for: card.transportEnvironmentID)
-                            ?? self.lock.withLock { self.pairedMachines[card.transportEnvironmentID]?.displayName }
-                            ?? card.transportEnvironmentID
-                        return ComposerContextWireMachine(nodeID: card.transportEnvironmentID, name: label)
+                    let transportLabel = self.frames.hostLabel(for: card.transportEnvironmentID)
+                        ?? self.lock.withLock { self.pairedMachines[card.transportEnvironmentID]?.displayName }
+                    if let resolved = ComposerContextWireSerializer.resolveRemoteMachine(
+                        remoteMachineNodeID: card.remoteMachineNodeID,
+                        remoteMachineName: card.remoteMachineName,
+                        transportEnvironmentID: card.transportEnvironmentID,
+                        transportLabel: transportLabel,
+                        targetEnvironmentID: targetEnvID
+                    ) {
+                        return resolved
                     }
                 }
                 return nil
@@ -653,6 +652,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: requestID
         )
+        GoatBotPendingSendTargetBridge.shared.remove(clientKey: requestID)
         if !trimmedKey.isEmpty {
             frames.botSettings.clearUploadedBotAttachments(environmentID: confirmed.transportEnvironmentID, clientKey: trimmedKey)
         }

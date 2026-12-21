@@ -248,12 +248,12 @@ struct NewTaskDraftComposer: View {
     }
 
     private var draftVoiceSnapshot: VoiceDraftSnapshot {
-        let count = viewModel.text.count
+        let cursor = composerCursor
         return VoiceDraftSnapshot(
             ownerKey: viewModel.draftId,
             text: viewModel.text,
-            selectionStart: count,
-            selectionEnd: count,
+            selectionStart: cursor,
+            selectionEnd: cursor,
             revision: 0
         )
     }

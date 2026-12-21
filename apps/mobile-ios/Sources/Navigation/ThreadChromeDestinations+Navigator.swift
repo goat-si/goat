@@ -337,6 +337,14 @@ extension ThreadChromeDestinations {
         let rawThreadID = HostScopedThreadID.rawThreadID(from: ref.threadId)
         guard !rawThreadID.isEmpty else { return (nil, nil) }
 
+        func reportError(title: String, message: String) {
+            if let onAlert {
+                onAlert(ThreadChromeAlert(title: title, message: message))
+            } else {
+                ThreadGitActionFeedbackStore.shared.recordFailure(title: title, description: message, for: ref)
+            }
+        }
+
         func dispatchFollow(stop: Bool) {
             let gateKey = "\(stop ? "stop" : "follow"):\(ref.environmentId):\(rawThreadID)"
             guard ThreadSideChatInFlightGate.followingThreadIDs.insert(gateKey).inserted else { return }
@@ -345,15 +353,18 @@ extension ThreadChromeDestinations {
                 do {
                     let bots = try await botClient.goatBotList()
                     let candidates = bots.filter { $0.isConnected && !$0.chats.isEmpty }
-                    let preferred = candidates.first(where: { $0.machineID == ref.environmentId && $0.isMain })
-                        ?? candidates.first(where: { $0.machineID == ref.environmentId })
-                        ?? candidates.first(where: \.isMain)
-                        ?? candidates.first
+                    // Never fall back to a bot on another computer (RN `cross_environment_follow` guardrail).
+                    let targetEnv = ref.environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let matchingEnvCandidates = targetEnv.isEmpty
+                        ? candidates
+                        : candidates.filter { $0.machineID == targetEnv }
+                    let preferred = matchingEnvCandidates.first(where: \.isMain)
+                        ?? matchingEnvCandidates.first
                     guard let bot = preferred, let chat = bot.chats.first else {
-                        onAlert?(ThreadChromeAlert(
+                        reportError(
                             title: stop ? "Could not stop following" : "No bot available",
                             message: "No connected bot is available on this computer."
-                        ))
+                        )
                         return
                     }
                     let link = "[Thread](goat-thread://v1/\(rawThreadID))"
@@ -367,13 +378,18 @@ extension ThreadChromeDestinations {
                         attachments: [],
                         clientKey: "thread-follow-\(UUID().uuidString.lowercased())"
                     )
+                    ThreadGitActionFeedbackStore.shared.recordSuccess(
+                        title: stop ? "Asked \(bot.name) to stop following" : "Asked \(bot.name) to follow",
+                        description: nil,
+                        for: ref
+                    )
                 } catch is CancellationError {
                     return
                 } catch {
-                    onAlert?(ThreadChromeAlert(
+                    reportError(
                         title: stop ? "Could not stop following" : "Could not follow thread",
                         message: error.localizedDescription
-                    ))
+                    )
                 }
             }
         }
