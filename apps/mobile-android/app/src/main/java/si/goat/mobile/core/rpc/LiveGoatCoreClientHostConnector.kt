@@ -35,6 +35,7 @@ import si.goat.mobile.features.bots.LiveBotAvatarCache
 import si.goat.mobile.features.devtools.LiveThreadsTerminalsStore
 import si.goat.mobile.features.pairing.pairing.LivePairingHost
 import si.goat.mobile.features.pairing.pairing.PairingHost
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 
@@ -61,7 +62,7 @@ internal class LiveGoatCoreClientHostConnector(
 
     init {
         synchronized(connectorByRuntimeLock) {
-            connectorByRuntime[runtime] = this
+            connectorByRuntime[runtime] = WeakReference(this)
         }
     }
 
@@ -403,14 +404,14 @@ internal class LiveGoatCoreClientHostConnector(
 
     companion object {
         private val connectorByRuntimeLock = Any()
-        private val connectorByRuntime = WeakHashMap<LiveGoatCoreClientRuntime, LiveGoatCoreClientHostConnector>()
+        private val connectorByRuntime = WeakHashMap<LiveGoatCoreClientRuntime, WeakReference<LiveGoatCoreClientHostConnector>>()
 
         suspend fun setHostEnabledForRuntime(
             runtime: LiveGoatCoreClientRuntime,
             hostId: String,
             enabled: Boolean,
         ): CoreActionResult {
-            val connector = synchronized(connectorByRuntimeLock) { connectorByRuntime[runtime] }
+            val connector = synchronized(connectorByRuntimeLock) { connectorByRuntime[runtime]?.get() }
                 ?: return CoreActionResult.Unavailable("Host lifecycle connector is not attached.")
             return connector.setHostEnabled(hostId, enabled)
         }

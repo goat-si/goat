@@ -774,6 +774,7 @@ internal class LiveSettingsSuiteService(
     override suspend fun loadComputerUseReadiness(environmentId: String) = loadComputerUseReadinessImpl(environmentId)
     override suspend fun updateServerControls(environmentId: String, patch: si.goat.mobile.features.settings.pages.ServerControlsPatch) = updateServerControlsImpl(environmentId, patch)
     override suspend fun loadGlobalAndBuiltInSkills(environmentId: String) = loadGlobalAndBuiltInSkillsImpl(environmentId)
+    override fun cachedGlobalAndBuiltInSkills(environmentId: String) = cachedSkillsByEnv[environmentId]
     override suspend fun loadHostModelFavorites(environmentId: String?) = loadHostModelFavoritesImpl(environmentId)
     override suspend fun updateHostModelFavorites(environmentId: String, changes: List<HostModelFavoriteChange>) = updateHostModelFavoritesImpl(environmentId, changes)
 

@@ -339,6 +339,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun loadComputerUseReadiness(environmentId: String) = gatedBeta16("loadComputerUseReadiness") { it.loadComputerUseReadiness(environmentId) }
         override suspend fun updateServerControls(environmentId: String, patch: si.goat.mobile.features.settings.pages.ServerControlsPatch) = gatedBeta16("updateServerControls") { it.updateServerControls(environmentId, patch) }
         override suspend fun loadGlobalAndBuiltInSkills(environmentId: String) = gatedBeta16("loadGlobalAndBuiltInSkills") { it.loadGlobalAndBuiltInSkills(environmentId) }
+        override fun cachedGlobalAndBuiltInSkills(environmentId: String) = (currentClient()?.settingsSuite as? SettingsBeta16Service)?.cachedGlobalAndBuiltInSkills(environmentId)
         // SettingsBeta17Service (B18-SET-02 Host model favorites)
         override suspend fun loadHostModelFavorites(environmentId: String?) = gatedBeta17("loadHostModelFavorites") { it.loadHostModelFavorites(environmentId) }
         override suspend fun updateHostModelFavorites(environmentId: String, changes: List<si.goat.mobile.features.settings.HostModelFavoriteChange>) = gatedBeta17("updateHostModelFavorites") { it.updateHostModelFavorites(environmentId, changes) }

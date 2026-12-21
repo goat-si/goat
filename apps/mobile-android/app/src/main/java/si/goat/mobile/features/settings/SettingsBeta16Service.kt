@@ -57,4 +57,7 @@ interface SettingsBeta16Service {
 
     suspend fun loadGlobalAndBuiltInSkills(environmentId: String): M4CResult<SettingsSkillsSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadGlobalAndBuiltInSkills"))
+
+    /** Returns the cached skills snapshot populated during [loadServerControls], if available. */
+    fun cachedGlobalAndBuiltInSkills(environmentId: String): SettingsSkillsSnapshot? = null
 }

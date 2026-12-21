@@ -75,6 +75,7 @@ class SettingsSuiteViewModel(
             ?.let { si.goat.mobile.features.settings.provideraccounts.ProviderAuthController(it, viewModelScope) }
             ?.also { cachedProviderAuthController = it }
     private var loadGeneration = 0
+    private var archiveRefreshGeneration = 0
     private var memoryFilesGeneration = 0
     private var memoryEditorGeneration = 0
     private var memorySearchGeneration = 0
@@ -153,7 +154,14 @@ class SettingsSuiteViewModel(
 
     /** Pull-to-Refresh for Archived threads (`S2-P1-13`): refreshes snapshot with honest `isRefreshing` state. */
     fun refreshArchivedThreads() = launchRefreshArchivedThreadsOp(
-        viewModelScope, state, service, { ++loadGeneration }, { loadGeneration }, { it.withReconciledScope() },
+        viewModelScope,
+        state,
+        service,
+        { ++archiveRefreshGeneration },
+        { archiveRefreshGeneration },
+        { ++loadGeneration },
+        { loadGeneration },
+        { it.withReconciledScope() },
     )
 
     fun dismissBanners() = state.update { it.copy(actionErrorMessage = null, statusBannerMessage = null) }

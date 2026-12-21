@@ -692,6 +692,83 @@ class Beta19ProdOverridesSettingsTest {
         val loaded = (vm.uiState.value.loadState as si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded).snapshot
         assertEquals(1, loaded.archived.size)
         assertEquals("t-99", loaded.archived.first().id)
+
+        // C-Gate P1 regression: bumping loadGeneration mid-PTR (e.g. concurrent load/mutation) must NOT stick isRefreshing=true!
+        val stuckGate = CompletableDeferred<M4CResult<SettingsSuiteSnapshot>>()
+        val vm2 = SettingsSuiteViewModel(service = object : SettingsSuiteService {
+            override suspend fun loadSnapshot() = M4CResult.Success(refreshedSnap)
+            override suspend fun apply(mutation: SettingsMutation) =
+                if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.ARCHIVED_REFRESH) stuckGate.await()
+                else M4CResult.Success(refreshedSnap)
+            override suspend fun deleteAccount(email: String, phrase: String) = M4CResult.Success(refreshedSnap)
+        })
+        vm2.load()
+        advanceUntilIdle()
+        vm2.refreshArchivedThreads()
+        testScheduler.runCurrent()
+        assertTrue(vm2.uiState.value.isRefreshing)
+        // Concurrent load bumps loadGeneration while Archive PTR is still in flight.
+        vm2.load(preserveStatus = true)
+        testScheduler.runCurrent()
+        stuckGate.complete(M4CResult.Success(initialSnap))
+        advanceUntilIdle()
+        assertFalse("isRefreshing must clear even when loadGeneration bumped during Archive PTR", vm2.uiState.value.isRefreshing)
+        val kept = (vm2.uiState.value.loadState as si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded).snapshot
+        assertEquals("Stale PTR result must still be ignored after newer load", 1, kept.archived.size)
+    }
+
+    @Test
+    fun cgate_reEnableWithSyncDialFailureStillSyncsEnabledStateAndBeta16ForwardsCachedSkills() = runTest {
+        // C-Gate P2 #2: Re-enabling a host when synchronous dial throws must still report enabled=true (no split-brain).
+        val harness = createHostConnectorHarness()
+        try {
+            harness.pairing.upsertCloudAdmittedHost(
+                environmentId = "env-offline",
+                nodeId = "node-offline",
+                label = "Offline Mac",
+                remoteNoisePubB64 = "pk-offline",
+                deviceId = "dev-off",
+                relays = listOf("https://relay.goat.si"),
+                direct = emptyList(),
+            )
+            harness.runtime.activeEnvironmentId = "env-offline"
+            harness.runtime.rebuildHostList()
+            assertTrue(harness.settings.setEnvironmentEnabled("env-offline", false) is M4CResult.Success)
+            assertFalse(harness.pairing.getHost("env-offline")!!.isEnabled)
+
+            // Force synchronous dial failure during re-enable.
+            harness.bridge.openManagedSocketError = IllegalStateException("offline transport")
+            val reEnableRes = harness.settings.setEnvironmentEnabled("env-offline", true)
+            assertTrue("Re-enable must succeed when disk persistence succeeded even if sync dial fails", reEnableRes is M4CResult.Success)
+            val detail = (reEnableRes as M4CResult.Success).value
+            assertTrue("Detail must reflect persisted enabled=true", detail.enabled)
+            assertFalse("Detail must honestly show connected=false when dial failed", detail.connected)
+        } finally {
+            harness.runtime.scope.cancel()
+        }
+
+        // C-Gate P2 #1: SettingsBeta16Controller.loadServerControls(includeSkills=true) uses cachedGlobalAndBuiltInSkills through cutover wrapper.
+        val cachedSnap = si.goat.mobile.features.settings.pages.SettingsSkillsSnapshot(
+            environmentId = "env-1",
+            globalSkillsDir = "/home/user/.goat/skills",
+            skills = listOf(si.goat.mobile.features.settings.pages.SettingsSkillRecord("goat-docs", "GOAT Docs", scope = "builtin", enabled = true)),
+        )
+        val wrappedService = object : SettingsSuiteService, SettingsBeta16Service {
+            override suspend fun loadSnapshot() = M4CResult.Success(SettingsSuiteSnapshot(account = testAccount()))
+            override suspend fun apply(mutation: SettingsMutation) = M4CResult.Success(SettingsSuiteSnapshot(account = testAccount()))
+            override suspend fun deleteAccount(email: String, phrase: String) = M4CResult.Success(SettingsSuiteSnapshot(account = testAccount()))
+            override suspend fun loadServerControls(environmentId: String) =
+                M4CResult.Success(si.goat.mobile.features.settings.SettingsServerControls())
+            override suspend fun loadComputerUseReadiness(environmentId: String) =
+                M4CResult.Success(si.goat.mobile.features.settings.pages.ServerControlsComputerUseReadiness("Ready"))
+            override fun cachedGlobalAndBuiltInSkills(environmentId: String) = cachedSnap
+        }
+        val controller = SettingsBeta16Controller(wrappedService, this)
+        controller.loadServerControls("env-1", includeSkills = true)
+        advanceUntilIdle()
+        assertTrue("skillsLoaded must become true via SettingsBeta16Service.cachedGlobalAndBuiltInSkills without LiveSettingsSuiteService cast", controller.state.value.skillsLoaded)
+        assertEquals(1, controller.state.value.allSkills.size)
+        assertEquals("/home/user/.goat/skills", controller.state.value.globalSkillsDir)
     }
 
     // ---- S2-P1-13 + S2-P2-6: SettingsArchiveScreen Korean strings & Pull-to-Refresh ----

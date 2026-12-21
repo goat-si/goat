@@ -108,7 +108,7 @@ internal fun launchSaveMemoryV2DraftOp(
                             val stillSameEditor = gen == currentEditorGen() &&
                                 active?.environmentId == draft.environmentId &&
                                 active.path == draft.path
-                            val updatedEditor = if (!stillSameEditor || active == null) {
+                            val updatedEditor = if (!stillSameEditor) {
                                 active
                             } else if (active.content != draft.content) {
                                 // Preserve keystrokes entered while save was in flight; keep dirty=true with new revision.
@@ -136,7 +136,7 @@ internal fun launchSaveMemoryV2DraftOp(
                         val stillSameEditor = gen == currentEditorGen() &&
                             active?.environmentId == draft.environmentId &&
                             active.path == draft.path
-                        if (stillSameEditor && active != null) {
+                        if (stillSameEditor) {
                             current.copy(memoryV2Editor = active.copy(saving = false, error = res.error.message))
                         } else {
                             current.copy(actionErrorMessage = res.error.message)
@@ -200,26 +200,29 @@ internal fun launchRefreshArchivedThreadsOp(
     scope: CoroutineScope,
     state: MutableStateFlow<SettingsSuiteUiState>,
     service: SettingsSuiteService,
-    nextGeneration: () -> Int,
-    currentGeneration: () -> Int,
+    nextRefreshGeneration: () -> Int,
+    currentRefreshGeneration: () -> Int,
+    nextLoadGeneration: () -> Int,
+    currentLoadGeneration: () -> Int,
     reconcile: (SettingsSuiteUiState) -> SettingsSuiteUiState,
 ) {
-    val generation = nextGeneration()
+    val refreshGen = nextRefreshGeneration()
+    val loadGen = nextLoadGeneration()
     state.update { it.copy(isRefreshing = true) }
     scope.launch {
         try {
             when (val result = service.apply(si.goat.mobile.features.settings.pages.SettingsMutation.Act(si.goat.mobile.features.settings.pages.SettingsControlIds.ARCHIVED_REFRESH))) {
                 is M4CResult.Success -> {
-                    if (generation != currentGeneration()) return@launch
+                    if (loadGen != currentLoadGeneration()) return@launch
                     state.update { reconcile(it.copy(loadState = SettingsSuiteLoadState.Loaded(result.value))) }
                 }
                 is M4CResult.Failure -> {
-                    if (generation != currentGeneration()) return@launch
+                    if (loadGen != currentLoadGeneration()) return@launch
                     state.update { it.copy(actionErrorMessage = result.error.message) }
                 }
             }
         } finally {
-            if (generation == currentGeneration()) {
+            if (refreshGen == currentRefreshGeneration()) {
                 state.update { it.copy(isRefreshing = false) }
             }
         }

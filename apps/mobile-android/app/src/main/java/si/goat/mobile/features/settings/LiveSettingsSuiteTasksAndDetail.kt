@@ -3,6 +3,7 @@ package si.goat.mobile.features.settings
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientHostConnector
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.git.LiveGitHostCalls
@@ -103,6 +104,13 @@ internal suspend fun LiveSettingsSuiteService.setEnvironmentEnabledImpl(
     enabled: Boolean,
 ): M4CResult<EnvironmentDetailData> {
     val result = LiveGoatCoreClientHostConnector.setHostEnabledForRuntime(runtime, environmentId, enabled)
+    val persistedMatches = pairedHostLookup(environmentId)?.isEnabled == enabled
+    if (result is CoreActionResult.Unavailable && enabled && persistedMatches) {
+        // Enablement persisted on disk; synchronous redial failed (e.g. offline or missing key).
+        // Sync overrides and reload detail so UI reflects enabled=true, connected=false honestly.
+        machineEnabledOverrides[environmentId] = true
+        return reloadEnvironmentDetailOrNotFound(environmentId)
+    }
     result.toM4cFailureOrNull()?.let { return it }
     machineEnabledOverrides[environmentId] = enabled
     return reloadEnvironmentDetailOrNotFound(environmentId)
