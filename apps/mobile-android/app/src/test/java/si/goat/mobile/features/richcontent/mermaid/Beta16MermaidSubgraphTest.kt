@@ -310,6 +310,237 @@ class Beta16MermaidSubgraphTest {
         assertTrue("Expected Error above subgraph cap, got $result", result is MermaidParseResult.Error)
     }
 
+    @Test
+    fun sequenceTimeline_preservesDividerPresenceBlockBoundariesAndNoteOrdering() {
+        // 1. Divider before first message in a block (`else Miss` after a note, 0 messages before it).
+        val beforeFirstMsg = MermaidParser.parse(
+            """
+            sequenceDiagram
+              alt Cached
+                Note over A,B: Hit
+              else Miss
+                A->>B: Fetch
+              end
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        val layout1 = MermaidLayoutEngine.layout(beforeFirstMsg.diagram) as MermaidLayout.SequenceLayout
+        assertEquals(1, layout1.blocks.size)
+        assertEquals(1, layout1.blocks[0].dividers.size)
+        val elseY1 = layout1.blocks[0].dividers[0].y
+        assertTrue("Note must be above else divider", layout1.notes[0].rect.bottom <= elseY1)
+        assertTrue("Fetch message must be below else divider", layout1.messages[0].y > elseY1)
+
+        // 2. Outer divider after closed inner block must sit below the inner block box.
+        val outerAfterInner = MermaidParser.parse(
+            """
+            sequenceDiagram
+              alt A
+                loop Retry
+                  A->>B: Try
+                end
+              else B
+                A->>B: Fallback
+              end
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        val layout2 = MermaidLayoutEngine.layout(outerAfterInner.diagram) as MermaidLayout.SequenceLayout
+        val altBox = layout2.blocks.first { it.block.kind == "alt" }
+        val loopBox = layout2.blocks.first { it.block.kind == "loop" }
+        assertEquals(1, altBox.dividers.size)
+        assertTrue(
+            "loop bottom (${loopBox.rect.bottom}) must be above outer else divider (${altBox.dividers[0].y})",
+            loopBox.rect.bottom <= altBox.dividers[0].y,
+        )
+
+        // 3. Note after closed inner block inside outer block must sit outside inner block.
+        val noteAfterInner = MermaidParser.parse(
+            """
+            sequenceDiagram
+              alt Outer
+                opt Inner
+                  A->>B: msg
+                end
+                Note over A,B: After
+              end
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        val layout3 = MermaidLayoutEngine.layout(noteAfterInner.diagram) as MermaidLayout.SequenceLayout
+        val outer3 = layout3.blocks.first { it.block.kind == "alt" }
+        val inner3 = layout3.blocks.first { it.block.kind == "opt" }
+        val afterNote = layout3.notes.single()
+        assertTrue("Note must be below closed inner block", afterNote.rect.top >= inner3.rect.bottom)
+        assertTrue("Outer block must contain note", rectContains(outer3.rect, afterNote.rect))
+
+        // 4. Note before `else` must stay in branch A above the `else` divider.
+        val noteBeforeElse = MermaidParser.parse(
+            """
+            sequenceDiagram
+              alt A
+                A->>B: m1
+                Note over A,B: End of A
+              else B
+                B->>A: m2
+              end
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        val layout4 = MermaidLayoutEngine.layout(noteBeforeElse.diagram) as MermaidLayout.SequenceLayout
+        val elseY4 = layout4.blocks.single().dividers.single().y
+        assertTrue("Note before else must sit above else divider", layout4.notes.single().rect.bottom <= elseY4)
+
+        // 5. Self-message on rightmost participant inside critical block must stay inside block right edge.
+        val selfInsideBlock = MermaidParser.parse(
+            """
+            sequenceDiagram
+              participant User
+              participant Host
+              critical 상태 저장
+                Host->>Host: 체크포인트 저장
+              end
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        val layout5 = MermaidLayoutEngine.layout(selfInsideBlock.diagram) as MermaidLayout.SequenceLayout
+        val criticalBox = layout5.blocks.single()
+        val selfMsg = layout5.messages.single()
+        val expectedSelfLabelRight = selfMsg.fromX + 44f + MermaidTextMeasure.estimateTextWidth("체크포인트 저장", 12f)
+        assertTrue(
+            "Critical block right (${criticalBox.rect.right}) must contain self-message label ($expectedSelfLabelRight)",
+            criticalBox.rect.right >= expectedSelfLabelRight,
+        )
+    }
+
+    @Test
+    fun parseAndLayout_cGateEdgeCases_directionInheritanceRootOwnershipInlineArrowsAndCaps() {
+        // 1. Nested subgraph inherits parent `direction LR` during edge routing.
+        val inheritedDir = MermaidParser.parse(
+            """
+            flowchart TD
+              subgraph OUTER
+                direction LR
+                subgraph INNER
+                  A["Alpha"] --> B["Beta"]
+                  A --> C["Gamma<br/>Tall<br/>Node"]
+                end
+              end
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        val dirLayout = MermaidLayoutEngine.layout(inheritedDir.diagram) as MermaidLayout.GraphLayout
+        val aRect = dirLayout.nodes.first { it.node.id == "A" }.rect
+        val bRect = dirLayout.nodes.first { it.node.id == "B" }.rect
+        val abEdge = dirLayout.edges.first { it.edge.fromId == "A" && it.edge.toId == "B" }
+        assertEquals(aRect.right, abEdge.start.x, 0.5f)
+        assertEquals(bRect.left, abEdge.end.x, 0.5f)
+
+        // 2. Root-level explicit node ownership stays at root when referenced inside subgraphs.
+        val rootOwned = MermaidParser.parse(
+            """
+            flowchart TD
+              EXT1["External 1"]
+              subgraph S1["Group"]
+                EXT1 --> A["Inner A"]
+                A --> EXT2
+              end
+              EXT2["External 2"] --> B["Root B"]
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        val s1Members = rootOwned.diagram.subgraphs.single().nodeIds.toSet()
+        assertEquals(setOf("A"), s1Members)
+
+        // 3. Variable-length inline arrows (`---->`, `====>`, `--x`, `.-`).
+        val inlineArrows = MermaidParser.parse(
+            """
+            flowchart LR
+              A -- "yes" ----> B == "fast" ====> C -- stop --x D -. note .- E
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        assertEquals(listOf("A", "B", "C", "D", "E"), inlineArrows.diagram.nodes.map { it.id })
+        assertEquals(4, inlineArrows.diagram.edges.size)
+        assertEquals(listOf("yes", "fast", "stop", "note"), inlineArrows.diagram.edges.map { it.label })
+        assertEquals(listOf(true, true, true, false), inlineArrows.diagram.edges.map { it.hasArrowhead })
+        assertTrue(inlineArrows.diagram.edges[1].isThick)
+        assertTrue(inlineArrows.diagram.edges[3].isDashed)
+
+        // 4. Sequence block cap overflow returns Error instead of corrupting nesting.
+        val seqOverCap = buildString {
+            append("sequenceDiagram\n")
+            repeat(MAX_MERMAID_SUBGRAPHS + 2) { i ->
+                append("opt B$i\n  A->>B: m$i\nend\n")
+            }
+        }
+        assertTrue(MermaidParser.parse(seqOverCap) is MermaidParseResult.Error)
+
+        // 5. Long unwrapped sequence block label renders swiftly via fast ellipsize.
+        val longLabel = "긴라벨".repeat(1_000)
+        val longSeq = MermaidParser.parse("sequenceDiagram\n  alt $longLabel\n    A->>B: hi\n  end") as MermaidParseResult.Ready
+        val longBitmap = renderMermaidToBitmap(
+            MermaidLayoutEngine.layout(longSeq.diagram),
+            MermaidThemePalette.from(GoatTokens.LightColors),
+            longestSidePx = 512,
+        )
+        assertEquals(512, max(longBitmap.width, longBitmap.height))
+
+        // 6. Antiparallel edges (both cyclic stacked and equal-Y horizontal) separate symmetrically.
+        val anti = MermaidParser.parse(
+            """
+            flowchart TD
+              R --> A
+              R --> B
+              A -->|fwd| B
+              B -->|rev| A
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        val antiLayout = MermaidLayoutEngine.layout(anti.diagram) as MermaidLayout.GraphLayout
+        val fwd = antiLayout.edges.first { it.edge.fromId == "A" && it.edge.toId == "B" }
+        val rev = antiLayout.edges.first { it.edge.fromId == "B" && it.edge.toId == "A" }
+        val controlDist = kotlin.math.hypot(fwd.control.x - rev.control.x, fwd.control.y - rev.control.y)
+        assertTrue(
+            "Antiparallel edges must have distinct control points (${fwd.control} vs ${rev.control})",
+            controlDist > 10f,
+        )
+
+        val rectLeft = MermaidRect(0f, 100f, 90f, 142f)
+        val rectRight = MermaidRect(180f, 100f, 270f, 142f)
+        val sameRowFwd = MermaidSubgraphLayout.routeSmartEdge(
+            edge = MermaidEdge("e0", "A", "B", label = "fwd"),
+            from = rectLeft,
+            to = rectRight,
+            direction = MermaidFlowDirection.TOP_DOWN,
+            parallelIndex = 0,
+            parallelCount = 2,
+        )
+        val sameRowRev = MermaidSubgraphLayout.routeSmartEdge(
+            edge = MermaidEdge("e1", "B", "A", label = "rev"),
+            from = rectRight,
+            to = rectLeft,
+            direction = MermaidFlowDirection.TOP_DOWN,
+            parallelIndex = 1,
+            parallelCount = 2,
+        )
+        assertTrue(
+            "Equal-Y antiparallel edges must separate in Y (${sameRowFwd.control.y} vs ${sameRowRev.control.y})",
+            kotlin.math.abs(sameRowFwd.control.y - sameRowRev.control.y) > 20f,
+        )
+
+        // 7. Crafted duplicate subgraph IDs (`S`, `S-2`, `S`) all survive without collision.
+        val dupIds = MermaidParser.parse(
+            """
+            flowchart TD
+              subgraph S
+                N1
+              end
+              subgraph S-2
+                N2
+              end
+              subgraph S
+                N3
+              end
+            """.trimIndent(),
+        ) as MermaidParseResult.Ready
+        assertEquals(3, dupIds.diagram.subgraphs.size)
+        assertEquals(3, dupIds.diagram.subgraphs.map { it.id }.toSet().size)
+        val dupLayout = MermaidLayoutEngine.layout(dupIds.diagram) as MermaidLayout.GraphLayout
+        assertEquals(3, dupLayout.subgraphs.size)
+    }
+
     private fun rectsOverlap(a: MermaidRect, b: MermaidRect): Boolean {
         val eps = 0.5f
         return a.left < b.right - eps &&

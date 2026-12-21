@@ -116,6 +116,7 @@ internal object MermaidSubgraphLayout {
         var totalRelaxations = 0
         var maxLayers = 0
         var maxCrossingPasses = 0
+        val effectiveDirectionOf = HashMap<String, MermaidFlowDirection>(subgraphById.size)
 
         fun ancestorChain(entityId: String): List<String> {
             val chain = mutableListOf<String>()
@@ -132,6 +133,9 @@ internal object MermaidSubgraphLayout {
             containerId: String?,
             effectiveDirection: MermaidFlowDirection,
         ): LaidOutContainer {
+            if (containerId != null) {
+                effectiveDirectionOf[containerId] = effectiveDirection
+            }
             val directSubgraphs = childSubgraphsByParent[containerId].orEmpty()
             val directNodes = directNodesByParent[containerId].orEmpty()
 
@@ -369,7 +373,7 @@ internal object MermaidSubgraphLayout {
             val fromChain = ancestorChain(edge.fromId)
             val toChain = ancestorChain(edge.toId)
             val sharedSgId = fromChain.firstOrNull { it in toChain }
-            val edgeDirection = sharedSgId?.let { subgraphById[it]?.direction } ?: diagram.direction
+            val edgeDirection = sharedSgId?.let { effectiveDirectionOf[it] } ?: diagram.direction
 
             val key = if (edge.fromId <= edge.toId) edge.fromId to edge.toId else edge.toId to edge.fromId
             val totalForPair = pairTotals[key] ?: 1
@@ -487,12 +491,13 @@ internal object MermaidSubgraphLayout {
 
         val midX = (start.x + end.x) / 2f
         val midY = (start.y + end.y) / 2f
+        val canonicalSign = if (edge.fromId <= edge.toId) 1f else -1f
         val parallelOffset = if (parallelCount > 1) {
-            (parallelIndex - (parallelCount - 1) / 2f) * 26f
+            (parallelIndex - (parallelCount - 1) / 2f) * 26f * canonicalSign
         } else {
             0f
         }
-        val backBend = if (!forward) 28f else 0f
+        val backBend = if (!forward && parallelCount == 1) 28f else 0f
         val totalBend = backBend + parallelOffset
 
         val dx = end.x - start.x

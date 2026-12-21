@@ -371,19 +371,18 @@ object MermaidLayoutEngine {
 
         val positionedMessages = ArrayList<PositionedSequenceMessage>(messages.size)
         val positionedNotes = ArrayList<PositionedSequenceNote>(notes.size)
+        val selfMessageExtents = mutableListOf<Triple<Float, Float, Float>>() // (topY, bottomY, rightX)
+        val blockById = blocks.associateBy { it.id }
         val blockTopY = HashMap<String, Float>()
         val blockBottomY = HashMap<String, Float>()
         val blockDividerYs = HashMap<String, MutableList<PositionedSequenceBlockDivider>>()
-
         val openBlockIds = LinkedHashSet<String>()
-        val placedNoteIds = HashSet<String>()
 
         var cursorY = topY + boxH + 24f
         var extraLeft = 0f
         var extraRight = 0f
 
         fun placeNote(note: MermaidSequenceNote) {
-            if (!placedNoteIds.add(note.id)) return
             val targetXs = note.participants.mapNotNull { lifelineByName[it] }
             val minX = targetXs.minOrNull() ?: topRects.first().centerX
             val maxX = targetXs.maxOrNull() ?: topRects.last().centerX
@@ -405,92 +404,71 @@ object MermaidLayoutEngine {
             cursorY += noteH + 14f
         }
 
-        for (m in 0..messages.size) {
-            // 1. Dividers inside currently open blocks at slot m.
-            for (block in blocks.sortedBy { it.depth }) {
-                if (block.id !in openBlockIds) continue
-                for (div in block.dividers) {
-                    if (div.messageIndex == m) {
+        fun placeMessage(msg: MermaidSequenceMessage) {
+            val fromX = lifelineByName[msg.sender] ?: topRects.first().centerX
+            val toX = lifelineByName[msg.receiver] ?: topRects.last().centerX
+            val isSelf = msg.sender == msg.receiver
+            val msgLines = msg.label.split('\n')
+            val labelTopOffset = max(0, msgLines.size - 1) * 15.5f + 16f
+            cursorY += labelTopOffset
+            val msgY = cursorY
+            if (isSelf) {
+                val labelW = msgLines.maxOfOrNull { MermaidTextMeasure.estimateTextWidth(it, 12f) } ?: 40f
+                val selfRight = fromX + 44f + labelW
+                extraRight = max(extraRight, selfRight)
+                selfMessageExtents.add(Triple(msgY - labelTopOffset, msgY + 18f, selfRight))
+            }
+            positionedMessages.add(
+                PositionedSequenceMessage(
+                    message = msg,
+                    fromX = fromX,
+                    toX = toX,
+                    y = msgY,
+                    isSelf = isSelf,
+                ),
+            )
+            cursorY += if (isSelf) 38f else 28f
+        }
+
+        val timelineEvents = diagram.sequenceEvents.ifEmpty {
+            buildList {
+                for (i in messages.indices) add(MermaidSequenceEvent.Message(i))
+                for (i in notes.indices) add(MermaidSequenceEvent.Note(i))
+            }
+        }
+
+        for (event in timelineEvents) {
+            when (event) {
+                is MermaidSequenceEvent.BlockOpen -> {
+                    if (event.blockId in blockById) {
+                        blockTopY[event.blockId] = cursorY
+                        openBlockIds.add(event.blockId)
+                        cursorY += 28f
+                    }
+                }
+                is MermaidSequenceEvent.BlockDivider -> {
+                    val block = blockById[event.blockId]
+                    val div = block?.dividers?.getOrNull(event.dividerIndex)
+                    if (block != null && div != null) {
                         blockDividerYs.getOrPut(block.id) { mutableListOf() }.add(
                             PositionedSequenceBlockDivider(div.kind, div.label, cursorY),
                         )
                         cursorY += 24f
                     }
                 }
-            }
-
-            // 2. Notes at slot m belonging to currently open blocks.
-            for (note in notes) {
-                if (note.messageIndex == m && note.blockId != null && note.blockId in openBlockIds) {
-                    placeNote(note)
+                is MermaidSequenceEvent.BlockClose -> {
+                    if (event.blockId in openBlockIds) {
+                        blockBottomY[event.blockId] = cursorY
+                        openBlockIds.remove(event.blockId)
+                        cursorY += 12f
+                    }
                 }
-            }
-
-            // 3. Close non-empty blocks ending at slot m (innermost first).
-            for (block in blocks.sortedByDescending { it.depth }) {
-                if (block.id in openBlockIds && block.endMessageIndex == m && block.startMessageIndex < block.endMessageIndex) {
-                    blockBottomY[block.id] = cursorY
-                    openBlockIds.remove(block.id)
-                    cursorY += 12f
+                is MermaidSequenceEvent.Note -> {
+                    notes.getOrNull(event.noteIndex)?.let { placeNote(it) }
                 }
-            }
-
-            // 4. Notes at slot m outside any opening block.
-            val openingIdsAtM = blocks.filter { it.startMessageIndex == m }.mapTo(HashSet()) { it.id }
-            for (note in notes) {
-                if (note.messageIndex == m && note.blockId !in openingIdsAtM) {
-                    placeNote(note)
+                is MermaidSequenceEvent.Message -> {
+                    messages.getOrNull(event.messageIndex)?.let { placeMessage(it) }
                 }
-            }
-
-            // 5. Open blocks starting at slot m (outermost first).
-            for (block in blocks.sortedBy { it.depth }) {
-                if (block.startMessageIndex == m) {
-                    blockTopY[block.id] = cursorY
-                    openBlockIds.add(block.id)
-                    cursorY += 28f
-                }
-            }
-
-            // 6. Notes at slot m belonging to blocks just opened at m.
-            for (note in notes) {
-                if (note.messageIndex == m && note.blockId in openingIdsAtM) {
-                    placeNote(note)
-                }
-            }
-
-            // 7. Close empty blocks (start == end == m) after their enclosed notes.
-            for (block in blocks.sortedByDescending { it.depth }) {
-                if (block.id in openBlockIds && block.startMessageIndex == m && block.endMessageIndex == m) {
-                    blockBottomY[block.id] = cursorY
-                    openBlockIds.remove(block.id)
-                    cursorY += 12f
-                }
-            }
-
-            // 8. Place message m.
-            if (m < messages.size) {
-                val msg = messages[m]
-                val fromX = lifelineByName[msg.sender] ?: topRects.first().centerX
-                val toX = lifelineByName[msg.receiver] ?: topRects.last().centerX
-                val isSelf = msg.sender == msg.receiver
-                val msgLines = msg.label.split('\n')
-                cursorY += max(0, msgLines.size - 1) * 15.5f + 16f
-                val msgY = cursorY
-                if (isSelf) {
-                    val labelW = msgLines.maxOfOrNull { MermaidTextMeasure.estimateTextWidth(it, 12f) } ?: 40f
-                    extraRight = max(extraRight, fromX + 44f + labelW)
-                }
-                positionedMessages.add(
-                    PositionedSequenceMessage(
-                        message = msg,
-                        fromX = fromX,
-                        toX = toX,
-                        y = msgY,
-                        isSelf = isSelf,
-                    ),
-                )
-                cursorY += if (isSelf) 38f else 28f
             }
         }
 
@@ -508,13 +486,19 @@ object MermaidLayoutEngine {
             val top = blockTopY[block.id] ?: return@mapNotNull null
             val bottom = max(blockBottomY[block.id] ?: (top + 32f), top + 28f)
             val pad = (maxBlockDepth - block.depth + 1) * blockInsetStep
+            val depthMargin = 8f + (maxBlockDepth - block.depth) * 4f
             var blockLeft = firstLeft - pad
             var blockRight = lastRight + pad
             for (pn in positionedNotes) {
                 val verticallyInside = pn.rect.top >= top && pn.rect.bottom <= bottom
                 if (pn.note.blockId == block.id || verticallyInside) {
-                    blockLeft = min(blockLeft, pn.rect.left - 8f - (maxBlockDepth - block.depth) * 4f)
-                    blockRight = max(blockRight, pn.rect.right + 8f + (maxBlockDepth - block.depth) * 4f)
+                    blockLeft = min(blockLeft, pn.rect.left - depthMargin)
+                    blockRight = max(blockRight, pn.rect.right + depthMargin)
+                }
+            }
+            for ((msgTop, msgBottom, msgRight) in selfMessageExtents) {
+                if (msgTop >= top && msgBottom <= bottom) {
+                    blockRight = max(blockRight, msgRight + depthMargin)
                 }
             }
             val rect = MermaidRect(

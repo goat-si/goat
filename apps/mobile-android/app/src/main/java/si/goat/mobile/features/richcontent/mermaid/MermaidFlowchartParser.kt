@@ -75,16 +75,19 @@ internal object MermaidFlowchartParser {
             }
 
             val activeSubgraph = subgraphStack.lastOrNull()
+            val explicitHere = parsed.isExplicitDeclaration || isStandalone
             if (activeSubgraph != null) {
                 val existingOwner = nodeSubgraphOwner[node.id]
-                val explicitHere = parsed.isExplicitDeclaration || isStandalone
-                if (existingOwner == null) {
+                if (existingOwner == null && node.id !in explicitlyOwnedNodes) {
                     nodeSubgraphOwner[node.id] = activeSubgraph.id
                     if (explicitHere) explicitlyOwnedNodes.add(node.id)
                 } else if (existingOwner != activeSubgraph.id && node.id !in explicitlyOwnedNodes && explicitHere) {
                     nodeSubgraphOwner[node.id] = activeSubgraph.id
                     explicitlyOwnedNodes.add(node.id)
                 }
+            } else if (explicitHere && node.id !in explicitlyOwnedNodes) {
+                nodeSubgraphOwner.remove(node.id)
+                explicitlyOwnedNodes.add(node.id)
             }
             return true
         }
@@ -103,7 +106,11 @@ internal object MermaidFlowchartParser {
                         return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(maxNodes))
                     }
                     val (rawId, title) = parseSubgraphHeader(trimmed, subgraphs.size)
-                    val uniqueId = if (rawId !in subgraphById) rawId else "$rawId-${subgraphs.size}"
+                    var uniqueId = rawId
+                    var suffix = subgraphs.size
+                    while (uniqueId in subgraphById) {
+                        uniqueId = "$rawId-${suffix++}"
+                    }
                     val sg = MutableSubgraph(
                         id = uniqueId,
                         title = title,

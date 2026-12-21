@@ -166,6 +166,14 @@ data class MermaidSequenceNote(
     val blockId: String? = null,
 )
 
+sealed interface MermaidSequenceEvent {
+    data class BlockOpen(val blockId: String) : MermaidSequenceEvent
+    data class BlockDivider(val blockId: String, val dividerIndex: Int) : MermaidSequenceEvent
+    data class BlockClose(val blockId: String) : MermaidSequenceEvent
+    data class Note(val noteIndex: Int) : MermaidSequenceEvent
+    data class Message(val messageIndex: Int) : MermaidSequenceEvent
+}
+
 enum class MermaidXYSeriesKind {
     BAR,
     LINE,
@@ -188,6 +196,7 @@ data class ParsedMermaidDiagram(
     val sequenceMessages: List<MermaidSequenceMessage> = emptyList(),
     val sequenceBlocks: List<MermaidSequenceBlock> = emptyList(),
     val sequenceNotes: List<MermaidSequenceNote> = emptyList(),
+    val sequenceEvents: List<MermaidSequenceEvent> = emptyList(),
     val xyLabels: List<String> = emptyList(),
     val xySeries: List<MermaidXYSeries> = emptyList(),
     val rawSource: String,

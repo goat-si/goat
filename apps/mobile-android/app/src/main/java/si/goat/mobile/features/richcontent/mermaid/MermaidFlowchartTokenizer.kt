@@ -200,6 +200,53 @@ internal object MermaidFlowchartTokenizer {
         var exhaustedDottedInline = false
         var exhaustedThickInline = false
 
+        fun isEndpointBoundary(afterIdx: Int): Boolean =
+            afterIdx + 1 >= count || line[afterIdx + 1].isWhitespace() || line[afterIdx + 1] == '|'
+
+        fun matchInlineClosing(kind: Int, pos: Int): Pair<Int, Boolean>? = when (kind) {
+            0 -> { // solid: --...>, --...o, --...x, ---...
+                if (pos + 3 <= count && line[pos] == '-' && line[pos + 1] == '-') {
+                    var end = pos + 2
+                    while (end < count && line[end] == '-') end++
+                    when {
+                        end < count && line[end] == '>' -> (end - pos + 1) to true
+                        end < count && (line[end] == 'o' || line[end] == 'x') && isEndpointBoundary(end) ->
+                            (end - pos + 1) to true
+                        end - pos >= 3 && isEndpointBoundary(end - 1) -> (end - pos) to false
+                        else -> null
+                    }
+                } else {
+                    null
+                }
+            }
+            1 -> { // dotted: .->, .-o, .-x, .-
+                if (pos + 2 <= count && line[pos] == '.' && line[pos + 1] == '-') {
+                    when {
+                        pos + 3 <= count && line[pos + 2] == '>' -> 3 to true
+                        pos + 3 <= count && (line[pos + 2] == 'o' || line[pos + 2] == 'x') && isEndpointBoundary(pos + 2) ->
+                            3 to true
+                        isEndpointBoundary(pos + 1) -> 2 to false
+                        else -> null
+                    }
+                } else {
+                    null
+                }
+            }
+            else -> { // thick: ==...>, ===...
+                if (pos + 3 <= count && line[pos] == '=' && line[pos + 1] == '=') {
+                    var end = pos + 2
+                    while (end < count && line[end] == '=') end++
+                    when {
+                        end < count && line[end] == '>' -> (end - pos + 1) to true
+                        end - pos >= 3 && isEndpointBoundary(end - 1) -> (end - pos) to false
+                        else -> null
+                    }
+                } else {
+                    null
+                }
+            }
+        }
+
         fun matchInlineLabelArrow(pos: Int): InlineArrowMatch? {
             if (pos > 0) {
                 val prev = line[pos - 1]
@@ -211,28 +258,25 @@ internal object MermaidFlowchartTokenizer {
             val next = line[pos + 2]
             if (!next.isWhitespace() && next != '"' && next != '\'') return null
 
-            val kind: Int // 0 = solid, 1 = dotted, 2 = thick
-            val terminators: List<String>
-            when {
+            val kind: Int = when {
                 line.startsWith("--", pos) -> {
                     if (exhaustedSolidInline) return null
-                    kind = 0
-                    terminators = listOf("--->", "-->", "---")
+                    0
                 }
                 line.startsWith("-.", pos) -> {
                     if (exhaustedDottedInline) return null
-                    kind = 1
-                    terminators = listOf(".->")
+                    1
                 }
                 line.startsWith("==", pos) -> {
                     if (exhaustedThickInline) return null
-                    kind = 2
-                    terminators = listOf("==>", "===")
+                    2
                 }
                 else -> return null
             }
 
             var scan = pos + 2
+            while (scan < count && line[scan].isWhitespace()) scan++
+            val labelStart = scan
             var innerQuote: Char? = null
             while (scan < count) {
                 val c = line[scan]
@@ -250,17 +294,21 @@ internal object MermaidFlowchartTokenizer {
                     scan++
                     continue
                 }
-                for (term in terminators) {
-                    if (scan + term.length <= count && line.startsWith(term, scan)) {
-                        val rawLabel = line.substring(pos + 2, scan).trim()
-                        if (rawLabel.isEmpty()) return null
-                        return InlineArrowMatch(
-                            endIndex = scan + term.length,
-                            isDashed = kind == 1,
-                            isThick = kind == 2,
-                            hasArrowhead = term.endsWith('>'),
-                            label = MermaidTextMeasure.normalizeLabel(rawLabel),
-                        )
+                if (scan > labelStart) {
+                    val prevChar = line[scan - 1]
+                    if (prevChar.isWhitespace() || prevChar == '"' || prevChar == '\'') {
+                        val closed = matchInlineClosing(kind, scan)
+                        if (closed != null) {
+                            val rawLabel = line.substring(labelStart, scan).trim()
+                            if (rawLabel.isEmpty()) return null
+                            return InlineArrowMatch(
+                                endIndex = scan + closed.first,
+                                isDashed = kind == 1,
+                                isThick = kind == 2,
+                                hasArrowhead = closed.second,
+                                label = MermaidTextMeasure.normalizeLabel(rawLabel),
+                            )
+                        }
                     }
                 }
                 scan++
@@ -272,9 +320,6 @@ internal object MermaidFlowchartTokenizer {
             }
             return null
         }
-
-        fun isEndpointBoundary(afterIdx: Int): Boolean =
-            afterIdx + 1 >= count || line[afterIdx + 1].isWhitespace() || line[afterIdx + 1] == '|'
 
         fun matchOperator(pos: Int): DirectArrowMatch? {
             if (pos + 5 <= count && line.startsWith("<-.->", pos)) {

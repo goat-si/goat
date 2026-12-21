@@ -495,12 +495,23 @@ private fun drawCenteredMultilineText(
 private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
     if (maxWidth <= 0f || paint.measureText(text) <= maxWidth) return text
     val ellipsis = "…"
-    val ellipsisW = paint.measureText(ellipsis)
-    var end = text.length
-    while (end > 1 && paint.measureText(text, 0, end) + ellipsisW > maxWidth) {
-        end--
+    val available = (maxWidth - paint.measureText(ellipsis)).coerceAtLeast(0f)
+    if (available <= 0f) return ellipsis
+    var end = paint.breakText(text, true, available, null)
+    if (end <= 0 || end > text.length) {
+        // Fallback binary search in O(log N) if breakText is unavailable in a test shadow.
+        var lo = 1
+        var hi = text.length
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (paint.measureText(text, 0, mid) <= available) lo = mid else hi = mid - 1
+        }
+        end = lo
     }
-    return text.substring(0, end) + ellipsis
+    if (end in 1 until text.length && Character.isHighSurrogate(text[end - 1])) {
+        end = max(1, end - 1)
+    }
+    return text.substring(0, end.coerceIn(1, text.length)) + ellipsis
 }
 
 private fun fillPaint(argb: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

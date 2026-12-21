@@ -156,6 +156,7 @@ object MermaidParser {
         val messages = mutableListOf<MermaidSequenceMessage>()
         val blocks = mutableListOf<MermaidSequenceBlock>()
         val notes = mutableListOf<MermaidSequenceNote>()
+        val events = mutableListOf<MermaidSequenceEvent>()
         val blockStack = ArrayDeque<MutableSequenceBlock>()
         var blockCounter = 0
         var pendingNote: PendingMultilineNote? = null
@@ -189,6 +190,7 @@ object MermaidParser {
                                 blockId = activeNote.blockId,
                             ),
                         )
+                        events.add(MermaidSequenceEvent.Note(notes.lastIndex))
                     }
                     pendingNote = null
                 } else {
@@ -200,18 +202,24 @@ object MermaidParser {
             val firstWord = lower.split(Regex("\\s+"), limit = 2).firstOrNull().orEmpty()
 
             if (firstWord in SEQUENCE_BLOCK_OPENERS) {
-                if (blockCounter < MAX_MERMAID_SUBGRAPHS && blockStack.size < MAX_MERMAID_SUBGRAPH_DEPTH) {
-                    val label = line.drop(firstWord.length).trim()
-                    blockStack.addLast(
-                        MutableSequenceBlock(
-                            id = "seq-block-${blockCounter++}",
-                            kind = firstWord,
-                            label = MermaidTextMeasure.normalizeLabel(label),
-                            startMessageIndex = messages.size,
-                            depth = blockStack.size,
-                        ),
+                if (blockCounter >= MAX_MERMAID_SUBGRAPHS || blockStack.size >= MAX_MERMAID_SUBGRAPH_DEPTH) {
+                    return MermaidParseResult.Error(
+                        R.string.mermaid_error_node_limit,
+                        listOf(MAX_MERMAID_NODES),
                     )
                 }
+                val label = line.drop(firstWord.length).trim()
+                val blockId = "seq-block-${blockCounter++}"
+                blockStack.addLast(
+                    MutableSequenceBlock(
+                        id = blockId,
+                        kind = firstWord,
+                        label = MermaidTextMeasure.normalizeLabel(label),
+                        startMessageIndex = messages.size,
+                        depth = blockStack.size,
+                    ),
+                )
+                events.add(MermaidSequenceEvent.BlockOpen(blockId))
                 continue
             }
 
@@ -226,6 +234,7 @@ object MermaidParser {
                             messageIndex = messages.size,
                         ),
                     )
+                    events.add(MermaidSequenceEvent.BlockDivider(activeBlock.id, activeBlock.dividers.lastIndex))
                 }
                 continue
             }
@@ -244,6 +253,7 @@ object MermaidParser {
                             dividers = closed.dividers.toList(),
                         ),
                     )
+                    events.add(MermaidSequenceEvent.BlockClose(closed.id))
                 }
                 continue
             }
@@ -277,6 +287,7 @@ object MermaidParser {
                                 blockId = blockStack.lastOrNull()?.id,
                             ),
                         )
+                        events.add(MermaidSequenceEvent.Note(notes.lastIndex))
                     }
                 } else {
                     pendingNote = PendingMultilineNote(
@@ -344,6 +355,7 @@ object MermaidParser {
                         isDashed = op.startsWith("--"),
                     ),
                 )
+                events.add(MermaidSequenceEvent.Message(messages.lastIndex))
                 counters?.let { it.edgesAllocated++ }
             }
         }
@@ -362,6 +374,7 @@ object MermaidParser {
                         blockId = unclosedNote.blockId,
                     ),
                 )
+                events.add(MermaidSequenceEvent.Note(notes.lastIndex))
             }
         }
 
@@ -379,6 +392,7 @@ object MermaidParser {
                     dividers = unclosed.dividers.toList(),
                 ),
             )
+            events.add(MermaidSequenceEvent.BlockClose(unclosed.id))
         }
 
         if (participants.isEmpty() && messages.isEmpty() && notes.isEmpty()) {
@@ -391,6 +405,7 @@ object MermaidParser {
                 sequenceMessages = messages,
                 sequenceBlocks = blocks.sortedBy { it.depth },
                 sequenceNotes = notes,
+                sequenceEvents = events,
                 rawSource = rawSource,
             ),
         )
