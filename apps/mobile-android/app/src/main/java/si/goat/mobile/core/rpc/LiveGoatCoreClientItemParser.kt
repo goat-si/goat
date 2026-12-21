@@ -15,6 +15,7 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.detail.AUTOMATION_AUTHOR_LABEL
+import si.goat.mobile.features.threads.detail.FileChangeTurnItemParser
 import si.goat.mobile.features.threads.detail.SCHEDULED_TASK_REVISION_PREFIX
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
@@ -177,15 +178,9 @@ internal object LiveGoatCoreClientItemParser {
             }
             "subagent" -> parseSubagentItem(item, id, timestampLabel, durationLabel, runId, tsMs)
             "error" -> parseErrorItem(item, id, timestampLabel, durationLabel, runId, tsMs)
-            "file_change" -> {
-                val fileName = item.optNonNullString("fileName").ifBlank { "file" }
-                val diff = item.optNonNullString("diffStr")
-                ThreadFeedItem(
-                    id = id, kind = ThreadMessageKind.DIFF, authorLabel = fileName,
-                    body = diff.ifBlank { fileName }, timestampLabel = timestampLabel,
-                    runId = runId, createdAtEpochMs = tsMs,
-                )
-            }
+            "file_change" -> FileChangeTurnItemParser.parseFileChangeItem(
+                item = item, id = id, timestampLabel = timestampLabel, runId = runId, tsMs = tsMs,
+            )
             "web_search", "file_search", "dynamic_tool", "todo_list", "checkpoint", "thread_created" -> {
                 parseOtherToolItem(item, bodyType, id, timestampLabel, durationLabel, runId, tsMs)
             }

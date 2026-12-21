@@ -36,6 +36,7 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadWorkspaceStrategy
 import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.resolveApprovalPresentation
+import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 import si.goat.mobile.features.threads.openQuestions
 import si.goat.mobile.features.threads.openApprovals
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -93,6 +94,7 @@ private data class FeedLocalState(
     val usageAutoResumeByRun: Map<String, Boolean> = emptyMap(),
     val usageSnoozedByRun: Map<String, Boolean> = emptyMap(),
     val errorMessage: String? = null,
+    val inlineDiffByItemId: Map<String, FileChangeInlineDiffState> = emptyMap(),
 )
 
 /**
@@ -114,6 +116,13 @@ class ThreadFeedController(
     private val worktreeLock = Any()
     private var preparingStartedAtMs: Long? = null
     private var heldWorktreeSetup: WorktreeSetupSnapshot? = null
+    private val inlineDiffLoader = FileChangeInlineDiffLoader(
+        threadId = threadId,
+        coreClient = coreClient,
+        scope = scope,
+        currentStates = { local.value.inlineDiffByItemId },
+        updateStates = { transform -> bump { it.copy(inlineDiffByItemId = transform(it.inlineDiffByItemId)) } },
+    )
 
     private val connectionStateFlow = coreClient.workspace
         .map { it.connectionState }
@@ -153,7 +162,7 @@ class ThreadFeedController(
             resolvedSource
         }
         feedState.observeLatestRun(source.latestRun)
-        val rows = feedState.rows(source)
+        val rows = inlineDiffLoader.attachStates(feedState.rows(source), state.inlineDiffByItemId)
         val approvals = snapshot.openApprovals()
         val approvalIndex = state.approvalIndex.coerceIn(0, (approvals.size - 1).coerceAtLeast(0))
         val approval = approvals.getOrNull(approvalIndex)
@@ -291,9 +300,29 @@ class ThreadFeedController(
 
     fun toggleWorkGroup(groupId: String) = bump { feedState.toggleWorkGroup(groupId); it }
 
-    fun toggleWorkRow(rowId: String, standInGroupId: String?) = bump {
-        feedState.toggleWorkRow(rowId, standInGroupId)
-        it
+    fun toggleWorkRow(rowId: String, standInGroupId: String?) {
+        val targetRow = uiState.value.rows
+            .filterIsInstance<ThreadFeedRow.WorkRow>()
+            .firstOrNull { it.activity.id == rowId }
+        bump {
+            feedState.toggleWorkRow(rowId, standInGroupId)
+            it
+        }
+        val activity = targetRow?.activity ?: return
+        if (feedState.isWorkRowExpanded(rowId) && inlineDiffLoader.needsLazyFetch(activity)) {
+            inlineDiffLoader.ensureLoaded(activity, forceRefresh = false)
+        }
+    }
+
+    fun retryFileChangeDiff(rowId: String) {
+        val activity = uiState.value.rows
+            .filterIsInstance<ThreadFeedRow.WorkRow>()
+            .firstOrNull { it.activity.id == rowId }
+            ?.activity
+            ?: return
+        if (inlineDiffLoader.needsLazyFetch(activity)) {
+            inlineDiffLoader.ensureLoaded(activity, forceRefresh = true)
+        }
     }
 
     fun selectedValues(requestId: String, questionId: String): List<String> =

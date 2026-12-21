@@ -60,6 +60,8 @@ data class ThreadFeedActivity(
     val changedFiles: List<String> = emptyList(),
     val lineCounts: ThreadFeedLineCounts? = null,
     val inlineDiff: String? = null,
+    val patchOmitted: Boolean = false,
+    val turnItemId: String? = null,
     val indicatesFailure: Boolean = false,
     val isProminentItem: Boolean = false,
     val isUsageLimit: Boolean = false,
@@ -87,8 +89,10 @@ data class ThreadFeedActivity(
         lifecycle == ThreadFeedLifecycle.COMPLETED -> ThreadFeedActivityOutcome.SUCCESS
         else -> ThreadFeedActivityOutcome.NEUTRAL
     }
+    val resolvedTurnItemId: String get() =
+        turnItemId?.takeIf { it.isNotBlank() } ?: id.removeSuffix(":diff").removeSuffix(":tool")
     val canExpand get() = !isSevereProviderError && notifiedChildThreadId == null &&
-        (listOf(callText, detail, inlineDiff).any { !it.isNullOrBlank() } || questionAnswer != null)
+        (listOf(callText, detail, inlineDiff).any { !it.isNullOrBlank() } || questionAnswer != null || patchOmitted)
     val copyText get() = listOfNotNull(label, callText, detail).filter { it.isNotBlank() }.distinct().joinToString("\n")
 }
 
