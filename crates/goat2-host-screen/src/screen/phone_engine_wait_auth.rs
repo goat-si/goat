@@ -257,16 +257,5 @@ impl UnlockWatch {
 /// A refusal after GOAT released the phone's input session: no input was sent, but the session
 /// is gone, so the call reports `effectStarted` (never `nothingSent`).
 fn released_refusal(raw: &str) -> PhoneError {
-    let plain = refusal(raw);
-    let mut error = PhoneError::new(plain.code(), plain.message(), Effect::Started);
-    if let Some(next_step) = plain.next_step() {
-        error = error.with_next_step(next_step);
-    }
-    if let Some(raw_code) = plain.raw_code() {
-        error = error.with_raw_code(raw_code.clone());
-    }
-    if let Some(detail) = plain.detail() {
-        error = error.with_detail(detail.clone());
-    }
-    error
+    refusal(raw).with_effect(Effect::Started)
 }

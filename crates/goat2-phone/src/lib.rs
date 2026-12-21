@@ -120,7 +120,8 @@ pub use sidecar::{
     SidecarTransport, StderrRingBuffer, UdsError, UdsRequest, UdsResponse,
     WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_ALREADY_EXISTS, WIN32_ERROR_FILE_NOT_FOUND,
     WIN32_ERROR_PIPE_BUSY, WINDOWS_PIPE_PREFIX, classify_windows_pipe_error,
-    derive_windows_pipe_name, is_windows_pipe_busy,
+    derive_windows_pipe_name, is_windows_pipe_busy, sanitize_launch_rejection_detail,
+    sanitize_launch_rejection_reason,
 };
 pub use sidecar_failure::{SidecarFailure, SidecarFailureKind, classify_exit_before_ready};
 pub use wait::{wait_stable_receipt_is_clear, wait_stable_receipt_is_curtained};

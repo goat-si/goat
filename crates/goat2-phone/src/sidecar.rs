@@ -56,6 +56,7 @@ pub(crate) use uds::UdsPeerIdentity;
 #[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
+pub use uds::{sanitize_launch_rejection_detail, sanitize_launch_rejection_reason};
 use uds::{
     map_fill_uds_error, map_observe_uds_error, map_uds_error, uds_roundtrip, wait_for_sidecar_ready,
 };

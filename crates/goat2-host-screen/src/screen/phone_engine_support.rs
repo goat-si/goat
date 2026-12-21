@@ -258,6 +258,10 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "stale_node"
         | "target_node_not_found"
         | "ambiguous_after_ax_reconnect"
+        | "background_hid_unavailable"
+        | "partial_touch_injection_refused"
+        | "client_disconnected"
+        | "secret_handle_required"
         | "window_offscreen_transition"
         | "window_not_ready"
         | "uiautomation_connect_failed"
@@ -415,6 +419,13 @@ pub(super) fn map_receipt(
             }
             if raw == "transport_error" || static_refusal_info(raw).0 == "phone_refused" {
                 log_unclassified_receipt(raw, &receipt);
+            }
+            if raw == "launch_rejected" {
+                let reason = receipt.detail.get("reason").and_then(Value::as_str);
+                return Err(super::refusals::launch_rejected_refusal(
+                    reason,
+                    Effect::NotSent,
+                ));
             }
             Err(refusal(raw))
         }
