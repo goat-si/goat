@@ -6,7 +6,7 @@ use crate::stall::StallRecorder;
 use goat2_contracts::{BotChatTabAction, BotId, BotRole, LogEvent, NotifyKind, UserNotified};
 use std::sync::Arc;
 
-async fn desk() -> (tempfile::TempDir, Host) {
+pub(super) async fn desk() -> (tempfile::TempDir, Host) {
     let dir = tempfile::tempdir().unwrap();
     let host = open(&dir).await;
     (dir, host)
@@ -32,7 +32,7 @@ async fn open(dir: &tempfile::TempDir) -> Host {
     host
 }
 
-fn roster() -> BTreeMap<String, String> {
+pub(super) fn roster() -> BTreeMap<String, String> {
     BTreeMap::from([("A/goat".to_owned(), "goat".to_owned())])
 }
 

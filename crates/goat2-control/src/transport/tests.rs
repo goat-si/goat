@@ -215,3 +215,42 @@ async fn auto_record_network_never_supersedes_on_peer_reply() {
     );
     assert!(rx.borrow().is_none());
 }
+
+/// Replication to a peer that keeps failing backs off 200 ms, 400 ms, 800 ms, ... up to the
+/// record's election minimum instead of openraft's constant 200 ms; without a cap openraft's own
+/// default stays in charge (devlog 2026-12-21-host-cpu-autohub-livelock).
+#[tokio::test]
+async fn replication_backoff_doubles_up_to_its_cap() {
+    use openraft::network::RaftNetworkFactory as _;
+    use openraft::network::v2::RaftNetworkV2 as _;
+    use std::sync::Arc;
+    use std::time::Duration;
+    struct Silent;
+    impl ControlTransport for Silent {
+        async fn call(
+            &self,
+            _target: NodeId,
+            _addr: &str,
+            _request: RaftRequest,
+        ) -> Result<RaftResponse, TransportError> {
+            Err(TransportError::Unreachable("no stream".into()))
+        }
+    }
+    let lineage = LineageId::first();
+    let superseded = Arc::new(tokio::sync::watch::channel(None).0);
+    let node = openraft::BasicNode::new("B");
+    let mut plain =
+        ControlNetworkFactory::new(1, lineage.clone(), superseded.clone(), Arc::new(Silent));
+    assert!(plain.new_client(2, &node).await.backoff().is_none());
+    let mut capped = ControlNetworkFactory::new(1, lineage, superseded, Arc::new(Silent))
+        .with_replication_backoff_cap(Duration::from_secs(1));
+    let delays: Vec<u64> = capped
+        .new_client(2, &node)
+        .await
+        .backoff()
+        .expect("a capped factory backs off")
+        .take(6)
+        .map(|d| d.as_millis() as u64)
+        .collect();
+    assert_eq!(delays, [200, 400, 800, 1000, 1000, 1000]);
+}

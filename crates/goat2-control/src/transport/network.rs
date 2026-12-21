@@ -7,7 +7,7 @@ use openraft::BasicNode;
 use openraft::errors::{
     NetworkError, RPCError, RaftError, ReplicationClosed, StreamingError, Timeout, Unreachable,
 };
-use openraft::network::{RPCOption, RPCTypes, RaftNetworkFactory, v2::RaftNetworkV2};
+use openraft::network::{Backoff, RPCOption, RPCTypes, RaftNetworkFactory, v2::RaftNetworkV2};
 use openraft::raft::{
     AppendEntriesRequest, AppendResult, SnapshotResponse, TransferLeaderRequest,
     TransferLeaderResponse, VoteRequest, VoteResponse,
@@ -27,6 +27,7 @@ pub struct ControlNetworkFactory<T> {
     pub(crate) superseded: Arc<tokio::sync::watch::Sender<Option<LineageId>>>,
     pub(crate) transport: Arc<T>,
     pub(crate) next_transfer_id: Arc<AtomicU64>,
+    pub(crate) backoff_cap: Option<Duration>,
 }
 
 impl<T> ControlNetworkFactory<T> {
@@ -42,8 +43,30 @@ impl<T> ControlNetworkFactory<T> {
             superseded,
             transport,
             next_transfer_id: Arc::new(AtomicU64::new(initial_transfer_id(from))),
+            backoff_cap: None,
         }
     }
+
+    /// Back off replication to a peer that keeps failing exponentially, from openraft's 200 ms up
+    /// to `cap`, instead of retrying every 200 ms. An unreachable peer was dialed and logged about
+    /// five times a second (devlog 2026-12-21-host-cpu-autohub-livelock). Heartbeats are not
+    /// affected, so a returning follower keeps its leader; it catches up within `cap`.
+    pub fn with_replication_backoff_cap(mut self, cap: Duration) -> Self {
+        self.backoff_cap = Some(cap);
+        self
+    }
+}
+
+/// openraft 0.10.1's default replication backoff (`Config::backoff`), the first step here.
+pub(crate) const FIRST_REPLICATION_BACKOFF: Duration = Duration::from_millis(200);
+
+/// 200 ms, 400 ms, 800 ms, ... capped at `cap`.
+pub(crate) fn replication_backoff(
+    cap: Duration,
+) -> impl Iterator<Item = Duration> + Send + 'static {
+    std::iter::successors(Some(FIRST_REPLICATION_BACKOFF.min(cap)), move |delay| {
+        Some(delay.saturating_mul(2).min(cap))
+    })
 }
 
 impl<T: ControlTransport> RaftNetworkFactory<C> for ControlNetworkFactory<T> {
@@ -58,6 +81,7 @@ impl<T: ControlTransport> RaftNetworkFactory<C> for ControlNetworkFactory<T> {
             addr: node.addr.clone(),
             transport: self.transport.clone(),
             next_transfer_id: self.next_transfer_id.clone(),
+            backoff_cap: self.backoff_cap,
         }
     }
 }
@@ -70,6 +94,7 @@ pub struct ControlNetwork<T> {
     addr: String,
     transport: Arc<T>,
     next_transfer_id: Arc<AtomicU64>,
+    backoff_cap: Option<Duration>,
 }
 
 impl<T: ControlTransport> ControlNetwork<T> {
@@ -148,6 +173,11 @@ fn remote(e: RaftError<C>) -> RPCError<C> {
 
 impl<T: ControlTransport> RaftNetworkV2<C> for ControlNetwork<T> {
     type SnapshotData = SnapshotData;
+
+    fn backoff(&self) -> Option<Backoff> {
+        self.backoff_cap
+            .map(|cap| Backoff::new(replication_backoff(cap)))
+    }
 
     async fn append_entries(
         &mut self,

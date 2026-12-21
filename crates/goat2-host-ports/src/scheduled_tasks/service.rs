@@ -63,6 +63,8 @@ pub struct ScheduledTaskService {
     /// one. Never held while waiting on [Self::store]. Shared per data directory with Auto-Hub
     /// webhook exports ([super::webhook_transfer::owner_webhook_writes]).
     webhook_writes: Arc<Mutex<()>>,
+    /// When the ticker may next ask the Hub to claim bot timers ([super::guards::HubClaimBackoff]).
+    hub_claim_backoff: Mutex<super::guards::HubClaimBackoff>,
     #[cfg(any(test, feature = "test-support"))]
     tick_claim_attempts: Arc<AtomicU64>,
 }
@@ -182,6 +184,11 @@ impl ScheduledTaskService {
         &self.scheduled_descendants
     }
 
+    /// When the ticker may next ask the Hub to claim bot timers.
+    pub fn hub_claim_backoff(&self) -> &Mutex<super::guards::HubClaimBackoff> {
+        &self.hub_claim_backoff
+    }
+
     /// Counter of ticker claim attempts in tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn tick_claim_attempts(&self) -> &Arc<AtomicU64> {
@@ -222,6 +229,7 @@ impl ScheduledTaskService {
             app_event_wake: Arc::new(Notify::new()),
             app_event_catalog: std::sync::OnceLock::new(),
             webhook_writes: super::webhook_transfer::owner_webhook_writes(data_dir),
+            hub_claim_backoff: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))
@@ -246,6 +254,7 @@ impl ScheduledTaskService {
             app_event_wake: Arc::new(Notify::new()),
             app_event_catalog: std::sync::OnceLock::new(),
             webhook_writes: Arc::new(Mutex::new(())),
+            hub_claim_backoff: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))

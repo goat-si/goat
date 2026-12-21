@@ -371,7 +371,7 @@ impl PenLinks {
             );
         }
         let mut state_rx = self.state_tx.subscribe();
-        let (target, member_gen, offline) = {
+        let (target, member_gen, conn_gen, offline) = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get(pen_node_id) else {
                 return crate::memory::links::PeerSyncOutcome::Failed(
@@ -384,8 +384,18 @@ impl PenLinks {
                     noise_pub: m.info.noise_pub.clone(),
                 },
                 m.member_gen,
+                m.conn_gen,
                 !m.info.online && !m.connected,
             )
+        };
+        let incarnation = super::memory_backoff::Incarnation {
+            member_gen,
+            conn_gen,
+        };
+        let backoff = || {
+            self.memory_backoff
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
         };
         let refused = || {
             crate::memory::links::PeerSyncOutcome::Failed(
@@ -396,6 +406,8 @@ impl PenLinks {
             return refused();
         }
         if offline {
+            // Coming back online retries at once.
+            backoff().clear(pen_node_id);
             let _ = memory
                 .set_peer_state(
                     device_id.to_owned(),
@@ -412,6 +424,20 @@ impl PenLinks {
                 "skipping outbound memory sync dial: peer is offline"
             );
             return crate::memory::links::PeerSyncOutcome::Failed("peer is offline".to_owned());
+        }
+        if let Some(left) = backoff().remaining(pen_node_id, incarnation, std::time::Instant::now())
+        {
+            tracing::debug!(
+                target: "goat2_host_mesh::pen_links",
+                node = %pen_node_id,
+                device = %device_id,
+                wait_s = left.as_secs(),
+                "skipping outbound memory sync dial: waiting after failed rounds"
+            );
+            return crate::memory::links::PeerSyncOutcome::Failed(format!(
+                "memory sync paused after failed rounds; retrying in {} s",
+                left.as_secs().max(1)
+            ));
         }
         let run = async {
             let _slot = self
@@ -522,6 +548,15 @@ impl PenLinks {
                 }
             }
         };
+        // The 1st, 2nd, 4th, 8th, ... failure in a row is a warning; the rest are debug lines.
+        let failures = match &outcome {
+            crate::memory::links::PeerSyncOutcome::Synced => {
+                backoff().clear(pen_node_id);
+                0
+            }
+            _ => backoff().failed(pen_node_id, incarnation, std::time::Instant::now()),
+        };
+        let warn = failures.is_power_of_two();
         match &outcome {
             crate::memory::links::PeerSyncOutcome::Synced => {}
             crate::memory::links::PeerSyncOutcome::Unsupported => {
@@ -535,21 +570,18 @@ impl PenLinks {
                         Some(msg.clone()),
                     )
                     .await;
-                tracing::warn!(
-                    target: "goat2_host_mesh::pen_links",
-                    node = %pen_node_id,
-                    device = %device_id,
-                    "{msg}"
-                );
+                if warn {
+                    tracing::warn!(target: "goat2_host_mesh::pen_links", node = %pen_node_id, device = %device_id, failures, "{msg}");
+                } else {
+                    tracing::debug!(target: "goat2_host_mesh::pen_links", node = %pen_node_id, device = %device_id, failures, "{msg}");
+                }
             }
             crate::memory::links::PeerSyncOutcome::Failed(err) => {
-                tracing::warn!(
-                    target: "goat2_host_mesh::pen_links",
-                    node = %pen_node_id,
-                    device = %device_id,
-                    error = %err,
-                    "outbound memory sync failed"
-                );
+                if warn {
+                    tracing::warn!(target: "goat2_host_mesh::pen_links", node = %pen_node_id, device = %device_id, error = %err, failures, "outbound memory sync failed");
+                } else {
+                    tracing::debug!(target: "goat2_host_mesh::pen_links", node = %pen_node_id, device = %device_id, error = %err, failures, "outbound memory sync failed");
+                }
             }
         }
         outcome
@@ -587,6 +619,14 @@ impl PenLinks {
             let sem = Arc::clone(&sem);
             async move {
                 let _permit = sem.acquire_owned().await;
+                if target_device_id.is_some() {
+                    // A person asked to sync this machine now: skip its wait.
+                    links
+                        .memory_backoff
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clear(&pen_node_id);
+                }
                 let outcome = links
                     .sync_memory_peer(&pen_node_id, &device_id, &name, memory)
                     .await;

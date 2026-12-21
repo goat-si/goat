@@ -390,7 +390,15 @@ pub(super) async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8
         )?;
         return Ok((m, body, boards));
     }
-    let (body, boards) = archive::export_with_boards(host, &v.hub.roster).await?;
+    // A conversation mid-turn is a cheap, in-memory refusal and does not extend the backoff.
+    archive::ready(host, &v.hub.roster)?;
+    let gates = gates(host)?;
+    if let Some(error) = gates.export.wait(&v.hub.roster) {
+        return Err(error);
+    }
+    let exported = archive::export_with_boards(host, &v.hub.roster).await;
+    gates.export.record(v.hub.roster.clone(), &exported);
+    let (body, boards) = exported?;
     capacity(host, body.len())?;
     let manifest = Manifest {
         cluster: v.node.lineage().id.clone(),

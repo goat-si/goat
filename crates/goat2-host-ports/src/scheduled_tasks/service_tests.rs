@@ -66,4 +66,27 @@ mod backoff_tests {
             backoff = Some(next);
         }
     }
+
+    #[test]
+    fn hub_claim_backoff_waits_15_30_then_60_seconds_and_a_seal_resets_it() {
+        use crate::scheduled_tasks::guards::HubClaimBackoff;
+        let mut backoff = HubClaimBackoff::default();
+        assert!(!backoff.blocked(0));
+        let mut now = 0;
+        for wait in [15_000, 30_000, 60_000, 60_000] {
+            backoff.record(now, false);
+            assert!(backoff.blocked(now + wait - 1), "blocked before {wait} ms");
+            assert!(!backoff.blocked(now + wait), "free after {wait} ms");
+            now += wait;
+        }
+        // A clock that moved back by more than a full wait never stalls the ticker.
+        assert!(!backoff.blocked(now - 2 * 60_000));
+        backoff.record(now, true);
+        assert_eq!(backoff, HubClaimBackoff::default());
+        backoff.record(now, false);
+        assert!(
+            !backoff.blocked(now + 15_000),
+            "a seal restarted the schedule"
+        );
+    }
 }
