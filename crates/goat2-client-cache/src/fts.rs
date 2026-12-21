@@ -68,7 +68,26 @@ pub fn fts_schema_sql() -> &'static str {
         INSERT INTO shell_cards_fts (shell_cards_fts, rowid, title, subtitle, project_id, environment_id, thread_id, kind)
         VALUES ('delete', old.rowid, old.title, old.subtitle, old.project_id, old.environment_id, old.thread_id, old.kind);
     END;
-    CREATE TRIGGER IF NOT EXISTS shell_cards_au AFTER UPDATE ON shell_cards BEGIN
+    CREATE TRIGGER IF NOT EXISTS shell_cards_au
+    AFTER UPDATE OF title, subtitle, project_id ON shell_cards
+    WHEN (old.title IS NOT new.title OR old.subtitle IS NOT new.subtitle OR old.project_id IS NOT new.project_id)
+    BEGIN
+        INSERT INTO shell_cards_fts (shell_cards_fts, rowid, title, subtitle, project_id, environment_id, thread_id, kind)
+        VALUES ('delete', old.rowid, old.title, old.subtitle, old.project_id, old.environment_id, old.thread_id, old.kind);
+        INSERT INTO shell_cards_fts (rowid, title, subtitle, project_id, environment_id, thread_id, kind)
+        VALUES (new.rowid, new.title, new.subtitle, new.project_id, new.environment_id, new.thread_id, new.kind);
+    END;"
+}
+
+/// Migration DDL upgrading an existing v1 `shell-store.sqlite` database's broad
+/// `AFTER UPDATE ON shell_cards` trigger to the v2 column-scoped + `WHEN`-guarded trigger
+/// without touching persisted `shell_cards` rows or the `shell_cards_fts` index.
+pub fn fts_migrate_v1_to_v2_sql() -> &'static str {
+    "DROP TRIGGER IF EXISTS shell_cards_au;
+    CREATE TRIGGER shell_cards_au
+    AFTER UPDATE OF title, subtitle, project_id ON shell_cards
+    WHEN (old.title IS NOT new.title OR old.subtitle IS NOT new.subtitle OR old.project_id IS NOT new.project_id)
+    BEGIN
         INSERT INTO shell_cards_fts (shell_cards_fts, rowid, title, subtitle, project_id, environment_id, thread_id, kind)
         VALUES ('delete', old.rowid, old.title, old.subtitle, old.project_id, old.environment_id, old.thread_id, old.kind);
         INSERT INTO shell_cards_fts (rowid, title, subtitle, project_id, environment_id, thread_id, kind)

@@ -70,7 +70,9 @@ pub fn get_card(
     Ok(row)
 }
 
-/// Upserts a batch of shell cards using `ON CONFLICT DO UPDATE` (preserving `rowid` for FTS5 triggers).
+/// Upserts a batch of shell cards using `ON CONFLICT DO UPDATE` (preserving `rowid` for FTS5 triggers)
+/// with a SQLite `WHERE` change-guard so identical unchanged cards execute 0 row writes and 0 triggers.
+/// Returns the count of rows actually inserted or modified.
 pub fn upsert_cards(conn: &Connection, cards: &[ShellCardUpsert]) -> Result<u64, CacheError> {
     if cards.is_empty() {
         return Ok(0);
@@ -98,11 +100,20 @@ pub fn upsert_cards(conn: &Connection, cards: &[ShellCardUpsert]) -> Result<u64,
             owned = excluded.owned,
             unread_count = excluded.unread_count,
             sort_ts_ms = excluded.sort_ts_ms,
-            json_blob = excluded.json_blob",
+            json_blob = excluded.json_blob
+         WHERE shell_cards.kind IS NOT excluded.kind
+            OR shell_cards.title IS NOT excluded.title
+            OR shell_cards.subtitle IS NOT excluded.subtitle
+            OR shell_cards.project_id IS NOT excluded.project_id
+            OR shell_cards.status IS NOT excluded.status
+            OR shell_cards.owned IS NOT excluded.owned
+            OR shell_cards.unread_count IS NOT excluded.unread_count
+            OR shell_cards.sort_ts_ms IS NOT excluded.sort_ts_ms
+            OR shell_cards.json_blob IS NOT excluded.json_blob",
     )?;
     let mut upserted = 0u64;
     for card in cards {
-        stmt.execute(params![
+        let changed = stmt.execute(params![
             card.environment_id,
             card.thread_id,
             card.kind,
@@ -115,7 +126,7 @@ pub fn upsert_cards(conn: &Connection, cards: &[ShellCardUpsert]) -> Result<u64,
             card.sort_ts_ms,
             card.json_blob,
         ])?;
-        upserted += 1;
+        upserted += u64::try_from(changed).unwrap_or(0);
     }
     Ok(upserted)
 }
