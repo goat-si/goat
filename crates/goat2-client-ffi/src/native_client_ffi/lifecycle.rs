@@ -154,7 +154,8 @@ impl MegazordInner {
                 .shell_cache
                 .shell_write_queue()
                 .wait_drained_until_while(flush_deadline, || {
-                    self.is_epoch_current(pre_epoch) && !self.shutdown_started.load(Ordering::SeqCst)
+                    self.is_epoch_current(pre_epoch)
+                        && !self.shutdown_started.load(Ordering::SeqCst)
                 });
         }
         let remaining_deadline_ms = (start + Duration::from_millis(deadline_ms))
@@ -269,7 +270,6 @@ impl MegazordInner {
         wait_deadline: Instant,
         now_ms: u64,
     ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
-
         // Pause Pen failback timers/probes while this quiesce epoch is active (serialized under
         // `self.lifecycle` so a racing `resume_writes` can never be clobbered via TOCTOU).
         self.apply_if_epoch_current(epoch, false, || {
@@ -999,9 +999,7 @@ mod tests {
         let i_q = Arc::clone(&inner);
         let q_handle = std::thread::spawn(move || {
             let t0 = Instant::now();
-            let rep = i_q
-                .quiesce_and_close_internal(500, 1_000)
-                .expect("quiesce");
+            let rep = i_q.quiesce_and_close_internal(500, 1_000).expect("quiesce");
             (rep, t0.elapsed())
         });
 

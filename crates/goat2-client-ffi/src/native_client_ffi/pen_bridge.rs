@@ -748,7 +748,9 @@ mod tests {
         let offer: Vec<String> =
             serde_json::from_value(first["offer"].clone()).expect("offer array");
         assert!(
-            offer.iter().any(|t| t == goat2_contracts::CLIENT_WS_ZSTD_CAP),
+            offer
+                .iter()
+                .any(|t| t == goat2_contracts::CLIENT_WS_ZSTD_CAP),
             "offer must include client_ws.zstd/1: {offer:?}"
         );
         assert!(

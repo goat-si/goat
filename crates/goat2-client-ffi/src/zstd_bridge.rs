@@ -303,9 +303,7 @@ fn configure_compressor(compressor: &mut zstd::bulk::Compressor<'_>) -> std::io:
     Ok(())
 }
 
-fn configure_decompressor(
-    decompressor: &mut zstd::bulk::Decompressor<'_>,
-) -> std::io::Result<()> {
+fn configure_decompressor(decompressor: &mut zstd::bulk::Decompressor<'_>) -> std::io::Result<()> {
     decompressor.window_log_max(Z1_WINDOW_LOG_MAX)?;
     Ok(())
 }
@@ -450,11 +448,11 @@ fn parse_single_zstd_frame_header(slice: &[u8]) -> Result<Option<u64>, BridgeErr
     }
 
     let pledged_fcs: Option<u64> = match fcs_id {
-        0 if single_segment => Some(u64::from(
-            *slice
-                .get(pos)
-                .ok_or_else(|| refused(1007, "bad client_ws.zstd payload"))?,
-        )),
+        0 if single_segment => {
+            Some(u64::from(*slice.get(pos).ok_or_else(|| {
+                refused(1007, "bad client_ws.zstd payload")
+            })?))
+        }
         0 => None,
         1 => {
             let b = slice
@@ -759,7 +757,10 @@ mod tests {
                 .unwrap()
                 .expect("raw compresses");
             assert_eq!(raw_frame[2], Z1_TAG_ZSTD_RAW);
-            assert_eq!(decode_z1(&raw_frame, ClientWsZstdMode::Raw).unwrap(), json_a);
+            assert_eq!(
+                decode_z1(&raw_frame, ClientWsZstdMode::Raw).unwrap(),
+                json_a
+            );
             assert_eq!(
                 decode_z1(&raw_frame, ClientWsZstdMode::Dict).unwrap(),
                 json_a
@@ -774,7 +775,8 @@ mod tests {
                 json_b
             );
 
-            let id_frame = encode_z1_envelope(r#"{"type":"ping"}"#, ClientWsZstdMode::Dict).unwrap();
+            let id_frame =
+                encode_z1_envelope(r#"{"type":"ping"}"#, ClientWsZstdMode::Dict).unwrap();
             assert_eq!(id_frame[2], Z1_TAG_IDENTITY);
             assert_eq!(
                 decode_z1(&id_frame, ClientWsZstdMode::Dict).unwrap(),

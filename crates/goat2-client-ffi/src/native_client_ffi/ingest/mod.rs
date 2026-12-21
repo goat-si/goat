@@ -505,11 +505,8 @@ impl MegazordInner {
         let actions_owned = actions.to_vec();
         queue.enqueue(move || {
             if let Some(inner) = weak.upgrade() {
-                let _ = inner.apply_shell_persist_actions_locked(
-                    &env_owned,
-                    &actions_owned,
-                    now_ms,
-                );
+                let _ =
+                    inner.apply_shell_persist_actions_locked(&env_owned, &actions_owned, now_ms);
             }
         });
         Ok(())
