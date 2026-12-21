@@ -197,10 +197,8 @@ public enum WorkspaceAgentActivityProjector {
         isHydrated: Bool = true
     ) -> Bool? {
         guard isHydrated else { return nil }
-        if let rev = try? rustPreferences.revision(), rev > 0,
-           let snapshot = try? rustPreferences.snapshot() {
-            return snapshot.liveActivitiesEnabled
-        }
+        let rustEnabled = (try? rustPreferences.snapshot().liveActivitiesEnabled) ?? true
+        guard rustEnabled else { return false }
         if let data = preferencesStorage.loadData(),
            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let enabled = object["liveActivitiesEnabled"] as? Bool {
@@ -225,6 +223,37 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
         func didBecomeActive() { runtime?.handleSceneDidBecomeActive() }
     }
 
+    @MainActor
+    private final class MainActorState {
+        var didAttemptStart = false
+        var stopped = false
+        var coordinator: LocalAgentActivityCoordinator?
+        var liveActivityBridge: GoatLiveActivityBridge?
+        var watchBridge: GoatWatchCompanionBridge?
+        var watchDriver: (any WatchSessionDriving)?
+        var lastSnapshot: WorkspaceSnapshot?
+        var refreshTask: Task<Void, Never>?
+        var refreshPending = false
+
+        nonisolated init() {}
+
+        func stop() {
+            stopped = true
+            refreshPending = false
+            refreshTask?.cancel()
+            refreshTask = nil
+            coordinator?.stop()
+            coordinator = nil
+            liveActivityBridge?.dispose()
+            liveActivityBridge = nil
+            watchBridge?.dispose()
+            watchBridge = nil
+            watchDriver?.invalidate()
+            watchDriver = nil
+            lastSnapshot = nil
+        }
+    }
+
     public let capabilities: AdaptiveDriverCapabilities
     private let lock = NSLock()
     private let lowPowerModeProvider: @Sendable () -> Bool
@@ -236,17 +265,14 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     private let tokenProvider: @MainActor () -> String
     private let liveActivitiesEnabledProvider: @MainActor () -> Bool?
     private let clientProvider: @Sendable () -> (any GoatCoreClientProtocol)?
+    private let mainActorState = MainActorState()
 
     private var started = false
     private var stopped = false
     private var workspaceObserver: (any NSObjectProtocol)?
-    @MainActor private var coordinator: LocalAgentActivityCoordinator?
-    @MainActor private var liveActivityBridge: GoatLiveActivityBridge?
-    @MainActor private var watchBridge: GoatWatchCompanionBridge?
-    @MainActor private var watchDriver: (any WatchSessionDriving)?
-    @MainActor private var lastSnapshot: WorkspaceSnapshot?
+    private var participant: LifecycleParticipant!
 
-    public lazy var suspensionParticipant: any SuspensionQuiesceParticipant = LifecycleParticipant(runtime: self)
+    public var suspensionParticipant: any SuspensionQuiesceParticipant { participant }
 
     public init(
         capabilities: AdaptiveDriverCapabilities = .current(),
@@ -278,6 +304,7 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
             )
         }
         self.clientProvider = clientProvider
+        self.participant = LifecycleParticipant(runtime: self)
     }
 
     deinit {
@@ -303,9 +330,28 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
         ) { [weak self] _ in
             self?.scheduleRefreshFromClient()
         }
-        lock.withLock { workspaceObserver = observer }
+        let stoppedWhileRegistering = lock.withLock { () -> Bool in
+            if stopped { return true }
+            workspaceObserver = observer
+            return false
+        }
+        if stoppedWhileRegistering {
+            notificationCenter.removeObserver(observer)
+            return
+        }
         Task { @MainActor [weak self] in
             self?.startOnMainActorIfNeeded()
+        }
+    }
+
+    private func removeWorkspaceObserverIfNeeded() {
+        let observer = lock.withLock { () -> (any NSObjectProtocol)? in
+            let obs = workspaceObserver
+            workspaceObserver = nil
+            return obs
+        }
+        if let observer {
+            notificationCenter.removeObserver(observer)
         }
     }
 
@@ -313,14 +359,21 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     @MainActor
     public func startOnMainActorIfNeeded() {
         let isStopped = lock.withLock { stopped }
-        guard !isStopped else { return }
+        guard !isStopped, !mainActorState.stopped else { return }
         if !lock.withLock({ started }) {
             startIfNeeded()
         }
-        guard coordinator == nil else { return }
+        guard !mainActorState.didAttemptStart else { return }
+        mainActorState.didAttemptStart = true
+
         let liveDriver = liveActivityDriverFactory()
         let watchDriver = watchDriverFactory()
-        guard liveDriver.isSupported || watchDriver != nil else { return }
+        guard liveDriver.isSupported || watchDriver != nil else {
+            // Neither driver is supported in this runtime: detach workspace observer immediately so
+            // background bursts never schedule idle MainActor tasks or snapshot loads.
+            removeWorkspaceObserverIfNeeded()
+            return
+        }
 
         let scheduler = schedulerFactory()
         let lowPower = lowPowerModeProvider
@@ -351,7 +404,8 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
             newToken: tokenProvider,
             respondToApproval: { ref, hostDecision in
                 guard let client = clientProvider() else {
-                    throw WatchApprovalClosedError()
+                    // Retryable transient error (never WatchApprovalClosedError, which permanently suppresses retries).
+                    throw GoatCoreError.rpcFailure(message: "Client not ready to deliver Watch approval.")
                 }
                 let action: InboxDecisionAction = (hostDecision == "accept") ? .approve : .deny
                 do {
@@ -365,17 +419,17 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
                 }
             }
         )
-        self.liveActivityBridge = liveBridge
-        self.watchDriver = watchDriver
-        self.watchBridge = watchBridge
-        self.coordinator = coord
+        mainActorState.liveActivityBridge = liveBridge
+        mainActorState.watchDriver = watchDriver
+        mainActorState.watchBridge = watchBridge
+        mainActorState.coordinator = coord
     }
 
     @MainActor
     public func publish(snapshot: WorkspaceSnapshot) async {
         startOnMainActorIfNeeded()
-        lastSnapshot = snapshot
-        guard let coordinator else { return }
+        guard let coordinator = mainActorState.coordinator else { return }
+        mainActorState.lastSnapshot = snapshot
         let input = WorkspaceAgentActivityProjector.makeInput(
             from: snapshot,
             liveActivitiesEnabled: liveActivitiesEnabledProvider(),
@@ -387,11 +441,12 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     @MainActor
     public func handleSceneDidBecomeActiveAsync() async {
         startOnMainActorIfNeeded()
-        guard let coordinator else { return }
+        guard let coordinator = mainActorState.coordinator else { return }
         if let client = clientProvider(), let fresh = try? await client.loadWorkspaceSnapshot() {
-            lastSnapshot = fresh
+            guard !mainActorState.stopped else { return }
+            mainActorState.lastSnapshot = fresh
         }
-        guard let snapshot = lastSnapshot else { return }
+        guard let snapshot = mainActorState.lastSnapshot, !mainActorState.stopped else { return }
         let input = WorkspaceAgentActivityProjector.makeInput(
             from: snapshot,
             liveActivitiesEnabled: liveActivitiesEnabledProvider(),
@@ -402,7 +457,7 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
 
     @MainActor
     public func handleSceneDidEnterBackgroundAsync() async {
-        guard let coordinator else { return }
+        guard let coordinator = mainActorState.coordinator else { return }
         await coordinator.appDidEnterBackground()
     }
 
@@ -420,12 +475,37 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
         }
     }
 
+    /// Coalesced single-flight workspace refresh: never loads snapshots when no driver is active
+    /// and never overlaps concurrent `loadWorkspaceSnapshot()` calls out of order.
     public func scheduleRefreshFromClient() {
         guard isStarted else { return }
         Task { @MainActor [weak self] in
-            guard let self, let client = self.clientProvider() else { return }
-            guard let snapshot = try? await client.loadWorkspaceSnapshot() else { return }
-            await self.publish(snapshot: snapshot)
+            self?.enqueueCoalescedRefreshOnMainActor()
+        }
+    }
+
+    @MainActor
+    private func enqueueCoalescedRefreshOnMainActor() {
+        startOnMainActorIfNeeded()
+        guard mainActorState.coordinator != nil, !mainActorState.stopped else { return }
+        if mainActorState.refreshTask != nil {
+            mainActorState.refreshPending = true
+            return
+        }
+        mainActorState.refreshTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, !self.mainActorState.stopped, self.mainActorState.coordinator != nil {
+                self.mainActorState.refreshPending = false
+                if let client = self.clientProvider(),
+                   let snapshot = try? await client.loadWorkspaceSnapshot(),
+                   !Task.isCancelled,
+                   !self.mainActorState.stopped {
+                    await self.publish(snapshot: snapshot)
+                }
+                if !self.mainActorState.refreshPending {
+                    break
+                }
+            }
+            self?.mainActorState.refreshTask = nil
         }
     }
 
@@ -439,21 +519,26 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
         if let observer {
             notificationCenter.removeObserver(observer)
         }
-        Task { @MainActor [weak self] in
-            self?.stopOnMainActor()
+        // Capture `mainActorState` directly (never `self`) so `deinit` and post-release teardown
+        // deterministically stop the coordinator, dispose bridges, and invalidate `watchDriver`.
+        let state = mainActorState
+        Task { @MainActor in
+            state.stop()
         }
     }
 
     @MainActor
     public func stopOnMainActor() {
-        coordinator?.stop()
-        coordinator = nil
-        liveActivityBridge?.dispose()
-        liveActivityBridge = nil
-        watchBridge?.dispose()
-        watchBridge = nil
-        watchDriver?.invalidate()
-        watchDriver = nil
+        let observer = lock.withLock { () -> (any NSObjectProtocol)? in
+            stopped = true
+            let obs = workspaceObserver
+            workspaceObserver = nil
+            return obs
+        }
+        if let observer {
+            notificationCenter.removeObserver(observer)
+        }
+        mainActorState.stop()
     }
 }
 

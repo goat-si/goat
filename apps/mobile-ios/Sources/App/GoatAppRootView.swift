@@ -468,6 +468,9 @@ public struct GoatRootHapticsModifier: ViewModifier {
             .onChange(of: SettingsPreferences.app.isHydrated) { _, _ in
                 syncHaptics()
             }
+            .onChange(of: SettingsPreferences.app.document) { _, _ in
+                syncHaptics()
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     syncHaptics()
@@ -565,7 +568,6 @@ public struct GoatAppRootView: View {
         WorkspaceShellView(viewModel: workspaceViewModel)
             .environment(\.goatPalette, palette)
             .environment(\.locale, activeLocale)
-            .environment(\.goatHaptics, haptics)
             .modifier(GoatRootHapticsModifier(
                 haptics: haptics,
                 syncGlobalPreference: syncsGlobalHapticsPreference
