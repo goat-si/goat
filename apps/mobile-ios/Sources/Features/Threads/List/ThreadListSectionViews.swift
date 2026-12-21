@@ -60,13 +60,13 @@ struct ThreadListPriorityHeader: View {
     let onClearRead: () -> Void
 
     static func localizedHeaderTitle(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        let base = GoatL10n.string(forKey: "threads_priority", defaultValue: "Priority", locale: locale)
+        let base = MobileFeatureL10n.string(.threadsPriority, locale: locale)
         return "\(base) (\(count))"
     }
 
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let priorityTitle = GoatL10n.string(forKey: "threads_priority", defaultValue: "Priority", locale: effectiveLocale)
+        let priorityTitle = MobileFeatureL10n.string(.threadsPriority, locale: effectiveLocale)
         HStack(spacing: 6) {
             ThreadListSectionLabel(label: Self.localizedHeaderTitle(count: count, locale: effectiveLocale))
                 .padding(.trailing, -20)
@@ -109,15 +109,21 @@ struct ThreadListShelfHeader: View {
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let title = shelf.localizedTitle(locale: effectiveLocale)
+        let axLabel = GoatL10n.isKoreanLocale(effectiveLocale)
+            ? "\(title) 스레드 \(count)개"
+            : "\(count) \(title.lowercased()) \(count == 1 ? "thread" : "threads")"
+        let axHint = GoatL10n.isKoreanLocale(effectiveLocale)
+            ? (expanded ? "\(title) 스레드를 접습니다." : "\(title) 스레드를 펼칩니다.")
+            : (expanded ? "Collapses the \(shelf.rawValue.lowercased()) threads."
+                        : "Expands the \(shelf.rawValue.lowercased()) threads.")
         Button(action: onToggle) {
             ThreadListSectionLabel(label: expanded ? title : "\(title) (\(count))",
                                    snoozedTone: shelf == .snoozed, expanded: expanded)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(count) \(title.lowercased()) \(count == 1 ? "thread" : "threads")")
-        .accessibilityHint(expanded ? "Collapses the \(shelf.rawValue.lowercased()) threads."
-                                    : "Expands the \(shelf.rawValue.lowercased()) threads.")
+        .accessibilityLabel(axLabel)
+        .accessibilityHint(axHint)
         .accessibilityAddTraits(.isButton)
     }
 }

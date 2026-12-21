@@ -183,17 +183,17 @@ public final class GoatNavigator {
     }
 
     /// Opens a Settings page (`settings-navigation.ts:121-127`).
-    /// On iPhone when launched from a workspace tab (e.g. `Library -> G -> Devices`), keeps the
-    /// originating tab as the root of the NavigationStack so `< Back` and interactive swipe-back
-    /// return directly to that tab instead of jumping into Settings. Inside the Settings tab or on
-    /// iPad split view (`usesColumns`), keeps the Settings list mounted underneath.
+    /// When `returnToOriginTab` is true on iPhone (`!usesColumns && !isSettingsOpen`, e.g. from the
+    /// account drawer `Library -> G -> Devices`), keeps the originating tab as the root of the
+    /// NavigationStack so `< Back` and interactive swipe-back return directly to that tab instead of
+    /// jumping into Settings. Otherwise mounts the Settings tab underneath (default RN behavior & iPad split).
     @discardableResult
-    public func openSettings(_ page: GoatRoute) -> Bool {
+    public func openSettings(_ page: GoatRoute, returnToOriginTab: Bool = false) -> Bool {
         precondition(page.name.isSettingsPage, "openSettings takes a Settings page, got \(page.name.rawValue)")
         guard ensureDrawable(page) else { return false }
         guard !removesGuardedRoute(path: [page], presentations: [], from: path, presentations) else { return false }
         presentations = []
-        if usesColumns || isSettingsOpen {
+        if !returnToOriginTab || usesColumns || isSettingsOpen {
             isSettingsOpen = true
             mount(.settings)
         }

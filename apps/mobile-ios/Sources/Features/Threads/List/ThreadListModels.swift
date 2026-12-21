@@ -190,11 +190,11 @@ public enum ThreadListShelf: String, Sendable, CaseIterable {
     public func localizedTitle(locale: Locale = GoatL10n.activeLocale) -> String {
         switch self {
         case .working:
-            return GoatL10n.string(forKey: "threads_shelf_working", defaultValue: rawValue, locale: locale)
+            return MobileFeatureL10n.string(.threadsShelfWorking, locale: locale)
         case .snoozed:
-            return GoatL10n.string(forKey: "threads_shelf_snoozed", defaultValue: rawValue, locale: locale)
+            return MobileFeatureL10n.string(.threadsShelfSnoozed, locale: locale)
         case .settled:
-            return GoatL10n.string(forKey: "threads_shelf_settled", defaultValue: rawValue, locale: locale)
+            return MobileFeatureL10n.string(.threadsShelfSettled, locale: locale)
         }
     }
 }

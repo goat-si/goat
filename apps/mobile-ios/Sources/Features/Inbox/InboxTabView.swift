@@ -56,11 +56,7 @@ public struct InboxTabView: View {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
                 trailingSymbol: "clock",
-                trailingAccessibilityLabel: GoatL10n.string(
-                    forKey: "inbox_decision_history",
-                    defaultValue: "Decision history",
-                    locale: effectiveLocale
-                ),
+                trailingAccessibilityLabel: MobileFeatureL10n.string(.inboxDecisionHistory, locale: effectiveLocale),
                 onAccountTap: { workspace.presentAccountMenu() },
                 onTrailingTap: { routes.openDecisionInbox?() }
             ) {

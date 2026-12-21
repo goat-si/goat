@@ -32,11 +32,7 @@ struct ThreadsFilterRow: View {
                                      onTap: onMachines)
                 if showsTerminalsChip {
                     let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-                    let terminalsLabel = GoatL10n.string(
-                        forKey: "threads_terminals",
-                        defaultValue: "Terminals",
-                        locale: effectiveLocale
-                    )
+                    let terminalsLabel = MobileFeatureL10n.string(.threadsTerminals, locale: effectiveLocale)
                     Button(action: onToggleTerminals) {
                         RNCompactChip(label: terminalsCount.map { "\(terminalsLabel) \($0)" } ?? terminalsLabel,
                                       isSelected: terminalsSelected, isGlass: true) {
@@ -78,11 +74,7 @@ struct ThreadsFilterRow: View {
     @ViewBuilder
     private var projectControl: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let allProjectsLabel = GoatL10n.string(
-            forKey: "threads_all_projects",
-            defaultValue: "All projects",
-            locale: effectiveLocale
-        )
+        let allProjectsLabel = MobileFeatureL10n.string(.threadsAllProjects, locale: effectiveLocale)
         let label = selectedProjectLabel ?? allProjectsLabel
         if projects.count > Self.projectSheetThreshold {
             Button { projectSheetOpen = true } label: {
@@ -143,9 +135,8 @@ struct ThreadsProjectPickerSheet: View {
                 } else {
                     List {
                         if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                            let allProjectsLabel = GoatL10n.string(
-                                forKey: "threads_all_projects",
-                                defaultValue: "All projects",
+                            let allProjectsLabel = MobileFeatureL10n.string(
+                                .threadsAllProjects,
                                 locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                             )
                             row(allProjectsLabel, isSelected: selected == nil) { choose(nil) }

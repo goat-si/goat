@@ -77,7 +77,7 @@ struct SettingsChecklistSection: View {
                             Button {
                                 Task { await model.reconnectErroredMachine() }
                             } label: {
-                                Text(GoatL10n.string(forKey: "action_try_again", defaultValue: "Try again", locale: effectiveLocale))
+                                Text(MobileFeatureL10n.string(.actionTryAgain, locale: effectiveLocale))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(palette.foreground.color)
                                     .padding(.horizontal, 12)
@@ -115,7 +115,7 @@ struct SettingsChecklistSection: View {
 
     private func titleBlock(_ checklist: SettingsChecklist) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(GoatL10n.string(forKey: "settings_setup_checklist", defaultValue: "Setup checklist", locale: effectiveLocale))
+            Text(MobileFeatureL10n.string(.settingsSetupChecklist, locale: effectiveLocale))
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
             Text(checklist.localizedProgressText(locale: effectiveLocale))
@@ -128,8 +128,11 @@ struct SettingsChecklistSection: View {
 
     private var toggleButton: some View {
         let label = model.isChecklistCollapsed
-            ? GoatL10n.string(forKey: "settings_checklist_show", defaultValue: "Show checklist", locale: effectiveLocale)
-            : GoatL10n.string(forKey: "settings_checklist_hide", defaultValue: "Hide checklist", locale: effectiveLocale)
+            ? MobileFeatureL10n.string(.settingsChecklistShow, locale: effectiveLocale)
+            : MobileFeatureL10n.string(.settingsChecklistHide, locale: effectiveLocale)
+        let stateValue = model.isChecklistCollapsed
+            ? MobileFeatureL10n.string(.settingsChecklistCollapsed, locale: effectiveLocale)
+            : MobileFeatureL10n.string(.settingsChecklistExpanded, locale: effectiveLocale)
         return Button {
             model.toggleChecklist()
         } label: {
@@ -148,7 +151,7 @@ struct SettingsChecklistSection: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-        .accessibilityValue(model.isChecklistCollapsed ? "Collapsed" : "Expanded")
+        .accessibilityValue(stateValue)
     }
 
     private func stepRow(_ item: SettingsChecklistItem, opens: Bool) -> some View {

@@ -77,11 +77,7 @@ public struct LibraryTabView: View {
         case .files: return GoatL10n.string(.filesTitle, locale: effectiveLocale)
         case .memory: return GoatL10n.string(.memoryTitle, locale: effectiveLocale)
         case .artifacts:
-            return GoatL10n.string(
-                forKey: "library_artifacts",
-                defaultValue: segment.rawValue,
-                locale: effectiveLocale
-            )
+            return MobileFeatureL10n.string(.libraryArtifacts, locale: effectiveLocale)
         }
     }
 

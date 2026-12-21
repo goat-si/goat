@@ -23,9 +23,8 @@ public struct DecisionHistoryScreenView: View {
         }
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(
-            GoatL10n.string(
-                forKey: "inbox_decision_history",
-                defaultValue: DecisionHistoryRules.title,
+            MobileFeatureL10n.string(
+                .inboxDecisionHistory,
                 locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             )
         )

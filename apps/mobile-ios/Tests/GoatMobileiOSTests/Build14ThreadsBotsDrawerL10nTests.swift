@@ -129,6 +129,28 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
             botWorkKind: "coding",
             launchOrigin: ThreadLaunchOrigin(kind: "promotion", threadID: "thr_bot_goat_uuid")
         )
+        let promotedWorker = makeThread(
+            id: "mbp-1::channel-worker:w1",
+            title: "Promoted worker thread",
+            status: .working,
+            updatedAt: now.addingTimeInterval(-25),
+            lastPromptAt: now.addingTimeInterval(-25),
+            launchOrigin: ThreadLaunchOrigin(kind: "promotion", threadID: "thr_bot_goat_uuid")
+        )
+        let launchedByOnlyRaw = makeThread(
+            id: "mbp-1::thr_launched_by_raw",
+            title: "Launched via raw bot session id",
+            status: .working,
+            updatedAt: now.addingTimeInterval(-12),
+            launchedBy: "thr_live_scoped_bot"
+        )
+        let sameMachineRawOrigin = makeThread(
+            id: "mbp-1::thr_same_machine_origin",
+            title: "Launched via same-machine raw origin",
+            status: .working,
+            updatedAt: now.addingTimeInterval(-14),
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_live_scoped_bot", environmentID: nil)
+        )
         let regularApproval = makeThread(
             id: "mbp-1::thr_regular_approval",
             title: "Regular approval",
@@ -159,11 +181,15 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
             botChildSubagent,
             botLaunchedChild,
             promotedThread,
+            promotedWorker,
+            launchedByOnlyRaw,
+            sameMachineRawOrigin,
             regularWorkingOlder,
             regularWorkingNewer,
             regularApproval,
         ])
         input.hidesGoatBotThreads = true
+        input.knownBotSessionThreadIDs = ["mbp-1::thr_live_scoped_bot"]
         input.now = now
 
         let layout = ThreadListPartition.build(input)
@@ -176,12 +202,23 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
         XCTAssertFalse(visibleRowIDs.contains(botCodingRunning.id), "running botWorkKind == coding thread belongs in Bots fold, not Priority")
         XCTAssertFalse(visibleRowIDs.contains(botChildSubagent.id), "subagent under a bot thread must not leak")
         XCTAssertFalse(visibleRowIDs.contains(botLaunchedChild.id), "thread launched by a bot session must not leak")
+        XCTAssertFalse(visibleRowIDs.contains(launchedByOnlyRaw.id), "P1-2: raw launchedBy matching host-scoped bot session must hide")
+        XCTAssertFalse(visibleRowIDs.contains(sameMachineRawOrigin.id), "P1-2: same-machine raw launchOrigin matching host-scoped bot session must hide")
+        XCTAssertTrue(
+            ThreadGoatBotVisibility.isBotDispatchedWork(
+                launchedByOnlyRaw,
+                knownBotSessionThreadIDs: ["mbp-1::thr_live_scoped_bot"]
+            ),
+            "P1-2: direct isBotDispatchedWork call must match host-scoped knownBotSessionThreadIDs"
+        )
 
-        // Promoted thread and regular threads stay visible, ordered by rank then newest prompt first!
+        // Promoted thread (including promoted channel-worker: per P1-1) and regular threads stay visible,
+        // ordered by rank then newest prompt first!
         XCTAssertTrue(visibleRowIDs.contains(promotedThread.id), "Promoted thread belongs to the user")
+        XCTAssertTrue(visibleRowIDs.contains(promotedWorker.id), "P1-1: Promoted channel-worker: thread must remain visible")
         XCTAssertEqual(
             layout.priorityThreadIDs,
-            [regularApproval.id, regularWorkingNewer.id, promotedThread.id, regularWorkingOlder.id]
+            [regularApproval.id, regularWorkingNewer.id, promotedThread.id, promotedWorker.id, regularWorkingOlder.id]
         )
 
         // Running bot coding thread populates RN's collapsible `> Bots · N running` section!
@@ -295,7 +332,7 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
             pending.recovery,
             viewModel: botsVM,
             routes: routes,
-            machines: workspace.machines
+            machines: { workspace.machines }
         )
 
         XCTAssertEqual(refreshCount, 1, "Try again must invoke in-place workspace refresh")
@@ -304,6 +341,18 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
         XCTAssertTrue(navigator.presentations.isEmpty, "Try again must NEVER present a modal")
         XCTAssertEqual(navigator.selectedTab, .bots)
         XCTAssertFalse(workspace.bots.isEmpty, "In-place refresh populates workspace bots")
+
+        // P1-3: GoatBotFullViewModel.retry() keeps loadPhase == .loading during onRetryWorkspaceRefresh (never blank `.idle`).
+        let chatVM = GoatBotFullViewModel(service: PreviewGoatBotFullService(workspaceClient: client))
+        chatVM.loadPhase = .failed(GoatBotChatCopy.rosterSyncing)
+        var phaseDuringRefresh: GoatBotFullViewModel.LoadPhase?
+        chatVM.onRetryWorkspaceRefresh = { [weak chatVM] in
+            phaseDuringRefresh = chatVM?.loadPhase
+        }
+        chatVM.retry()
+        XCTAssertEqual(chatVM.loadPhase, .loading, "retry() must immediately show .loading spinner")
+        await chatVM.startTask?.value
+        XCTAssertEqual(phaseDuringRefresh, .loading, "onRetryWorkspaceRefresh must run while loadPhase is .loading (not blank .idle)")
     }
 
     // MARK: - Fix 3a: Library Default Machine Prefers Connected Online Machine
@@ -426,9 +475,17 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
         XCTAssertFalse(navigator.isSettingsOpen, "Back from Library -> G -> Devices must NOT jump into Settings")
         XCTAssertEqual(navigator.activeSlot, .tab(.library))
 
-        // 4. Repeat with direct SwiftUI NavigationStack path pop (`navigator.path = []`).
+        // 4. P0-2: From Library -> G -> Devices, tapping + Pair a machine pushes on top of Devices (does not wipe Devices).
         workspace.presentAccountMenu()
         workspace.selectAccountMenuItem(.pairedHosts)
+        XCTAssertEqual(navigator.path.map(\.name), [.settingsEnvironments])
+        workspace.presentPairing()
+        XCTAssertEqual(
+            navigator.path.map(\.name),
+            [.settingsEnvironments, .settingsEnvironmentNew],
+            "Pair a machine from Devices opened over Library must push onto Devices without wiping it"
+        )
+        navigator.goBack()
         XCTAssertEqual(navigator.path.map(\.name), [.settingsEnvironments])
         navigator.path = []
         XCTAssertFalse(navigator.isSettingsOpen, "System < Back pop from Library -> G -> Devices must return to Library")
@@ -450,37 +507,38 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
     func testFix4_FlaggedKoreanStringsResolveDistinctKoreanCopy() {
         let ko = Locale(identifier: "ko")
 
-        // Verify Localizable.xcstrings keys for newly wired strings.
-        let requiredKoPairs: [(key: String, expectedKo: String)] = [
-            ("threads_all_projects", "전체 프로젝트"),
-            ("machines_all", "전체 기기"),
-            ("threads_terminals", "터미널"),
-            ("bots_syncing_activity", "봇과 최근 활동을 동기화하는 중입니다."),
-            ("action_try_again", "다시 시도"),
-            ("inbox_mode_grouped", "묶어 보기"),
-            ("inbox_mode_focus", "집중"),
-            ("inbox_filter_questions", "질문"),
-            ("library_artifacts", "아티팩트"),
-            ("settings_setup_checklist", "설정 체크리스트"),
-            ("machines_change_machine", "기기 변경"),
-            ("threads_priority", "우선순위"),
-            ("threads_shelf_settled", "정리됨"),
-            ("bots_title", "봇"),
-            ("inbox_decision_history", "결정 기록"),
-            ("settings_checklist_hide", "체크리스트 숨기기"),
-            ("settings_checklist_pair_computer", "컴퓨터 페어링"),
-            ("settings_checklist_verify_connection", "실시간 연결 확인"),
-            ("notifications_enable", "알림 켜기"),
-            ("action_done", "완료"),
-            ("settings_checklist_not_set_up", "미설정"),
+        // Verify existing GoatL10nKey catalog entries + MobileFeatureL10n entries resolve exact Korean copy.
+        XCTAssertEqual(GoatL10n.string(.machinesAll, locale: ko), "전체 기기")
+        XCTAssertEqual(GoatL10n.string(.botsTitle, locale: ko), "봇")
+        XCTAssertEqual(GoatL10n.string(.notificationsEnable, locale: ko), "알림 켜기")
+        XCTAssertEqual(GoatL10n.string(.actionDone, locale: ko), "완료")
+
+        let requiredFeatureKoPairs: [(key: MobileFeatureL10n.Key, expectedKo: String)] = [
+            (.threadsAllProjects, "전체 프로젝트"),
+            (.threadsTerminals, "터미널"),
+            (.botsSyncingActivity, "봇과 최근 활동을 동기화하는 중입니다."),
+            (.actionTryAgain, "다시 시도"),
+            (.inboxModeGrouped, "묶어 보기"),
+            (.inboxModeFocus, "집중"),
+            (.inboxFilterQuestions, "질문"),
+            (.libraryArtifacts, "아티팩트"),
+            (.settingsSetupChecklist, "설정 체크리스트"),
+            (.machinesChangeMachine, "기기 변경"),
+            (.threadsPriority, "우선순위"),
+            (.threadsShelfSettled, "정리됨"),
+            (.inboxDecisionHistory, "결정 기록"),
+            (.settingsChecklistHide, "체크리스트 숨기기"),
+            (.settingsChecklistPairComputer, "컴퓨터 페어링"),
+            (.settingsChecklistVerifyConnection, "실시간 연결 확인"),
+            (.settingsChecklistNotSetUp, "미설정"),
         ]
 
-        for (key, expectedKo) in requiredKoPairs {
-            let resolved = GoatL10n.string(forKey: key, defaultValue: "__MISSING__", locale: ko)
+        for (key, expectedKo) in requiredFeatureKoPairs {
+            let resolved = MobileFeatureL10n.string(key, locale: ko)
             XCTAssertEqual(
                 resolved,
                 expectedKo,
-                "Expected Korean localization for key '\(key)' to be '\(expectedKo)', got '\(resolved)'"
+                "Expected Korean localization for '\(key.rawValue)' to be '\(expectedKo)', got '\(resolved)'"
             )
         }
 

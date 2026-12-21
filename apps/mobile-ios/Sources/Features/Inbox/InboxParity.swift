@@ -168,16 +168,15 @@ public func inboxCountLine(
     waitingCount: Int,
     locale: Locale = GoatL10n.activeLocale
 ) -> String? {
-    if isPartial && queueCount > 0 { return "\(queueCount) loaded" }
-    if waitingCount > 0 {
-        let template = GoatL10n.string(
-            forKey: "inbox_need_you_count",
-            defaultValue: "%d need you",
-            locale: locale
-        )
-        return String(format: template, locale: locale, waitingCount)
+    if isPartial && queueCount > 0 {
+        return MobileFeatureL10n.format(.inboxLoadedCount, locale: locale, queueCount)
     }
-    if queueCount > 0 { return "\(queueCount) with agents" }
+    if waitingCount > 0 {
+        return MobileFeatureL10n.format(.inboxNeedYouCount, locale: locale, waitingCount)
+    }
+    if queueCount > 0 {
+        return MobileFeatureL10n.format(.inboxWithAgentsCount, locale: locale, queueCount)
+    }
     return nil
 }
 

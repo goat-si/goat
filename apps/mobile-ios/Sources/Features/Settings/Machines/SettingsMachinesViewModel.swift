@@ -68,15 +68,11 @@ public final class SettingsMachinesViewModel {
         if records.isEmpty {
             return GoatL10n.string(.actionPairMachine, locale: locale)
         }
-        return GoatL10n.string(
-            forKey: "machines_change_machine",
-            defaultValue: SettingsMachineCopy.change,
-            locale: locale
-        )
+        return MobileFeatureL10n.string(.machinesChangeMachine, locale: locale)
     }
 
     public func localizedRetryTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.string(forKey: "action_try_again", defaultValue: SettingsMachineCopy.tryAgain, locale: locale)
+        MobileFeatureL10n.string(.actionTryAgain, locale: locale)
     }
     public var pairingHubLabel: String? { records.first?.label }
     public var showsEmptyHeader: Bool { catalogReady && records.isEmpty }

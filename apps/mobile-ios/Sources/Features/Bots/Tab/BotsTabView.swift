@@ -321,7 +321,7 @@ public struct BotsTabView: View {
         _ recovery: BotsRecoveryControl?,
         viewModel: BotsViewModel,
         routes: BotsTabRoutes,
-        machines: [MachineSummary]
+        machines: () -> [MachineSummary]
     ) async {
         guard let recovery else { return }
         switch recovery.kind {
@@ -339,7 +339,7 @@ public struct BotsTabView: View {
                 recovery,
                 viewModel: viewModel,
                 routes: routes,
-                machines: workspace.machines
+                machines: { workspace.machines }
             )
         }
     }

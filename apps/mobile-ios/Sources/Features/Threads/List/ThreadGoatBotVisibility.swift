@@ -42,6 +42,7 @@ public enum ThreadGoatBotVisibility {
     public static func isGoatBotLaunch(
         _ origin: ThreadLaunchOrigin?,
         launchedBy: String?,
+        fallbackMachineID: String? = nil,
         knownBotSessionThreadIDs: Set<String> = []
     ) -> Bool {
         if let origin {
@@ -49,11 +50,15 @@ public enum ThreadGoatBotVisibility {
             if let workKind = origin.workKind, !workKind.isEmpty { return true }
             return isGoatBotConversationThread(id: origin.threadID)
                 || isChannelWorkerThread(id: origin.threadID)
-                || matchesKnownBotSession(id: origin.threadID, machineID: origin.environmentID, known: knownBotSessionThreadIDs)
+                || matchesKnownBotSession(
+                    id: origin.threadID,
+                    machineID: origin.environmentID ?? fallbackMachineID,
+                    known: knownBotSessionThreadIDs
+                )
         }
         guard let launchedBy, !launchedBy.isEmpty, launchedBy != "promotion" else { return false }
         return isGoatBotThread(id: launchedBy)
-            || matchesKnownBotSession(id: launchedBy, machineID: nil, known: knownBotSessionThreadIDs)
+            || matchesKnownBotSession(id: launchedBy, machineID: fallbackMachineID, known: knownBotSessionThreadIDs)
     }
 
     /// RN `isGoatBotOwnWork` (`visibility.ts:74-88`).
@@ -70,7 +75,12 @@ public enum ThreadGoatBotVisibility {
                 return workKind == "chore"
             }
             return rawThreadID(thread.id).hasPrefix(channelChildWorkPrefix)
-                && isGoatBotLaunch(origin, launchedBy: thread.launchedBy, knownBotSessionThreadIDs: knownBotSessionThreadIDs)
+                && isGoatBotLaunch(
+                    origin,
+                    launchedBy: thread.launchedBy,
+                    fallbackMachineID: thread.machineID,
+                    knownBotSessionThreadIDs: knownBotSessionThreadIDs
+                )
         }
         return false
     }
@@ -87,6 +97,7 @@ public enum ThreadGoatBotVisibility {
         return isGoatBotLaunch(
             thread.launchOrigin,
             launchedBy: thread.launchedBy,
+            fallbackMachineID: thread.machineID,
             knownBotSessionThreadIDs: knownBotSessionThreadIDs
         )
     }
@@ -226,7 +237,10 @@ public enum ThreadGoatBotVisibility {
         }
 
         for thread in threads {
-            let isBotSeed = isGoatBotThread(id: thread.id)
+            // RN `visibility.ts:196-205`: unconditional ID seeding uses conversation prefixes only;
+            // `channel-worker:` / `remote-channel-worker:` go through `isBotDispatchedWork` so
+            // user-promoted worker threads and their children remain visible.
+            let isBotSeed = isGoatBotConversationThread(id: thread.id)
                 || thread.botSession == true
                 || matchesKnownBotSession(id: thread.id, machineID: thread.machineID, known: knownBotSessionThreadIDs)
                 || isBotDispatchedWork(thread, knownBotSessionThreadIDs: knownBotSessionThreadIDs)

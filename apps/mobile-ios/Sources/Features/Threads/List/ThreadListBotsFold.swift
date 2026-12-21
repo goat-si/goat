@@ -4,16 +4,7 @@ import SwiftUI
 /// (`apps/mobile/src/features/threads/ThreadListBotsFold.tsx` & `threadListBotsFoldRows.ts`).
 public enum ThreadListBotsFold {
     public static func headerTitle(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        if GoatL10n.isKoreanLocale(locale) {
-            let bots = GoatL10n.string(.botsTitle, locale: locale)
-            return "\(bots) · \(count)개 실행 중"
-        }
-        let template = GoatL10n.string(
-            forKey: "threads_bots_fold_running",
-            defaultValue: "Bots · %d running",
-            locale: locale
-        )
-        return String(format: template, locale: locale, count)
+        MobileFeatureL10n.format(.threadsBotsFoldRunning, locale: locale, count)
     }
 
     public static func accessibilityLabel(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
@@ -152,7 +143,9 @@ struct ThreadListBotsFoldView: View {
         let bot = ThreadListBotsFold.dispatchingBot(for: thread, allThreads: allThreads, bots: bots)
         let botName = bot?.name ?? "GOAT"
         let trimmedTitle = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = trimmedTitle.isEmpty ? "Untitled thread" : trimmedTitle
+        let title = trimmedTitle.isEmpty
+            ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
+            : trimmedTitle
         let machine = showsMachineLabel && !thread.machineName.isEmpty ? thread.machineName : nil
         let subtitle = machine.map { "\(botName) · \($0)" } ?? botName
 

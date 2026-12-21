@@ -222,7 +222,11 @@ public final class GoatBotFullViewModel {
 
     /// Lists the bots and opens the first one. Runs once.
     public func start() async {
-        guard loadPhase == .idle else { return }
+        await start(allowAlreadyLoading: false)
+    }
+
+    private func start(allowAlreadyLoading: Bool) async {
+        guard loadPhase == .idle || (allowAlreadyLoading && loadPhase == .loading) else { return }
         loadPhase = .loading
         let seededBot = bot
         let seededBotID = seededBot?.id
@@ -444,14 +448,22 @@ public final class GoatBotFullViewModel {
             clearSyncRecovery()
             startTask?.cancel()
             loadTask?.cancel()
-            loadPhase = .idle
+            // Keep `.loading` visible across `refreshWorkspace()` so the feed shows a spinner
+            // instead of a blank screen and never sticks at `.idle` if cancelled mid-refresh.
+            loadPhase = .loading
             let refreshWorkspace = onRetryWorkspaceRefresh
             startTask = Task { [weak self] in
                 if let refreshWorkspace {
                     await refreshWorkspace()
                 }
-                guard let self, !Task.isCancelled else { return }
-                await self.start()
+                guard let self else { return }
+                guard !Task.isCancelled else {
+                    if self.bot == nil && self.rows.isEmpty && self.loadPhase == .loading {
+                        self.loadPhase = .failed(GoatBotChatCopy.rosterSyncing)
+                    }
+                    return
+                }
+                await self.start(allowAlreadyLoading: true)
             }
             return
         }

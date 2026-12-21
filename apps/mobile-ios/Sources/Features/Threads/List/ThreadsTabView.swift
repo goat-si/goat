@@ -89,15 +89,23 @@ public struct ThreadsTabView: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private var knownBotSessionThreadIDs: Set<String> {
+        var ids = Set(workspace.bots.compactMap(\.activeThreadID))
+        for thread in workspace.threads where thread.botSession == true {
+            ids.insert(thread.id)
+        }
+        return ids
+    }
+
     public var body: some View {
         let resolvedThreads = threads
         let resolvedMachines = machines
-        let knownBotSessionThreadIDs = Set(workspace.bots.compactMap(\.activeThreadID))
+        let botSessionIDs = knownBotSessionThreadIDs
         let projectOptions = viewModel.projectOptions(from: resolvedThreads)
         let layout = viewModel.layout(
             threads: resolvedThreads,
             selectedThreadID: workspace.selectedThreadID,
-            knownBotSessionThreadIDs: knownBotSessionThreadIDs
+            knownBotSessionThreadIDs: botSessionIDs
         )
         VStack(spacing: 0) {
             WorkspaceTabHeader(
@@ -240,7 +248,7 @@ public struct ThreadsTabView: View {
                hasThreads: viewModel.hasAnyThreads(
                    layout: layout,
                    threads: workspace.threads,
-                   knownBotSessionThreadIDs: Set(workspace.bots.compactMap(\.activeThreadID))
+                   knownBotSessionThreadIDs: knownBotSessionThreadIDs
                ),
                hasPending: !allPending.isEmpty,
                pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
@@ -261,7 +269,7 @@ public struct ThreadsTabView: View {
                     if !layout.runningBotThreads.isEmpty {
                         ThreadListBotsFoldView(
                             running: layout.runningBotThreads,
-                            allThreads: resolvedThreads,
+                            allThreads: workspace.threads.isEmpty ? resolvedThreads : workspace.threads,
                             bots: workspace.bots,
                             showsMachineLabel: resolvedMachines.count > 1,
                             isExpanded: $viewModel.isBotsFoldExpanded,

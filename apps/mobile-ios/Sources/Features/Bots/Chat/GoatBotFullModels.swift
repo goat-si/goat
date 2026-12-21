@@ -320,11 +320,11 @@ public enum GoatBotChatCopy {
     public static let tryAgain = "Try again"
 
     public static func localizedRosterSyncing(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.string(forKey: "bots_syncing_activity", defaultValue: rosterSyncing, locale: locale)
+        MobileFeatureL10n.string(.botsSyncingActivity, locale: locale)
     }
 
     public static func localizedTryAgain(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.string(forKey: "action_try_again", defaultValue: tryAgain, locale: locale)
+        MobileFeatureL10n.string(.actionTryAgain, locale: locale)
     }
     /// RN named member missing from the roster (GoatBotRouteScreen.tsx:272).
     public static let botUnavailable = "This bot isn't available."

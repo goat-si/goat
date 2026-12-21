@@ -279,7 +279,7 @@ public final class BotsViewModel {
     /// Never pushes a route or leaves the Bots tab; deduplicates concurrent taps.
     public func retrySync(
         using refresh: () async -> Void,
-        machines: [MachineSummary]
+        machines: () -> [MachineSummary]
     ) async {
         guard !isRetryingSync else { return }
         isRetryingSync = true
@@ -287,8 +287,9 @@ public final class BotsViewModel {
         offlinePreloadKey = nil
         cachedOfflineFallback = nil
         await refresh()
-        if !machines.isEmpty {
-            await preloadOfflineBotsIfNeeded(for: machines)
+        let latestMachines = machines()
+        if !latestMachines.isEmpty {
+            await preloadOfflineBotsIfNeeded(for: latestMachines)
         }
     }
 

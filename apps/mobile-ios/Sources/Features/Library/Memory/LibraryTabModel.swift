@@ -170,7 +170,7 @@ public final class LibraryTabModel {
         switch segment {
         case .memory: return "~/.goat2/memory · \(machineLabel)"
         case .artifacts:
-            let artifacts = GoatL10n.string(forKey: "library_artifacts", defaultValue: "Artifacts", locale: locale)
+            let artifacts = MobileFeatureL10n.string(.libraryArtifacts, locale: locale)
             return "\(artifacts) · \(machineLabel)"
         case .files:
             let root = machineProjects(machine).first?.workspaceRoot ?? "No workspace"
