@@ -63,7 +63,7 @@ public struct GoatBotProposal: Identifiable, Sendable, Equatable, Hashable {
     public func isExpired(at now: Date) -> Bool {
         if status == .expired { return true }
         guard let expiresAt else { return false }
-        return expiresAt <= now
+        return expiresAt.timeIntervalSince1970 <= now.timeIntervalSince1970
     }
 }
 

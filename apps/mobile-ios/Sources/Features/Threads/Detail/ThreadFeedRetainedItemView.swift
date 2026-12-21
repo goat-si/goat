@@ -72,7 +72,7 @@ struct ThreadHtmlRenderCardState: Equatable {
         }
         if let loaded,
            loaded.identity == identity,
-           loaded.expiresAt > now.addingTimeInterval(ThreadFeedAttachmentURLCache.expirySafetyMargin),
+           loaded.expiresAt.timeIntervalSince1970 > now.timeIntervalSince1970 + ThreadFeedAttachmentURLCache.expirySafetyMargin,
            LiveHtmlSecurityPolicy.isValidAssetSourceURL(loaded.url) {
             return loaded.url
         }
@@ -86,7 +86,7 @@ struct ThreadHtmlRenderCardState: Equatable {
 
     mutating func syncIdentity(_ identity: Identity, now: Date = Date()) {
         if let loaded,
-           loaded.identity != identity || loaded.expiresAt <= now.addingTimeInterval(ThreadFeedAttachmentURLCache.expirySafetyMargin) {
+           loaded.identity != identity || loaded.expiresAt.timeIntervalSince1970 <= now.timeIntervalSince1970 + ThreadFeedAttachmentURLCache.expirySafetyMargin {
             self.loaded = nil
         }
         if let failure, failure.identity != identity {
