@@ -1,0 +1,6 @@
+{
+  "text": "Hello from GOAT",
+  "provider": "elevenlabs",
+  "voice": "rachel",
+  "model": "eleven_flash_v2_5"
+}
