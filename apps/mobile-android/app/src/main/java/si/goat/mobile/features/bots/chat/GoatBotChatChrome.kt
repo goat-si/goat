@@ -102,7 +102,7 @@ object GoatBotEmptyStateResolver {
                 detail = null,
             )
         }
-        if (snapshot?.isTaskView == true) {
+        if (snapshot?.showsTaskSteps == true) {
             return GoatBotEmptyState.Message(GoatBotEmptyCopy.TASK_VIEW)
         }
         if (availability != GoatBotAvailability.READY) {

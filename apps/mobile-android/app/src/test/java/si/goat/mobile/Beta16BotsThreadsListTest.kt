@@ -353,10 +353,22 @@ class Beta16BotsThreadsListTest {
             GoatBotEntry.Bot("b1", "Tests failed on line 42", 2_000L),
             GoatBotEntry.WorkLog("w3", 2_500L, "Retrying task", isRunning = true),
         )
+        // RN/Desktop D3 Clean View: main/member chat (taskId == null && !isTaskView) emits zero steps marks.
+        val mainChatPlacement = computeGoatBotActivityPlacement(
+            entries = entries,
+            activeRunRunning = true,
+            earlierBeforeEntryIds = setOf("b1"),
+        )
+        assertTrue(mainChatPlacement.beforeRow.isEmpty())
+        assertNull(mainChatPlacement.trailing)
+        assertTrue(mainChatPlacement.foldedWorkLogIds.isEmpty())
+
+        // Dedicated Task / Work detail inspection (`taskId != null`) preserves step placement & unanchored logs.
         val placement = computeGoatBotActivityPlacement(
             entries = entries,
             activeRunRunning = true,
             earlierBeforeEntryIds = setOf("b1"),
+            taskId = "task-1",
         )
         // P1 #5: Unanchored log before User MUST NOT be in foldedWorkLogIds!
         assertFalse("w-unanchored" in placement.foldedWorkLogIds)
