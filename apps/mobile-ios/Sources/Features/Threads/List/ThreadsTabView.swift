@@ -135,6 +135,7 @@ public struct ThreadsTabView: View {
             if viewModel.isSearchPresented {
                 ThreadsSearchField(text: $viewModel.searchQuery)
             }
+            ThreadsOfflineHubBannerHost(workspace: workspace, machines: resolvedMachines) { viewModel.fleetUI?.select($0) }
             filterRow(machines: resolvedMachines, projectOptions: projectOptions)
             if viewModel.showsTerminalsRoster(terminalRouteAvailable: destinations.openTerminal != nil) {
                 terminals(resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines, isTabActive: active)

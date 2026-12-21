@@ -6,28 +6,53 @@ import Foundation
 final class ServerControlsConfirmedCache {
     static let shared = ServerControlsConfirmedCache()
     private var byEnv: [String: ServerControlsSettings] = [:]
+    private var hydratedEnvs: Set<String> = []
+    private var emergencyStoppedByEnv: [String: Bool] = [:]
 
     func get(_ envID: String) -> ServerControlsSettings? { byEnv[envID] }
-    func set(_ settings: ServerControlsSettings, for envID: String) { byEnv[envID] = settings }
-    func clear(_ envID: String) { byEnv.removeValue(forKey: envID) }
+    func set(_ settings: ServerControlsSettings, for envID: String, hydrated: Bool? = nil) {
+        byEnv[envID] = settings
+        if let hydrated {
+            if hydrated { hydratedEnvs.insert(envID) } else { hydratedEnvs.remove(envID) }
+        }
+    }
+    func isHydrated(_ envID: String) -> Bool { hydratedEnvs.contains(envID) }
+    func emergencyStopped(_ envID: String) -> Bool? { emergencyStoppedByEnv[envID] }
+    func setEmergencyStopped(_ stopped: Bool, for envID: String) { emergencyStoppedByEnv[envID] = stopped }
+    func clear(_ envID: String) {
+        byEnv.removeValue(forKey: envID)
+        hydratedEnvs.remove(envID)
+        emergencyStoppedByEnv.removeValue(forKey: envID)
+    }
 }
 
-/// Live `SettingsServerControlsServing` wired to `LiveGoatCoreClient` (`update_settings`,
-/// `computer_use_permissions`, `rescan_global_skills`, `resume_computer_use`, `fleet_update_check`)
-/// and `RustSettingsSuiteStore` strictly within `Sources/Features/Settings/**`.
+/// Live `SettingsServerControlsServing` wired to `LiveGoatCoreClient` (`subscribe_settings`,
+/// `update_settings`, `computer_use_permissions`, `rescan_global_skills`, `resume_computer_use`,
+/// `fleet_update_check`) and `RustSettingsSuiteStore` strictly within `Sources/Features/Settings/**`.
 @MainActor
 public final class LiveSettingsServerControlsService: SettingsServerControlsServing {
     private let client: any GoatCoreClientProtocol
     private let machines: @MainActor () -> [SettingsMachineRecord]
     private let cache: ServerControlsConfirmedCache
+    private let liveReadTimeout: Duration
 
-    public init(
+    public convenience init(
         client: any GoatCoreClientProtocol,
         machines: @escaping @MainActor () -> [SettingsMachineRecord]
     ) {
+        self.init(client: client, machines: machines, cache: .shared, liveReadTimeout: .milliseconds(1500))
+    }
+
+    init(
+        client: any GoatCoreClientProtocol,
+        machines: @escaping @MainActor () -> [SettingsMachineRecord],
+        cache: ServerControlsConfirmedCache = .shared,
+        liveReadTimeout: Duration = .milliseconds(1500)
+    ) {
         self.client = client
         self.machines = machines
-        self.cache = .shared
+        self.cache = cache
+        self.liveReadTimeout = liveReadTimeout
     }
 
     private var isPreviewClient: Bool { client is PreviewGoatCoreClient }
@@ -56,9 +81,10 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
 
         for machine in selected {
             var settings = cache.get(machine.id) ?? ServerControlsSettings()
+            var hydratedFromHost = isPreviewClient || cache.isHydrated(machine.id)
             var canWrite = isPreviewClient
             var readiness = machine.computerUse
-            let emergencyStopped = false
+            var emergencyStopped = cache.emergencyStopped(machine.id) ?? false
 
             if let live {
                 if !live.frames.botSettings.snapshot(for: machine.id).settingsReceived {
@@ -71,9 +97,24 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                 let botSnap = live.frames.botSettings.snapshot(for: machine.id)
                 canWrite = botSnap.canWriteSettings(connected: machine.isOnline)
 
-                // Hydrate Computer Use `enabled` + readiness strictly from canonical `computer_use_permissions`.
-                // `cuaStrictInputGuards` is NOT in `ComputerUsePermissions` and stays `nil` unless confirmed
-                // from a live `HostSettings` payload (never fabricated as `false`).
+                // Bounded one-shot `subscribe_settings` hydration (`S1-P0-4`) so `blockedBrowserHosts`,
+                // `cuaStrictInputGuards`, `finalConfirm`, `agentToolListing`, and host booleans are
+                // read from live `HostSettings` before any mutation.
+                if let liveSnap = await live.readLiveServerControlsSnapshot(
+                    environmentID: machine.id,
+                    fallback: settings,
+                    timeout: liveReadTimeout
+                ) {
+                    settings = liveSnap.settings
+                    hydratedFromHost = true
+                    if let stopped = liveSnap.emergencyStopped {
+                        emergencyStopped = stopped
+                    }
+                }
+
+                // Hydrate Computer Use `enabled`, readiness, and emergency-stop state from
+                // canonical `computer_use_permissions`. `cuaStrictInputGuards` is NOT in
+                // `ComputerUsePermissions` and stays `nil` unless confirmed by `HostSettings`.
                 let reqID = UUID().uuidString
                 if let raw = try? await live.performCanonicalRPC(
                     environmentID: machine.id,
@@ -90,10 +131,15 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                     if let enabled = (perms["enabled"] as? Bool) ?? (perms["computerUseEnabled"] as? Bool) {
                         settings.enableCua = enabled
                     }
+                    if let stopped = Self.parseEmergencyStopped(root: root, perms: perms) {
+                        emergencyStopped = stopped
+                    }
                     readiness = Self.parseReadiness(perms)
                 }
 
-                // Hydrate live built-in skill enabled/disabled status from `rescan_global_skills`.
+                // Hydrate live built-in skill enabled/disabled status from `rescan_global_skills`
+                // only when built-in records are actually present so an empty inventory never wipes
+                // `disabledBuiltInSkills` hydrated from `HostSettings`.
                 if let sec = client as? any GoatSecondarySettingsClientProtocol,
                    let skillsInv = try? await sec.rescanGlobalSkills(
                        environmentID: machine.id,
@@ -101,14 +147,15 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                        cwd: nil,
                        includeBuiltIn: true
                    ) {
-                    let disabledBuiltIns = skillsInv.skills
-                        .filter { SettingsSkillsModel.isBuiltInScope($0.scope) && !$0.enabled }
-                        .map(\.name)
-                    settings.disabledBuiltInSkills = disabledBuiltIns
+                    let builtIns = skillsInv.skills.filter { SettingsSkillsModel.isBuiltInScope($0.scope) }
+                    if !builtIns.isEmpty {
+                        settings.disabledBuiltInSkills = builtIns.filter { !$0.enabled }.map(\.name)
+                    }
                 }
             }
 
-            cache.set(settings, for: machine.id)
+            cache.set(settings, for: machine.id, hydrated: hydratedFromHost)
+            cache.setEmergencyStopped(emergencyStopped, for: machine.id)
             results.append(ServerControlsEnvironmentState(
                 environmentID: machine.id,
                 label: machine.label,
@@ -129,7 +176,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
         if isPreviewClient {
             var next = cache.get(environmentID) ?? ServerControlsSettings()
             next.apply(patch)
-            cache.set(next, for: environmentID)
+            cache.set(next, for: environmentID, hydrated: true)
             return next
         }
 
@@ -146,6 +193,25 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                 message: "This phone does not have permission to change settings on this computer."
             )
         }
+        // Fail closed if writing full-replacement `blockedBrowserHosts` without prior HostSettings
+        // hydration (`S1-P0-4`): attempt one-shot hydration first, and refuse if host did not answer
+        // so adding one host can never silently wipe existing host entries.
+        if patch.blockedBrowserHosts != nil, !cache.isHydrated(environmentID) {
+            if let liveSnap = await live.readLiveServerControlsSnapshot(
+                environmentID: environmentID,
+                fallback: cache.get(environmentID) ?? ServerControlsSettings(),
+                timeout: liveReadTimeout
+            ) {
+                cache.set(liveSnap.settings, for: environmentID, hydrated: true)
+                if let stopped = liveSnap.emergencyStopped {
+                    cache.setEmergencyStopped(stopped, for: environmentID)
+                }
+            } else {
+                throw GoatCoreError.rpcFailure(
+                    message: "Could not load current host settings before updating blocked browser hosts. Try again."
+                )
+            }
+        }
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
         let raw = try await live.performCanonicalRPC(
             environmentID: environmentID,
@@ -155,11 +221,13 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
         )
         var next = cache.get(environmentID) ?? ServerControlsSettings()
         next.apply(patch)
+        var confirmedFromHost = cache.isHydrated(environmentID)
         if let root = LiveGoatCoreClientProjections.parseJSONObject(raw) {
             let settingsObj = (root["settings"] as? [String: Any]) ?? root
             next = ServerControlsWireCodec.decodeSettings(from: settingsObj, fallback: next)
+            if root["settings"] is [String: Any] { confirmedFromHost = true }
         }
-        cache.set(next, for: environmentID)
+        cache.set(next, for: environmentID, hydrated: confirmedFromHost)
         return next
     }
 
@@ -183,12 +251,15 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
 
     public func resumeComputerUse(environmentID: String) async throws -> ComputerUseControlSnapshot {
         if isPreviewClient {
+            cache.setEmergencyStopped(false, for: environmentID)
             return ComputerUseControlSnapshot(emergencyStopped: false)
         }
         guard let sec = client as? any GoatSecondarySettingsClientProtocol else {
             throw GoatCoreError.rpcFailure(message: "Computer Use control is unavailable on this client.")
         }
-        return try await sec.resumeComputerUse(environmentID: environmentID)
+        let snap = try await sec.resumeComputerUse(environmentID: environmentID)
+        cache.setEmergencyStopped(snap.stopped, for: environmentID)
+        return snap
     }
 
     public func checkFleetUpdates(environmentID: String) async throws -> FleetUpdateCheckSnapshot {
@@ -201,6 +272,17 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             force: true,
             hosts: ["local"]
         )
+    }
+
+    private static func parseEmergencyStopped(root: [String: Any], perms: [String: Any]) -> Bool? {
+        if let stopped = (perms["emergencyStopped"] as? Bool) ?? (perms["stopped"] as? Bool) {
+            return stopped
+        }
+        if let stateObj = root["computerUseState"] as? [String: Any],
+           let stopped = (stateObj["emergencyStopped"] as? Bool) ?? (stateObj["stopped"] as? Bool) {
+            return stopped
+        }
+        return (root["emergencyStopped"] as? Bool) ?? (root["computerUseEmergencyStopped"] as? Bool)
     }
 
     private static func parseReadiness(_ perms: [String: Any]) -> SettingsComputerUseReadinessInfo {

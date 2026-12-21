@@ -234,6 +234,26 @@ extension SettingsMemoryRouteViewModel {
                     hits: result.hits.map { SettingsMemoryV2SearchHit(path: $0.path, line: $0.line, endLine: $0.endLine, excerpt: $0.excerpt) },
                     incomplete: result.incomplete
                 )
+            },
+            onRevertRun: { [weak self] runID in
+                guard let self else { throw GoatCoreError.rpcFailure(message: "Connection closed.") }
+                let gen = self.connectionGeneration
+                let result: GoatCoreMemoryRevertResult
+                if let directReverter = self.client as? any GoatCoreMemoryRunReverting {
+                    result = try await directReverter.revertMemoryRun(environmentID: environmentID, runID: runID)
+                } else {
+                    let live = try await mobileLiveClient(self.client)
+                    result = try await live.revertMemoryRun(environmentID: environmentID, runID: runID)
+                }
+                if gen == self.connectionGeneration, let status = self.liveStatus {
+                    try? await self.refresh(environmentID: environmentID, status: status)
+                    await self.syncV2()
+                }
+                return SettingsMemoryV2RevertFeedback(
+                    restoredCount: result.restoredFiles.count,
+                    skippedTombstoned: result.skippedTombstoned,
+                    mergedPaths: result.mergedWithLaterEdits
+                )
             }
         )
         if accessSnapshot?.allows(.write) != true {
@@ -241,6 +261,7 @@ extension SettingsMemoryRouteViewModel {
             actions.onRemoveFile = nil
             actions.onUndoRemove = nil
             actions.onPermanentForgetFile = nil
+            actions.onRevertRun = nil
         }
         if isSettingsWritable {
             actions.onToggleMemory = { [weak self] enabled in

@@ -32,6 +32,7 @@ public final class SettingsServerControlsModel {
 
     private var writeInFlight = false
     private var queuedPatch: ServerControlsPatch?
+    private var loadGeneration: UInt64 = 0
 
     public init(
         page: ServerControlsPage,
@@ -48,12 +49,21 @@ public final class SettingsServerControlsModel {
     public var isWriteDisabled: Bool { !canWriteSettings || isSaving || !hasConnectedSelection }
 
     public func load() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if loadGeneration == generation {
+                isLoading = false
+            }
+        }
         do {
-            targets = try await service.loadEnvironments(environmentIDs: environmentIDs)
+            let loaded = try await service.loadEnvironments(environmentIDs: environmentIDs)
+            guard loadGeneration == generation, !writeInFlight else { return }
+            targets = loaded
         } catch {
+            guard loadGeneration == generation else { return }
             errorMessage = Self.readableError(error, fallback: "Could not load server settings.")
         }
     }

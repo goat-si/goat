@@ -19,6 +19,22 @@ public struct SettingsMachinesPage: View {
 
     public var body: some View {
         List {
+            if model.offlineHubRecoveryState.kind != .none {
+                Section {
+                    OfflineHubRecoveryBannerView(
+                        catalogReady: model.catalogReady,
+                        environments: model.offlineHubRecoveryEnvironments,
+                        preferredHubId: model.resolvedPreferredHubID,
+                        activeHubId: model.activeStandbyHubID,
+                        failedOver: model.hubFailedOver,
+                        immediate: true,
+                        onSwitchToMachine: { model.switchToStandbyMachine($0) },
+                        onPromoteToHub: { model.promoteToHub($0) }
+                    )
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
+            }
             if model.showsEmptyHeader {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
@@ -142,6 +158,12 @@ public struct SettingsMachinesPage: View {
             }
         }
         .task { await model.load() }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .goatMachineDeviceOverridesDidChange)
+                .receive(on: DispatchQueue.main)
+        ) { _ in
+            model.syncPreferredHubFromOverrides()
+        }
     }
 
     /// RN MachinePill + "{online}/{total} online" (SettingsEnvironmentsRouteScreen.tsx:241-255): the pill's chevron
