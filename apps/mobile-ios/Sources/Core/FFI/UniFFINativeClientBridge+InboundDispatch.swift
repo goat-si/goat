@@ -338,14 +338,16 @@ extension UniFFINativeClientBridge {
         init(
             labelPrefix: String = "si.goat.native.bridge.inbound",
             maxCoalescedCardBatchSize: Int = UniFFINativeClientBridge.maxCoalescedCardBatchSize,
-            maxCoalescedCardBatchBytes: Int = UniFFINativeClientBridge.maxCoalescedCardBatchBytes
+            maxCoalescedCardBatchBytes: Int = UniFFINativeClientBridge.maxCoalescedCardBatchBytes,
+            cardCoalesceDelayNanoseconds: UInt64 = UniFFINativeClientBridge.defaultCardCoalesceDelayNanoseconds
         ) {
             self.urgentQueue = DispatchQueue(label: "\(labelPrefix).urgent", qos: .userInitiated)
             self.bulkQueue = DispatchQueue(label: "\(labelPrefix).bulk", qos: .utility)
             self.bulkCoalescer = BulkPriorityCoalescingQueue(
                 queue: self.bulkQueue,
                 maxBatchSize: maxCoalescedCardBatchSize,
-                maxBatchBytes: maxCoalescedCardBatchBytes
+                maxBatchBytes: maxCoalescedCardBatchBytes,
+                cardCoalesceDelayNanoseconds: cardCoalesceDelayNanoseconds
             )
         }
 
@@ -380,11 +382,11 @@ extension UniFFINativeClientBridge {
 
         func waitUntilIdle() async {
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                urgentQueue.async {
-                    self.bulkQueue.async {
-                        cont.resume()
-                    }
-                }
+                urgentQueue.async { cont.resume() }
+            }
+            await bulkCoalescer.waitUntilIdle()
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                bulkQueue.async { cont.resume() }
             }
         }
     }

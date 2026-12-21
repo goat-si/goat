@@ -64,7 +64,8 @@ import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecov
 import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "../onboarding/DevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "../onboarding/FirstRunIdentityGate.tsx";
-import { CloudAuthGate, shouldShowCloudAuthGate } from "../auth/CloudAuthGate.tsx";
+import { DeferredCloudAuthGate } from "../auth/deferredCloudAuthGate.tsx";
+import { shouldShowCloudAuthGate } from "../auth/shouldShowCloudAuthGate.ts";
 import { useCloudAccountStore, type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
 import { startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
 import { isHostedBrowserOrigin, resolveRuntimeSurfaceProfile, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
@@ -895,6 +896,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const authGateBlocking =
     hostedAuthBlocking ||
     (!authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate));
+  const [authGateMounted, setAuthGateMounted] = useState(false);
+  if (authGateBlocking && !authGateMounted) setAuthGateMounted(true);
+  else if ((!authGateEligible || authGateDismissed) && authGateMounted) setAuthGateMounted(false);
 
   const runtimeProfile = resolveRuntimeSurfaceProfile({ isDesktopElectron: desktop });
   const showHostedMobileHandoff =
@@ -969,8 +973,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       {!scene && !isHostedLive ? <CodeJoinDock /> : null}
       {(!scene || scene === "account-join-dock") && !isHostedLive ? <AccountJoinDock /> : null}
       {!authGateBlocking && hostedOverlayKind !== null ? <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}><HostedFullScreenOverlay kind={hostedOverlayKind} isHostedLive={isHostedLive} setAuthGateDismissed={setAuthGateDismissed} /></div> : null}
-      {hostedAuthGateSnap ? <CloudAuthGate forceVisible hideLocalSkip snapshotOverride={hostedAuthGateSnap} onHostedSignIn={(provider) => startHostedProviderSignIn(provider)} />
-        : authGateEligible && !authGateDismissed ? <CloudAuthGate key={cloudAccountSnap.data?.account?.accountId ?? "anon"} forceVisible={isForcedAuthGate} onUnlocked={() => setAuthGateDismissed(true)} /> : null}
+      {hostedAuthGateSnap ? <DeferredCloudAuthGate forceVisible hideLocalSkip snapshotOverride={hostedAuthGateSnap} onHostedSignIn={(provider) => startHostedProviderSignIn(provider)} />
+        : authGateEligible && !authGateDismissed && authGateMounted ? <DeferredCloudAuthGate key={cloudAccountSnap.data?.account?.accountId ?? "anon"} forceVisible={isForcedAuthGate} onUnlocked={() => setAuthGateDismissed(true)} /> : null}
       <WorkspaceCardSync ui={ui} setUi={setUi} rows={rows} />
       <LiveVoiceWorkspaceShell client={client} activeThreadId={activeReportThreadId} activeBotId={bot?.botId ?? null} activeBotName={bot?.name ?? null} activeBotChatKey={bot ? botThreadKey(bot) : null} workspaceBlocked={workspaceBlocked} onOpenVoiceSettings={() => { setSettingsHash("#voice"); setUi((s) => ({ mode: "settings", settingsPath: "/settings/general", settingsSearch: withPreservedScope(s.settingsSearch) })); }} onOpenThread={(threadId) => setUi({ mode: "threads", threadId })} />
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>

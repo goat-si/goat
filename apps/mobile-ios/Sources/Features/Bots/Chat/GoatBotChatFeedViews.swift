@@ -1,37 +1,22 @@
 import SwiftUI
 
-/// Feed body: uses `LazyVStack` in live scrolling mode for 120Hz scrolling on long histories,
-/// and eager `VStack` only for `staticLayout` headless `ImageRenderer` snapshots.
-struct GoatBotChatFeedContent: View {
-    @Environment(\.goatPalette) private var palette
+/// Direct `ForEach` feed rows without an extra wrapping stack so `GoatBotChatView.liveScrollFeed`
+/// can place `LazyVStack` directly inside `ScrollView` (eliminating nested `VStack` -> `LazyVStack`
+/// viewport culling bugs on 15-page main-bot histories).
+struct GoatBotChatFeedRows: View {
     let viewModel: GoatBotFullViewModel
     let width: CGFloat
-    var isLazy: Bool = true
 
     var body: some View {
-        Group {
-            if isLazy {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    feedRows
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    feedRows
-                }
-            }
-        }
-        .padding(.horizontal, GoatBotFullMetrics.feedGutter)
-    }
-
-    @ViewBuilder
-    private var feedRows: some View {
         ForEach(viewModel.feedItems) { item in
             switch item {
             case .dayStamp(_, let at):
                 GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
+                    .id(item.id)
             case .row(let row, let position):
                 rowView(row, position)
                     .padding(.top, position.rowGap)
+                    .id(item.id)
             }
         }
     }
@@ -57,6 +42,28 @@ struct GoatBotChatFeedContent: View {
                 }
             }
         }
+    }
+}
+
+/// Feed body wrapper used by eager `staticLayout` headless `ImageRenderer` snapshots.
+struct GoatBotChatFeedContent: View {
+    let viewModel: GoatBotFullViewModel
+    let width: CGFloat
+    var isLazy: Bool = true
+
+    var body: some View {
+        Group {
+            if isLazy {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
+                }
+            }
+        }
+        .padding(.horizontal, GoatBotFullMetrics.feedGutter)
     }
 }
 
@@ -142,8 +149,14 @@ struct GoatBotBotReplyView: View {
         let ink = row.isFailure ? palette.danger.color : palette.foreground.color
         if let parts = viewModel.cardReplies[row.id] {
             // Keep controls independently accessible. RN omits the message menu for visual replies.
-            GoatBotCardReply(parts: parts, ink: ink, host: viewModel.genUiActions)
-                .id(viewModel.generation)
+            GoatBotCardReply(
+                parts: parts,
+                ink: ink,
+                host: viewModel.genUiActions,
+                isFailure: row.isFailure,
+                onOpenThreadReference: { viewModel.navigation.openThread($0) }
+            )
+            .id(viewModel.generation)
         } else {
             prose(ink: ink)
                 .goatBotMessageActions(row.text)
@@ -153,8 +166,9 @@ struct GoatBotBotReplyView: View {
 
     @ViewBuilder
     private func prose(ink: Color) -> some View {
+        let blocks = viewModel.markdownByRowID[row.id] ?? MarkdownBlockParser.parseCached(row.text)
         if row.isFailure {
-            if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
+            if !blocks.isEmpty {
                 GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
             } else {
                 Text(ThreadInlineMarkdownRenderer.attributedString(
@@ -166,7 +180,7 @@ struct GoatBotBotReplyView: View {
                 .lineSpacing(7)
                 .fixedSize(horizontal: false, vertical: true)
             }
-        } else if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
+        } else if !blocks.isEmpty {
             ThreadMarkdownRendererView(
                 blocks: blocks,
                 onOpenThreadReference: { viewModel.navigation.openThread($0) }
@@ -310,10 +324,15 @@ func goatBotInlineMarkdown(
 /// The person's words: the native feed's 18pt bubble on the right (FeedCells.swift:244-284), then RN's caption.
 struct GoatBotUserBubbleView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let row: GoatBotChatRow
     let position: GoatBotGroupPosition
     let maxWidth: CGFloat
     let viewModel: GoatBotFullViewModel
+
+    static func localizedReadReceiptText(at date: Date, clock: GoatBotClock, locale: Locale = GoatL10n.activeLocale) -> String {
+        MobileFeatureL10n.formatString(.botReceiptRead, locale: locale, clock.time(date))
+    }
 
     var body: some View {
         let colors = GoatBotPersonMessageColors(palette: palette)
@@ -342,7 +361,8 @@ struct GoatBotUserBubbleView: View {
             // Held while offline is not an error; once the chat can send again it reads as not delivered (H-36).
             failedCaption(waiting: !viewModel.chatCanSend, rejection: nil, reason: nil)
         case .read(let at) where position.showsTime:
-            captionText("Read · \(viewModel.clock.time(at))")
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            captionText(Self.localizedReadReceiptText(at: at, clock: viewModel.clock, locale: effectiveLocale))
         default:
             if row.delivery.isPending, let receipt = goatBotReceiptText(row.delivery, clock: viewModel.clock) {
                 captionText(receipt)

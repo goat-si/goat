@@ -51,7 +51,11 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
     }
 
     func toComposerConfiguration(availableModels: [ComposerModelOption]) -> ComposerConfiguration {
-        let matched = availableModels.first(where: { $0.id == modelID })
+        let matched = ComposerModelOption.resolve(
+            in: availableModels,
+            modelID: modelID,
+            providerInstanceID: providerInstanceID
+        )
         let label: String
         if let matched {
             label = matched.displayName
@@ -64,6 +68,7 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
         return ComposerConfiguration(
             modelID: modelID,
             modelLabel: label,
+            providerInstanceID: providerInstanceID ?? matched?.providerInstanceID,
             effort: effort,
             runtimeMode: runtimeMode,
             interactionMode: interactionMode,
@@ -76,13 +81,20 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
         availableModels: [ComposerModelOption]
     ) -> ComposerConfiguration {
         guard configuration.modelID != "default",
-              let matched = availableModels.first(where: { $0.id == configuration.modelID }) else {
+              let matched = ComposerModelOption.resolve(
+                  in: availableModels,
+                  modelID: configuration.modelID,
+                  providerInstanceID: configuration.providerInstanceID
+              ) else {
             return configuration
         }
         let trimmedLabel = configuration.modelLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedLabel.isEmpty || trimmedLabel == "Default" || trimmedLabel == configuration.modelID {
             var updated = configuration
             updated.modelLabel = matched.displayName
+            if updated.providerInstanceID == nil {
+                updated.providerInstanceID = matched.providerInstanceID
+            }
             return updated
         }
         return configuration

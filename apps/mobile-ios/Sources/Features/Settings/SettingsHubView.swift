@@ -5,16 +5,23 @@ import SwiftUI
 public struct SettingsHubView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.workspaceTabActive) private var isTabActive
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable private var model: SettingsHubViewModel
     @State private var searchQuery = ""
     @State private var isSearchPresented = false
     @FocusState private var searchFocused: Bool
+
+    static func shouldObserveHostChanges(isTabActive: Bool, scenePhase: ScenePhase) -> Bool {
+        isTabActive && scenePhase != .background
+    }
 
     public init(model: SettingsHubViewModel) {
         self.model = model
     }
 
     public var body: some View {
+        let observesHostChanges = Self.shouldObserveHostChanges(isTabActive: isTabActive, scenePhase: scenePhase)
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let sections = SettingsHubModel.filtered(model.sections(locale: effectiveLocale), query: searchQuery)
         List {
@@ -86,8 +93,17 @@ public struct SettingsHubView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .onAppear { model.observeHostChanges() }
-        .task { await model.load() }
+        .onChange(of: observesHostChanges, initial: true) { _, active in
+            if active {
+                model.observeHostChanges()
+            } else {
+                model.stopObservingHostChanges()
+            }
+        }
+        .task(id: observesHostChanges) {
+            guard observesHostChanges else { return }
+            await model.load()
+        }
         .onDisappear { model.stopObservingHostChanges() }
     }
 

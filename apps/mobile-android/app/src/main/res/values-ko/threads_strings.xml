@@ -99,4 +99,17 @@
     <string name="threads_priority_mark_all_read">모두 읽음으로 표시</string>
     <string name="threads_priority_clear_read">읽은 스레드 지우기</string>
     <string name="threads_untitled">제목 없는 스레드</string>
+    <string name="thread_delivery_report">원격 보고</string>
+    <string name="thread_delivery_sent_by">%1$s에서 보냄</string>
+    <string name="thread_delivery_cross_thread">다른 스레드 메시지</string>
+    <string name="thread_delivery_watchdog">워치독</string>
+    <string name="thread_delivery_runtime_note">런타임 메모</string>
+    <string name="thread_delivery_decision">결정</string>
+    <string name="thread_delivery_system">시스템 알림</string>
+    <string name="thread_remote_report_completed">완료</string>
+    <string name="thread_remote_report_in_progress">진행 중</string>
+    <string name="thread_remote_report_needs_input">입력 필요</string>
+    <string name="thread_remote_report_failed">실패</string>
+    <string name="thread_remote_report_fallback">보고</string>
+    <string name="thread_remote_report_observed_by_goat">GOAT가 확인함</string>
 </resources>

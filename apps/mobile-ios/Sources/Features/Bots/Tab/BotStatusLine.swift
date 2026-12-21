@@ -55,7 +55,7 @@ public struct BotStatusLine: Sendable, Equatable {
             subtitle = bot.ownedAskCount == 1 ? "1 item needs you" : "\(bot.ownedAskCount) items need you"
         } else if working {
             subtitle = workingSubtitle(startedAt: bot.workingStartedAt, now: now, computer: resolvedMachineName)
-        } else if let excerpt = bot.latestAnswerExcerpt.map(goatBotPlainLine), !excerpt.isEmpty {
+        } else if let excerpt = Self.sanitizedRosterExcerpt(bot.latestAnswerExcerpt) {
             subtitle = excerpt
         } else if isMain {
             subtitle = "Main assistant"
@@ -64,6 +64,34 @@ public struct BotStatusLine: Sendable, Equatable {
             subtitle = purpose.isEmpty ? "Member bot" : purpose
         }
         return BotStatusLine(needsYou: needsYou, working: working, subtitle: subtitle)
+    }
+
+    /// Suppresses internal turn placeholders (`NO_REPLY`, `[SILENT]`, `NOTHING_TO_DO`, fenced or
+    /// wrapped variants matching RN `mobileInternalTurnNotice.ts`) so they never render as bot roster copy.
+    public static func sanitizedRosterExcerpt(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if isSuppressedNoReplyExcerpt(trimmed) { return nil }
+        let plain = goatBotPlainLine(trimmed)
+        guard !plain.isEmpty, !isSuppressedNoReplyExcerpt(plain) else { return nil }
+        return plain
+    }
+
+    private static func isSuppressedNoReplyExcerpt(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if MobileWireFeedBridge.isNoReplySuppressed(trimmed) { return true }
+        let untrimmedUpper = trimmed.uppercased()
+        if untrimmedUpper == "[SILENT]" || untrimmedUpper.hasPrefix("[SILENT]") {
+            return true
+        }
+        let stripped = trimmed
+            .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。 \t\r\n"))
+        guard !stripped.isEmpty else { return true }
+        if MobileWireFeedBridge.isNoReplySuppressed(stripped) { return true }
+        let upper = stripped.uppercased()
+        return upper == "NO_REPLY" || upper == "NOTHING_TO_DO" || upper == "SILENT"
     }
 
     /// RN machineLabelFor (BotsTabScreen.tsx:468-474): the machine's name, else "Paired machine".

@@ -70,4 +70,11 @@
         <item quantity="many">%1$d запросов требуют вашего участия</item>
         <item quantity="other">%1$d запроса требуют вашего участия</item>
     </plurals>
+    <string name="bot_chat_receipt_queued">Ожидает отправки</string>
+    <string name="bot_chat_receipt_sending">Отправка…</string>
+    <string name="bot_chat_receipt_sent">Отправлено</string>
+    <string name="bot_chat_receipt_delivered">Доставлено</string>
+    <string name="bot_chat_receipt_read">Прочитано</string>
+    <string name="bot_chat_receipt_read_time">Прочитано · %1$s</string>
+    <string name="bot_chat_loading_earlier">Загрузка ранних сообщений…</string>
 </resources>

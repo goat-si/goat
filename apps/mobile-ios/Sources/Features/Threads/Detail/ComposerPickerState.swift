@@ -125,12 +125,18 @@ public struct ComposerPickerState: Sendable, Equatable {
     // MARK: Model & provider dock
 
     public var selectedModel: ComposerModelOption? {
-        models.first { $0.id == config.modelID }
+        ComposerModelOption.resolve(
+            in: models,
+            modelID: config.modelID,
+            providerInstanceID: config.providerInstanceID
+        )
     }
 
     public func traits(for model: ComposerModelOption?) -> ComposerModelTraits {
         guard let model else { return ComposerModelTraits(effortLevels: []) }
-        return traitsByModelID[model.id] ?? ComposerModelTraits.inferred(from: model)
+        return traitsByModelID[model.selectionKey]
+            ?? traitsByModelID[model.id]
+            ?? ComposerModelTraits.inferred(from: model)
     }
 
     public var activeTraits: ComposerModelTraits {
@@ -237,7 +243,12 @@ public struct ComposerPickerState: Sendable, Equatable {
 
     /// A chosen row is marked once, by its selected fill (`PHIL-01`).
     public func isSelected(_ model: ComposerModelOption) -> Bool {
-        model.id == config.modelID
+        guard model.id == config.modelID else { return false }
+        if let cfgProvider = config.providerInstanceID, !cfgProvider.isEmpty,
+           let modelProvider = model.providerInstanceID, !modelProvider.isEmpty {
+            return cfgProvider == modelProvider
+        }
+        return selectedModel?.selectionKey == model.selectionKey
     }
 
     public func isFavorite(_ model: ComposerModelOption) -> Bool {
@@ -280,10 +291,15 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     /// Applies a model and keeps effort, speed and Persistent inside what the new model offers.
-    public mutating func selectModel(id: String) {
-        guard let model = models.first(where: { $0.id == id }), !isInert(model) else { return }
+    public mutating func selectModel(id: String, providerInstanceID: String? = nil) {
+        guard let model = ComposerModelOption.resolve(
+            in: models,
+            modelID: id,
+            providerInstanceID: providerInstanceID
+        ), !isInert(model) else { return }
         config.modelID = model.id
         config.modelLabel = model.displayName
+        config.providerInstanceID = model.providerInstanceID
         config.optionSelections = ComposerProviderOptions.selections(validOn: model, from: config.optionSelections)
         let hasDescriptor = model.optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
         if !hasDescriptor {

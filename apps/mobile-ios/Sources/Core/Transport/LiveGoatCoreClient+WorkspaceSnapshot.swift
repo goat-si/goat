@@ -51,9 +51,7 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// Non-blocking async workspace snapshot builder that prefetches SQLite shell cards and offline
-    /// `shellSummary()` off-MainActor before projecting the snapshot.
-    func buildWorkspaceSnapshotAsync(
+    func computeWorkspaceSnapshotAsync(
         shellCards: [NativeShellCardRecord]? = nil
     ) async -> WorkspaceSnapshot {
         let resolvedShellCards: [NativeShellCardRecord]?
@@ -247,6 +245,11 @@ extension LiveGoatCoreClient {
             (hotShell?.machines ?? []).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        var fleetPeerByNodeID: [String: LiveFleetPeerRecord] = [:]
+        fleetPeerByNodeID.reserveCapacity(rawFleetPeers.count)
+        for peer in rawFleetPeers where !peer.isHidden {
+            fleetPeerByNodeID[peer.nodeID] = peer
+        }
         var seenFleetNodeIDs = Set<String>()
         var pairedMachinesList: [MachineSummary] = []
         pairedMachinesList.reserveCapacity(pairedRecords.count)
@@ -254,15 +257,26 @@ extension LiveGoatCoreClient {
             let rec = entry.record
             seenFleetNodeIDs.insert(rec.environmentID)
             seenFleetNodeIDs.insert(rec.nodeID)
-            let count = threadCountByMachine[rec.environmentID] ?? 0
-            let cached = entry.isLive ? nil : (cachedCountsByMachine[rec.environmentID] ?? cachedCountsByMachine[rec.nodeID])
-            let hotMachine = entry.isLive ? nil : (hotShellMachinesByID[rec.environmentID] ?? hotShellMachinesByID[rec.nodeID])
-            let waitingCount = cached.map { Int($0.needsYouCards) } ?? hotMachine?.waiting
-            let runningCount = cached.map { Int($0.runningCards) } ?? hotMachine?.running
+            let count = threadCountByMachine[rec.environmentID] ?? threadCountByMachine[rec.nodeID] ?? 0
+            // 1-hop governor parity: a paired machine without its own direct socket is still Online
+            // when the connected Home Hub reports it online in `fleet_summary` / `fleet_delta`.
+            let relayedPeer: LiveFleetPeerRecord? = entry.isLive
+                ? nil
+                : (fleetPeerByNodeID[rec.environmentID] ?? fleetPeerByNodeID[rec.nodeID])
+            let isReachableViaHub: Bool = {
+                guard let peer = relayedPeer else { return false }
+                return connectedEnvs.contains(peer.transportEnvironmentID) && peer.isEnabled && peer.isOnline
+            }()
+            let effectiveStatus: MachineConnectionStatus = isReachableViaHub ? .online : entry.status
+            let isEffectivelyLive = entry.isLive || isReachableViaHub
+            let cached = isEffectivelyLive ? nil : (cachedCountsByMachine[rec.environmentID] ?? cachedCountsByMachine[rec.nodeID])
+            let hotMachine = isEffectivelyLive ? nil : (hotShellMachinesByID[rec.environmentID] ?? hotShellMachinesByID[rec.nodeID])
+            let waitingCount = (isReachableViaHub ? relayedPeer?.waitingCount : nil) ?? cached.map { Int($0.needsYouCards) } ?? hotMachine?.waiting
+            let runningCount = (isReachableViaHub ? relayedPeer?.runningCount : nil) ?? cached.map { Int($0.runningCards) } ?? hotMachine?.running
             pairedMachinesList.append(
                 rec.toMachineSummary(
-                    status: entry.status,
-                    activeThreadCount: count,
+                    status: effectiveStatus,
+                    activeThreadCount: max(count, isReachableViaHub ? (relayedPeer?.activeThreadCount ?? 0) : 0),
                     waitingCount: waitingCount,
                     runningCount: runningCount
                 )
@@ -458,6 +472,26 @@ extension LiveGoatCoreClient {
         connectedEnvs: Set<String> = [],
         rawBotsByEnv: [String: String] = [:]
     ) {
+        let now = Date()
+        let dataRev = frames.workspaceDataRevision
+        // Early O(1) guard BEFORE running the expensive O(N log N) `NativeHotShellSnapshot.build` sort:
+        // skip immediately when neither workspace data nor structural counts changed, or during the 2s throttle.
+        let (shouldSkipEarly, preBuildKey): (Bool, String) = lock.withLock {
+            let key = "\(snapshot.activeMachine?.id ?? "")|\(snapshot.machines.count)|\(snapshot.threads.count)|\(snapshot.bots.count)|\(snapshot.needsYouCount)|\(dataRev)|\(workspaceStateGeneration)"
+            if key == hotShellLastPreBuildKey && cachedHotShellSnapshot != nil {
+                return (true, key)
+            }
+            if now.timeIntervalSince(hotShellLastPersistAt) < 2.0,
+               let existing = cachedHotShellSnapshot,
+               existing.activeMachineID == snapshot.activeMachine?.id,
+               existing.bots.count == snapshot.bots.count,
+               existing.machines.count == min(snapshot.machines.count, NativeHotShellSnapshot.maxMachines),
+               existing.inboxCounts.needsYou == snapshot.needsYouCount {
+                return (true, key)
+            }
+            return (false, key)
+        }
+        guard !shouldSkipEarly else { return }
         var candidate = NativeHotShellSnapshot.build(from: snapshot)
         let shouldWrite: Bool = lock.withLock {
             // Preserve previously cached bots for connected hosts that are still streaming cards before
@@ -485,6 +519,8 @@ extension LiveGoatCoreClient {
             }
             let signature = "\(candidate.activeMachineID ?? "")|\(candidate.machines.count)|\(candidate.cards.count)|\(candidate.cards.first?.threadID ?? "")|\(candidate.cards.first?.updatedAtMs ?? 0)|\(candidate.bots.count)|\(candidate.inboxCounts.needsYou)"
             cachedHotShellSnapshot = candidate
+            hotShellLastPersistAt = now
+            hotShellLastPreBuildKey = preBuildKey
             guard signature != hotShellLastPersistKey else { return false }
             hotShellLastPersistKey = signature
             return true

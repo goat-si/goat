@@ -178,8 +178,28 @@ private fun ThreadFeedRowView(
         }
         is ThreadFeedRow.Message -> {
             val item = row.message.item
-            if (item.kind == ThreadMessageKind.USER) {
-                ThreadUserMessageRow(
+            val remoteReports = if (item.kind == ThreadMessageKind.SYSTEM || item.kind == ThreadMessageKind.USER) {
+                remember(item.id, item.body) { ThreadRemoteReportsParser.parse(item.body) }
+            } else null
+            val deliveryNotice = if (remoteReports == null && item.kind == ThreadMessageKind.SYSTEM) {
+                remember(item.id, item.body) { ThreadInternalDeliveryClassifier.classify(item) }
+            } else null
+            when {
+                remoteReports != null -> ThreadRemoteReportsCard(
+                    parsed = remoteReports,
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenThreadLink = actions.onOpenThread,
+                    attachments = item.attachments,
+                )
+                deliveryNotice != null -> ThreadInternalDeliveryCard(
+                    id = item.id,
+                    presentation = deliveryNotice,
+                    timestampLabel = item.timestampLabel,
+                    attachments = item.attachments,
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenThreadLink = actions.onOpenThread,
+                )
+                item.kind == ThreadMessageKind.USER -> ThreadUserMessageRow(
                     item = item,
                     footer = ThreadUserMessageFooter(
                         intentBadge = steerIntentBadge(row.message.intent, row.message.isUnread),
@@ -188,29 +208,33 @@ private fun ThreadFeedRowView(
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
                 )
-            } else {
-                val footer = if (row.showsAssistantMeta) {
-                    ThreadAssistantFooter(
-                        onCopy = { onCopy(row.key, row.responseText) },
-                        onFork = actions.onFork?.let { fork -> { fork(item.id) } },
-                        onRead = if (row.canRead) ({ onRead(row.responseText) }) else null,
-                    )
-                } else {
-                    null
-                }
-                val mergedArtifacts = remember(item.artifacts, artifacts) {
-                    when {
-                        item.artifacts.isEmpty() -> artifacts
-                        artifacts.isEmpty() -> item.artifacts
-                        else -> (item.artifacts + artifacts).distinctBy { it.artifactId }
+                else -> {
+                    val sanitizedResponse = remember(row.responseText) {
+                        ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText)
                     }
+                    val footer = if (row.showsAssistantMeta) {
+                        ThreadAssistantFooter(
+                            onCopy = { onCopy(row.key, sanitizedResponse) },
+                            onFork = actions.onFork?.let { fork -> { fork(item.id) } },
+                            onRead = if (row.canRead) ({ onRead(sanitizedResponse) }) else null,
+                        )
+                    } else {
+                        null
+                    }
+                    val mergedArtifacts = remember(item.artifacts, artifacts) {
+                        when {
+                            item.artifacts.isEmpty() -> artifacts
+                            artifacts.isEmpty() -> item.artifacts
+                            else -> (item.artifacts + artifacts).distinctBy { it.artifactId }
+                        }
+                    }
+                    ThreadAssistantMessageRow(
+                        item = item,
+                        streamingState = if (item.isStreaming) streamingState else null,
+                        footer = footer,
+                        artifacts = mergedArtifacts,
+                    )
                 }
-                ThreadAssistantMessageRow(
-                    item = item,
-                    streamingState = if (item.isStreaming) streamingState else null,
-                    footer = footer,
-                    artifacts = mergedArtifacts,
-                )
             }
         }
         is ThreadFeedRow.PendingMessage -> {

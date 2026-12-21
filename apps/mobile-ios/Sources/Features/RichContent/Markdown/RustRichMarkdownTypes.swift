@@ -108,17 +108,23 @@ public struct RustRichMarkdownTextDTO: Sendable, Equatable, Hashable {
     public let runs: [RustRichMarkdownInlineRunDTO]
     public let links: [RustRichMarkdownLinkDTO]
     public let mathRanges: [RustRichMarkdownMathRangeDTO]
+    public let sourceByteStart: Int?
+    public let sourceByteEnd: Int?
 
     public init(
         text: String,
         runs: [RustRichMarkdownInlineRunDTO],
         links: [RustRichMarkdownLinkDTO],
-        mathRanges: [RustRichMarkdownMathRangeDTO]
+        mathRanges: [RustRichMarkdownMathRangeDTO],
+        sourceByteStart: Int? = nil,
+        sourceByteEnd: Int? = nil
     ) {
         self.text = text
         self.runs = runs
         self.links = links
         self.mathRanges = mathRanges
+        self.sourceByteStart = sourceByteStart
+        self.sourceByteEnd = sourceByteEnd
     }
 }
 

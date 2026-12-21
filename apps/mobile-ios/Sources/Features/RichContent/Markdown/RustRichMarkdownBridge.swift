@@ -3,45 +3,10 @@ import Foundation
 import GoatClientCore
 #endif
 
-private final class RustMarkdownLRUCache<Key: Hashable & Sendable, Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private let capacity: Int
-    private var storage: [Key: (value: Value, stamp: UInt64)] = [:]
-    private var clock: UInt64 = 0
-
-    init(capacity: Int) {
-        self.capacity = max(16, capacity)
-    }
-
-    func get(_ key: Key) -> Value? {
-        lock.withLock {
-            guard let entry = storage[key] else { return nil }
-            clock &+= 1
-            storage[key] = (entry.value, clock)
-            return entry.value
-        }
-    }
-
-    func set(_ key: Key, value: Value) {
-        lock.withLock {
-            clock &+= 1
-            storage[key] = (value, clock)
-            if storage.count > capacity, let victim = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
-                storage.removeValue(forKey: victim)
-            }
-        }
-    }
-
-    func clear() {
-        lock.withLock {
-            storage.removeAll()
-            clock = 0
-        }
-    }
-}
-
 /// Canonical bridge to Rust `markdown_ffi` (`LANE-RS-7`: `parse_rich_markdown_with_options`,
-/// `default_rich_markdown_options`, and `StreamingMarkdownSession`).
+/// `parse_rich_markdown`, `parse_markdown`, `mask_markdown_frontmatter`,
+/// `toggle_markdown_task_checkbox`, `ffi_classify_markdown_link`,
+/// `ffi_classify_markdown_image_src`, and `StreamingMarkdownSession`).
 public enum RustRichMarkdownBridge {
     private struct DocCacheKey: Hashable, Sendable {
         let markdown: String
@@ -53,12 +18,12 @@ public enum RustRichMarkdownBridge {
         let preserveSoftBreaks: Bool
     }
 
-    private static let documentCache = RustMarkdownLRUCache<DocCacheKey, RustRichMarkdownParsedDocument>(capacity: 96)
-    private static let inlineCache = RustMarkdownLRUCache<InlineCacheKey, [MarkdownInlineSpan]>(capacity: 256)
+    private static let documentCache = ThreadMarkdownBoundedCache<DocCacheKey, RustRichMarkdownParsedDocument>(capacity: 96)
+    private static let inlineCache = ThreadMarkdownBoundedCache<InlineCacheKey, [MarkdownInlineSpan]>(capacity: 256)
 
     public static func trimMemory() {
-        documentCache.clear()
-        inlineCache.clear()
+        documentCache.trimMemory()
+        inlineCache.trimMemory()
     }
 
     /// Primes the document LRU cache (e.g. from a finalized `RustStreamingMarkdownBridge` session)
@@ -69,8 +34,7 @@ public enum RustRichMarkdownBridge {
         preserveSoftBreaks: Bool = true
     ) {
         guard !markdown.isEmpty else { return }
-        let key = DocCacheKey(markdown: markdown, preserveSoftBreaks: preserveSoftBreaks)
-        documentCache.set(key, value: document)
+        documentCache.set(DocCacheKey(markdown: markdown, preserveSoftBreaks: preserveSoftBreaks), value: document)
     }
 
     internal static func cachedDocumentForTesting(
@@ -87,9 +51,7 @@ public enum RustRichMarkdownBridge {
     ) -> RustRichMarkdownParsedDocument {
         guard !markdown.isEmpty else { return .empty }
         let key = DocCacheKey(markdown: markdown, preserveSoftBreaks: preserveSoftBreaks)
-        if let cached = documentCache.get(key) {
-            return cached
-        }
+        if let cached = documentCache.get(key) { return cached }
         let parsed = parseDocumentUncached(markdown, preserveSoftBreaks: preserveSoftBreaks)
         documentCache.set(key, value: parsed)
         return parsed
@@ -101,13 +63,41 @@ public enum RustRichMarkdownBridge {
     ) -> [MarkdownInlineSpan] {
         guard !source.isEmpty else { return [] }
         let key = InlineCacheKey(source: source, preserveSoftBreaks: preserveSoftBreaks)
-        if let cached = inlineCache.get(key) {
-            return cached
-        }
+        if let cached = inlineCache.get(key) { return cached }
         let spans = parseInlineSpansUncached(source, preserveSoftBreaks: preserveSoftBreaks)
         inlineCache.set(key, value: spans)
         return spans
     }
+
+    #if canImport(GoatClientCore)
+    /// Direct non-recursive Rust FFI block+alignment entrypoint used by `MarkdownBlockParser` on iOS.
+    /// Uses `projectRawSourceBlocks(...)` so standalone `[MarkdownBlock]` callers preserve raw inline
+    /// Markdown syntax, `<details>` bodies, and soft/hard break semantics without losing side-tables.
+    static func parseBlocksWithAlignmentsViaRustFFI(
+        _ markdown: String,
+        startingBlockID: Int,
+        preserveSoftBreaks: Bool
+    ) -> (blocks: [MarkdownBlock], alignmentsByBlockID: [Int: [MarkdownTableAlignment]]) {
+        let options = GoatClientCore.defaultRichMarkdownOptions()
+        guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: markdown, options: options) else {
+            return ([.paragraph(id: startingBlockID, text: markdown)], [:])
+        }
+        let dto = mapFFIDocument(ffiDoc, sourceMarkdown: markdown)
+        return projectRawSourceBlocks(
+            document: dto,
+            startingBlockID: startingBlockID,
+            preserveSoftBreaks: preserveSoftBreaks
+        )
+    }
+
+    /// Direct non-recursive Rust FFI inline entrypoint used by `InlineMarkdownParser` on iOS.
+    static func parseInlineSpansViaRustFFI(
+        _ source: String,
+        preserveSoftBreaks: Bool = true
+    ) -> [MarkdownInlineSpan] {
+        parseInlineSpansUncached(source, preserveSoftBreaks: preserveSoftBreaks)
+    }
+    #endif
 
     private static func parseDocumentUncached(
         _ markdown: String,
@@ -116,10 +106,20 @@ public enum RustRichMarkdownBridge {
         #if canImport(GoatClientCore)
         let options = GoatClientCore.defaultRichMarkdownOptions()
         if let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: markdown, options: options) {
-            let dto = mapFFIDocument(ffiDoc, sourceMarkdown: markdown)
-            return project(document: dto, preserveSoftBreaks: preserveSoftBreaks)
+            return project(document: mapFFIDocument(ffiDoc, sourceMarkdown: markdown), preserveSoftBreaks: preserveSoftBreaks)
         }
-        #endif
+        return RustRichMarkdownParsedDocument(
+            blocks: [.paragraph(id: 0, text: markdown)],
+            tableAlignmentsByBlockID: [:],
+            inlineSpansByBlockID: [0: [.text(markdown)]],
+            listItemSpansByBlockID: [:],
+            listItemMarkersByBlockID: [:],
+            tableCellSpansByBlockID: [:],
+            detailsChildBlocksByBlockID: [:],
+            blockquoteAlertByBlockID: [:],
+            trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(markdown)
+        )
+        #else
         let withAlignments = MarkdownBlockParser.parseWithTableAlignments(
             markdown,
             preserveSoftBreaks: preserveSoftBreaks
@@ -135,6 +135,7 @@ public enum RustRichMarkdownBridge {
             blockquoteAlertByBlockID: [:],
             trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(markdown)
         )
+        #endif
     }
 
     private static func parseInlineSpansUncached(
@@ -148,29 +149,40 @@ public enum RustRichMarkdownBridge {
             enableMath: true,
             enableGithubAlerts: false
         )
-        if let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: source, options: options),
-           !ffiDoc.blocks.isEmpty
-        {
-            var combined: [MarkdownInlineSpan] = []
-            var allParagraphs = true
-            for block in ffiDoc.blocks {
-                guard block.nodes.count == 1,
-                      case .paragraph(text: let richText) = block.nodes[0].kind
-                else {
-                    allParagraphs = false
-                    break
-                }
-                if !combined.isEmpty {
-                    combined.append(.text("\n\n"))
-                }
-                combined.append(contentsOf: convertInlineText(mapFFIText(richText), preserveSoftBreaks: preserveSoftBreaks))
+        guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: source, options: options),
+              !ffiDoc.blocks.isEmpty
+        else {
+            return [.text(source)]
+        }
+        var combined: [MarkdownInlineSpan] = []
+        var allParagraphs = true
+        for block in ffiDoc.blocks {
+            guard block.nodes.count == 1,
+                  case .paragraph(text: let richText) = block.nodes[0].kind
+            else {
+                allParagraphs = false
+                break
             }
-            if allParagraphs {
-                return combined
+            if !combined.isEmpty { combined.append(.text("\n\n")) }
+            combined.append(contentsOf: convertInlineText(mapFFIText(richText), preserveSoftBreaks: preserveSoftBreaks))
+        }
+        if allParagraphs { return combined }
+        let dto = mapFFIDocument(ffiDoc, sourceMarkdown: source)
+        var flattened: [MarkdownInlineSpan] = []
+        for block in dto.blocks {
+            for node in block.nodes {
+                appendInlineFallback(
+                    for: node.kind,
+                    preserveSoftBreaks: preserveSoftBreaks,
+                    separator: "\n",
+                    into: &flattened
+                )
             }
         }
-        #endif
+        return flattened.isEmpty ? [.text(source)] : flattened
+        #else
         return InlineMarkdownParser.parseCached(source)
+        #endif
     }
 
     // MARK: - Pure DTO -> Swift AST Projection (Shared by iOS & macOS Tests)
@@ -190,9 +202,7 @@ public enum RustRichMarkdownBridge {
         var blockquoteAlertByBlockID: [Int: RustGithubAlertKind] = [:]
         var trailingFenceOpen = false
 
-        for (blockIdx, block) in document.blocks.enumerated() {
-            guard !block.nodes.isEmpty else { continue }
-            let isLast = blockIdx == document.blocks.count - 1
+        for (blockIdx, block) in document.blocks.enumerated() where !block.nodes.isEmpty {
             if let projected = projectSubtree(
                 nodes: block.nodes,
                 rootIndex: 0,
@@ -207,7 +217,7 @@ public enum RustRichMarkdownBridge {
                 tableCellSpansByBlockID: &tableCellSpansByBlockID,
                 detailsChildBlocksByBlockID: &detailsChildBlocksByBlockID,
                 blockquoteAlertByBlockID: &blockquoteAlertByBlockID,
-                isLastTopLevelBlock: isLast,
+                isLastTopLevelBlock: blockIdx == document.blocks.count - 1,
                 trailingFenceOpen: &trailingFenceOpen
             ) {
                 blocks.append(projected)
@@ -252,14 +262,10 @@ public enum RustRichMarkdownBridge {
                 return .paragraph(id: blockID, text: imagesMarkdown)
             }
             if text.text.contains("::artifact-template"),
-               let sourceMarkdown,
-               let start = root.sourceByteStart,
-               let end = root.sourceByteEnd
+               let sourceMarkdown, let start = root.sourceByteStart, let end = root.sourceByteEnd
             {
                 let rawSlice = sliceUTF8(sourceMarkdown, byteStart: start, byteEnd: end)
-                if !rawSlice.isEmpty {
-                    return .paragraph(id: blockID, text: rawSlice)
-                }
+                if !rawSlice.isEmpty { return .paragraph(id: blockID, text: rawSlice) }
             }
             let spans = convertInlineText(text, preserveSoftBreaks: preserveSoftBreaks)
             inlineSpansByBlockID[blockID] = spans
@@ -268,74 +274,44 @@ public enum RustRichMarkdownBridge {
         case .heading(let level, let text):
             let spans = convertInlineText(text, preserveSoftBreaks: preserveSoftBreaks)
             inlineSpansByBlockID[blockID] = spans
-            return .heading(
-                id: blockID,
-                level: max(1, min(6, level)),
-                text: flattenedText(from: spans, fallback: text.text)
-            )
+            return .heading(id: blockID, level: max(1, min(6, level)), text: flattenedText(from: spans, fallback: text.text))
 
         case .codeBlock(let language, let code, let fenceClosed):
-            if isLastTopLevelBlock && !fenceClosed {
-                trailingFenceOpen = true
-            }
+            if isLastTopLevelBlock && !fenceClosed { trailingFenceOpen = true }
             return .codeBlock(id: blockID, language: language, code: code)
 
         case .blockQuote(let alert):
-            if let alert {
-                blockquoteAlertByBlockID[blockID] = alert
-            }
-            let (joinedText, joinedSpans) = collectQuotedText(
-                nodes: nodes,
-                ancestorIndex: rootIndex,
-                preserveSoftBreaks: preserveSoftBreaks
-            )
+            if let alert { blockquoteAlertByBlockID[blockID] = alert }
+            let (joinedText, joinedSpans) = collectQuotedText(nodes: nodes, ancestorIndex: rootIndex, preserveSoftBreaks: preserveSoftBreaks)
             inlineSpansByBlockID[blockID] = joinedSpans
             return .blockquote(id: blockID, text: joinedText)
 
         case .listBlock(let ordered, let start):
             let collected = collectListItems(
-                nodes: nodes,
-                listIndex: rootIndex,
-                ordered: ordered,
-                start: max(1, start),
-                indentLevel: 0,
-                preserveSoftBreaks: preserveSoftBreaks
+                nodes: nodes, listIndex: rootIndex, ordered: ordered,
+                start: max(1, start), indentLevel: 0, preserveSoftBreaks: preserveSoftBreaks
             )
             guard !collected.isEmpty else { return nil }
             let hasNested = collected.contains { $0.indentLevel > 0 }
             listItemSpansByBlockID[blockID] = collected.map(\.spans)
             listItemMarkersByBlockID[blockID] = collected.map(\.marker)
             if ordered {
-                if hasNested {
-                    return .nestedOrderedList(
-                        id: blockID,
-                        items: collected.map { MarkdownOrderedListItem(indentLevel: $0.indentLevel, number: $0.number, text: $0.text) }
-                    )
-                }
-                return .orderedList(id: blockID, startIndex: max(1, start), items: collected.map(\.text))
-            } else {
-                if hasNested {
-                    return .nestedBulletList(
-                        id: blockID,
-                        items: collected.map { MarkdownListItem(indentLevel: $0.indentLevel, text: $0.text) }
-                    )
-                }
-                return .bulletList(id: blockID, items: collected.map(\.text))
+                return hasNested
+                    ? .nestedOrderedList(id: blockID, items: collected.map { MarkdownOrderedListItem(indentLevel: $0.indentLevel, number: $0.number, text: $0.text) })
+                    : .orderedList(id: blockID, startIndex: max(1, start), items: collected.map(\.text))
             }
+            return hasNested
+                ? .nestedBulletList(id: blockID, items: collected.map { MarkdownListItem(indentLevel: $0.indentLevel, text: $0.text) })
+                : .bulletList(id: blockID, items: collected.map(\.text))
 
         case .listItem:
             return nil
 
         case .table(let alignments, let header, let rows):
             let headerSpans = header.map { convertInlineText($0, preserveSoftBreaks: preserveSoftBreaks) }
-            let rowSpans = rows.map { row in
-                row.map { convertInlineText($0, preserveSoftBreaks: preserveSoftBreaks) }
-            }
+            let rowSpans = rows.map { row in row.map { convertInlineText($0, preserveSoftBreaks: preserveSoftBreaks) } }
             tableAlignmentsByBlockID[blockID] = alignments
-            tableCellSpansByBlockID[blockID] = RustRichTableCellSpans(
-                headerSpans: headerSpans,
-                rowSpans: rowSpans
-            )
+            tableCellSpansByBlockID[blockID] = RustRichTableCellSpans(headerSpans: headerSpans, rowSpans: rowSpans)
             let headerStrings = zip(header, headerSpans).map { flattenedText(from: $1, fallback: $0.text) }
             let rowStrings = zip(rows, rowSpans).map { row, spansRow in
                 zip(row, spansRow).map { flattenedText(from: $1, fallback: $0.text) }
@@ -350,10 +326,7 @@ public enum RustRichMarkdownBridge {
 
         case .details(let summary, let summaryText, let open):
             if let summaryText {
-                inlineSpansByBlockID[blockID] = convertInlineText(
-                    summaryText,
-                    preserveSoftBreaks: preserveSoftBreaks
-                )
+                inlineSpansByBlockID[blockID] = convertInlineText(summaryText, preserveSoftBreaks: preserveSoftBreaks)
             }
             var childBlocks: [MarkdownBlock] = []
             var dummyTrailingFence = false
@@ -361,12 +334,8 @@ public enum RustRichMarkdownBridge {
                 let childID = nextSyntheticID
                 nextSyntheticID += 1
                 if let child = projectSubtree(
-                    nodes: nodes,
-                    rootIndex: idx,
-                    blockID: childID,
-                    sourceMarkdown: sourceMarkdown,
-                    preserveSoftBreaks: preserveSoftBreaks,
-                    nextSyntheticID: &nextSyntheticID,
+                    nodes: nodes, rootIndex: idx, blockID: childID, sourceMarkdown: sourceMarkdown,
+                    preserveSoftBreaks: preserveSoftBreaks, nextSyntheticID: &nextSyntheticID,
                     tableAlignmentsByBlockID: &tableAlignmentsByBlockID,
                     inlineSpansByBlockID: &inlineSpansByBlockID,
                     listItemSpansByBlockID: &listItemSpansByBlockID,
@@ -374,8 +343,7 @@ public enum RustRichMarkdownBridge {
                     tableCellSpansByBlockID: &tableCellSpansByBlockID,
                     detailsChildBlocksByBlockID: &detailsChildBlocksByBlockID,
                     blockquoteAlertByBlockID: &blockquoteAlertByBlockID,
-                    isLastTopLevelBlock: false,
-                    trailingFenceOpen: &dummyTrailingFence
+                    isLastTopLevelBlock: false, trailingFenceOpen: &dummyTrailingFence
                 ) {
                     childBlocks.append(child)
                 }
@@ -410,41 +378,26 @@ public enum RustRichMarkdownBridge {
             switch run.kind {
             case .softBreak:
                 appendSpan(.text(preserveSoftBreaks ? "\n" : " "))
-
             case .hardBreak:
                 appendSpan(.text("\n"))
-
             case .inlineMath, .displayMath:
                 if let mathIdx = run.mathIndex, richText.mathRanges.indices.contains(mathIdx) {
                     appendSpan(.inlineMath(richText.mathRanges[mathIdx].tex))
                 } else {
                     let raw = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
-                    if !raw.isEmpty {
-                        appendSpan(.inlineMath(raw))
-                    }
+                    if !raw.isEmpty { appendSpan(.inlineMath(raw)) }
                 }
-
             case .code:
                 let slice = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
-                if !slice.isEmpty {
-                    appendSpan(.inlineCode(slice))
-                }
-
+                if !slice.isEmpty { appendSpan(.inlineCode(slice)) }
             case .image:
                 let slice = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
-                if !slice.isEmpty {
-                    appendSpan(.text(slice))
-                }
-
+                if !slice.isEmpty { appendSpan(.text(slice)) }
             case .text:
                 let slice = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
                 guard !slice.isEmpty else { continue }
                 if let linkIdx = run.linkIndex, richText.links.indices.contains(linkIdx),
-                   let linkSpan = resolveLinkSpan(
-                       label: slice,
-                       link: richText.links[linkIdx],
-                       style: run.style
-                   )
+                   let linkSpan = resolveLinkSpan(label: slice, link: richText.links[linkIdx], style: run.style)
                 {
                     appendSpan(linkSpan)
                     continue
@@ -468,36 +421,25 @@ public enum RustRichMarkdownBridge {
         case .blocked:
             return nil
         case .thread(let threadID):
-            let urlString = link.href.lowercased().hasPrefix("goat-thread://")
-                ? link.href
-                : "goat-thread://v1/\(threadID)"
+            let urlString = link.href.lowercased().hasPrefix("goat-thread://") ? link.href : "goat-thread://v1/\(threadID)"
             return .threadReference(label: label, urlString: urlString)
         case .web(let url):
             return makeLink(url)
         case .email(let address):
-            let urlString = address.lowercased().hasPrefix("mailto:") ? address : "mailto:\(address)"
-            return makeLink(urlString)
+            return makeLink(address.lowercased().hasPrefix("mailto:") ? address : "mailto:\(address)")
         case .file(let path, let line):
-            if case .file = ThreadFeedLink.classify(link.href) {
-                return makeLink(link.href)
-            }
-            let urlString = line.map { "\(path):\($0)" } ?? path
-            return makeLink(urlString)
+            if case .file = ThreadFeedLink.classify(link.href) { return makeLink(link.href) }
+            return makeLink(line.map { "\(path):\($0)" } ?? path)
         case .citation(let href), .context(let href), .relative(let href):
             return makeLink(href)
         case .anchor(let fragment):
-            let urlString = fragment.hasPrefix("#") ? fragment : "#\(fragment)"
-            return makeLink(urlString)
+            return makeLink(fragment.hasPrefix("#") ? fragment : "#\(fragment)")
         }
     }
 
     private static func styledTextSpan(_ text: String, style: UInt8) -> MarkdownInlineSpan {
-        if (style & RustRichMarkdownStyle.code) != 0 {
-            return .inlineCode(text)
-        }
-        if (style & RustRichMarkdownStyle.strikethrough) != 0 {
-            return .strikethrough(text)
-        }
+        if (style & RustRichMarkdownStyle.code) != 0 { return .inlineCode(text) }
+        if (style & RustRichMarkdownStyle.strikethrough) != 0 { return .strikethrough(text) }
         let strong = (style & RustRichMarkdownStyle.strong) != 0
         let emphasis = (style & RustRichMarkdownStyle.emphasis) != 0
         if strong && emphasis { return .boldItalic(text) }
@@ -515,29 +457,20 @@ public enum RustRichMarkdownBridge {
                 let link = richText.links[idx]
                 let safeHref: String
                 switch link.target {
-                case .web(let url):
-                    safeHref = url
+                case .web(let url): safeHref = url
                 case .blocked(let isDangerous):
                     guard !isDangerous else { return nil }
-                    if case .file = ThreadFeedLink.classify(link.href) {
-                        safeHref = link.href
-                    } else {
-                        return nil
-                    }
-                case .file, .relative:
-                    safeHref = link.href
-                default:
-                    return nil
+                    if case .file = ThreadFeedLink.classify(link.href) { safeHref = link.href } else { return nil }
+                case .file, .relative: safeHref = link.href
+                default: return nil
                 }
                 let alt = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
                 parts.append("![\(alt)](\(safeHref))")
-            case .softBreak, .hardBreak:
-                continue
+            case .softBreak, .hardBreak: continue
             case .text:
                 let slice = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
                 guard slice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            default:
-                return nil
+            default: return nil
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
@@ -551,7 +484,7 @@ public enum RustRichMarkdownBridge {
         let spans: [MarkdownInlineSpan]
     }
 
-    private static func appendInlineFallback(
+    static func appendInlineFallback(
         for kind: RustRichMarkdownNodeKindDTO,
         preserveSoftBreaks: Bool,
         separator: String,
@@ -560,9 +493,7 @@ public enum RustRichMarkdownBridge {
     ) {
         func appendWithSeparator(_ next: [MarkdownInlineSpan]) {
             guard !next.isEmpty else { return }
-            if !spans.isEmpty && !hasContentPrefixOnly {
-                spans.append(.text(separator))
-            }
+            if !spans.isEmpty && !hasContentPrefixOnly { spans.append(.text(separator)) }
             spans.append(contentsOf: next)
         }
         switch kind {
@@ -570,27 +501,16 @@ public enum RustRichMarkdownBridge {
             appendWithSeparator(convertInlineText(text, preserveSoftBreaks: preserveSoftBreaks))
         case .codeBlock(_, let code, _):
             let trimmed = code.trimmingCharacters(in: .newlines)
-            if !trimmed.isEmpty {
-                appendWithSeparator([.inlineCode(trimmed)])
-            }
+            if !trimmed.isEmpty { appendWithSeparator([.inlineCode(trimmed)]) }
         case .mathBlock(let tex):
             let trimmed = tex.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                appendWithSeparator([.inlineMath(trimmed)])
-            }
+            if !trimmed.isEmpty { appendWithSeparator([.inlineMath(trimmed)]) }
         case .table(_, let header, let rows):
-            let lines = ([header] + rows).map { row in
-                row.map(\.text).joined(separator: " | ")
-            }.filter { !$0.isEmpty }
-            if !lines.isEmpty {
-                appendWithSeparator([.text(lines.joined(separator: "\n"))])
-            }
+            let lines = ([header] + rows).map { $0.map(\.text).joined(separator: " | ") }.filter { !$0.isEmpty }
+            if !lines.isEmpty { appendWithSeparator([.text(lines.joined(separator: "\n"))]) }
         case .details(let summary, let summaryText, _):
-            if let summaryText {
-                appendWithSeparator(convertInlineText(summaryText, preserveSoftBreaks: preserveSoftBreaks))
-            } else if !summary.isEmpty {
-                appendWithSeparator([.bold(summary)])
-            }
+            if let summaryText { appendWithSeparator(convertInlineText(summaryText, preserveSoftBreaks: preserveSoftBreaks)) }
+            else if !summary.isEmpty { appendWithSeparator([.bold(summary)]) }
         case .thematicBreak:
             appendWithSeparator([.text("───")])
         case .blockQuote, .listBlock, .listItem:
@@ -611,34 +531,23 @@ public enum RustRichMarkdownBridge {
         for idx in (listIndex + 1)..<nodes.count where nodes[idx].parent == listIndex {
             guard case .listItem(let taskChecked) = nodes[idx].kind else { continue }
             var itemSpans: [MarkdownInlineSpan] = []
-            if let taskChecked {
-                itemSpans.append(.text(taskChecked ? "☑ " : "☐ "))
-            }
+            if let taskChecked { itemSpans.append(.text(taskChecked ? "☑ " : "☐ ")) }
             var nestedSublists: [(Int, Bool, Int)] = []
             for childIdx in (idx + 1)..<nodes.count where nodes[childIdx].parent == idx {
                 switch nodes[childIdx].kind {
                 case .listBlock(let childOrdered, let childStart):
                     nestedSublists.append((childIdx, childOrdered, max(1, childStart)))
                 case .blockQuote:
-                    let (_, quotedSpans) = collectQuotedText(
-                        nodes: nodes,
-                        ancestorIndex: childIdx,
-                        preserveSoftBreaks: preserveSoftBreaks
-                    )
+                    let (_, quotedSpans) = collectQuotedText(nodes: nodes, ancestorIndex: childIdx, preserveSoftBreaks: preserveSoftBreaks)
                     if !quotedSpans.isEmpty {
-                        if !itemSpans.isEmpty, !(itemSpans.count == 1 && taskChecked != nil) {
-                            itemSpans.append(.text("\n"))
-                        }
+                        if !itemSpans.isEmpty, !(itemSpans.count == 1 && taskChecked != nil) { itemSpans.append(.text("\n")) }
                         itemSpans.append(contentsOf: quotedSpans)
                     }
                 default:
                     let prefixOnly = itemSpans.count == 1 && taskChecked != nil
                     appendInlineFallback(
-                        for: nodes[childIdx].kind,
-                        preserveSoftBreaks: preserveSoftBreaks,
-                        separator: "\n",
-                        into: &itemSpans,
-                        hasContentPrefixOnly: prefixOnly
+                        for: nodes[childIdx].kind, preserveSoftBreaks: preserveSoftBreaks,
+                        separator: "\n", into: &itemSpans, hasContentPrefixOnly: prefixOnly
                     )
                 }
             }
@@ -646,40 +555,27 @@ public enum RustRichMarkdownBridge {
             let marker = ordered ? "\(currentNumber)." : (indentLevel % 2 == 0 ? "•" : "◦")
             nextNumber += 1
             result.append(FlattenedListItem(
-                indentLevel: indentLevel,
-                number: currentNumber,
-                marker: marker,
-                text: flattenedText(from: itemSpans, fallback: ""),
-                spans: itemSpans
+                indentLevel: indentLevel, number: currentNumber, marker: marker,
+                text: flattenedText(from: itemSpans, fallback: ""), spans: itemSpans
             ))
             for (subIdx, subOrdered, subStart) in nestedSublists {
                 result.append(contentsOf: collectListItems(
-                    nodes: nodes,
-                    listIndex: subIdx,
-                    ordered: subOrdered,
-                    start: subStart,
-                    indentLevel: indentLevel + 1,
-                    preserveSoftBreaks: preserveSoftBreaks
+                    nodes: nodes, listIndex: subIdx, ordered: subOrdered,
+                    start: subStart, indentLevel: indentLevel + 1, preserveSoftBreaks: preserveSoftBreaks
                 ))
             }
         }
         return result
     }
 
-    private static func collectQuotedText(
+    static func collectQuotedText(
         nodes: [RustRichMarkdownBlockNodeDTO],
         ancestorIndex: Int,
         preserveSoftBreaks: Bool
     ) -> (String, [MarkdownInlineSpan]) {
         var spans: [MarkdownInlineSpan] = []
-        for idx in (ancestorIndex + 1)..<nodes.count {
-            guard isDescendant(idx, of: ancestorIndex, in: nodes) else { continue }
-            appendInlineFallback(
-                for: nodes[idx].kind,
-                preserveSoftBreaks: preserveSoftBreaks,
-                separator: "\n\n",
-                into: &spans
-            )
+        for idx in (ancestorIndex + 1)..<nodes.count where isDescendant(idx, of: ancestorIndex, in: nodes) {
+            appendInlineFallback(for: nodes[idx].kind, preserveSoftBreaks: preserveSoftBreaks, separator: "\n\n", into: &spans)
         }
         return (flattenedText(from: spans, fallback: ""), spans)
     }
@@ -699,7 +595,7 @@ public enum RustRichMarkdownBridge {
         return false
     }
 
-    private static func flattenedText(from spans: [MarkdownInlineSpan], fallback: String) -> String {
+    static func flattenedText(from spans: [MarkdownInlineSpan], fallback: String) -> String {
         guard !spans.isEmpty else { return fallback }
         var out = ""
         for span in spans {
@@ -714,7 +610,7 @@ public enum RustRichMarkdownBridge {
         return out
     }
 
-    private static func sliceUTF8(_ text: String, byteStart: Int, byteEnd: Int) -> String {
+    static func sliceUTF8(_ text: String, byteStart: Int, byteEnd: Int) -> String {
         let utf8 = text.utf8
         let count = utf8.count
         let clampedStart = max(0, min(byteStart, count))
@@ -724,5 +620,4 @@ public enum RustRichMarkdownBridge {
         let endIdx = utf8.index(utf8.startIndex, offsetBy: clampedEnd)
         return String(decoding: utf8[startIdx..<endIdx], as: UTF8.self)
     }
-
 }

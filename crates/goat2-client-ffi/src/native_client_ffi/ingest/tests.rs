@@ -113,6 +113,13 @@ fn shell_frames_persist_atomically_per_env_and_feed_shell_cards_summary() {
             .expect("ingest frame");
     }
 
+    // Drain async shell_write_queue synchronously via authoritative shell_cards_summary()!
+    // env-2: 2 thread cards (unread=2); env-1: 3 thread cards (unread=1) + 1 bot card (unread=1) => total 6, unread 4.
+    let summary = handle.shell_cards_summary().expect("shell_cards_summary");
+    assert_eq!(summary.total, 6);
+    assert_eq!(summary.unread_total, 4);
+    assert_eq!(summary.by_environment.len(), 2);
+
     // Verify t-stale was pruned by env-1's second `cards` snapshot, while env-2 is untouched!
     let shell_gen = handle.shell_cache().generation();
     assert!(
@@ -168,13 +175,6 @@ fn shell_frames_persist_atomically_per_env_and_feed_shell_cards_summary() {
             "expected persisted shell snapshot key {key}"
         );
     }
-
-    // Verify authoritative shell_cards_summary() on NativeClientHandle!
-    // env-2: 2 thread cards (unread=2); env-1: 3 thread cards (unread=1) + 1 bot card (unread=1) => total 6, unread 4.
-    let summary = handle.shell_cards_summary().expect("shell_cards_summary");
-    assert_eq!(summary.total, 6);
-    assert_eq!(summary.unread_total, 4);
-    assert_eq!(summary.by_environment.len(), 2);
 
     // cards_reset on env-1 wipes env-1 thread cards ONLY, preserving env-1 bots AND offline env-2!
     handle
@@ -623,6 +623,7 @@ fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
             300,
         )
         .expect("thread_caught_up");
+    let _ = handle.shell_cards_summary().expect("drain shell queue");
     let after_caught = handle
         .shell_cache()
         .cards_get(

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
+import si.goat.mobile.app.GoatBridgeLifecycleParticipant
 import si.goat.mobile.app.GoatLifecycleParticipant
 import si.goat.mobile.app.GoatMemoryTrimParticipant
 import si.goat.mobile.app.MemoryPressureLevel
@@ -83,6 +84,7 @@ import si.goat.mobile.features.notes.NotesHostCalls
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
@@ -101,6 +103,7 @@ import si.goat.mobile.features.usage.UsageSnapshotData
 import si.goat.mobile.features.usage.UsageWindowRequest
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Real-hub `M1-INT` Megazord implementation of [GoatCoreClient] on Android.
@@ -130,7 +133,7 @@ class LiveGoatCoreClient private constructor(
     private val cloudLoginBaseUrl: String = MobileOAuthContract.DEFAULT_LOGIN_URL,
     private val cloudAllowLoopbackHttp: Boolean = false,
 ) : GoatCoreClient,
-    GoatLifecycleParticipant,
+    GoatBridgeLifecycleParticipant,
     GoatMemoryTrimParticipant,
     LiveTerminalStreamClient,
     ClientPresenceClient,
@@ -200,9 +203,23 @@ class LiveGoatCoreClient private constructor(
 
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
     private val streamingDeltaFlows = ConcurrentHashMap<String, MutableStateFlow<String>>()
+    private val pushPolicySentSocketByEnv = ConcurrentHashMap<String, String>()
+    private val quiescedInBackground = AtomicBoolean(false)
+    @Volatile private var bridgeLifecycleOwnedByDriver = false
+    @Volatile private var bridgeMemoryOwnedByDriver = false
     @Volatile private var visible = true
     @Volatile private var pushRegisteredFlag = false
     @Volatile private var lastForegroundSurface: NativeClientSurface = NativeClientSurface.Workspace
+
+    override val nativeClientBridge: NativeClientBridge get() = bridge
+
+    override fun setBridgeLifecycleOwnedByDriver(owned: Boolean) {
+        bridgeLifecycleOwnedByDriver = owned
+    }
+
+    override fun setBridgeMemoryOwnedByDriver(owned: Boolean) {
+        bridgeMemoryOwnedByDriver = owned
+    }
 
     private val alertPoster = (alertContext ?: applicationContext)?.let { context ->
         PhoneAlertPoster(context.applicationContext, foreground = { visible }, pushRegistered = { pushRegisteredFlag }) { env, id ->
@@ -253,7 +270,7 @@ class LiveGoatCoreClient private constructor(
         ioDispatcher = ioDispatcher,
         clockMs = clockMs,
         cardsCursorStore = applicationContext?.let { ctx ->
-            si.goat.mobile.core.transport.FleetPreferences(
+            LiveGoatCoreClientCardsPolicy.createBoundedBaselineStore(
                 ctx.applicationContext.getSharedPreferences(CARDS_CURSORS_PREFS_NAME, Context.MODE_PRIVATE),
             )
         },
@@ -376,9 +393,18 @@ class LiveGoatCoreClient private constructor(
         surfaces.richContent = LiveRichContentHost(runtime, penHttp)
         surfaces.terminals = terminalsStore
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
-        runtime.frames.onCardsCaughtUp = terminalsStore::onCardsCaughtUp
-        runtime.frames.onHostStatusUpdated = { envId, status -> roster.onHostStatusUpdated(envId, status) }
-        runtime.frames.onEnvironmentDisconnectedCallback = terminalsStore::onEnvironmentDisconnected
+        runtime.frames.onCardsCaughtUp = { envId ->
+            terminalsStore.onCardsCaughtUp(envId)
+            maybeSendSetPushPolicy(envId)
+        }
+        runtime.frames.onHostStatusUpdated = { envId, status ->
+            roster.onHostStatusUpdated(envId, status)
+            maybeSendSetPushPolicy(envId)
+        }
+        runtime.frames.onEnvironmentDisconnectedCallback = { envId ->
+            pushPolicySentSocketByEnv.remove(envId)
+            terminalsStore.onEnvironmentDisconnected(envId)
+        }
         runtime.frames.onArtifactFrame = { envId, frame ->
             richContent.handleArtifactUpdatedFrame(envId, frame)
         }
@@ -590,30 +616,68 @@ class LiveGoatCoreClient private constructor(
         }
     }
 
-    override fun willResignActive() { runCatching { bridge.willResignActive(clockMs()) } }
+    internal fun shouldIncludeRemoteForHost(environmentId: String): Boolean =
+        LiveGoatCoreClientCardsStore.shouldIncludeRemoteCards(
+            environmentId = environmentId,
+            activeEnvironmentId = runtime.activeEnvironmentId,
+            pairedHostIds = pairingController.allHosts().map { it.environmentId },
+        )
+
+    internal fun shouldSubscribeFullFleetForHost(environmentId: String): Boolean =
+        LiveGoatCoreClientCardsStore.shouldSubscribeFullFleet(
+            environmentId = environmentId,
+            activeEnvironmentId = runtime.activeEnvironmentId,
+            pairedHostIds = pairingController.allHosts().map { it.environmentId },
+        )
+
+    private fun maybeSendSetPushPolicy(environmentId: String) {
+        val attached = runtime.resolveAttachedSocket(environmentId) ?: return
+        if (!runtime.frames.hostSupportsCapability(environmentId, LiveGoatCoreClientCardsStore.CAPABILITY_PUSH_V1)) return
+        if (pushPolicySentSocketByEnv.put(environmentId, attached.socketId) == attached.socketId) return
+        val frame = LiveGoatCoreClientCardsStore.buildSetPushFrameIfSupported(
+            hostCapabilities = setOf(LiveGoatCoreClientCardsStore.CAPABILITY_PUSH_V1),
+            coalesceMs = LiveGoatCoreClientCardsStore.DEFAULT_PUSH_COALESCE_MS,
+        ) ?: return
+        if (!runtime.sendFireAndForgetFrame(environmentId, frame)) {
+            pushPolicySentSocketByEnv.remove(environmentId, attached.socketId)
+        }
+    }
+
+    override fun willResignActive() {
+        if (!bridgeLifecycleOwnedByDriver) runCatching { bridge.willResignActive(clockMs()) }
+    }
 
     override fun didEnterBackground() {
         visible = false
         runtime.markBackgrounded()
         runtime.reportVisibility(false)
         runtime.reconnect.setForeground(false)
-        runCatching {
-            bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
-            bridge.quiesceAndClose(deadlineMs = 20L, nowMs = clockMs())
+        if (quiescedInBackground.compareAndSet(false, true)) {
+            runCatching {
+                bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
+                if (!bridgeLifecycleOwnedByDriver) {
+                    bridge.quiesceAndClose(deadlineMs = 20L, nowMs = clockMs())
+                }
+            }
         }
     }
 
     override fun willEnterForeground() {
         visible = true
+        quiescedInBackground.set(false)
         runtime.reportVisibility(true)
-        runCatching { bridge.resumeWrites(clockMs()) }
+        if (!bridgeLifecycleOwnedByDriver) runCatching { bridge.resumeWrites(clockMs()) }
     }
 
     override fun didBecomeActive() {
         visible = true
+        quiescedInBackground.set(false)
         runtime.reportVisibility(true)
         runtime.reconnect.setForeground(true)
-        runCatching { bridge.resumeWrites(clockMs()); bridge.setActiveSurface(lastForegroundSurface, clockMs()) }
+        runCatching {
+            if (!bridgeLifecycleOwnedByDriver) bridge.resumeWrites(clockMs())
+            bridge.setActiveSurface(lastForegroundSurface, clockMs())
+        }
         runtime.retryOfflineHostsImmediately(reason = "foreground")
         runtime.probeConnectedSocketsOnForeground()
         runtime.scheduleDrain()
@@ -623,14 +687,17 @@ class LiveGoatCoreClient private constructor(
 
     override fun onUiHidden() {
         runtime.evictIdleThreadFlowsIfNeeded()
-        runCatching { bridge.trimMemory(keepActiveSurface = true) }
+        if (!bridgeMemoryOwnedByDriver) runCatching { bridge.trimMemory(keepActiveSurface = true) }
     }
 
     override fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel) {
         val targetCap = if (severity == MemoryPressureLevel.CRITICAL) 2 else LiveGoatCoreClientRuntime.MAX_CACHED_THREAD_FLOWS
         runtime.evictIdleThreadFlowsIfNeeded(maxEntries = targetCap)
         botAvatarCache.clearMemory()
-        runCatching { bridge.trimMemory(keepActiveSurface = severity != MemoryPressureLevel.CRITICAL) }
+        RichMarkdownBlockCache.clear()
+        if (!bridgeMemoryOwnedByDriver) {
+            runCatching { bridge.trimMemory(keepActiveSurface = severity != MemoryPressureLevel.CRITICAL) }
+        }
     }
 
     companion object {

@@ -20,14 +20,27 @@ extension LiveGoatCoreClient {
         }
 
         let catalogModels = resolvedBotModels(for: transportEnv)
-        let matchedModel = catalogModels.first(where: { $0.id == configuration.modelID })
         let existingSelection = target.profile["defaultModelSelection"] as? [String: Any]
         let existingInstanceID = (existingSelection?["instanceId"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .nonEmptyValue
-        let instanceID = frames.catalog.providerInstanceID(forModelID: configuration.modelID, environmentID: transportEnv)
+        let preferredInstanceID = configuration.providerInstanceID ?? existingInstanceID
+        let matchedModel = ComposerModelOption.resolve(
+            in: catalogModels,
+            modelID: configuration.modelID,
+            providerInstanceID: preferredInstanceID
+        )
+        let instanceID = frames.catalog.providerInstanceID(
+            forModelID: configuration.modelID,
+            preferredInstanceID: preferredInstanceID,
+            environmentID: transportEnv
+        )
+            ?? envSnap.modelChoices.first(where: {
+                $0.model == configuration.modelID
+                    && (preferredInstanceID == nil || $0.instanceID.caseInsensitiveCompare(preferredInstanceID!) == .orderedSame)
+            })?.instanceID
             ?? envSnap.modelChoices.first(where: { $0.model == configuration.modelID })?.instanceID
-            ?? existingInstanceID
+            ?? preferredInstanceID
             ?? matchedModel?.providerLabel.lowercased()
             ?? "default"
 
