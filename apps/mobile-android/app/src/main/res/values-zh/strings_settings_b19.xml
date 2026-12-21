@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings > Archived threads (S2-P1-13 / S2-P2-6) -->
+    <string name="settings_archive_options_a11y">已归档会话选项</string>
+    <string name="settings_archive_sort_by_date">按归档日期排序</string>
+    <string name="settings_archive_refresh">刷新已归档会话</string>
+    <string name="settings_archive_empty_detail">您归档的会话会显示在这里。</string>
+    <string name="settings_archive_no_match_title">没有匹配的会话</string>
+    <string name="settings_archive_no_match_detail">请尝试其他搜索条件或环境。</string>
+    <string name="settings_archive_remote_manage">请在 %1$s 上管理此会话。</string>
+    <string name="settings_archive_remote_fallback">远程 Mac</string>
+    <string name="settings_archive_unarchive_a11y">取消归档 %1$s</string>
+    <string name="settings_archive_delete_a11y">删除 %1$s</string>
+
+    <!-- Settings > Machines (S2-P1-14) -->
+    <string name="settings_machines_empty_detail">将此手机与运行 GOAT 的电脑配对，即可在此访问其机器人、会话和审批。</string>
+    <string name="settings_machines_no_hub_selected">未选择 Hub</string>
+    <string name="settings_machines_hub_summary">始终在线的主设备，负责协调您的设备群、移动端同步与机器人。</string>
+    <string name="settings_machines_fleet_online_count">设备群 %1$d/%2$d 在线</string>
+    <string name="settings_machines_saved_environment">已保存的环境</string>
+    <string name="settings_machines_pr_routing_a11y">%1$s 拉取请求路由</string>
+    <string name="settings_machines_pr_routing_off_label">关闭</string>
+    <string name="settings_machines_pr_routing_off_desc">将源码管理请求保留在此环境中。</string>
+    <string name="settings_machines_pr_routing_read_label">读取 PR</string>
+    <string name="settings_machines_pr_routing_read_desc">与其他已启用的环境共享 PR 数据。</string>
+    <string name="settings_machines_pr_routing_read_write_label">读取并操作</string>
+    <string name="settings_machines_pr_routing_read_write_desc">操作可能会使用比原始环境更广的源码管理权限。</string>
+    <string name="settings_machines_pr_routing_footer">选择您信任的环境以共享 PR 数据并互相使用源码管理访问权限。请同时启用两个环境。此设置仅适用于当前客户端。</string>
+</resources>

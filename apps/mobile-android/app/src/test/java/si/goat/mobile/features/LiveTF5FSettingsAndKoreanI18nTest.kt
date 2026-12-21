@@ -1187,8 +1187,12 @@ class LiveTF5FSettingsAndKoreanI18nTest {
             // Routable RPCs MUST include machine
             val updateSettings = bridge.sentRpcs.last { it.method == "update_settings" }
             assertNotNull("update_settings must include machine", JSONObject(updateSettings.paramsJson).optJSONObject("machine"))
-            val memList = bridge.sentRpcs.last { it.method == "memory_list_files" }
-            assertNotNull("memory_list_files must include machine", JSONObject(memList.paramsJson).optJSONObject("machine"))
+            // S1-P1-15 (phone_policy.rs:155-177): Memory* { machine: Some(_) } is strictly LocalUiOnly,
+            // so loadSnapshot() must never send relayed memory_list_files for a remote peer.
+            assertTrue(
+                "memory_list_files must NOT be sent relayed for a remote peer (LocalUiOnly)",
+                bridge.sentRpcs.none { it.method == "memory_list_files" },
+            )
 
             // Closed frames MUST NOT include machine
             for (closedMethod in listOf(

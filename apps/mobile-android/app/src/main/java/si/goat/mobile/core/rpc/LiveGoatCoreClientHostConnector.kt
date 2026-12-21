@@ -253,6 +253,7 @@ internal class LiveGoatCoreClientHostConnector(
                 runtime.reconnect.setHomeHostId(hostId)
                 runCatching { pairing.saveActiveHostId(hostId) }
             }
+            runtime.rebuildHostList()
             return reconnectHostById(hostId)
         }
         val disconnectRes = disconnectHost(hostId)
@@ -340,12 +341,23 @@ internal class LiveGoatCoreClientHostConnector(
         }
     }
 
-    /** Tears down a live/pending socket and redials immediately with updated direct/relay endpoints. */
+    /**
+     * Tears down a live/pending socket and redials immediately with updated direct/relay endpoints.
+     * Also immediately dials an enabled-but-disconnected host (unless explicitly user-disconnected or
+     * revoked) so editing a broken URL or adding a working direct address recovers the link right away.
+     */
     private fun redialHostIfActive(host: PersistedPairedHost, reason: String) {
         if (!host.isEnabled) return
-        if (!runtime.isConnected(host.environmentId) && !runtime.hasPendingSocket(host.environmentId)) return
-        LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(runtime, host.environmentId, reason)
-        runtime.clearUserDisconnected(host.environmentId)
+        val activeOrPending = runtime.isConnected(host.environmentId) || runtime.hasPendingSocket(host.environmentId)
+        if (activeOrPending) {
+            LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(runtime, host.environmentId, reason)
+            runtime.clearUserDisconnected(host.environmentId)
+            tryDial(host, explicitDemand = true)
+            return
+        }
+        if (runtime.reconnect.isUserDisconnected(host.environmentId) || runtime.reconnect.isRevoked(host.environmentId)) {
+            return
+        }
         tryDial(host, explicitDemand = true)
     }
 

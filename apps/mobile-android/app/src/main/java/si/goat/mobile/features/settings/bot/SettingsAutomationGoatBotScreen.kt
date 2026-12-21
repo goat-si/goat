@@ -65,7 +65,6 @@ internal fun SettingsGoatBotScreen(
     var archivedExpanded by remember { mutableStateOf(false) }
     var modelPickerOpen by remember { mutableStateOf(false) }
     var backupPickerOpen by remember { mutableStateOf(false) }
-    var resetFeedback by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (!supported) {
@@ -103,6 +102,15 @@ internal fun SettingsGoatBotScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                             )
                         }
+                        if (prefs.mainBotInstructions.isNotBlank()) {
+                            HorizontalDivider(color = colors.divider)
+                            Text(
+                                text = prefs.mainBotInstructions,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundMuted,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
                     }
                 }
                 item {
@@ -133,7 +141,7 @@ internal fun SettingsGoatBotScreen(
                 }
                 item {
                     val offlineLabel = stringResource(R.string.settings_suite_offline)
-                    AutomationInsetSection(title = stringResource(R.string.settings_suite_session_and_memory), footer = resetFeedback) {
+                    AutomationInsetSection(title = stringResource(R.string.settings_suite_session_and_memory)) {
                         activeBots.forEachIndexed { index, bot ->
                             if (index > 0) HorizontalDivider(color = colors.divider)
                             AutomationValueRow(
@@ -144,7 +152,6 @@ internal fun SettingsGoatBotScreen(
                                     viewModel.apply(
                                         SettingsMutation.Act(SettingsControlIds.GOAT_BOT_RESET_SESSION_PREFIX + bot.id),
                                     )
-                                    resetFeedback = "Session reset. The next message starts a fresh context."
                                 },
                             )
                         }
@@ -157,7 +164,6 @@ internal fun SettingsGoatBotScreen(
                                 enabled = homeConnected && !state.isMutating,
                                 onClick = {
                                     viewModel.request(SettingsConfirmation.ResetBotMemory(bot.id, bot.name))
-                                    resetFeedback = "Bot memory reset. Active sessions will start fresh without prior memory."
                                 },
                             )
                         }
@@ -435,10 +441,11 @@ internal fun SettingsGoatBotScreen(
         GoatBotProfileEditDialog(
             initialName = botName,
             initialPurpose = prefs.mainBotPurpose,
+            initialInstructions = prefs.mainBotInstructions,
             onDismiss = { editingProfile = false },
-            onSave = { name, purpose ->
+            onSave = { name, purpose, instructions ->
                 editingProfile = false
-                viewModel.apply(SettingsMutation.UpdateBotProfile(name, purpose))
+                viewModel.apply(SettingsMutation.UpdateBotProfile(name, purpose, instructions))
             },
         )
     }

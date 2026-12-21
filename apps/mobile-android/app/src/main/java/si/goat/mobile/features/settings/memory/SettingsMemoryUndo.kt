@@ -220,30 +220,43 @@ internal object MemoryUndoRunner {
         service: SettingsSuiteService,
         currentState: SettingsSuiteUiState,
         memoryId: String,
-    ): SettingsSuiteUiState {
-        if (currentState.memoryUndo?.queued == true) {
-            return currentState.copy(actionErrorMessage = SettingsMemoryPresentation.ALREADY_QUEUED_ERROR)
+    ): SettingsSuiteUiState = forgetWithUndoTransform(service, currentState, memoryId)(currentState)
+
+    /**
+     * Runs `removeMemoryWithUndo` and returns an atomic state transform so concurrent edits to
+     * unrelated [SettingsSuiteUiState] fields (`activeMutations`, `query`, `scope`, `memoryV2Editor`)
+     * are never clobbered when the RPC resolves (`S1-P1-15`).
+     */
+    suspend fun forgetWithUndoTransform(
+        service: SettingsSuiteService,
+        startState: SettingsSuiteUiState,
+        memoryId: String,
+    ): (SettingsSuiteUiState) -> SettingsSuiteUiState {
+        if (startState.memoryUndo?.queued == true) {
+            return { latest -> latest.copy(actionErrorMessage = SettingsMemoryPresentation.ALREADY_QUEUED_ERROR) }
         }
-        val snapshot = (currentState.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return currentState
+        val snapshot = (startState.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return { it }
         val item = snapshot.memory.firstOrNull { it.id == memoryId }
         val envId = item?.environmentId.orEmpty()
         return when (val result = service.removeMemoryWithUndo(envId, memoryId)) {
             is M4CResult.Success -> {
                 val (nextSnapshot, backup) = result.value
-                currentState.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(nextSnapshot),
-                    memoryUndo = MemoryPendingUndo(
-                        memoryId = backup.memoryId,
-                        environmentId = backup.environmentId,
-                        path = backup.path,
-                        content = backup.content,
-                        deviceId = backup.deviceId,
-                        machine = backup.machine,
-                    ),
-                    actionErrorMessage = null,
-                )
+                { latest ->
+                    latest.copy(
+                        loadState = SettingsSuiteLoadState.Loaded(nextSnapshot),
+                        memoryUndo = MemoryPendingUndo(
+                            memoryId = backup.memoryId,
+                            environmentId = backup.environmentId,
+                            path = backup.path,
+                            content = backup.content,
+                            deviceId = backup.deviceId,
+                            machine = backup.machine,
+                        ),
+                        actionErrorMessage = null,
+                    )
+                }
             }
-            is M4CResult.Failure -> currentState.copy(actionErrorMessage = result.error.message)
+            is M4CResult.Failure -> { latest -> latest.copy(actionErrorMessage = result.error.message) }
         }
     }
 
@@ -251,36 +264,52 @@ internal object MemoryUndoRunner {
         service: SettingsSuiteService,
         store: MemoryUndoNoticeStore,
         currentState: SettingsSuiteUiState,
-    ): SettingsSuiteUiState {
-        val undo = currentState.memoryUndo ?: return currentState
-        val snapshot = (currentState.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return currentState
+    ): SettingsSuiteUiState = runUndoOrQueueTransform(service, store, currentState)(currentState)
+
+    /**
+     * Runs `undoRemoveMemory` (or queues when offline) and returns an atomic state transform so
+     * concurrent [SettingsSuiteUiState] edits are preserved (`S1-P1-15`).
+     */
+    suspend fun runUndoOrQueueTransform(
+        service: SettingsSuiteService,
+        store: MemoryUndoNoticeStore,
+        startState: SettingsSuiteUiState,
+    ): (SettingsSuiteUiState) -> SettingsSuiteUiState {
+        val undo = startState.memoryUndo ?: return { it }
+        val snapshot = (startState.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return { it }
         val env = snapshot.environments.firstOrNull { it.id == undo.environmentId }
         val online = env == null || env.connected
         if (!online) {
             if (undo.deviceId.isBlank()) {
-                return currentState.copy(actionErrorMessage = SettingsMemoryPresentation.QUEUE_NO_DEVICE_ID)
+                return { latest -> latest.copy(actionErrorMessage = SettingsMemoryPresentation.QUEUE_NO_DEVICE_ID) }
             }
             store.save(MemoryInterruptedUndoNotice(undo.displayName, undo.deviceId, undo.machine))
-            return currentState.copy(
-                memoryUndo = undo.copy(queued = true, failed = false),
-                actionErrorMessage = null,
-            )
+            return { latest ->
+                latest.copy(
+                    memoryUndo = undo.copy(queued = true, failed = false),
+                    actionErrorMessage = null,
+                )
+            }
         }
         return when (val result = service.undoRemoveMemory(undo.environmentId, undo.path, undo.content)) {
             is M4CResult.Success -> {
                 if (undo.queued) store.clear()
                 val (nextSnapshot, outcome) = result.value
-                currentState.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(nextSnapshot),
-                    memoryUndo = null,
-                    actionErrorMessage = null,
-                    statusBannerMessage = SettingsMemoryPresentation.restoredNotice(undo.displayName, outcome),
+                { latest ->
+                    latest.copy(
+                        loadState = SettingsSuiteLoadState.Loaded(nextSnapshot),
+                        memoryUndo = null,
+                        actionErrorMessage = null,
+                        statusBannerMessage = SettingsMemoryPresentation.restoredNotice(undo.displayName, outcome),
+                    )
+                }
+            }
+            is M4CResult.Failure -> { latest ->
+                latest.copy(
+                    memoryUndo = undo.copy(failed = true),
+                    actionErrorMessage = SettingsMemoryPresentation.RESTORE_FAILED_LINE,
                 )
             }
-            is M4CResult.Failure -> currentState.copy(
-                memoryUndo = undo.copy(failed = true),
-                actionErrorMessage = SettingsMemoryPresentation.RESTORE_FAILED_LINE,
-            )
         }
     }
 }
