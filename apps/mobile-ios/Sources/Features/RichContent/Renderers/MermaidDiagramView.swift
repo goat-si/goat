@@ -18,6 +18,7 @@ import AppKit
 public struct MermaidDiagramView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     @Environment(\.goatHaptics) private var haptics
     #if os(iOS)
@@ -111,7 +112,11 @@ public struct MermaidDiagramView: View {
                         fullscreen: false
                     )
                 } else if !parsed.isFallback {
-                    interactiveDiagramPreview(parsed: parsed, viewportWidth: viewportWidth)
+                    interactiveDiagramPreview(
+                        parsed: parsed,
+                        viewportWidth: viewportWidth,
+                        confirmedWidth: availableWidth ?? measuredWidth
+                    )
                         .threadMediaViewer(
                             isPresented: Binding(get: { expandedDiagram != nil }, set: {
                                 guard !$0 else { return }
@@ -127,7 +132,7 @@ public struct MermaidDiagramView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .goatCardStyle(palette, radius: GoatTokens.Radius.card)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
@@ -219,7 +224,8 @@ public struct MermaidDiagramView: View {
         isReflowedVertical: Bool,
         autoReflows: Bool
     ) -> some View {
-        let isKorean = GoatL10n.isKoreanLocale()
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
         let isOverridden = (isReflowedVertical != autoReflows)
         let label = Self.directionToggleLabel(isVertical: isReflowedVertical, isKorean: isKorean)
         let accessibilityActionLabel = isReflowedVertical
@@ -264,7 +270,8 @@ public struct MermaidDiagramView: View {
     @ViewBuilder
     private func interactiveDiagramPreview(
         parsed: ParsedMermaidDiagram,
-        viewportWidth: CGFloat?
+        viewportWidth: CGFloat?,
+        confirmedWidth: CGFloat?
     ) -> some View {
         switch parsed.diagramType {
         case .flowchart, .state, .classDiagram, .erDiagram:
@@ -281,10 +288,11 @@ public struct MermaidDiagramView: View {
                     fitToContainer: true
                 )
                 .frame(maxWidth: layout.width)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
                 .padding(8)
             } else {
-                let innerWidth = viewportWidth.map { max(120, $0 - 16) }
+                let innerWidth = confirmedWidth
+                    .flatMap { ($0.isFinite && $0 > 0) ? max(120, $0 - 16) : nil }
                 let fitsNatively = innerWidth.map { layout.width <= $0 } ?? false
                 let fitsWithGentleScale = innerWidth.map {
                     layout.width > $0 && ($0 / max(layout.width, 1)) >= Self.minInlineFitScale
@@ -292,13 +300,15 @@ public struct MermaidDiagramView: View {
 
                 if fitsNatively {
                     graphFullscreenButton(layout: layout, fitToContainer: false)
-                        .frame(maxWidth: .infinity, alignment: .center)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
+                        .clipped()
                         .padding(8)
                 } else if fitsWithGentleScale, let innerWidth {
                     let scale = innerWidth / max(layout.width, 1)
                     graphFullscreenButton(layout: layout, fitToContainer: true)
                         .frame(width: innerWidth, height: ceil(layout.height * scale))
-                        .frame(maxWidth: .infinity, alignment: .center)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
+                        .clipped()
                         .padding(8)
                 } else {
                     // Wide diagrams (e.g. Original LR or multi-column TB) scroll smoothly at 1:1 legibility.

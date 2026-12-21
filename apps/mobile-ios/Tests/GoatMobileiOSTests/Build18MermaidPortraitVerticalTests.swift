@@ -1,6 +1,9 @@
 import ImageIO
 import SwiftUI
 import XCTest
+#if canImport(AppKit)
+import AppKit
+#endif
 @testable import GoatMobileiOSCore
 
 final class Build18MermaidPortraitVerticalTests: XCTestCase {
@@ -403,5 +406,93 @@ final class Build18MermaidPortraitVerticalTests: XCTestCase {
             try XCTUnwrap(origNodes["R2"]).rect.midX,
             "Original preference preserves inner RL (R1 right of R2)"
         )
+
+        // `graph LR` alias reflows identically to `flowchart LR`.
+        let graphLR = MermaidParser.parse("graph LR\nX[\"입력\"] --> Y[\"처리\"] --> Z[\"출력\"]")
+        XCTAssertTrue(graphLR.supportsPortraitVerticalReflow)
+        let graphLRPortrait = MermaidGraphLayoutEngine.layoutGraph(graphLR, availableWidth: 390)
+        XCTAssertEqual(graphLRPortrait.direction, .topDown)
+        XCTAssertGreaterThan(graphLRPortrait.height, graphLRPortrait.width)
+
+        // Untouched diagram families & fallback never enable portrait reflow or header toggle.
+        let classDiagram = MermaidParser.parse("classDiagram\nAnimal <|-- Duck\nAnimal <|-- Fish")
+        XCTAssertEqual(classDiagram.diagramType, .classDiagram)
+        XCTAssertFalse(classDiagram.supportsPortraitVerticalReflow)
+        XCTAssertFalse(MermaidDiagramView.isDirectionToggleVisible(for: classDiagram, showSource: false, preRenderedSVG: nil))
+
+        let erDiagram = MermaidParser.parse("erDiagram\nCUSTOMER ||--o{ ORDER : places")
+        XCTAssertEqual(erDiagram.diagramType, .erDiagram)
+        XCTAssertFalse(erDiagram.supportsPortraitVerticalReflow)
+        XCTAssertFalse(MermaidDiagramView.isDirectionToggleVisible(for: erDiagram, showSource: false, preRenderedSVG: nil))
+
+        let fallback = MermaidParser.parse("pie title Pets\n\"Dogs\" : 386\n\"Cats\" : 85")
+        XCTAssertTrue(fallback.isFallback)
+        XCTAssertFalse(fallback.supportsPortraitVerticalReflow)
+        XCTAssertFalse(MermaidDiagramView.isDirectionToggleVisible(for: fallback, showSource: false, preRenderedSVG: nil))
     }
+
+    // MARK: - 5. Interactive Width Shrink / Rotation Regression (C-Gate P1 Proof)
+
+    #if canImport(AppKit)
+    @MainActor
+    func testInteractiveCardShrinksCleanlyFromWideLandscapeTo358ptPortraitWithoutLatching() throws {
+        // Medium LR graph whose horizontal width (~650pt) fits natively on an 812pt landscape viewport
+        // and must still shrink to 358pt and reflow vertically when the container narrows to portrait.
+        let source = """
+        flowchart LR
+          A["요청 수신"] --> B["인증 검증"] --> C["비동기 처리"] --> D["응답 반환"]
+        """
+        let diagram = MermaidParser.parse(source)
+        let lrLayout = MermaidGraphLayoutEngine.layoutGraph(diagram)
+        XCTAssertGreaterThan(lrLayout.width, 520, "LR graph must exceed portrait threshold")
+        XCTAssertLessThan(lrLayout.width, 812, "LR graph must fit natively at 812pt landscape")
+
+        var observedCardSize: CGSize = .zero
+        let makeHostView: (CGFloat) -> AnyView = { containerWidth in
+            AnyView(
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        MermaidDiagramView(source: source)
+                            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                                observedCardSize = size
+                            }
+                    }
+                    .frame(width: containerWidth, alignment: .leading)
+                }
+                .frame(width: containerWidth, height: 900)
+                .environment(\.goatPalette, .light)
+                .environment(\.colorScheme, .light)
+                .environment(\.locale, Locale(identifier: "ko_KR"))
+            )
+        }
+
+        let host = NSHostingView(rootView: makeHostView(812))
+        host.frame = CGRect(x: 0, y: 0, width: 812, height: 900)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+        let wideSize = observedCardSize
+        XCTAssertEqual(wideSize.width, 812, accuracy: 2, "Wide landscape viewport should measure 812pt")
+        XCTAssertLessThan(wideSize.height, 220, "Wide landscape LR card should stay compact horizontally")
+
+        // Shrink container from 812pt landscape down to 358pt phone feed width.
+        host.rootView = makeHostView(358)
+        host.frame = CGRect(x: 0, y: 0, width: 358, height: 900)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(
+            observedCardSize.width,
+            358,
+            accuracy: 2,
+            "Card must shrink to proposed 358pt width instead of latching onto the 812pt LR child width"
+        )
+        XCTAssertGreaterThan(
+            observedCardSize.height,
+            wideSize.height + 120,
+            "Shrinking from 812pt to 358pt must re-engage vertical reflow (taller portrait card)"
+        )
+    }
+    #endif
 }
