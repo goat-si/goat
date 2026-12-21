@@ -439,3 +439,213 @@ fn fold_machine_interest_respects_single_socket_cap_and_dedups_when_peer_equals_
     assert_eq!(home_plan.home_hub_id.as_deref(), Some("home"));
     assert_eq!(home_plan.direct_peer_id, None);
 }
+
+#[test]
+fn cgate_r1_p1_3_p1_4_and_p2_1_to_p2_3_fold_regressions() {
+    // 1. P1-3: Repeated folds (foreground & background) must NOT reset governor direct_timer.
+    let mut sup = ConnectionSupervisor::with_default_config();
+    seed_host(&mut sup, "home", false, true);
+    seed_host(&mut sup, "peer-relay", false, false);
+    seed_host(&mut sup, "peer-lan", true, false);
+    sup.upsert_host(CatalogHostInput {
+        environment_id: "disabled-peer".into(),
+        display_name: "Disabled".into(),
+        role: HostRole::Linked,
+        connection_kind: MachineConnectionKind::Pen,
+        is_hub: false,
+        enabled: false,
+        reachability: PeerReachability::Reachable,
+        server_version: None,
+        drain_state: DrainState::Active,
+        route_preference: RoutePreference::Auto,
+        direct_addresses: vec![],
+        last_seen_ms: None,
+    })
+    .expect("disabled host");
+    sup.set_home_host(Some("home".into()));
+
+    let p_s = sup
+        .request_connect("peer-relay", vec![], 2_000)
+        .expect("dial peer");
+    sup.on_socket_connected("peer-relay", &p_s[0], Some(20), 2_000);
+    let threads_in = MachineInterestInput {
+        tab: MobileInterestTab::Threads,
+        route_environment_id: Some("peer-relay".into()),
+        visible_environment_ids: vec!["disabled-peer".into()],
+        ..MachineInterestInput::default()
+    };
+    let p1 = sup
+        .fold_machine_interest(threads_in.clone(), 2_000)
+        .expect("f1");
+    // P2-2: disabled catalog host in visible_environment_ids must NOT receive Visible interest.
+    assert!(
+        !p1.machine_interests
+            .iter()
+            .any(|m| m.environment_id == "disabled-peer")
+    );
+    // Repeated folds at 30_000 & 50_000 must NOT extend governor's 62_000 idle deadline.
+    let _ = sup
+        .fold_machine_interest(threads_in.clone(), 30_000)
+        .expect("f2");
+    let _ = sup
+        .fold_machine_interest(threads_in.clone(), 50_000)
+        .expect("f3");
+    sup.tick(2_000 + DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS);
+    assert_eq!(sup.active_socket_count(), 0);
+
+    // 2. P1-4 + P2-3: Threads -> Bots (60s idle expiry via tick) -> fold surfaces eviction ->
+    //    returning to Threads redials persisted_focused_environment_id!
+    let mut sup2 = ConnectionSupervisor::with_default_config();
+    seed_host(&mut sup2, "home", false, true);
+    seed_host(&mut sup2, "peer-a", false, false);
+    sup2.set_home_host(Some("home".into()));
+
+    let enter_threads = MachineInterestInput {
+        tab: MobileInterestTab::Threads,
+        persisted_focused_environment_id: Some("peer-a".into()),
+        ..MachineInterestInput::default()
+    };
+    let leave_bots = MachineInterestInput {
+        tab: MobileInterestTab::Bots,
+        persisted_focused_environment_id: Some("peer-a".into()),
+        ..MachineInterestInput::default()
+    };
+    let t0 = sup2
+        .fold_machine_interest(enter_threads.clone(), 1_000)
+        .expect("t0");
+    assert_eq!(t0.direct_peer_id.as_deref(), Some("peer-a"));
+    let t1 = sup2
+        .fold_machine_interest(leave_bots.clone(), 2_000)
+        .expect("t1");
+    assert_eq!(t1.direct_peer_id.as_deref(), Some("peer-a"));
+    // Expire via tick(), then fold on Bots -> P2-3 surfaces "peer-a" in evict_environment_ids!
+    sup2.tick(2_000 + DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS);
+    let after_tick = sup2
+        .fold_machine_interest(leave_bots, 2_000 + DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS + 1)
+        .expect("after tick");
+    assert_eq!(after_tick.direct_peer_id, None);
+    assert_eq!(after_tick.evict_environment_ids, vec!["peer-a"]);
+    // Returning to Threads MUST redial persisted focus "peer-a" (P1-4)!
+    let back_threads = sup2
+        .fold_machine_interest(
+            enter_threads,
+            2_000 + DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS + 100,
+        )
+        .expect("back threads");
+    assert_eq!(back_threads.direct_peer_id.as_deref(), Some("peer-a"));
+
+    // P1-4: input.hidden true -> false clears background-expired suppression.
+    let mut hidden_in = MachineInterestInput {
+        tab: MobileInterestTab::Threads,
+        route_environment_id: Some("peer-a".into()),
+        hidden: true,
+        ..MachineInterestInput::default()
+    };
+    let _ = sup2
+        .fold_machine_interest(hidden_in.clone(), 100_000)
+        .expect("h1");
+    let expired_h = sup2
+        .fold_machine_interest(
+            hidden_in.clone(),
+            100_000 + DIRECT_SOCKET_BACKGROUND_CLOSE_MS,
+        )
+        .expect("h2");
+    assert_eq!(expired_h.direct_peer_id, None);
+    hidden_in.hidden = false;
+    let restored = sup2
+        .fold_machine_interest(hidden_in, 100_000 + DIRECT_SOCKET_BACKGROUND_CLOSE_MS + 100)
+        .expect("h3");
+    assert_eq!(restored.direct_peer_id.as_deref(), Some("peer-a"));
+
+    // 3. P2-1 + P2-2: SwitchGrace is NOT extended when navigating to Bots, lingering peer demotes to Summary,
+    //    and explicit_peers_only releases immediately when explicit_peer_id becomes None.
+    let mut sup3 = ConnectionSupervisor::with_default_config();
+    seed_host(&mut sup3, "home", false, true);
+    seed_host(&mut sup3, "peer-lan", true, false);
+    sup3.set_home_host(Some("home".into()));
+
+    let _ = sup3
+        .fold_machine_interest(
+            MachineInterestInput {
+                tab: MobileInterestTab::Threads,
+                route_environment_id: Some("peer-lan".into()),
+                ..MachineInterestInput::default()
+            },
+            1_000,
+        )
+        .expect("open lan");
+    // Focus home -> 15s SwitchGrace (deadline = 25_000), and peer-lan demotes immediately to Summary (P2-2).
+    let grace = sup3
+        .fold_machine_interest(
+            MachineInterestInput {
+                tab: MobileInterestTab::Threads,
+                route_environment_id: Some("home".into()),
+                ..MachineInterestInput::default()
+            },
+            10_000,
+        )
+        .expect("grace");
+    assert_eq!(
+        grace.direct_release_deadline_ms,
+        Some(10_000 + DIRECT_SOCKET_SWITCH_GRACE_MS)
+    );
+    let lan_interest = grace
+        .machine_interests
+        .iter()
+        .find(|m| m.environment_id == "peer-lan")
+        .expect("lan interest");
+    assert_eq!(lan_interest.level, MachineInterestLevel::Summary);
+
+    // Navigating to Bots at t=20_000 MUST preserve tighter SwitchGrace deadline (25_000), NOT extend to 320_000!
+    let bots_tight = sup3
+        .fold_machine_interest(
+            MachineInterestInput {
+                tab: MobileInterestTab::Bots,
+                ..MachineInterestInput::default()
+            },
+            20_000,
+        )
+        .expect("bots tight");
+    assert_eq!(
+        bots_tight.direct_release_deadline_ms,
+        Some(10_000 + DIRECT_SOCKET_SWITCH_GRACE_MS)
+    );
+    assert_eq!(
+        bots_tight.direct_release_reason,
+        Some(SocketEvictionReason::SwitchGrace)
+    );
+
+    // explicit_peers_only: peer-lan -> home (SwitchGrace) -> None releases immediately (P2-1).
+    let _ = sup3
+        .fold_machine_interest(
+            MachineInterestInput {
+                explicit_peers_only: true,
+                explicit_peer_id: Some("peer-lan".into()),
+                ..MachineInterestInput::default()
+            },
+            30_000,
+        )
+        .expect("exp lan");
+    let _ = sup3
+        .fold_machine_interest(
+            MachineInterestInput {
+                explicit_peers_only: true,
+                explicit_peer_id: Some("home".into()),
+                ..MachineInterestInput::default()
+            },
+            31_000,
+        )
+        .expect("exp home");
+    let exp_none = sup3
+        .fold_machine_interest(
+            MachineInterestInput {
+                explicit_peers_only: true,
+                explicit_peer_id: None,
+                ..MachineInterestInput::default()
+            },
+            32_000,
+        )
+        .expect("exp none");
+    assert_eq!(exp_none.direct_peer_id, None);
+    assert_eq!(exp_none.evict_environment_ids, vec!["peer-lan"]);
+}

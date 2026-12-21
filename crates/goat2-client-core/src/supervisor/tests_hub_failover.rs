@@ -3,15 +3,16 @@
 
 use std::collections::BTreeMap;
 
-use crate::contracts::AppLifecyclePhase;
+use crate::contracts::{AppLifecyclePhase, ClientSurface};
 
 use super::{
-    CatalogHostInput, ConnectionSupervisor, DrainState, GovernorHostState,
-    HUB_FAILBACK_PROBE_BASE_MS, HUB_FAILBACK_STABLE_MS, HUB_FAILOVER_GRACE_MS, HostRole,
-    HubCandidate, HubFailoverConfig, HubFailoverMachine, HubFailoverReason, HubFailoverState,
-    HubHealth, MAX_ACTIVE_MOBILE_SOCKETS, MachineConnectionKind, NetworkConnectivity,
-    PeerReachability, RoutePreference, SocketEventDisposition, SupervisorEvent,
-    hub_health_from_governor, order_hub_candidates,
+    CatalogHostInput, ConnectionSupervisor, DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS, DrainState,
+    GovernorHostState, HUB_FAILBACK_PROBE_BASE_MS, HUB_FAILBACK_STABLE_MS, HUB_FAILOVER_GRACE_MS,
+    HostRole, HubCandidate, HubFailoverConfig, HubFailoverMachine, HubFailoverReason,
+    HubFailoverState, HubHealth, KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, KEEPALIVE_PONG_TIMEOUT_MS,
+    MAX_ACTIVE_MOBILE_SOCKETS, MachineConnectionKind, NetworkConnectivity, PeerReachability,
+    RoutePreference, SocketEventDisposition, SupervisorEvent, hub_health_from_governor,
+    order_hub_candidates,
 };
 
 fn desktop(id: &str) -> HubCandidate {
@@ -409,4 +410,122 @@ fn supervisor_integrated_failover_remove_home_promotion_explicit_promote_and_fai
         })
         .is_err()
     );
+}
+
+#[test]
+fn cgate_r1_p1_1_keepalive_timeout_and_probe_eviction_sync_hub_failover() {
+    let mut sup = ConnectionSupervisor::with_default_config();
+    seed_host(&mut sup, "pro", MachineConnectionKind::Pen, true);
+    seed_host(&mut sup, "studio", MachineConnectionKind::Pen, false);
+    sup.set_hub_failover_candidates(
+        Some("pro".into()),
+        vec![desktop("pro"), desktop("studio")],
+        1_000,
+    )
+    .expect("candidates");
+
+    // 1. Keepalive pong timeout in tick() drops pro to Backoff -> failover MUST promote studio after 10s grace!
+    let pro_s = sup.request_connect("pro", vec![], 1_000).expect("dial pro");
+    sup.on_socket_connected("pro", &pro_s[0], Some(10), 1_050);
+    let ping_at = 1_050 + KEEPALIVE_MOBILE_QUIET_INTERVAL_MS;
+    sup.tick(ping_at);
+    let timeout_at = ping_at + KEEPALIVE_PONG_TIMEOUT_MS;
+    sup.tick(timeout_at);
+    // Late transport close is StaleDropped, yet failover already armed grace at timeout_at.
+    assert_eq!(
+        sup.on_socket_closed("pro", &pro_s[0], None, "late".into(), timeout_at + 100),
+        SocketEventDisposition::StaleDropped
+    );
+    sup.tick(timeout_at + HUB_FAILOVER_GRACE_MS);
+    assert_eq!(
+        sup.hub_failover_state().active_hub_id.as_deref(),
+        Some("studio")
+    );
+    assert!(sup.hub_failover_state().failed_over);
+
+    // 2. Studio connects as Home Hub; pro connects on Direct as failback probe, then Direct idle evicts pro
+    //    before 15s cool-down -> MUST NOT falsely fail back to disconnected pro!
+    let st_s = sup
+        .request_connect("studio", vec![], timeout_at + HUB_FAILOVER_GRACE_MS)
+        .expect("dial studio");
+    let st_conn_at = timeout_at + HUB_FAILOVER_GRACE_MS + 100;
+    sup.on_socket_connected("studio", &st_s[0], Some(12), st_conn_at);
+
+    // Shorten failback cool-down > relay idle OR trigger Direct eviction before cool-down via SwitchGrace.
+    sup.configure_hub_failover(HubFailoverConfig {
+        failback_stable_ms: DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS + 5_000,
+        ..HubFailoverConfig::default()
+    })
+    .expect("cfg");
+    let pro_probe = sup
+        .request_connect("pro", vec![], st_conn_at + 1_000)
+        .expect("probe pro");
+    let probe_conn_at = st_conn_at + 1_100;
+    sup.on_socket_connected("pro", &pro_probe[0], Some(10), probe_conn_at);
+    // Relay idle evicts pro's Direct socket at +60s; 5s later (at +65s), pro MUST NOT fail back!
+    sup.tick(probe_conn_at + DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS);
+    sup.tick(probe_conn_at + DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS + 10_000);
+    assert_eq!(
+        sup.hub_failover_state().active_hub_id.as_deref(),
+        Some("studio")
+    );
+    assert!(sup.hub_failover_state().failed_over);
+}
+
+#[test]
+fn cgate_r1_p1_2_and_p2_4_offline_bg_surface_pauses_failback_catalog_sync_and_sanitizes_health_ids()
+{
+    let mut sup = ConnectionSupervisor::with_default_config();
+    seed_host(&mut sup, "pro", MachineConnectionKind::Pen, true);
+    seed_host(&mut sup, "studio", MachineConnectionKind::Pen, false);
+    sup.set_hub_failover_candidates(
+        Some("pro".into()),
+        vec![desktop("pro"), desktop("studio")],
+        0,
+    )
+    .expect("candidates");
+
+    // Fail over to studio and mark both studio & pro healthy, then go Offline BEFORE 15s failback.
+    sup.report_hub_health("pro", HubHealth::Down, 0);
+    sup.tick(HUB_FAILOVER_GRACE_MS);
+    let st_s = sup
+        .request_connect("studio", vec![], HUB_FAILOVER_GRACE_MS)
+        .expect("studio");
+    sup.on_socket_connected("studio", &st_s[0], Some(10), HUB_FAILOVER_GRACE_MS);
+    sup.report_hub_health("pro", HubHealth::Healthy, 20_000);
+
+    // Go offline at 25_000: pauses BOTH studio and pro so failback MUST NOT fire at 35_000!
+    sup.set_network_connectivity(NetworkConnectivity::Offline, 25_000);
+    assert_eq!(sup.hub_failover_next_deadline_ms(25_000), None);
+    // Upserting a catalog host while Offline MUST NOT clear phone_offline and trigger failover/failback!
+    seed_host(&mut sup, "mini", MachineConnectionKind::Pen, false);
+    sup.tick(45_000);
+    assert_eq!(
+        sup.hub_failover_state().active_hub_id.as_deref(),
+        Some("studio")
+    );
+    assert!(sup.hub_failover_state().failed_over);
+
+    // Back online, then enter ClientSurface::Background while studio is down -> pauses failover!
+    sup.set_network_connectivity(NetworkConnectivity::Online, 50_000);
+    sup.report_hub_health("studio", HubHealth::Down, 50_000);
+    sup.set_client_surface(ClientSurface::Background, 51_000);
+    sup.tick(51_000 + 5 * HUB_FAILOVER_GRACE_MS);
+    assert_eq!(
+        sup.hub_failover_state().active_hub_id.as_deref(),
+        Some("studio")
+    );
+
+    // P2-4: report_hub_health trims whitespace and ignores unknown/empty/overlong IDs cleanly.
+    sup.set_client_surface(ClientSurface::Workspace, 110_000);
+    sup.report_hub_health("   ", HubHealth::Healthy, 110_000);
+    sup.report_hub_health("unknown-host", HubHealth::Healthy, 110_000);
+    sup.report_hub_health(&"x".repeat(300), HubHealth::Down, 110_000);
+    sup.report_hub_health("  pro  ", HubHealth::Healthy, 110_000);
+    sup.tick(110_000 + HUB_FAILBACK_STABLE_MS);
+    assert_eq!(
+        sup.hub_failover_state().active_hub_id.as_deref(),
+        Some("pro")
+    );
+    assert!(!sup.hub_failover_state().failed_over);
 }

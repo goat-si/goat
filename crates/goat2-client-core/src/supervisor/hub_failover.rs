@@ -331,35 +331,60 @@ impl HubFailoverMachine {
 
     /// Report connection health for one host. Returns `true` when [`HubFailoverState`] changed.
     pub fn report_health(&mut self, environment_id: &str, health: HubHealth, now_ms: u64) -> bool {
+        let trimmed = environment_id.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_HOST_IDENT_BYTES {
+            return false;
+        }
+        let known_candidate = self.candidates.iter().any(|c| c.environment_id == trimmed);
+        if !self.candidates.is_empty() && !known_candidate {
+            if health == HubHealth::Paused {
+                self.phone_offline = true;
+                self.down_since.clear();
+                self.evaluate(now_ms);
+                return self.publish();
+            }
+            return false;
+        }
+        if self.candidates.is_empty()
+            && !self.healthy_since.contains_key(trimmed)
+            && !self.down_since.contains_key(trimmed)
+            && !self.last_healthy_at.contains_key(trimmed)
+            && self
+                .healthy_since
+                .len()
+                .max(self.down_since.len())
+                .max(self.last_healthy_at.len())
+                >= MAX_CATALOG_HOSTS
+        {
+            return false;
+        }
+
         match health {
             HubHealth::Healthy => {
                 self.phone_offline = false;
-                self.down_since.remove(environment_id);
+                self.down_since.remove(trimmed);
                 self.healthy_since
-                    .entry(environment_id.to_owned())
+                    .entry(trimmed.to_owned())
                     .or_insert(now_ms);
-                self.last_healthy_at
-                    .insert(environment_id.to_owned(), now_ms);
-                if self.active_id.as_deref() == Some(environment_id) {
-                    self.failed_until.remove(environment_id);
+                self.last_healthy_at.insert(trimmed.to_owned(), now_ms);
+                if self.active_id.as_deref() == Some(trimmed) {
+                    self.failed_until.remove(trimmed);
                     self.consecutive_failures = 0;
                     self.hold_until = None;
                 }
             }
             HubHealth::Down => {
                 self.phone_offline = false;
-                self.healthy_since.remove(environment_id);
-                self.down_since
-                    .entry(environment_id.to_owned())
-                    .or_insert(now_ms);
+                self.healthy_since.remove(trimmed);
+                self.down_since.entry(trimmed.to_owned()).or_insert(now_ms);
             }
             HubHealth::Paused => {
                 self.phone_offline = true;
-                self.healthy_since.remove(environment_id);
+                self.healthy_since.remove(trimmed);
                 self.down_since.clear();
             }
             HubHealth::Idle => {
-                self.healthy_since.remove(environment_id);
+                self.healthy_since.remove(trimmed);
             }
         }
         self.evaluate(now_ms);
@@ -402,7 +427,8 @@ impl HubFailoverMachine {
             let effective = self.hold_until.map_or(grace_at, |hold| grace_at.max(hold));
             deadlines.push(effective);
         }
-        if self.is_failed_over()
+        if !self.phone_offline
+            && self.is_failed_over()
             && let Some(preferred) = self.preferred_id()
         {
             if let Some(&healthy_at) = self.healthy_since.get(preferred) {
@@ -578,8 +604,9 @@ impl HubFailoverMachine {
             }
         }
 
-        // Clean failback once preferred hub has stayed healthy through the cool-down.
-        if let Some(preferred) = self.preferred_id().map(str::to_owned)
+        // Clean failback once preferred hub has stayed healthy through the cool-down (never while offline/paused).
+        if !self.phone_offline
+            && let Some(preferred) = self.preferred_id().map(str::to_owned)
             && self.active_id.as_deref() != Some(preferred.as_str())
             && let Some(&healthy_at) = self.healthy_since.get(&preferred)
             && now_ms.saturating_sub(healthy_at) >= self.config.failback_stable_ms

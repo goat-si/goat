@@ -11,7 +11,6 @@ use super::events::{
     SupervisorEvent,
 };
 use super::governor::{DialReservation, GovernorEffects};
-use super::hub_failover::HubHealth;
 use super::route_race::{PlannedRaceLeg, RaceWinOutcome};
 use super::types::{CatalogHostEntry, PEN_OVER_CAP_CLOSE_CODE, RoutePreference, SupervisorError};
 
@@ -240,9 +239,6 @@ impl ConnectionSupervisor {
                     route_kind: candidate.route_kind,
                     rtt_ms: measured_rtt_ms.or(candidate.rtt_estimate_ms),
                 });
-                if self.hub_failover_enabled {
-                    let _ = self.report_hub_health(environment_id, HubHealth::Healthy, now_ms);
-                }
                 SocketEventDisposition::Applied
             }
         }
@@ -594,18 +590,31 @@ impl ConnectionSupervisor {
                 self.commands.push_back(cmd);
             }
         }
+        let mut changed_hosts = Vec::new();
         for event in effects.events {
-            if let SupervisorEvent::SocketEvicted {
-                ref environment_id,
-                role: SocketRole::Direct,
-                reason,
-                ..
-            } = event
-                && !matches!(reason, SocketEvictionReason::Replaced)
-            {
-                self.interest_folder.on_peer_evicted(environment_id);
+            match &event {
+                SupervisorEvent::SocketEvicted {
+                    environment_id,
+                    role: SocketRole::Direct,
+                    reason,
+                    ..
+                } if !matches!(reason, SocketEvictionReason::Replaced) => {
+                    self.interest_folder.on_peer_evicted(environment_id);
+                }
+                SupervisorEvent::HostStateChanged { environment_id, .. }
+                    if !changed_hosts.iter().any(|id| id == environment_id) =>
+                {
+                    changed_hosts.push(environment_id.clone());
+                }
+                _ => {}
             }
             self.events.push(event);
+        }
+        if self.hub_failover_enabled && !self.syncing_hub_failover {
+            let now_ms = self.last_now_ms;
+            for env_id in changed_hosts {
+                self.sync_hub_failover_host_state(&env_id, now_ms);
+            }
         }
     }
 }

@@ -154,8 +154,12 @@ pub(crate) struct MachineInterestFolder {
     active_direct_peer: Option<String>,
     direct_deadline: Option<DirectDeadline>,
     surface_driven_before: bool,
-    /// Peer explicitly evicted by the governor; suppressed until a new pick, route change, or foreground.
+    was_hidden: bool,
+    /// Peer explicitly evicted by the governor or steady-state/explicit/background expiry;
+    /// suppressed until a new pick, route change, or foreground/visibility resume.
     released_peer: Option<String>,
+    /// Peers expired during `tick(now_ms)` awaiting delivery in the next `fold_machine_interest`.
+    pending_evictions: Vec<String>,
     last_route_id: Option<String>,
     last_explicit_peer_id: Option<String>,
 }
@@ -255,6 +259,7 @@ impl MachineInterestFolder {
         if self.released_peer.as_deref() == Some(environment_id) {
             self.released_peer = None;
         }
+        self.pending_evictions.retain(|id| id != environment_id);
     }
 
     pub(crate) fn on_foreground_resumed(&mut self) {
@@ -283,9 +288,18 @@ impl MachineInterestFolder {
             return None;
         }
         let reason = deadline.reason;
+        let lingering = deadline.lingering;
         self.direct_deadline = None;
         let peer = self.active_direct_peer.take()?;
-        self.released_peer = Some(peer.clone());
+        let should_suppress = !lingering
+            || reason == SocketEvictionReason::Background
+            || self.last_explicit_peer_id.as_deref() == Some(peer.as_str());
+        if should_suppress {
+            self.released_peer = Some(peer.clone());
+        }
+        if !self.pending_evictions.iter().any(|id| id == &peer) {
+            self.pending_evictions.push(peer.clone());
+        }
         Some((peer, reason))
     }
 
@@ -294,15 +308,23 @@ impl MachineInterestFolder {
         input: &NormalizedInterestInput,
         ctx: &FoldContext<'_>,
     ) -> PeerFoldDecision {
-        let mut evicted = Vec::new();
+        let mut evicted = std::mem::take(&mut self.pending_evictions);
         let prev_active = self.active_direct_peer.clone();
 
+        // Leaving hidden/background state clears governor/background peer suppression (P1-4).
+        if self.was_hidden && !ctx.effective_hidden {
+            self.released_peer = None;
+        }
+        self.was_hidden = ctx.effective_hidden;
+
         // New route or new explicit peer clears any prior governor-eviction suppression.
-        if input.route_environment_id != self.last_route_id {
+        let route_changed = input.route_environment_id != self.last_route_id;
+        if route_changed {
             self.released_peer = None;
             self.last_route_id = input.route_environment_id.clone();
         }
-        if input.explicit_peer_id != self.last_explicit_peer_id {
+        let explicit_changed = input.explicit_peer_id != self.last_explicit_peer_id;
+        if explicit_changed {
             if input.explicit_peer_id.is_some() {
                 self.released_peer = None;
             }
@@ -323,12 +345,23 @@ impl MachineInterestFolder {
         }
 
         // Expire any elapsed deadline BEFORE computing next state.
-        if let Some(deadline) = &self.direct_deadline
+        // Never suppress a brand-new route/explicit pick arriving on this exact fold call.
+        if let Some(deadline) = self.direct_deadline.clone()
             && ctx.now_ms >= deadline.deadline_ms
             && let Some(expired) = self.active_direct_peer.take()
         {
             self.direct_deadline = None;
-            self.released_peer = Some(expired.clone());
+            let freshly_requested = (route_changed
+                && input.route_environment_id.as_deref() == Some(expired.as_str()))
+                || (explicit_changed
+                    && input.explicit_peer_id.as_deref() == Some(expired.as_str()));
+            let should_suppress = !freshly_requested
+                && (!deadline.lingering
+                    || deadline.reason == SocketEvictionReason::Background
+                    || input.explicit_peer_id.as_deref() == Some(expired.as_str()));
+            if should_suppress {
+                self.released_peer = Some(expired.clone());
+            }
             evicted.push(expired);
         }
 
@@ -453,6 +486,8 @@ impl MachineInterestFolder {
                 {
                     evicted.push(old.clone());
                 }
+                // If a previously tick-expired peer is now freshly re-selected, do not report it as evicted.
+                evicted.retain(|id| id != &next_peer);
                 self.active_direct_peer = Some(next_peer.clone());
                 let idle_ms = idle_close_ms((ctx.route_kind_for)(&next_peer));
                 if surface_driven || input.explicit_peers_only {
@@ -496,8 +531,8 @@ impl MachineInterestFolder {
                 }
             }
             (Some(current_peer), None) => {
-                // No remote peer currently wanted: check whether focus switched to Home (15s switch-grace)
-                // or left a peer-driven surface (60s/300s idle release).
+                // No remote peer currently wanted: check whether focus switched to Home (15s switch-grace),
+                // explicit-only mode requests immediate release, or we left a peer-driven surface (60s/300s idle).
                 if focus_is_home {
                     let preserve_grace = self
                         .direct_deadline
@@ -517,23 +552,8 @@ impl MachineInterestFolder {
                             lingering: true,
                         });
                     }
-                } else if self.surface_driven_before
-                    || self.direct_deadline.as_ref().is_some_and(|d| d.lingering)
-                {
-                    let preserve_idle = self
-                        .direct_deadline
-                        .as_ref()
-                        .is_some_and(|d| d.reason == SocketEvictionReason::Idle && d.lingering);
-                    if !preserve_idle {
-                        let idle_ms = idle_close_ms((ctx.route_kind_for)(&current_peer));
-                        self.direct_deadline = Some(DirectDeadline {
-                            deadline_ms: ctx.now_ms.saturating_add(idle_ms),
-                            reason: SocketEvictionReason::Idle,
-                            lingering: true,
-                        });
-                    }
                 } else if input.explicit_peers_only {
-                    // Explicit-only mode with explicit_peer_id == None releases immediately.
+                    // Explicit-only mode with explicit_peer_id == None releases immediately (P2-1).
                     self.active_direct_peer = None;
                     self.direct_deadline = None;
                     evicted.push(current_peer);
@@ -547,13 +567,19 @@ impl MachineInterestFolder {
                         focused_environment_id: eligible_focus,
                     };
                 } else {
-                    // Leaving an un-driven peer without prior lingering timer: arm idle release.
-                    let idle_ms = idle_close_ms((ctx.route_kind_for)(&current_peer));
-                    self.direct_deadline = Some(DirectDeadline {
-                        deadline_ms: ctx.now_ms.saturating_add(idle_ms),
-                        reason: SocketEvictionReason::Idle,
-                        lingering: true,
+                    // Preserve any existing non-Background lingering deadline (e.g. a tighter 15s SwitchGrace
+                    // or already-armed Idle) so leaving to Bots/Inbox/Library never extends a tighter timer (P2-1).
+                    let preserve_existing = self.direct_deadline.as_ref().is_some_and(|d| {
+                        d.lingering && d.reason != SocketEvictionReason::Background
                     });
+                    if !preserve_existing {
+                        let idle_ms = idle_close_ms((ctx.route_kind_for)(&current_peer));
+                        self.direct_deadline = Some(DirectDeadline {
+                            deadline_ms: ctx.now_ms.saturating_add(idle_ms),
+                            reason: SocketEvictionReason::Idle,
+                            lingering: true,
+                        });
+                    }
                 }
 
                 self.surface_driven_before = surface_driven;

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::coordinator::ConnectionSupervisor;
-use super::events::{GovernorHostState, SocketRole, SupervisorEvent};
+use super::events::{GovernorHostState, NetworkConnectivity, SocketRole, SupervisorEvent};
 use super::governor::GovernorEffects;
 use super::hub_failover::{
     HubCandidate, HubFailoverConfig, HubFailoverState, HubHealth, hub_health_from_governor,
@@ -202,9 +202,14 @@ impl ConnectionSupervisor {
             self.interest_folder.fold(&normalized, &ctx)
         };
 
-        // Keep slot governor focus aligned with the folded user focus so switch-grace timers match.
-        self.governor
-            .focus_host(decision.focused_environment_id.clone(), now_ms);
+        // Keep slot governor focus aligned with the folded user focus ONLY when foregrounded and focus
+        // actually changed, so repeated folds or background folds never reset `direct_timer` (P1-3).
+        if !effective_hidden
+            && self.governor.focused_host_id() != decision.focused_environment_id.as_deref()
+        {
+            self.governor
+                .focus_host(decision.focused_environment_id.clone(), now_ms);
+        }
 
         // Coordinate Socket #2 failback probe eligibility: yield peer slot whenever a user peer is active.
         if self.hub_failover_enabled {
@@ -275,7 +280,6 @@ impl ConnectionSupervisor {
             &normalized.visible_environment_ids,
             effective_home.as_deref(),
             decision.focused_environment_id.as_deref(),
-            decision.direct_peer_id.as_deref(),
             effective_hidden,
         );
 
@@ -339,12 +343,13 @@ impl ConnectionSupervisor {
         if !self.hub_failover_enabled {
             return;
         }
-        let target = self.hub_failover.state().active_hub_id.clone().or_else(|| {
-            self.hub_failover
-                .requested_preferred_id()
-                .map(str::to_owned)
-        });
-        if let Some(env_id) = target {
+        let mut targets = self.hub_failover.watched_entry_ids();
+        if targets.is_empty()
+            && let Some(req) = self.hub_failover.requested_preferred_id()
+        {
+            targets.push(req.to_owned());
+        }
+        for env_id in targets {
             self.run_hub_failover_step(|hf| hf.report_health(&env_id, HubHealth::Paused, now_ms));
         }
     }
@@ -403,23 +408,38 @@ impl ConnectionSupervisor {
         now_ms: u64,
     ) -> Result<HubFailoverState, SupervisorError> {
         let prev_active = self.hub_failover.state().active_hub_id.clone();
-        let connected_ids: Vec<String> = candidates
-            .iter()
-            .filter(|c| {
-                matches!(
-                    self.governor.host_state(&c.environment_id),
-                    GovernorHostState::Connected { .. }
-                )
-            })
-            .map(|c| c.environment_id.clone())
-            .collect();
+        let paused = self.governor.connectivity() == NetworkConnectivity::Offline
+            || self.governor.is_background_restricted();
+        let connected_ids: Vec<String> = if paused {
+            Vec::new()
+        } else {
+            candidates
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        self.governor.host_state(&c.environment_id),
+                        GovernorHostState::Connected { .. }
+                    )
+                })
+                .map(|c| c.environment_id.clone())
+                .collect()
+        };
         let mut changed = self
             .hub_failover
             .set_candidates(preferred_hub_id, candidates, now_ms)?;
-        for env_id in connected_ids {
-            changed |= self
-                .hub_failover
-                .report_health(&env_id, HubHealth::Healthy, now_ms);
+        if paused {
+            let watched = self.hub_failover.watched_entry_ids();
+            for env_id in watched {
+                changed |= self
+                    .hub_failover
+                    .report_health(&env_id, HubHealth::Paused, now_ms);
+            }
+        } else {
+            for env_id in connected_ids {
+                changed |= self
+                    .hub_failover
+                    .report_health(&env_id, HubHealth::Healthy, now_ms);
+            }
         }
         self.finalize_hub_failover_change(prev_active, changed);
         Ok(self.hub_failover.state().clone())
@@ -440,10 +460,13 @@ impl ConnectionSupervisor {
         }
         let next = self.hub_failover.state().clone();
         if next.active_hub_id != prev_active {
+            let prev_syncing = self.syncing_hub_failover;
+            self.syncing_hub_failover = true;
             let mut effects = GovernorEffects::default();
             self.governor
                 .set_home_host(next.active_hub_id.clone(), &mut effects);
             self.absorb_effects(effects);
+            self.syncing_hub_failover = prev_syncing;
             if next.failed_over && next.active_hub_id.is_some() {
                 self.failovers_triggered = self.failovers_triggered.saturating_add(1);
             }
@@ -512,20 +535,22 @@ impl ConnectionSupervisor {
         visible_ids: &[String],
         home_hub_id: Option<&str>,
         focused_id: Option<&str>,
-        active_direct_peer: Option<&str>,
         effective_hidden: bool,
     ) -> Vec<FoldedMachineInterest> {
-        let visible_set: BTreeSet<&str> = visible_ids.iter().map(String::as_str).collect();
+        let catalog_non_empty = !self.catalog.is_empty();
+        let visible_set: BTreeSet<&str> = visible_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| self.is_host_eligible(id, catalog_non_empty))
+            .collect();
         let mut all_ids = BTreeSet::new();
         for entry in self.catalog.entries() {
             if entry.enabled && !self.governor.is_revoked(&entry.environment_id) {
                 all_ids.insert(entry.environment_id);
             }
         }
-        for id in visible_ids {
-            if !self.governor.is_revoked(id) {
-                all_ids.insert(id.clone());
-            }
+        for id in &visible_set {
+            all_ids.insert((*id).to_owned());
         }
         if let Some(id) = home_hub_id {
             all_ids.insert(id.to_owned());
@@ -533,19 +558,15 @@ impl ConnectionSupervisor {
         if let Some(id) = focused_id {
             all_ids.insert(id.to_owned());
         }
-        if let Some(id) = active_direct_peer {
-            all_ids.insert(id.to_owned());
-        }
 
         let mut out = Vec::with_capacity(all_ids.len());
         for env_id in all_ids {
-            let mut holds = Vec::with_capacity(3);
+            let mut holds = Vec::with_capacity(2);
             let is_focused = focused_id == Some(env_id.as_str());
             if is_focused {
                 holds.push(MachineInterestLevel::Focus);
             }
-            if visible_set.contains(env_id.as_str()) || active_direct_peer == Some(env_id.as_str())
-            {
+            if visible_set.contains(env_id.as_str()) {
                 holds.push(MachineInterestLevel::Visible);
             }
             let level = fold_machine_interest_levels(&holds, effective_hidden);
