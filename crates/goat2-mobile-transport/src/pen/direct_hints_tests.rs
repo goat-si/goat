@@ -29,6 +29,13 @@ fn answer(s: &DirectHintStore, d: &str, r: &str) {
     assert!(!a.is_empty());
     s.complete_shared(&a, &t, N, KEY, PHONE, true, d, r);
 }
+/// A hint file in a fresh folder of its own. CI builds with a `CARGO_TARGET_DIR` outside the checkout, so the
+/// checkout's `target/` may not exist, and a fixed shared path would let parallel runs overwrite each other.
+fn hint_file() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("direct-addrs.json");
+    (dir, path)
+}
 
 #[test]
 fn incarnation_generation_and_phone_fence() {
@@ -171,7 +178,7 @@ fn barriers_wait_for_blocked_writer_and_propagate_failure() {
 
 #[test]
 fn forget_during_load_preserves_untouched_nodes_and_new_answers() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/pen-hint-load.json");
+    let (_dir, path) = hint_file();
     let other = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
     let third = "cccccccccccccccccccccccccc";
     let nodes = [N, other, third].map(
@@ -234,8 +241,7 @@ fn batch_cutoff_fences_both_nodes_before_a_stalled_load_and_rejects_a_late_answe
 }
 
 fn stalled_load_cleanup(batch: bool) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../target/pen-hint-stalled-load-{batch}.json"));
+    let (_dir, path) = hint_file();
     let other = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
     let second = "cccccccccccccccccccccccccc";
     let mut forget = vec![N.to_owned()];
@@ -335,8 +341,7 @@ fn stalled_load_cleanup(batch: bool) {
 
 #[test]
 fn a_panicking_load_leaves_an_empty_store_that_still_fences_and_writes() {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/pen-hint-panicking-load.json");
+    let (_dir, path) = hint_file();
     fs::write(&path, b"{\"v\":1,\"nodes\":[]}").unwrap();
     let once = std::sync::atomic::AtomicBool::new(true);
     let (mut cfg, _) = config(Some(path.clone()));
