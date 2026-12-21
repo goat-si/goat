@@ -364,7 +364,7 @@ fn parse_file_change_summary(
             .as_str(),
         "failed" | "error"
     ) || bool_any(obj, &["isError", "is_error"]);
-    let has_inline = extract_inline_file_patch_from_obj(obj, patch_omitted).is_some();
+    let has_inline = extract_inline_file_patch_from_obj(obj, patch_omitted, &[], None).is_some();
     let needs_lazy_fetch = !failed && patch_omitted && !has_inline;
     ParsedTurnItemSummary {
         item_id,

@@ -426,19 +426,6 @@ pub fn merge_paginated_turn_lines_json(
             {
                 continue;
             }
-            if let (Some(tr), Some(tbr)) = (target_run, target_base) {
-                let line_run = non_empty_str_any(obj, &["runId", "run_id"]).or_else(|| {
-                    obj.get("item")
-                        .and_then(Value::as_object)
-                        .and_then(|item| non_empty_str_any(item, &["runId", "run_id"]))
-                });
-                if let Some(lr) = line_run
-                    && lr != tr
-                    && base_run_id(lr) != tbr
-                {
-                    continue;
-                }
-            }
 
             if let Some(s) = seq {
                 by_seq.insert(s, line.clone());
@@ -467,6 +454,40 @@ pub fn merge_paginated_turn_lines_json(
 
     let mut merged: Vec<Value> = by_seq.into_values().collect();
     merged.extend(unsequenced);
+
+    // Filter chronologically while tracking active `run.started` / `run.finished` boundaries so
+    // `item.completed` lines that inherit their `runId` from an unrelated run never leak in.
+    if let (Some(tr), Some(tbr)) = (target_run, target_base) {
+        let mut active_run_id: Option<String> = None;
+        let mut filtered = Vec::with_capacity(merged.len());
+        for line in merged {
+            let Some(obj) = line.as_object() else {
+                continue;
+            };
+            let tag = non_empty_str_any(obj, &["type"])
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let explicit_run = non_empty_str_any(obj, &["runId", "run_id"]).or_else(|| {
+                obj.get("item")
+                    .and_then(Value::as_object)
+                    .and_then(|item| non_empty_str_any(item, &["runId", "run_id"]))
+            });
+            if tag == "run.started"
+                && let Some(rid) = explicit_run
+            {
+                active_run_id = Some(rid.to_owned());
+            }
+            let effective_run = explicit_run.or(active_run_id.as_deref());
+            let keep = effective_run.is_none_or(|lr| lr == tr || base_run_id(lr) == tbr);
+            if tag == "run.finished" && active_run_id.as_deref() == explicit_run {
+                active_run_id = None;
+            }
+            if keep {
+                filtered.push(line);
+            }
+        }
+        merged = filtered;
+    }
     let cap = usize::try_from(max_lines.unwrap_or(DEFAULT_MERGED_LINES_CAP).max(1))
         .unwrap_or(DEFAULT_MERGED_LINES_CAP as usize);
     if merged.len() > cap {

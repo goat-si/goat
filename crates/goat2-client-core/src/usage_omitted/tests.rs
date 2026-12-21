@@ -659,3 +659,132 @@ fn file_change_inline_diff_respects_patch_omitted_git_quotes_and_400_line_cap() 
     assert_eq!(failed.failure_detail.as_deref(), Some("permission denied"));
     assert!(!failed.patch_omitted);
 }
+
+#[test]
+fn cgate_r1_regressions_mcp_content_base64_changes_filter_run_boundaries_and_meta() {
+    // P1-1a: Image-only MCP `content` wrapper must NOT dump raw base64 JSON into `output_text`.
+    let img_only = parse_get_turn_item_response_json(
+        r#"{"turnItem":{"body":{"type":"dynamic_tool","output":{"content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}}}}"#,
+        Some("dynamic_tool"),
+    )
+    .unwrap();
+    assert_eq!(img_only.status, HydratedTurnItemStatus::Loaded);
+    assert_eq!(img_only.images.len(), 1);
+    assert_eq!(
+        img_only.output_text, None,
+        "image-only MCP wrapper must not dump base64 JSON into output_text"
+    );
+
+    // P1-1b: Non-MCP object with a `content` key alongside sibling fields preserves all fields.
+    let non_mcp = parse_get_turn_item_response_json(
+        r#"{"turnItem":{"body":{"type":"dynamic_tool","output":{"path":"a.rs","content":"fn main(){}","lineCount":1}}}}"#,
+        Some("dynamic_tool"),
+    )
+    .unwrap();
+    let non_mcp_out = non_mcp.output_text.expect("non-MCP JSON preserved");
+    assert!(non_mcp_out.contains("a.rs"));
+    assert!(non_mcp_out.contains("lineCount"));
+
+    // P1-2: Invalid base64 & missing source.type=="base64" must be rejected.
+    let bad_imgs = parse_get_turn_item_response_json(
+        r#"{"turnItem":{"body":{"type":"dynamic_tool","output":{"content":[{"type":"image","mimeType":"image/png","data":"not-base64!!!"},{"type":"image","mimeType":"image/png","data":"===="},{"type":"image","source":{"media_type":"image/png","data":"iVBORw0KGgo="}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}}}}"#,
+        Some("dynamic_tool"),
+    )
+    .unwrap();
+    assert_eq!(
+        bad_imgs.images.len(),
+        1,
+        "only the valid base64 image with explicit source.type=base64 must pass"
+    );
+
+    // P1-3: `changes[].diff` filters by target_paths even when entries are hunk-only diffs.
+    let changes_item = json!({
+        "type": "file_change",
+        "changes": [
+            { "path": "src/a.rs", "diff": "@@ -1,1 +1,1 @@\n-oldA\n+newA\n" },
+            { "path": "src/b.rs", "diff": "@@ -1,1 +1,1 @@\n-oldB\n+newB\n" }
+        ]
+    })
+    .to_string();
+    let filtered_diff = parse_file_change_inline_diff_json(
+        &changes_item,
+        &["/work/src/b.rs".to_owned()],
+        None,
+        Some("/work"),
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(filtered_diff.status, FileChangeInlineDiffStatus::Loaded);
+    let patch = filtered_diff.patch.expect("matched b.rs diff");
+    assert!(patch.contains("+newB"));
+    assert!(!patch.contains("+newA"));
+
+    // P2-4: Reject path-traversal/unsafe attachment IDs and deduplicate duplicates.
+    let screen_item = parse_turn_item_summary_json(
+        r#"{"type":"screen_cell","id":"sc-1","images":[{"attachmentId":"att-1","mimeType":"image/png"},{"attachmentId":"att-1","mimeType":"image/png"},{"attachmentId":"../escape","mimeType":"image/png"},{"attachmentId":"bad?query=1","mimeType":"image/png"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(screen_item.output_images.len(), 1);
+    assert_eq!(
+        screen_item.output_images[0].attachment_id.as_deref(),
+        Some("att-1")
+    );
+
+    // P2-5: `merge_paginated_turn_lines_json` tracks active run boundaries so runId-less lines
+    // belonging to `run-other` never leak into `run-target`.
+    let mixed_page = json!({
+        "lines": [
+            { "seq": 1, "type": "run.started", "runId": "run-other" },
+            { "seq": 2, "type": "item.completed", "item": { "id": "other-item", "type": "command_execution" } },
+            { "seq": 3, "type": "run.finished", "runId": "run-other" },
+            { "seq": 4, "type": "run.started", "runId": "run-target" },
+            { "seq": 5, "type": "item.completed", "item": { "id": "target-item", "type": "command_execution" } },
+            { "seq": 6, "type": "run.finished", "runId": "run-target" }
+        ]
+    })
+    .to_string();
+    let merged =
+        merge_paginated_turn_lines_json(&[mixed_page], Some(50), Some("run-target"), None, None)
+            .unwrap();
+    let lines: Vec<Value> = serde_json::from_str(&merged.merged_lines_json).unwrap();
+    let seqs: Vec<u64> = lines
+        .iter()
+        .filter_map(|v| v.get("seq").and_then(Value::as_u64))
+        .collect();
+    assert_eq!(seqs, vec![4, 5, 6]);
+
+    // P2-6: Direct `{"value": {...}}` envelope and JSON string literal on fetched file_change.
+    let direct_val = parse_get_turn_item_response_json(
+        r#"{"value":{"type":"command_execution","input":"pwd","output":"/tmp","exitCode":0}}"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(direct_val.status, HydratedTurnItemStatus::Loaded);
+    assert_eq!(direct_val.output_text.as_deref(), Some("/tmp"));
+
+    let json_str_diff = parse_file_change_inline_diff_json(
+        r#""diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b\n""#,
+        &["x.rs".to_owned()],
+        None,
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(json_str_diff.status, FileChangeInlineDiffStatus::Loaded);
+    assert!(json_str_diff.patch.unwrap().contains("+b"));
+
+    // P2-7: `compact_output_meta_summary` supports `artifact.title` and `goatMcpApp.tool`/`mcpApp.tool`.
+    let art_tool = parse_turn_item_summary_json(
+        r#"{"type":"dynamic_tool","id":"dt-art","toolName":"artifact.create","outputOmitted":true,"outputMeta":{"artifact":{"artifactId":"a1","title":"Design Spec"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(art_tool.output_text.as_deref(), Some("Design Spec"));
+
+    let mcp_tool = parse_turn_item_summary_json(
+        r#"{"type":"dynamic_tool","id":"dt-mcp","toolName":"mcp","outputOmitted":true,"outputMeta":{"goatMcpApp":{"attachmentId":"att-9","tool":"Chart Viewer"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(mcp_tool.output_text.as_deref(), Some("Chart Viewer"));
+}

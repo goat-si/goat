@@ -141,6 +141,17 @@ pub fn parse_file_change_inline_diff_json(
 
     let root_obj = match serde_json::from_str::<Value>(trimmed) {
         Ok(Value::Object(obj)) => obj,
+        Ok(Value::String(text)) if is_fetched_turn_item && !text.trim().is_empty() => {
+            return Ok(build_loaded_diff_result(
+                &text,
+                target_paths,
+                fallback_display_path,
+                workspace_root,
+                cap,
+                None,
+                None,
+            ));
+        }
         Ok(_) => {
             return Ok(empty_diff_result(
                 fallback_display_path,
@@ -213,9 +224,22 @@ pub fn parse_file_change_inline_diff_json(
         || bool_any(item_obj, &["patchOmitted", "patch_omitted"]);
     let honor_omitted = !is_fetched_turn_item && raw_patch_omitted;
 
-    let raw_patch = extract_inline_file_patch_from_obj(body_obj, honor_omitted).or_else(|| {
+    let raw_patch = extract_inline_file_patch_from_obj(
+        body_obj,
+        honor_omitted,
+        &effective_targets,
+        workspace_root,
+    )
+    .or_else(|| {
         (!std::ptr::eq(body_obj, item_obj))
-            .then(|| extract_inline_file_patch_from_obj(item_obj, honor_omitted))
+            .then(|| {
+                extract_inline_file_patch_from_obj(
+                    item_obj,
+                    honor_omitted,
+                    &effective_targets,
+                    workspace_root,
+                )
+            })
             .flatten()
     });
 
@@ -271,6 +295,8 @@ pub(crate) fn extract_file_change_failure_detail(obj: &Map<String, Value>) -> Op
 pub(crate) fn extract_inline_file_patch_from_obj(
     obj: &Map<String, Value>,
     patch_omitted: bool,
+    target_paths: &[String],
+    workspace_root: Option<&str>,
 ) -> Option<String> {
     if let Some(patch) = obj
         .get("patch")
@@ -291,32 +317,74 @@ pub(crate) fn extract_inline_file_patch_from_obj(
         }
     }
     if let Some(changes) = obj.get("changes").and_then(Value::as_array) {
-        let mut parts = Vec::new();
+        let root = workspace_root
+            .map(normalize_diff_path)
+            .filter(|r| !r.is_empty());
+        let normalized_targets: Vec<String> = target_paths
+            .iter()
+            .map(|t| {
+                let norm = normalize_diff_path(t);
+                if let Some(ref r) = root {
+                    let prefix = format!("{}/", workspace_prefix_key(r));
+                    if workspace_prefix_key(&norm).starts_with(&prefix) {
+                        return norm[r.len() + 1..].to_owned();
+                    }
+                }
+                norm
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let mut matched = Vec::new();
+        let mut all = Vec::new();
         for change in changes {
             let Some(co) = change.as_object() else {
                 continue;
             };
-            if let Some(p) = co
+            let diff_text = if let Some(p) = co
                 .get("patch")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
             {
-                parts.push(strip_trailing_newlines(p).to_owned());
+                Some(strip_trailing_newlines(p).to_owned())
             } else if !patch_omitted {
-                for key in ["diff", "diffStr", "diff_str"] {
-                    if let Some(d) = co
-                        .get(key)
+                ["diff", "diffStr", "diff_str"].iter().find_map(|key| {
+                    co.get(*key)
                         .and_then(Value::as_str)
                         .filter(|s| !s.trim().is_empty())
-                    {
-                        parts.push(strip_trailing_newlines(d).to_owned());
-                        break;
+                        .map(|d| strip_trailing_newlines(d).to_owned())
+                })
+            } else {
+                None
+            };
+            let Some(cleaned) = diff_text else {
+                continue;
+            };
+            if !normalized_targets.is_empty()
+                && let Some(raw_path) = non_empty_str_any(co, &["path"])
+            {
+                let mut norm_path = normalize_diff_path(raw_path);
+                if let Some(ref r) = root {
+                    let prefix = format!("{}/", workspace_prefix_key(r));
+                    if workspace_prefix_key(&norm_path).starts_with(&prefix) {
+                        norm_path = norm_path[r.len() + 1..].to_owned();
                     }
                 }
+                if !norm_path.is_empty()
+                    && normalized_targets.iter().any(|t| {
+                        t == &norm_path
+                            || t.ends_with(&format!("/{norm_path}"))
+                            || norm_path.ends_with(&format!("/{t}"))
+                    })
+                {
+                    matched.push(cleaned.clone());
+                }
             }
+            all.push(cleaned);
         }
-        if !parts.is_empty() {
-            return Some(parts.join("\n"));
+        let chosen = if !matched.is_empty() { matched } else { all };
+        if !chosen.is_empty() {
+            return Some(chosen.join("\n"));
         }
     }
     None
