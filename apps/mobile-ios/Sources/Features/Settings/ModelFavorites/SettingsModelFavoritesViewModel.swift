@@ -182,6 +182,7 @@ public final class SettingsModelFavoritesViewModel {
     public func toggleFavorite(provider: String, model: String) async {
         guard var current = snapshot, current.canWrite, !isSaving else { return }
         let targetEnvID = current.environmentID
+        loadGeneration &+= 1
         let expectedGen = loadGeneration
         let nextFavorite = !isFavorite(provider: provider, model: model)
         let change = HostModelFavoriteChange(provider: provider, model: model, favorite: nextFavorite)

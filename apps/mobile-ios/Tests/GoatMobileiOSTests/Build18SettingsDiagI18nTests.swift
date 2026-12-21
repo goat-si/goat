@@ -44,6 +44,7 @@ private final class B18FakeModelFavoritesService: SettingsHostModelFavoritesServ
     var snapshot: HostModelFavoritesSnapshot
     var failUpdateMessage: String?
     var onBeforeUpdate: (@MainActor () async -> Void)?
+    var onBeforeLoad: (@MainActor () async -> HostModelFavoritesSnapshot?)?
     private(set) var recordedCalls: [(environmentID: String, changes: [HostModelFavoriteChange])] = []
 
     init(snapshot: HostModelFavoritesSnapshot) {
@@ -51,7 +52,10 @@ private final class B18FakeModelFavoritesService: SettingsHostModelFavoritesServ
     }
 
     func loadFavorites() async throws -> HostModelFavoritesSnapshot {
-        snapshot
+        if let onBeforeLoad, let custom = await onBeforeLoad() {
+            return custom
+        }
+        return snapshot
     }
 
     func updateFavorites(environmentID: String, changes: [HostModelFavoriteChange]) async throws -> [HostModelFavorite] {
@@ -544,6 +548,24 @@ struct B18ModelFavoritesTests {
         #expect(service.recordedCalls.last?.changes == [
             HostModelFavoriteChange(provider: "claudeAgent", model: "claude-sonnet-4-6", favorite: true),
         ])
+
+        // Simulate a stale in-flight load() that started before toggleFavorite() and resolves after it finishes (C-Gate R2 P2-1).
+        let staleSnapshot = initial
+        var loadGate: CheckedContinuation<HostModelFavoritesSnapshot?, Never>?
+        service.onBeforeLoad = {
+            await withCheckedContinuation { cont in
+                loadGate = cont
+            }
+        }
+        let staleLoadTask = Task { await vm.load() }
+        while loadGate == nil { await Task.yield() }
+        await vm.toggleFavorite(provider: "claudeAgent", model: "claude-sonnet-4-6")
+        #expect(!vm.isFavorite(provider: "claudeAgent", model: "claude-sonnet-4-6"))
+        loadGate?.resume(returning: staleSnapshot)
+        await staleLoadTask.value
+        service.onBeforeLoad = nil
+        // Stale load must be discarded so it does not overwrite the confirmed unstar.
+        #expect(!vm.isFavorite(provider: "claudeAgent", model: "claude-sonnet-4-6"))
 
         service.failUpdateMessage = "Host refused update"
         await vm.toggleFavorite(provider: "codex", model: "gpt-5.4")
