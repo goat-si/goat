@@ -121,6 +121,82 @@ final class Build20FfiWire4BinaryWsVoicePtyTests: XCTestCase {
         XCTAssertThrowsError(try DeviceHubStreamCodec.decodeBinaryFrame(badFlags))
         XCTAssertThrowsError(try DeviceHubStreamCodec.encodeD1Frame(seq: 1, width: 10, height: 10, timestampMs: 1, format: .png, keyframe: true, data: Data()))
         XCTAssertFalse(DeviceHubStreamCodec.isBinaryFrame(Data([0x00, 0x01, 0x02])))
+
+        // R1 P2 #7 & #8: H.264 D1 frames decode as .h264 without bogus dimension inference and NEVER emit UIImage .rawFrame.
+        let annexB = Data([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E])
+        let d1H264 = try DeviceHubStreamCodec.encodeD1Frame(
+            seq: 44, width: 0, height: 0, timestampMs: 1_700_000_000_300,
+            format: .h264, keyframe: true, data: annexB
+        )
+        let decodedH264 = try DeviceHubStreamCodec.decodeBinaryFrame(d1H264)
+        XCTAssertEqual(decodedH264.format, .h264)
+        XCTAssertEqual(decodedH264.width, 0)
+        XCTAssertEqual(decodedH264.height, 0)
+        XCTAssertNil(DeviceHubStreamCodec.decodeInboundBinary(d1H264, platform: .ios))
+        // Format-specific inference: PNG bytes labeled as .jpeg must NOT infer PNG IHDR dimensions.
+        let mismatched = try DeviceHubStreamCodec.encodeD1Frame(
+            seq: 45, width: 0, height: 0, timestampMs: 1_700_000_000_301,
+            format: .jpeg, keyframe: false, data: Self.samplePngData
+        )
+        let decodedMismatched = try DeviceHubStreamCodec.decodeBinaryFrame(mismatched)
+        XCTAssertEqual(decodedMismatched.width, 0)
+        XCTAssertEqual(decodedMismatched.height, 0)
+    }
+
+    func testDeviceStreamR1ControlParityNonFiniteCoordinatesAndInitialAccessSync() async throws {
+        // R1 P1 #4: Typeless 0x82 serve-sim JSON (no "type" key) decodes to .screenConfig.
+        let serveSimJson = #"{"width":390,"height":844,"orientation":"landscape_left","inputUnavailable":false}"#
+        XCTAssertEqual(
+            DeviceHubStreamCodec.decodeInboundText(serveSimJson),
+            .screenConfig(DeviceHubScreenConfig(width: 390, height: 844, orientation: "landscape_left", inputUnavailable: false))
+        )
+
+        // R1 P1 #3: Inbound privacyCurtain / secureScreen control JSON decodes and gates input fail-closed.
+        XCTAssertEqual(DeviceHubStreamCodec.decodeInboundText(#"{"privacyCurtain":true}"#), .privacyCurtain(true))
+        XCTAssertEqual(DeviceHubStreamCodec.decodeInboundText(#"{"secureScreen":true}"#), .privacyCurtain(true))
+        XCTAssertEqual(DeviceHubStreamCodec.decodeInboundText(#"{"privacyCurtain":false}"#), .privacyCurtain(false))
+        XCTAssertEqual(DeviceHubStreamCodec.decodeInboundText(#"{"type":"curtain","engaged":true}"#), .privacyCurtain(true))
+        XCTAssertEqual(DeviceHubStreamCodec.decodeInboundText(#"{"inputUnavailable":true}"#), .inputConnected(false))
+
+        // R1 P2 #8: Non-finite coordinates must be rejected instead of silently coerced to 0.
+        let nanPt = DeviceNormalizedPoint(x: .nan, y: 0.5)
+        let infPt = DeviceNormalizedPoint(x: 0.5, y: .infinity)
+        XCTAssertTrue(DeviceHubStreamCodec.encodeOutbound(.tap(nanPt), platform: .ios, encoding: .unifiedJsonText).isEmpty)
+        XCTAssertTrue(DeviceHubStreamCodec.encodeOutbound(.touch(.begin, infPt), platform: .ios, encoding: .iosServeSimBinary).isEmpty)
+        XCTAssertTrue(DeviceHubStreamCodec.encodeOutbound(.swipe(from: nanPt, to: DeviceNormalizedPoint(x: 0.5, y: 0.5), durationMs: 200), platform: .android, encoding: .androidServeEmuText).isEmpty)
+        XCTAssertNil(DeviceHubStreamCodec.encodePhoneRelayInput(.tap(nanPt)))
+        XCTAssertNil(DeviceHubStreamCodec.encodePhoneRelayInput(.swipe(from: DeviceNormalizedPoint(x: 0.1, y: 0.1), to: infPt, durationMs: 200)))
+
+        // R1 P1 #3: Initial .viewOnly session starts restricted and does NOT emit .inputConnected(true).
+        final class DummyChannel: DeviceHubSocketChannel, @unchecked Sendable {
+            let events = AsyncStream<DeviceHubSocketEvent> { $0.finish() }
+            func sendText(_ text: String) async throws {}
+            func sendBinary(_ data: Data) async throws {}
+            func close(reason: String) async {}
+        }
+        let viewOnlySession = DeviceHubActiveSession(
+            platform: .ios, encoding: .unifiedJsonText, channel: DummyChannel(), initialAccessMode: .viewOnly
+        )
+        XCTAssertFalse(viewOnlySession.isInputReady)
+        XCTAssertTrue(viewOnlySession.hasExplicitInputRestriction)
+        XCTAssertEqual(viewOnlySession.applyExplicitInputConnected(true), false)
+        XCTAssertNil(viewOnlySession.applyExplicitInputConnected(true))
+        let blockedSend = try await viewOnlySession.send(.tap(DeviceNormalizedPoint(x: 0.5, y: 0.5)), nextOrientation: nil)
+        XCTAssertFalse(blockedSend)
+
+        // Inbound privacy curtain blocks an initially .control session fail-closed and restores when cleared.
+        let ctrlSession = DeviceHubActiveSession(
+            platform: .ios, encoding: .unifiedJsonText, channel: DummyChannel(), initialAccessMode: .control
+        )
+        XCTAssertEqual(ctrlSession.applyExplicitInputConnected(true), true)
+        XCTAssertEqual(ctrlSession.applyPrivacyCurtain(true), false)
+        XCTAssertFalse(ctrlSession.isInputReady)
+        XCTAssertTrue(ctrlSession.hasExplicitInputRestriction)
+        XCTAssertEqual(ctrlSession.applyPrivacyCurtain(false), true)
+        XCTAssertTrue(ctrlSession.isInputReady)
+        XCTAssertEqual(ctrlSession.applyExplicitInputConnected(false), false)
+        XCTAssertFalse(ctrlSession.isInputReady)
+        XCTAssertTrue(ctrlSession.hasExplicitInputRestriction)
     }
 
     func testDeviceHubActiveSessionEnforcesAccessModeAndPrivacyCurtainAndBrokerSettingsSync() async throws {
@@ -277,6 +353,15 @@ final class Build20FfiWire4BinaryWsVoicePtyTests: XCTestCase {
         XCTAssertTrue(legacy.reset)
         XCTAssertEqual(legacy.data, Data("hello".utf8))
         XCTAssertThrowsError(try TerminalBinaryWireCodec.decodeLegacyOutputJSON(#"{"type":"other"}"#))
+        // R1 P2 #8: strict JSON types (reject stringified numbers, floats, and numeric booleans).
+        for badLegacy in [
+            #"{"type":"terminal_output","subId":"s","terminalId":"t","cursor":{"epoch":"3","position":0},"data":"x"}"#,
+            #"{"type":"terminal_output","subId":"s","terminalId":"t","cursor":{"epoch":1.5,"position":0},"data":"x"}"#,
+            #"{"type":"terminal_output","subId":"s","terminalId":"t","cursor":{"epoch":1,"position":0},"reset":1,"data":"x"}"#,
+            #"{"type":"terminal_output","subId":"s","terminalId":"t","cursor":{"epoch":1,"position":0},"gap":0,"data":"x"}"#,
+        ] {
+            XCTAssertThrowsError(try TerminalBinaryWireCodec.decodeLegacyOutputJSON(badLegacy), "Must reject \(badLegacy)")
+        }
 
         let inputJSON = try TerminalBinaryWireCodec.encodeInputFrame(
             terminalID: "t-9", data: "ls\n", threadID: "thr-1", machineNodeID: "node-2", machineName: "Mac Mini"
@@ -333,6 +418,40 @@ final class Build20FfiWire4BinaryWsVoicePtyTests: XCTestCase {
         XCTAssertEqual(receivedEvents, [.output(data: Data("ok".utf8), reset: false)])
     }
 
+    func testLiveVoiceV2WireR1ForwardCompatLossyArraysAndStrictCaptionIds() throws {
+        let binding = LiveVoiceV2Binding(sessionID: "s1", epoch: "ep-1", scopeRevision: 1)
+
+        // R1 P2 #6a: Unknown `activity` in work/snapshot must degrade to nil instead of dropping frame.
+        let workFrame = #"{"v":2,"sessionId":"s1","epoch":"ep-1","seq":10,"scopeRevision":1,"payload":{"kind":"work","jobId":"j1","revision":1,"state":"running","targetRef":"t1","title":"Build","activity":"future_activity_v99","links":[],"actions":[]}}"#
+        let decodedWork = try XCTUnwrap(LiveVoiceV2Wire.decodeServerFrame(raw: workFrame, binding: binding))
+        guard case let .work(w) = decodedWork.payload else { return XCTFail("Expected .work payload") }
+        XCTAssertNil(w.activity)
+        XCTAssertEqual(w.jobID, "j1")
+
+        // R1 P2 #6b: Single malformed entry in v1 capabilities / BYOK / voiceOptions is skipped without failing valid entries.
+        let v1CapsBody = #"{"consumerOauthProxyingAllowed":false,"modes":["realtime"],"transports":[{"transport":"byok_realtime","available":true,"authPolicy":"explicit_api_key_only","voices":["alloy"]},{"transport":123,"available":"bad"}]}"#
+        let v1Caps = try LiveVoiceV2Wire.decodeV1Capabilities(body: v1CapsBody, status: 200)
+        XCTAssertEqual(v1Caps.transports.map(\.transport), [.byokRealtime])
+
+        let byokBody = #"{"consumerOauthProxyingAllowed":false,"providers":[{"provider":"openai","label":"OpenAI","hasStoredKey":true,"keySource":"vault","ready":true,"supportsRealtime":true,"supportsStt":true,"supportsTts":true,"defaultVoice":"alloy","voices":[{"id":"alloy","name":"Alloy"},{"id":42,"name":"Bad"}]},{"provider":"broken","hasStoredKey":"nope"}],"settings":{"hearingProvider":"local","speakingProvider":"auto"}}"#
+        let byok = try LiveVoiceV2Wire.decodeByokConfigSnapshot(body: byokBody, status: 200)
+        XCTAssertEqual(byok.providers.map(\.provider), [.openai])
+        XCTAssertEqual(byok.providers.first?.voices.map(\.id), ["alloy"])
+
+        let voiceOptsBody = #"[{"id":"nova","name":"Nova"},{"id":999,"name":"Broken"}]"#
+        let voiceOpts = LiveVoiceV2Wire.decodeVoiceOptions(body: voiceOptsBody, status: 200)
+        XCTAssertEqual(voiceOpts.map(\.id), ["nova"])
+
+        // R1 P2 #6c: Blank or oversized non-nil caption optional IDs must reject the frame.
+        let blankGenCaption = #"{"v":2,"sessionId":"s1","epoch":"ep-1","seq":11,"scopeRevision":1,"payload":{"kind":"caption","turnId":"t1","outputGeneration":"   ","role":"assistant","segmentId":"seg1","utteranceId":"u1","rev":1,"op":"replace","text":"hi"}}"#
+        XCTAssertNil(LiveVoiceV2Wire.decodeServerFrame(raw: blankGenCaption, binding: binding))
+        let oversizedReason = String(repeating: "r", count: LiveVoiceV2Wire.maxIdScalars + 1)
+        let badReasonCaption = #"{"v":2,"sessionId":"s1","epoch":"ep-1","seq":12,"scopeRevision":1,"payload":{"kind":"caption","turnId":"t1","role":"assistant","segmentId":"seg1","utteranceId":"u1","rev":1,"op":"final","text":"hi","reason":"\#(oversizedReason)"}}"#
+        XCTAssertNil(LiveVoiceV2Wire.decodeServerFrame(raw: badReasonCaption, binding: binding))
+        let validCaption = #"{"v":2,"sessionId":"s1","epoch":"ep-1","seq":13,"scopeRevision":1,"payload":{"kind":"caption","turnId":"t1","outputGeneration":"gen-1","role":"assistant","segmentId":"seg1","utteranceId":"u1","rev":1,"op":"final","text":"hi"}}"#
+        XCTAssertNotNil(LiveVoiceV2Wire.decodeServerFrame(raw: validCaption, binding: binding))
+    }
+
     // MARK: - 4. Canonical Rust FFI Export Wiring Invariants (R-19D + R-17B)
 
     func testCanonicalRustFfiExportsAreWiredAcrossAllThreeDomains() throws {
@@ -347,6 +466,11 @@ final class Build20FfiWire4BinaryWsVoicePtyTests: XCTestCase {
             "penEncodeDeviceStreamInputJson",
             "penNormalizeDeviceStreamWsPath",
             "sendDeviceStreamBinary",
+            "frame.format != .h264",
+            "case .awaitingVerification:",
+            "case .appNotApproved:",
+            "case .permissionMissing:",
+            "case .accessOff:",
         ] {
             XCTAssertTrue(deviceChannelSrc.contains(symbol), "DeviceHubStreamChannel.swift must wire `\(symbol)`")
         }
@@ -357,12 +481,18 @@ final class Build20FfiWire4BinaryWsVoicePtyTests: XCTestCase {
         for symbol in [
             "LiveVoiceV2TransportHandle",
             "LiveVoiceV2TransportListener",
+            "LiveVoiceV2TransportEvent",
             "sendLiveVoicePcm16",
             "sendLiveVoiceControl",
             "penValidateLiveVoicePcm16",
+            ".bargeInCut(outputGeneration:",
+            ".transition(state:",
         ] {
             XCTAssertTrue(voiceSocketSrc.contains(symbol), "LiveVoiceV2PenSocket.swift must wire `\(symbol)`")
         }
+        // R1 P1 #1 & #2: no dead standalone handle and no raw LiveVoiceSocketChannel mis-forwarding of transition envelopes.
+        XCTAssertFalse(voiceSocketSrc.contains("standaloneTransportHandle"))
+        XCTAssertFalse(voiceSocketSrc.contains("PenLiveVoiceV2TransportChannel: LiveVoiceSocketChannel"))
         XCTAssertTrue(voiceWireSrc.contains("penIsLiveVoiceV2Route"))
         XCTAssertTrue(voiceControllerSrc.contains("RustLiveVoiceV2TransportBridge"))
 

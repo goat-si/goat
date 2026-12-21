@@ -141,16 +141,21 @@ extension LiveGoatCoreClient {
         continuation: AsyncStream<DeviceStreamEvent>.Continuation
     ) async {
         let hasCustom = frames.livePreview.deviceHubSocketOpener() != nil
+        let trimmedHostID = hostID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nonEmptyHostID: String? = trimmedHostID.isEmpty ? nil : trimmedHostID
         let wsPath: String = hasCustom
-            ? DeviceHubProxyEndpoints.hubWebSocketPath(platform: platform, deviceId: deviceID, hostId: hostID)
-            : ((try? DeviceHubStreamCodec.normalizeDeviceStreamWsPath(deviceId: deviceID, hostId: hostID, platform: platform))
-                ?? DeviceHubProxyEndpoints.unifiedDeviceStreamWebSocketPath(platform: platform, deviceId: deviceID, hostId: hostID))
+            ? DeviceHubProxyEndpoints.hubWebSocketPath(platform: platform, deviceId: deviceID, hostId: nonEmptyHostID)
+            : ((try? DeviceHubStreamCodec.normalizeDeviceStreamWsPath(deviceId: deviceID, hostId: nonEmptyHostID, platform: platform))
+                ?? DeviceHubProxyEndpoints.unifiedDeviceStreamWebSocketPath(platform: platform, deviceId: deviceID, hostId: nonEmptyHostID))
         let encoding = DeviceHubWireEncoding.forPath(wsPath, platform: platform)
         var everOpened = false, retryAttempt = 0
 
         while !Task.isCancelled {
+            let initialAccessMode: RustLiveViewAccessMode = switch frames.livePreview.deviceLiveAccess(for: environmentID, isConnected: true) {
+            case .supported(.off): .off; case .supported(.view): .viewOnly; default: .control
+            }
             let channel: any DeviceHubSocketChannel
-            do { channel = try await openDeviceHubSocket(environmentID: environmentID, hostID: hostID, deviceID: deviceID, platform: platform, wsPath: wsPath) }
+            do { channel = try await openDeviceHubSocket(environmentID: environmentID, hostID: nonEmptyHostID ?? "local", deviceID: deviceID, platform: platform, wsPath: wsPath, accessMode: initialAccessMode) }
             catch let err as DevicePreviewError where err == .unauthorized { streamState.markHubProbeSettled(); continuation.yield(.unauthorized); continuation.finish(); return }
             catch {
                 streamState.markHubProbeSettled()
@@ -161,7 +166,7 @@ extension LiveGoatCoreClient {
 
             if Task.isCancelled { await channel.close(reason: "cancelled_after_open"); return }
             everOpened = true
-            let session = DeviceHubActiveSession(platform: platform, encoding: encoding, channel: channel)
+            let session = DeviceHubActiveSession(platform: platform, encoding: encoding, channel: channel, initialAccessMode: initialAccessMode)
             streamState.setOwnedSession(session); streamState.markHubProbeSettled()
             if let prev = frames.livePreview.registerHubSession(environmentID: environmentID, deviceKey: deviceKey, session: session) { await prev.close(reason: "replaced_by_new_stream") }
             if encoding != .iosServeSimBinary, let c = session.applyExplicitInputConnected(true) { continuation.yield(.inputConnected(c)) }
@@ -209,6 +214,7 @@ extension LiveGoatCoreClient {
             if let c = session.applyScreenConfig(cfg) { continuation.yield(.inputConnected(c)) }
         case .inputAdmitted: if let c = session.applyIosInputAdmitted() { continuation.yield(.inputConnected(c)) }
         case .inputConnected(let c): if let changed = session.applyExplicitInputConnected(c) { continuation.yield(.inputConnected(changed)) }
+        case .privacyCurtain(let engaged): if let changed = session.applyPrivacyCurtain(engaged) { continuation.yield(.inputConnected(changed)) }
         case .status(let s): continuation.yield(.status(s))
         case let .rawFrame(w, h, data):
             let first = !session.hasLiveVideoFrames; session.markWsFramesActive()
@@ -218,7 +224,7 @@ extension LiveGoatCoreClient {
         }
     }
 
-    private func openDeviceHubSocket(environmentID: String, hostID: String, deviceID: String, platform: DevicePreviewPlatform, wsPath: String) async throws -> any DeviceHubSocketChannel {
+    private func openDeviceHubSocket(environmentID: String, hostID: String, deviceID: String, platform: DevicePreviewPlatform, wsPath: String, accessMode: RustLiveViewAccessMode) async throws -> any DeviceHubSocketChannel {
         if let customOpener = frames.livePreview.deviceHubSocketOpener() { return try await customOpener(environmentID, wsPath) }
         #if canImport(GoatClientCore)
         guard bridge is UniFFINativeClientBridge, let machine = lock.withLock({ pairedMachines[environmentID] }) else {
@@ -228,10 +234,8 @@ extension LiveGoatCoreClient {
         let relays = LiveGoatCoreClientPairing.resolvedRelays(relays: machine.relays, direct: machine.direct, compiledRelays: bridge.compiledRelays())
         var config = defaultPenTransportConfig(); config.channel = identity.penChannel == .dev ? .dev : .release
         let transport = try PenTransportManager(config: config)
-        let accessMode: FfiLiveViewAccessMode = switch frames.livePreview.deviceLiveAccess(for: environmentID, isConnected: true) {
-        case .supported(.off): .off; case .supported(.view): .viewOnly; default: .control
-        }
-        let session = try DeviceStreamSessionHandle(transport: transport, config: FfiDeviceStreamSessionConfig(environmentId: environmentID, deviceId: deviceID, hostId: hostID, platform: platform.rawValue, accessMode: accessMode))
+        let ffiMode: FfiLiveViewAccessMode = switch accessMode { case .off: .off; case .viewOnly: .viewOnly; case .control: .control }
+        let session = try DeviceStreamSessionHandle(transport: transport, config: FfiDeviceStreamSessionConfig(environmentId: environmentID, deviceId: deviceID, hostId: hostID, platform: platform.rawValue, accessMode: ffiMode))
         let socketID = "device-hub-\(UUID().uuidString)"
         let channel = PenDeviceHubSocketChannel(transport: transport, session: session, socketID: socketID)
         let options = PenOpenOptions(

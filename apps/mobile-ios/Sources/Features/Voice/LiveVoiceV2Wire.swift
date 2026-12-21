@@ -129,7 +129,7 @@ public enum LiveVoiceV2Wire {
         try checkHttpStatus(body: body, status: status, fallback: "Failed to load Live Voice capabilities (\(status)).")
         let d = try decodeValidatedData(WireV1Caps.self, kind: nil, key: nil, status: status, body: body, errorMsg: "Invalid Live Voice capabilities response.")
         guard !d.consumerOauthProxyingAllowed else { throw LiveVoiceV2Error.unsafeAuthPolicy }
-        let transports = (d.transports ?? []).compactMap { t -> LiveVoiceTransportCapability? in
+        let transports = (d.transports ?? []).compactMap(\.value).compactMap { t -> LiveVoiceTransportCapability? in
             guard let k = LiveVoiceTransportKind(rawValue: t.transport), let p = LiveVoiceAuthPolicy(rawValue: t.authPolicy) else { return nil }
             return LiveVoiceTransportCapability(transport: k, available: t.available, authPolicy: p, reason: t.reason, byokProviders: (t.byokProviders ?? []).compactMap(LiveVoiceByokProvider.init(rawValue:)), voices: t.voices ?? [])
         }
@@ -149,9 +149,9 @@ public enum LiveVoiceV2Wire {
         try checkHttpStatus(body: body, status: status, fallback: "Live Voice provider request failed (\(status)).")
         let d = try decodeValidatedData(WireByokSnapshot.self, kind: "byok_config_snapshot", key: "snapshot", status: status, body: body, errorMsg: "Invalid Live Voice provider response.")
         guard !d.consumerOauthProxyingAllowed else { throw LiveVoiceV2Error.unsafeAuthPolicy }
-        let providers = d.providers.compactMap { i -> LiveVoiceProviderStatus? in
+        let providers = d.providers.compactMap(\.value).compactMap { i -> LiveVoiceProviderStatus? in
             guard let p = LiveVoiceByokProvider(rawValue: i.provider), let src = LiveVoiceKeySource(rawValue: i.keySource) else { return nil }
-            return LiveVoiceProviderStatus(provider: p, label: i.label, hasStoredKey: i.hasStoredKey, keySource: src, ready: i.ready, supportsRealtime: i.supportsRealtime, supportsStt: i.supportsStt, supportsTts: i.supportsTts, defaultVoice: i.defaultVoice, voices: (i.voices ?? []).compactMap(\.toModel), reason: i.reason)
+            return LiveVoiceProviderStatus(provider: p, label: i.label, hasStoredKey: i.hasStoredKey, keySource: src, ready: i.ready, supportsRealtime: i.supportsRealtime, supportsStt: i.supportsStt, supportsTts: i.supportsTts, defaultVoice: i.defaultVoice, voices: (i.voices ?? []).compactMap(\.value).compactMap(\.toModel), reason: i.reason)
         }
         return LiveVoiceByokConfigSnapshot(
             consumerOauthProxyingAllowed: false, providers: providers,
@@ -165,7 +165,7 @@ public enum LiveVoiceV2Wire {
 
     public static func decodeVoiceOptions(body: String, status: Int) -> [LiveVoiceVoiceOption] {
         guard (200..<300).contains(status) else { return [] }
-        return ((try? decodeValidatedData([WireVoiceOption].self, kind: "byok_provider_voices", key: "voices", status: status, body: body, errorMsg: "")) ?? []).compactMap(\.toModel)
+        return ((try? decodeValidatedData([LossyElement<WireVoiceOption>].self, kind: "byok_provider_voices", key: "voices", status: status, body: body, errorMsg: "")) ?? []).compactMap(\.value).compactMap(\.toModel)
     }
 
     // MARK: - Bounded WebSocket Server Frame Decoder
@@ -208,26 +208,30 @@ public enum LiveVoiceV2Wire {
         }
     }
     private struct WireStarted: Decodable { let sessionId: String, epoch: String, scopeRevision: UInt32, acceptedFeatures: WireFeatures, media: WireMedia, expiresAt: UInt64 }
+    private struct LossyElement<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: any Decoder) { value = try? T(from: decoder) }
+    }
     private struct WireV1Transport: Decodable { let transport: String, available: Bool, authPolicy: String, reason: String?, byokProviders: [String]?, voices: [String]? }
-    private struct WireV1Caps: Decodable { let consumerOauthProxyingAllowed: Bool, modes: [String]?, transports: [WireV1Transport]?, activeSessionCount: UInt32?, maxConcurrentSessions: UInt32? }
+    private struct WireV1Caps: Decodable { let consumerOauthProxyingAllowed: Bool, modes: [String]?, transports: [LossyElement<WireV1Transport>]?, activeSessionCount: UInt32?, maxConcurrentSessions: UInt32? }
     private struct WireBargeIn: Decodable { let sessionId: String, accepted: Bool, cancelledTurnId: UInt64, activeTurnId: UInt64, state: String }
     private struct WireVoiceOption: Decodable {
         let id: String?, name: String?, category: String?
         var toModel: LiveVoiceVoiceOption? { guard let id, !id.isEmpty, let name, !name.isEmpty else { return nil }; return LiveVoiceVoiceOption(id: id, name: name, category: category) }
     }
-    private struct WireByokProvider: Decodable { let provider: String, label: String, hasStoredKey: Bool, keySource: String, ready: Bool, supportsRealtime: Bool, supportsStt: Bool, supportsTts: Bool, defaultVoice: String, voices: [WireVoiceOption]?, reason: String? }
+    private struct WireByokProvider: Decodable { let provider: String, label: String, hasStoredKey: Bool, keySource: String, ready: Bool, supportsRealtime: Bool, supportsStt: Bool, supportsTts: Bool, defaultVoice: String, voices: [LossyElement<WireVoiceOption>]?, reason: String? }
     private struct WireByokSettings: Decodable { let hearingProvider: String?, speakingProvider: String?, voices: [String: String]?, models: [String: String]? }
-    private struct WireByokSnapshot: Decodable { let consumerOauthProxyingAllowed: Bool, providers: [WireByokProvider], settings: WireByokSettings }
+    private struct WireByokSnapshot: Decodable { let consumerOauthProxyingAllowed: Bool, providers: [LossyElement<WireByokProvider>], settings: WireByokSettings }
 
     private struct WireLink: Decodable { let kind: LiveVoiceV2LinkKind, targetRef: String, label: String }
     private struct WireWork: Decodable {
-        let jobId: String, revision: UInt32, state: LiveVoiceV2WorkState, targetRef: String, title: String, activity: LiveVoiceV2Activity?
+        let jobId: String, revision: UInt32, state: LiveVoiceV2WorkState, targetRef: String, title: String, activity: String?
         let summary: String?, links: [WireLink], requestId: String?, actions: [LiveVoiceV2Action], noticeId: String?, resultCode: String?
         func toModel() -> LiveVoiceV2Work? {
             guard validID(jobId) != nil, validID(targetRef) != nil, validNonBlank(title) != nil, links.count <= maxCards, actions.count <= maxCards else { return nil }
             let mappedLinks = links.compactMap { l -> LiveVoiceV2Link? in (validID(l.targetRef) != nil && validNonBlank(l.label) != nil) ? LiveVoiceV2Link(kind: l.kind, targetRef: l.targetRef, label: l.label) : nil }
             guard mappedLinks.count == links.count else { return nil }
-            return LiveVoiceV2Work(jobID: jobId, revision: revision, state: state, targetRef: targetRef, title: title, activity: activity, summary: validText(summary), links: mappedLinks, requestID: validID(requestId), actions: actions, noticeID: validID(noticeId), resultCode: validID(resultCode))
+            return LiveVoiceV2Work(jobID: jobId, revision: revision, state: state, targetRef: targetRef, title: title, activity: activity.flatMap(LiveVoiceV2Activity.init(rawValue:)), summary: validText(summary), links: mappedLinks, requestID: validID(requestId), actions: actions, noticeID: validID(noticeId), resultCode: validID(resultCode))
         }
     }
     private struct WireCaption: Decodable {
@@ -235,9 +239,12 @@ public enum LiveVoiceV2Wire {
         let text: String?, reason: String?, heardMs: UInt32?, heardChars: UInt32?, clientEventId: String?
         func toModel(requireText: Bool) -> LiveVoiceV2Caption? {
             guard validID(turnId) != nil, validID(segmentId) != nil, validID(utteranceId) != nil, !(op == .interrupt && role != .assistant) else { return nil }
+            if let outputGeneration, validID(outputGeneration) == nil { return nil }
+            if let reason, validID(reason) == nil { return nil }
+            if let clientEventId, validID(clientEventId) == nil { return nil }
             if let text, validText(text) == nil { return nil }
             if (requireText || op == .append || op == .replace) && text == nil { return nil }
-            return LiveVoiceV2Caption(turnID: turnId, outputGeneration: validID(outputGeneration), role: role, segmentID: segmentId, utteranceID: utteranceId, rev: rev, op: op, text: text, reason: validID(reason), heardMs: heardMs, heardChars: heardChars, clientEventID: validID(clientEventId))
+            return LiveVoiceV2Caption(turnID: turnId, outputGeneration: outputGeneration, role: role, segmentID: segmentId, utteranceID: utteranceId, rev: rev, op: op, text: text, reason: reason, heardMs: heardMs, heardChars: heardChars, clientEventID: clientEventId)
         }
     }
     private struct WireSnapSeg: Decodable { let firstSeq: UInt32, caption: WireCaption }
@@ -247,7 +254,7 @@ public enum LiveVoiceV2Wire {
         let kind: String
         let turnId: String?, outputGeneration: String?, input: LiveVoiceV2InputPhase?, output: LiveVoiceV2OutputPhase?, reason: String?
         let role: LiveVoiceV2Role?, segmentId: String?, utteranceId: String?, rev: UInt32?, op: LiveVoiceV2Op?, text: String?, heardMs: UInt32?, heardChars: UInt32?, clientEventId: String?
-        let jobId: String?, revision: UInt32?, state: LiveVoiceV2WorkState?, targetRef: String?, title: String?, activity: LiveVoiceV2Activity?, summary: String?, links: [WireLink]?, requestId: String?, actions: [LiveVoiceV2Action]?, noticeId: String?, resultCode: String?
+        let jobId: String?, revision: UInt32?, state: LiveVoiceV2WorkState?, targetRef: String?, title: String?, activity: String?, summary: String?, links: [WireLink]?, requestId: String?, actions: [LiveVoiceV2Action]?, noticeId: String?, resultCode: String?
         let code: LiveVoiceV2Code?, recoverable: Bool?, retryAfterMs: UInt32?
         let throughSeq: UInt32?, activeSegments: [WireSnapSeg]?, recentFinals: [WireSnapSeg]?, jobs: [WireWork]?, generations: [WireGen]?, notices: [WireNotice]?
 

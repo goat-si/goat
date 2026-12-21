@@ -25,7 +25,8 @@ public enum TerminalBinaryWireCodec {
 
     public static func encodeBinaryFrame(subID: String, terminalID: String, epoch: UInt64, position: UInt64, gap: Bool, reset: Bool, data: Data) throws -> Data {
         #if canImport(GoatClientCore)
-        return try penEncodeTerminalBinaryFrame(subId: subID, terminalId: terminalID, epoch: epoch, position: position, gap: gap, reset: reset, data: data)
+        do { return try penEncodeTerminalBinaryFrame(subId: subID, terminalId: terminalID, epoch: epoch, position: position, gap: gap, reset: reset, data: data) }
+        catch { throw GoatCoreError.rpcFailure(message: error.localizedDescription) }
         #else
         let subB = Data(subID.utf8), termB = Data(terminalID.utf8)
         guard !subB.isEmpty, !termB.isEmpty, subB.count <= Int(UInt16.max), termB.count <= Int(UInt16.max) else { throw GoatCoreError.rpcFailure(message: "empty or oversized sub_id / terminal_id") }
@@ -41,8 +42,10 @@ public enum TerminalBinaryWireCodec {
 
     public static func decodeBinaryFrame(_ data: Data) throws -> TerminalDecodedOutputFrame {
         #if canImport(GoatClientCore)
-        let f = try penDecodeTerminalBinaryFrame(data: data)
-        return TerminalDecodedOutputFrame(subID: f.subId, terminalID: f.terminalId, epoch: f.epoch, position: f.position, gap: f.gap, reset: f.reset, data: f.data)
+        do {
+            let f = try penDecodeTerminalBinaryFrame(data: data)
+            return TerminalDecodedOutputFrame(subID: f.subId, terminalID: f.terminalId, epoch: f.epoch, position: f.position, gap: f.gap, reset: f.reset, data: f.data)
+        } catch { throw GoatCoreError.rpcFailure(message: error.localizedDescription) }
         #else
         guard data.count <= maxFrameBytes, data.count >= headerLength else { throw GoatCoreError.rpcFailure(message: "invalid T1 frame size") }
         let b = [UInt8](data)
@@ -65,21 +68,26 @@ public enum TerminalBinaryWireCodec {
 
     public static func decodeLegacyOutputJSON(_ json: String) throws -> TerminalDecodedOutputFrame {
         #if canImport(GoatClientCore)
-        let f = try penDecodeTerminalOutputJsonFallback(json: json)
-        return TerminalDecodedOutputFrame(subID: f.subId, terminalID: f.terminalId, epoch: f.epoch, position: f.position, gap: f.gap, reset: f.reset, data: f.data)
+        do {
+            let f = try penDecodeTerminalOutputJsonFallback(json: json)
+            return TerminalDecodedOutputFrame(subID: f.subId, terminalID: f.terminalId, epoch: f.epoch, position: f.position, gap: f.gap, reset: f.reset, data: f.data)
+        } catch { throw GoatCoreError.rpcFailure(message: error.localizedDescription) }
         #else
-        guard let r = LiveGoatCoreClientProjections.parseJSONObject(json), (r["type"] as? String) == "terminal_output",
-              let subID = r["subId"] as? String, !subID.isEmpty, let termID = r["terminalId"] as? String, !termID.isEmpty,
-              let cur = r["cursor"] as? [String: Any], let ep = LiveGoatCoreClientProjections.uint64Value(cur["epoch"]),
-              let pos = LiveGoatCoreClientProjections.uint64Value(cur["position"]), ep <= maxSafeUInt64, pos <= maxSafeUInt64,
-              let text = r["data"] as? String else { throw GoatCoreError.rpcFailure(message: "invalid legacy terminal_output JSON frame") }
-        return TerminalDecodedOutputFrame(subID: subID, terminalID: termID, epoch: ep, position: pos, gap: (r["gap"] as? Bool) ?? false, reset: (r["reset"] as? Bool) ?? false, data: Data(text.utf8))
+        struct LegacyCursor: Decodable { let epoch: UInt64, position: UInt64 }
+        struct LegacyFrame: Decodable { let type: String, subId: String, terminalId: String, cursor: LegacyCursor, data: String, gap: Bool?, reset: Bool? }
+        guard let f = try? JSONDecoder().decode(LegacyFrame.self, from: Data(json.utf8)),
+              f.type == "terminal_output", !f.subId.isEmpty, !f.terminalId.isEmpty,
+              f.cursor.epoch <= maxSafeUInt64, f.cursor.position <= maxSafeUInt64 else {
+            throw GoatCoreError.rpcFailure(message: "invalid legacy terminal_output JSON frame")
+        }
+        return TerminalDecodedOutputFrame(subID: f.subId, terminalID: f.terminalId, epoch: f.cursor.epoch, position: f.cursor.position, gap: f.gap ?? false, reset: f.reset ?? false, data: Data(f.data.utf8))
         #endif
     }
 
     public static func encodeInputFrame(terminalID: String, data: String, threadID: String? = nil, machineNodeID: String? = nil, machineName: String? = nil) throws -> String {
         #if canImport(GoatClientCore)
-        return try penEncodeTerminalInputFrame(terminalId: terminalID, data: data, threadId: threadID, machineNodeId: machineNodeID, machineName: machineName)
+        do { return try penEncodeTerminalInputFrame(terminalId: terminalID, data: data, threadId: threadID, machineNodeId: machineNodeID, machineName: machineName) }
+        catch { throw GoatCoreError.rpcFailure(message: error.localizedDescription) }
         #else
         guard !terminalID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw GoatCoreError.rpcFailure(message: "empty terminal_id") }
         var obj: [String: Any] = ["type": "terminal_input", "terminalId": terminalID, "data": data]

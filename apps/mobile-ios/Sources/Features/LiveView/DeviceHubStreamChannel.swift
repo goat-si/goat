@@ -33,12 +33,15 @@ public struct DeviceHubDecodedBinaryFrame: Sendable, Equatable {
 
 public struct DeviceHubScreenConfig: Sendable, Equatable {
     public let width: Double, height: Double, orientation: String, inputUnavailable: Bool
-    public init(width: Double, height: Double, orientation: String, inputUnavailable: Bool = false) {
-        self.width = width; self.height = height; self.orientation = orientation; self.inputUnavailable = inputUnavailable
+    public let privacyCurtain: Bool?
+    public init(width: Double, height: Double, orientation: String, inputUnavailable: Bool = false, privacyCurtain: Bool? = nil) {
+        self.width = width; self.height = height; self.orientation = orientation
+        self.inputUnavailable = inputUnavailable; self.privacyCurtain = privacyCurtain
     }
 
     /// Exact port of `packages/client-runtime/src/device/stream.ts:1525-1540` `rawPoint(x, y)`.
     public func rawPoint(_ point: DeviceNormalizedPoint, platform: DevicePreviewPlatform) -> DeviceNormalizedPoint {
+        guard point.x.isFinite, point.y.isFinite else { return point }
         let cx = min(1, max(0, point.x)), cy = min(1, max(0, point.y))
         guard platform == .ios, width <= height else { return DeviceNormalizedPoint(x: cx, y: cy) }
         switch orientation {
@@ -53,7 +56,7 @@ public struct DeviceHubScreenConfig: Sendable, Equatable {
 public enum DeviceHubWireFrame: Sendable, Equatable { case text(String), binary(Data) }
 
 public enum DeviceHubInboundEvent: Sendable, Equatable {
-    case screenConfig(DeviceHubScreenConfig), inputAdmitted, inputConnected(Bool)
+    case screenConfig(DeviceHubScreenConfig), inputAdmitted, inputConnected(Bool), privacyCurtain(Bool)
     case status(DeviceStreamStatus), rawFrame(width: Int, height: Int, data: Data), unauthorized
 }
 
@@ -117,7 +120,8 @@ public enum DeviceHubStreamCodec {
 
     public static func encodeD1Frame(seq: UInt64, width: UInt32, height: UInt32, timestampMs: UInt64, format: DeviceHubImageFormat, keyframe: Bool, data: Data) throws -> Data {
         #if canImport(GoatClientCore)
-        return try penEncodeDeviceStreamFrame(seq: seq, width: width, height: height, timestampMs: timestampMs, format: toFfiFormat(format), keyframe: keyframe, data: data)
+        do { return try penEncodeDeviceStreamFrame(seq: seq, width: width, height: height, timestampMs: timestampMs, format: toFfiFormat(format), keyframe: keyframe, data: data) }
+        catch { throw DevicePreviewError.transport(error.localizedDescription) }
         #else
         guard !data.isEmpty, d1HeaderBytes + data.count <= maxBinaryFrameBytes,
               seq <= UInt64(UInt32.max), width <= UInt32(UInt16.max), height <= UInt32(UInt16.max) else {
@@ -133,8 +137,12 @@ public enum DeviceHubStreamCodec {
 
     public static func decodeBinaryFrame(_ data: Data) throws -> DeviceHubDecodedBinaryFrame {
         #if canImport(GoatClientCore)
-        let f = try penDecodeDeviceStreamFrame(data: data)
-        return DeviceHubDecodedBinaryFrame(seq: f.seq, width: f.width, height: f.height, timestampMs: f.timestampMs, format: fromFfiFormat(f.format), keyframe: f.keyframe, data: f.data)
+        do {
+            let f = try penDecodeDeviceStreamFrame(data: data)
+            return DeviceHubDecodedBinaryFrame(seq: f.seq, width: f.width, height: f.height, timestampMs: f.timestampMs, format: fromFfiFormat(f.format), keyframe: f.keyframe, data: f.data)
+        } catch {
+            throw DevicePreviewError.transport(error.localizedDescription)
+        }
         #else
         guard !data.isEmpty, data.count <= maxBinaryFrameBytes else { throw DevicePreviewError.transport("Device stream binary frame out of bounds.") }
         let b = [UInt8](data)
@@ -146,7 +154,7 @@ public enum DeviceHubStreamCodec {
             var w = UInt32(UInt16(b[8]) << 8 | UInt16(b[9])), h = UInt32(UInt16(b[10]) << 8 | UInt16(b[11]))
             let ts = (12..<20).reduce(UInt64(0)) { ($0 << 8) | UInt64(b[$1]) }
             let body = Data(b[d1HeaderBytes...])
-            if (w == 0 || h == 0), let dims = (fmt == .webp ? webpDimensions([UInt8](body)) : PhysicalIosDeviceEndpoints.imageDimensions(body)) {
+            if (w == 0 || h == 0), let dims = inferDimensions(body, format: fmt) {
                 if w == 0 { w = UInt32(dims.width) }; if h == 0 { h = UInt32(dims.height) }
             }
             return DeviceHubDecodedBinaryFrame(seq: seq, width: w, height: h, timestampMs: ts, format: fmt, keyframe: (b[3] & 0x01) != 0, data: body)
@@ -196,17 +204,21 @@ public enum DeviceHubStreamCodec {
         return chunks
     }
 
+    private static func safeClampedPoint(_ pt: DeviceNormalizedPoint, screen: DeviceHubScreenConfig?, platform: DevicePreviewPlatform) -> DeviceNormalizedPoint? {
+        guard pt.x.isFinite, pt.y.isFinite else { return nil }
+        return screen?.rawPoint(pt, platform: platform) ?? DeviceNormalizedPoint(x: min(1, max(0, pt.x)), y: min(1, max(0, pt.y)))
+    }
+
     public static func encodeOutbound(
         _ command: DeviceInputCommand, platform: DevicePreviewPlatform, encoding: DeviceHubWireEncoding? = nil,
         screen: DeviceHubScreenConfig? = nil, nextOrientation: String? = nil
     ) -> [DeviceHubWireFrame] {
         let mode = encoding ?? (platform == .ios ? .iosServeSimBinary : .androidServeEmuText)
-        let mapPt: (DeviceNormalizedPoint) -> DeviceNormalizedPoint = { pt in
-            screen?.rawPoint(pt, platform: platform) ?? DeviceNormalizedPoint(x: min(1, max(0, pt.x)), y: min(1, max(0, pt.y)))
-        }
+        let mapPt: (DeviceNormalizedPoint) -> DeviceNormalizedPoint? = { safeClampedPoint($0, screen: screen, platform: platform) }
         if mode == .unifiedJsonText { return encodeUnifiedJsonText(command, platform: platform, mapPt: mapPt, nextOrientation: nextOrientation) }
         func touch(_ phase: DeviceTouchPhase, _ pt: DeviceNormalizedPoint) -> DeviceHubWireFrame? {
-            switch DeviceHubWire.touchMessage(phase, mapPt(pt), platform: platform) {
+            guard let mapped = mapPt(pt) else { return nil }
+            switch DeviceHubWire.touchMessage(phase, mapped, platform: platform) {
             case let .iosTouch(t, x, y): return taggedJSON(tag: iosMsgTouch, payload: ["type": t, "x": x, "y": y]).map(DeviceHubWireFrame.binary)
             case let .androidTouch(a, x, y): return jsonText(["type": "touch", "action": a, "x": x, "y": y]).map(DeviceHubWireFrame.text)
             default: return nil
@@ -216,6 +228,7 @@ public enum DeviceHubStreamCodec {
         case let .touch(phase, pt): return touch(phase, pt).map { [$0] } ?? []
         case let .tap(pt): return [touch(.begin, pt), touch(.end, pt)].compactMap { $0 }
         case let .swipe(from, to, ms):
+            guard from.x.isFinite, from.y.isFinite, to.x.isFinite, to.y.isFinite else { return [] }
             let steps = max(2, min(12, ms / 25))
             return ([touch(.begin, from)] + (1...steps).map { i -> DeviceHubWireFrame? in
                 let t = Double(i) / Double(steps)
@@ -241,7 +254,7 @@ public enum DeviceHubStreamCodec {
 
     public static func encodePhoneRelayInput(_ command: DeviceInputCommand) -> [String: Any]? {
         #if canImport(GoatClientCore)
-        guard let ffi = toFfiInput(command, platform: .android, mapPt: { $0 }, nextOrientation: nil, phoneRelayOnly: true).first,
+        guard let ffi = toFfiInput(command, platform: .android, mapPt: { ($0.x.isFinite && $0.y.isFinite) ? $0 : nil }, nextOrientation: nil, phoneRelayOnly: true).first,
               let json = try? penEncodeDeviceStreamInputJson(input: ffi) else { return nil }
         return LiveGoatCoreClientProjections.parseJSONObject(json)
         #else
@@ -256,15 +269,15 @@ public enum DeviceHubStreamCodec {
         #endif
     }
 
-    private static func encodeUnifiedJsonText(_ command: DeviceInputCommand, platform: DevicePreviewPlatform, mapPt: (DeviceNormalizedPoint) -> DeviceNormalizedPoint, nextOrientation: String?) -> [DeviceHubWireFrame] {
+    private static func encodeUnifiedJsonText(_ command: DeviceInputCommand, platform: DevicePreviewPlatform, mapPt: (DeviceNormalizedPoint) -> DeviceNormalizedPoint?, nextOrientation: String?) -> [DeviceHubWireFrame] {
         #if canImport(GoatClientCore)
         return toFfiInput(command, platform: platform, mapPt: mapPt, nextOrientation: nextOrientation, phoneRelayOnly: false)
             .compactMap { (try? penEncodeDeviceStreamInputJson(input: $0)).map(DeviceHubWireFrame.text) }
         #else
         switch command {
-        case let .touch(phase, pt): let p = mapPt(pt); return jsonText(["type": "touch", "phase": phase.rawValue, "x": p.x, "y": p.y]).map { [.text($0)] } ?? []
-        case let .tap(pt): return encodePhoneRelayInput(.tap(mapPt(pt))).flatMap(jsonText).map { [.text($0)] } ?? []
-        case let .swipe(a, b, ms): return encodePhoneRelayInput(.swipe(from: mapPt(a), to: mapPt(b), durationMs: max(1, min(5_000, ms)))).flatMap(jsonText).map { [.text($0)] } ?? []
+        case let .touch(phase, pt): guard let p = mapPt(pt) else { return [] }; return jsonText(["type": "touch", "phase": phase.rawValue, "x": p.x, "y": p.y]).map { [.text($0)] } ?? []
+        case let .tap(pt): guard let p = mapPt(pt) else { return [] }; return encodePhoneRelayInput(.tap(p)).flatMap(jsonText).map { [.text($0)] } ?? []
+        case let .swipe(a, b, ms): guard let p1 = mapPt(a), let p2 = mapPt(b) else { return [] }; return encodePhoneRelayInput(.swipe(from: p1, to: p2, durationMs: max(1, min(5_000, ms)))).flatMap(jsonText).map { [.text($0)] } ?? []
         case let .button(btn):
             if btn == .rotate { return (platform == .ios ? nextOrientation.flatMap { $0.isEmpty ? nil : jsonText(["type": "setOrientation", "value": $0]) } : nil).map { [.text($0)] } ?? [] }
             return (btn == .back && platform == .ios) ? [] : (encodePhoneRelayInput(.button(btn)).flatMap(jsonText).map { [.text($0)] } ?? [])
@@ -291,28 +304,38 @@ public enum DeviceHubStreamCodec {
                 return ((try? JSONSerialization.jsonObject(with: data.dropFirst())) as? [String: Any]).flatMap(parseScreenConfig).map(DeviceHubInboundEvent.screenConfig)
             }
         }
-        return (try? decodeBinaryFrame(data)).map { .rawFrame(width: Int($0.width), height: Int($0.height), data: $0.data) }
+        guard let decoded = try? decodeBinaryFrame(data), decoded.format != .h264 else { return nil }
+        return .rawFrame(width: Int(decoded.width), height: Int(decoded.height), data: decoded.data)
     }
 
     public static func decodeInboundText(_ text: String) -> DeviceHubInboundEvent? {
-        guard let obj = LiveGoatCoreClientProjections.parseJSONObject(text),
-              let type = (obj["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
-        switch type {
-        case "unauthorized": return .unauthorized
-        case "input": return strictBool(obj["connected"]).map(DeviceHubInboundEvent.inputConnected)
-        case "status":
-            switch (obj["status"] as? String)?.lowercased() {
-            case "connecting": return .status(.connecting); case "streaming": return .status(.streaming)
-            case "error": let d = (obj["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); return .status(.error((d?.isEmpty == false ? d! : nil) ?? "Device stream failed."))
+        guard let obj = LiveGoatCoreClientProjections.parseJSONObject(text) else { return nil }
+        if let rawType = (obj["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !rawType.isEmpty {
+            switch rawType {
+            case "unauthorized": return .unauthorized
+            case "input": return (strictBool(obj["connected"]) ?? strictBool(obj["inputReady"])).map(DeviceHubInboundEvent.inputConnected)
+            case "curtain", "privacy_curtain":
+                return (strictBool(obj["privacyCurtain"]) ?? strictBool(obj["secureScreen"]) ?? strictBool(obj["engaged"])).map(DeviceHubInboundEvent.privacyCurtain)
+            case "status":
+                switch (obj["status"] as? String)?.lowercased() {
+                case "connecting": return .status(.connecting); case "streaming": return .status(.streaming)
+                case "error": let d = (obj["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); return .status(.error((d?.isEmpty == false ? d! : nil) ?? "Device stream failed."))
+                default: return nil
+                }
+            case "screen", "config": return parseScreenConfig(obj).map(DeviceHubInboundEvent.screenConfig)
+            case "frame":
+                guard let b64 = obj["data"] as? String, let img = Data(base64Encoded: b64), !img.isEmpty else { return nil }
+                let d = PhysicalIosDeviceEndpoints.imageDimensions(img)
+                return .rawFrame(width: max(1, strictInt(obj["width"]) ?? d?.width ?? 390), height: max(1, strictInt(obj["height"]) ?? d?.height ?? 844), data: img)
             default: return nil
             }
-        case "screen", "config": return parseScreenConfig(obj).map(DeviceHubInboundEvent.screenConfig)
-        case "frame":
-            guard let b64 = obj["data"] as? String, let img = Data(base64Encoded: b64), !img.isEmpty else { return nil }
-            let d = PhysicalIosDeviceEndpoints.imageDimensions(img)
-            return .rawFrame(width: max(1, strictInt(obj["width"]) ?? d?.width ?? 390), height: max(1, strictInt(obj["height"]) ?? d?.height ?? 844), data: img)
-        default: return nil
         }
+        // Typeless control JSON (e.g. Rust `DeviceStreamSessionHandle` forwarding `0x82` serve-sim config or curtain updates).
+        if let cfg = parseScreenConfig(obj) { return .screenConfig(cfg) }
+        if let engaged = strictBool(obj["privacyCurtain"]) ?? strictBool(obj["secureScreen"]) { return .privacyCurtain(engaged) }
+        if let ready = strictBool(obj["inputReady"]) ?? strictBool(obj["inputConnected"]) { return .inputConnected(ready) }
+        if let unavail = strictBool(obj["inputUnavailable"]) { return .inputConnected(!unavail) }
+        return nil
     }
 
     static func domKeyName(for press: DeviceKeyPress) -> String? {
@@ -329,21 +352,21 @@ public enum DeviceHubStreamCodec {
     private static func strictInt(_ r: Any?) -> Int? { (r as? NSNumber).flatMap { CFGetTypeID($0) != CFBooleanGetTypeID() ? $0.intValue : nil } }
     private static func parseScreenConfig(_ o: [String: Any]) -> DeviceHubScreenConfig? {
         guard let w = strictDouble(o["width"]), w > 0, let h = strictDouble(o["height"]), h > 0, let ori = o["orientation"] as? String, !ori.isEmpty else { return nil }
-        return DeviceHubScreenConfig(width: w, height: h, orientation: ori, inputUnavailable: strictBool(o["inputUnavailable"]) ?? false)
+        let curtain = strictBool(o["privacyCurtain"]) ?? strictBool(o["secureScreen"])
+        return DeviceHubScreenConfig(width: w, height: h, orientation: ori, inputUnavailable: strictBool(o["inputUnavailable"]) ?? false, privacyCurtain: curtain)
     }
 
     #if canImport(GoatClientCore)
     private static func toFfiFormat(_ f: DeviceHubImageFormat) -> FfiDeviceStreamImageFormat { switch f { case .jpeg: .jpeg; case .png: .png; case .webp: .webp; case .h264: .h264 } }
     private static func fromFfiFormat(_ f: FfiDeviceStreamImageFormat) -> DeviceHubImageFormat { switch f { case .jpeg: .jpeg; case .png: .png; case .webp: .webp; case .h264: .h264 } }
-    static func toFfiInput(_ command: DeviceInputCommand, platform: DevicePreviewPlatform, mapPt: (DeviceNormalizedPoint) -> DeviceNormalizedPoint, nextOrientation: String?, phoneRelayOnly: Bool) -> [FfiDeviceStreamInput] {
+    static func toFfiInput(_ command: DeviceInputCommand, platform: DevicePreviewPlatform, mapPt: (DeviceNormalizedPoint) -> DeviceNormalizedPoint?, nextOrientation: String?, phoneRelayOnly: Bool) -> [FfiDeviceStreamInput] {
         switch command {
         case let .touch(phase, pt):
-            let p = mapPt(pt)
+            guard let p = mapPt(pt) else { return [] }
             if phoneRelayOnly { return phase == .end ? [.tap(x: p.x, y: p.y)] : [] }
-            let ffiPhase: FfiDeviceStreamTouchPhase = (phase == .begin ? .begin : phase == .move ? .move : .end)
-            return [.touch(phase: ffiPhase, x: p.x, y: p.y)]
-        case let .tap(pt): let p = mapPt(pt); return [.tap(x: p.x, y: p.y)]
-        case let .swipe(a, b, ms): let p1 = mapPt(a), p2 = mapPt(b); return [.swipe(startX: p1.x, startY: p1.y, endX: p2.x, endY: p2.y, durationMs: UInt32(min(5_000, max(1, ms))))]
+            return [.touch(phase: phase == .begin ? .begin : phase == .move ? .move : .end, x: p.x, y: p.y)]
+        case let .tap(pt): guard let p = mapPt(pt) else { return [] }; return [.tap(x: p.x, y: p.y)]
+        case let .swipe(a, b, ms): guard let p1 = mapPt(a), let p2 = mapPt(b) else { return [] }; return [.swipe(startX: p1.x, startY: p1.y, endX: p2.x, endY: p2.y, durationMs: UInt32(min(5_000, max(1, ms))))]
         case let .button(btn):
             if btn == .rotate { return (!phoneRelayOnly && platform == .ios) ? (nextOrientation.flatMap { $0.isEmpty ? nil : [.setOrientation(orientation: $0)] } ?? []) : [] }
             if !phoneRelayOnly && btn == .back && platform == .ios { return [] }
@@ -363,6 +386,15 @@ public enum DeviceHubStreamCodec {
         }
     }
     #else
+    private static func inferDimensions(_ body: Data, format: DeviceHubImageFormat) -> (width: Int, height: Int)? {
+        let b = [UInt8](body)
+        switch format {
+        case .png: return (b.count >= 8 && b.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) ? PhysicalIosDeviceEndpoints.imageDimensions(body) : nil
+        case .jpeg: return (b.count >= 2 && b[0] == 0xFF && b[1] == 0xD8) ? PhysicalIosDeviceEndpoints.imageDimensions(body) : nil
+        case .webp: return webpDimensions(b)
+        case .h264: return nil
+        }
+    }
     private static func webpDimensions(_ b: [UInt8]) -> (width: Int, height: Int)? {
         guard b.count >= 25, b[0...3] == [0x52, 0x49, 0x46, 0x46], b[8...11] == [0x57, 0x45, 0x42, 0x50] else { return nil }
         let tag = Array(b[12...15])
@@ -382,11 +414,11 @@ public enum DeviceHubStreamCodec {
 final class DeviceHubActiveSession: @unchecked Sendable {
     let id = UUID(), platform: DevicePreviewPlatform, encoding: DeviceHubWireEncoding
     private let channel: any DeviceHubSocketChannel, lock = NSLock()
-    private var open = true, iosInputAdmitted = false, screenConfig: DeviceHubScreenConfig?, wsFramesFlowing = false
-    private var lastReportedInputConnected: Bool?, accessMode: RustLiveViewAccessMode = .control, privacyCurtainEngaged = false
+    private var open = true, iosInputAdmitted = false, hostInputBlocked = false, screenConfig: DeviceHubScreenConfig?, wsFramesFlowing = false
+    private var lastReportedInputConnected: Bool?, accessMode: RustLiveViewAccessMode, privacyCurtainEngaged = false
 
-    init(platform: DevicePreviewPlatform, encoding: DeviceHubWireEncoding, channel: any DeviceHubSocketChannel) {
-        self.platform = platform; self.encoding = encoding; self.channel = channel
+    init(platform: DevicePreviewPlatform, encoding: DeviceHubWireEncoding, channel: any DeviceHubSocketChannel, initialAccessMode: RustLiveViewAccessMode = .control) {
+        self.platform = platform; self.encoding = encoding; self.channel = channel; self.accessMode = initialAccessMode
     }
 
     var isOpen: Bool { lock.withLock { open } }
@@ -394,7 +426,7 @@ final class DeviceHubActiveSession: @unchecked Sendable {
     var currentScreen: DeviceHubScreenConfig? { lock.withLock { screenConfig } }
     private var requiresIosBinaryAdmission: Bool { platform == .ios && encoding == .iosServeSimBinary }
     var isInputReady: Bool { lock.withLock { readyLocked() } }
-    var hasExplicitInputRestriction: Bool { lock.withLock { screenConfig?.inputUnavailable == true || accessMode != .control || privacyCurtainEngaged } }
+    var hasExplicitInputRestriction: Bool { lock.withLock { screenConfig?.inputUnavailable == true || accessMode != .control || privacyCurtainEngaged || hostInputBlocked } }
     func markClosed() { lock.withLock { open = false; wsFramesFlowing = false } }
     func markWsFramesActive() { lock.withLock { wsFramesFlowing = true } }
 
@@ -412,10 +444,17 @@ final class DeviceHubActiveSession: @unchecked Sendable {
         #endif
     }
 
+    func applyPrivacyCurtain(_ engaged: Bool) -> Bool? {
+        lock.withLock { privacyCurtainEngaged = engaged; return recomputeLocked() }
+    }
+
     func applyScreenConfig(_ cfg: DeviceHubScreenConfig) -> Bool? {
         lock.withLock {
             screenConfig = cfg
-            if cfg.inputUnavailable { guard lastReportedInputConnected != false else { return nil }; lastReportedInputConnected = false; return false }
+            if let engaged = cfg.privacyCurtain { privacyCurtainEngaged = engaged }
+            if cfg.inputUnavailable || privacyCurtainEngaged {
+                guard lastReportedInputConnected != false else { return nil }; lastReportedInputConnected = false; return false
+            }
             return (requiresIosBinaryAdmission && !iosInputAdmitted) ? nil : recomputeLocked()
         }
     }
@@ -423,13 +462,14 @@ final class DeviceHubActiveSession: @unchecked Sendable {
     func applyIosInputAdmitted() -> Bool? { lock.withLock { iosInputAdmitted = true; return recomputeLocked() } }
     func applyExplicitInputConnected(_ connected: Bool) -> Bool? {
         lock.withLock {
-            if requiresIosBinaryAdmission { iosInputAdmitted = connected }
-            guard lastReportedInputConnected != connected else { return nil }
-            lastReportedInputConnected = connected; return connected
+            if requiresIosBinaryAdmission { iosInputAdmitted = connected } else { hostInputBlocked = !connected }
+            let effective = connected && accessMode == .control && !privacyCurtainEngaged && !(screenConfig?.inputUnavailable ?? false)
+            guard lastReportedInputConnected != effective else { return nil }
+            lastReportedInputConnected = effective; return effective
         }
     }
 
-    private func readyLocked() -> Bool { open && accessMode == .control && !privacyCurtainEngaged && !(screenConfig?.inputUnavailable ?? false) && (!requiresIosBinaryAdmission || iosInputAdmitted) }
+    private func readyLocked() -> Bool { open && !hostInputBlocked && accessMode == .control && !privacyCurtainEngaged && !(screenConfig?.inputUnavailable ?? false) && (!requiresIosBinaryAdmission || iosInputAdmitted) }
     private func recomputeLocked() -> Bool? { let r = readyLocked(); guard lastReportedInputConnected != r else { return nil }; lastReportedInputConnected = r; return r }
 
     func send(_ command: DeviceInputCommand, nextOrientation: String?) async throws -> Bool {
@@ -437,7 +477,10 @@ final class DeviceHubActiveSession: @unchecked Sendable {
         guard ready else { return false }
         #if canImport(GoatClientCore)
         if encoding == .unifiedJsonText, let pen = channel as? PenDeviceHubSocketChannel {
-            let mapPt: (DeviceNormalizedPoint) -> DeviceNormalizedPoint = { screen?.rawPoint($0, platform: self.platform) ?? DeviceNormalizedPoint(x: min(1, max(0, $0.x)), y: min(1, max(0, $0.y))) }
+            let mapPt: (DeviceNormalizedPoint) -> DeviceNormalizedPoint? = { pt in
+                guard pt.x.isFinite, pt.y.isFinite else { return nil }
+                return screen?.rawPoint(pt, platform: self.platform) ?? DeviceNormalizedPoint(x: min(1, max(0, pt.x)), y: min(1, max(0, pt.y)))
+            }
             for input in DeviceHubStreamCodec.toFfiInput(command, platform: platform, mapPt: mapPt, nextOrientation: nextOrientation, phoneRelayOnly: false) { try pen.sendCanonicalInput(input) }
             return true
         }
@@ -489,7 +532,15 @@ final class PenDeviceHubSocketChannel: DeviceHubSocketChannel, DeviceStreamListe
         if let h = lock.withLock({ closed ? nil : session }) { try? h.setAccessMode(mode: mode == .off ? .off : mode == .viewOnly ? .viewOnly : .control) }
     }
     func setPrivacyCurtain(_ reason: RustLiveViewCurtainReason?) {
-        if let h = lock.withLock({ closed ? nil : session }) { try? h.setPrivacyCurtain(curtain: reason != nil ? .engaged(reason: .secureField) : .clear) }
+        let state: FfiPrivacyCurtainState = reason.map { r in
+            let ffi: FfiPrivacyCurtainReason = switch r {
+            case .awaitingVerification: .awaitingVerification; case .secureField: .secureField; case .screenLocked: .screenLocked
+            case .privateWindow: .privateWindow; case .appNotApproved: .appNotApproved; case .permissionMissing: .permissionMissing
+            case .accessOff: .accessOff; case .unknown: .unknown
+            }
+            return .engaged(reason: ffi)
+        } ?? .clear
+        if let h = lock.withLock({ closed ? nil : session }) { try? h.setPrivacyCurtain(curtain: state) }
     }
     func sendCanonicalInput(_ input: FfiDeviceStreamInput) throws {
         guard let h = lock.withLock({ closed ? nil : session }) else { throw DevicePreviewError.transport("Device hub stream is closed.") }
@@ -500,7 +551,10 @@ final class PenDeviceHubSocketChannel: DeviceHubSocketChannel, DeviceStreamListe
         lock.withLock { () -> CheckedContinuation<Void, any Error>? in guard !closed else { return nil }; isOpen = true; defer { openContinuation = nil }; return openContinuation }?.resume(returning: ())
         streamPair.continuation.yield(.opened)
     }
-    func onImageFrame(frame: FfiDeviceStreamBinaryFrame) throws { streamPair.continuation.yield(.decodedFrame(width: Int(frame.width), height: Int(frame.height), data: frame.data)) }
+    func onImageFrame(frame: FfiDeviceStreamBinaryFrame) throws {
+        guard frame.format != .h264 else { return }
+        streamPair.continuation.yield(.decodedFrame(width: Int(frame.width), height: Int(frame.height), data: frame.data))
+    }
     func onControlEvent(eventJson: String) throws { streamPair.continuation.yield(.text(eventJson)) }
     func onInputReady(ready: Bool) throws { streamPair.continuation.yield(.text(#"{"type":"input","connected":\#(ready)}"#)) }
     func onClose(event: PenCloseEvent) throws {
