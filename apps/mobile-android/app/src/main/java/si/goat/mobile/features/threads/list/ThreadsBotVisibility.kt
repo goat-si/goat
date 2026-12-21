@@ -46,12 +46,13 @@ internal object ThreadsBotVisibility {
         val keys = HashSet<String>(bots.size * 2)
         for (bot in bots) {
             val raw = bot.sessionThreadId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val parsed = HostScopedThreadId.parse(raw, bot.rosterEnvironmentId.orEmpty())
-            if (parsed.threadId.isNotEmpty()) {
+            val envHint = bot.rosterEnvironmentId?.trim().orEmpty()
+            val parsed = HostScopedThreadId.parse(raw, envHint)
+            if (parsed.threadId.isEmpty()) continue
+            if (parsed.environmentId.isNotEmpty()) {
+                keys.add(HostScopedThreadId.format(parsed.environmentId, parsed.threadId))
+            } else {
                 keys.add(parsed.threadId)
-                if (parsed.environmentId.isNotEmpty()) {
-                    keys.add(HostScopedThreadId.format(parsed.environmentId, parsed.threadId))
-                }
             }
         }
         return keys
@@ -202,8 +203,13 @@ internal object ThreadsBotVisibility {
         return threads.filter { thread ->
             if (thread.isArchived) return@filter false
             val meta = metaMap[thread.id]
+            if (meta?.launchedByKind == "promotion") return@filter false
             val isCoding = meta?.botWorkKind == "coding" || meta?.isCodingBotWork == true
-            val isActivelyRunning = meta?.hasActiveRun == true || thread.isRunning
+            val isActivelyRunning = if (meta != null && meta.hasParsedPromptTimestamp) {
+                meta.hasActiveRun
+            } else {
+                meta?.hasActiveRun == true || thread.isRunning
+            }
             isCoding &&
                 isActivelyRunning &&
                 threadMatchesMachine(thread, selectedMachineId, hostLabelsById) &&

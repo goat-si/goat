@@ -464,6 +464,7 @@ fun ThreadsScreen(
                 )
             } else {
                 val listState = rememberLazyListState()
+                val botsFoldExpanded = (state.listItems.firstOrNull() as? ThreadListV2Entry.BotsFoldHeader)?.expanded == true
                 val listScopeKey = remember(
                     state.selectedMachineId,
                     state.selectedProjectKey,
@@ -471,6 +472,7 @@ fun ThreadsScreen(
                     state.workingShelfExpanded,
                     state.snoozedShelfExpanded,
                     state.settledShelfExpanded,
+                    botsFoldExpanded,
                 ) {
                     listOf(
                         state.selectedMachineId,
@@ -479,6 +481,7 @@ fun ThreadsScreen(
                         state.workingShelfExpanded,
                         state.snoozedShelfExpanded,
                         state.settledShelfExpanded,
+                        botsFoldExpanded,
                     )
                 }
 

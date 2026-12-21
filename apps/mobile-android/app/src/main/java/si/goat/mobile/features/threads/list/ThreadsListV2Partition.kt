@@ -72,12 +72,20 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             hostLabelsById = input.hostLabelsById,
         )
     }
+    val excludedIds = if (runningBotCoding.isEmpty()) {
+        hiddenBotIds
+    } else {
+        HashSet<String>(hiddenBotIds.size + runningBotCoding.size).apply {
+            addAll(hiddenBotIds)
+            runningBotCoding.forEach { add(it.id) }
+        }
+    }
 
     val scopedAll = if (input.isDisjointScope) {
         emptyList()
     } else {
         input.threads.filter { thread ->
-            (searching || thread.id !in hiddenBotIds) &&
+            (searching || thread.id !in excludedIds) &&
                 isListable(thread, metaMap[thread.id], searching) &&
                 threadMatchesMachine(thread, input.selectedMachineId, input.hostLabelsById) &&
                 threadMatchesProject(thread, input.selectedProjectKey)

@@ -57,15 +57,25 @@ interface RustWave2BotSessionAdapter {
                 "bots_changed",
                 "bots_reset",
                 "bot_profiles",
+                "list_bots_result",
                 "phone_hello",
                 "cards_reset",
                 "cards_caught_up",
+                "card_removed",
+                "thread_reset",
+                "thread_event",
+                "thread_event_batch",
+                "request.opened",
+                "request_opened",
+                "request.resolved",
+                "request_resolved",
+                "error",
                 -> true
                 "card_changed",
                 "cards_changed",
-                "card_removed",
-                -> rawFrameJson.contains("\"botSession\":true") ||
+                -> rawFrameJson.contains("\"botSession\"") ||
                     rawFrameJson.contains("\"botId\"") ||
+                    rawFrameJson.contains("\"bot_id\"") ||
                     rawFrameJson.contains("\"botWorkKind\"") ||
                     rawFrameJson.contains("goat-bot-session:") ||
                     rawFrameJson.contains("channel-bot:") ||

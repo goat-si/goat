@@ -165,6 +165,7 @@ internal object UniFFIPenSocketProxy {
         private val pendingCards = ConcurrentLinkedQueue<PendingCardFrame>()
         private val cardSeq = AtomicLong(0L)
         private val localResetEpoch = AtomicLong(0L)
+        private val appliedResetEpoch = AtomicLong(0L)
         private val cardDrainScheduled = AtomicBoolean(false)
 
         fun onOpen(socketId: String, path: String) {
@@ -212,7 +213,7 @@ internal object UniFFIPenSocketProxy {
             if (topType == "cards_reset") {
                 val isLocalReset = !hasTopLevelMachineKey(text)
                 if (isLocalReset) {
-                    localResetEpoch.incrementAndGet()
+                    val resetEpoch = localResetEpoch.incrementAndGet()
                     dispatchOffJnaThread(callbackExecutor, bulk = false) {
                         if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
                         handleFrame(
@@ -225,12 +226,23 @@ internal object UniFFIPenSocketProxy {
                             onSendRaw = onSendRaw,
                             onInboundFrame = onInboundFrame,
                         )
+                        appliedResetEpoch.updateAndGet { current -> maxOf(current, resetEpoch) }
+                        if (!pendingCards.isEmpty()) {
+                            scheduleCardBatchDrain()
+                        }
                     }
                 } else {
                     val barrierSeq = cardSeq.get()
+                    val enqueuedResetEpoch = localResetEpoch.get()
                     dispatchOffJnaThread(callbackExecutor, bulk = true) {
                         if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
-                        drainPendingCards(upToSeq = barrierSeq, flushAll = true)
+                        if (enqueuedResetEpoch < localResetEpoch.get()) return@dispatchOffJnaThread
+                        drainPendingCards(
+                            upToSeq = barrierSeq,
+                            flushAll = true,
+                            targetResetEpoch = enqueuedResetEpoch,
+                        )
+                        if (enqueuedResetEpoch < localResetEpoch.get()) return@dispatchOffJnaThread
                         handleFrame(
                             environmentId = environmentId,
                             socketId = socketId,
@@ -263,9 +275,16 @@ internal object UniFFIPenSocketProxy {
             }
             if (topType in CARD_BARRIER_BULK_TYPES) {
                 val barrierSeq = cardSeq.get()
+                val enqueuedResetEpoch = localResetEpoch.get()
                 dispatchOffJnaThread(callbackExecutor, bulk = true) {
                     if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
-                    drainPendingCards(upToSeq = barrierSeq, flushAll = true)
+                    if (enqueuedResetEpoch < localResetEpoch.get()) return@dispatchOffJnaThread
+                    drainPendingCards(
+                        upToSeq = barrierSeq,
+                        flushAll = true,
+                        targetResetEpoch = enqueuedResetEpoch,
+                    )
+                    if (enqueuedResetEpoch < localResetEpoch.get()) return@dispatchOffJnaThread
                     handleFrame(
                         environmentId = environmentId,
                         socketId = socketId,
@@ -302,18 +321,24 @@ internal object UniFFIPenSocketProxy {
                     drainPendingCards(upToSeq = Long.MAX_VALUE, flushAll = false)
                 } finally {
                     cardDrainScheduled.set(false)
-                    if (!pendingCards.isEmpty()) {
+                    val nextHead = pendingCards.peek()
+                    if (nextHead != null && nextHead.resetEpoch <= appliedResetEpoch.get()) {
                         scheduleCardBatchDrain()
                     }
                 }
             }
         }
 
-        private fun drainPendingCards(upToSeq: Long, flushAll: Boolean) {
+        private fun drainPendingCards(
+            upToSeq: Long,
+            flushAll: Boolean,
+            targetResetEpoch: Long? = null,
+        ) {
             var remainingBudget = if (flushAll) Int.MAX_VALUE else MAX_CARD_COALESCE_BATCH
             val batchCards = ArrayList<String>(64)
             var batchSocketId: String? = null
             var batchSubId: String? = null
+            var batchResetEpoch = -1L
             var singleRawFallback: String? = null
 
             fun flushBatch() {
@@ -321,10 +346,12 @@ internal object UniFFIPenSocketProxy {
                 if (batchCards.isEmpty()) {
                     batchSocketId = null
                     batchSubId = null
+                    batchResetEpoch = -1L
                     singleRawFallback = null
                     return
                 }
-                if (sid.isBlank() || !closedSockets.contains(sid)) {
+                val stillCurrentEpoch = batchResetEpoch >= localResetEpoch.get()
+                if (stillCurrentEpoch && (sid.isBlank() || !closedSockets.contains(sid))) {
                     val (payload, typeTag) = if (batchCards.size == 1 && singleRawFallback != null) {
                         singleRawFallback!! to "card_changed"
                     } else {
@@ -344,12 +371,16 @@ internal object UniFFIPenSocketProxy {
                 batchCards.clear()
                 batchSocketId = null
                 batchSubId = null
+                batchResetEpoch = -1L
                 singleRawFallback = null
             }
 
             while (remainingBudget > 0) {
                 val head = pendingCards.peek() ?: break
                 if (head.seq > upToSeq) break
+                val currentAppliedReset = appliedResetEpoch.get()
+                if (head.resetEpoch > currentAppliedReset) break
+                if (targetResetEpoch != null && head.resetEpoch > targetResetEpoch) break
                 val item = pendingCards.poll() ?: break
                 if (item.resetEpoch < localResetEpoch.get()) continue
                 if (item.socketId.isNotBlank() && closedSockets.contains(item.socketId)) continue
@@ -357,23 +388,28 @@ internal object UniFFIPenSocketProxy {
                 val parts = extractCardChangedParts(item.rawJson)
                 if (parts == null) {
                     flushBatch()
-                    handleFrame(
-                        environmentId = environmentId,
-                        socketId = item.socketId,
-                        epoch = attachmentEpoch.get(),
-                        text = item.rawJson,
-                        preScannedTopType = "card_changed",
-                        onIngest = onIngest,
-                        onSendRaw = onSendRaw,
-                        onInboundFrame = onInboundFrame,
-                    )
+                    if (item.resetEpoch >= localResetEpoch.get()) {
+                        handleFrame(
+                            environmentId = environmentId,
+                            socketId = item.socketId,
+                            epoch = attachmentEpoch.get(),
+                            text = item.rawJson,
+                            preScannedTopType = "card_changed",
+                            onIngest = onIngest,
+                            onSendRaw = onSendRaw,
+                            onInboundFrame = onInboundFrame,
+                        )
+                    }
                     continue
                 }
-                val sameGroup = batchSocketId == item.socketId && batchSubId == parts.subId
+                val sameGroup = batchSocketId == item.socketId &&
+                    batchSubId == parts.subId &&
+                    batchResetEpoch == item.resetEpoch
                 if (!sameGroup || batchCards.size >= MAX_CARD_COALESCE_BATCH) {
                     flushBatch()
                     batchSocketId = item.socketId
                     batchSubId = parts.subId
+                    batchResetEpoch = item.resetEpoch
                     singleRawFallback = item.rawJson
                 } else {
                     singleRawFallback = null

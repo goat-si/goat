@@ -351,7 +351,8 @@ class Beta12FastSyncAndParityTest {
         val store = InMemorySecretStore()
         seedHost(store, "env-mbp", "jun's MacBook Pro")
 
-        // Session 1: initial connect -> no cursor yet -> projectPage sent -> cards_caught_up persists cursor.
+        // Session 1: initial connect -> no cursor yet -> projectPage sent -> receives full wire cards
+        // (including a UUID botSession=true card) -> cards_caught_up persists lossless baseline + cursor.
         val bridge1 = FakeNativeClientBridge()
         val client1 = LiveGoatCoreClient(
             penChannel = PenChannel.RELEASE,
@@ -378,6 +379,16 @@ class Beta12FastSyncAndParityTest {
         assertNull("Cold install with no baseline must not send after cursor", initialSub.cursor)
         assertTrue("Initial subscribe_cards must include projectPage", initialSub.paramsJson.orEmpty().contains("projectPage"))
 
+        bridge1.emitInboundFrame(
+            "env-mbp",
+            sock1,
+            """{"type":"card_changed","subId":"sub-1","card":{"id":"thr-existing-1","title":"Existing Thread","status":"idle","settledAt":"2026-12-21T00:00:00Z","updatedAt":"2026-12-21T00:00:00Z"}}""",
+        )
+        bridge1.emitInboundFrame(
+            "env-mbp",
+            sock1,
+            """{"type":"card_changed","subId":"sub-1","card":{"id":"thr-uuid-bot","title":"UUID Bot","botSession":true,"status":"needs_you","updatedAt":"2026-12-21T00:01:00Z"}}""",
+        )
         val savedCursorJson = """{"local":{"seq":9598}}"""
         bridge1.emitInboundFrame(
             "env-mbp",
@@ -386,22 +397,9 @@ class Beta12FastSyncAndParityTest {
         )
         runCurrent()
 
-        // Session 2 (cold restart with cached shell cards): MUST restore persisted cursor and send `after` WITHOUT `projectPage`!
-        val bridge2 = FakeNativeClientBridge().apply {
-            shellCards.add(
-                NativeShellCardRecord(
-                    environmentId = "env-mbp",
-                    threadId = "thr-existing-1",
-                    title = "Existing Thread",
-                    subtitle = "done",
-                    projectId = "proj-1",
-                    status = "ready",
-                    owned = true,
-                    unreadCount = 0,
-                    sortTsMs = 9_000L,
-                ),
-            )
-        }
+        // Session 2 (cold restart): MUST restore lossless baseline (including botSession & settled metadata!)
+        // and send persisted `after` WITHOUT `projectPage`!
+        val bridge2 = FakeNativeClientBridge()
         val client2 = LiveGoatCoreClient(
             penChannel = PenChannel.RELEASE,
             bridge = bridge2,
@@ -424,20 +422,48 @@ class Beta12FastSyncAndParityTest {
         runCurrent()
 
         val resumedSub = bridge2.sentSubscriptions.first { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
-        assertNotNull("Cold restart with cached shell baseline must send persisted after cursor", resumedSub.cursor)
+        assertNotNull("Cold restart with matched lossless baseline must send persisted after cursor", resumedSub.cursor)
         assertEquals(9598, JSONObject(resumedSub.cursor!!).getJSONObject("local").getInt("seq"))
         assertFalse(
             "subscribe_cards with after cursor MUST NOT include projectPage",
             resumedSub.paramsJson.orEmpty().contains("projectPage"),
         )
+        val restoredBotMeta = client2.threadsListMetadata.value["env-mbp::thr-uuid-bot"]
+        assertTrue("Cold restart baseline must preserve botSession metadata losslessly", restoredBotMeta?.isBotSession == true)
+        val restoredSettledMeta = client2.threadsListMetadata.value["env-mbp::thr-existing-1"]
+        assertTrue("Cold restart baseline must preserve settled metadata losslessly", restoredSettledMeta?.isSettled == true)
 
-        // Now host sends local cards_reset -> persisted cursor MUST clear so next cold restart starts fresh!
-        bridge2.emitInboundFrame("env-mbp", sock2, """{"type":"cards_reset","subId":"sub-2"}""")
+        // Partial projectPage (`remaining > 0`) MUST suppress cursor persistence so remaining pages stay reachable.
+        bridge2.emitInboundFrame(
+            "env-mbp",
+            sock2,
+            """{"type":"card_page","subId":"sub-2","pages":[{"projectId":"p1","before":"c-1","totalCount":500,"remaining":480}]}""",
+        )
+        bridge2.emitInboundFrame(
+            "env-mbp",
+            sock2,
+            """{"type":"cards_caught_up","subId":"sub-2","cursor":{"local":{"seq":9600}}}""",
+        )
+        runCurrent()
+        assertNull("Partial page snapshot must clear resumable cursor", client2.runtime.frames.cardsCursorFor("env-mbp"))
+
+        // Restore non-partial cursor then verify local cards_reset clears persisted baseline cleanly.
+        bridge2.emitInboundFrame("env-mbp", sock2, """{"type":"cards_reset","subId":"sub-3"}""")
+        bridge2.emitInboundFrame(
+            "env-mbp",
+            sock2,
+            """{"type":"card_changed","subId":"sub-3","card":{"id":"thr-post-reset","title":"Post Reset","status":"idle","updatedAt":"2026-12-21T00:05:00Z"}}""",
+        )
+        bridge2.emitInboundFrame(
+            "env-mbp",
+            sock2,
+            """{"type":"cards_caught_up","subId":"sub-3","cursor":{"local":{"seq":9700}}}""",
+        )
+        runCurrent()
+        bridge2.emitInboundFrame("env-mbp", sock2, """{"type":"cards_reset","subId":"sub-4"}""")
         runCurrent()
 
-        val bridge3 = FakeNativeClientBridge().apply {
-            shellCards.addAll(bridge2.shellCards)
-        }
+        val bridge3 = FakeNativeClientBridge()
         LiveGoatCoreClient(
             penChannel = PenChannel.RELEASE,
             bridge = bridge3,
@@ -463,6 +489,133 @@ class Beta12FastSyncAndParityTest {
         assertTrue("Fresh subscribe_cards after cards_reset must restore projectPage", afterResetSub.paramsJson.orEmpty().contains("projectPage"))
         assertNotNull(client1)
         assertNotNull(client2)
+    }
+
+    @Test
+    fun midBurstLocalCardsResetDropsStaleBulkBarriersAndNeverWipesPostResetCards() {
+        val workerPool = Executors.newFixedThreadPool(2)
+        try {
+            val serialExecutor = UniFFIPenSocketProxy.PerKeySerializingExecutor(workerPool)
+            val ingestedFrames = CopyOnWriteArrayList<String>()
+            val firstCardStarted = CountDownLatch(1)
+            val allowContinue = CountDownLatch(1)
+            val postCaughtUp = CountDownLatch(1)
+
+            val dispatcher = UniFFIPenSocketProxy.Dispatcher(
+                environmentId = "env-reset",
+                callbackExecutor = serialExecutor,
+                onAttach = { _, _ -> 1L },
+                onIngest = { _, _, text, _ ->
+                    if (text.contains("thr-stale-0")) {
+                        firstCardStarted.countDown()
+                        allowContinue.await(5, TimeUnit.SECONDS)
+                    }
+                    ingestedFrames.add(text)
+                    if (text.contains("\"seq\":200")) {
+                        postCaughtUp.countDown()
+                    }
+                },
+                onSendRaw = { _, _ -> },
+                onClosed = { _, _, _, _, _, _ -> },
+                onInboundFrame = { _, _ -> },
+            )
+
+            dispatcher.onOpen("sock-r1", "DIRECT")
+            // Stale pre-reset card starts draining on worker; queue stale bulk barriers + local cards_reset + post-reset frames.
+            dispatcher.onTextFrame("sock-r1", """{"type":"card_changed","subId":"s1","card":{"id":"thr-stale-0","title":"Stale0"}}""")
+            assertTrue(firstCardStarted.await(5, TimeUnit.SECONDS))
+            dispatcher.onTextFrame("sock-r1", """{"type":"card_changed","subId":"s1","card":{"id":"thr-stale-1","title":"Stale1"}}""")
+            dispatcher.onTextFrame("sock-r1", """{"type":"card_removed","subId":"s1","threadId":"thr-post-1"}""")
+            dispatcher.onTextFrame("sock-r1", """{"type":"cards_caught_up","subId":"s1","cursor":{"local":{"seq":100}}}""")
+            // Local cards_reset arrives, followed by post-reset card and post-reset caught_up:
+            dispatcher.onTextFrame("sock-r1", """{"type":"cards_reset","subId":"s2"}""")
+            dispatcher.onTextFrame("sock-r1", """{"type":"card_changed","subId":"s2","card":{"id":"thr-post-1","title":"Post1"}}""")
+            dispatcher.onTextFrame("sock-r1", """{"type":"cards_caught_up","subId":"s2","cursor":{"local":{"seq":200}}}""")
+            allowContinue.countDown()
+
+            assertTrue("Post-reset cards_caught_up must complete", postCaughtUp.await(10, TimeUnit.SECONDS))
+
+            val resetIdx = ingestedFrames.indexOfFirst { it.contains("\"cards_reset\"") }
+            val postCardIdx = ingestedFrames.indexOfFirst { it.contains("thr-post-1") && !it.contains("card_removed") }
+            val staleRemovedIdx = ingestedFrames.indexOfFirst { it.contains("card_removed") }
+            val staleCaughtUpIdx = ingestedFrames.indexOfFirst { it.contains("\"seq\":100") }
+
+            assertTrue("Local cards_reset must run", resetIdx >= 0)
+            assertTrue("Post-reset card must run strictly AFTER cards_reset (reset=$resetIdx, post=$postCardIdx)", postCardIdx > resetIdx)
+            assertEquals("Stale pre-reset card_removed must be dropped after local cards_reset", -1, staleRemovedIdx)
+            assertEquals("Stale pre-reset cards_caught_up must be dropped after local cards_reset", -1, staleCaughtUpIdx)
+        } finally {
+            workerPool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun retryBotRosterInPlaceOnConnectedHostAcceptsBotChangedUnderNewSubIdWithoutCardsReset() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val store = InMemorySecretStore()
+        seedHost(store, "env-mbp", "jun's MacBook Pro")
+        val bridge = FakeNativeClientBridge()
+
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = mainDispatcher,
+            applicationContext = ctx,
+            clockMs = { 10_000L },
+        )
+        runCurrent()
+        val sock = bridge.openedManagedSockets.last().second.socketId
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = "env-mbp",
+                socketId = sock,
+                attachmentEpoch = 1L,
+                connected = true,
+            ),
+        )
+        runCurrent()
+
+        // First sub binds botRoster to sub-old and fails/errors.
+        bridge.emitInboundFrame("env-mbp", sock, """{"type":"cards_reset","subId":"sub-old"}""")
+        bridge.emitInboundFrame("env-mbp", sock, """{"type":"error","subId":"sub-old","code":"timeout","message":"slow"}""")
+        runCurrent()
+        assertEquals(BotRosterPhase.FAILED, client.botRoster.value.phase)
+
+        val topicsBeforeRetry = bridge.sentSubscriptions.count { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS }
+        val result = client.retryBotRoster()
+        runCurrent()
+        assertEquals(si.goat.mobile.core.auth.CoreActionResult.Accepted, result)
+        assertEquals(
+            "In-place retry must NOT replay unrelated host topics like subscribe_projects",
+            topicsBeforeRetry,
+            bridge.sentSubscriptions.count { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS },
+        )
+
+        // Host responds on a new subId WITHOUT cards_reset (valid after cursor / delta path):
+        bridge.emitInboundFrame(
+            "env-mbp",
+            sock,
+            """{"type":"bot_changed","subId":"sub-new","bot":{"botId":"main","role":"main","name":"GOAT","sessionThreadId":"thr_main"}}""",
+        )
+        bridge.emitInboundFrame("env-mbp", sock, """{"type":"cards_caught_up","subId":"sub-new","cursor":{"local":{"seq":42}}}""")
+        runCurrent()
+        assertEquals(BotRosterPhase.READY, client.botRoster.value.phase)
+        assertEquals(1, client.botRoster.value.entries.size)
+        assertEquals("GOAT", client.botRoster.value.entries.single().name)
+    }
+
+    @Test
+    fun botSessionFrameFilterPreservesApprovalsThreadEventsErrorsAndCardRemoved() {
+        assertTrue(RustWave2BotSessionAdapter.shouldForwardFrameToBotSession("""{"type":"list_bots_result","bots":[]}"""))
+        assertTrue(RustWave2BotSessionAdapter.shouldForwardFrameToBotSession("""{"type":"thread_event","threadId":"thr_1"}"""))
+        assertTrue(RustWave2BotSessionAdapter.shouldForwardFrameToBotSession("""{"type":"request.opened","requestId":"r1"}"""))
+        assertTrue(RustWave2BotSessionAdapter.shouldForwardFrameToBotSession("""{"type":"error","subId":"s1"}"""))
+        assertTrue(RustWave2BotSessionAdapter.shouldForwardFrameToBotSession("""{"type":"card_removed","subId":"s1","threadId":"thr_uuid"}"""))
+        assertTrue(RustWave2BotSessionAdapter.shouldForwardFrameToBotSession("""{"type":"card_changed","card":{"id":"t1","botSession": true}}"""))
+        assertTrue(RustWave2BotSessionAdapter.shouldForwardFrameToBotSession("""{"type":"card_changed","card":{"id":"t1","bot_id":"b1"}}"""))
+        assertFalse(RustWave2BotSessionAdapter.shouldForwardFrameToBotSession("""{"type":"card_changed","card":{"id":"thr_user","title":"Regular"}}"""))
     }
 
     // ---- 4. Threads Tab Bot-Thread Exclusion & Collapsible `> Bots · N running` Fold ----
@@ -515,6 +668,9 @@ class Beta12FastSyncAndParityTest {
         val (knownRosterSession, knownRosterSessionMeta) = parseCard(
             """{"id":"thr_known_roster_session","title":"Roster Session UUID","status":"needs_you","updatedAt":"2026-12-21T00:15:00Z"}""",
         )
+        val (promotedCoding, promotedCodingMeta) = parseCard(
+            """{"id":"thr_promoted_coding","title":"Promoted Bot Task","botWorkKind":"coding","status":"running","activeRunId":"run-prom","launchedBy":{"kind":"promotion","threadId":"thr_bot_coding_1"},"updatedAt":"2026-12-21T00:16:00Z"}""",
+        )
 
         val allPairs = listOf(
             regularPriority to regularPriorityMeta,
@@ -527,6 +683,7 @@ class Beta12FastSyncAndParityTest {
             botCodingChild to botCodingChildMeta,
             botGeneralWork to botGeneralMeta,
             knownRosterSession to knownRosterSessionMeta,
+            promotedCoding to promotedCodingMeta,
         )
 
         val partition = buildThreadListV2Partition(
@@ -556,6 +713,7 @@ class Beta12FastSyncAndParityTest {
 
         assertTrue("User Priority thread must stay visible", regularPriority.id in regularRowIds)
         assertTrue("User Active thread must stay visible", regularActive.id in regularRowIds)
+        assertTrue("Promoted coding-bot thread stays in main list (never duplicated in Bots fold)", promotedCoding.id in regularRowIds)
         assertFalse("goat-bot-session must NEVER appear in Priority/Threads", botPrefixSession.id in regularRowIds)
         assertFalse("channel-bot must NEVER appear in Priority/Threads", channelBot.id in regularRowIds)
         assertFalse("channel-member-bot must NEVER appear in Settled/Threads", memberBot.id in regularRowIds)

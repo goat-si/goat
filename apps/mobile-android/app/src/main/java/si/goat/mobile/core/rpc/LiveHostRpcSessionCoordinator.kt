@@ -350,6 +350,11 @@ internal class LiveHostRpcSessionCoordinator(
         desiredByEnv[environmentId]?.get(scopeId)?.bridgeSubscriptionId = subscriptionId
     }
 
+    fun subscriptionIdForScope(environmentId: String, scopeId: String): String? = synchronized(lock) {
+        val sub = desiredByEnv[environmentId]?.get(scopeId) ?: return@synchronized null
+        sub.bridgeSubscriptionId?.takeIf { it.isNotBlank() } ?: sub.ffiSubscriptionId?.takeIf { it.isNotBlank() }
+    }
+
     fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String?) = synchronized(lock) {
         val sub = desiredByEnv[environmentId]?.get(scopeId) ?: return@synchronized
         val normalized = cursor?.takeIf { it.isNotBlank() }

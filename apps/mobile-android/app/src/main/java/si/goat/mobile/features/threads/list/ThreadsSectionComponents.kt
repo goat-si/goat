@@ -64,6 +64,7 @@ internal fun ThreadListV2BotsFoldHeader(
     val colors = GoatTheme.colors
     val label = stringResource(R.string.threads_bots_running, entry.count)
     val a11y = stringResource(R.string.threads_bots_running_a11y, entry.count)
+    val stateDesc = stringResource(if (entry.expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -71,7 +72,7 @@ internal fun ThreadListV2BotsFoldHeader(
             .clickable(role = Role.Button, onClick = onToggle)
             .semantics(mergeDescendants = true) {
                 contentDescription = a11y
-                stateDescription = if (entry.expanded) "Expanded" else "Collapsed"
+                stateDescription = stateDesc
             }
             .padding(horizontal = 20.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -139,7 +140,7 @@ internal fun ThreadListV2BotsFoldRow(
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = entry.thread.title.ifBlank { "Untitled thread" },
+                text = entry.thread.title.ifBlank { stringResource(R.string.threads_untitled) },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foreground,
                 maxLines = 1,

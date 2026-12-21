@@ -98,4 +98,5 @@
     <string name="threads_priority_actions">Priority actions</string>
     <string name="threads_priority_mark_all_read">Mark all as read</string>
     <string name="threads_priority_clear_read">Clear read threads</string>
+    <string name="threads_untitled">Untitled thread</string>
 </resources>

@@ -98,4 +98,5 @@
     <string name="threads_priority_actions">우선순위 작업</string>
     <string name="threads_priority_mark_all_read">모두 읽음으로 표시</string>
     <string name="threads_priority_clear_read">읽은 스레드 지우기</string>
+    <string name="threads_untitled">제목 없는 스레드</string>
 </resources>

@@ -66,7 +66,8 @@ class UniFFINativeClientBridge private constructor(
     private val wakeCallbackExecutor: Executor = UniFFIPenSocketProxy.PerKeySerializingExecutor(callbackPool)
     private val socketCallbackExecutors = ConcurrentHashMap<String, UniFFIPenSocketProxy.PerKeySerializingExecutor>()
     private val attachmentEpochsBySocket = ConcurrentHashMap<Pair<String, String>, Long>()
-    private val offeredZstdSockets = ConcurrentHashMap.newKeySet<String>()
+    private val zstdOfferLock = Any()
+    private val offeredZstdSockets = HashSet<String>()
 
     internal fun recordAttachmentEpoch(environmentId: String, socketId: String, epoch: Long) {
         if (environmentId.isBlank() || socketId.isBlank() || epoch <= 0L) return
@@ -231,12 +232,12 @@ class UniFFINativeClientBridge private constructor(
             invokeInstance(handle, "onSocketClosed", environmentId, socketId, effectiveEpoch, closeCode?.toUShort(), reason, nowMs)
         } finally {
             attachmentEpochsBySocket.remove(environmentId to socketId)
-            offeredZstdSockets.remove(socketId)
+            synchronized(zstdOfferLock) { offeredZstdSockets.remove(socketId) }
         }
     }
 
     override fun closePenSocket(socketId: String, code: Int, reason: String) {
-        offeredZstdSockets.remove(socketId)
+        synchronized(zstdOfferLock) { offeredZstdSockets.remove(socketId) }
         runCatching { invokeInstance(penTransport, "closeSocket", socketId, code.toUShort(), reason) }
     }
 
@@ -246,20 +247,21 @@ class UniFFINativeClientBridge private constructor(
         includeSchemaBinary: Boolean,
     ): Boolean {
         if (socketId.isBlank() || reqId.isBlank()) return false
-        if (!offeredZstdSockets.add(socketId)) return true
-        return runCatching {
-            val offered = DirectNativeClientListenersUniFfi.offerClientWsZstd(
-                penTransport = penTransport,
-                socketId = socketId,
-                reqId = reqId,
-                includeSchemaBinary = includeSchemaBinary,
-            )
-            if (!offered) offeredZstdSockets.remove(socketId)
-            offered
-        }.onFailure { err ->
-            offeredZstdSockets.remove(socketId)
-            GoatCoreLog.w("client_ws.zstd/1 offer unavailable socketId=$socketId: ${err.message}")
-        }.getOrDefault(false)
+        synchronized(zstdOfferLock) {
+            if (socketId in offeredZstdSockets) return true
+            val offered = runCatching {
+                DirectNativeClientListenersUniFfi.offerClientWsZstd(
+                    penTransport = penTransport,
+                    socketId = socketId,
+                    reqId = reqId,
+                    includeSchemaBinary = includeSchemaBinary,
+                )
+            }.onFailure { err ->
+                GoatCoreLog.w("client_ws.zstd/1 offer unavailable socketId=$socketId: ${err.message}")
+            }.getOrDefault(false)
+            if (offered) offeredZstdSockets.add(socketId)
+            return offered
+        }
     }
 
     override fun sendRpcRequest(
@@ -430,7 +432,7 @@ class UniFFINativeClientBridge private constructor(
         runCatching { penPairingService?.let { invokeInstance(it, "shutdown") } }
         val report = parseQuiesceReport(invokeInstance(handle, "shutdown", nowMs))
         socketCallbackExecutors.clear()
-        offeredZstdSockets.clear()
+        synchronized(zstdOfferLock) { offeredZstdSockets.clear() }
         callbackPool.shutdown()
         return report
     }
