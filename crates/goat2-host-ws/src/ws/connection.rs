@@ -85,7 +85,7 @@ pub(super) async fn connection(
     // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
     // up from their buffers, never grows this process (lane P3-T).
     let (terminal_tx, mut terminal_rx) =
-        mpsc::channel::<Tagged>(crate::terminal::ws::TERMINAL_FRAMES);
+        mpsc::channel::<TaggedTerminal>(crate::terminal::ws::TERMINAL_FRAMES);
     let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
     // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
     // each answer waits for the client to read the queue down before it is queued.
@@ -760,7 +760,54 @@ pub(super) async fn connection(
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
             // With a binary grant terminal output is S2: taken only while the credit window has room,
             // so a client that stops acknowledging makes the terminal streams wait (P9-1).
-            Some((value, live)) = terminal_rx.recv(), if !held && transport.vt_ready() => { if !retired(&live) && sink.send(transport.outbound_vt(within_frame_cap(value.to_string()))).await.is_err() { break; } }
+            Some((frame, live)) = terminal_rx.recv(), if !held && transport.vt_ready() => {
+                if !retired(&live) {
+                    let msg = match frame {
+                        TerminalOutFrame::Output {
+                            sub_id,
+                            terminal_id,
+                            epoch,
+                            position,
+                            gap,
+                            reset,
+                            data,
+                        } if transport.terminal_ws_binary() => {
+                            match crate::terminal::ws::binary::encode_terminal_output(
+                                &sub_id,
+                                &terminal_id,
+                                epoch,
+                                position,
+                                gap,
+                                reset,
+                                &data,
+                            ) {
+                                Some(bytes) => Message::Binary(bytes.into()),
+                                None => {
+                                    let wire_bytes = crate::terminal::ws::binary::HEADER_LEN
+                                        .saturating_add(sub_id.len())
+                                        .saturating_add(terminal_id.len())
+                                        .saturating_add(data.len());
+                                    let refusal = over_cap_refusal(
+                                        Some("terminal_output"),
+                                        wire_bytes,
+                                        Some(sub_id),
+                                        None,
+                                    );
+                                    Message::Text(
+                                        serde_json::to_string(&refusal)
+                                            .expect("a refusal frame serializes")
+                                            .into(),
+                                    )
+                                }
+                            }
+                        }
+                        other => transport.outbound_vt(within_frame_cap(other.into_json_value().to_string())),
+                    };
+                    if sink.send(msg).await.is_err() {
+                        break;
+                    }
+                }
+            }
             Some((value, live)) = terminal_ctrl_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
             () = async {
                 if let Some(p) = phone.as_mut() {

@@ -147,6 +147,7 @@ const COMPRESSIBLE_FRAME_TYPES: &[&str] = &[
     "fleet_usage",
     "fleet_usage_delta",
     "git_action_progress",
+    "history_backfill",
     "host_status",
     "inbox",
     "item_started",

@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -42,12 +43,119 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatDashedFooterButton
 import si.goat.mobile.designsystem.components.GoatListSectionHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
 private const val LAUNCH_GROUP_INDENT_DP = 16
+
+/**
+ * Collapsible `> Bots · N running` section header rendered above Priority matching RN
+ * `ThreadListBotsFold.tsx:38-58`.
+ */
+@Composable
+internal fun ThreadListV2BotsFoldHeader(
+    entry: ThreadListV2Entry.BotsFoldHeader,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val label = stringResource(R.string.threads_bots_running, entry.count)
+    val a11y = stringResource(R.string.threads_bots_running_a11y, entry.count)
+    val stateDesc = stringResource(if (entry.expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .clickable(role = Role.Button, onClick = onToggle)
+            .semantics(mergeDescendants = true) {
+                contentDescription = a11y
+                stateDescription = stateDesc
+            }
+            .padding(horizontal = 20.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = if (entry.expanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.foregroundMuted,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.foregroundTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (entry.runningThreadKeys.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                entry.runningThreadKeys.take(8).forEach { _ ->
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(colors.statusOnline),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Expanded row inside `> Bots · N running` matching RN `BotsFoldRows` (`ThreadListBotsFold.tsx:64-93`). */
+@Composable
+internal fun ThreadListV2BotsFoldRow(
+    entry: ThreadListV2Entry.BotsFoldRow,
+    onOpenThread: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val subtitle = if (!entry.machineLabel.isNullOrBlank()) {
+        "${entry.botName} · ${entry.machineLabel}"
+    } else {
+        entry.botName
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .clickable(role = Role.Button, onClick = onOpenThread)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(colors.statusOnline),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.thread.title.ifBlank { stringResource(R.string.threads_untitled) },
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 /**
  * Priority section header with count and overflow menu (Mark all as read, Clear read threads)
@@ -68,7 +176,7 @@ internal fun ThreadListV2PriorityHeader(
     var menuExpanded by remember { mutableStateOf(false) }
 
     GoatListSectionHeader(
-        label = "Priority (${entry.count})",
+        label = stringResource(R.string.threads_section_priority_count, entry.count),
         modifier = modifier,
         trailing = if (entry.hasPrioritySeam) {
             {
@@ -79,7 +187,7 @@ internal fun ThreadListV2PriorityHeader(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.MoreHoriz,
-                            contentDescription = "Priority actions",
+                            contentDescription = stringResource(R.string.threads_priority_actions),
                             tint = colors.foregroundMuted,
                             modifier = Modifier.size(18.dp),
                         )
@@ -90,7 +198,7 @@ internal fun ThreadListV2PriorityHeader(
                         containerColor = colors.card,
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Mark all as read", color = colors.foreground) },
+                            text = { Text(stringResource(R.string.threads_priority_mark_all_read), color = colors.foreground) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Outlined.Drafts,
@@ -106,7 +214,7 @@ internal fun ThreadListV2PriorityHeader(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Clear read threads", color = colors.foreground) },
+                            text = { Text(stringResource(R.string.threads_priority_clear_read), color = colors.foreground) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Outlined.Check,
@@ -140,10 +248,15 @@ internal fun ThreadListV2ShelfHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val localizedKind = when (entry.kind) {
+        ThreadListV2ShelfKind.WORKING -> stringResource(R.string.threads_section_working)
+        ThreadListV2ShelfKind.SNOOZED -> stringResource(R.string.threads_section_snoozed)
+        ThreadListV2ShelfKind.SETTLED -> stringResource(R.string.threads_section_settled)
+    }
     val kindName = entry.kind.label.lowercase()
     val noun = if (entry.count == 1) "thread" else "threads"
     GoatListSectionHeader(
-        label = if (entry.expanded) entry.kind.label else "${entry.kind.label} (${entry.count})",
+        label = if (entry.expanded) localizedKind else "$localizedKind (${entry.count})",
         modifier = modifier,
         snoozedTone = entry.kind == ThreadListV2ShelfKind.SNOOZED,
         expanded = entry.expanded,

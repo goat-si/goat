@@ -7,13 +7,16 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeClientBridge
-import si.goat.mobile.features.threads.ThreadDetailSnapshot
-import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.core.ffi.RustThreadBaselineStore
+import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.bots.string
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadRunBoundary
 
 /**
  * Thread page loading, send-first Rust outbox dispatch, and hot-shell cache painting extracted from [LiveGoatCoreClientRuntime] to keep every Kotlin file <= 600 lines.
@@ -37,13 +40,80 @@ internal class LiveGoatCoreClientOutboxSync(
     private val oldestSeqByThread = ConcurrentHashMap<String, Long>()
     private val hasMoreHistoryByThread = ConcurrentHashMap<String, Boolean>()
     private val loadingOlderThreads = ConcurrentHashMap.newKeySet<String>()
+    private val baselineOnlyThreads = ConcurrentHashMap.newKeySet<String>()
 
     /** Diagnostic counter for full `read_page` JSON parses performed by [loadThreadPage]. */
     internal val readPageFullParseCount = AtomicLong(0L)
 
+    @Volatile private var baselineSurfacesOverride: LiveGoatCoreClientSurfaces? = null
+    @Volatile private var cachedDirectBaselineStore: RustThreadBaselineStore? = null
+    @Volatile private var cachedBridgeBaselineSurfaces: LiveGoatCoreClientSurfaces? = null
+
+    internal fun attachBaselineSurfaces(surfaces: LiveGoatCoreClientSurfaces?) {
+        baselineSurfacesOverride = surfaces
+    }
+
+    private fun resolveBridgeBaselineSurfaces(): LiveGoatCoreClientSurfaces? {
+        baselineSurfacesOverride?.let { return it }
+        cachedBridgeBaselineSurfaces?.let { return it }
+        val uniBridge = bridge as? UniFFINativeClientBridge ?: return null
+        val backend = runCatching { uniBridge.conversationCacheBackend }.getOrNull() ?: return null
+        return LiveGoatCoreClientSurfaces().apply {
+            attachRustConversationCacheForTest(backend)
+        }.also { cachedBridgeBaselineSurfaces = it }
+    }
+
+    private fun resolveDirectBaselineStore(): RustThreadBaselineStore? {
+        DirectFleetBoardUsageUniFfi.threadBaselineStoreFactoryOverride?.let { return it(bridge) }
+        return cachedDirectBaselineStore
+            ?: DirectFleetBoardUsageUniFfi.createThreadBaselineStore(bridge)?.also { cachedDirectBaselineStore = it }
+    }
+
+    private fun loadCachedThreadBaseline(environmentId: String, threadId: String): Pair<ParsedThreadPage, String?>? {
+        baselineSurfacesOverride?.let { surfaces ->
+            val record = runCatching { surfaces.loadThreadBaseline(environmentId, threadId, required = true) }.getOrNull()
+                ?: return null
+            val raw = record.baseline.toString(Charsets.UTF_8)
+            if (raw.isBlank()) return null
+            val page = runCatching { LiveGoatCoreClientProjections.parseThreadPage(raw) }.getOrNull() ?: return null
+            return page to raw
+        }
+        resolveDirectBaselineStore()?.let { store ->
+            val (_, raw) = runCatching { store.loadThreadBaselineJson(environmentId, threadId, required = true) }.getOrNull()
+                ?: return null
+            val page = runCatching { LiveGoatCoreClientProjections.parseThreadPage(raw) }.getOrNull() ?: return null
+            return page to raw
+        }
+        val surfaces = resolveBridgeBaselineSurfaces() ?: return null
+        val page = runCatching { surfaces.loadThreadBaselinePage(environmentId, threadId, required = true) }.getOrNull()
+            ?: return null
+        return page to null
+    }
+
+    private fun saveCachedThreadBaseline(
+        environmentId: String,
+        threadId: String,
+        seq: Long,
+        rawPageJson: String,
+    ) {
+        if (environmentId.isBlank() || threadId.isBlank() || seq < 0L || rawPageJson.isBlank()) return
+        baselineSurfacesOverride?.let { surfaces ->
+            runCatching { surfaces.saveThreadBaselineJson(environmentId, threadId, seq, rawPageJson, essential = false) }
+            return
+        }
+        resolveDirectBaselineStore()?.let { store ->
+            runCatching { store.saveThreadBaselineJson(environmentId, threadId, seq, rawPageJson, essential = false) }
+            return
+        }
+        resolveBridgeBaselineSurfaces()?.let { surfaces ->
+            runCatching { surfaces.saveThreadBaselineJson(environmentId, threadId, seq, rawPageJson, essential = false) }
+        }
+    }
+
     fun evictThread(scopedThreadId: String) {
         oldestSeqByThread.remove(scopedThreadId)
         hasMoreHistoryByThread.remove(scopedThreadId)
+        baselineOnlyThreads.remove(scopedThreadId)
     }
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
@@ -126,6 +196,22 @@ internal class LiveGoatCoreClientOutboxSync(
     suspend fun loadThreadPage(scopedThreadId: String) {
         val scoped = resolveScopedThreadId(scopedThreadId)
         val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+        if (threadFlows[scoped.compositeId]?.value?.items.isNullOrEmpty() &&
+            scoped.environmentId.isNotBlank() &&
+            scoped.threadId.isNotBlank()
+        ) {
+            loadCachedThreadBaseline(scoped.environmentId, scoped.threadId)?.let { (cachedPage, cachedRaw) ->
+                if (cachedPage.items.isNotEmpty()) {
+                    applyLoadedThreadPage(
+                        scoped = scoped,
+                        transportEnv = transportEnv,
+                        page = cachedPage,
+                        rawJson = cachedRaw,
+                        fromBaselineCache = true,
+                    )
+                }
+            }
+        }
         val params = JSONObject().apply {
             put("threadId", scoped.threadId)
             put("before", MAX_SAFE_WIRE_INTEGER)
@@ -136,81 +222,117 @@ internal class LiveGoatCoreClientOutboxSync(
         if (res is CoreValueResult.Success) {
             readPageFullParseCount.incrementAndGet()
             val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
-            if (frames.threadModels.current(scoped.compositeId).modelId.isEmpty()) {
-                extractModelLifecycleLines(res.value).forEach { lineObj ->
-                    frames.threadModels.line(scoped.compositeId, lineObj)
-                }
-            }
-            for (item in page.items) {
-                item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
-                item.ask?.let { ask ->
-                    frames.recordThreadRequestTarget(ask.askId, scoped.environmentId, scoped.threadId)
-                    frames.recordAskQuestionId(ask.askId, ask.questionId)
-                }
-                item.attachments.forEach { att ->
-                    frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id)
-                }
-            }
-            if (page.maxSeq > 0L) latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
-            val oldest = page.oldestSeq ?: page.minSeq.takeIf { it > 0L }
-            val prevOldest = oldestLoadedSeqByThread[scoped.compositeId]
-            val hadOlderPages = prevOldest != null && oldest != null && prevOldest < oldest
-            if (oldest != null && oldest > 0L) {
-                oldestSeqByThread[scoped.compositeId] = minOf(oldestSeqByThread[scoped.compositeId] ?: oldest, oldest)
-                oldestLoadedSeqByThread.merge(scoped.compositeId, oldest, ::minOf)
-            } else {
-                oldestSeqByThread.remove(scoped.compositeId)
-            }
-            val pageHasMore = page.hasMore && oldest != null && oldest > 1L
-            hasMoreHistoryByThread[scoped.compositeId] = if (hadOlderPages) (hasMoreHistoryByThread[scoped.compositeId] ?: true) else pageHasMore
-            val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
-                bridge.listOutboxEntries(transportEnv),
-                scoped.environmentId,
-                scoped.threadId,
+            applyLoadedThreadPage(
+                scoped = scoped,
+                transportEnv = transportEnv,
+                page = page,
+                rawJson = res.value,
+                fromBaselineCache = false,
             )
-            val cardRunning = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isRunning == true
-            val nextIsStreaming = if (page.sawRunLifecycle && !page.hasOpenRun) {
-                false
-            } else {
-                page.hasOpenRun || cardRunning
-            }
-            val nowMs = clockMs()
-            val resolvedBoundaries = if (!nextIsStreaming) {
-                page.runBoundaries.map { b ->
-                    if (b.finishedAtEpochMs == null) b.copy(finishedAtEpochMs = nowMs) else b
-                }
-            } else {
-                page.runBoundaries
-            }
-            if (!nextIsStreaming) {
-                streamingDeltaFlows[scoped.compositeId]?.value = ""
-            }
-            val models = frames.usageAndCatalog.availableModels(scoped.environmentId)
-                .ifEmpty { frames.usageAndCatalog.availableModels(transportEnv.orEmpty()) }
-            threadFlows.getOrPut(scoped.compositeId) {
-                MutableStateFlow(defaultThreadSnapshot(scoped.compositeId))
-            }.update { current ->
-                val base = current ?: defaultThreadSnapshot(scoped.compositeId)
-                // Preserve any older history pages already loaded on refresh/resync instead of wiping them.
-                val freshIds = page.items.mapTo(HashSet()) { it.id }
-                val preservedOlder = if (hadOlderPages) {
-                    base.items.filterNot { it.id in freshIds }
-                } else {
-                    emptyList()
-                }
-                val mergedItems = if (preservedOlder.isNotEmpty()) page.items + preservedOlder else page.items
-                val nextHasMore = if (hadOlderPages) base.hasMoreHistory else pageHasMore
-                base.copy(
-                    items = mergedItems,
-                    outbox = outbox,
-                    runBoundaries = resolvedBoundaries,
-                    isStreaming = nextIsStreaming,
-                    availableModels = models.ifEmpty { base.availableModels },
-                    isOffline = !isConnected(scoped.environmentId),
-                    hasMoreHistory = nextHasMore,
-                )
+            val baselineSeq = page.maxSeq.takeIf { it > 0L } ?: latestSeqByThread[scoped.compositeId] ?: 0L
+            saveCachedThreadBaseline(scoped.environmentId, scoped.threadId, baselineSeq, res.value)
+        }
+    }
+
+    private fun applyLoadedThreadPage(
+        scoped: HostScopedThreadId,
+        transportEnv: String?,
+        page: ParsedThreadPage,
+        rawJson: String?,
+        fromBaselineCache: Boolean,
+    ) {
+        if (!rawJson.isNullOrBlank() && frames.threadModels.current(scoped.compositeId).modelId.isEmpty()) {
+            extractModelLifecycleLines(rawJson).forEach { lineObj ->
+                frames.threadModels.line(scoped.compositeId, lineObj)
             }
         }
+        for (item in page.items) {
+            item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
+            item.ask?.let { ask ->
+                frames.recordThreadRequestTarget(ask.askId, scoped.environmentId, scoped.threadId)
+                frames.recordAskQuestionId(ask.askId, ask.questionId)
+            }
+            item.attachments.forEach { att ->
+                frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id)
+            }
+        }
+        if (page.maxSeq > 0L) latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
+        val oldest = page.oldestSeq ?: page.minSeq.takeIf { it > 0L }
+        val wasBaselineOnly = if (!fromBaselineCache) baselineOnlyThreads.remove(scoped.compositeId) else false
+        val prevOldest = if (fromBaselineCache || wasBaselineOnly) null else oldestLoadedSeqByThread[scoped.compositeId]
+        val hadOlderPages = !fromBaselineCache && !wasBaselineOnly && prevOldest != null && oldest != null && prevOldest < oldest
+        val pageHasMore = page.hasMore && oldest != null && oldest > 1L
+        if (!fromBaselineCache) {
+            if (oldest != null && oldest > 0L) {
+                oldestSeqByThread[scoped.compositeId] = if (wasBaselineOnly) oldest else minOf(oldestSeqByThread[scoped.compositeId] ?: oldest, oldest)
+                if (wasBaselineOnly) {
+                    oldestLoadedSeqByThread[scoped.compositeId] = oldest
+                } else {
+                    oldestLoadedSeqByThread.merge(scoped.compositeId, oldest, ::minOf)
+                }
+            } else {
+                oldestSeqByThread.remove(scoped.compositeId)
+                if (wasBaselineOnly) oldestLoadedSeqByThread.remove(scoped.compositeId)
+            }
+            hasMoreHistoryByThread[scoped.compositeId] = if (hadOlderPages) (hasMoreHistoryByThread[scoped.compositeId] ?: true) else pageHasMore
+        }
+        val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
+            bridge.listOutboxEntries(transportEnv),
+            scoped.environmentId,
+            scoped.threadId,
+        )
+        val connected = isConnected(scoped.environmentId)
+        val cardRunning = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isRunning == true
+        val nextIsStreaming = if (fromBaselineCache && !connected) {
+            false
+        } else if (page.sawRunLifecycle && !page.hasOpenRun) {
+            false
+        } else {
+            page.hasOpenRun || cardRunning
+        }
+        val nowMs = clockMs()
+        val resolvedBoundaries = if (!nextIsStreaming) {
+            page.runBoundaries.map { b ->
+                if (b.finishedAtEpochMs == null) b.copy(finishedAtEpochMs = nowMs) else b
+            }
+        } else {
+            page.runBoundaries
+        }
+        if (!nextIsStreaming) {
+            streamingDeltaFlows[scoped.compositeId]?.value = ""
+        }
+        val models = frames.usageAndCatalog.availableModels(scoped.environmentId)
+            .ifEmpty { frames.usageAndCatalog.availableModels(transportEnv.orEmpty()) }
+        var appliedBaseline = false
+        threadFlows.getOrPut(scoped.compositeId) {
+            MutableStateFlow(defaultThreadSnapshot(scoped.compositeId))
+        }.update { current ->
+            // Atomic guard: never overwrite live items that arrived concurrently during blocking SQLite baseline I/O.
+            if (fromBaselineCache && !current?.items.isNullOrEmpty()) {
+                return@update current
+            }
+            if (fromBaselineCache) appliedBaseline = true
+            val base = current ?: defaultThreadSnapshot(scoped.compositeId)
+            // Preserve any older history pages already loaded on refresh/resync instead of wiping them.
+            val freshIds = page.items.mapTo(HashSet()) { it.id }
+            val preservedOlder = if (hadOlderPages) {
+                base.items.filterNot { it.id in freshIds }
+            } else {
+                emptyList()
+            }
+            val mergedItems = if (preservedOlder.isNotEmpty()) page.items + preservedOlder else page.items
+            val nextHasMore = if (hadOlderPages) base.hasMoreHistory else pageHasMore
+            base.copy(
+                items = mergedItems,
+                outbox = outbox,
+                runBoundaries = resolvedBoundaries,
+                isStreaming = nextIsStreaming,
+                availableModels = models.ifEmpty { base.availableModels },
+                isOffline = !connected,
+                hasMoreHistory = nextHasMore,
+            )
+        }
+        if (appliedBaseline) baselineOnlyThreads.add(scoped.compositeId)
     }
 
     suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult {

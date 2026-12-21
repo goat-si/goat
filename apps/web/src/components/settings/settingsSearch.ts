@@ -138,6 +138,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = O
 const CATALOG_TITLE_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   "Provider health checks": "settings.search.providerHealthChecks.title",
   "Math rendering": "settings.general.reading.mathTitle",
+  "Privacy mask": "settings.general.reading.privacyMaskTitle",
   "Panel animation speed": "settings.general.reading.animationTitle",
   "Collapse diff files by default": "settings.general.diff.collapsedTitle",
   "Ignore whitespace in diffs": "settings.general.diff.whitespaceTitle",
@@ -269,6 +270,7 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
   { id: "general-language", title: "Language", to: "/settings/general", targetId: "language", searchTerms: ["locale", "i18n", "translation"] },
   { id: "general-time-format", title: "Time format", to: "/settings/general", targetId: "time-format", searchTerms: ["clock", "12-hour", "24-hour", "timestamp"] },
   { id: "general-math-rendering", title: "Math rendering", to: "/settings/general", targetId: "math-rendering", searchTerms: ["latex", "katex", "equations", "formulas", "markdown"] },
+  { id: "general-privacy-mask", title: "Privacy mask", to: "/settings/general", targetId: "privacy-mask", searchTerms: ["privacy", "mask", "screen share", "redact", "hide", "blur", "sensitive"] },
   { id: "general-screen-reader-announcements", title: "Screen reader announcements", to: "/settings/general", targetId: "screen-reader-announcements", searchTerms: ["accessibility", "a11y", "aria", "voiceover"] },
   { id: "general-panel-animation-speed", title: "Panel animation speed", to: "/settings/general", targetId: "panel-animation-speed", searchTerms: ["drawer", "slide", "motion", "transition", "duration"] },
   { id: "general-diff-layout", title: "Diff layout", to: "/settings/general", targetId: "diff-layout", searchTerms: ["diff", "stacked", "unified", "split", "side by side", "code review"] },

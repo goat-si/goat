@@ -38,6 +38,7 @@ import {
   type LaunchLineage,
   type LogLine,
   type NativeAgentSummary,
+  type ReplayGap,
   type RequestOpened,
   type ThreadCard,
   type ThreadCursor,
@@ -74,6 +75,7 @@ import {
   type Goat2QueueInputFactory,
 } from "./threadProjectionQueue.ts";
 import {
+  advanceReplayGap,
   appendStream,
   approvalRequestKind,
   applyChildReportedDraft,
@@ -85,6 +87,7 @@ import {
   isBotNoReplyPlaceholder,
   keepTail,
   mergeLines,
+  mergeReplayGap,
   newestRunId,
   newestSeqGapBefore,
   outputPersisted,
@@ -146,6 +149,7 @@ export interface Goat2ThreadState {
   readonly lines: ReadonlyArray<LogLine>;
   readonly oldestSeq: number | null;
   readonly hasOlder: boolean;
+  readonly replayGap?: ReplayGap | null | undefined;
   readonly clearedGapBefores?: ReadonlyArray<number> | undefined;
   readonly expanded?: boolean;
   readonly retainedMeta?: Goat2RetainedMeta | undefined;
@@ -550,11 +554,13 @@ const maxLinesForState = (state: Goat2ThreadState): number =>
   state.expanded === true ? MAX_EXPANDED_THREAD_LINES : MAX_IN_MEMORY_THREAD_LINES;
 
 export function earlierHistoryBeforeSeq(state: Goat2ThreadState): number | null {
+  if (state.replayGap != null) return state.replayGap.toSeq + 1;
   return newestSeqGapBefore(state.lines, undefined, state.clearedGapBefores);
 }
 
 export function hasEarlierThreadHistory(state: Goat2ThreadState): boolean {
   if (state.lines.length >= MAX_EXPANDED_THREAD_LINES) return false;
+  if (state.replayGap != null) return true;
   const gapBefore = earlierHistoryBeforeSeq(state);
   if (gapBefore === null) return false;
   if (state.oldestSeq !== null && state.oldestSeq > 1) return state.hasOlder;
@@ -637,10 +643,16 @@ export function applyThreadEvents(
       : state.cursor;
 
   let { hasOlder, checkpointCard, running, streaming, streamKinds, toolOutput } = state;
+  let replayGap = state.replayGap ?? null;
   let checkpointFold = capped.checkpointFold;
   let checkpointFoldSeq = capped.checkpointFoldSeq;
   if (state.lines.length === 0 && oldestSeq !== null && oldestSeq > 1) hasOlder = true;
-  if (capped.evicted) hasOlder = true;
+  if (capped.evicted) {
+    hasOlder = true;
+    if (replayGap !== null && oldestSeq !== null && oldestSeq > replayGap.toSeq) {
+      replayGap = null;
+    }
+  }
 
   let currentNewestRunId: string | null = null;
   let currentNewestRunSeq = -Infinity;
@@ -736,6 +748,7 @@ export function applyThreadEvents(
     lines,
     oldestSeq,
     hasOlder,
+    replayGap,
     ...(capped.retainedMeta !== undefined ? { retainedMeta: capped.retainedMeta } : {}),
     checkpointCard,
     checkpointFold,
@@ -771,11 +784,13 @@ export function applyThreadCaughtUp(state: Goat2ThreadState, frame: FrameOf<Host
   const checkpointFoldSeq =
     frame.fold !== undefined ? frame.cursor.seq : (state.checkpointFoldSeq ?? null);
   const nativeAgents = frame.nativeAgents !== undefined ? frame.nativeAgents : state.nativeAgents;
+  const replayGap = mergeReplayGap(state.replayGap, frame.replayGap);
   return {
     ...state,
     caughtUp: true,
     cursor: frame.cursor,
-    hasOlder: state.hasOlder || earlierHistoryBeforeSeq(state) !== null,
+    replayGap,
+    hasOlder: state.hasOlder || replayGap !== null || earlierHistoryBeforeSeq(state) !== null,
     checkpointCard,
     checkpointFold,
     checkpointFoldSeq,
@@ -860,14 +875,76 @@ export function applyThreadPage(
   }
   const requestedBefore = options?.beforeSeq ?? earlierHistoryBeforeSeq(state) ?? undefined;
   const clearedGapBefores = recordResolvedGapBefore(merged, requestedBefore, state.clearedGapBefores, frame.hasMore);
-  const hasGap = newestSeqGapBefore(lines, undefined, clearedGapBefores) !== null;
+  const replayGap =
+    state.replayGap != null && requestedBefore === state.replayGap.toSeq + 1
+      ? advanceReplayGap(state.replayGap, frame.lines, frame.hasMore)
+      : (state.replayGap ?? null);
+  const hasGap = replayGap !== null || newestSeqGapBefore(lines, undefined, clearedGapBefores) !== null;
   return {
     ...state,
     expanded,
     lines,
     oldestSeq,
-    hasOlder: frame.hasMore || capped.evicted || hasGap,
+    replayGap,
+    hasOlder: replayGap !== null || frame.hasMore || capped.evicted || hasGap,
     ...(clearedGapBefores !== undefined ? { clearedGapBefores } : {}),
+    ...(capped.retainedMeta !== undefined ? { retainedMeta: capped.retainedMeta } : {}),
+    checkpointCard,
+    checkpointFold,
+    checkpointFoldSeq,
+    ...(capped.resultWatermarkSeed !== undefined ? { resultWatermarkSeed: capped.resultWatermarkSeed } : {}),
+  };
+}
+
+/** Merges a bounded `history_backfill` slice into `state` without duplicates or sequence inversions. */
+export function applyHistoryBackfill(
+  state: Goat2ThreadState,
+  frame: FrameOf<HostFrame, "history_backfill">,
+): Goat2ThreadState {
+  if (frame.threadId !== state.threadId) return state;
+  const merged = mergeLines(frame.lines, state.lines);
+  const capped = capLines(
+    merged,
+    state.retainedMeta,
+    state.threadId,
+    MAX_EXPANDED_THREAD_LINES,
+    state.checkpointCard,
+    state.checkpointFold,
+    state.checkpointFoldSeq ?? state.cursor?.seq ?? null,
+    state.resultWatermarkSeed,
+  );
+  const lines = capped.lines;
+  const oldestSeq = lines[0]?.seq ?? null;
+  let { checkpointCard } = state;
+  let checkpointFold = capped.checkpointFold;
+  let checkpointFoldSeq = capped.checkpointFoldSeq;
+  if (checkpointCard === null) {
+    for (let i = merged.length - 1; i >= 0; i--) {
+      const l = merged[i];
+      if (l !== undefined && l.type === "checkpoint") {
+        checkpointCard = l.card;
+        if (checkpointFoldSeq === null || l.seq >= checkpointFoldSeq) {
+          checkpointFold = l.fold;
+          checkpointFoldSeq = l.seq;
+        }
+        break;
+      }
+    }
+  }
+  let replayGap = advanceReplayGap(state.replayGap, frame.lines, frame.hasMore, frame.nextBeforeSeq);
+  if (capped.evicted && replayGap !== null && oldestSeq !== null && oldestSeq > replayGap.toSeq) {
+    replayGap = null;
+  }
+  const hasGap =
+    replayGap !== null ||
+    newestSeqGapBefore(lines, undefined, state.clearedGapBefores) !== null;
+  return {
+    ...state,
+    expanded: true,
+    lines,
+    oldestSeq,
+    replayGap,
+    hasOlder: replayGap !== null || frame.hasMore || capped.evicted || hasGap,
     ...(capped.retainedMeta !== undefined ? { retainedMeta: capped.retainedMeta } : {}),
     checkpointCard,
     checkpointFold,

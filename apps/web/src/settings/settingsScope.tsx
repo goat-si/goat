@@ -13,6 +13,7 @@ import {
 import type { FleetMachine, FleetSnapshot, MachineRef } from "@goat2/contracts-rs";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { fleetMachineState, type FleetMachineState } from "../fleet/machineState.ts";
+import { readyPoolOwner } from "../host/hostStatus.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { t, useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
@@ -145,6 +146,8 @@ export function resolveSettingsMachineScope(input: {
   readonly machines: readonly SettingsScopeMachine[];
   readonly fleetLoaded: boolean;
   readonly remoteSettingsSupported: boolean | null;
+  /** Ready Auto-Hub owner node id from host_status.poolOwner, when in a pooled fleet (#6827). */
+  readonly poolHubNodeId?: string | null;
   /** Language for the labels and messages; the active one when omitted. */
   readonly locale?: WebLocale;
 }): {
@@ -297,7 +300,12 @@ export function resolveSettingsMachineScope(input: {
   }
 
   if (singleEnvironment) {
+    const hubDefault =
+      input.pathname === "/settings/bots-channels" && input.poolHubNodeId
+        ? input.machines.find((machine) => machine.nodeId === input.poolHubNodeId) ?? null
+        : null;
     const primary =
+      hubDefault ??
       localMachine ??
       input.machines.find((machine) => machine.online) ??
       input.machines[0] ??
@@ -387,13 +395,15 @@ export function SettingsScopeProvider({
   );
   const [fleetSnapshot, setFleetSnapshot] = useState<FleetSnapshot | null>(null);
   const [fleetLoaded, setFleetLoaded] = useState(false);
+  const [poolHubNodeId, setPoolHubNodeId] = useState<string | null>(null);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- subscribe to HostClient remoteSettings capability and live fleet snapshot
+  // oxlint-disable-next-line goat/react-effect-budget -- subscribe to HostClient remoteSettings capability, host_status poolOwner and live fleet snapshot
   useEffect(() => {
     if (!client) {
       setRemoteSettingsSupported(null);
       setFleetSnapshot(null);
       setFleetLoaded(false);
+      setPoolHubNodeId(null);
       return;
     }
     setRemoteSettingsSupported(
@@ -403,6 +413,7 @@ export function SettingsScopeProvider({
     );
     setFleetSnapshot(null);
     setFleetLoaded(false);
+    setPoolHubNodeId(null);
     const stopCapability =
       typeof client.watchRemoteSettingsCapability === "function"
         ? client.watchRemoteSettingsCapability((enabled) => {
@@ -420,9 +431,17 @@ export function SettingsScopeProvider({
             }
           })
         : () => {};
+    const stopHostStatus =
+      typeof client.watchHostStatus === "function"
+        ? client.watchHostStatus((status) => {
+            const owner = status ? readyPoolOwner(status) : null;
+            setPoolHubNodeId(owner && owner !== "waiting" ? owner.nodeId : null);
+          })
+        : () => {};
     return () => {
       stopCapability();
       stopFleet();
+      stopHostStatus();
     };
   }, [client]);
 
@@ -433,6 +452,7 @@ export function SettingsScopeProvider({
     machines,
     fleetLoaded,
     remoteSettingsSupported,
+    poolHubNodeId,
     locale,
   });
 

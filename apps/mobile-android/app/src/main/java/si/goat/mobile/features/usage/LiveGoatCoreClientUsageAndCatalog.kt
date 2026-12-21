@@ -1,27 +1,26 @@
 package si.goat.mobile.features.usage
 
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Locale
+import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
-import si.goat.mobile.core.transport.PersistedPairedHost
 
 /**
  * Thread-safe host catalog & usage-ledger store for [LiveGoatCoreClient]:
  * - Parses `HostFrame::Providers` (`subscribe_providers`) for composer model options,
- *   `(environmentId, modelId) -> providerInstanceId` resolution, and provider rate-limit windows
- *   (`ProviderWireUsage` -> [UsageLimitGroup] / [UsageLimitAccount] / [UsageLimitWindow]) used by
- *   `UsageScreen` and the Android home-screen widget (`N11-205`).
- * - Parses `HostFrame::Usage` and `query_usage` (`value.usageLedger`) into [UsageEnvironmentSummary]
- *   / [UsageSnapshotData] (`N11-205`).
- * - Builds canonical `change_thread` and `send_input` payloads preserving composer model, effort,
- *   mode, and attachments (`N11-202`).
+ *   `(environmentId, modelId) -> providerInstanceId` resolution, and provider rate-limit windows.
+ * - Delegates `HostFrame::Usage` / `query_usage` ledger projection and fleet aggregation to Rust
+ *   `UsageAndQueueOpsHandle` (`usage_project_ledger_json` / `usage_aggregate_fleet_json`,
+ *   `usage_queue.rs`) via [DirectFleetBoardUsageUniFfi], with a compact fallback for stub tests.
+ * - Builds canonical `change_thread` and `send_input` payloads preserving model/effort/mode/attachments.
  */
 internal class LiveGoatCoreClientUsageAndCatalog(
     private val clockMs: () -> Long,
@@ -69,71 +68,47 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val usageKind = UsageProviderKind.fromId(driver) ?: UsageProviderKind.fromId(instanceId)
             if (usageKind != null) configuredProviders.add(usageKind)
 
-            val probe = provider.optJSONObject("probe")
-            val rawModels = probe?.optJSONArray("models") ?: provider.optJSONArray("models")
+            val rawModels = provider.optJSONObject("probe")?.optJSONArray("models") ?: provider.optJSONArray("models")
             if (rawModels != null) {
                 for (m in 0 until rawModels.length()) {
                     val rawModel = rawModels.optJSONObject(m) ?: continue
                     val slug = rawModel.optNonNullString("slug").trim()
                         .ifEmpty { rawModel.optNonNullString("id").trim() }
                     if (slug.isEmpty() || instanceId.isEmpty()) continue
-                    // Until the picker carries an instance, a duplicate slug cannot identify a provider.
                     val previous = instanceMap[slug]
                     instanceMap[slug] = if (previous == null || previous == instanceId) instanceId else ""
                     if (seenModels.add(slug)) {
                         val displayName = rawModel.optNonNullString("name").trim()
-                            .ifEmpty { rawModel.optNonNullString("displayName").trim() }
-                            .ifEmpty { slug }
-                        val caps = rawModel.optJSONObject("capabilities")
-                        val supportsReasoning = caps?.optBoolean("supportsReasoning", false)
+                            .ifEmpty { rawModel.optNonNullString("displayName").trim() }.ifEmpty { slug }
+                        val supportsReasoning = rawModel.optJSONObject("capabilities")?.optBoolean("supportsReasoning", false)
                             ?: rawModel.optBoolean("supportsReasoningEffort", false)
-                        val efforts = if (supportsReasoning) listOf("Low", "Medium", "High") else emptyList()
                         modelOptions.add(
                             ComposerModelOption(
-                                id = slug,
-                                label = displayName,
-                                provider = providerLabel,
+                                id = slug, label = displayName, provider = providerLabel,
                                 providerInstanceId = instanceId,
-                                efforts = efforts,
+                                efforts = if (supportsReasoning) listOf("Low", "Medium", "High") else emptyList(),
                                 modes = listOf("Code", "Plan", "Auto"),
                             ),
                         )
                     }
                 }
             }
-
             val usageObj = provider.optJSONObject("usage")
             if (usageObj != null && usageKind != null) {
-                parseLimitGroup(
-                    environmentId = targetEnv,
-                    providerKind = usageKind,
-                    providerLabel = providerLabel,
-                    fallbackInstanceId = instanceId,
-                    usageObj = usageObj,
-                    nowMs = nowMs,
-                )?.let(limitGroups::add)
+                limitGroups.add(parseLimitGroup(targetEnv, usageKind, providerLabel, instanceId, usageObj, nowMs))
             }
         }
 
-        // Some hosts emit top-level `usage` array alongside `providers`.
         val topUsageArr = root.optJSONArray("usage")
         if (topUsageArr != null) {
             for (u in 0 until topUsageArr.length()) {
                 val usageObj = topUsageArr.optJSONObject(u) ?: continue
                 val instId = usageObj.optNonNullString("providerInstanceId").trim()
                 val usageKind = UsageProviderKind.fromId(instId)
-                    ?: UsageProviderKind.fromId(instId.substringBefore(':').substringBefore('-'))
-                    ?: continue
+                    ?: UsageProviderKind.fromId(instId.substringBefore(':').substringBefore('-')) ?: continue
                 configuredProviders.add(usageKind)
                 if (limitGroups.none { it.id == "$targetEnv:$instId" }) {
-                    parseLimitGroup(
-                        environmentId = targetEnv,
-                        providerKind = usageKind,
-                        providerLabel = usageKind.label,
-                        fallbackInstanceId = instId,
-                        usageObj = usageObj,
-                        nowMs = nowMs,
-                    )?.let(limitGroups::add)
+                    limitGroups.add(parseLimitGroup(targetEnv, usageKind, usageKind.label, instId, usageObj, nowMs))
                 }
             }
         }
@@ -152,9 +127,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             ?: root.optJSONObject("usageLedger")
             ?: root.optJSONObject("value")?.optJSONObject("usageLedger")
             ?: return
-        synchronized(lock) {
-            usageLedgerByEnv[environmentId] = snapshot
-        }
+        synchronized(lock) { usageLedgerByEnv[environmentId] = snapshot }
     }
 
     fun availableModels(environmentId: String): List<ComposerModelOption> =
@@ -169,30 +142,17 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         selection: ComposerSelection,
         current: ComposerSelection,
     ): JSONObject? {
-        val params = JSONObject().apply {
-            put("threadId", rawThreadId)
-        }
+        val params = JSONObject().put("threadId", rawThreadId)
         val modelId = selection.modelId.trim()
         if (modelId.isNotEmpty()) {
-            // A reported model may precede the catalog. Keep the thread's exact instance
-            // for an effort change, and never bind an unrecognized slug to the first provider.
             val instance = current.providerInstanceId?.takeIf { current.modelId == modelId }
                 ?: providerInstanceId(environmentId, modelId) ?: return null
             val explicit = selection.providerInstanceId
             if (explicit != null && explicit != instance &&
                 !(explicit == current.providerInstanceId && modelId != current.modelId)) return null
-            val selectionObj = JSONObject().apply {
-                put("instanceId", instance)
-                put("model", modelId)
-                val effortWire = mapEffortToWire(selection.effort)
-                if (effortWire != null) {
-                    val options = JSONArray().put(
-                        JSONObject().apply {
-                            put("id", "reasoningEffort")
-                            put("value", effortWire)
-                        },
-                    )
-                    put("options", options)
+            val selectionObj = JSONObject().put("instanceId", instance).put("model", modelId).apply {
+                mapEffortToWire(selection.effort)?.let { effortWire ->
+                    put("options", JSONArray().put(JSONObject().put("id", "reasoningEffort").put("value", effortWire)))
                 }
             }
             params.put("modelSelection", selectionObj)
@@ -208,29 +168,33 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         connectedEnvIds: Set<String>,
         fetchedLedgers: Map<String, JSONObject>,
     ): UsageSnapshotData {
-        val environments = ArrayList<UsageEnvironmentSummary>(targetHosts.size)
-        for (host in targetHosts) {
+        val environments = targetHosts.map { host ->
             val envId = host.environmentId
-            val connected = envId in connectedEnvIds
             val cachedLimits = synchronized(lock) { limitGroupsByEnv[envId].orEmpty() }
             val configured = synchronized(lock) { configuredWidgetProvidersByEnv[envId].orEmpty() }
             val ledger = fetchedLedgers[envId] ?: synchronized(lock) { usageLedgerByEnv[envId] }
-            environments.add(
-                parseLedgerToEnvironmentSummary(
-                    environmentId = envId,
-                    label = host.label.ifBlank { envId },
-                    // P1-15: Host MachineRef.nodeId is host.environmentId (UUID), NOT Pen transport host.nodeId.
-                    localNodeId = host.environmentId,
-                    connected = connected,
-                    ledger = ledger,
-                    window = window,
-                    cachedLimits = cachedLimits,
-                    configured = configured,
-                ),
+            parseLedgerToEnvironmentSummary(
+                environmentId = envId,
+                label = host.label.ifBlank { envId },
+                localNodeId = host.environmentId,
+                connected = envId in connectedEnvIds,
+                ledger = ledger,
+                window = window,
+                cachedLimits = cachedLimits,
+                configured = configured,
             )
         }
         return UsageSnapshotData(window = window, environments = environments)
     }
+
+    /** Delegates fleet usage aggregation to Rust `usage_aggregate_fleet_json` (falling back to `UsageAndQueueOpsHandle`). */
+    fun aggregateFleetUsageJson(
+        environmentsJson: String,
+        fleetOverviewJson: String? = null,
+        nowEpochMs: Long = clockMs(),
+    ): RustUsageQueueEnvelope =
+        DirectFleetBoardUsageUniFfi.usageAggregateFleetJson(environmentsJson, fleetOverviewJson, nowEpochMs)
+            ?: usageOps.fleetUsageSummaryJson(fleetOverviewJson, nowEpochMs)
 
     internal fun parseLedgerToEnvironmentSummary(
         environmentId: String,
@@ -242,15 +206,166 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         cachedLimits: List<UsageLimitGroup> = emptyList(),
         configured: Set<UsageProviderKind> = emptySet(),
     ): UsageEnvironmentSummary {
+        val resolvedLabel = label.ifBlank { environmentId }
+        if (ledger != null) {
+            val rawLedgerJson = ledger.toString()
+            val effectiveSince = if (window.resolution == UsageResolution.HOUR) window.untilDay else window.sinceDay
+            val nowMs = clockMs()
+            DirectFleetBoardUsageUniFfi.usageProjectLedgerJson(
+                environmentId = environmentId,
+                label = resolvedLabel,
+                rawLedgerJson = rawLedgerJson,
+                sinceDay = effectiveSince,
+                untilDay = window.untilDay,
+                nowEpochMs = nowMs,
+                fallbackLimitsJson = null,
+            )?.let { envelope ->
+                decodeRustProjectedSummary(
+                    envelope = envelope,
+                    environmentId = environmentId,
+                    label = resolvedLabel,
+                    localNodeId = localNodeId,
+                    connected = connected,
+                    cachedLimits = cachedLimits,
+                    configured = configured,
+                )?.let { return it }
+            }
+            runCatching {
+                usageOps.recordEnvironmentUsageJson(
+                    environmentId = environmentId,
+                    label = resolvedLabel,
+                    rawLedgerJson = rawLedgerJson,
+                    sinceDay = effectiveSince,
+                    untilDay = window.untilDay,
+                    nowEpochMs = nowMs,
+                    fallbackLimitsJson = null,
+                )
+            }
+        }
+        return parseLedgerFallback(
+            environmentId, resolvedLabel, localNodeId, connected, ledger, window, cachedLimits, configured,
+        )
+    }
+
+    private fun decodeRustProjectedSummary(
+        envelope: RustUsageQueueEnvelope,
+        environmentId: String,
+        label: String,
+        localNodeId: String,
+        connected: Boolean,
+        cachedLimits: List<UsageLimitGroup>,
+        configured: Set<UsageProviderKind>,
+    ): UsageEnvironmentSummary? {
+        val root = runCatching { JSONObject(envelope.payloadJson) }.getOrNull() ?: return null
+        val data = root.optJSONObject("data") ?: root
+        val totals = data.optJSONObject("totals") ?: JSONObject()
+        val providers = buildList {
+            val arr = data.optJSONArray("providers")
+            for (i in 0 until (arr?.length() ?: 0)) {
+                val row = arr?.optJSONObject(i) ?: continue
+                val kind = UsageProviderKind.fromId(row.optNonNullString("provider")) ?: continue
+                add(UsageProviderSlice(kind, row.optLong("totalTokens", 0L), row.optFiniteDouble("costUsd"), row.optInt("sessions", 0)))
+            }
+        }
+        val models = buildList {
+            val arr = data.optJSONArray("models")
+            for (i in 0 until (arr?.length() ?: 0)) {
+                val row = arr?.optJSONObject(i) ?: continue
+                val kind = UsageProviderKind.fromId(row.optNonNullString("provider")) ?: continue
+                val model = row.optNonNullString("model").trim().ifEmpty { continue }
+                add(UsageModelSummary(model, model, kind, row.optLong("totalTokens", 0L), row.optFiniteDouble("costUsd")))
+            }
+        }
+        fun decodeBuckets(arr: JSONArray?): List<Pair<String, Triple<Long, Double, Pair<Int, List<UsageProviderSlice>>>>> = buildList {
+            for (i in 0 until (arr?.length() ?: 0)) {
+                val row = arr?.optJSONObject(i) ?: continue
+                val key = row.optNonNullString("key").trim().ifEmpty { continue }
+                val slices = buildList {
+                    val byProv = row.optJSONArray("byProvider")
+                    for (j in 0 until (byProv?.length() ?: 0)) {
+                        val p = byProv?.optJSONObject(j) ?: continue
+                        val k = UsageProviderKind.fromId(p.optNonNullString("provider")) ?: continue
+                        add(UsageProviderSlice(k, p.optLong("totalTokens", 0L), p.optFiniteDouble("costUsd"), p.optInt("sessions", 0)))
+                    }
+                }
+                add(key to Triple(row.optLong("totalTokens", 0L), row.optFiniteDouble("costUsd"), row.optInt("sessions", 0) to slices))
+            }
+        }
+        val daily = decodeBuckets(data.optJSONArray("daily")).map { (k, v) ->
+            UsageDayBucket(k, v.first, v.second, v.third.first, v.third.second)
+        }
+        val hourly = decodeBuckets(data.optJSONArray("hourly")).map { (k, v) ->
+            UsageHourlyBucket(k, v.first, v.second, v.third.first, v.third.second)
+        }
+        val derivedConfigured = LinkedHashSet<UsageProviderKind>().apply {
+            addAll(configured)
+            val rustConfigured = data.optJSONArray("configuredWidgetProviders")
+            for (i in 0 until (rustConfigured?.length() ?: 0)) {
+                UsageProviderKind.fromId(rustConfigured?.optString(i, "").orEmpty())?.let(::add)
+            }
+            providers.forEach { add(it.provider) }
+            cachedLimits.forEach { add(it.provider) }
+        }
+        return UsageEnvironmentSummary(
+            environmentId = environmentId,
+            label = label,
+            localNodeId = localNodeId,
+            connected = connected,
+            enabled = data.optBoolean("enabled", true),
+            hasSummary = true,
+            progress = UsageEnvironmentProgress(kind = UsageEnvProgressKind.READY),
+            totalTokens = totals.optLong("totalTokens", 0L),
+            costUsd = totals.optFiniteDouble("costUsd"),
+            cachedInputTokens = totals.optLong("cachedInputTokens", 0L),
+            uncachedInputTokens = totals.optLong("uncachedInputTokens", 0L),
+            cacheWriteTokens = totals.optLong("cacheCreationTokens", 0L),
+            outputTokens = totals.optLong("outputTokens", 0L),
+            reasoningTokens = totals.optLong("reasoningTokens", 0L),
+            sessions = totals.optInt("sessions", 0),
+            recordCount = totals.optInt("records", 0),
+            unpricedShare = totals.optFiniteDouble("unpricedShare"),
+            daily = daily,
+            hourly = hourly,
+            providers = providers,
+            models = models,
+            limitGroups = cachedLimits,
+            configuredWidgetProviders = derivedConfigured,
+        )
+    }
+
+    private fun parseLedgerFallback(
+        environmentId: String,
+        label: String,
+        localNodeId: String,
+        connected: Boolean,
+        ledger: JSONObject?,
+        window: UsageWindowRequest,
+        cachedLimits: List<UsageLimitGroup>,
+        configured: Set<UsageProviderKind>,
+    ): UsageEnvironmentSummary {
         val bucket = ledger?.let { selectLedgerBucket(it, window) }
         val totals = bucket?.optJSONObject("totals")
-        val byProvider = parseProviderSlices(bucket?.optJSONArray("byProvider"))
-        val byModel = parseModelSummaries(bucket?.optJSONArray("byModel"))
-        val byDay = parseDailyBuckets(bucket?.optJSONArray("byDay"))
-        val byHour = parseHourlyBuckets(bucket?.optJSONArray("byHour"))
+        val byProvider = buildList {
+            val arr = bucket?.optJSONArray("byProvider")
+            for (i in 0 until (arr?.length() ?: 0)) {
+                val row = arr?.optJSONObject(i) ?: continue
+                val kind = RustWave2UsageQueueAdapter.normalizeProviderKind(row.optNonNullString("provider"))?.let(UsageProviderKind::fromId) ?: continue
+                val agg = row.optJSONObject("aggregate") ?: continue
+                add(UsageProviderSlice(kind, agg.optLong("totalTokens", 0L), agg.optFiniteDouble("effectiveCostUsd")))
+            }
+        }
+        val byModel = buildList {
+            val arr = bucket?.optJSONArray("byModel")
+            for (i in 0 until (arr?.length() ?: 0)) {
+                val row = arr?.optJSONObject(i) ?: continue
+                val kind = RustWave2UsageQueueAdapter.normalizeProviderKind(row.optNonNullString("provider"))?.let(UsageProviderKind::fromId) ?: continue
+                val modelId = row.optNonNullString("model").trim().ifEmpty { continue }
+                val agg = row.optJSONObject("aggregate") ?: continue
+                add(UsageModelSummary(modelId, modelId, kind, agg.optLong("totalTokens", 0L), agg.optFiniteDouble("effectiveCostUsd")))
+            }
+        }
         val totalEvents = totals?.optLong("eventCount", 0L) ?: 0L
         val unpricedEvents = totals?.optLong("unpricedEventCount", 0L) ?: 0L
-        val unpricedShare = if (totalEvents > 0L) unpricedEvents.toDouble() / totalEvents.toDouble() else 0.0
         val derivedConfigured = LinkedHashSet<UsageProviderKind>().apply {
             addAll(configured)
             byProvider.forEach { add(it.provider) }
@@ -258,7 +373,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         }
         return UsageEnvironmentSummary(
             environmentId = environmentId,
-            label = label.ifBlank { environmentId },
+            label = label,
             localNodeId = localNodeId,
             connected = connected,
             enabled = true,
@@ -267,7 +382,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                 kind = if (ledger != null || cachedLimits.isNotEmpty()) UsageEnvProgressKind.READY else UsageEnvProgressKind.LOADING,
             ),
             totalTokens = totals?.optLong("totalTokens", 0L) ?: 0L,
-            costUsd = totals?.optDouble("effectiveCostUsd", 0.0)?.takeIf { !it.isNaN() } ?: 0.0,
+            costUsd = totals?.optFiniteDouble("effectiveCostUsd") ?: 0.0,
             cachedInputTokens = totals?.optLong("cacheReadTokens", 0L) ?: 0L,
             uncachedInputTokens = totals?.optLong("inputTokens", 0L) ?: 0L,
             cacheWriteTokens = totals?.optLong("cacheWriteTokens", 0L) ?: 0L,
@@ -275,9 +390,13 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             reasoningTokens = totals?.optLong("reasoningTokens", 0L) ?: 0L,
             sessions = bucket?.optJSONArray("bySession")?.length() ?: 0,
             recordCount = totalEvents.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-            unpricedShare = unpricedShare,
-            daily = byDay,
-            hourly = byHour,
+            unpricedShare = if (totalEvents > 0L) unpricedEvents.toDouble() / totalEvents.toDouble() else 0.0,
+            daily = parseGroupedBuckets(bucket?.optJSONArray("byDay"), "day").map { (k, e) ->
+                UsageDayBucket(k, e.sumOf { it.first.totalTokens }, e.sumOf { it.first.costUsd }, e.sumOf { it.second }, e.map { it.first })
+            },
+            hourly = parseGroupedBuckets(bucket?.optJSONArray("byHour"), "hour").map { (k, e) ->
+                UsageHourlyBucket(k, e.sumOf { it.first.totalTokens }, e.sumOf { it.first.costUsd }, e.sumOf { it.second }, e.map { it.first })
+            },
             providers = byProvider,
             models = byModel,
             limitGroups = cachedLimits,
@@ -286,8 +405,12 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     }
 
     private fun parseLimitGroup(
-        environmentId: String, providerKind: UsageProviderKind, providerLabel: String,
-        fallbackInstanceId: String, usageObj: JSONObject, nowMs: Long,
+        environmentId: String,
+        providerKind: UsageProviderKind,
+        providerLabel: String,
+        fallbackInstanceId: String,
+        usageObj: JSONObject,
+        nowMs: Long,
     ): UsageLimitGroup {
         val instId = usageObj.optNonNullString("providerInstanceId").trim().ifEmpty { fallbackInstanceId }
         val checkedAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(usageObj.optNonNullString("checkedAt")) ?: nowMs
@@ -308,7 +431,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                         id = wId,
                         label = wObj.optNonNullString("label").trim().ifEmpty { wId },
                         kind = kind,
-                        usedPercent = wObj.optDouble("usedPercent", 0.0).takeIf { !it.isNaN() }?.coerceIn(0.0, 100.0) ?: 0.0,
+                        usedPercent = wObj.optFiniteDouble("usedPercent").coerceIn(0.0, 100.0),
                         resetsAtEpochMs = LiveGoatCoreClientProjections.parseRfc3339Ms(wObj.optNonNullString("resetsAt")),
                         windowDurationMins = if (wObj.has("windowDurationMins") && !wObj.isNull("windowDurationMins")) wObj.optInt("windowDurationMins", 0).takeIf { it > 0 } else null,
                     ),
@@ -339,35 +462,13 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         if (window.resolution == UsageResolution.HOUR) {
             return ledger.optJSONObject("today") ?: ledger.optJSONObject("week7d") ?: ledger.optJSONObject("all")
         }
-        val key = when (estimateWindowDays(window.sinceDay, window.untilDay)) {
+        val s = LiveGoatCoreClientProjections.parseRfc3339Ms("${window.sinceDay.trim()}T00:00:00Z")
+        val u = LiveGoatCoreClientProjections.parseRfc3339Ms("${window.untilDay.trim()}T00:00:00Z")
+        val days = if (s != null && u != null) (((u - s) / 86_400_000L).toInt() + 1).coerceAtLeast(1) else 7
+        val key = when (days) {
             in Int.MIN_VALUE..1 -> "today"; in 2..8 -> "week7d"; in 9..35 -> "month30d"; in 36..92 -> "quarter90d"; else -> "all"
         }
         return ledger.optJSONObject(key) ?: ledger.optJSONObject("week7d") ?: ledger.optJSONObject("all") ?: ledger.optJSONObject("today")
-    }
-
-    private fun estimateWindowDays(sinceDay: String, untilDay: String): Int {
-        val s = LiveGoatCoreClientProjections.parseRfc3339Ms("${sinceDay.trim()}T00:00:00Z") ?: return 7
-        val u = LiveGoatCoreClientProjections.parseRfc3339Ms("${untilDay.trim()}T00:00:00Z") ?: return 7
-        return (((u - s) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
-    }
-
-    private fun parseProviderSlices(arr: JSONArray?): List<UsageProviderSlice> = buildList {
-        for (i in 0 until (arr?.length() ?: 0)) {
-            val row = arr?.optJSONObject(i) ?: continue
-            val kind = RustWave2UsageQueueAdapter.normalizeProviderKind(row.optNonNullString("provider"))?.let(UsageProviderKind::fromId) ?: continue
-            val agg = row.optJSONObject("aggregate") ?: continue
-            add(UsageProviderSlice(kind, agg.optLong("totalTokens", 0L), agg.optDouble("effectiveCostUsd", 0.0).takeIf { !it.isNaN() } ?: 0.0))
-        }
-    }
-
-    private fun parseModelSummaries(arr: JSONArray?): List<UsageModelSummary> = buildList {
-        for (i in 0 until (arr?.length() ?: 0)) {
-            val row = arr?.optJSONObject(i) ?: continue
-            val kind = RustWave2UsageQueueAdapter.normalizeProviderKind(row.optNonNullString("provider"))?.let(UsageProviderKind::fromId) ?: continue
-            val modelId = row.optNonNullString("model").trim().ifEmpty { continue }
-            val agg = row.optJSONObject("aggregate") ?: continue
-            add(UsageModelSummary(modelId, modelId, kind, agg.optLong("totalTokens", 0L), agg.optDouble("effectiveCostUsd", 0.0).takeIf { !it.isNaN() }))
-        }
     }
 
     private fun parseGroupedBuckets(arr: JSONArray?, keyField: String): Map<String, List<Pair<UsageProviderSlice, Int>>> {
@@ -376,45 +477,25 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         for (i in 0 until arr.length()) {
             val row = arr.optJSONObject(i) ?: continue
             val bucketKey = row.optNonNullString(keyField).trim().ifEmpty { continue }
-            val canonical = RustWave2UsageQueueAdapter.normalizeProviderKind(row.optNonNullString("provider")) ?: continue
-            val kind = UsageProviderKind.fromId(canonical) ?: continue
+            val kind = RustWave2UsageQueueAdapter.normalizeProviderKind(row.optNonNullString("provider"))?.let(UsageProviderKind::fromId) ?: continue
             val agg = row.optJSONObject("aggregate") ?: continue
             val sessions = row.optInt("sessionCount", 0)
-            val slice = UsageProviderSlice(
-                provider = kind,
-                totalTokens = agg.optLong("totalTokens", 0L),
-                costUsd = agg.optDouble("effectiveCostUsd", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                sessions = sessions,
+            grouped.getOrPut(bucketKey) { ArrayList() }.add(
+                UsageProviderSlice(kind, agg.optLong("totalTokens", 0L), agg.optFiniteDouble("effectiveCostUsd"), sessions) to sessions,
             )
-            grouped.getOrPut(bucketKey) { ArrayList() }.add(slice to sessions)
         }
         return grouped
     }
 
-    private fun parseDailyBuckets(arr: JSONArray?): List<UsageDayBucket> =
-        parseGroupedBuckets(arr, "day").entries.map { (day, entries) ->
-            UsageDayBucket(day, entries.sumOf { it.first.totalTokens }, entries.sumOf { it.first.costUsd },
-                entries.sumOf { it.second }, entries.map { it.first })
-        }
-
-    private fun parseHourlyBuckets(arr: JSONArray?): List<UsageHourlyBucket> =
-        parseGroupedBuckets(arr, "hour").entries.map { (hour, entries) ->
-            UsageHourlyBucket(hour, entries.sumOf { it.first.totalTokens }, entries.sumOf { it.first.costUsd },
-                entries.sumOf { it.second }, entries.map { it.first })
-        }
-
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
 
+    private fun JSONObject.optFiniteDouble(key: String): Double =
+        optDouble(key, 0.0).takeIf { !it.isNaN() && !it.isInfinite() } ?: 0.0
+
     companion object {
         internal fun mapEffortToWire(rawEffort: String): String? = when (rawEffort.trim().lowercase(Locale.US)) {
-            "minimal" -> "minimal"
-            "low" -> "low"
-            "medium", "med" -> "medium"
-            "high" -> "high"
-            "xhigh" -> "xhigh"
-            "max" -> "max"
-            else -> null
+            "minimal" -> "minimal"; "low" -> "low"; "medium", "med" -> "medium"; "high" -> "high"; "xhigh" -> "xhigh"; "max" -> "max"; else -> null
         }
 
         internal fun mapSelectionToRuntimeMode(rawMode: String): String? = when (rawMode.trim().lowercase(Locale.US)) {
@@ -426,9 +507,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         }
 
         internal fun mapSelectionToInteractionMode(rawMode: String): String? = when (rawMode.trim().lowercase(Locale.US)) {
-            "plan" -> "plan"
-            "code", "default" -> "default"
-            else -> null
+            "plan" -> "plan"; "code", "default" -> "default"; else -> null
         }
 
         internal fun encodeAttachmentWire(attachment: ComposerAttachment): JSONObject? {
@@ -437,18 +516,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val mimeType = attachment.mimeType?.trim().orEmpty()
             val sizeBytes = attachment.sizeBytes ?: 0L
             if (id.isEmpty() || name.isEmpty() || mimeType.isEmpty() || sizeBytes <= 0L) return null
-            val wireType = if (attachment.kind == AttachmentKind.IMAGE || mimeType.startsWith("image/", ignoreCase = true)) {
-                "image"
-            } else {
-                "file"
-            }
-            return JSONObject().apply {
-                put("type", wireType)
-                put("id", id)
-                put("name", name)
-                put("mimeType", mimeType)
-                put("sizeBytes", sizeBytes)
-            }
+            val wireType = if (attachment.kind == AttachmentKind.IMAGE || mimeType.startsWith("image/", ignoreCase = true)) "image" else "file"
+            return JSONObject().put("type", wireType).put("id", id).put("name", name).put("mimeType", mimeType).put("sizeBytes", sizeBytes)
         }
     }
 }

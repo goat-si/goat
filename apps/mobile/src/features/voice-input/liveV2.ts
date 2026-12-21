@@ -36,8 +36,8 @@ const one = <T extends string>(...values: T[]) => {
   const set = new Set<string>(values);
   return (value: unknown): value is T => typeof value === "string" && set.has(value);
 };
-const transport = one("codex_webrtc", "openai_webrtc", "gemini_pcm", "local_stt");
-const provider = one("codex", "openai", "gemini", "local");
+const transport = one("codex_webrtc", "openai_webrtc", "gemini_pcm", "xai_pcm", "local_stt");
+const provider = one("codex", "openai", "gemini", "xai", "elevenlabs", "local");
 const scope = one("thread", "bot", "project", "host");
 const observation = one("screen", "browser", "thread");
 const role = one("user", "assistant");

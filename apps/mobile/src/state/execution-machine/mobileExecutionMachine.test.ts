@@ -82,4 +82,41 @@ describe("mobile new work", () => {
     expect(resolveMobileMachine(list, "gone", true, null).environmentId).toBeNull();
     expect(resolveMobileMachine(list, "last", false, null).environmentId).toBeNull();
   });
+
+  it("targets the Fleet Hub owner for Auto-Hub bot creation and never falls back to a non-Hub secondary (#6827)", async () => {
+    const mod = await import("./mobileExecutionMachine");
+    const resolvePool = (mod as unknown as {
+      resolvePoolBotCreationTarget?: (
+        c: ReturnType<typeof mobileExecutionMachines>,
+        r: ReadonlyMap<string, { readonly value: { readonly owner: { readonly nodeId: string } } | null | undefined }>,
+      ) => unknown;
+    }).resolvePoolBotCreationTarget;
+    expect(typeof resolvePool).toBe("function");
+    const list = catalog();
+    // Standalone (no pool readings)
+    expect(resolvePool!(list, new Map())).toEqual({ kind: "standalone" });
+    // Pooled: Hub is paired directly as `lab` while primary is non-Hub `phone-home`
+    const pairedHub = new Map([
+      [home, { value: { owner: { nodeId: "lab" } } }],
+      [lab, { value: { owner: { nodeId: "lab" } } }],
+    ]);
+    expect(resolvePool!(list, pairedHub)).toEqual({ kind: "direct", environmentId: lab });
+    // Pooled: Hub is `cloud` (not directly paired to phone)
+    const unpairedHub = new Map([
+      [home, { value: { owner: { nodeId: "cloud" } } }],
+    ]);
+    expect(resolvePool!(list, unpairedHub)).toEqual({ kind: "unpaired", name: "Cloud" });
+    // Pooled: waiting on pool owner
+    const waitingHub = new Map([[home, { value: null }]]);
+    expect(resolvePool!(list, waitingHub)).toEqual({ kind: "waiting" });
+    // Explicit standalone primary is never hijacked by an unrelated pooled environment
+    const standalonePrimaryWithOtherPool = new Map<
+      string,
+      { readonly value: { readonly owner: { readonly nodeId: string } } | null | undefined }
+    >([
+      [home, { value: undefined }],
+      [lab, { value: { owner: { nodeId: "cloud" } } }],
+    ]);
+    expect(resolvePool!(list, standalonePrimaryWithOtherPool)).toEqual({ kind: "standalone" });
+  });
 });

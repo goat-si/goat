@@ -10,14 +10,12 @@ pub use super::http::{Owner, capabilities, start_http, upgrade};
 use super::ws::{Wire, client};
 use axum::extract::ws::Message;
 use goat2_contracts::{
-    LiveV2ClientFrame as Control, LiveV2Code as Code, LiveV2Features, LiveV2Format, LiveV2Id as Id,
-    LiveV2Input, LiveV2Media, LiveV2Observation, LiveV2Offer, LiveV2Op as Op,
-    LiveV2ProviderEvent as ProviderEvent, LiveV2Role as Role, LiveV2Start, LiveV2Started,
-    LiveV2Transport as Transport, LiveV2Work, LiveVoiceByokHandshake, LiveVoiceByokProvider,
+    LiveV2ClientFrame as Control, LiveV2Code as Code, LiveV2Features, LiveV2Id as Id, LiveV2Input,
+    LiveV2Observation, LiveV2Offer, LiveV2Op as Op, LiveV2ProviderEvent as ProviderEvent,
+    LiveV2Role as Role, LiveV2Start, LiveV2Started, LiveV2Transport as Transport, LiveV2Work,
 };
 use goat2_engine_codex::realtime::{
-    CodexRealtimeBridge, CodexRealtimeStartRequest, ConversationTextRole,
-    DEFAULT_SDP_HANDSHAKE_TIMEOUT, RealtimeNotification, ThreadRealtimeInitialItem,
+    ConversationTextRole, RealtimeNotification, ThreadRealtimeInitialItem,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -25,22 +23,21 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{
-    byok::ByokSessionRequest,
-    events::Recorder,
-    gemini,
-    ws::{self, LocalEvent},
-};
+#[cfg(test)]
+use super::ws;
+use super::{events::Recorder, gemini, ws::LocalEvent};
+#[cfg(test)]
+use crate::speech::SpeechSessionConfig;
 use crate::speech::live_action::{
     LiveActionPort, LivePermission, LivePrincipal, LiveResult, LiveScope, LiveSubscription,
     LiveUpdate,
 };
-use crate::speech::{
-    AudioCaptureKind, AudioCaptureLock, AudioLockOwner, SpeechService, SpeechSessionConfig,
-};
+use crate::speech::{AudioCaptureKind, AudioCaptureLock, AudioLockOwner, SpeechService};
 
+mod media;
 mod startup;
-use startup::{text, transport};
+use media::Media;
+use startup::transport;
 
 pub const CAPABILITIES_PATH: &str = "/api/speech/live/v2/capabilities";
 pub const SESSIONS_PATH: &str = "/api/speech/live/v2/sessions";
@@ -89,7 +86,10 @@ async fn resolve(
     }
     let mut features = port.capabilities(&scope).await?;
     features.work_scopes.retain(|kind| *kind == scope.kind);
-    features.can_type &= matches!(transport, Transport::CodexWebrtc | Transport::GeminiPcm);
+    features.can_type &= matches!(
+        transport,
+        Transport::CodexWebrtc | Transport::GeminiPcm | Transport::XaiPcm
+    );
     features.playback_feedback &= transport != Transport::LocalStt;
     let subscription = if !features.work_scopes.is_empty() || !features.observations.is_empty() {
         port.authorize(&scope, LivePermission::Subscribe).await?;
@@ -125,133 +125,6 @@ async fn receive<T>(rx: &mut Rx<T>) -> Option<T> {
     match rx {
         Some(rx) => rx.recv().await,
         None => std::future::pending().await,
-    }
-}
-#[derive(Default)]
-struct Media {
-    pcm: Option<mpsc::Sender<Vec<u8>>>,
-    codex: Rx<RealtimeNotification>,
-    bridge: Option<Arc<CodexRealtimeBridge>>,
-    gemini: Rx<gemini::Event>,
-    commands: Option<mpsc::Sender<gemini::Command>>,
-    local: Rx<LocalEvent>,
-    workers: JoinSet<LiveResult<()>>,
-}
-
-impl Media {
-    async fn open(
-        &mut self,
-        service: Arc<SpeechService>,
-        req: &LiveV2Start,
-        session: &Id,
-        features: &LiveV2Features,
-        initial_items: Vec<ThreadRealtimeInitialItem>,
-        stop: watch::Receiver<bool>,
-    ) -> LiveResult<LiveV2Media> {
-        let manager = service.live_voice();
-        match &req.media {
-            LiveV2Offer::CodexWebrtc { offer } => {
-                let starter = manager
-                    .codex_starter
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let started = starter
-                    .start(CodexRealtimeStartRequest {
-                        sdp_offer: offer.as_str().to_owned(),
-                        voice: text(&req.voice),
-                        model: text(&req.model),
-                        prompt: Some(super::COORDINATOR_CONTEXT_PROMPT.to_owned()),
-                        voice_session_id: session.as_str().to_owned(),
-                        initial_items,
-                        client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                        sdp_timeout: DEFAULT_SDP_HANDSHAKE_TIMEOUT,
-                    })
-                    .await
-                    .map_err(|_| Code::ProviderError)?;
-                self.bridge = started.bridge.map(Arc::new);
-                self.codex = started.events;
-                Ok(LiveV2Media::CodexWebrtc {
-                    answer: goat2_contracts::LiveV2Sdp::new(started.sdp_answer)
-                        .ok_or(Code::ProviderError)?,
-                })
-            }
-            LiveV2Offer::OpenaiWebrtc { offer } => {
-                let broker = manager
-                    .byok_broker
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let LiveVoiceByokHandshake::WebrtcSdp { sdp_answer } = broker
-                    .negotiate(ByokSessionRequest {
-                        provider: LiveVoiceByokProvider::Openai,
-                        initial_items,
-                        model: text(&req.model),
-                        voice: text(&req.voice),
-                        sdp_offer: Some(offer.as_str().to_owned()),
-                    })
-                    .await
-                    .map_err(|_| Code::ProviderError)?;
-                Ok(LiveV2Media::OpenaiWebrtc {
-                    answer: goat2_contracts::LiveV2Sdp::new(sdp_answer)
-                        .ok_or(Code::ProviderError)?,
-                })
-            }
-            LiveV2Offer::GeminiPcm { .. } => {
-                let live =
-                    gemini::connect(req, !features.work_scopes.is_empty(), &initial_items).await?;
-                let (tx, rx) = mpsc::channel(MEDIA_QUEUE);
-                let (commands, cmd_rx) = mpsc::channel(16);
-                let (events, ev_rx) = mpsc::channel(MEDIA_QUEUE);
-                self.pcm = Some(tx);
-                self.commands = Some(commands);
-                self.gemini = Some(ev_rx);
-                self.workers.spawn(live.run(rx, cmd_rx, events));
-                Ok(LiveV2Media::GeminiPcm {
-                    format: LiveV2Format::Pcm16,
-                    sample_rate_hz: 24000.try_into().map_err(|_| Code::InvalidFrame)?,
-                })
-            }
-            LiveV2Offer::LocalStt {
-                format,
-                sample_rate_hz,
-            } => {
-                let config = SpeechSessionConfig {
-                    sample_rate_hz: sample_rate_hz.get(),
-                    locale: text(&req.locale),
-                };
-                let (tx, rx) = mpsc::channel(MEDIA_QUEUE);
-                let (events, ev_rx) = mpsc::channel(MEDIA_QUEUE);
-                self.pcm = Some(tx);
-                self.local = Some(ev_rx);
-                let guard = service
-                    .try_begin_backend_op()
-                    .map_err(|_| Code::TransportUnavailable)?;
-                let sid = session.as_str().to_owned();
-                self.workers.spawn(async move {
-                    let _guard = guard;
-                    ws::local_v2(service, sid, config, rx, events, stop).await
-                });
-                Ok(LiveV2Media::LocalStt {
-                    format: *format,
-                    sample_rate_hz: *sample_rate_hz,
-                })
-            }
-        }
-    }
-    async fn shutdown(&mut self) {
-        self.pcm.take();
-        self.commands.take();
-        if self.local.is_none() {
-            self.workers.abort_all();
-        }
-        let _ = timeout(Duration::from_secs(2), async {
-            while self.workers.join_next().await.is_some() {}
-        })
-        .await;
-        if let Some(bridge) = self.bridge.take().and_then(Arc::into_inner) {
-            let _ = timeout(super::BRIDGE_STOP_TIMEOUT, bridge.stop()).await;
-        }
     }
 }
 
@@ -473,7 +346,12 @@ impl Call {
                     let pcm = matches!(msg, Some(Message::Binary(_)));
                     match self.message(msg) {
                         Err(Code::Overloaded) if pcm => return Code::Overloaded,
-                        Err(Code::ScopeChanged) if self.kind == Transport::GeminiPcm && self.switching => return Code::ScopeChanged,
+                        Err(Code::ScopeChanged)
+                            if matches!(self.kind, Transport::GeminiPcm | Transport::XaiPcm)
+                                && self.switching =>
+                        {
+                            return Code::ScopeChanged;
+                        }
                         result => result,
                     }
                 },
@@ -817,9 +695,9 @@ impl Call {
         self.actions.abort_all();
         self.pending.clear();
         self.binding.take();
-        // Gemini function calls carry no scope revision. Never rebind a live
+        // Gemini and Grok function calls carry no scope revision. Never rebind a live
         // provider stream. A changed target needs a fresh, explicit start.
-        if kind == Transport::GeminiPcm {
+        if matches!(kind, Transport::GeminiPcm | Transport::XaiPcm) {
             return Err(Code::ScopeChanged);
         }
         self.actions.spawn(async move {

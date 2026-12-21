@@ -231,6 +231,7 @@ async fn live_ws_wait_handles_replay_live_finish_streaming_and_secret_scrubbing(
                 card: None,
                 fold: None,
                 folded_turns: vec![],
+                replay_gap: None,
             },
             HostFrame::ThreadEvent {
                 machine: None,
@@ -370,6 +371,7 @@ async fn live_ws_wait_returns_exit_2_on_blocking_approval_and_exit_1_on_missing_
                 card: None,
                 fold: None,
                 folded_turns: vec![],
+                replay_gap: None,
             },
         ]
     })
@@ -451,6 +453,7 @@ async fn live_ws_wait_after_seq_waits_for_finish_strictly_greater_than_after_seq
                 card: None,
                 fold: None,
                 folded_turns: vec![],
+                replay_gap: None,
             },
             // Live new run starts & finishes at seq 12 (> after_seq 10).
             HostFrame::ThreadEvent {

@@ -14,6 +14,8 @@
   "settings.notifications.heldEscalationAria": "Espera en escritorio antes de escalar al móvil",
   "settings.notifications.heldEscalationDescription": "Tiempo de espera con el escritorio activo antes de escalar una solicitud al móvil.",
   "settings.notifications.heldEscalationTitle": "Espera en escritorio antes de avisar al móvil",
+  "settings.notifications.hidePreviewsDescription": "Oculta fragmentos de mensajes en notificaciones push y de escritorio, mostrando en su lugar un aviso genérico.",
+  "settings.notifications.hidePreviewsTitle": "Ocultar vistas previas de notificaciones",
   "settings.notifications.hostSectionTitle": "Entrega y horas de silencio",
   "settings.notifications.immediate": "Inmediato",
   "settings.notifications.mode.both": "Notificación y sonido",

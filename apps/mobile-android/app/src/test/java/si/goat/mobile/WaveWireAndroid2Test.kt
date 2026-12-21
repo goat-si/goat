@@ -26,10 +26,18 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientSurfaces
 import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.RustComposerDraftsBackend
+import si.goat.mobile.core.ffi.RustConversationCacheBackend
+import si.goat.mobile.core.ffi.RustNotesStoreBackend
+import si.goat.mobile.core.rpc.NativeComposerDraftRecord
+import si.goat.mobile.core.rpc.NativeThreadBaselineRecord
+import si.goat.mobile.features.notes.LiveNotesWireCodec
 import si.goat.mobile.features.notes.NoteDocumentItem
 import si.goat.mobile.features.notes.NoteOutboxRow
 import si.goat.mobile.features.notes.NoteOutboxState
 import si.goat.mobile.features.notes.NoteRevocationReason
+import si.goat.mobile.features.notes.NoteRevokedEnvironmentTombstone
+import si.goat.mobile.features.notes.NoteSentEdit
 import si.goat.mobile.features.notes.NoteStatus
 import si.goat.mobile.features.notes.NoteWriteOutcome
 import si.goat.mobile.features.notes.NoteWriteRequest
@@ -76,24 +84,49 @@ class WaveWireAndroid2Test {
         val editSessionId: Long? = null,
     )
 
-    class FakeRustComposerOutboxHandle {
+    internal class FakeRustComposerOutboxHandle : RustComposerDraftsBackend {
         val drafts = mutableListOf<FakeDraftState>()
-        private var storedSticky: FakeModelSelection? = null
+        private var storedSticky: ComposerSelection? = null
         var flushCalls = 0
         var setStickyCalls = 0
         val clearedKeys = mutableListOf<FakeDraftKey>()
 
-        fun listDrafts(): List<FakeDraftState> = drafts.toList()
-        fun getStickyModelSelection(): FakeModelSelection? = storedSticky
-        fun setStickyModelSelection(selection: FakeModelSelection?) {
+        override fun listDrafts(): List<NativeComposerDraftRecord> = drafts.map { d ->
+            NativeComposerDraftRecord(
+                environmentId = d.key.environmentId,
+                scopeId = d.key.scopeId,
+                text = d.text,
+                attachmentPaths = d.attachmentPaths,
+                updatedAtMs = d.updatedAtMs,
+                modelSelection = d.modelSelection?.let { m ->
+                    ComposerSelection(
+                        modelId = m.modelId,
+                        modelLabel = m.modelId,
+                        providerInstanceId = m.providerInstanceId,
+                        mode = m.interactionMode.name.lowercase(),
+                        effort = m.reasoningEffort?.name?.lowercase().orEmpty(),
+                    )
+                },
+                replyToMessageId = d.replyToMessageId,
+                editingOutboxEntryId = d.editingOutboxEntryId,
+                editSessionId = d.editSessionId,
+            )
+        }
+
+        override fun getStickyModelSelection(): ComposerSelection? = storedSticky
+
+        override fun setStickyModelSelection(selection: ComposerSelection?) {
             setStickyCalls += 1
             storedSticky = selection
         }
-        fun clearDraft(key: FakeDraftKey, preserveModelSelection: Boolean, nowMs: Long) {
+
+        override fun clearDraft(environmentId: String, scopeId: String, preserveModelSelection: Boolean, nowMs: Long) {
+            val key = FakeDraftKey(environmentId, scopeId)
             clearedKeys.add(key)
             drafts.removeAll { it.key == key }
         }
-        fun flushDrafts() {
+
+        override fun flushDrafts() {
             flushCalls += 1
         }
     }
@@ -109,47 +142,49 @@ class WaveWireAndroid2Test {
         val generation: Long = 1L,
     )
 
-    data class FakeCacheWriteReceipt(val generation: Long, val txMicros: Long = 42L)
-
-    class FakeRustConversationCache {
+    internal class FakeRustConversationCache : RustConversationCacheBackend {
         var currentGeneration = 3L
         val scopes = linkedMapOf<String, FakeCachedScope>()
         val loadedReadClasses = mutableListOf<String>()
         val savedWriteClasses = mutableListOf<String>()
 
-        fun generation(): Long = currentGeneration
-
-        fun loadThreadBaseline(
-            generation: Long,
-            kind: Any,
+        override fun loadThreadBaseline(
             environmentId: String,
             threadId: String,
-        ): FakeCachedScope? {
-            loadedReadClasses.add(kind.toString())
+            required: Boolean,
+        ): NativeThreadBaselineRecord? {
+            loadedReadClasses.add(if (required) "REQUIRED" else "SPECULATIVE")
             val canonical = "$environmentId:$threadId"
-            scopes[canonical]?.let { return it }
-            val legacy = JSONArray().put(environmentId).put(threadId).toString()
-            return scopes[legacy]
+            val raw = scopes[canonical]
+                ?: scopes[JSONArray().put(environmentId).put(threadId).toString()]
+                ?: return null
+            return NativeThreadBaselineRecord(
+                scope = raw.scope,
+                baselineSeq = raw.baselineSeq,
+                baseline = raw.baseline,
+                deltas = raw.deltas.map { it.seq to it.payload },
+                cursorSeq = raw.cursorSeq,
+                generation = raw.generation,
+            )
         }
 
-        fun saveThreadBaseline(
-            generation: Long,
-            kind: Any,
+        override fun saveThreadBaseline(
             environmentId: String,
             threadId: String,
             seq: Long,
             payload: ByteArray,
-        ): FakeCacheWriteReceipt {
-            savedWriteClasses.add(kind.toString())
+            essential: Boolean,
+        ): Long {
+            savedWriteClasses.add(if (essential) "ESSENTIAL" else "OPTIONAL")
             val canonical = "$environmentId:$threadId"
             scopes[canonical] = FakeCachedScope(
                 scope = canonical,
                 baselineSeq = seq,
                 baseline = payload.copyOf(),
                 cursorSeq = seq,
-                generation = generation,
+                generation = currentGeneration,
             )
-            return FakeCacheWriteReceipt(generation = generation, txMicros = 25L)
+            return currentGeneration
         }
     }
 
@@ -188,7 +223,7 @@ class WaveWireAndroid2Test {
 
     class FakeRustNotesStoreHandle(
         val openedFromShellCache: Boolean = true,
-    ) {
+    ) : RustNotesStoreBackend {
         private val entries = linkedMapOf<Pair<String, String>, FakeFfiNoteOutboxEntry>()
         private val inFlightSentTs = mutableMapOf<Pair<String, String>, Long>()
         private val revoked = linkedMapOf<String, FakeFfiRevokedEnvTombstone>()
@@ -204,40 +239,74 @@ class WaveWireAndroid2Test {
             inFlightSentTs.clear()
         }
 
-        fun enqueueNoteOutbox(write: FakeFfiNoteOutboxWrite): FakeFfiNoteOutboxEntry {
-            callLog.add("enqueueNoteOutbox:${write.environmentId}:${write.path}")
-            val tomb = revoked[write.environmentId]
-            if (tomb != null && (tomb.active || write.nowMs <= tomb.revokedAtMs)) {
-                throw IllegalStateException("environment `${write.environmentId}` revoked")
+        fun rawEntriesForTest(environmentId: String?): List<FakeFfiNoteOutboxEntry> =
+            entries.values
+                .filter { environmentId == null || it.environmentId == environmentId }
+                .sortedWith(compareBy({ it.localUpdatedAtMs }, { it.environmentId }, { it.path }))
+
+        private fun FakeFfiNoteOutboxEntry.toRow(): NoteOutboxRow {
+            val st = NoteStatus.entries.firstOrNull { it.wireName == status?.lowercase() }
+            val cur = conflictRemoteJson?.takeIf { it.isNotBlank() }?.let { LiveNotesWireCodec.deserializeNoteDocument(path, it) }
+            val infl = if (inFlight) NoteSentEdit(body, st, baseRevision, localUpdatedAtMs) else null
+            return NoteOutboxRow(
+                environmentId = environmentId,
+                path = path,
+                body = body,
+                status = st,
+                baseRevision = baseRevision,
+                localUpdatedAt = localUpdatedAtMs,
+                state = if (state == FakeNoteOutboxState.CONFLICT) NoteOutboxState.CONFLICT else NoteOutboxState.PENDING,
+                current = cur,
+                inFlight = infl,
+            )
+        }
+
+        override fun enqueueNoteOutbox(
+            environmentId: String,
+            path: String,
+            title: String?,
+            body: String,
+            status: NoteStatus?,
+            tags: List<String>,
+            baseRevision: String?,
+            nowMs: Long,
+        ): NoteOutboxRow {
+            callLog.add("enqueueNoteOutbox:$environmentId:$path")
+            val tomb = revoked[environmentId]
+            if (tomb != null && (tomb.active || nowMs <= tomb.revokedAtMs)) {
+                throw IllegalStateException("environment `$environmentId` revoked")
             }
-            val key = write.environmentId to write.path
+            val key = environmentId to path
             val prev = entries[key]
-            val nextTs = if (prev == null) write.nowMs else maxOf(write.nowMs, prev.localUpdatedAtMs + 1L)
+            val nextTs = if (prev == null) nowMs else maxOf(nowMs, prev.localUpdatedAtMs + 1L)
             val entry = FakeFfiNoteOutboxEntry(
-                environmentId = write.environmentId,
-                path = write.path,
-                title = write.title ?: prev?.title,
-                body = write.body,
-                status = write.status ?: prev?.status,
-                tags = write.tags,
-                baseRevision = if (prev != null) prev.baseRevision else write.baseRevision,
+                environmentId = environmentId,
+                path = path,
+                title = title ?: prev?.title,
+                body = body,
+                status = status?.wireName ?: prev?.status,
+                tags = tags,
+                baseRevision = if (prev != null) prev.baseRevision else baseRevision,
                 localUpdatedAtMs = nextTs,
                 state = prev?.state ?: FakeNoteOutboxState.PENDING,
                 conflictRemoteJson = prev?.conflictRemoteJson,
                 inFlight = prev?.inFlight == true,
             )
             entries[key] = entry
-            return entry
+            return entry.toRow()
         }
 
-        fun listNoteOutbox(environmentId: String?): List<FakeFfiNoteOutboxEntry> {
+        override fun listNoteOutbox(environmentId: String?): List<NoteOutboxRow> {
             callLog.add("listNoteOutbox:${environmentId ?: "*"}")
-            return entries.values
-                .filter { environmentId == null || it.environmentId == environmentId }
-                .sortedWith(compareBy({ it.localUpdatedAtMs }, { it.environmentId }, { it.path }))
+            return rawEntriesForTest(environmentId).map { it.toRow() }
         }
 
-        fun markNoteOutboxInFlight(environmentId: String, path: String): FakeFfiNoteOutboxEntry {
+        override fun rawPreservedTitleAndTags(environmentId: String, path: String): Pair<String?, List<String>> {
+            val raw = entries[environmentId to path]
+            return raw?.title to raw?.tags.orEmpty()
+        }
+
+        override fun markNoteOutboxInFlight(environmentId: String, path: String): NoteOutboxRow {
             callLog.add("markNoteOutboxInFlight:$environmentId:$path")
             if (revoked[environmentId]?.active == true) {
                 throw IllegalStateException("environment revoked")
@@ -250,21 +319,21 @@ class WaveWireAndroid2Test {
             val updated = cur.copy(inFlight = true)
             entries[key] = updated
             inFlightSentTs[key] = cur.localUpdatedAtMs
-            return updated
+            return updated.toRow()
         }
 
-        fun ackNoteOutbox(
+        override fun ackNoteOutbox(
             environmentId: String,
             path: String,
             sentUpdatedAtMs: Long,
             newRevision: String,
-        ): FakeFfiNoteOutboxEntry? {
+        ): NoteOutboxRow? {
             callLog.add("ackNoteOutbox:$environmentId:$path:$sentUpdatedAtMs:$newRevision")
             val key = environmentId to path
             val cur = entries[key] ?: return null
             val ft = inFlightSentTs[key]
             if (cur.state != FakeNoteOutboxState.PENDING || !cur.inFlight || ft != sentUpdatedAtMs || cur.localUpdatedAtMs < sentUpdatedAtMs) {
-                return cur
+                return cur.toRow()
             }
             inFlightSentTs.remove(key)
             if (cur.localUpdatedAtMs == sentUpdatedAtMs) {
@@ -273,14 +342,14 @@ class WaveWireAndroid2Test {
             }
             val updated = cur.copy(baseRevision = newRevision, inFlight = false)
             entries[key] = updated
-            return updated
+            return updated.toRow()
         }
 
-        fun markNoteOutboxConflict(
+        override fun markNoteOutboxConflict(
             environmentId: String,
             path: String,
-            remoteNoteJson: String,
-        ): FakeFfiNoteOutboxEntry {
+            remoteJson: String,
+        ): NoteOutboxRow {
             callLog.add("markNoteOutboxConflict:$environmentId:$path")
             val key = environmentId to path
             val cur = entries[key] ?: throw NoSuchElementException("missing $key")
@@ -288,18 +357,18 @@ class WaveWireAndroid2Test {
             val updated = cur.copy(
                 state = FakeNoteOutboxState.CONFLICT,
                 inFlight = false,
-                conflictRemoteJson = remoteNoteJson,
+                conflictRemoteJson = remoteJson,
             )
             entries[key] = updated
-            return updated
+            return updated.toRow()
         }
 
-        fun resolveNoteOutboxConflict(
+        override fun resolveNoteOutboxConflict(
             environmentId: String,
             path: String,
             keepMine: Boolean,
             newBaseRevision: String?,
-        ): FakeFfiNoteOutboxEntry? {
+        ): NoteOutboxRow? {
             callLog.add("resolveNoteOutboxConflict:$environmentId:$path:$keepMine")
             val key = environmentId to path
             val cur = entries[key] ?: throw NoSuchElementException("missing $key")
@@ -317,26 +386,27 @@ class WaveWireAndroid2Test {
                 inFlight = false,
             )
             entries[key] = updated
-            return updated
+            return updated.toRow()
         }
 
-        fun removeNoteOutbox(environmentId: String, path: String): Boolean {
+        override fun removeNoteOutbox(environmentId: String, path: String) {
             callLog.add("removeNoteOutbox:$environmentId:$path")
             inFlightSentTs.remove(environmentId to path)
-            return entries.remove(environmentId to path) != null
+            entries.remove(environmentId to path)
         }
 
-        fun revokeEnvironment(
+        override fun revokeEnvironment(
             environmentId: String,
-            reason: FakeRevokedEnvReason,
+            reason: NoteRevocationReason,
             nowMs: Long,
-        ): FakeFfiRevokedEnvTombstone {
-            callLog.add("revokeEnvironment:$environmentId:${reason.name}")
+        ): NoteRevokedEnvironmentTombstone {
+            val ffiReason = FakeRevokedEnvReason.valueOf(reason.ffiEnumName)
+            callLog.add("revokeEnvironment:$environmentId:${ffiReason.name}")
             val prev = revoked[environmentId]
-            val isAct = reason == FakeRevokedEnvReason.WS4401 || reason == FakeRevokedEnvReason.ROOM_REVOKED
+            val isAct = ffiReason == FakeRevokedEnvReason.WS4401 || ffiReason == FakeRevokedEnvReason.ROOM_REVOKED
             val tomb = FakeFfiRevokedEnvTombstone(
                 environmentId = environmentId,
-                reason = reason,
+                reason = ffiReason,
                 revokedAtMs = if (prev == null) nowMs else maxOf(prev.revokedAtMs, nowMs),
                 active = isAct || (prev?.active == true),
                 generation = (prev?.generation ?: 0L) + 1L,
@@ -346,18 +416,24 @@ class WaveWireAndroid2Test {
                 entries.remove(it)
                 inFlightSentTs.remove(it)
             }
-            return tomb
+            return NoteRevokedEnvironmentTombstone(tomb.environmentId, reason, tomb.revokedAtMs, tomb.active, tomb.generation)
         }
 
-        fun reinstateEnvironment(environmentId: String): FakeFfiRevokedEnvTombstone? {
+        override fun reinstateEnvironment(environmentId: String): NoteRevokedEnvironmentTombstone? {
             callLog.add("reinstateEnvironment:$environmentId")
             val prev = revoked[environmentId] ?: return null
             val updated = prev.copy(active = false)
             revoked[environmentId] = updated
-            return updated
+            return NoteRevokedEnvironmentTombstone(
+                updated.environmentId,
+                NoteRevocationReason.fromFfiName(updated.reason.name),
+                updated.revokedAtMs,
+                updated.active,
+                updated.generation,
+            )
         }
 
-        fun isEnvironmentRevoked(environmentId: String): Boolean {
+        override fun isEnvironmentRevoked(environmentId: String): Boolean {
             callLog.add("isEnvironmentRevoked:$environmentId")
             return revoked[environmentId]?.active == true
         }
@@ -390,18 +466,7 @@ class WaveWireAndroid2Test {
         val surfaces = LiveGoatCoreClientSurfaces()
         // P1-2: Early collector captures pendingThreadDrafts before attaching/refreshing
         val earlyFlow = surfaces.pendingThreadDrafts
-        surfaces.attachRustComposerDraftsForTest(
-            rawHandle = fakeComposer,
-            modelSelectionFactory = { provider, model, effort, mode ->
-                FakeModelSelection(
-                    providerInstanceId = provider,
-                    modelId = model,
-                    reasoningEffort = effort?.let { FakeReasoningEffort.valueOf(it) },
-                    interactionMode = FakeInteractionMode.valueOf(mode),
-                )
-            },
-            draftKeyFactory = { env, scope -> FakeDraftKey(env, scope) },
-        )
+        surfaces.attachRustComposerDraftsForTest(fakeComposer)
 
         val drafts = surfaces.listComposerDrafts()
         assertEquals(1, drafts.size)
@@ -490,11 +555,7 @@ class WaveWireAndroid2Test {
 
         val fakeCache = FakeRustConversationCache()
         val surfaces = LiveGoatCoreClientSurfaces()
-        surfaces.attachRustConversationCacheForTest(
-            rawHandle = fakeCache,
-            readClassFactory = { required -> if (required) FakeCacheReadClass.REQUIRED else FakeCacheReadClass.SPECULATIVE },
-            writeClassFactory = { essential -> if (essential) FakeCacheWriteClass.ESSENTIAL else FakeCacheWriteClass.OPTIONAL },
-        )
+        surfaces.attachRustConversationCacheForTest(fakeCache)
 
         val pageJson = JSONObject()
             .put(
@@ -570,11 +631,7 @@ class WaveWireAndroid2Test {
         val surfacesField = LiveGoatCoreClient::class.java.getDeclaredField("surfaces").apply { isAccessible = true }
         val surfaces = surfacesField.get(client) as LiveGoatCoreClientSurfaces
         surfaces.notes.attachRustNotesStoreForTest(
-            rawHandle = fakeNotes,
-            writeFactory = { env, path, title, body, status, tags, baseRev, nowMs ->
-                FakeFfiNoteOutboxWrite(env, path, title, body, status, tags, baseRev, nowMs)
-            },
-            revocationReasonFactory = { reason -> FakeRevokedEnvReason.valueOf(reason.ffiEnumName) },
+            backend = fakeNotes,
             onShellReopen = {
                 fakeNotes.resetInFlightOnShellReopen()
                 fakeNotes
@@ -743,11 +800,7 @@ class WaveWireAndroid2Test {
         // P1-4: Transient openWithShellCache failure must NOT latch or downgrade to in-memory
         var openAttempts = 0
         surfaces.notes.attachRustNotesStoreForTest(
-            rawHandle = null,
-            writeFactory = { env, path, title, body, status, tags, baseRev, nowMs ->
-                FakeFfiNoteOutboxWrite(env, path, title, body, status, tags, baseRev, nowMs)
-            },
-            revocationReasonFactory = { reason -> FakeRevokedEnvReason.valueOf(reason.ffiEnumName) },
+            backend = null,
             onShellOpen = {
                 openAttempts += 1
                 if (openAttempts == 1) throw IllegalStateException("CacheShellError::Suspended")
@@ -782,7 +835,7 @@ class WaveWireAndroid2Test {
             reopensBefore,
             fakeNotes.callLog.count { it == "reopenWithShellCache" },
         )
-        val env1Raw = fakeNotes.listNoteOutbox("env-1").single()
+        val env1Raw = fakeNotes.rawEntriesForTest("env-1").single()
         assertFalse(env1Raw.inFlight)
         assertEquals("Alpha", env1Raw.title)
         assertEquals(listOf("work"), env1Raw.tags)

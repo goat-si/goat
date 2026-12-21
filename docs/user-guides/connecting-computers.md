@@ -24,6 +24,20 @@ When both computers have GOAT 2 installed, you do **not** need to configure SSH,
 2. On your computer, open **Settings › Machines › Devices that can connect › Pair a device** to generate a QR pairing code (also available under **Settings › Phone & Devices**).
 3. Scan the QR code from the mobile app and confirm the 6-digit verification code to link the device.
 
+### Headless Linux Servers (CLI)
+
+On a headless Linux server without a Desktop GUI, link your phone directly from an interactive SSH terminal:
+
+- **QR pairing (single-command interactive flow):**
+  1. Run `goat2 connect invite --phone --wait`.
+  2. Scan the printed QR code or URI in the GOAT mobile app.
+  3. Confirm that the 6-digit verification code printed in your terminal matches the mobile app, then type the 6-digit code (or `y`) to approve.
+- **Two-step QR pairing or "Connect with Google" phone admission:**
+  1. After scanning a QR from `goat2 connect invite --phone` or signing in with Google on mobile against this server, run `goat2 connect phone pending` in your own interactive terminal (never with `--json`, in a pipe, or inside an agent shell) to inspect pending requests and their 6-digit verification codes.
+  2. Approve from your interactive terminal only after verifying the 6-digit code on both screens: `goat2 connect phone approve <request_id> --verify-code <6-digit>` (or omit `--verify-code` to be prompted).
+  3. To reject an unrecognized request, run `goat2 connect phone deny <request_id>`.
+  4. List paired devices anytime with `goat2 connect phone list`.
+
 ## When to Use SSH Instead
 
 Only use the **SSH** option in **Add a machine** if you are connecting to a remote Linux server or headless host where you want GOAT to reach it over SSH rather than pairing two desktop GOAT apps.

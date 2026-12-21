@@ -130,6 +130,11 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/media-gen/capabilities", Wire::NoStore),
     ("/api/media-gen/library", Wire::NoStore),
     ("/api/media-gen/file/{token}", Wire::NoStore),
+    ("/api/speech/live/providers", Wire::NoStore),
+    (
+        "/api/speech/live/providers/{provider}/voices",
+        Wire::NoStore,
+    ),
     ("/api/pen/pair/result", Wire::NoStore),
     ("/api/control/proofs/{thread_id}", Wire::NoStore),
     (
@@ -147,6 +152,18 @@ const ROUTES: &[(&str, Wire)] = &[
         "/lifecycle",
         Wire::Exempt(
             "app supervisor status on loopback, a few hundred bytes read per supervision step",
+        ),
+    ),
+    (
+        "/healthz",
+        Wire::Exempt(
+            "isolated webhook listener liveness probe (GOAT2_WEBHOOK_LISTEN_ADDR): a fixed 48-byte JSON body",
+        ),
+    ),
+    (
+        "fallback:not_found",
+        Wire::Exempt(
+            "isolated webhook listener: an empty 404 for every path and method it does not serve",
         ),
     ),
     (

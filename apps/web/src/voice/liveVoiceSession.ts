@@ -1,8 +1,6 @@
 // External store and runtime controller of a Live call ("Thread Live" and "Bot Live").
-// Uses useSyncExternalStore and imperative lifecycle cleanup (zero React useEffect hooks).
-// Spoken words live in the Live timeline (liveVoiceTimeline.ts) and never enter a text composer draft.
-// One call can span several host sessions: a reconnect or a target change starts a new session and keeps what
-// was said on screen. A call never vanishes by itself: it ends in the ended view or in an error with a cause.
+// Uses useSyncExternalStore and imperative lifecycle cleanup (zero React useEffect hooks). Spoken words live
+// in the Live timeline and never enter a text composer draft. One call can span several host sessions.
 import { useSyncExternalStore } from "react";
 // The session names liveVoiceOrb keys in the cards and notices it produces, so their strings load with it.
 import "../i18n/groups/liveVoiceOrb.ts";
@@ -63,6 +61,7 @@ import {
   resumeAssistantOutput,
   sampleLiveVoiceAudioLevels,
   setAssistantSpeakerMuted,
+  speakModularAssistantReply,
   updateLiveVoiceAudioLevels,
 } from "./liveVoiceAudioMeter.ts";
 import { livePlayout } from "./liveVoicePlayback.ts";
@@ -92,15 +91,11 @@ import {
   getLiveTimelineItems, liveTimelineNow, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity,
 } from "./liveVoiceTimeline.ts";
 import {
-  applyLiveV2Effect,
-  connectLiveV2,
-  liveV1KindForV2,
-  pickLiveV2Transport,
-  type LiveV2Channel,
-  type LiveV2Effect,
+  applyLiveV2Effect, connectLiveV2, createLiveV2ScopeSwitchWatch, isLiveV2DirectRouteMissing,
+  isLiveV2PinnedPcmTransport, liveV1KindForV2, pickLiveV2Transport, type LiveV2Channel, type LiveV2Effect,
 } from "./liveVoiceV2.ts";
 import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
-import { createLiveV2ScopeSwitchWatch, liveTargetIsRemote, liveV2MoveTarget, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
+import { liveTargetIsRemote, liveV2MoveTarget, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
 
 registerLiveVoiceEndpointResetHook(() => {
   // Endpoint changed: tear down any active/connecting Live Voice call immediately.
@@ -177,7 +172,7 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   const targetRef = activeV2 ? liveV2MoveTarget(activeV2, threadId) : null;
   // The screen never names a target the host is not bound to: a connecting session, a move the host would not keep
   // (liveV2MoveTarget) and Gemini (ended on a move) restart. On v2 the channel holds controls until the host acknowledges.
-  const movable = snap.state !== "connecting" && snap.v2Transport !== "gemini_pcm" && !(snap.transport !== "byok_realtime" && liveTargetIsRemote({ scopeKey: threadId, mode: "thread_live", threadId }));
+  const movable = snap.state !== "connecting" && !isLiveV2PinnedPcmTransport(snap.v2Transport) && !(snap.transport !== "byok_realtime" && liveTargetIsRemote({ scopeKey: threadId, mode: "thread_live", threadId }));
   const told = movable && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.selectScope(targetRef)));
   if (!told) {
     void switchLiveVoiceTarget({ scopeKey: threadId, mode: "thread_live", threadId, contextLabel: label ?? undefined, targetMode: "follow" });
@@ -505,7 +500,7 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
       // Spoken text goes to the Live timeline only, never to a text composer.
       const accepted = feed();
       if (event.type === "transcript_done") {
-        if (assistant) patchLiveVoiceSnapshot({ state: "listening" });
+        if (assistant) { speakModularAssistantReply(snap, event.text); patchLiveVoiceSnapshot({ state: "listening" }); }
         // The person finished a new utterance while the transport still has not shown where the cancelled
         // reply ends: the next reply cannot be told from its tail, so say so instead of staying silent.
         else if (getLiveTimeline().awaitingBoundary) patchLiveVoiceSnapshot({ replyPaused: true });
@@ -551,15 +546,20 @@ function handleV2Effect(effect: LiveV2Effect): void {
   });
 }
 
-/** The call cannot go on. The panel stays, with the cause, the way forward, and what was said so far. */
-function failLiveVoiceCall(cause: LiveVoiceErrorCause, detail: string | null, retryAfterMs?: number): void {
-  const snap = getLiveVoiceSnapshot();
-  const base = hostHttpBase();
+function teardownActiveSession(terminal: boolean): void {
   activeGeneration += 1;
+  if (terminal) terminalLatched = true;
   approvals.declineAll();
   detachSessionMedia();
   heldWork.clear();
   updateLiveVoiceAudioLevels(0, 0);
+}
+
+/** The call cannot go on. The panel stays, with the cause, the way forward, and what was said so far. */
+function failLiveVoiceCall(cause: LiveVoiceErrorCause, detail: string | null, retryAfterMs?: number): void {
+  const snap = getLiveVoiceSnapshot();
+  const base = hostHttpBase();
+  teardownActiveSession(false);
   if (base && snap.sessionId) void postLiveVoiceStop(base, snap.sessionId, snap.protocol);
   endLiveTimeline();
   // The host may ask to wait before the next attempt; the retry actions stay off until then.
@@ -782,8 +782,8 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
     const caps = latest.phase === "loaded" ? latest.capabilities : null;
     // A target the v2 wire cannot name stays on v1; one on another machine only on the key route (liveTargetIsRemote).
     const v2Transport = liveV2TargetOf(input) === null ? null : pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? liveV2DescriptorOf(latest) : null);
-    // Gemini exists only on the v2 wire: a host that does not offer it gets no silent substitute.
-    if (prefs.liveTransport === "gemini_live" && v2Transport !== "gemini_pcm") return failLiveVoiceCall(liveTargetIsRemote(input) ? "remote_machine" : "transport_unavailable", null);
+    // Gemini and Grok exist only on the v2 wire: a host that does not offer them gets no silent substitute.
+    if (isLiveV2DirectRouteMissing(prefs.liveTransport, v2Transport)) return failLiveVoiceCall(liveTargetIsRemote(input) ? "remote_machine" : "transport_unavailable", null);
     if (caps && !v2Transport && !caps.transports.some((entry) => entry.available)) {
       return failLiveVoiceCall("setup_needed", null);
     }
@@ -967,12 +967,7 @@ export async function endLiveVoiceCall(): Promise<void> {
   // With nothing said there is nothing to keep on screen: the call just closes.
   if (!isLiveVoiceSessionActive(snap) || snap.presentation === "docked" || getLiveTimelineItems().length === 0) return stopLiveVoiceSession();
   const base = hostHttpBase();
-  activeGeneration += 1;
-  terminalLatched = true;
-  approvals.declineAll();
-  detachSessionMedia();
-  heldWork.clear();
-  updateLiveVoiceAudioLevels(0, 0);
+  teardownActiveSession(true);
   endLiveTimeline();
   setLiveVoiceSnapshot({ ...IDLE_SNAPSHOT, ...liveVoiceCallIdentity(snap), state: "closed", endedAtMs: Date.now() });
   installLifecycleListeners();
@@ -982,13 +977,8 @@ export async function endLiveVoiceCall(): Promise<void> {
 /** Tears everything down and removes the Live UI. */
 export async function stopLiveVoiceSession(): Promise<void> {
   const { sessionId, protocol } = getLiveVoiceSnapshot();
-  activeGeneration += 1;
-  terminalLatched = true;
-  approvals.declineAll();
-  detachSessionMedia();
+  teardownActiveSession(true);
   removeLifecycleListeners();
-  heldWork.clear();
-  updateLiveVoiceAudioLevels(0, 0);
   turnGuard.reset(1);
   micMuted = false;
   resetLiveTimeline();

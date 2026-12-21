@@ -1,12 +1,16 @@
 // Pure Hermes-safe Quiet Hours evaluator shared across Web/Desktop and Mobile.
 import type { HostNotificationSettings, QuietHoursSettings } from "@goat2/contracts-rs";
 
+/** Calm neutral placeholder replacing sensitive message/ask body text when `hidePreviews` is enabled. */
+export const REDACTED_NOTIFICATION_PREVIEW = "New update from GOAT";
+
 export const DEFAULT_HOST_NOTIFICATION_SETTINGS: Readonly<HostNotificationSettings> = {
   turnCompleteMode: "unfocused",
   phoneOnlyWhenAway: true,
   awayAfterSecs: 60,
   heldEscalationSecs: 30,
   muteExemptNeedsYou: true,
+  hidePreviews: false,
 };
 
 /** Parses strict 24-hour HH:MM into minutes since midnight (0..1439). */

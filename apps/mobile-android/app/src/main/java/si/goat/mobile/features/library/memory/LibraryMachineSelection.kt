@@ -17,29 +17,41 @@ internal class LibraryMachineSelection(lastBrowsableId: String? = null) {
         if (browsable) lastBrowsableId = id
     }
 
-    /** RN features/workspace/LibraryTabScreen.tsx:150-182. */
+    /** RN features/workspace/LibraryTabScreen.tsx:150-182 + Beta .12 online-primary default. */
     fun resolve(
         sharedId: String?,
         sharedRevision: Long,
         browsableIds: List<String>,
         remoteIds: Set<String> = emptySet(),
+        onlineIds: Set<String> = emptySet(),
+        preferredActiveId: String? = null,
     ): String? {
         val candidate = localChoice?.takeIf { it.first == sharedRevision }?.second ?: sharedId
         if (candidate in remoteIds) return candidate
-        return candidate?.takeIf { it in browsableIds }
-            ?: lastBrowsableId?.takeIf { it in browsableIds }
+        if (candidate != null && candidate in browsableIds) return candidate
+        if (onlineIds.isNotEmpty()) {
+            return lastBrowsableId?.takeIf { it in onlineIds && it in browsableIds }
+                ?: preferredActiveId?.takeIf { it in onlineIds && it in browsableIds }
+                ?: browsableIds.firstOrNull { it in onlineIds }
+                ?: browsableIds.firstOrNull()
+        }
+        return lastBrowsableId?.takeIf { it in browsableIds }
+            ?: preferredActiveId?.takeIf { it in browsableIds }
             ?: browsableIds.firstOrNull()
     }
 }
 
-/** LibraryTabScreen.tsx:158-169 puts connecting machines in the online group before sorting by rank. */
+/** LibraryTabScreen.tsx:158-169 puts online/connecting machines first, preferring the active primary host. */
 internal fun orderedLibraryMachines(
     machines: List<FleetMachine>,
     activity: Map<String, Long>,
+    activeHostId: String? = null,
 ): List<FleetMachine> {
     val labels = Collator.getInstance()
     return machines.sortedWith(
-        compareByDescending<FleetMachine> { it.status == FleetStatus.ONLINE || it.status == FleetStatus.CONNECTING }
+        compareByDescending<FleetMachine> { it.status == FleetStatus.ONLINE }
+            .thenByDescending { it.status == FleetStatus.CONNECTING }
+            .thenByDescending { activeHostId != null && it.id == activeHostId }
             .thenBy { it.rank() }
             .thenByDescending { activity[it.id] ?: 0L }
             .thenComparator { left, right -> labels.compare(left.label, right.label) }

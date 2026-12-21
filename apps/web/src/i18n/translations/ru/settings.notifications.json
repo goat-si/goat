@@ -14,6 +14,8 @@
   "settings.notifications.heldEscalationAria": "Пауза на компьютере перед эскалацией на телефон",
   "settings.notifications.heldEscalationDescription": "Сколько ждать при активном компьютере перед отправкой запроса на телефон.",
   "settings.notifications.heldEscalationTitle": "Пауза на компьютере перед телефоном",
+  "settings.notifications.hidePreviewsDescription": "Скрывать фрагменты сообщений в push- и системных уведомлениях, показывая вместо них общее уведомление.",
+  "settings.notifications.hidePreviewsTitle": "Скрывать предпросмотр уведомлений",
   "settings.notifications.hostSectionTitle": "Доставка и тихие часы",
   "settings.notifications.immediate": "Сразу",
   "settings.notifications.mode.both": "Уведомление и звук",

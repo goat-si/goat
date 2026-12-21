@@ -82,3 +82,11 @@ export {
   RTT_EWMA_ALPHA,
   TerminalPredictiveEcho,
 } from "../terminalPredictiveEcho.ts";
+export {
+  createStreamingUtf8Decoder,
+  decodeTerminalBinaryFrame,
+  isTerminalBinaryFrame,
+  TERMINAL_WS_BINARY_CAP,
+  type BinaryTerminalOutputFrame,
+  type StreamingUtf8Decoder,
+} from "../terminalBinaryFrame.ts";

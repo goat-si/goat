@@ -14,9 +14,14 @@
 
 pub mod auth_guard;
 pub mod byok;
+pub mod byok_http;
+pub mod byok_vault;
 mod events;
 mod gemini;
+pub mod grok_realtime;
 pub mod http;
+pub mod modular_stt;
+pub mod modular_tts;
 mod playout;
 pub mod turn_gate;
 pub mod v2;
@@ -31,9 +36,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::{
     LiveVoiceAuthPolicy, LiveVoiceBargeInRequest, LiveVoiceBargeInResponse, LiveVoiceByokHandshake,
-    LiveVoiceByokProvider, LiveVoiceCapabilitiesSnapshot, LiveVoiceMode, LiveVoiceServerEvent,
-    LiveVoiceSessionStartRequest, LiveVoiceSessionStartResponse, LiveVoiceSessionState,
-    LiveVoiceTransportCapability, LiveVoiceTransportKind,
+    LiveVoiceByokProvider, LiveVoiceCapabilitiesSnapshot, LiveVoiceHearingProvider, LiveVoiceMode,
+    LiveVoiceServerEvent, LiveVoiceSessionStartRequest, LiveVoiceSessionStartResponse,
+    LiveVoiceSessionState, LiveVoiceTransportCapability, LiveVoiceTransportKind,
 };
 use goat2_engine_codex::realtime::{
     CodexRealtimeBridge, CodexRealtimeError, CodexRealtimeHandshake, CodexRealtimeStartRequest,
@@ -248,6 +253,7 @@ pub struct LiveVoiceSession {
     pub session_id: String,
     pub mode: LiveVoiceMode,
     pub transport: LiveVoiceTransportKind,
+    pub hearing_provider: LiveVoiceHearingProvider,
     pub thread_id: Option<String>,
     pub bot_id: Option<String>,
     pub locale: Option<String>,
@@ -399,6 +405,7 @@ pub struct LiveVoiceManager {
 impl LiveVoiceManager {
     #[must_use]
     pub fn new(data_dir: PathBuf) -> Self {
+        let broker = HttpByokRealtimeBroker::new(data_dir.clone());
         Self {
             data_dir,
             sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -408,7 +415,7 @@ impl LiveVoiceManager {
             v2: v2::Registry::default(),
             attach_timeout: Mutex::new(LIVE_VOICE_ATTACH_TIMEOUT),
             codex_starter: RwLock::new(Arc::new(DefaultCodexRealtimeStarter)),
-            byok_broker: RwLock::new(Arc::new(HttpByokRealtimeBroker::default())),
+            byok_broker: RwLock::new(Arc::new(broker)),
         }
     }
 
@@ -447,8 +454,32 @@ impl LiveVoiceManager {
 
     /// Builds an honest capabilities snapshot covering all three transports.
     pub fn capabilities(&self, speech: &SpeechService) -> LiveVoiceCapabilitiesSnapshot {
-        let (composable_available, composable_reason) = speech.local_stt_readiness();
-        self.capabilities_with_composable(composable_available, composable_reason)
+        let (local_ok, local_reason) = speech.local_stt_readiness();
+        let hearing = speech.settings().live_voice.hearing_provider;
+        let byok_hearing = hearing_to_byok(hearing);
+        if let Some(provider) = byok_hearing {
+            if byok_vault::resolve_byok_api_key(speech.data_dir(), provider).is_ok() {
+                return self.capabilities_with_composable_detail(
+                    true,
+                    None,
+                    LiveVoiceAuthPolicy::ExplicitApiKeyOnly,
+                    vec![provider],
+                );
+            }
+            if !local_ok {
+                let reason = format!(
+                    "{} API key is required for Modular hearing.",
+                    byok_vault::provider_label(provider)
+                );
+                return self.capabilities_with_composable_detail(
+                    false,
+                    Some(reason),
+                    LiveVoiceAuthPolicy::ExplicitApiKeyOnly,
+                    Vec::new(),
+                );
+            }
+        }
+        self.capabilities_with_composable(local_ok, local_reason)
     }
 
     /// Builds a capabilities snapshot given whether local STT is ready for Composable Voice.
@@ -456,6 +487,21 @@ impl LiveVoiceManager {
         &self,
         composable_available: bool,
         composable_reason: Option<String>,
+    ) -> LiveVoiceCapabilitiesSnapshot {
+        self.capabilities_with_composable_detail(
+            composable_available,
+            composable_reason,
+            LiveVoiceAuthPolicy::LocalOnly,
+            Vec::new(),
+        )
+    }
+
+    fn capabilities_with_composable_detail(
+        &self,
+        composable_available: bool,
+        composable_reason: Option<String>,
+        composable_auth_policy: LiveVoiceAuthPolicy,
+        composable_byok_providers: Vec<LiveVoiceByokProvider>,
     ) -> LiveVoiceCapabilitiesSnapshot {
         let codex_available = self
             .codex_starter
@@ -498,12 +544,12 @@ impl LiveVoiceManager {
                 LiveVoiceTransportCapability {
                     transport: LiveVoiceTransportKind::ComposablePipeline,
                     available: composable_available,
-                    auth_policy: LiveVoiceAuthPolicy::LocalOnly,
+                    auth_policy: composable_auth_policy,
                     reason: (!composable_available).then(|| {
                         composable_reason
                             .unwrap_or_else(|| "Local speech backend is not ready.".into())
                     }),
-                    byok_providers: Vec::new(),
+                    byok_providers: composable_byok_providers,
                     voices,
                 },
             ],
@@ -673,12 +719,18 @@ impl LiveVoiceManager {
                 LiveVoiceAuthPolicy::ExplicitApiKeyOnly
             }
             LiveVoiceTransportKind::ComposablePipeline => {
-                if !speech.is_backend_attached() {
+                let configured_hearing = speech.settings().live_voice.hearing_provider;
+                if let Some(provider) = hearing_to_byok(configured_hearing)
+                    && byok_vault::resolve_byok_api_key(speech.data_dir(), provider).is_ok()
+                {
+                    LiveVoiceAuthPolicy::ExplicitApiKeyOnly
+                } else if speech.is_backend_attached() {
+                    LiveVoiceAuthPolicy::LocalOnly
+                } else {
                     return Err(LiveVoiceError::Unavailable(
-                        "Local speech transcription backend is not attached.".into(),
+                        "Configure a Live Voice BYOK API key (ElevenLabs, OpenAI, Gemini, or Grok) or install a local speech model.".into(),
                     ));
                 }
-                LiveVoiceAuthPolicy::LocalOnly
             }
         };
 
@@ -762,10 +814,19 @@ impl LiveVoiceManager {
             None => (None, None),
         };
 
+        let hearing_provider = if auth_policy == LiveVoiceAuthPolicy::ExplicitApiKeyOnly
+            && req.transport == LiveVoiceTransportKind::ComposablePipeline
+        {
+            speech.settings().live_voice.hearing_provider
+        } else {
+            LiveVoiceHearingProvider::Local
+        };
+
         let session = Arc::new(LiveVoiceSession {
             session_id: session_id.clone(),
             mode: req.mode,
             transport: req.transport,
+            hearing_provider,
             thread_id: req.thread_id,
             bot_id: req.bot_id,
             locale: req.locale,
@@ -878,5 +939,17 @@ impl LiveVoiceManager {
     }
 }
 
+pub(crate) fn hearing_to_byok(provider: LiveVoiceHearingProvider) -> Option<LiveVoiceByokProvider> {
+    match provider {
+        LiveVoiceHearingProvider::Local => None,
+        LiveVoiceHearingProvider::Elevenlabs => Some(LiveVoiceByokProvider::Elevenlabs),
+        LiveVoiceHearingProvider::Openai => Some(LiveVoiceByokProvider::Openai),
+        LiveVoiceHearingProvider::Gemini => Some(LiveVoiceByokProvider::Gemini),
+        LiveVoiceHearingProvider::Xai => Some(LiveVoiceByokProvider::Xai),
+    }
+}
+
+#[cfg(test)]
+mod byok_providers_tests;
 #[cfg(test)]
 mod tests;

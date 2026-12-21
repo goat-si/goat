@@ -9,17 +9,21 @@ import type {
 import { DEFAULT_MAX_TERMINAL_BUFFER_BYTES } from "@goat2/contracts";
 import {
   appendOutput,
+  appendOutputBytes,
   clearOutput,
   EMPTY_TERMINAL_OUTPUT_STATE,
   resetOutput,
+  resetOutputBytes,
   type TerminalOutputState,
 } from "./terminalOutput.ts";
 
 export {
   INITIAL_TERMINAL_OUTPUT_CURSOR,
+  readTerminalOutputBytesUpdate,
   readTerminalOutputUpdate,
   terminalOutputReplay,
   terminalOutputText,
+  type TerminalOutputBytesUpdate,
   type TerminalOutputCursor,
   type TerminalOutputState,
   type TerminalOutputUpdate,
@@ -208,6 +212,24 @@ function terminalBufferStateFromSnapshot(
   current: TerminalBufferState = EMPTY_TERMINAL_BUFFER_STATE,
 ): TerminalBufferState {
   const output = resetOutput(current.output, snapshot.history, maxBufferBytes);
+  return terminalBufferStateWithOutput(snapshot, output, current);
+}
+
+function terminalBufferStateFromSnapshotBytes(
+  snapshot: Omit<TerminalSessionSnapshot, "history">,
+  historyBytes: Uint8Array,
+  maxBufferBytes: number,
+  current: TerminalBufferState = EMPTY_TERMINAL_BUFFER_STATE,
+): TerminalBufferState {
+  const output = resetOutputBytes(current.output, historyBytes, maxBufferBytes);
+  return terminalBufferStateWithOutput(snapshot, output, current);
+}
+
+function terminalBufferStateWithOutput(
+  snapshot: Omit<TerminalSessionSnapshot, "history">,
+  output: TerminalOutputState,
+  current: TerminalBufferState,
+): TerminalBufferState {
   const programState = readOptionalProgramState(snapshot);
   const leads = readOptionalBool(snapshot, "leads");
   const { hostTerminalId, cursorEpoch, ptyChanged } = resolvePtyIdentity(current, snapshot);
@@ -273,6 +295,58 @@ export function combineTerminalSessionState(
     byteCursor: buffer.byteCursor,
     ...(programState !== undefined ? { programState } : {}),
     ...(buffer.leads !== undefined ? { leads: buffer.leads } : {}),
+  };
+}
+
+export function applyTerminalSnapshotBytes(
+  current: TerminalBufferState,
+  snapshot: Omit<TerminalSessionSnapshot, "history">,
+  historyBytes: Uint8Array,
+  maxBufferBytes = DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
+): TerminalBufferState {
+  if (current.version === 0) {
+    return terminalBufferStateFromSnapshotBytes(snapshot, historyBytes, maxBufferBytes, current);
+  }
+  const reattached = {
+    ...current,
+    output: { ...current.output, generation: ++terminalAttachGeneration },
+  };
+  return {
+    ...terminalBufferStateFromSnapshotBytes(snapshot, historyBytes, maxBufferBytes, reattached),
+    lifecycleVersion: current.lifecycleVersion + 1,
+  };
+}
+
+export function applyTerminalOutputBytes(
+  current: TerminalBufferState,
+  event: {
+    readonly threadId: string;
+    readonly terminalId: string;
+    readonly bytes: Uint8Array;
+    readonly hostTerminalId?: string | undefined;
+    readonly cursorEpoch?: number | undefined;
+    readonly byteOffset?: number | undefined;
+    readonly after?: number | undefined;
+  },
+  maxBufferBytes = DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
+): TerminalBufferState {
+  const { hostTerminalId, cursorEpoch, ptyChanged } = resolvePtyIdentity(current, event);
+  return {
+    ...current,
+    output: appendOutputBytes(current.output, event.bytes, maxBufferBytes),
+    status: current.status === "closed" ? "running" : current.status,
+    error: null,
+    version: current.version + 1,
+    restartVersion: ptyChanged ? current.restartVersion + 1 : current.restartVersion,
+    resumeConfirmedVersion: ptyChanged
+      ? current.resumeConfirmedVersion
+      : current.resumeConfirmedVersion + 1,
+    ...(hostTerminalId !== undefined ? { hostTerminalId } : {}),
+    ...(cursorEpoch !== undefined ? { cursorEpoch } : {}),
+    byteCursor:
+      readOptionalNonNegInt(event, "byteOffset") ??
+      readOptionalNonNegInt(event, "after") ??
+      current.byteCursor + event.bytes.byteLength,
   };
 }
 

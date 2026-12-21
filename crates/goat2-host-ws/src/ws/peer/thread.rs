@@ -9,15 +9,20 @@ pub(super) const MAX_CHILD_MACHINE_DEVICES: usize = 64;
 
 /// Peer thread-stream capability for `ClientFrame::FindInThread` -> `HostFrame::ThreadFindMatches`.
 pub const MESH_CAP_UI_THREAD_FIND: &str = "ui_thread_find/1";
+/// Peer thread-stream capability for `ClientFrame::HistoryBackfill` -> `HostFrame::HistoryBackfill`.
+pub const MESH_CAP_UI_THREAD_HISTORY_BACKFILL: &str = "ui_thread_history_backfill/1";
 
-/// The thread stream's `mesh_hello`: the host's capabilities plus [compression::PEER_WS_ZSTD]
-/// and [MESH_CAP_UI_THREAD_FIND], which only this stream honours.
+/// The thread stream's `mesh_hello`: the host's capabilities plus [compression::PEER_WS_ZSTD],
+/// [MESH_CAP_UI_THREAD_FIND], and [MESH_CAP_UI_THREAD_HISTORY_BACKFILL], which only this stream honours.
 pub fn thread_hello(host: &dyn WsHost) -> goat2_contracts::MeshHello {
     let mut hello = hello_for_host(host);
     hello
         .capabilities
         .push(compression::PEER_WS_ZSTD.to_owned());
     hello.capabilities.push(MESH_CAP_UI_THREAD_FIND.to_owned());
+    hello
+        .capabilities
+        .push(MESH_CAP_UI_THREAD_HISTORY_BACKFILL.to_owned());
     hello
 }
 
@@ -151,7 +156,7 @@ pub(super) async fn thread_peer_connection(
                         send(sub_tx, serde_json::json!({"type": "thread_child_machines", "subId": sub_id, "threadId": thread_id, "machines": machines}));
                     }
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
-                        Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches, include_inherited, fold_settled_turns }) => {
+                        Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches, include_inherited, fold_settled_turns, allow_replay_gap }) => {
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
                                 error(&tx, Some(sub_id), None, "bad_frame", "too many thread subscriptions on this stream");
                                 continue;
@@ -163,7 +168,7 @@ pub(super) async fn thread_peer_connection(
                             let live = sub_tx.live.clone();
                             let id = sub_id.clone();
                             let (resync_tx, resync_rx) = mpsc::unbounded_channel();
-                            let budget = crate::ws::TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_fold_settled(fold_settled_turns);
+                            let budget = crate::ws::TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_replay_flags(fold_settled_turns, allow_replay_gap);
                             let coalesce = crate::ws::Coalesce { every: app.options.coalesce, bytes: app.options.coalesce_bytes };
                             let handle = tokio::spawn(async move {
                                 crate::ws::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce, false).await
@@ -201,6 +206,36 @@ pub(super) async fn thread_peer_connection(
                                     }
                                     Ok(Err(e)) => error(&page_tx, None, Some(req_id), "store_error", e),
                                     Err(e) => error(&page_tx, None, Some(req_id), "store_error", e),
+                                }
+                            });
+                        }
+                        Ok(ClientFrame::HistoryBackfill { req_id, thread_id, machine: None, from_seq, before_seq, limit, max_bytes }) => {
+                            if limit == 0 || limit > crate::ws::replay_gap::BACKFILL_MAX_LIMIT {
+                                error(&tx, None, Some(req_id), "bad_frame", "limit must be between 1 and 500");
+                                continue;
+                            }
+                            if from_seq < 1 || before_seq <= from_seq {
+                                error(&tx, None, Some(req_id), "bad_frame", "fromSeq must be >= 1 and < beforeSeq");
+                                continue;
+                            }
+                            while pages.try_join_next().is_some() {}
+                            if pages.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, None, Some(req_id), "busy", "too many page reads on this stream");
+                                continue;
+                            }
+                            let store = app.host.store();
+                            let backfill_tx = tx.clone();
+                            pages.spawn(async move {
+                                let id = thread_id.clone();
+                                let result = tokio::task::spawn_blocking(move || crate::ws::replay_gap::local_history_backfill(store.as_ref(), &id, from_seq, before_seq, limit, max_bytes)).await;
+                                match result {
+                                    Ok(Ok((lines, has_more, next_before_seq))) => {
+                                        let room = backfill_tx.has_burst_room();
+                                        send(&backfill_tx, HostFrame::HistoryBackfill { machine: None, req_id, thread_id, lines, has_more, next_before_seq });
+                                        if room { backfill_tx.burst_done(); }
+                                    }
+                                    Ok(Err(e)) => error(&backfill_tx, None, Some(req_id), "store_error", e),
+                                    Err(e) => error(&backfill_tx, None, Some(req_id), "store_error", e),
                                 }
                             });
                         }

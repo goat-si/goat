@@ -6,6 +6,7 @@ import {
   encodeTerminalPaste,
   resolveModifiedTerminalInput,
   TERMINAL_NAVIGATION_KEYS,
+  TERMINAL_SHIFT_KEYS,
   TERMINAL_WRITE_MAX_LENGTH,
 } from "./terminalInput";
 
@@ -20,6 +21,13 @@ describe("resolveModifiedTerminalInput", () => {
       ["end", "end", `${ESC}[F`],
       ["pgup", "pgup", `${ESC}[5~`],
       ["pgdn", "pgdn", `${ESC}[6~`],
+    ]);
+  });
+
+  it("offers Shift+Tab (CSI Z) and Shift+Left (CSI 1;2D) quick-key sequences", () => {
+    expect(TERMINAL_SHIFT_KEYS.map(({ key, label, data }) => [key, label, data])).toEqual([
+      ["shift-tab", "⇧tab", `${ESC}[Z`],
+      ["shift-left", "⇧←", `${ESC}[1;2D`],
     ]);
   });
 

@@ -782,6 +782,83 @@ async fn the_preview_reaches_the_phone_socket_and_never_the_push_relay() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn hide_previews_redacts_sensitive_body_while_preserving_thread_routing_and_delivery() {
+    struct PrivacyGate(bool);
+    impl OutputGate for PrivacyGate {
+        fn allowed<'a>(&'a self, _: &'a ThreadId) -> BoxFuture<'a, bool> {
+            Box::pin(async { true })
+        }
+        fn notification_settings(&self) -> HostNotificationSettings {
+            HostNotificationSettings {
+                hide_previews: self.0,
+                ..HostNotificationSettings::default()
+            }
+        }
+    }
+
+    let (url, mut relay_rx, task) =
+        relay(vec![accepted(ALL_ACCEPTED), accepted(ALL_ACCEPTED)]).await;
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    let spawn_with_privacy = |hide: bool| {
+        Doorbell::spawn_routes(
+            Some(Relay {
+                cfg: PushRelayConfig {
+                    base_url: url.clone(),
+                    account_override: None,
+                    suppress_window: Duration::from_secs(60),
+                },
+                creds: Arc::new(Credentials),
+            }),
+            Arc::new(PrivacyGate(hide)),
+            Arc::new(FixedProbe(None)),
+            Timeouts::default(),
+            Some(hub.clone()),
+        )
+        .expect("doorbell HTTP client")
+    };
+
+    // Enabled: sensitive preview is redacted to calm neutral placeholder while routing & delivery stay intact.
+    let redacted_doorbell = spawn_with_privacy(true);
+    let mut sensitive = event(PushKind::NeedsYou);
+    sensitive.request_id = Some("req_secret".into());
+    sensitive.preview = Some("Approve wire transfer for $42,000?".into());
+    redacted_doorbell.ring(sensitive);
+
+    let alert = next_alert(&mut rx).await;
+    assert_eq!(alert.thread_id, ThreadId::from("thr_opaque_1"));
+    assert_eq!(alert.bot_id.as_deref(), Some("main"));
+    assert_eq!(alert.request_id.as_deref(), Some("req_secret"));
+    assert_eq!(
+        alert.preview.as_deref(),
+        Some(goat2_contracts::REDACTED_NOTIFICATION_PREVIEW)
+    );
+    assert!(alert.via_push);
+    let (_, relay_body) = receive(&mut relay_rx).await;
+    verify(&relay_body);
+    assert_eq!(relay_body["threadId"], "thr_opaque_1");
+    assert!(!relay_body.to_string().contains("42,000"));
+
+    // Disabled (default): normal preview text is preserved.
+    let normal_doorbell = spawn_with_privacy(false);
+    let mut normal = event(PushKind::BotReply);
+    normal.preview = Some("Build finished cleanly".into());
+    normal_doorbell.ring(normal);
+
+    let unredacted = next_alert(&mut rx).await;
+    assert_eq!(unredacted.thread_id, ThreadId::from("thr_opaque_1"));
+    assert_eq!(
+        unredacted.preview.as_deref(),
+        Some("Build finished cleanly")
+    );
+    let (_, normal_body) = receive(&mut relay_rx).await;
+    verify(&normal_body);
+    assert_eq!(normal_body["threadId"], "thr_opaque_1");
+
+    task.abort();
+}
 #[tokio::test]
 async fn without_a_relay_the_host_still_keeps_alerts_off_the_phone_while_the_person_is_at_the_desktop()
  {

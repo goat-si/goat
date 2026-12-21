@@ -23,6 +23,12 @@ export const TERMINAL_NAVIGATION_KEYS = [
   { key: "pgdn", label: "pgdn", data: "\u001b[6~" },
 ] as const;
 
+/** Shifted quick keys for TUI mode cycling (Shift+Tab) and word/pane/selection movement (Shift+Left). */
+export const TERMINAL_SHIFT_KEYS = [
+  { key: "shift-tab", label: "⇧tab", data: "\u001b[Z" },
+  { key: "shift-left", label: "⇧←", data: "\u001b[1;2D" },
+] as const;
+
 // Arrows, Home and End in normal (CSI) or application (SS3) cursor mode; Page Up/Down.
 const CURSOR_KEY = /^\u001b[[O]([ABCDHF])$/;
 const TILDE_KEY = /^\u001b\[([56])~$/;

@@ -36,6 +36,7 @@ import { liveBotSwitchTarget } from "./liveVoiceHeaderTarget.ts";
 function connectionKey(snap: LiveVoiceUiSnapshot): WebTranslationKey {
   // The negotiated provider, never a neighbour's name: Gemini bills its own key and is not "this computer".
   if (snap.v2Transport === "gemini_pcm") return "liveVoiceOrb.connectionGemini";
+  if (snap.v2Transport === "xai_pcm") return "liveVoiceOrb.connectionGrok";
   if (snap.transport === "codex_webrtc_v3_byos") return "liveVoiceOrb.connectionSignIn";
   if (snap.transport === "byok_realtime") return "liveVoiceOrb.connectionApiKey";
   return "liveVoiceOrb.connectionLocal";

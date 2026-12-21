@@ -1,9 +1,9 @@
 use super::*;
 
-async fn next(rx: &mut mpsc::Receiver<crate::ws::Tagged>, kind: &str) -> Value {
+async fn next(rx: &mut mpsc::Receiver<crate::ws::TaggedTerminal>, kind: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = rx.recv().await.expect("stream ended").0;
+            let frame = rx.recv().await.expect("stream ended").0.into_json_value();
             assert_ne!(frame["type"], "error", "{frame}");
             if frame["type"] == kind {
                 return frame;
@@ -164,7 +164,8 @@ async fn lost_core_retries_failed_hellos_then_stops_at_six() {
         .await
         .unwrap()
         .unwrap()
-        .0;
+        .0
+        .into_json_value();
     assert_eq!(failure["type"], "error");
     assert_eq!(
         core.log()

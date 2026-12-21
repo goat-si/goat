@@ -151,6 +151,8 @@ export {
   keepTail,
   mergeLines,
   newestRunId,
+  advanceReplayGap,
+  mergeReplayGap,
   newestSeqGapBefore,
   outputPersisted,
   recordResolvedGapBefore,

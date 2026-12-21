@@ -213,6 +213,8 @@ public final class BotsViewModel {
     }
     public private(set) var showAllUnpinned = false
     public private(set) var recoveryVisible = false
+    /// True while an in-place `Try again` refresh is running from `BotsPendingSkeleton` / `BotsConnectionCard`.
+    public private(set) var isRetryingSync = false
     /// Offline-sanitized cached bots preloaded off MainActor for cold-start rendering (`P1-6`).
     public private(set) var preloadedOfflineBots: [BotRosterItem] = []
     /// Bumped on every pin write. The store is not observable, so views read this to redraw after a pin change
@@ -271,6 +273,24 @@ public final class BotsViewModel {
         cachedOfflineFallback = nil
         offlinePreloadKey = nil
         rosterCache.saveAsync(bots: bots, scopeKey: scope, now: now)
+    }
+
+    /// Performs an in-place workspace & bot roster refresh when the user taps `Try again` on the Bots tab.
+    /// Never pushes a route or leaves the Bots tab; deduplicates concurrent taps.
+    public func retrySync(
+        using refresh: () async -> Void,
+        machines: () -> [MachineSummary]
+    ) async {
+        guard !isRetryingSync else { return }
+        isRetryingSync = true
+        defer { isRetryingSync = false }
+        offlinePreloadKey = nil
+        cachedOfflineFallback = nil
+        await refresh()
+        let latestMachines = machines()
+        if !latestMachines.isEmpty {
+            await preloadOfflineBotsIfNeeded(for: latestMachines)
+        }
     }
 
     /// Preloads offline-sanitized cached bots off MainActor so `BotsTabView` never decodes `UserDefaults` on MainActor.

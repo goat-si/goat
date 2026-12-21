@@ -1,9 +1,12 @@
 {
   "$defs": {
     "LiveVoiceByokProvider": {
-      "description": "Supported BYOK realtime voice providers (explicit API keys only).",
+      "description": "Supported BYOK voice providers (explicit API keys only).",
       "enum": [
-        "openai"
+        "openai",
+        "elevenlabs",
+        "gemini",
+        "xai"
       ],
       "type": "string"
     },

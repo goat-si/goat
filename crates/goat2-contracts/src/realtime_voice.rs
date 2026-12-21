@@ -37,11 +37,144 @@ pub enum LiveVoiceTransportKind {
     ComposablePipeline,
 }
 
-/// Supported BYOK realtime voice providers (explicit API keys only).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+/// Supported BYOK voice providers (explicit API keys only).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LiveVoiceByokProvider {
     Openai,
+    Elevenlabs,
+    Gemini,
+    Xai,
+}
+
+/// Hearing (STT) provider choice for Modular / Composable Live Voice.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveVoiceHearingProvider {
+    #[default]
+    Local,
+    Elevenlabs,
+    Openai,
+    Gemini,
+    Xai,
+}
+
+/// Speaking (TTS) provider choice for Modular / Composable Live Voice.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveVoiceSpeakingProvider {
+    #[default]
+    Auto,
+    Device,
+    Elevenlabs,
+    Openai,
+    Gemini,
+    Xai,
+}
+
+/// Where a provider's explicit BYOK API key is sourced from (never exposes plaintext).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveVoiceKeySource {
+    #[default]
+    None,
+    Vault,
+    Env,
+}
+
+/// Voice option selectable for a Live Voice provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveVoiceVoiceOption {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<String>,
+}
+
+/// Masked status & capabilities for one BYOK Live Voice provider (zero plaintext key data).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveVoiceProviderStatus {
+    pub provider: LiveVoiceByokProvider,
+    pub label: String,
+    pub has_stored_key: bool,
+    pub key_source: LiveVoiceKeySource,
+    pub ready: bool,
+    pub supports_realtime: bool,
+    pub supports_stt: bool,
+    pub supports_tts: bool,
+    pub default_voice: String,
+    #[serde(default)]
+    pub voices: Vec<LiveVoiceVoiceOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+/// Non-secret host Live Voice settings persisted in `speech/settings.json` (`0600`).
+/// API keys are NEVER stored here; they live exclusively in GOAT's encrypted secrets vault.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveVoiceSettings {
+    #[serde(default)]
+    pub hearing_provider: LiveVoiceHearingProvider,
+    #[serde(default)]
+    pub speaking_provider: LiveVoiceSpeakingProvider,
+    #[serde(default)]
+    pub voices: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub models: std::collections::BTreeMap<String, String>,
+}
+
+/// Snapshot returned by `GET /api/speech/live/providers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveVoiceByokConfigSnapshot {
+    /// Structural invariant: always `false`. Consumer OAuth token proxying is forbidden.
+    pub consumer_oauth_proxying_allowed: bool,
+    pub providers: Vec<LiveVoiceProviderStatus>,
+    pub settings: LiveVoiceSettings,
+}
+
+/// Write-only request body for `PUT /api/speech/live/providers/{provider}/key`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveVoiceKeySetRequest {
+    pub api_key: String,
+}
+
+impl std::fmt::Debug for LiveVoiceKeySetRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveVoiceKeySetRequest")
+            .field("api_key", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Request payload for `POST /api/speech/live/tts` (Modular BYOK speaking).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveVoiceTtsRequest {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider: Option<LiveVoiceByokProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub voice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
 }
 
 /// Non-negotiable authentication boundary enforced per transport.
@@ -365,5 +498,24 @@ mod tests {
         let openai_json = serde_json::to_value(&openai).expect("serialize");
         assert_eq!(openai_json["kind"], "webrtc_sdp");
         assert_eq!(openai_json["sdpAnswer"], "v=0\r\n");
+    }
+
+    #[test]
+    fn byok_providers_and_key_request_redaction() {
+        let providers = [
+            (LiveVoiceByokProvider::Openai, "\"openai\""),
+            (LiveVoiceByokProvider::Elevenlabs, "\"elevenlabs\""),
+            (LiveVoiceByokProvider::Gemini, "\"gemini\""),
+            (LiveVoiceByokProvider::Xai, "\"xai\""),
+        ];
+        for (provider, expected) in providers {
+            assert_eq!(serde_json::to_string(&provider).expect("ser"), expected);
+        }
+        let req = LiveVoiceKeySetRequest {
+            api_key: "sk_secret_1234567890abcdef".into(),
+        };
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains("sk_secret_"));
+        assert!(dbg.contains("<redacted>"));
     }
 }

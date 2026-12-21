@@ -142,6 +142,13 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 fold_settled_turns: Option<bool>,
+                /// `true`: an over-budget cursor resume delivers the latest window immediately with
+                /// `thread_caught_up.replayGap` instead of `thread_reset(too_far_behind)`. Absent or
+                /// `false` preserves legacy reset semantics; older hosts ignore it. Absent-only.
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                allow_replay_gap: Option<bool>,
             },
             Unsubscribe {
                 #[serde(deserialize_with = "client_frame_id")]

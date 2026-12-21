@@ -33,6 +33,8 @@
         "codex",
         "openai",
         "gemini",
+        "xai",
+        "elevenlabs",
         "local"
       ],
       "type": "string"
@@ -51,6 +53,7 @@
         "codex_webrtc",
         "openai_webrtc",
         "gemini_pcm",
+        "xai_pcm",
         "local_stt"
       ],
       "type": "string"

@@ -184,6 +184,102 @@ pub struct FoldedTurnDigest {
     pub duration_ms: Option<u64>,
 }
 
+/// Boundary descriptor sent on `HostFrame::ThreadCaughtUp` when an over-budget thread replay
+/// delivered the latest window first, omitting older sequence positions `from_seq..=to_seq`
+/// (inclusive). Clients can request bounded slices inside this range on demand via
+/// `ClientFrame::HistoryBackfill`. Sent by the host; newer hosts may add fields, which readers
+/// ignore.
+#[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayGap {
+    /// First omitted sequence number (inclusive, >= 1).
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(min = 1))]
+    pub from_seq: u64,
+    /// Last omitted sequence number (inclusive, >= `from_seq`).
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(min = 1))]
+    pub to_seq: u64,
+    /// Omitted sequence count (`1..=(to_seq - from_seq + 1)`).
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(min = 1))]
+    pub omitted_count: u64,
+    /// Cursor at the upper boundary (`cursor.seq == to_seq`) in this thread's epoch.
+    pub cursor: ThreadCursor,
+}
+
+impl ReplayGap {
+    fn is_valid(&self) -> bool {
+        let Some(span) = self
+            .to_seq
+            .checked_sub(self.from_seq)
+            .and_then(|d| d.checked_add(1))
+        else {
+            return false;
+        };
+        self.from_seq >= 1
+            && self.omitted_count >= 1
+            && self.omitted_count <= span
+            && self.cursor.seq == self.to_seq
+    }
+}
+
+impl Serialize for ReplayGap {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Out<'a> {
+            #[serde(with = "crate::serde_util::safe_u64")]
+            from_seq: u64,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            to_seq: u64,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            omitted_count: u64,
+            cursor: &'a ThreadCursor,
+        }
+        if !self.is_valid() {
+            return Err(serde::ser::Error::custom("invalid replay gap"));
+        }
+        Out {
+            from_seq: self.from_seq,
+            to_seq: self.to_seq,
+            omitted_count: self.omitted_count,
+            cursor: &self.cursor,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ReplayGap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            #[serde(with = "crate::serde_util::safe_u64")]
+            from_seq: u64,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            to_seq: u64,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            omitted_count: u64,
+            cursor: ThreadCursor,
+        }
+        let r = Raw::deserialize(d)?;
+        let gap = Self {
+            from_seq: r.from_seq,
+            to_seq: r.to_seq,
+            omitted_count: r.omitted_count,
+            cursor: r.cursor,
+        };
+        if !gap.is_valid() {
+            return Err(serde::de::Error::custom("invalid replay gap"));
+        }
+        Ok(gap)
+    }
+}
+
 /// Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per
 /// remote machine whose cards this subscription receives.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -528,4 +624,58 @@ pub struct ForkWorktreeOptions {
 
 fn default_include_uncommitted() -> bool {
     true
+}
+
+#[cfg(test)]
+mod replay_gap_tests {
+    use super::*;
+
+    #[test]
+    fn replay_gap_validates_bounds_in_both_directions_and_ignores_unknown_fields() {
+        let valid = ReplayGap {
+            from_seq: 5,
+            to_seq: 12,
+            omitted_count: 8,
+            cursor: ThreadCursor {
+                epoch: Epoch::new("ep-1"),
+                seq: 12,
+            },
+        };
+        let encoded = serde_json::to_value(&valid).unwrap();
+        assert_eq!(encoded["fromSeq"], 5);
+        assert_eq!(encoded["toSeq"], 12);
+        assert_eq!(encoded["omittedCount"], 8);
+        assert_eq!(encoded["cursor"]["seq"], 12);
+
+        // Forward-compatible: unknown fields from newer hosts are ignored.
+        let mut with_extra = encoded.clone();
+        with_extra["futureHint"] = serde_json::json!("ignored");
+        let decoded: ReplayGap = serde_json::from_value(with_extra).unwrap();
+        assert_eq!(decoded, valid);
+
+        // Invalid: fromSeq > toSeq, omittedCount == 0, omittedCount > span, or cursor.seq != toSeq.
+        for bad in [
+            serde_json::json!({"fromSeq": 10, "toSeq": 9, "omittedCount": 1, "cursor": {"epoch": "e", "seq": 9}}),
+            serde_json::json!({"fromSeq": 0, "toSeq": 5, "omittedCount": 5, "cursor": {"epoch": "e", "seq": 5}}),
+            serde_json::json!({"fromSeq": 5, "toSeq": 10, "omittedCount": 0, "cursor": {"epoch": "e", "seq": 10}}),
+            serde_json::json!({"fromSeq": 5, "toSeq": 10, "omittedCount": 7, "cursor": {"epoch": "e", "seq": 10}}),
+            serde_json::json!({"fromSeq": 5, "toSeq": 10, "omittedCount": 6, "cursor": {"epoch": "e", "seq": 9}}),
+        ] {
+            assert!(
+                serde_json::from_value::<ReplayGap>(bad.clone()).is_err(),
+                "expected invalid ReplayGap to be rejected: {bad}"
+            );
+        }
+
+        let bad_ser = ReplayGap {
+            from_seq: 11,
+            to_seq: 10,
+            omitted_count: 1,
+            cursor: ThreadCursor {
+                epoch: Epoch::new("ep-1"),
+                seq: 10,
+            },
+        };
+        assert!(serde_json::to_value(&bad_ser).is_err());
+    }
 }

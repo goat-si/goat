@@ -21,6 +21,7 @@ import {
 import {
   isKnownTurnItem,
   type LogLine,
+  type ReplayGap,
   type ThreadCard,
   type ThreadCursor,
   type TurnItem,
@@ -66,6 +67,7 @@ import {
   recordGoat2ThreadSeq,
 } from "./threadRegistry.ts";
 import {
+  applyHistoryBackfill,
   applyItemStarted,
   applyTextAppend,
   applyThreadCaughtUp,
@@ -121,6 +123,15 @@ export interface ReadGoat2ThreadPageResult {
   readonly projection: OrchestrationV2ThreadProjection;
   readonly hasMore: boolean;
   readonly lines: ReadonlyArray<LogLine>;
+}
+
+export interface BackfillGoat2ReplayGapResult {
+  readonly state: Goat2ThreadState;
+  readonly projection: OrchestrationV2ThreadProjection;
+  readonly hasMore: boolean;
+  readonly nextBeforeSeq: number | null;
+  readonly lines: ReadonlyArray<LogLine>;
+  readonly replayGap: ReplayGap | null;
 }
 
 export interface LoadEarlierGoat2ThreadHistoryInput {
@@ -288,6 +299,7 @@ interface ActiveThreadController {
   readonly beginPageLoad: () => { readonly generation: number; readonly loadId: number } | null;
   readonly endPageLoad: (loadId: number) => void;
   readonly applyLoadedPage: (generation: number, frame: FrameOf<HostFrame, "page">, beforeSeq?: number) => boolean;
+  readonly applyLoadedBackfill: (generation: number, frame: FrameOf<HostFrame, "history_backfill">) => boolean;
 }
 
 const activeThreadControllers = new WeakMap<Goat2Wire, Map<string, ActiveThreadController>>();
@@ -426,6 +438,58 @@ const makeDeletedEvent = (
   });
 };
 
+const backfillForThread = (
+  frame: FrameOf<HostFrame, "history_backfill">,
+  threadId: string,
+): FrameOf<HostFrame, "history_backfill"> | null => {
+  const expected = decodeRemoteMachineThreadId(threadId);
+  if (expected !== null) {
+    return frame.threadId === expected.threadId && frame.machine?.nodeId === expected.nodeId
+      ? { ...frame, threadId }
+      : null;
+  }
+  return frame.threadId === threadId && frame.machine === undefined ? frame : null;
+};
+
+/** Reads one bounded `history_backfill` slice for `state.replayGap` (or explicit `[fromSeq, beforeSeq)`). */
+export function backfillGoat2ReplayGap(
+  wire: Goat2Wire,
+  state: Goat2ThreadState,
+  options: { readonly fromSeq?: number; readonly beforeSeq?: number; readonly limit?: number; readonly maxBytes?: number } = {},
+): Effect.Effect<BackfillGoat2ReplayGapResult, Goat2WireError | Goat2WireClosedError | Goat2ReadError> {
+  const fromSeq = Math.max(1, Math.floor(options.fromSeq ?? state.replayGap?.fromSeq ?? 1));
+  const rawBefore = options.beforeSeq ?? (state.replayGap ? state.replayGap.toSeq + 1 : state.lines[0]?.seq ?? fromSeq + 1);
+  const beforeSeq = Math.max(fromSeq + 1, Math.floor(rawBefore));
+  const limit = clampPageLimit(options.limit);
+  return wire
+    .read({
+      type: "history_backfill",
+      ...wireThread(state.threadId, wire),
+      fromSeq,
+      beforeSeq,
+      limit,
+      ...(options.maxBytes !== undefined ? { maxBytes: Math.floor(options.maxBytes) } : {}),
+    })
+    .pipe(
+      Effect.flatMap((frame) => {
+        if (frame.type !== "history_backfill") {
+          return Effect.fail(new Goat2WireError({ message: `Expected history_backfill frame, received ${frame.type}` }));
+        }
+        const scoped = backfillForThread(frame, state.threadId);
+        if (!scoped) return Effect.fail(new Goat2WireError({ message: "Backfill belongs to another thread or machine" }));
+        const nextState = applyHistoryBackfill(state, scoped);
+        return Effect.succeed({
+          state: nextState,
+          projection: projectGoat2Thread(nextState),
+          hasMore: scoped.hasMore,
+          nextBeforeSeq: scoped.nextBeforeSeq ?? null,
+          lines: scoped.lines,
+          replayGap: nextState.replayGap ?? null,
+        });
+      }),
+    );
+}
+
 /** Reads one older page of log lines for a thread and merges it into `state`. */
 export function readGoat2ThreadPage(
   wire: Goat2Wire,
@@ -481,6 +545,67 @@ export function loadEarlierGoat2ThreadHistory(
       return Effect.succeed<ThreadHistoryLoadEarlierResult>({ _tag: "busy" });
     }
     const limit = Math.max(MIN_PAGE_LIMIT, Math.min(clampPageLimit(input.limit ?? DEFAULT_THREAD_PAGE_LIMIT), remaining));
+
+    if (state.replayGap != null) {
+      const gap = state.replayGap;
+      return wire
+        .read({
+          type: "history_backfill",
+          ...wireThread(input.threadId, wire),
+          fromSeq: gap.fromSeq,
+          beforeSeq: gap.toSeq + 1,
+          limit,
+        })
+        .pipe(
+          Effect.map((frame): ThreadHistoryLoadEarlierResult => {
+            if (frame.type !== "history_backfill") {
+              controller.endPageLoad(token.loadId);
+              return { _tag: "error", message: `Expected history_backfill frame, received ${frame.type}` };
+            }
+            const scoped = backfillForThread(frame, input.threadId);
+            if (!scoped) {
+              controller.endPageLoad(token.loadId);
+              return { _tag: "error", message: "Backfill belongs to another thread or machine." };
+            }
+            controller.endPageLoad(token.loadId);
+            if (controller.isClosed()) return { _tag: "noop" };
+            const nonAdvancing =
+              scoped.hasMore &&
+              (scoped.nextBeforeSeq !== undefined
+                ? scoped.nextBeforeSeq > gap.toSeq
+                : scoped.lines.length === 0 || scoped.lines.every((l) => l.seq > gap.toSeq));
+            if (nonAdvancing) {
+              return { _tag: "error", message: "History did not advance." };
+            }
+            return controller.applyLoadedBackfill(token.generation, scoped) ? { _tag: "loaded" } : { _tag: "noop" };
+          }),
+          Effect.catch((error): Effect.Effect<ThreadHistoryLoadEarlierResult> => {
+            if (error instanceof Goat2ReadError && (error.code === "bad_frame" || error.code === "remote_outdated")) {
+              // Backward compatibility with older hosts that do not support `history_backfill`: fall back to `read_page`.
+              return wire.read({ type: "read_page", ...wireThread(input.threadId, wire), before, limit }).pipe(
+                Effect.map((frame): ThreadHistoryLoadEarlierResult => {
+                  controller.endPageLoad(token.loadId);
+                  if (controller.isClosed()) return { _tag: "noop" };
+                  if (frame.type !== "page") return { _tag: "error", message: `Expected page frame, received ${frame.type}` };
+                  const page = pageForThread(frame, input.threadId);
+                  if (!page) return { _tag: "error", message: "Page belongs to another thread or machine." };
+                  return controller.applyLoadedPage(token.generation, page, before) ? { _tag: "loaded" } : { _tag: "noop" };
+                }),
+                Effect.catch((fallbackError): Effect.Effect<ThreadHistoryLoadEarlierResult> => {
+                  controller.endPageLoad(token.loadId);
+                  return Effect.succeed({ _tag: "error", message: readErrorMessage(fallbackError, "Could not load earlier activity.") });
+                }),
+              );
+            }
+            controller.endPageLoad(token.loadId);
+            return Effect.succeed({
+              _tag: "error",
+              message: readErrorMessage(error, "Could not load earlier activity."),
+            });
+          }),
+          Effect.onInterrupt(() => Effect.sync(() => { controller.endPageLoad(token.loadId); })),
+        );
+    }
 
     return wire.read({ type: "read_page", ...wireThread(input.threadId, wire), before, limit }).pipe(
       Effect.map((frame): ThreadHistoryLoadEarlierResult => {
@@ -1227,6 +1352,14 @@ export function subscribeGoat2Thread(
             saveCursor();
             return true;
           },
+          applyLoadedBackfill: (expectedGen, frame) => {
+            if (closed || !live || generation !== expectedGen) return false;
+            flushPendingText();
+            state = applyHistoryBackfill(state, frame);
+            emit(emitSnapshot());
+            saveCursor();
+            return true;
+          },
         };
 
         yield* Effect.acquireRelease(
@@ -1356,8 +1489,14 @@ export function subscribeGoat2Thread(
                     !threadCardOverlayEqual(state.checkpointCard, frame.card));
                 if (live) {
                   flushPendingText();
+                  const prevGap = state.replayGap ?? null;
                   state = applyThreadCaughtUp(state, frame);
-                  if (cardChanged) {
+                  const nextGap = state.replayGap ?? null;
+                  const gapChanged =
+                    prevGap?.fromSeq !== nextGap?.fromSeq ||
+                    prevGap?.toSeq !== nextGap?.toSeq ||
+                    prevGap?.omittedCount !== nextGap?.omittedCount;
+                  if (cardChanged || gapChanged) {
                     emit(emitSnapshot());
                   }
                   saveCursor();
@@ -1641,6 +1780,7 @@ export function subscribeGoat2Thread(
             ...target,
             after: subscribeAfter,
             acceptBatches: true,
+            ...(subscribeAfter !== null ? { allowReplayGap: true } : {}),
             ...(input.acceptBoundedSnapshot === true ? { compactWindow: true } : {}),
           })
           .pipe(

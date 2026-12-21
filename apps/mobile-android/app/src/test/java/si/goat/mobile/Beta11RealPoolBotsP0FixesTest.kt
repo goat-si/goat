@@ -565,43 +565,81 @@ class Beta11RealPoolBotsP0FixesTest {
         // Part A: UniFFINativeClientBridge onOpen -> attachSocket -> recordAttachmentEpoch ordering.
         val recordedSubCalls = mutableListOf<Triple<String, String, Long>>()
         val currentAttachEpoch = AtomicInteger(0)
-        val fakeRpc = object {
-            @Suppress("UNUSED_PARAMETER")
-            fun subscribe(
-                scopeId: String,
+        val fakeSession = object : si.goat.mobile.core.ffi.NativeClientFfiSession {
+            override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long =
+                currentAttachEpoch.incrementAndGet().toLong()
+
+            override fun subscribeStream(
+                compactScopeId: String,
+                environmentId: String,
                 socketId: String,
                 attachmentEpoch: Long,
-                topic: Any?,
+                topic: String,
                 paramsJson: String?,
-            ): Any {
-                recordedSubCalls.add(Triple(scopeId, socketId, attachmentEpoch))
-                return object {
-                    val environmentId = "env-1"
-                    val socketId = socketId
-                    val attachmentEpoch = attachmentEpoch
-                    val requestId: String? = null
-                    val clientRequestId: String? = null
-                    val subscriptionId = "sub-$scopeId"
-                    val payloadJson = """{"type":"subscribe_cards"}"""
-                }
+                cursor: String?,
+                sendViaPen: Boolean,
+            ): si.goat.mobile.core.ffi.NativeRpcOutboundFrame {
+                recordedSubCalls.add(Triple(compactScopeId, socketId, attachmentEpoch))
+                return si.goat.mobile.core.ffi.NativeRpcOutboundFrame(
+                    environmentId = environmentId,
+                    socketId = socketId,
+                    attachmentEpoch = attachmentEpoch,
+                    requestId = null,
+                    clientRequestId = null,
+                    subscriptionId = "sub-$compactScopeId",
+                    payloadJson = """{"type":"subscribe_cards"}""",
+                )
             }
-        }
-        val fakeHandle = object {
-            @Suppress("UNUSED_PARAMETER")
-            fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Any {
-                val ep = currentAttachEpoch.incrementAndGet().toLong()
-                return object {
-                    val attachmentEpoch = ep
-                }
-            }
-            fun rpc(): Any = fakeRpc
-            fun penTransport(): Any = object {
-                @Suppress("UNUSED_PARAMETER")
-                fun sendText(socketId: String, text: String) = Unit
-            }
+
+            override fun subscribeWake(callbackExecutor: Executor, onWake: (Long, Long) -> Unit): Long = 0L
+            override fun unsubscribeWake(subscriptionId: Long): Boolean = false
+            override fun drainChanges(byteBudget: Long): si.goat.mobile.core.ffi.NativeChangeBatch =
+                si.goat.mobile.core.ffi.NativeChangeBatch(0L, emptyList(), false, 0L)
+            override fun setActiveSurface(surface: si.goat.mobile.core.ffi.NativeClientSurface, nowMs: Long) = Unit
+            override fun activeMarkdownText(): String? = null
+            override fun activeMarkdownTextForThread(environmentId: String, threadId: String): String? = null
+            override fun shellSummary(): si.goat.mobile.core.ffi.NativeShellSummaryRecord? = null
+            override fun openPenSocket(environmentId: String, options: si.goat.mobile.core.ffi.PenOpenSocketRequest, dispatcher: UniFFIPenSocketProxy.Dispatcher, nowMs: Long) = Unit
+            override fun onSocketClosed(environmentId: String, socketId: String, attachmentEpoch: Long, closeCode: Int?, reason: String, nowMs: Long) = Unit
+            override fun closePenSocket(socketId: String, code: Int, reason: String) = Unit
+            override fun sendRpcRequest(environmentId: String, method: String, paramsJson: String, socketId: String, attachmentEpoch: Long, clientRequestId: String?, timeoutMs: Long?, sendViaPen: Boolean, nowMs: Long): si.goat.mobile.core.ffi.NativeRpcOutboundFrame = error("unused")
+            override fun cancelRpcRequest(requestId: String): Boolean = false
+            override fun unsubscribeStream(socketId: String, subscriptionId: String, sendViaPen: Boolean): si.goat.mobile.core.ffi.NativeRpcOutboundFrame? = null
+            override fun sendRawTextFrame(socketId: String, payloadJson: String) = Unit
+            override fun ingestRawFrame(environmentId: String, socketId: String, attachmentEpoch: Long, rawJson: String, nowMs: Long) = Unit
+            override fun compiledRelays(): List<String> = emptyList()
+            override fun newPenIdentity(): si.goat.mobile.core.ffi.PenPhoneIdentityRecord = error("unused")
+            override fun identityFromNoiseKey(noiseKeyB64: String): si.goat.mobile.core.ffi.PenPhoneIdentityRecord = error("unused")
+            override fun pairOpen(dial: si.goat.mobile.core.ffi.PenPairingDialRequest, inviteSecretB64: String): si.goat.mobile.core.ffi.PenPairingOpenedRecord = error("unused")
+            override fun pairRequest(pairingId: String, method: String, path: String, body: String, timeoutMs: Long): si.goat.mobile.core.ffi.PenPairingHttpResponse = error("unused")
+            override fun pairClose(pairingId: String) = Unit
+            override fun startDeviceLogin(noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String, timeoutMs: Long): String = error("unused")
+            override fun pollDeviceToken(noiseKeyB64: String, loginUrl: String, deviceCode: String, timeoutMs: Long): String = error("unused")
+            override fun requestAccountPhoneAdmit(dial: si.goat.mobile.core.ffi.PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String): String = error("unused")
+            override fun registerPushDevice(noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, platform: String, pushToken: String, environment: String, entitlement: String, timeoutMs: Long): Boolean = true
+            override fun unregisterPushDevice(noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, entitlement: String, timeoutMs: Long) = Unit
+            override fun enqueueOutboxMessage(entryId: String, clientRequestId: String, environmentId: String, threadId: String, payloadJson: String, nowMs: Long, kind: si.goat.mobile.core.ffi.NativeOutboxKind): Boolean = true
+            override fun takeReadyOutboxEntries(environmentId: String, socketGeneration: Long, nowMs: Long, maxEntries: Int): List<si.goat.mobile.core.ffi.NativeOutboxEntryRecord> = emptyList()
+            override fun onOutboxSocketReconnected(environmentId: String, newSocketGeneration: Long, nowMs: Long): List<si.goat.mobile.core.ffi.NativeOutboxEntryRecord> = emptyList()
+            override fun ackOutboxDelivered(clientRequestId: String, nowMs: Long) = Unit
+            override fun recordOutboxFailure(clientRequestId: String, socketGeneration: Long, error: String, permanent: Boolean, nowMs: Long) = Unit
+            override fun retryOutboxEntry(entryId: String, nowMs: Long): Boolean = false
+            override fun cancelOutboxEntry(entryId: String, nowMs: Long): Boolean = false
+            override fun listOutboxEntries(environmentId: String?): List<si.goat.mobile.core.ffi.NativeOutboxEntryRecord> = emptyList()
+            override fun queryShellCards(environmentId: String?, limit: Int): List<si.goat.mobile.core.ffi.NativeShellCardRecord> = emptyList()
+            override fun listActivityItems(nowMs: Long): List<si.goat.mobile.core.ffi.NativeActivityItemRecord> = emptyList()
+            override fun clearVolatileCache() = Unit
+            override fun willResignActive(nowMs: Long): si.goat.mobile.core.ffi.NativeLifecycleReport = si.goat.mobile.core.ffi.NativeLifecycleReport(1L)
+            override fun quiesceAndClose(deadlineMs: Long, nowMs: Long): si.goat.mobile.core.ffi.NativeQuiesceReport = si.goat.mobile.core.ffi.NativeQuiesceReport(0, 0, true)
+            override fun didEnterBackground(nowMs: Long): si.goat.mobile.core.ffi.NativeQuiesceReport = si.goat.mobile.core.ffi.NativeQuiesceReport(0, 0, true)
+            override fun backgroundTimeExpiring(nowMs: Long): si.goat.mobile.core.ffi.NativeQuiesceReport = si.goat.mobile.core.ffi.NativeQuiesceReport(0, 0, true)
+            override fun resumeWrites(nowMs: Long): si.goat.mobile.core.ffi.NativeLifecycleReport = si.goat.mobile.core.ffi.NativeLifecycleReport(1L)
+            override fun trimMemory(keepActiveSurface: Boolean): si.goat.mobile.core.ffi.NativeTrimReport = si.goat.mobile.core.ffi.NativeTrimReport(0L, 0, 0, true)
+            override fun shutdown(nowMs: Long): si.goat.mobile.core.ffi.NativeQuiesceReport = si.goat.mobile.core.ffi.NativeQuiesceReport(0, 0, true)
+            override fun ffiMetrics(): si.goat.mobile.core.ffi.FfiBoundaryMetricsSnapshot = si.goat.mobile.core.ffi.FfiBoundaryMetricsSnapshot()
         }
         val directExec = Executor { it.run() }
-        val uBridge = UniFFINativeClientBridge.createForTest(handle = fakeHandle)
+        val uBridge = UniFFINativeClientBridge.createForTest(session = fakeSession)
         val dispatcherProxy = UniFFIPenSocketProxy.Dispatcher(
             environmentId = "env-1",
             callbackExecutor = directExec,

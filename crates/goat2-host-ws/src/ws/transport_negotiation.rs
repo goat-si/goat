@@ -10,6 +10,7 @@
 //! so the grant never names it and the phone stays on the WebSocket path.
 
 use super::client_compression::ClientWsZstdMode;
+use crate::terminal::ws::binary::TERMINAL_WS_BINARY_CAP;
 use goat2_contracts::{
     CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP, CLIENT_WS_ZSTD_DICT_PREFIX,
     CLIENT_WS_ZSTD_DICT_SHA256_16, parse_dict_hash_token,
@@ -44,6 +45,8 @@ pub(super) struct ConnTransport {
     pub(super) granted: Option<Capabilities>,
     /// Negotiated `client_ws.zstd/1` mode for JSON frames (`Off`, `Raw`, or `Dict`).
     client_ws_zstd: ClientWsZstdMode,
+    /// Negotiated `terminal_ws.binary/1` raw binary PTY output framing (`T1`), never combined with SchemaBinary.
+    terminal_ws_binary: bool,
     /// Whether the client offered a dictionary hash that mismatched our pinned dictionary.
     dict_mismatch: bool,
     /// S2 frames this host sent and the client has not acknowledged.
@@ -84,6 +87,11 @@ impl ConnTransport {
         self.client_ws_zstd
     }
 
+    /// Negotiated `terminal_ws.binary/1` raw binary PTY output framing (`T1`).
+    pub(super) fn terminal_ws_binary(&self) -> bool {
+        self.terminal_ws_binary
+    }
+
     /// Answers a `transport_negotiate` frame. The first valid offer decides for the life of the
     /// connection; a later one gets the same grant back with an error, and a malformed one grants
     /// nothing (the client may send a valid one).
@@ -94,6 +102,7 @@ impl ConnTransport {
             .filter(|id| id.len() <= 128);
         let reply = |granted: Capabilities,
                      zstd_mode: ClientWsZstdMode,
+                     terminal_binary: bool,
                      dict_mismatch: bool,
                      error: Option<&str>| {
             let mut tokens: Vec<&'static str> = granted.tokens();
@@ -104,6 +113,9 @@ impl ConnTransport {
                     tokens.push(CLIENT_WS_ZSTD_CAP);
                     tokens.push(CLIENT_WS_ZSTD_DICT_CAP);
                 }
+            }
+            if terminal_binary {
+                tokens.push(TERMINAL_WS_BINARY_CAP);
             }
             let mut out = json!({
                 "type": NEGOTIATED,
@@ -130,6 +142,7 @@ impl ConnTransport {
             return reply(
                 granted,
                 self.client_ws_zstd,
+                self.terminal_ws_binary,
                 self.dict_mismatch,
                 Some("already_negotiated"),
             );
@@ -138,6 +151,7 @@ impl ConnTransport {
             return reply(
                 Capabilities::default(),
                 ClientWsZstdMode::Off,
+                false,
                 false,
                 Some("bad_offer"),
             );
@@ -148,6 +162,7 @@ impl ConnTransport {
                 Capabilities::default(),
                 ClientWsZstdMode::Off,
                 false,
+                false,
                 Some("bad_offer"),
             );
         };
@@ -156,14 +171,19 @@ impl ConnTransport {
                 let granted = capability::negotiate(offer_caps, self.supported);
                 let (zstd_mode, dict_mismatch) =
                     negotiate_client_ws_zstd(&tokens, self.client_ws_zstd_supported);
+                // Do not grant `terminal_ws.binary/1` alongside SchemaBinary S2 framing.
+                let terminal_binary =
+                    !granted.binary_allowed() && tokens.contains(&TERMINAL_WS_BINARY_CAP);
                 self.granted = Some(granted);
                 self.client_ws_zstd = zstd_mode;
+                self.terminal_ws_binary = terminal_binary;
                 self.dict_mismatch = dict_mismatch;
-                reply(granted, zstd_mode, dict_mismatch, None)
+                reply(granted, zstd_mode, terminal_binary, dict_mismatch, None)
             }
             Err(_) => reply(
                 Capabilities::default(),
                 ClientWsZstdMode::Off,
+                false,
                 false,
                 Some("bad_offer"),
             ),

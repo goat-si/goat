@@ -29,7 +29,14 @@ import {
   liveTimelineState,
   subscribeLiveTimeline,
 } from "../../state/liveTimeline";
-import { advertisesRtc, runRtc, type RtcBridge } from "./liveRtc";
+import {
+  hasAnyAvailableTransport,
+  hasComposableTransport,
+  pickRtcTransport,
+  runRtc,
+  type RtcBridge,
+} from "./liveRtc";
+import { speakMobileByokTts } from "../../connection/liveVoiceByokApi";
 import { liveThread, recentContext, sendUtterance } from "./liveReply";
 import {
   LiveFailure,
@@ -123,6 +130,7 @@ export function runLiveConversation(
   let rtc: RtcBridge | null = null;
   let v2: LiveV2Session | null = null;
   let playback: string | undefined;
+  let ttsAbort: AbortController | undefined;
   let audio: LiveAudio | undefined;
   let active = true;
   // One capture generation per listening attempt. Mute aborts it; the call goes on.
@@ -214,8 +222,11 @@ export function runLiveConversation(
       if (call.speaker !== speaker) {
         speaker = call.speaker;
         if (rtc) rtc.send({ speaker });
-        else if (playback && !speaker)
-          void audio?.stop(playback).catch(() => console.warn("Could not stop voice playback"));
+        else if (!speaker) {
+          ttsAbort?.abort();
+          if (playback)
+            void audio?.stop(playback).catch(() => console.warn("Could not stop voice playback"));
+        }
       }
     }),
   ];
@@ -353,9 +364,15 @@ export function runLiveConversation(
     if (!capabilities.ok && capabilities.status !== 404)
       return fail(refusalCause(capabilities.status));
     const snapshot: unknown = capabilities.ok ? await capabilities.json() : null;
-    if (snapshot !== null && !noWebRtc && advertisesRtc(snapshot)) {
-      const result = await realtime(() => runRtc(session, mountPeer, controls));
-      if (result !== "unsupported") return;
+    if (snapshot !== null) {
+      const rtcTransport = noWebRtc ? null : pickRtcTransport(snapshot);
+      if (rtcTransport !== null) {
+        const result = await realtime(() => runRtc(session, mountPeer, controls, rtcTransport));
+        if (result !== "unsupported") return;
+        if (!hasComposableTransport(snapshot)) return fail("setup_needed");
+      } else if (!hasAnyAvailableTransport(snapshot)) {
+        return fail("setup_needed");
+      }
     }
     let legacy = false;
     while (active) {
@@ -436,12 +453,25 @@ export function runLiveConversation(
         phase("speaking");
         const id = uuidv4();
         playback = id;
+        const replyAbort = new AbortController();
+        ttsAbort = replyAbort;
+        const onCallAbort = () => replyAbort.abort();
+        signal.addEventListener("abort", onCallAbort, { once: true });
         try {
-          await device.speak(id, answer.slice(0, 3500), locale);
+          const playedByok = await speakMobileByokTts(
+            paired,
+            answer.slice(0, 3500),
+            replyAbort.signal,
+          );
+          if (!playedByok && active && speaker && !signal.aborted && !replyAbort.signal.aborted) {
+            await device.speak(id, answer.slice(0, 3500), locale);
+          }
         } catch {
           // The answer is on screen. A speech synthesis error does not end the call.
           console.warn("Could not speak the voice reply");
         } finally {
+          signal.removeEventListener("abort", onCallAbort);
+          if (ttsAbort === replyAbort) ttsAbort = undefined;
           playback = undefined;
         }
       }
@@ -457,8 +487,10 @@ export function runLiveConversation(
     stopSpeaking() {
       if (!active) return;
       if (rtc) rtc.interrupt();
-      else if (playback) {
-        void audio?.stop(playback).catch(() => console.warn("Could not stop voice playback"));
+      else if (playback || ttsAbort) {
+        ttsAbort?.abort();
+        if (playback)
+          void audio?.stop(playback).catch(() => console.warn("Could not stop voice playback"));
         phase("interrupted");
       }
     },

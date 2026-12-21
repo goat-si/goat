@@ -196,18 +196,15 @@ async fn enter<'a>(
     host: &'a Host,
     requested: Option<Edit<'_>>,
 ) -> Result<Editor<'a>, CommandError> {
-    let guard = if host.hub_managed() {
-        Some(host.bot_admission().try_edit().ok_or_else(unavailable)?)
-    } else {
-        None
-    };
-    let mut view = read(host)?;
-    if let Some(view) = &view {
-        view.clean()?;
-        if guard.is_none() || BotWrite::current(host).is_some() {
-            return Err(unavailable());
-        }
-    }
+    let retryable = requested.is_some() && host.options().bot_runtime.is_some();
+    let (guard, mut view) = roster::enter_clean(
+        retryable,
+        || read(host).map_err(Box::new),
+        || host.bot_admission().try_edit(),
+        || BotWrite::current(host).is_some(),
+        || host.bot_runtime().finish_bot_write(host, true),
+    )
+    .await?;
     let _ticket = BotWrite::admit(host).map_err(|why| command_error(Reason::BrainFenced, why))?;
 
     if let Some(current) = &view
@@ -330,15 +327,7 @@ async fn run_edit<E: From<CommandError>>(
 }
 
 pub(crate) fn publishes(host: &Host, frame: &crate::api::Command) -> bool {
-    use crate::api::Command;
-    matches!(
-        frame,
-        Command::CreateBot { .. }
-            | Command::ArchiveBot { .. }
-            | Command::RestoreBot { .. }
-            | Command::DeleteBot { .. }
-            | Command::ResolveBotProposal { accept: true, .. }
-    ) && host.hub_managed()
+    host.hub_managed() && goat2_host_ports::bot::roster_admit::command_publishes(frame)
 }
 
 /// A cached reply can carry the full profile. Check the current owner before
@@ -349,59 +338,31 @@ pub(crate) fn admit(
     frame: &crate::api::Command,
     local: bool,
 ) -> Result<(), CommandError> {
-    use crate::api::Command;
+    use goat2_host_ports::bot::roster_admit::{AdmitTarget, admit_target};
     if !host.hub_managed() {
         return Ok(());
     }
-    let id = match frame {
-        Command::UpdateBot { bot_id, .. }
-        | Command::ResetBotMemory { bot_id, .. }
-        | Command::BotChatTab { bot_id, .. }
-        | Command::ListBotWork { bot_id, .. }
-        | Command::ListBotNotes { bot_id, .. }
-        | Command::WriteBotNotes { bot_id, .. } => bot_id.clone(),
-        Command::MemoryEffectivePrompt {
-            bot_id: Some(id), ..
-        } => BotId::new(id),
-        Command::RestoreBot { bot_id, .. } | Command::DeleteBot { bot_id, .. } if !local => {
+    let id = match admit_target(frame, local) {
+        AdmitTarget::Skip => return Ok(()),
+        AdmitTarget::RequireView => {
+            read(host)?.ok_or_else(unavailable)?;
+            return Ok(());
+        }
+        AdmitTarget::RemoteArchive {
+            bot_id,
+            allow_published,
+        } => {
             let view = read(host)?.ok_or_else(unavailable)?;
             let bot = host.bot(bot_id).ok_or_else(missing)?;
             return archive(host, &view.node, &view.hub, &bot)
                 .ok()
                 .flatten()
-                .filter(|a| {
-                    !a.local_only()
-                        && (!a.published(&view.hub) || matches!(frame, Command::RestoreBot { .. }))
-                })
+                .filter(|a| !a.local_only() && (!a.published(&view.hub) || allow_published))
                 .map(drop)
                 .ok_or_else(missing);
         }
-        Command::CreateBot { .. }
-        | Command::ListBotProposals { .. }
-        | Command::ResolveBotProposal { .. }
-        | Command::ArchiveBot { .. }
-        | Command::RestoreBot { .. }
-        | Command::DeleteBot { .. } => {
-            read(host)?.ok_or_else(unavailable)?;
-            return Ok(());
-        }
-        Command::ChangeThread { thread_id, .. }
-        | Command::ClearSession { thread_id, .. }
-        | Command::RewindBranch { thread_id, .. }
-        | Command::SwitchBranch { thread_id, .. }
-        | Command::DeleteThread { thread_id, .. }
-        | Command::ArchiveThread { thread_id, .. }
-        | Command::ResumeQueue { thread_id, .. }
-        | Command::HoldQueue { thread_id, .. }
-        | Command::EditQueued { thread_id, .. }
-        | Command::ListQueued { thread_id, .. }
-        | Command::CancelQueued { thread_id, .. }
-        | Command::ReorderQueued { thread_id, .. }
-        | Command::PromoteToSteer { thread_id, .. }
-        | Command::RetryThread { thread_id, .. }
-        | Command::GoalControl { thread_id, .. }
-        | Command::ResolveRequest { thread_id, .. }
-        | Command::SendChatApproval { thread_id, .. } => {
+        AdmitTarget::Bot(id) => id,
+        AdmitTarget::Thread(thread_id) => {
             let Some(card) = host
                 .store()
                 .card(thread_id)
@@ -411,7 +372,6 @@ pub(crate) fn admit(
             };
             card.bot_id.ok_or_else(missing)?
         }
-        _ => return Ok(()),
     };
     host.roster_bot(&id).map(|_| ()).ok_or_else(missing)
 }

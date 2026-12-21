@@ -22,6 +22,9 @@ public struct AccountMenuPopover: View {
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
                 // RN `bg-backdrop`: rgba(0,0,0,0.22) light / rgba(0,0,0,0.48) dark.
+                // Sits strictly behind the card (`zIndex(0)`) AND before the card in the AX tree
+                // (`accessibilitySortPriority(1)` > card's `0`, matching RN `@e1` bottom backdrop)
+                // so VoiceOver / Phone Use hit-testing never reports `target_covered` on menu rows.
                 Color.black
                     .opacity(RNWorkspaceSurfaces.isDark(palette) ? 0.48 : 0.22)
                     .ignoresSafeArea()
@@ -29,12 +32,19 @@ public struct AccountMenuPopover: View {
                     .onTapGesture { workspace.dismissAccountMenu() }
                     .accessibilityLabel(GoatL10n.string(.actionClose, locale: effectiveLocale))
                     .accessibilityAddTraits(.isButton)
+                    .accessibilityIdentifier("account-menu-backdrop")
+                    .accessibilitySortPriority(1)
+                    .zIndex(0)
 
                 card
                     .frame(maxWidth: 310, alignment: .leading)
                     // RN: paddingTop = max(safe top, 16) + 52, measured from the screen edge.
                     .padding(.top, max(proxy.safeAreaInsets.top, 16) + 52 - proxy.safeAreaInsets.top)
                     .padding(.horizontal, 16)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("account-menu-card")
+                    .accessibilitySortPriority(0)
+                    .zIndex(1)
             }
         }
         // One modal container holding the backdrop and the card (RN `accessibilityViewIsModal` on the wrapper,
@@ -42,6 +52,7 @@ public struct AccountMenuPopover: View {
         // alone, and VoiceOver then hides the card's rows as its siblings.
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { workspace.dismissAccountMenu() }
     }
 
     private var card: some View {

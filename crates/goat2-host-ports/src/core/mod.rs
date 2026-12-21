@@ -185,3 +185,37 @@ pub fn interaction_mode_escalation_denied_error(action: &str) -> crate::api::Sur
         false,
     )
 }
+
+/// What keeps a started thread from moving to another provider now (the store's
+/// `provider.switched` rules, C5-24 / lane A), as the person reads it; None when it can move.
+/// `runless`: also the open runless engine requests (checked after the old session ended, which
+/// closes its own).
+pub fn switch_blocker(fold: &goat2_contracts::Fold, runless: bool) -> Option<&'static str> {
+    if fold.active_run_id.is_some()
+        || !fold.pending_steers.is_empty()
+        || !fold.starting_input_ids.is_empty()
+    {
+        return Some("The thread is running; switch providers once it is idle.");
+    }
+    if !fold.held_inputs.is_empty()
+        || fold
+            .open_requests
+            .iter()
+            .any(|r| r.kind == goat2_contracts::RequestKind::Resend)
+    {
+        return Some("Resend or drop the unconfirmed message before switching providers.");
+    }
+    if runless
+        && fold.open_requests.iter().any(|r| {
+            r.run_id.is_none()
+                && !matches!(
+                    r.kind,
+                    goat2_contracts::RequestKind::Resend | goat2_contracts::RequestKind::UsageLimit
+                )
+                && !matches!(r.origin, Some(goat2_contracts::RequestOrigin::Agent))
+        })
+    {
+        return Some("Answer the open request before switching providers.");
+    }
+    None
+}

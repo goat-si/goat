@@ -5,6 +5,7 @@ import {
   type GhosttyColor,
   type GhosttySnapshot,
 } from "./core";
+import { snapToDevicePixel } from "./surfaceGeometry";
 
 export interface GhosttyCellMetrics {
   readonly width: number;
@@ -215,18 +216,23 @@ export function measureGhosttyCell(
   context: CanvasRenderingContext2D,
   fontSize: number,
   fontFamily: string,
+  devicePixelRatio = 1,
 ): GhosttyCellMetrics {
+  const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
   context.font = `normal 400 ${fontSize}px ${fontFamily}`;
   const widthMeasurement = context.measureText("M");
   const verticalMeasurement = context.measureText("Mg");
   const ascent = verticalMeasurement.actualBoundingBoxAscent || fontSize;
   const descent = verticalMeasurement.actualBoundingBoxDescent;
   const glyphHeight = ascent + descent;
-  const height = Math.max(1, Math.round(fontSize * 1.35), Math.ceil(glyphHeight));
+  const lineHeight = snapToDevicePixel(fontSize * 1.35, ratio);
+  const minGlyphHeight = Math.ceil(glyphHeight * ratio) / ratio;
+  const height = Math.max(1, lineHeight, minGlyphHeight);
+  const width = Math.max(1, snapToDevicePixel(Math.max(1, widthMeasurement.width), ratio));
   return {
-    width: Math.max(1, widthMeasurement.width),
+    width,
     height,
-    baseline: Math.round((height - glyphHeight) / 2 + ascent),
+    baseline: snapToDevicePixel((height - glyphHeight) / 2 + ascent, ratio),
   };
 }
 

@@ -192,6 +192,55 @@ pub fn unavailable() -> CommandError {
     )
 }
 
+/// Wait briefly for a transient in-flight Hub copy or seal a pending dirty revision before
+/// opening a roster edit (#6828). Fails fast on non-Hub hosts, non-leaders, solo/unprotected
+/// dirty revisions, or non-transient errors.
+pub async fn enter_clean<G, F, Fut>(
+    retryable: bool,
+    mut read_view: impl FnMut() -> Result<Option<View>, Box<CommandError>>,
+    mut try_edit: impl FnMut() -> Option<G>,
+    mut in_write: impl FnMut() -> bool,
+    mut flush: F,
+) -> Result<(Option<G>, Option<View>), CommandError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let Some(view) = read_view().map_err(|e| *e)? else {
+            return Ok((None, None));
+        };
+        if !view.node.metrics_view().leading || in_write() {
+            return Err(unavailable());
+        }
+        if let Some(guard) = try_edit() {
+            let cur = read_view().map_err(|e| *e)?.ok_or_else(unavailable)?;
+            if cur.clean().is_ok() {
+                return Ok((Some(guard), Some(cur)));
+            }
+            if !retryable || cur.hub.dirty.is_none() {
+                return Err(unavailable());
+            }
+            match tokio::time::timeout_at(deadline, flush()).await {
+                Ok(Ok(())) => {
+                    let after = read_view().map_err(|e| *e)?.ok_or_else(unavailable)?;
+                    after.clean()?;
+                    return Ok((Some(guard), Some(after)));
+                }
+                Ok(Err(e)) if e == "Hub copy in progress" || e == "Hub writes still active" => {}
+                _ => return Err(unavailable()),
+            }
+        } else if !retryable {
+            return Err(unavailable());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(unavailable());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 /// Publish only the expected next revision. Notify the host at application,
 /// then verify the exact mapping is still installed before acknowledging.
 pub async fn publish(

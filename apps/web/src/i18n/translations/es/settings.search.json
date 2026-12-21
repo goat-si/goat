@@ -87,6 +87,7 @@
   "settings.search.pageVoice.description": "Estado del motor de voz local, modelos de voz instalados, idioma de dictado y preferencias de pulsar para hablar.",
   "settings.search.panelAnimationSpeed.description": "Duración de la transición al abrir y cerrar los paneles de la derecha y los cajones del terminal.",
   "settings.search.prWatchStatus.description": "Estado en vivo de la compatibilidad de Forge del host para los chips de PR y el seguimiento del panel de solicitudes de incorporación.",
+  "settings.search.privacyMask.description": "Oculta visualmente correos, rutas de inicio, tokens y hosts internos al compartir pantalla.",
   "settings.search.promptFont.description": "Familia tipográfica y tamaño para el editor de mensajes.",
   "settings.search.promptFont.title": "Fuente de los prompts",
   "settings.search.providerHealthChecks.description": "Intervalo de actualización en segundo plano para disponibilidad, autenticación y modelos de proveedores.",

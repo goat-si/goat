@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { GhosttyCell, GhosttyColor, GhosttySnapshot } from "./core";
-import { renderGhosttySnapshot } from "./renderer";
+import { measureGhosttyCell, renderGhosttySnapshot } from "./renderer";
+import { snapToDevicePixel, terminalContentOriginY } from "./surfaceGeometry";
 
 const background = { r: 0, g: 0, b: 0 };
 const foreground = { r: 255, g: 255, b: 255 };
@@ -242,5 +243,32 @@ describe("Ghostty background rendering", () => {
 
     expect(fillTexts.map((entry) => entry.text)).toEqual(["a", "b", "c", "d", "e", "f"]);
     expect(clipCount).toBe(1);
+  });
+
+  it("snaps cell metrics and content origin to the 1/devicePixelRatio grid", () => {
+    const fakeCtx = {
+      font: "",
+      measureText(sample: string) {
+        if (sample === "M") return { width: 7.828125 };
+        return { actualBoundingBoxAscent: 11.2, actualBoundingBoxDescent: 3.3 };
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      const m = measureGhosttyCell(fakeCtx, 13, "monospace", dpr);
+      expect(Number.isInteger(Math.round(m.width * dpr * 1e6) / 1e6)).toBe(true);
+      expect(Number.isInteger(Math.round(m.height * dpr * 1e6) / 1e6)).toBe(true);
+      expect(Number.isInteger(Math.round(m.baseline * dpr * 1e6) / 1e6)).toBe(true);
+      expect(m.width).toBeGreaterThanOrEqual(1);
+      expect(m.height).toBeGreaterThanOrEqual(14.5);
+
+      const origin = terminalContentOriginY(301.3, 4, 15, m.height, true, dpr);
+      expect(Number.isInteger(Math.round(origin * dpr * 1e6) / 1e6)).toBe(true);
+      expect(origin + 15 * m.height).toBeLessThanOrEqual(301.3 - 4 + 1e-6);
+    }
+
+    // Invalid DPR falls back safely to 1.
+    expect(snapToDevicePixel(7.8, 0)).toBe(8);
+    expect(snapToDevicePixel(7.8, Number.NaN)).toBe(8);
   });
 });

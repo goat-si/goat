@@ -601,6 +601,35 @@ pub fn phone_router_with_services_and_mode(
             crate::speech::realtime::v2::WS_PATH,
             axum::routing::get(phone_live_v2_upgrade),
         )
+        .route(
+            crate::speech::realtime::byok_http::LIVE_VOICE_SETTINGS_PATH,
+            axum::routing::put(phone_live_put_settings),
+        )
+        .route(
+            crate::speech::realtime::byok_http::LIVE_VOICE_PROVIDER_KEY_PATH,
+            axum::routing::put(phone_live_put_provider_key).delete(phone_live_delete_provider_key),
+        )
+        .route(
+            crate::speech::realtime::byok_http::LIVE_VOICE_TTS_PATH,
+            axum::routing::post(phone_live_tts),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    crate::speech::realtime::byok_http::LIVE_VOICE_PROVIDERS_PATH,
+                    axum::routing::get(phone_live_providers),
+                )
+                .route(
+                    crate::speech::realtime::byok_http::LIVE_VOICE_PROVIDER_VOICES_PATH,
+                    axum::routing::get(phone_live_provider_voices),
+                )
+                .layer(axum::middleware::map_response(
+                    |mut response: Response| async move {
+                        crate::account_http::attach_no_store_headers(&mut response);
+                        response
+                    },
+                )),
+        )
         .with_state(app.clone())
         .merge(transcribe_route)
         .route_layer(axum::middleware::from_fn_with_state(

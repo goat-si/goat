@@ -2,51 +2,73 @@ const NORMAL = 16 * 1024;
 const BURST = 256 * 1024;
 const BACKGROUND_MS = 200;
 const encoder = new TextEncoder();
-const scratch = new Uint8Array(BURST);
 
-/** Ordered VT input. Only inspect the part that can fit this turn, even on a multi-MiB write.
- * encodeInto never consumes half a surrogate pair. The core still owns all VT parsing. */
+/**
+ * Returns a cut point in `[offset, limit]` that avoids splitting a UTF-8 multi-byte character
+ * when more bytes follow in the same chunk. When `allowDefer` is true (bytes were already
+ * buffered in this turn) and a valid UTF-8 sequence starts at `offset` and straddles `limit`,
+ * returns `offset` so the whole character waits for the next frame's budget.
+ */
+function utf8SafeCut(chunk: Uint8Array, offset: number, limit: number, allowDefer: boolean): number {
+  if (limit >= chunk.byteLength) return chunk.byteLength;
+  let cut = limit;
+  // Backtrack past up to 3 trailing continuation bytes (0b10xxxxxx) to keep the sequence whole.
+  let back = 0;
+  while (cut > offset && back < 4 && ((chunk[cut] ?? 0) & 0xc0) === 0x80) {
+    cut -= 1;
+    back += 1;
+  }
+  if (cut > offset) return cut;
+  // If we backed up to `offset` inside a valid (<= 3 continuation) UTF-8 character and we
+  // already emitted earlier bytes this turn, defer the whole character to the next turn.
+  if (allowDefer && back > 0 && back < 4) return offset;
+  return limit;
+}
+
+/** Ordered VT input in raw UTF-8 bytes. Binary PTY output enters with zero TextEncoder work;
+ * occasional string writes encode once here and never again in GhosttyTerminalCore. */
 export class OutputPacer {
-  private queue: string[] = [];
+  private queue: Uint8Array[] = [];
   private head = 0;
   private offset = 0;
-  private pendingUnits = 0;
-  private returningUnits = 0;
+  private pendingBytes = 0;
+  private returningBytes = 0;
   private remaining = NORMAL;
   private frame = 0;
   private timer: number | null = null;
   private hidden: boolean;
   private hiddenWindow = 0;
-  private readonly apply: (data: string, deferred: boolean) => void;
+  private readonly apply: (data: Uint8Array, deferred: boolean, returning: boolean) => void;
 
-  constructor(hidden: boolean, apply: (data: string, deferred: boolean) => void) {
+  constructor(hidden: boolean, apply: (data: Uint8Array, deferred: boolean, returning: boolean) => void) {
     this.hidden = hidden;
     this.apply = apply;
   }
 
   get pending() {
-    return this.pendingUnits > 0;
+    return this.pendingBytes > 0;
   }
   get queuedUnits() {
-    return this.pendingUnits;
+    return this.pendingBytes;
   }
 
   get returning() {
-    return this.returningUnits > 0;
+    return this.returningBytes > 0;
   }
 
-  write(data: string): void {
-    if (!data) return;
+  write(data: string | Uint8Array): void {
+    const bytes = typeof data === "string" ? (data.length === 0 ? null : encoder.encode(data)) : data;
+    if (!bytes || bytes.byteLength === 0) return;
     if (this.hidden && !this.pending && performance.now() >= this.hiddenWindow) {
       this.remaining = NORMAL;
       this.hiddenWindow = performance.now() + BACKGROUND_MS;
     }
-    this.queue.push(data);
-    this.pendingUnits += data.length;
+    this.queue.push(bytes);
+    this.pendingBytes += bytes.byteLength;
     if (this.remaining > 0) this.drain(false);
     // Background timers may be heavily throttled. Use incoming wakeups to
-    // keep at most 1,048,576 UTF-16 code units queued without losing VT sequences.
-    while (this.hidden && this.pendingUnits > 4 * BURST) {
+    // keep at most 1 MiB queued without losing VT sequences.
+    while (this.hidden && this.pendingBytes > 4 * BURST) {
       this.remaining = BURST;
       this.drain(true);
     }
@@ -58,7 +80,7 @@ export class OutputPacer {
     this.cancel();
     this.hidden = hidden;
     // A moving tail must not indefinitely suppress the first frame on return.
-    this.returningUnits = hidden ? 0 : this.pendingUnits;
+    this.returningBytes = hidden ? 0 : this.pendingBytes;
     this.remaining = this.returning ? BURST : NORMAL;
     if (this.returning) this.drain(true);
     if (this.pending || this.remaining !== NORMAL) this.schedule();
@@ -67,7 +89,7 @@ export class OutputPacer {
   reset(): void {
     this.cancel();
     this.queue.length = 0;
-    this.head = this.offset = this.pendingUnits = this.returningUnits = 0;
+    this.head = this.offset = this.pendingBytes = this.returningBytes = 0;
     this.remaining = NORMAL;
   }
 
@@ -91,30 +113,34 @@ export class OutputPacer {
     this.remaining = NORMAL;
     if (!this.pending) return;
     if (this.hidden) this.hiddenWindow = performance.now() + BACKGROUND_MS;
-    if (this.hidden || this.returning || this.pendingUnits > BURST) this.remaining = BURST;
+    if (this.hidden || this.returning || this.pendingBytes > BURST) this.remaining = BURST;
     this.drain(true);
     this.schedule();
   };
 
   private drain(deferred: boolean): void {
     const start = this.head;
-    const parts: string[] = [];
+    const returning = this.returningBytes > 0;
+    const parts: Uint8Array[] = [];
+    let totalBytes = 0;
     while (this.pending && this.remaining > 0) {
-      const text = this.queue[this.head];
-      if (text === undefined) throw new Error("Missing terminal output chunk");
-      const part = text.slice(this.offset, this.offset + this.remaining);
-      const { read, written } = encoder.encodeInto(part, scratch.subarray(0, this.remaining));
-      if (!read) {
+      const chunk = this.queue[this.head];
+      if (chunk === undefined) throw new Error("Missing terminal output chunk");
+      const limit = Math.min(chunk.byteLength, this.offset + this.remaining);
+      const end = utf8SafeCut(chunk, this.offset, limit, totalBytes > 0);
+      const written = end - this.offset;
+      if (written <= 0) {
         this.remaining = 0;
         break;
       }
-      parts.push(part.slice(0, read));
+      parts.push(this.offset === 0 && end === chunk.byteLength ? chunk : chunk.subarray(this.offset, end));
+      totalBytes += written;
       this.remaining -= written;
-      this.pendingUnits -= read;
-      this.returningUnits = Math.max(0, this.returningUnits - read);
-      this.offset += read;
-      if (this.offset === text.length) {
-        this.queue[this.head++] = "";
+      this.pendingBytes -= written;
+      this.returningBytes = Math.max(0, this.returningBytes - written);
+      this.offset = end;
+      if (this.offset === chunk.byteLength) {
+        this.queue[this.head++] = new Uint8Array(0);
         this.offset = 0;
       }
     }
@@ -124,6 +150,17 @@ export class OutputPacer {
       this.queue = this.queue.slice(this.head);
       this.head = 0;
     }
-    if (parts.length) this.apply(parts.join(""), deferred);
+    if (parts.length === 1) {
+      const only = parts[0];
+      if (only !== undefined) this.apply(only, deferred, returning);
+    } else if (parts.length > 1) {
+      const merged = new Uint8Array(totalBytes);
+      let cursor = 0;
+      for (const part of parts) {
+        merged.set(part, cursor);
+        cursor += part.byteLength;
+      }
+      this.apply(merged, deferred, returning);
+    }
   }
 }

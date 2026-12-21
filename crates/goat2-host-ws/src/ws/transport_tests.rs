@@ -559,3 +559,110 @@ async fn client_ws_zstd_negotiates_compresses_bulk_and_bypasses_command_results(
         .unwrap();
     assert_eq!(close_code(&mut mismatch_ws).await, CloseCode::Unsupported);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_ws_binary_streams_t1_frames_and_rejects_inbound_t1() {
+    use crate::terminal::ws::binary::{
+        TERMINAL_WS_BINARY_CAP, decode_terminal_output, encode_terminal_output,
+    };
+
+    let core = crate::terminal::fake_core::FakeCore::start(vec![]).await;
+    let service = Arc::new(crate::terminal::TerminalService::new(
+        crate::terminal::TerminalConfig {
+            data_dir: "/tmp/goat2-t1-test".into(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 1_000,
+            history_bytes: 1 << 20,
+        },
+    ));
+    let info = service.open("t", "/work", vec![], 80, 24).await.unwrap();
+    let (_dir, url) = serve_with(Some(service), false).await;
+
+    // 1. Negotiate terminal_ws.binary/1 and subscribe to the terminal.
+    let mut ws = connect(&url).await;
+    let reply = negotiate(&mut ws, &[TERMINAL_WS_BINARY_CAP]).await;
+    assert_eq!(reply["granted"], json!([TERMINAL_WS_BINARY_CAP]));
+
+    write(
+        &mut ws,
+        json!({
+            "type": "subscribe_terminal",
+            "subId": "sub-t1",
+            "terminalId": info.address,
+            "cols": 80,
+            "rows": 24,
+        }),
+    )
+    .await;
+
+    // Wait for initial PAINT binary T1 frame.
+    loop {
+        match next(&mut ws, Duration::from_secs(5))
+            .await
+            .expect("terminal frame")
+        {
+            ClientMessage::Binary(bytes) => {
+                let decoded = decode_terminal_output(&bytes).expect("valid T1");
+                assert_eq!(decoded.sub_id, "sub-t1");
+                assert_eq!(decoded.terminal_id, info.address);
+                if String::from_utf8_lossy(&decoded.data).contains("PAINT") {
+                    break;
+                }
+            }
+            ClientMessage::Text(text) => {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(
+                    value["type"], "terminal_output",
+                    "negotiated binary stream must send terminal_output as T1 binary, not JSON"
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    // 2. Emit split multi-byte UTF-8 (Korean + emoji) across PTY chunks.
+    let payload = "한글🚀완료".as_bytes();
+    core.emit(&info.address, &payload[..2]);
+    core.emit(&info.address, &payload[2..8]);
+    core.emit(&info.address, &payload[8..]);
+
+    let mut received = Vec::new();
+    while received.len() < payload.len() {
+        if let ClientMessage::Binary(bytes) = next(&mut ws, Duration::from_secs(5))
+            .await
+            .expect("T1 utf8 frame")
+        {
+            let decoded = decode_terminal_output(&bytes).expect("valid T1");
+            assert!(std::str::from_utf8(&decoded.data).is_ok());
+            received.extend_from_slice(&decoded.data);
+        }
+    }
+    assert_eq!(received, payload);
+
+    // 3. Inbound client T1 frame is rejected fail-closed with 1002 (host-to-client only).
+    let client_t1 = encode_terminal_output("sub-t1", &info.address, 1, 1, false, false, b"x")
+        .expect("t1 frame");
+    ws.send(ClientMessage::Binary(client_t1.into()))
+        .await
+        .unwrap();
+    assert_eq!(close_code(&mut ws).await, CloseCode::Protocol);
+
+    // 4. SchemaBinary grant suppresses terminal_ws.binary/1 so S2 credit framing stays unambiguous.
+    let (_dir2, sb_url) = serve_with(None, true).await;
+    let mut sb_ws = connect(&sb_url).await;
+    let sb_reply = negotiate(
+        &mut sb_ws,
+        &[
+            "codec/schema-binary-v1",
+            "flow/credit-window-v1",
+            TERMINAL_WS_BINARY_CAP,
+        ],
+    )
+    .await;
+    assert_eq!(
+        sb_reply["granted"],
+        json!(["codec/schema-binary-v1", "flow/credit-window-v1"])
+    );
+}

@@ -1,6 +1,7 @@
 package si.goat.mobile.core.ffi
 
 import si.goat.mobile.designsystem.theme.RustMobileThemePaletteTokens
+import si.goat.mobile.features.bots.RustDerivedBotFace
 
 /**
  * Compile-time stub seam used ONLY on headless CI hosts when generated UniFFI bindings
@@ -20,6 +21,9 @@ internal object DirectCoreUtilityUniFfi {
     fun legacyThreadBaselineScopeKey(environmentId: String, threadId: String): String? = null
     fun validateBotAvatarPath(path: String): AvatarPathResult? = null
     fun isValidBotAvatarPath(path: String): Boolean? = null
+    fun deriveBotFace(botId: String): RustDerivedBotFace? = null
+    fun penForgetPaths(): Boolean = false
+    fun penRetireTunnels(): Int? = null
     fun normalizeMobileThemeId(rawId: String): String? = null
     fun resolveMobileThemePalette(themeId: String, isDark: Boolean): RustMobileThemePaletteTokens? = null
 }

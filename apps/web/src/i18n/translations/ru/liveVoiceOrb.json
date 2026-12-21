@@ -19,6 +19,7 @@
   "liveVoiceOrb.collapse": "Свернуть",
   "liveVoiceOrb.connectionApiKey": "Подключение: ключ API. Использование оплачивается по ключу.",
   "liveVoiceOrb.connectionGemini": "Подключение: ключ API Gemini. Использование оплачивается по ключу.",
+  "liveVoiceOrb.connectionGrok": "Grok Live (API-ключ xAI, платный)",
   "liveVoiceOrb.connectionLocal": "Подключение: этот компьютер",
   "liveVoiceOrb.connectionSignIn": "Подключение: вход через ChatGPT",
   "liveVoiceOrb.correctAction": "Исправить эту фразу",

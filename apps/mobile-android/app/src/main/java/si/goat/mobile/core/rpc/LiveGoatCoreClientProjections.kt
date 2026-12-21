@@ -33,8 +33,6 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.features.threads.responseCapability
 import si.goat.mobile.features.bots.string
 
@@ -570,69 +568,13 @@ internal object LiveGoatCoreClientProjections {
     // LANE-RS-2: Rust ConversationCache baseline LRU & ComposerOutboxHandle v2
     // -------------------------------------------------------------------------
 
-    private const val FFI_TOP_LEVEL_CLASS = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
+    fun threadBaselineScopeKey(environmentId: String, threadId: String): String =
+        DirectCoreUtilityUniFfi.threadBaselineScopeKey(environmentId, threadId)
+            ?: "$environmentId:$threadId"
 
-    fun threadBaselineScopeKey(environmentId: String, threadId: String): String {
-        DirectCoreUtilityUniFfi.threadBaselineScopeKey(environmentId, threadId)?.let { return it }
-        val rust = runCatching {
-            val topLevel = UniFFIReflectionSupport.loadClassOrNull(FFI_TOP_LEVEL_CLASS) ?: return@runCatching null
-            UniFFIReflectionSupport.invokeStatic(topLevel, "threadBaselineScopeKey", environmentId, threadId)?.toString()
-        }.getOrNull()
-        return rust ?: "$environmentId:$threadId"
-    }
-
-    fun legacyThreadBaselineScopeKey(environmentId: String, threadId: String): String {
-        DirectCoreUtilityUniFfi.legacyThreadBaselineScopeKey(environmentId, threadId)?.let { return it }
-        val rust = runCatching {
-            val topLevel = UniFFIReflectionSupport.loadClassOrNull(FFI_TOP_LEVEL_CLASS) ?: return@runCatching null
-            UniFFIReflectionSupport.invokeStatic(topLevel, "legacyThreadBaselineScopeKey", environmentId, threadId)?.toString()
-        }.getOrNull()
-        return rust ?: JSONArray().put(environmentId).put(threadId).toString()
-    }
-
-    fun resolveNativeHandle(bridge: NativeClientBridge): Any? =
-        if (bridge is UniFFINativeClientBridge) bridge.rawHandle else null
-
-    fun resolveRustSubHandle(bridge: NativeClientBridge, accessorName: String): Any? {
-        val nativeHandle = resolveNativeHandle(bridge) ?: return null
-        return runCatching {
-            UniFFIReflectionSupport.invokeInstance(nativeHandle, accessorName)
-        }.getOrNull()
-    }
-
-    fun invokeCompanionOrStatic(clazz: Class<*>, methodName: String, vararg args: Any?): Any? {
-        val companion = runCatching {
-            clazz.getDeclaredField("Companion").apply { isAccessible = true }.get(null)
-        }.getOrNull()
-        if (companion != null && UniFFIReflectionSupport.findMethod(companion.javaClass, methodName, args.size) != null) {
-            return UniFFIReflectionSupport.invokeInstance(companion, methodName, *args)
-        }
-        return UniFFIReflectionSupport.invokeStatic(clazz, methodName, *args)
-    }
-
-    fun projectStickyModelSelection(raw: Any?): ComposerSelection? {
-        if (raw == null) return null
-        val modelId = UniFFIReflectionSupport.readString(raw, "modelId").trim()
-        val providerId = UniFFIReflectionSupport.readNullableString(raw, "providerInstanceId")?.trim()?.takeIf { it.isNotEmpty() }
-        if (modelId.isEmpty() && providerId == null) return null
-        val effort = UniFFIReflectionSupport.readProperty(raw, "reasoningEffort")
-            ?.toString()
-            ?.trim()
-            ?.lowercase()
-            .orEmpty()
-        val mode = UniFFIReflectionSupport.readProperty(raw, "interactionMode")
-            ?.toString()
-            ?.trim()
-            ?.lowercase()
-            .orEmpty()
-        return ComposerSelection(
-            modelId = modelId,
-            modelLabel = modelId,
-            providerInstanceId = providerId,
-            mode = mode,
-            effort = effort,
-        )
-    }
+    fun legacyThreadBaselineScopeKey(environmentId: String, threadId: String): String =
+        DirectCoreUtilityUniFfi.legacyThreadBaselineScopeKey(environmentId, threadId)
+            ?: JSONArray().put(environmentId).put(threadId).toString()
 
     fun normalizeReasoningEffortEnumName(rawEffort: String): String? = when (rawEffort.trim().lowercase()) {
         "low" -> "LOW"
@@ -649,54 +591,6 @@ internal object LiveGoatCoreClientProjections {
         else -> "DEFAULT"
     }
 
-    fun buildFfiComposerModelSelection(
-        selection: ComposerSelection,
-        pkg: String = UniFFINativeClientBridge.PKG,
-    ): Any {
-        val provider = selection.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() } ?: "default"
-        val modelId = selection.modelId.trim()
-        val effortEnum = normalizeReasoningEffortEnumName(selection.effort)?.let {
-            UniFFIReflectionSupport.enumConstant("$pkg.FfiReasoningEffort", it)
-        }
-        val modeEnum = UniFFIReflectionSupport.enumConstant(
-            "$pkg.FfiComposerInteractionMode",
-            normalizeInteractionModeEnumName(selection.mode),
-        )
-        return UniFFIReflectionSupport.constructRecord(
-            UniFFIReflectionSupport.requireClass("$pkg.FfiComposerModelSelection"),
-            provider,
-            modelId,
-            effortEnum,
-            modeEnum,
-        )
-    }
-
-    fun projectComposerDraft(raw: Any): NativeComposerDraftRecord? {
-        val key = UniFFIReflectionSupport.readProperty(raw, "key") ?: return null
-        val envId = UniFFIReflectionSupport.readString(key, "environmentId").trim()
-        val scopeId = UniFFIReflectionSupport.readString(key, "scopeId").trim()
-        if (envId.isEmpty() || scopeId.isEmpty()) return null
-        val attachmentPaths = (UniFFIReflectionSupport.readProperty(raw, "attachmentPaths") as? List<*>)
-            ?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
-            .orEmpty()
-        return NativeComposerDraftRecord(
-            environmentId = envId,
-            scopeId = scopeId,
-            text = UniFFIReflectionSupport.readString(raw, "text"),
-            attachmentPaths = attachmentPaths,
-            updatedAtMs = UniFFIReflectionSupport.readLong(raw, "updatedAtMs"),
-            modelSelection = projectStickyModelSelection(
-                UniFFIReflectionSupport.readProperty(raw, "modelSelection"),
-            ),
-            replyToMessageId = UniFFIReflectionSupport.readNullableString(raw, "replyToMessageId"),
-            editingOutboxEntryId = UniFFIReflectionSupport.readNullableString(raw, "editingOutboxEntryId"),
-            editSessionId = UniFFIReflectionSupport.readNullableLong(raw, "editSessionId"),
-        )
-    }
-
-    fun projectComposerDrafts(rawDrafts: List<*>): List<NativeComposerDraftRecord> =
-        rawDrafts.mapNotNull { it?.let(::projectComposerDraft) }
-
     fun projectPendingThreadDrafts(
         drafts: List<NativeComposerDraftRecord>,
         hostsById: Map<String, HostConnectionSummary>,
@@ -711,23 +605,4 @@ internal object LiveGoatCoreClientProjections {
                 isDraft = true,
             )
         }
-
-    fun projectThreadBaseline(rawScope: Any?): NativeThreadBaselineRecord? {
-        if (rawScope == null) return null
-        val baseline = UniFFIReflectionSupport.readProperty(rawScope, "baseline") as? ByteArray ?: return null
-        val rawDeltas = (UniFFIReflectionSupport.readProperty(rawScope, "deltas") as? List<*>).orEmpty()
-        val deltas = rawDeltas.mapNotNull { delta ->
-            if (delta == null) return@mapNotNull null
-            val payload = UniFFIReflectionSupport.readProperty(delta, "payload") as? ByteArray ?: return@mapNotNull null
-            UniFFIReflectionSupport.readLong(delta, "seq") to payload
-        }
-        return NativeThreadBaselineRecord(
-            scope = UniFFIReflectionSupport.readString(rawScope, "scope"),
-            baselineSeq = UniFFIReflectionSupport.readLong(rawScope, "baselineSeq"),
-            baseline = baseline,
-            deltas = deltas,
-            cursorSeq = UniFFIReflectionSupport.readLong(rawScope, "cursorSeq"),
-            generation = UniFFIReflectionSupport.readLong(rawScope, "generation"),
-        )
-    }
 }

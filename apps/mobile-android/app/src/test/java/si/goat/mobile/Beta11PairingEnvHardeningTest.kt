@@ -645,10 +645,9 @@ class Beta11PairingEnvHardeningTest {
                 reflectionPattern.containsMatchIn(code),
             )
         }
-        val supportCode = stripCommentsAndStrings(mainFile("core/ffi/UniFFIReflectionSupport.kt").readText())
         assertFalse(
-            "UniFFIReflectionSupport.kt must contain ZERO Class.forName references",
-            Regex("""\bClass\s*(?:\.|::)\s*forName\b""").containsMatchIn(supportCode),
+            "UniFFIReflectionSupport.kt must be deleted (zero-reflection Wave A6)",
+            mainFile("core/ffi/UniFFIReflectionSupport.kt").exists(),
         )
 
         // Dual-mode DirectCoreUtilityUniFfi pair exists with zero reflection

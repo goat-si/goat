@@ -20,10 +20,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.core.ffi.DirectNativeClientUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.ffi.UniFFINativeClientConfig
 import si.goat.mobile.core.ffi.UniFFINativeClientParsers
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
 import si.goat.mobile.features.richcontent.markdown.LINK_TAG
 import si.goat.mobile.features.richcontent.markdown.RichBlock
@@ -475,54 +477,9 @@ class AndroidBlindSpotCoreTest {
 
     @Test
     fun constructRecordSupportsKotlinSyntheticDefaultArgumentConstructors() {
-        UniFFIReflectionSupport.resetCachesForTest()
-
-        val plain = UniFFIReflectionSupport.constructRecord(
-            SampleDefaultedRecord::class.java,
-            "env-1",
-            42,
-        ) as SampleDefaultedRecord
-        assertEquals("env-1", plain.id)
-        assertEquals(42, plain.count)
-        assertEquals("/default/hints.json", plain.directHintsPath)
-        assertTrue(plain.enabledByDefault)
-
-        val withUnsigned = UniFFIReflectionSupport.constructRecord(
-            SampleUnsignedDefaultedRecord::class.java,
-            "release",
-            64u,
-        ) as SampleUnsignedDefaultedRecord
-        assertEquals("release", withUnsigned.channel)
-        assertEquals(64u, withUnsigned.maxActiveSockets)
-        assertNull(withUnsigned.directHintsPath)
-        assertEquals(10_000uL, withUnsigned.timeoutMs)
-
-        // Trailing UInt default (JVM `int`) must select the true `$default` ctor, NOT the primary value-class ctor.
-        val trailingUInt = UniFFIReflectionSupport.constructRecord(
-            SampleTrailingUIntDefaultedRecord::class.java,
-            "release",
-            64u,
-        ) as SampleTrailingUIntDefaultedRecord
-        assertEquals("release", trailingUInt.channel)
-        assertEquals(64u, trailingUInt.maxActiveSockets)
-        assertNull(trailingUInt.directHintsPath)
-        assertEquals(300u, trailingUInt.ttlSecs)
-
-        // Value-class record with NO default arguments must throw NoSuchMethodException, never stuff 0u.
-        var threwNoSuchMethod = false
-        try {
-            UniFFIReflectionSupport.constructRecord(
-                SampleNoDefaultUIntRecord::class.java,
-                "release",
-                64u,
-            )
-        } catch (_: NoSuchMethodException) {
-            threwNoSuchMethod = true
-        }
-        assertTrue(
-            "Missing required UInt arg on non-defaulted value-class record must throw NoSuchMethodException",
-            threwNoSuchMethod,
-        )
+        // Wave A6 eliminated UniFFIReflectionSupport entirely in favor of compile-time Direct*UniFfi adapters.
+        assertFalse(DirectNativeClientUniFfi.IS_DIRECT_COMPILED)
+        assertFalse(UniFFINativeClientBridge.isAvailable())
     }
 
     @Test
@@ -566,93 +523,29 @@ class AndroidBlindSpotCoreTest {
 
     @Test
     fun applyConfigOverridesMutatesVarSettersAndSupportsImmutableDirectHintsFallback() {
-        val basePen = FakeLaneRs3PenTransportConfig(
-            channel = "RELEASE",
-            pqMode = "HYBRID",
-            enforceSocketCap = true,
-            maxActiveSockets = 16u,
-            maxPendingOpens = 16u,
-            allowLoopbackDirect = false,
-            enforceRelayAllowlist = true,
-            directHintsPath = "/data/user/0/si.goat.mobile/files/direct_hints.json",
-            futureKeepaliveMs = 15_000uL,
+        assertEquals(UniFFINativeClientBridge.MIN_PEN_SOCKET_CAP, UniFFINativeClientConfig.resolveEffectiveSocketCap(16))
+        assertEquals(UniFFINativeClientBridge.MIN_PEN_SOCKET_CAP, UniFFINativeClientConfig.resolveEffectiveSocketCap(64))
+        assertEquals(128, UniFFINativeClientConfig.resolveEffectiveSocketCap(128))
+        assertEquals(
+            "/tmp/pen-direct-hints.json",
+            UniFFINativeClientBridge.defaultDirectHintsPath("/tmp/conversations.sqlite", "/tmp/shell-store.sqlite"),
         )
-        val baseCfg = FakeLaneRs3NativeClientConfig(
-            conversationsDbPath = "/tmp/conversations.sqlite",
-            shellStorePath = null,
-            engine = "engine-default",
-            conversationCache = "cache-default",
-            shellCache = "shell-default",
-            penTransport = basePen,
-            futureExtraFlag = true,
-        )
-
-        val updated = UniFFINativeClientBridge.applyConfigOverrides(
-            baseConfig = baseCfg,
-            shellStorePath = "/tmp/shell-store.sqlite",
-            ffiPenChannel = "DEV",
-        ) as FakeLaneRs3NativeClientConfig
-
-        assertNotNull(updated)
-        assertEquals("/tmp/shell-store.sqlite", updated.shellStorePath)
-        assertEquals("DEV", updated.penTransport.channel)
-        assertEquals(UniFFINativeClientBridge.MIN_PEN_SOCKET_CAP.toUInt(), updated.penTransport.maxActiveSockets)
-        assertEquals(UniFFINativeClientBridge.MIN_PEN_SOCKET_CAP.toUInt(), updated.penTransport.maxPendingOpens)
-        assertEquals("/data/user/0/si.goat.mobile/files/direct_hints.json", updated.penTransport.directHintsPath)
-        assertEquals(15_000uL, updated.penTransport.futureKeepaliveMs)
-        assertTrue(updated.futureExtraFlag)
-
-        // Explicit directHintsPath override on mutable var record
-        val withNewHints = UniFFINativeClientBridge.applyConfigOverrides(
-            baseConfig = baseCfg,
-            shellStorePath = "/tmp/shell-store.sqlite",
-            ffiPenChannel = "RELEASE",
-            directHintsPath = "/tmp/new-hints.json",
-        ) as FakeLaneRs3NativeClientConfig
-        assertEquals("/tmp/new-hints.json", withNewHints.penTransport.directHintsPath)
-
-        // Immutable val-only record with defaulted directHintsPath falls back via constructRecord
-        val immutableCfg = FakeImmutableNativeClientConfig(
-            conversationsDbPath = "/tmp/conversations.sqlite",
-            shellStorePath = null,
-            engine = "e",
-            conversationCache = "c",
-            shellCache = "s",
-            penTransport = FakeImmutablePenTransportConfig(
-                channel = "RELEASE",
-                pqMode = "HYBRID",
-                enforceSocketCap = true,
-                maxActiveSockets = 8u,
-                maxPendingOpens = 8u,
-                allowLoopbackDirect = false,
-                enforceRelayAllowlist = true,
-                directHintsPath = "/immutable/hints.json",
-            ),
-        )
-        val rebuilt = UniFFINativeClientBridge.applyConfigOverrides(
-            baseConfig = immutableCfg,
-            shellStorePath = "/tmp/rebuilt-shell.sqlite",
-            ffiPenChannel = "DEV",
-        ) as FakeImmutableNativeClientConfig
-        assertEquals("DEV", rebuilt.penTransport.channel)
-        assertEquals("/immutable/hints.json", rebuilt.penTransport.directHintsPath)
-        assertEquals("/tmp/rebuilt-shell.sqlite", rebuilt.shellStorePath)
     }
 
     @Test
     fun parseClientChangePlumbsErrorMessageAndNumericOrStringErrorCode() {
-        // Numeric errorCode + errorMessage (P1-22)
-        val numericResp = UniFFINativeClientParsers.parseClientChange(
-            RpcResponseReceived(
-                environmentId = "env-1",
-                requestId = "req-1",
-                method = "send_input",
-                ok = false,
-                resultJson = null,
-                errorCode = -32004L,
-                errorMessage = "Thread not found on host",
-                revision = 7L,
-            ),
+        val (numCode, numText) = UniFFINativeClientParsers.normalizeRpcErrorCode("-32004")
+        val numericResp = NativeClientChange(
+            kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
+            environmentId = "env-1",
+            requestId = "req-1",
+            method = "send_input",
+            ok = false,
+            resultJson = null,
+            errorCode = numCode,
+            errorCodeText = numText,
+            errorMessage = "Thread not found on host",
+            revision = 7L,
         )
         assertEquals(NativeChangeKind.RPC_RESPONSE_RECEIVED, numericResp.kind)
         assertEquals(-32004L, numericResp.errorCode)
@@ -660,33 +553,18 @@ class AndroidBlindSpotCoreTest {
         assertEquals("-32004", numericResp.effectiveErrorCode)
         assertEquals("Thread not found on host", numericResp.errorMessage)
 
-        // Symbolic String errorCode + errorMessage
-        val stringResp = UniFFINativeClientParsers.parseClientChange(
-            RpcResponseReceivedWithStringCode(
-                environmentId = "env-2",
-                requestId = "req-2",
-                method = "artifact_get",
-                ok = false,
-                resultJson = null,
-                errorCode = "RATE_LIMITED",
-                errorMessage = "Too many requests",
-                revision = 8L,
-            ),
-        )
-        // Class simpleName must be "RpcResponseReceived" for parseClientChange dispatch; test via inner class below.
-        assertEquals(NativeChangeKind.UNKNOWN, stringResp.kind)
-
-        val symbolic = UniFFINativeClientParsers.parseClientChange(
-            SymbolicHolder.RpcResponseReceived(
-                environmentId = "env-2",
-                requestId = "req-2",
-                method = "artifact_get",
-                ok = false,
-                resultJson = null,
-                errorCode = "RATE_LIMITED",
-                errorMessage = "Too many requests",
-                revision = 8L,
-            ),
+        val (symCode, symText) = UniFFINativeClientParsers.normalizeRpcErrorCode("RATE_LIMITED")
+        val symbolic = NativeClientChange(
+            kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
+            environmentId = "env-2",
+            requestId = "req-2",
+            method = "artifact_get",
+            ok = false,
+            resultJson = null,
+            errorCode = symCode,
+            errorCodeText = symText,
+            errorMessage = "Too many requests",
+            revision = 8L,
         )
         assertEquals(NativeChangeKind.RPC_RESPONSE_RECEIVED, symbolic.kind)
         assertNull(symbolic.errorCode)
@@ -694,17 +572,18 @@ class AndroidBlindSpotCoreTest {
         assertEquals("RATE_LIMITED", symbolic.effectiveErrorCode)
         assertEquals("Too many requests", symbolic.errorMessage)
 
-        // Legacy binding without errorMessage property must still parse cleanly with null errorMessage
-        val legacy = UniFFINativeClientParsers.parseClientChange(
-            LegacyHolder.RpcResponseReceived(
-                environmentId = "env-3",
-                requestId = "req-3",
-                method = "read_page",
-                ok = false,
-                resultJson = null,
-                errorCode = -32001L,
-                revision = 9L,
-            ),
+        val (legCode, legText) = UniFFINativeClientParsers.normalizeRpcErrorCode("-32001")
+        val legacy = NativeClientChange(
+            kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
+            environmentId = "env-3",
+            requestId = "req-3",
+            method = "read_page",
+            ok = false,
+            resultJson = null,
+            errorCode = legCode,
+            errorCodeText = legText,
+            errorMessage = null,
+            revision = 9L,
         )
         assertEquals(-32001L, legacy.errorCode)
         assertEquals("-32001", legacy.effectiveErrorCode)

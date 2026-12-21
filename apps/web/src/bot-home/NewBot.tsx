@@ -4,10 +4,12 @@
 // never wears horns (owner FACE FINAL, PRD b794ff3).
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../i18n/groups/bot.ts";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { BotFace as Face, MachineRef, ServerProviderEntry } from "@goat2/contracts-rs";
-import { executionMachineBlocksStart } from "@goat2/client";
+import { createClientWatch, executionMachineBlocksStart } from "@goat2/client";
 import { ExecutionMachineNotice, useExecutionMachine } from "../executionMachine.tsx";
+import type { HostClient } from "../host/client.ts";
+import { readyPoolOwner, type HostStatus, type HostStatusEvent } from "../host/hostStatus.ts";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { recordLastExecutionMachine } from "../lastExecutionMachine.ts";
 import { firstHealthyProviderSelection } from "../newThreadDraft.ts";
@@ -93,12 +95,91 @@ export function NewBotDialog(props: NewBotProps) {
     : <NewBotDestination {...props} draft={draft} />;
 }
 
+type HostPoolState =
+  | { readonly kind: "standalone" }
+  | { readonly kind: "waiting" }
+  | { readonly kind: "local" }
+  | { readonly kind: "remote"; readonly nodeId: string };
+
+const STANDALONE_POOL: HostPoolState = { kind: "standalone" };
+const WAITING_POOL: HostPoolState = { kind: "waiting" };
+const LOCAL_POOL: HostPoolState = { kind: "local" };
+const poolWatch = createClientWatch<"pool", string>();
+
+function readHostPoolRaw(status: HostStatus | null, event: HostStatusEvent): string {
+  if (event === "error") return "standalone";
+  if (status === null) return "waiting";
+  const owner = readyPoolOwner(status);
+  if (owner === null) return "standalone";
+  if (owner === "waiting") return "waiting";
+  return status.poolMain === undefined ? "local" : `remote:${owner.nodeId}`;
+}
+
+function parseHostPoolRaw(raw: string): HostPoolState {
+  if (raw === "standalone") return STANDALONE_POOL;
+  if (raw === "waiting") return WAITING_POOL;
+  if (raw === "local") return LOCAL_POOL;
+  return { kind: "remote", nodeId: raw.slice("remote:".length) };
+}
+
+function useHostPoolState(client: HostClient): HostPoolState {
+  const hasWatch = typeof client.watchHostStatus === "function";
+  const raw = useSyncExternalStore(
+    (onChange) =>
+      hasWatch
+        ? poolWatch.subscribe(
+            client,
+            "pool",
+            (emit) => client.watchHostStatus((status, event) => emit(readHostPoolRaw(status, event))),
+            onChange,
+          )
+        : () => {},
+    () => (hasWatch ? (poolWatch.read(client, "pool") ?? "waiting") : "standalone"),
+    () => "standalone",
+  );
+  return parseHostPoolRaw(raw);
+}
+
 function NewBotDestination(props: NewBotProps & { draft: Draft }) {
   const t = useWebT();
-  const remoteBots = useHostCapability(useClient(), "remoteBots");
+  const client = useClient();
+  const remoteBots = useHostCapability(client, "remoteBots");
+  const pool = useHostPoolState(client);
   const { pickedMachine: picked, setPickedMachine } = props.draft;
-  const { resolved, rows, localName } = useExecutionMachine(picked);
+  const { resolved, rows, localName, fleetKnown } = useExecutionMachine(picked);
   const [choosing, setChoosing] = useState(false);
+
+  if (pool.kind !== "standalone") {
+    const hubRow = pool.kind === "remote" ? rows.find((r) => r.machine?.nodeId === pool.nodeId) : undefined;
+    const machine: MachineRef | null =
+      pool.kind === "remote" && fleetKnown && hubRow?.available
+        ? { nodeId: pool.nodeId, name: hubRow.name }
+        : null;
+    const blocked =
+      pool.kind === "waiting" ||
+      (pool.kind === "remote" && (!fleetKnown || !hubRow?.available));
+    const unsupported = machine !== null && remoteBots !== true;
+    const notice =
+      pool.kind === "waiting" || (pool.kind === "remote" && !fleetKnown)
+        ? t("app.executionMachine.pending")
+        : pool.kind === "remote" && !hubRow
+          ? t("app.executionMachine.removedReason", { machine: pool.nodeId })
+          : pool.kind === "remote" && hubRow && !hubRow.available
+            ? t("app.executionMachine.offlineReason", { machine: hubRow.name })
+            : unsupported
+              ? remoteBots === null
+                ? t("app.executionMachine.pending")
+                : t("app.executionMachine.update", { machine: localName })
+              : null;
+    const picker = notice ? (
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingInline: 24, paddingBottom: 12 }}>
+        <span role="status" className="goat-machine-notice">{notice}</span>
+      </div>
+    ) : null;
+    const form = <NewBotForm {...props} machine={machine} blocked={blocked || unsupported} picker={picker} recordLast={false} />;
+    return machine && remoteBots ? <RemoteProvidersScope key={machine.nodeId} machine={machine}>{form}</RemoteProvidersScope> : form;
+  }
+
   const machine = resolved.kind === "remote"
     ? { nodeId: resolved.nodeId, name: resolved.name } : null;
   const blocked = executionMachineBlocksStart(resolved);
@@ -148,8 +229,8 @@ function remoteBotDefault(entries: readonly ServerProviderEntry[] | null): Selec
   return preferred ? { ...first, model: preferred.slug } : first;
 }
 
-function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked, picker }: NewBotProps & {
-  draft: Draft; machine: MachineRef | null; blocked: boolean; picker?: ReactNode;
+function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked, picker, recordLast = true }: NewBotProps & {
+  draft: Draft; machine: MachineRef | null; blocked: boolean; picker?: ReactNode; recordLast?: boolean;
 }) {
   const t = useWebT();
   const client = useClient();
@@ -181,7 +262,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
     setBusy(false);
     if (r.ok && r.value?.botId) {
       clearPreservedMediaSetupDraft();
-      recordLastExecutionMachine(machine?.nodeId ?? null);
+      if (recordLast) recordLastExecutionMachine(machine?.nodeId ?? null);
       if (machine) onCreated(r.value.botId, machine, r.value.threadId);
       else onCreated(r.value.botId);
     } else {

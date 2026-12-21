@@ -58,6 +58,13 @@ internal fun pairingEntryWithIntent(navigator: GoatNavigator): ((ConnectHubInten
     }
 
 /**
+ * Unified RN-parity person-routed waiting count (`!routedToAgent` across all connected hosts)
+ * for the Bots header [MachinePill], matching `workspace.needsYouCount` and `InboxQueueState.count`.
+ */
+internal fun resolveFleetHeaderNeedsYouCount(snapshot: WorkspaceSnapshot): Int =
+    snapshot.needsYouCount.coerceAtLeast(0)
+
+/**
  * The Bots header title (BotsTabScreen.tsx:761-774): the machine pill, which opens the fleet sheet, or Add
  * Environment when no machine is paired. Null (the plain title) when there is no machine and pairing has no
  * registered screen, so the pill never offers a dead "Pair machine".
@@ -77,7 +84,7 @@ internal fun botsMachinePillTitle(
             machineName = selected?.name,
             onlineCount = hosts.count { it.isOnline },
             totalCount = hosts.size,
-            needsYouCount = hosts.sumOf { it.waitingCount },
+            needsYouCount = resolveFleetHeaderNeedsYouCount(snapshot),
             active = selected != null,
             onClick = { if (hosts.isNotEmpty()) onOpenFleetSheet() else pair?.invoke() },
         )

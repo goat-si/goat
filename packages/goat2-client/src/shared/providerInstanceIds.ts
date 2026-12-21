@@ -1,11 +1,8 @@
+import { trimEdgeChars } from "./linearText.ts";
+
 /** Limit the slug to 48 chars so the composed ProviderInstanceId fits its 64-char cap. */
 function slugifyLabel(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 48);
+  return trimEdgeChars(value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_"), "_").slice(0, 48);
 }
 
 export function deriveInstanceId(driver: string, label: string): string {

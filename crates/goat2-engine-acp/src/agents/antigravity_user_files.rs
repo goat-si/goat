@@ -84,7 +84,7 @@ fn link_skill_directory(link: &Path, target: &Path) -> std::io::Result<()> {
         }
         return Ok(());
     }
-    let existing = match std::fs::read_link(link) {
+    let existing = match read_dir_link(link) {
         Ok(value) => Some(resolve_link(link, &value)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         // Not a link. An empty folder is the agent's placeholder from a launch without the link;
@@ -234,13 +234,27 @@ fn resolve_link(link: &Path, value: &Path) -> PathBuf {
 }
 
 fn is_link(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| goat2_engine_api::private_fs::is_link_or_reparse_point(&m))
+}
+
+fn read_dir_link(link: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Ok(meta) = std::fs::symlink_metadata(link)
+            && goat2_engine_api::private_fs::is_link_or_reparse_point(&meta)
+            && let Ok(Some(dest)) = goat2_engine_api::windows_junction::read(link)
+        {
+            return Ok(dest);
+        }
+    }
+    std::fs::read_link(link)
 }
 
 /// Removes the link itself, never what it points to.
 fn remove_link(link: &Path) -> std::io::Result<()> {
     std::fs::remove_file(link).or_else(|error| {
-        // Windows removes a folder link with remove_dir.
+        // Windows removes a folder link or junction with remove_dir.
         if cfg!(windows) {
             std::fs::remove_dir(link)
         } else {
@@ -256,7 +270,9 @@ fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(target, link)
+    let plain = goat2_engine_api::verbatim::plain_path(target);
+    goat2_engine_api::windows_junction::point(link, plain.as_ref())
+        .or_else(|_| std::os::windows::fs::symlink_dir(target, link))
 }
 
 #[cfg(unix)]

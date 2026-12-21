@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use super::service::{TerminalCursor, TerminalError, TerminalInfo, TerminalService};
 use crate::api::{CommandError, Reason, WsHost, command_error};
 
+pub mod binary;
 mod output;
 mod reconnect;
 use output::{Out, stream};
@@ -84,11 +85,11 @@ pub struct Conn {
     /// Resizes parked so far ([Parked::order]).
     parks: u64,
     /// The connection's bounded queue of terminal output frames ([TERMINAL_FRAMES]).
-    frames: mpsc::Sender<crate::ws::Tagged>,
+    frames: mpsc::Sender<crate::ws::TaggedTerminal>,
 }
 
 impl Conn {
-    pub fn new(frames: mpsc::Sender<crate::ws::Tagged>) -> Self {
+    pub fn new(frames: mpsc::Sender<crate::ws::TaggedTerminal>) -> Self {
         Self {
             input: None,
             stopped: HashSet::new(),

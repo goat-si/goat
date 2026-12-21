@@ -1,6 +1,7 @@
 use super::{
     credentials::{self, CredError, PushCredentials},
     phone_alerts::{PhoneAlert, PhoneAlertHub, phone_alert_kind},
+    preview::redact_alert_preview,
     sign::{
         NotifyOptions, NotifyRouting, PushKind, PushSigner, build_notify_with_routing, node_id,
         random_event_id,
@@ -453,6 +454,7 @@ fn publish_alert(
     ev: &DoorbellEvent,
     event_id: &str,
     via_push: bool,
+    hide_previews: bool,
 ) {
     let (Some(hub), Some(kind)) = (alerts, phone_alert_kind(ev.kind)) else {
         return;
@@ -463,7 +465,7 @@ fn publish_alert(
         thread_id: ev.thread_id.clone(),
         bot_id: ev.bot_id.clone(),
         request_id: ev.request_id.clone(),
-        preview: ev.preview.clone(),
+        preview: redact_alert_preview(ev.preview.as_deref(), hide_previews),
         via_push,
     });
 }
@@ -542,9 +544,10 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             Ok(Ok(c)) => c,
             result => {
                 let allowed = ev.kind == PushKind::Dismiss || gate.allowed(&ev.thread_id).await;
+                let hide_previews = gate.notification_settings().hide_previews;
                 let mut state = lock(&s.state);
                 if allowed {
-                    fall_back_to_phone(&mut state, alerts.as_ref(), &ev);
+                    fall_back_to_phone(&mut state, alerts.as_ref(), &ev, hide_previews);
                 }
                 finish_send(&mut state, &ev, false);
                 state.stats.skipped_creds += 1;
@@ -623,9 +626,10 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             tokio::time::sleep(delay).await;
         }
         let allowed = ev.kind == PushKind::Dismiss || gate.allowed(&ev.thread_id).await;
+        let hide_previews = gate.notification_settings().hide_previews;
         let mut state = lock(&s.state);
         if allowed && !(success && delivered_everywhere) {
-            fall_back_to_phone(&mut state, alerts.as_ref(), &ev);
+            fall_back_to_phone(&mut state, alerts.as_ref(), &ev, hide_previews);
         }
         if success {
             state.stats.sent += 1
@@ -642,12 +646,17 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
 /// device, or no device at all): the phone socket gets the alert again with `via_push: false`, same event id, so a
 /// phone the push missed shows it and one that already showed it drops the repeat. Under the state lock and only
 /// while the alert still stands, so a settle that came first leaves no fallback and one that comes later dismisses it.
-fn fall_back_to_phone(state: &mut State, alerts: Option<&PhoneAlertHub>, ev: &DoorbellEvent) {
+fn fall_back_to_phone(
+    state: &mut State,
+    alerts: Option<&PhoneAlertHub>,
+    ev: &DoorbellEvent,
+    hide_previews: bool,
+) {
     if ev.kind == PushKind::Dismiss || state.is_cancelled(ev, Instant::now()) {
         return;
     }
     if let Some(event_id) = ev.event_id.as_deref() {
-        publish_alert(alerts, ev, event_id, false);
+        publish_alert(alerts, ev, event_id, false, hide_previews);
     }
 }
 fn dismiss_event(thread_id: &ThreadId, generation: u64) -> DoorbellEvent {
@@ -817,7 +826,15 @@ async fn admit(
         .queue
         .retain(|e| !(e.kind == PushKind::Dismiss && e.thread_id == ev.thread_id));
     let event_id = ev.event_id.get_or_insert_with(random_event_id).clone();
-    publish_alert(routes.alerts, &ev, &event_id, routes.via_push);
+    // Re-read hide_previews after any async presence/gate await so enabling privacy redacts immediately.
+    let hide_previews = gate.notification_settings().hide_previews;
+    publish_alert(
+        routes.alerts,
+        &ev,
+        &event_id,
+        routes.via_push,
+        hide_previews,
+    );
     Some(ev)
 }
 

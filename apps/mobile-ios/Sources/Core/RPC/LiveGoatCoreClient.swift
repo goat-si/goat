@@ -13,7 +13,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let bridge: any NativeClientBridgeProtocol
     let machineStore: NativePairedMachineStore
     let identity: GoatAppIdentity
-    let frames = LiveGoatCoreClientFrames()
+    let frames: LiveGoatCoreClientFrames
     let historyPages = ThreadHistoryPageStore()
     let fileTreeCache = LiveFileTreeCache()
     let presenceAndPush = LivePresenceAndPushState()
@@ -177,6 +177,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         botSettingsHostStatusWaitTimeoutNanoseconds: UInt64 = 3_000_000_000,
         enableNetworkMonitor: Bool = true,
         hotShellStore: NativeHotShellSnapshotStore? = nil,
+        cardCursorStore: LiveCardCursorStore? = nil,
         goatBotSelection: @escaping @Sendable () -> GoatBotDeviceSelection = { .none }
     ) {
         self.bridge = bridge
@@ -185,6 +186,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.hotShellStore = hotShellStore ?? (enableNetworkMonitor
             ? NativeHotShellSnapshotStore.liveDefault(bundleIdentifier: identity.bundleIdentifier)
             : NativeHotShellSnapshotStore.inMemory())
+        let resolvedCursorStore = cardCursorStore ?? (enableNetworkMonitor
+            ? LiveCardCursorStore.liveDefault(bundleIdentifier: identity.bundleIdentifier)
+            : LiveCardCursorStore.inMemory())
+        self.frames = LiveGoatCoreClientFrames(cardCursorStore: resolvedCursorStore)
         self.cachedHotShellSnapshot = self.hotShellStore.readSync()
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)

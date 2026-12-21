@@ -14,6 +14,8 @@
   "settings.notifications.heldEscalationAria": "モバイルエスカレーション猶予時間",
   "settings.notifications.heldEscalationDescription": "デスクトップ操作中に確認依頼をモバイルへ送る前の待機時間です。",
   "settings.notifications.heldEscalationTitle": "モバイル通知までの猶予時間",
+  "settings.notifications.hidePreviewsDescription": "プッシュ通知やデスクトップ通知のメッセージ本文を隠し、代わりに一般的な更新通知を表示します。",
+  "settings.notifications.hidePreviewsTitle": "通知プレビューを非表示",
   "settings.notifications.hostSectionTitle": "配信とサイレント時間",
   "settings.notifications.immediate": "即時",
   "settings.notifications.mode.both": "通知とサウンド",

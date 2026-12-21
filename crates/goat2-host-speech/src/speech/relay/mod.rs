@@ -201,13 +201,23 @@ fn router_inner(
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     http_guard: HttpGuard,
 ) -> Router {
-    use crate::speech::realtime::{http as live_http, v2};
+    use crate::speech::realtime::{byok_http, http as live_http, v2};
     let transcribe_route = Router::new()
         .route(
             SPEECH_TRANSCRIBE_PATH,
             post(transcribe_http).options(preflight_post_http),
         )
         .layer(DefaultBodyLimit::disable());
+    let byok_no_store_routes = Router::new()
+        .route(
+            byok_http::LIVE_VOICE_PROVIDERS_PATH,
+            get(byok_http::get_providers_http).options(live_http::preflight_live_get),
+        )
+        .route(
+            byok_http::LIVE_VOICE_PROVIDER_VOICES_PATH,
+            get(byok_http::get_provider_voices_http).options(live_http::preflight_live_get),
+        )
+        .layer(axum::middleware::map_response(attach_no_store));
 
     Router::new()
         .route(SPEECH_WS_PATH, get(upgrade))
@@ -260,6 +270,21 @@ fn router_inner(
             post(live_http::start_v2).options(live_http::preflight_live_post),
         )
         .route(v2::WS_PATH, get(live_http::upgrade_v2))
+        .merge(byok_no_store_routes)
+        .route(
+            byok_http::LIVE_VOICE_SETTINGS_PATH,
+            axum::routing::put(byok_http::put_settings_http).options(byok_http::preflight_live_put),
+        )
+        .route(
+            byok_http::LIVE_VOICE_PROVIDER_KEY_PATH,
+            axum::routing::put(byok_http::put_provider_key_http)
+                .delete(byok_http::delete_provider_key_http)
+                .options(byok_http::preflight_live_put),
+        )
+        .route(
+            byok_http::LIVE_VOICE_TTS_PATH,
+            post(byok_http::post_tts_http).options(live_http::preflight_live_post),
+        )
         .merge(transcribe_route)
         .with_state(SpeechRouteState {
             service,
@@ -269,6 +294,13 @@ fn router_inner(
                 REJECTED_BODY_DRAIN_MAX_CONCURRENT,
             )),
         })
+}
+
+async fn attach_no_store(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 pub(crate) fn attach_origin_cors(guard: &HttpGuard, headers: &HeaderMap, response: &mut Response) {

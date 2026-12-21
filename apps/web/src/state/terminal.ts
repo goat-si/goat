@@ -1,11 +1,17 @@
 // GOAT 2 transport for the lifted v1 terminal atoms. Host cursors stay in HostClient.
-// The v1 buffer has its own render cursor, whose offsets are UTF-16 code units.
+// The terminal output buffer tracks render cursors in UTF-8 bytes so binary PTY chunks
+// stream end-to-end without double UTF-8 encoding.
+import { createStreamingUtf8Decoder } from "@goat2/client";
 import type {
   EnvironmentId, TerminalAttachInput, TerminalResizeInput, TerminalSummary, TerminalWriteInput,
 } from "@goat2/contracts";
 import type { AtomCommand } from "~/lib/atomCommands.ts";
 import {
-  applyTerminalAttachStreamEvent, nextTerminalAttachSeedState, type TerminalBufferState,
+  applyTerminalAttachStreamEvent,
+  applyTerminalOutputBytes,
+  applyTerminalSnapshotBytes,
+  nextTerminalAttachSeedState,
+  type TerminalBufferState,
 } from "@goat2/client-runtime/state/terminal-session";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -217,6 +223,7 @@ const attachFamily = Atom.family((key: string) => {
     const unmountProtocol = appAtomRegistry.mount(protocol);
     let subId: string | undefined;
     let waitingForAttach = false;
+    const decodeRuntimeOutput = createStreamingUtf8Decoder();
     const stop = client.watchTerminal(terminalId, grid, (frame) => {
       // Read before they move: a reset on a new subscription or after a lost core is an attach, never a clear.
       const freshSubscription = frame.subId !== undefined && frame.subId !== subId;
@@ -232,34 +239,48 @@ const attachFamily = Atom.family((key: string) => {
       let exit: { exitCode: number | null; signal: number | null } | undefined;
       switch (frame.type) {
         case "terminal_output": {
+          const rawBytes = (frame as { readonly bytes?: Uint8Array }).bytes;
+          const hasPayload = rawBytes !== undefined ? rawBytes.byteLength > 0 : frame.data.length > 0;
           // terminal_clear (ws.rs: an empty reset under a new epoch on this subscription) erases in place as v1's
           // `cleared` event: the modes the program set, the status and the output generation stay, so the drawer
           // neither resets its emulator nor resends its grid (terminalMethods.ts does the same for native views).
-          if (frame.reset && frame.data.length === 0 && frame.gap !== true && !freshSubscription && !awaitingAttach && buffer.version > 0) {
+          if (frame.reset && !hasPayload && frame.gap !== true && !freshSubscription && !awaitingAttach && buffer.version > 0) {
+            decodeRuntimeOutput.reset();
             buffer = applyTerminalAttachStreamEvent(buffer, { type: "cleared", threadId, terminalId });
             break;
           }
           if (frame.reset) waitingForAttach = false;
           const newAttach = buffer.version === 0 || frame.reset || frame.gap;
+          if (newAttach) decodeRuntimeOutput.reset();
           // MUX-3: the multiplexer's per-terminal facts (cwd, title, command marks, Needs-you); an attach's history
           // is a replay and never raises attention.
-          if (newAttach || frame.data.length > 0) terminalRuntime.output(threadId, terminalId, frame.data, Boolean(newAttach));
+          if (newAttach || hasPayload) {
+            const runtimeText = rawBytes !== undefined ? decodeRuntimeOutput.decode(rawBytes) : frame.data;
+            if (newAttach || runtimeText.length > 0) {
+              terminalRuntime.output(threadId, terminalId, runtimeText, Boolean(newAttach));
+            }
+          }
           if (newAttach) {
             const now = new Date().toISOString();
-            buffer = applyTerminalAttachStreamEvent(buffer, {
-              type: "snapshot",
-              snapshot: {
-                threadId, terminalId, cwd: summary?.cwd ?? "/", worktreePath: null,
-                status: "running",
-                pid: null, history: frame.data, exitCode: null, exitSignal: null,
-                label: summary?.title ?? "", updatedAt: now, ...grid,
-              },
-            });
-          } else if (frame.data.length > 0 || buffer.status !== "running") {
-            if (frame.data.length > 0) markTerminalActivity(threadId);
-            buffer = applyTerminalAttachStreamEvent(buffer, {
-              type: "output", threadId, terminalId, data: frame.data,
-            });
+            const snapshotBase = {
+              threadId, terminalId, cwd: summary?.cwd ?? "/", worktreePath: null,
+              status: "running" as const,
+              pid: null, exitCode: null, exitSignal: null,
+              label: summary?.title ?? "", updatedAt: now, ...grid,
+            };
+            buffer = rawBytes !== undefined
+              ? applyTerminalSnapshotBytes(buffer, snapshotBase, rawBytes)
+              : applyTerminalAttachStreamEvent(buffer, {
+                  type: "snapshot",
+                  snapshot: { ...snapshotBase, history: frame.data },
+                });
+          } else if (hasPayload || buffer.status !== "running") {
+            if (hasPayload) markTerminalActivity(threadId);
+            buffer = rawBytes !== undefined
+              ? applyTerminalOutputBytes(buffer, { threadId, terminalId, bytes: rawBytes })
+              : applyTerminalAttachStreamEvent(buffer, {
+                  type: "output", threadId, terminalId, data: frame.data,
+                });
             if (buffer.status !== "running") buffer = { ...buffer, status: "running", error: null };
             // New output clears a shown write refusal, so the same refusal later is shown again.
             else if (buffer.error !== null) buffer = { ...buffer, error: null };

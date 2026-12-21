@@ -14,6 +14,7 @@ import { IconButton } from "../../components/ui/IconButton";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import {
   TERMINAL_NAVIGATION_KEYS,
+  TERMINAL_SHIFT_KEYS,
   type HostPlatform,
   type PendingModifier,
 } from "./terminalInput";
@@ -21,7 +22,13 @@ import type { TerminalTheme } from "./terminalTheme";
 import type { TerminalGridSize } from "./terminalUiState";
 
 export type TerminalToolbarAction =
-  | { readonly kind: "send"; readonly key: string; readonly label: string; readonly data: string }
+  | {
+      readonly kind: "send";
+      readonly key: string;
+      readonly label: string;
+      readonly data: string;
+      readonly accessibilityLabel?: string;
+    }
   | { readonly kind: "clear"; readonly key: string; readonly label: string }
   | { readonly kind: "paste"; readonly key: string; readonly label: string }
   | { readonly kind: "compose"; readonly key: string; readonly label: string }
@@ -64,6 +71,16 @@ export function buildTerminalToolbarActions(
     { kind: "send", key: "dash", label: "-", data: "-" },
     // Appended so the keys people already reach for keep their places in the bar.
     ...TERMINAL_NAVIGATION_KEYS.map((key) => ({ kind: "send" as const, ...key })),
+    {
+      kind: "send",
+      ...TERMINAL_SHIFT_KEYS[0],
+      accessibilityLabel: gt("Shift+Tab"),
+    },
+    {
+      kind: "send",
+      ...TERMINAL_SHIFT_KEYS[1],
+      accessibilityLabel: gt("Shift+Left"),
+    },
     { kind: "compose", key: "compose", label: gt("compose") },
     { kind: "browse", key: "browse", label: gt("browse") },
   ];
@@ -336,6 +353,9 @@ export function TerminalBottomControls(props: {
                   return (
                     <ComposerToolbarButton
                       key={action.key}
+                      accessibilityLabel={
+                        action.kind === "send" ? action.accessibilityLabel : undefined
+                      }
                       active={active}
                       label={action.label}
                       maxWidth={120}

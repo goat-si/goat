@@ -21,7 +21,7 @@ export type ClientRequestCommandBody<T extends ClientRequestCommandType = Client
 /** The frames HostClient.command sends: every ClientFrame except subscriptions, streams and reads with their own path. */
 export type CommandFrame = Exclude<
   ClientFrame,
-  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "subscribe_board" | "unsubscribe_board" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "find_in_thread" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "checkpoint_restore" | "checkpoint_redo" | "resync_item" | "pong" | "set_client_presence" }
+  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "subscribe_board" | "unsubscribe_board" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "history_backfill" | "find_in_thread" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "checkpoint_restore" | "checkpoint_redo" | "resync_item" | "pong" | "set_client_presence" }
 >;
 export type CommandType = CommandFrame["type"];
 /** A command without the correlation ids; the client adds reqId and clientRequestId. */
@@ -32,7 +32,7 @@ export type CommandBody<T extends CommandType = CommandType> = T extends Command
 export type CommandResult = FrameOf<HostFrame, "command_result">;
 export type ReadFrame = Extract<
   ClientFrame,
-  { type: "read_page" | "find_in_thread" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "checkpoint_restore" | "checkpoint_redo" }
+  { type: "read_page" | "history_backfill" | "find_in_thread" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "checkpoint_restore" | "checkpoint_redo" }
 >;
 export type ReadBody<T extends ReadFrame["type"] = ReadFrame["type"]> =
   T extends ReadFrame["type"] ? Omit<FrameOf<ReadFrame, T>, "reqId"> : never;
@@ -107,6 +107,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   fleet_usage: true,
   fleet_usage_delta: true,
   git_action_progress: true,
+  history_backfill: true,
   host_status: true,
   inbox: true,
   item_started: true,
