@@ -330,18 +330,71 @@ fn enforces_remote_command_gates_id_space_conflicts_and_header_shapes() {
         Err(RoutedRpcError::InvalidMachineRef { .. })
     ));
 
-    // Unparsed goat2-remote: threadId fails closed.
-    assert_eq!(
-        build_routed_rpc_envelope(
-            "send_input",
-            &json!({"threadId": format!("goat2-remote:{PEER_ENV}:thr_1")}).to_string(),
+    // Unparsed goat2-remote: threadId fails closed (including malformed prefixes, leading space,
+    // non-string threadId, and secondary thread-ID fields targetThreadId / parentThreadId / sideChatOf).
+    for bad_tid in [
+        format!("goat2-remote:{PEER_ENV}:thr_1"),
+        "goat2-remote:%ZZ:thr_1".into(),
+        "goat2-remote::thr_1".into(),
+        "goat2-remote:node-1:".into(),
+        format!(" goat2-remote:{PEER_ENV}:thr_1"),
+    ] {
+        assert_eq!(
+            build_routed_rpc_envelope(
+                "send_input",
+                &json!({ "threadId": bad_tid }).to_string(),
+                PEER_ENV,
+                HUB_ENV,
+                "r1",
+                Some("c1"),
+            ),
+            Err(RoutedRpcError::UnparsedRemoteThreadId)
+        );
+    }
+    for (method, field) in [
+        ("merge_back", "targetThreadId"),
+        ("set_thread_parent", "parentThreadId"),
+        ("start_thread", "sideChatOf"),
+    ] {
+        assert_eq!(
+            build_routed_rpc_envelope(
+                method,
+                &json!({ field: format!("goat2-remote:{PEER_ENV}:thr_1") }).to_string(),
+                PEER_ENV,
+                HUB_ENV,
+                "r1",
+                Some("c1"),
+            ),
+            Err(RoutedRpcError::UnparsedRemoteThreadId),
+            "{method}.{field}"
+        );
+    }
+    assert!(matches!(
+        build_routed_rpc_envelope_with_gates(
+            "list_refs",
+            r#"{"threadId":123}"#,
             PEER_ENV,
+            None,
             HUB_ENV,
             "r1",
             Some("c1"),
+            Some(&none),
         ),
-        Err(RoutedRpcError::UnparsedRemoteThreadId)
-    );
+        Err(RoutedRpcError::InvalidParamsJson { .. })
+    ));
+    assert!(matches!(
+        build_routed_rpc_envelope_with_gates(
+            "git_status",
+            r#"{"cwd":"/repo"}"#,
+            PEER_ENV,
+            Some("Studio\n\x1b[31mFAKE"),
+            HUB_ENV,
+            "r1",
+            Some("c1"),
+            Some(&all),
+        ),
+        Err(RoutedRpcError::InvalidMachineRef { .. })
+    ));
 
     // Reserved keys fail closed.
     assert_eq!(

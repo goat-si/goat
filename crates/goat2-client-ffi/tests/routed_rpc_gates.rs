@@ -241,4 +241,35 @@ fn ffi_routed_rpc_fails_closed_on_local_only_pen_id_and_outdated_host_gates() {
     let val: Value = serde_json::from_str(&local_notes.payload_json).unwrap();
     assert_eq!(val["type"], "notes.list");
     assert!(val.get("machine").is_none());
+
+    // C-Gate Round 1 FFI regressions: Pen ID, dirty name, non-string threadId, and non-host_status
+    // frames all fail closed without echoing raw untrusted JSON.
+    assert_eq!(
+        wire_check_remote_command_gate(
+            "git_status".into(),
+            "{}".into(),
+            Some(FfiWireMachineRef {
+                node_id: PEN_NODE.into(),
+                name: "".into(),
+            }),
+            all_supported_remote_command_gate_flags(),
+        ),
+        Err(goat2_client_ffi::mobile_wire_ffi::FfiMobileWireError::ConflatedPenNodeId)
+    );
+    assert_eq!(
+        wire_check_remote_command_gate(
+            "git_status".into(),
+            "{}".into(),
+            Some(FfiWireMachineRef {
+                node_id: PEER_UUID.into(),
+                name: "Studio\n\x1b[31mFAKE".into(),
+            }),
+            default_remote_command_gate_flags(),
+        ),
+        Err(goat2_client_ffi::mobile_wire_ffi::FfiMobileWireError::InvalidMachineName)
+    );
+    assert!(
+        wire_parse_remote_gate_flags_json(r#"{"type":"error","code":"internal"}"#.into()).is_err()
+    );
+    assert!(wire_parse_remote_gate_flags_json("{}".into()).is_err());
 }

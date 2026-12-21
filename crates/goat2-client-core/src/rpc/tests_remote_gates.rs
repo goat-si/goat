@@ -628,4 +628,50 @@ fn remote_command_capability_block_matches_ts_test_suite_1_to_1() {
     assert_eq!(parsed.remote_storage_supported, Some(true));
     assert_eq!(parsed.remote_provider_flows_supported, Some(false));
     assert!(parsed.remote_skills_mcp);
+
+    // 10. C-Gate Round 1 regressions: from_host_status_json enforces size cap & host_status type,
+    // and check_remote_command_gate_json enforces Pen ID separation, clean machine name, size cap,
+    // and string threadId.
+    assert!(
+        RemoteCommandGateFlags::from_host_status_json(r#"{"type":"error","code":"x"}"#).is_err()
+    );
+    assert!(RemoteCommandGateFlags::from_host_status_json("{}").is_err());
+    let huge = format!(
+        r#"{{"type":"host_status","pad":"{}"}}"#,
+        "x".repeat(crate::rpc::MAX_RPC_FRAME_BYTES)
+    );
+    assert!(RemoteCommandGateFlags::from_host_status_json(&huge).is_err());
+
+    let pen_machine = WireMachineRef {
+        node_id: "gr2q7gf5lh6pzfdnurnkvputhm".into(),
+        name: "Bad".into(),
+    };
+    assert_eq!(
+        crate::rpc::check_remote_command_gate_json("git_status", "{}", Some(&pen_machine), &all),
+        Err(crate::rpc::RemoteGateCheckError::Routing(
+            crate::routing::RoutingError::ConflatedPenNodeId
+        ))
+    );
+    let dirty_name = WireMachineRef {
+        node_id: "550e8400-e29b-41d4-a716-446655440000".into(),
+        name: "Studio\n\x1b[31mFAKE".into(),
+    };
+    assert_eq!(
+        crate::rpc::check_remote_command_gate_json("git_status", "{}", Some(&dirty_name), &none),
+        Err(crate::rpc::RemoteGateCheckError::Routing(
+            crate::routing::RoutingError::InvalidMachineName
+        ))
+    );
+    assert!(matches!(
+        crate::rpc::check_remote_command_gate_json(
+            "list_refs",
+            r#"{"threadId":123}"#,
+            Some(&WireMachineRef {
+                node_id: "550e8400-e29b-41d4-a716-446655440000".into(),
+                name: "Studio".into(),
+            }),
+            &none,
+        ),
+        Err(crate::rpc::RemoteGateCheckError::InvalidJson(_))
+    ));
 }

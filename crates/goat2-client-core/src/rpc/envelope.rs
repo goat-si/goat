@@ -11,7 +11,7 @@
 //! 5. Exact wire header synthesis (`reqId` + `clientRequestId`, `reqId`-only, `subId`-only, or
 //!    bare) matching `goat2-contracts::ClientFrame` closed schemas.
 
-use crate::indexes::js_trim;
+use crate::indexes::{REMOTE_MACHINE_ID_PREFIX, js_trim};
 use crate::routing::{
     HostEnvironmentId, MAX_MACHINE_NAME_UTF16, RoutingError, WireMachineRef, parse_remote_thread_id,
 };
@@ -28,6 +28,7 @@ use std::fmt;
 use thiserror::Error;
 
 const RESERVED_ENVELOPE_KEYS: &[&str] = &["type", "reqId", "clientRequestId", "subId"];
+const THREAD_ID_FIELDS: &[&str] = &["threadId", "targetThreadId", "parentThreadId", "sideChatOf"];
 
 /// Validated, serialized Host WS routed RPC envelope ready to transmit over `transport_env_id`.
 ///
@@ -255,11 +256,34 @@ pub fn build_routed_rpc_envelope_with_gates(
         }
     }
 
-    if let Some(tid) = obj.get("threadId").and_then(Value::as_str)
-        && parse_remote_thread_id(tid).is_some()
-    {
-        return Err(RoutedRpcError::UnparsedRemoteThreadId);
+    for &field in THREAD_ID_FIELDS {
+        if let Some(val) = obj.get(field)
+            && !val.is_null()
+        {
+            let Some(tid) = val.as_str() else {
+                return Err(RoutedRpcError::InvalidParamsJson {
+                    reason: format!("params_json.{field} must be a string"),
+                });
+            };
+            if js_trim(tid).starts_with(REMOTE_MACHINE_ID_PREFIX)
+                || parse_remote_thread_id(tid).is_some()
+            {
+                return Err(RoutedRpcError::UnparsedRemoteThreadId);
+            }
+        }
     }
+
+    let cleaned_target_name =
+        match target_machine_name {
+            Some(raw) if !js_trim(raw).is_empty() => Some(clean_name(raw).ok_or_else(|| {
+                RoutedRpcError::InvalidMachineRef {
+                    reason:
+                        "target_machine_name must be free of control characters and within limit"
+                            .into(),
+                }
+            })?),
+            _ => None,
+        };
 
     let is_remote = target_env.as_str() != transport_env.as_str();
     let support = classify_client_frame_machine_support(method);
@@ -285,7 +309,7 @@ pub fn build_routed_rpc_envelope_with_gates(
         let name = existing_machine
             .as_ref()
             .map(|m| m.name.clone())
-            .or_else(|| target_machine_name.and_then(clean_name))
+            .or_else(|| cleaned_target_name.clone())
             .unwrap_or_else(|| target_env.as_str().to_owned());
         WireMachineRef {
             node_id: target_env.as_str().to_owned(),

@@ -8,9 +8,12 @@
 //! closed on local-only remote attempts.
 
 use crate::indexes::js_trim;
-use crate::routing::WireMachineRef;
+use crate::routing::{HostEnvironmentId, MAX_MACHINE_NAME_UTF16, RoutingError, WireMachineRef};
+use crate::rpc::codec::safe_json_error_reason;
+use crate::rpc::types::MAX_RPC_FRAME_BYTES;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use thiserror::Error;
 
 pub use crate::rpc::remote_gates_tables::{
     CLIENT_FRAME_BARE_HEADERS, CLIENT_FRAME_LOCAL_ONLY, CLIENT_FRAME_MACHINE_SCOPED_REFUSED,
@@ -123,15 +126,92 @@ impl RemoteCommandGateFlags {
         }
     }
 
-    /// Parse a raw `host_status` JSON string into [`RemoteCommandGateFlags`].
+    /// Parse a raw `HostFrame::HostStatus` JSON string into [`RemoteCommandGateFlags`].
+    ///
+    /// Enforces `MAX_RPC_FRAME_BYTES` before deserializing and requires `"type": "host_status"` so
+    /// unrelated frames (e.g. `error` or `thread_card`) cannot silently flip tri-state flags from
+    /// `None` (no status yet) to `Some(false)`.
     pub fn from_host_status_json(raw_json: &str) -> Result<Self, &'static str> {
+        if raw_json.len() > MAX_RPC_FRAME_BYTES {
+            return Err("host_status JSON exceeds frame size limit");
+        }
         let value: Value =
-            serde_json::from_str(raw_json).map_err(|_| "invalid host_status JSON")?;
+            serde_json::from_str(raw_json).map_err(|e| safe_json_error_reason(&e))?;
         let obj = value
             .as_object()
             .ok_or("host_status JSON must be a JSON object")?;
+        if obj.get("type").and_then(Value::as_str) != Some("host_status") {
+            return Err("expected host_status frame type");
+        }
         Ok(Self::from_host_status_object(obj))
     }
+}
+
+/// Fail-closed validation error returned by [`check_remote_command_gate_json`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum RemoteGateCheckError {
+    #[error(transparent)]
+    Routing(#[from] RoutingError),
+    #[error("invalid gate check JSON: {0}")]
+    InvalidJson(&'static str),
+}
+
+fn sanitize_gate_machine(machine: &WireMachineRef) -> Result<WireMachineRef, RoutingError> {
+    let env_id = HostEnvironmentId::parse(js_trim(&machine.node_id))?;
+    let trimmed_name = js_trim(&machine.name);
+    let name = if trimmed_name.is_empty() {
+        env_id.as_str().to_owned()
+    } else if trimmed_name.encode_utf16().count() > MAX_MACHINE_NAME_UTF16
+        || trimmed_name.chars().any(char::is_control)
+        || trimmed_name.contains(['\u{2028}', '\u{2029}'])
+    {
+        return Err(RoutingError::InvalidMachineName);
+    } else {
+        trimmed_name.to_owned()
+    };
+    Ok(WireMachineRef {
+        node_id: env_id.into_string(),
+        name,
+    })
+}
+
+/// Validate `params_json` (size cap, JSON object, string-or-null `threadId`) and `machine`
+/// (host environment ID space, never Pen node ID; clean display name), then evaluate
+/// [`remote_command_capability_block_for_params`].
+pub fn check_remote_command_gate_json(
+    method: &str,
+    params_json: &str,
+    machine: Option<&WireMachineRef>,
+    flags: &RemoteCommandGateFlags,
+) -> Result<Option<RemoteCommandBlock>, RemoteGateCheckError> {
+    if params_json.len() > MAX_RPC_FRAME_BYTES {
+        return Err(RemoteGateCheckError::InvalidJson(
+            "params_json exceeds frame size limit",
+        ));
+    }
+    let parsed: Value = serde_json::from_str(params_json)
+        .map_err(|e| RemoteGateCheckError::InvalidJson(safe_json_error_reason(&e)))?;
+    let obj = parsed.as_object().ok_or(RemoteGateCheckError::InvalidJson(
+        "params_json must be a JSON object",
+    ))?;
+    if let Some(tid) = obj.get("threadId")
+        && !tid.is_null()
+        && !tid.is_string()
+    {
+        return Err(RemoteGateCheckError::InvalidJson(
+            "params_json.threadId must be a string",
+        ));
+    }
+    let sanitized_machine = match machine {
+        Some(m) => Some(sanitize_gate_machine(m)?),
+        None => None,
+    };
+    Ok(remote_command_capability_block_for_params(
+        method,
+        obj,
+        sanitized_machine.as_ref(),
+        flags,
+    ))
 }
 
 /// Which remote gate refused a command.

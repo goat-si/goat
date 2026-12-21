@@ -26,9 +26,10 @@ use goat2_client_core::routing::{
     resolve_wire_machine_ref, resolve_wire_thread_target,
 };
 use goat2_client_core::rpc::{
-    ClientFrameMachineSupport, RemoteCommandGateFlags, build_routed_rpc_envelope,
-    build_routed_rpc_envelope_with_gates, classify_client_frame_machine_support,
-    method_supports_remote_machine, remote_command_capability_block_for_params,
+    ClientFrameMachineSupport, RemoteCommandGateFlags, RemoteGateCheckError,
+    build_routed_rpc_envelope, build_routed_rpc_envelope_with_gates,
+    check_remote_command_gate_json, classify_client_frame_machine_support,
+    method_supports_remote_machine,
 };
 use serde_json::Value;
 
@@ -788,29 +789,19 @@ pub fn wire_check_remote_command_gate(
     machine: Option<FfiWireMachineRef>,
     gate_flags: FfiRemoteCommandGateFlags,
 ) -> Result<Option<FfiRemoteCommandBlock>, FfiMobileWireError> {
-    let parsed: Value =
-        serde_json::from_str(&params_json).map_err(|e| FfiMobileWireError::InvalidJson {
-            reason: e.to_string(),
-        })?;
-    let obj = parsed
-        .as_object()
-        .ok_or_else(|| FfiMobileWireError::InvalidJson {
-            reason: "params_json must be a JSON object".into(),
-        })?;
     let core_machine = machine.map(|m| WireMachineRef {
         node_id: m.node_id,
         name: m.name,
     });
     let core_flags: RemoteCommandGateFlags = gate_flags.into();
-    Ok(
-        remote_command_capability_block_for_params(
-            &method,
-            obj,
-            core_machine.as_ref(),
-            &core_flags,
-        )
-        .map(Into::into),
-    )
+    check_remote_command_gate_json(&method, &params_json, core_machine.as_ref(), &core_flags)
+        .map(|opt| opt.map(Into::into))
+        .map_err(|err| match err {
+            RemoteGateCheckError::Routing(routing) => routing.into(),
+            RemoteGateCheckError::InvalidJson(reason) => FfiMobileWireError::InvalidJson {
+                reason: reason.to_owned(),
+            },
+        })
 }
 
 /// Extract `FfiRemoteCommandGateFlags` from a raw `HostFrame::HostStatus` JSON frame (`R-19A`).
