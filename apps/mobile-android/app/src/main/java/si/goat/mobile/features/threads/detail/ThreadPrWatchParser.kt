@@ -131,6 +131,11 @@ object ThreadPrWatchParser {
     )
 
     fun parse(rawText: String): PrWatchWake? {
+        if (!ThreadMessageParseCache.hasPrWatchPrefix(rawText)) return null
+        return ThreadMessageParseCache.getOrParsePrWatch(rawText, ::parseUncached)
+    }
+
+    private fun parseUncached(rawText: String): PrWatchWake? {
         val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n').trim()
         if (normalized.isEmpty()) return null
         val body = stripSuffix(stripSuffix(normalized, BATCH_NOTE).trimEnd(), PROGRESS_NOTE).trimEnd()
@@ -387,14 +392,21 @@ object ThreadBoardWakeParser {
         RegexOption.IGNORE_CASE,
     )
 
-    fun isBoardWake(text: String): Boolean = text.trimStart().startsWith(PREFIX)
+    fun isBoardWake(text: String): Boolean =
+        ThreadMessageParseCache.startsWithTrimmed(text, PREFIX)
 
     fun boardId(text: String): String? {
+        if (!ThreadMessageParseCache.startsWithTrimmed(text, PREFIX)) return null
         val m = BOARD_ID_RE.find(text.trimStart()) ?: return null
         return m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { null } }
     }
 
     fun parse(rawText: String): ThreadBoardWake? {
+        if (!ThreadMessageParseCache.startsWithTrimmed(rawText, PREFIX)) return null
+        return ThreadMessageParseCache.getOrParseBoardWake(rawText, ::parseUncached)
+    }
+
+    private fun parseUncached(rawText: String): ThreadBoardWake? {
         val trimmed = rawText.replace("\r\n", "\n").replace('\r', '\n').trim()
         if (!trimmed.startsWith(PREFIX)) return null
         val extractedBoardId = boardId(trimmed)

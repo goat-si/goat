@@ -166,6 +166,7 @@ internal class LiveGoatCoreClientFrames(
     )
 
     internal val publishCardsCount: AtomicLong get() = cardsStore.publishCardsCount
+    internal val dedupedCardsCaughtUpCount: AtomicLong get() = cardsStore.dedupedCaughtUpCount
     val projectsVersion: StateFlow<Long> get() = cardsStore.projectsVersion
     val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> get() = cardsStore.threadsListMetadata
 
@@ -397,7 +398,15 @@ internal class LiveGoatCoreClientFrames(
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return fastType
         val type = root.optString("type", "")
         when (type) {
-            "bot_changed", "bot_removed", "cards_reset", "cards_caught_up", "providers", "error" ->
+            "cards_caught_up" -> {
+                val existing = botRoster.machines.value[environmentId]
+                val sub = root.optNullableString("subId")
+                val alreadyReady = root.isNull("machine") && existing != null && existing.socket == socketId &&
+                    existing.ready && !existing.resetAfterReady && existing.error == null &&
+                    (sub == null || existing.subscription == sub)
+                if (!alreadyReady) botRoster.accept(environmentId, socketId, root)
+            }
+            "bot_changed", "bot_removed", "cards_reset", "providers", "error" ->
                 botRoster.accept(environmentId, socketId, root)
         }
         when (type) {

@@ -37,7 +37,9 @@ data class ThreadRemoteReport(
     val observedByGoat: Boolean,
     val body: String,
 ) {
-    val preview: String get() = ThreadRemoteReportsParser.previewText(body)
+    val preview: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ThreadRemoteReportsParser.previewText(body)
+    }
 }
 
 data class ThreadRemoteReportsMessage(
@@ -88,7 +90,11 @@ object ThreadRemoteReportsParser {
 
     /** Parses `<remote_reports>` frames into structured report cards; returns null for non-report messages. */
     fun parse(text: String): ThreadRemoteReportsMessage? {
-        if (!text.trimStart().startsWith(OPEN_TAG)) return null
+        if (!ThreadMessageParseCache.startsWithTrimmed(text, OPEN_TAG)) return null
+        return ThreadMessageParseCache.getOrParseRemoteReports(text, ::parseUncached)
+    }
+
+    private fun parseUncached(text: String): ThreadRemoteReportsMessage? {
         val reports = ArrayList<ThreadRemoteReport>()
         val outsideParts = ArrayList<String>()
         var cursor = 0
@@ -117,16 +123,11 @@ object ThreadRemoteReportsParser {
      * lines, and `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` blocks outside fenced code blocks.
      */
     fun sanitizeLeakedProtocolTags(text: String): String {
-        val lower = text.lowercase(Locale.US)
-        if (!lower.contains("remote_reports") &&
-            !lower.contains("<user_request") &&
-            !lower.contains("</user_request") &&
-            !lower.contains("<additional_metadata") &&
-            !lower.contains("</additional_metadata")
-        ) {
-            return text
-        }
+        if (!ThreadMessageParseCache.containsProtocolTagToken(text)) return text
+        return ThreadMessageParseCache.getOrSanitizeProtocolTags(text, ::sanitizeUncached)
+    }
 
+    private fun sanitizeUncached(text: String): String {
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
         val lines = normalized.split('\n')
         val out = ArrayList<String>(lines.size)
@@ -483,6 +484,7 @@ object ThreadInternalDeliveryClassifier {
 
     /** True when raw text begins with a host/cross-thread/watchdog/remote_reports envelope prefix. */
     fun hasHostEnvelopePrefix(text: String): Boolean {
+        if (!ThreadMessageParseCache.hasHostEnvelopeSignal(text)) return false
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
         if (trimmed.startsWith("<remote_reports>")) return true
@@ -529,6 +531,11 @@ object ThreadInternalDeliveryClassifier {
     }
 
     fun classify(rawText: String, isSystemRole: Boolean): ThreadInternalDeliveryPresentation? {
+        if (!ThreadMessageParseCache.hasDeliverySignal(rawText, isSystemRole)) return null
+        return ThreadMessageParseCache.getOrClassifyDelivery(rawText, isSystemRole, ::classifyUncached)
+    }
+
+    private fun classifyUncached(rawText: String, isSystemRole: Boolean): ThreadInternalDeliveryPresentation? {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return null
 
