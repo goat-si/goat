@@ -90,6 +90,8 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         self.service = service
     }
 
+    var keychainBackend: any KeychainStorageBackend { backend }
+
     public var isUsingDefaultAccessGroupFallback: Bool {
         cacheLock.withLock { usedDefaultAccessGroupFallback }
     }

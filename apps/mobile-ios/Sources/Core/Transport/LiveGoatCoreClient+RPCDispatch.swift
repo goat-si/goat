@@ -147,6 +147,108 @@ extension LiveGoatCoreClient {
         )
     }
 
+    struct CanonicalRPCRoute: Sendable {
+        let transportEnvironmentID: String
+        let socketID: String
+        let paramsJSON: String
+        let isRelayed: Bool
+    }
+
+    /// Resolves direct or Hub-relayed transport routing for `performCanonicalRPCInternal`.
+    /// When `environmentID` targets an online fleet peer (or `goat2-fleet-remote:<hub>:<peer>`),
+    /// routes over the peer's connected Hub socket and injects `"machine": { nodeId, name }`
+    /// unless `"machine"` is already present. Strict host isolation is preserved: offline/unknown
+    /// environments still fail with `.environmentOffline`.
+    func resolveCanonicalRPCRoute(
+        environmentID: String,
+        paramsJSON: String
+    ) throws -> CanonicalRPCRoute {
+        let trimmedEnv = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedEnv.isEmpty else {
+            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+        }
+
+        if let composite = TerminalLauncherLogic.parseRemoteMachineKey(trimmedEnv) {
+            let hubEnv = composite.environmentId
+            let peerNode = composite.nodeId
+            let hubSocket = try requireAttachedSocket(for: hubEnv)
+            let peerLabel = frames.catalog.fleetPeer(nodeID: peerNode)?.label ?? peerNode
+            let injected = Self.injectRemoteMachineWireIfAbsent(
+                paramsJSON: paramsJSON,
+                nodeID: peerNode,
+                name: peerLabel
+            )
+            return CanonicalRPCRoute(
+                transportEnvironmentID: hubEnv,
+                socketID: hubSocket,
+                paramsJSON: injected,
+                isRelayed: true
+            )
+        }
+
+        let (directSocket, connectedSet, pairedNodeID): (String?, Set<String>, String?) = lock.withLock {
+            let direct = (!revokedEnvIDs.contains(trimmedEnv)) ? socketIDByEnv[trimmedEnv] : nil
+            let connected = Set(socketIDByEnv.keys.filter { !revokedEnvIDs.contains($0) })
+            let nodeID = pairedMachines[trimmedEnv]?.nodeID
+            return (direct, connected, nodeID)
+        }
+        if let directSocket {
+            return CanonicalRPCRoute(
+                transportEnvironmentID: trimmedEnv,
+                socketID: directSocket,
+                paramsJSON: paramsJSON,
+                isRelayed: false
+            )
+        }
+
+        let peer = frames.catalog.fleetPeer(nodeID: trimmedEnv, connectedTransports: connectedSet)
+            ?? pairedNodeID.flatMap { frames.catalog.fleetPeer(nodeID: $0, connectedTransports: connectedSet) }
+        if let peer,
+           peer.isEnabled,
+           peer.isOnline,
+           peer.transportEnvironmentID != trimmedEnv,
+           connectedSet.contains(peer.transportEnvironmentID),
+           let hubSocket = lock.withLock({ socketIDByEnv[peer.transportEnvironmentID] }) {
+            let injected = Self.injectRemoteMachineWireIfAbsent(
+                paramsJSON: paramsJSON,
+                nodeID: peer.nodeID,
+                name: peer.label
+            )
+            return CanonicalRPCRoute(
+                transportEnvironmentID: peer.transportEnvironmentID,
+                socketID: hubSocket,
+                paramsJSON: injected,
+                isRelayed: true
+            )
+        }
+
+        throw GoatCoreError.environmentOffline(environmentID: trimmedEnv)
+    }
+
+    private static func injectRemoteMachineWireIfAbsent(
+        paramsJSON: String,
+        nodeID: String,
+        name: String
+    ) -> String {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let machineWire: [String: Any] = [
+            "nodeId": nodeID,
+            "name": trimmedName.isEmpty ? nodeID : trimmedName,
+        ]
+        let trimmed = paramsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "{}" {
+            return LiveGoatCoreClientProjections.encodeJSON(["machine": machineWire])
+        }
+        guard var obj = LiveGoatCoreClientProjections.parseJSONObject(trimmed) else {
+            return paramsJSON
+        }
+        if obj["machine"] == nil || obj["machine"] is NSNull {
+            obj["machine"] = machineWire
+            return LiveGoatCoreClientProjections.encodeJSON(obj)
+        }
+        return paramsJSON
+    }
+
     private func performCanonicalRPCInternal(
         environmentID: String,
         method: String,
@@ -156,20 +258,23 @@ extension LiveGoatCoreClient {
         expectedSocketID: String?,
         preserveStructuredReason: Bool
     ) async throws -> String? {
-        let socketID = try requireAttachedSocket(for: environmentID)
+        let route = try resolveCanonicalRPCRoute(environmentID: environmentID, paramsJSON: paramsJSON)
+        let transportEnvID = route.transportEnvironmentID
+        let socketID = route.socketID
+        let effectiveParamsJSON = route.paramsJSON
         if let expectedSocketID, socketID != expectedSocketID {
-            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+            throw GoatCoreError.environmentOffline(environmentID: transportEnvID)
         }
-        socketGovernor.touchDirectActivity(environmentID: environmentID)
+        socketGovernor.touchDirectActivity(environmentID: transportEnvID)
         if let flightKey = Self.normalizedSingleFlightKey(
-            environmentID: environmentID,
+            environmentID: transportEnvID,
             socketID: socketID,
             method: method,
-            paramsJSON: paramsJSON
+            paramsJSON: effectiveParamsJSON
         ) {
             return try await performSingleFlightReadRPC(
                 key: flightKey,
-                paramsJSON: paramsJSON,
+                paramsJSON: effectiveParamsJSON,
                 clientRequestID: clientRequestID,
                 timeoutMs: timeoutMs,
                 preserveStructuredReason: preserveStructuredReason
@@ -177,20 +282,20 @@ extension LiveGoatCoreClient {
         }
 
         let quotaToken = try frames.rpcSession.beginPendingRequest(
-            environmentID: environmentID,
+            environmentID: transportEnvID,
             socketID: socketID,
             method: method,
-            paramsJSON: paramsJSON,
+            paramsJSON: effectiveParamsJSON,
             clientRequestID: clientRequestID,
             timeoutMs: timeoutMs
         )
-        defer { frames.rpcSession.completePendingRequest(environmentID: environmentID, requestID: quotaToken) }
+        defer { frames.rpcSession.completePendingRequest(environmentID: transportEnvID, requestID: quotaToken) }
 
         let requestID = try bridge.sendRpcRequest(
             socketID: socketID,
-            environmentID: environmentID,
+            environmentID: transportEnvID,
             method: method,
-            paramsJSON: paramsJSON,
+            paramsJSON: effectiveParamsJSON,
             clientRequestID: clientRequestID,
             timeoutMs: timeoutMs
         )
@@ -225,10 +330,10 @@ extension LiveGoatCoreClient {
                             return .immediate(.failure(CancellationError()))
                         }
                         // Guard against disconnect racing between `sendRpcRequest` and registration.
-                        guard socketIDByEnv[environmentID] == socketID else {
-                            return .immediate(.failure(GoatCoreError.environmentOffline(environmentID: environmentID)))
+                        guard socketIDByEnv[transportEnvID] == socketID else {
+                            return .immediate(.failure(GoatCoreError.environmentOffline(environmentID: transportEnvID)))
                         }
-                        pendingRPCs[requestID] = (environmentID: environmentID, continuation: continuation)
+                        pendingRPCs[requestID] = (environmentID: transportEnvID, continuation: continuation)
                         return .registered
                     }
                     if case .immediate(let result) = action {

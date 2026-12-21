@@ -77,26 +77,36 @@ extension LiveGoatCoreClientFrames {
         case "providers":
             let catalogUpdated = catalog.updateProviders(from: root, environmentID: environmentID)
             let driversUpdated = threadList.updateProviders(from: root, environmentID: environmentID)
+            let targetEnv = LiveHostCatalogStore.nonEmpty((root["machine"] as? [String: Any])?["nodeId"]) ?? environmentID
             if driversUpdated {
-                backPatchProviderDrivers(for: environmentID)
+                backPatchProviderDrivers(for: targetEnv)
+                if targetEnv != environmentID {
+                    backPatchProviderDrivers(for: environmentID)
+                }
             }
             receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
+            if catalogUpdated {
+                onProvidersUpdated?(targetEnv)
+            }
             if catalogUpdated || driversUpdated { workspaceChanged = true }
 
         case "fleet":
             if catalog.updateFleet(from: root, transportEnvironmentID: environmentID) {
                 onOfflineSummaryInvalidated?()
+                onRemoteFleetChanged?(environmentID)
                 workspaceChanged = true
             }
 
         case "fleet_summary":
             if catalog.updateFleetSummary(from: root, transportEnvironmentID: environmentID) {
+                onRemoteFleetChanged?(environmentID)
                 workspaceChanged = true
             }
 
         case "fleet_delta":
             if catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID) {
                 onOfflineSummaryInvalidated?()
+                onRemoteFleetChanged?(environmentID)
                 workspaceChanged = true
             }
 
@@ -124,6 +134,7 @@ extension LiveGoatCoreClientFrames {
             let capsChanged = threadList.updateHostStatus(from: root, environmentID: environmentID)
             let poolChanged = catalog.updatePoolOwner(from: root, environmentID: environmentID)
             let tabsChanged = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            let remoteSettingsChanged = catalog.updateRemoteSettingsSupport(from: root, environmentID: environmentID)
             if (root["push"] as? Bool) == true {
                 lock.withLock { pushCoalesceSupportedByEnv[environmentID] = true }
                 onPushCapabilityAdvertised?(environmentID, socketID)
@@ -131,7 +142,10 @@ extension LiveGoatCoreClientFrames {
             if poolChanged {
                 onHostStatusPoolOwnerUpdated?(environmentID, catalog.poolOwner(for: environmentID))
             }
-            if capsChanged || poolChanged || tabsChanged {
+            if catalog.remoteSettingsCapability(for: environmentID) == true {
+                onRemoteFleetChanged?(environmentID)
+            }
+            if capsChanged || poolChanged || tabsChanged || remoteSettingsChanged {
                 workspaceChanged = true
             }
 
@@ -451,7 +465,17 @@ extension LiveGoatCoreClientFrames {
             createdAt: createdAt,
             expiresAt: expiresAt
         )
-        onTemporaryWebSessionAlert?(environmentID, alert)
+        let handler: (@Sendable (_ environmentID: String, _ alert: HostTemporaryWebSessionAlertEvent) -> Void)? = lock.withLock {
+            if let existing = _onTemporaryWebSessionAlert {
+                return existing
+            }
+            bufferedTemporaryWebSessionAlerts.append((environmentID, alert))
+            if bufferedTemporaryWebSessionAlerts.count > Self.maxBufferedPhoneAlerts {
+                bufferedTemporaryWebSessionAlerts.removeFirst(bufferedTemporaryWebSessionAlerts.count - Self.maxBufferedPhoneAlerts)
+            }
+            return nil
+        }
+        handler?(environmentID, alert)
         NotificationCenter.default.post(
             name: .goatLiveTemporaryWebSessionAlert,
             object: nil,

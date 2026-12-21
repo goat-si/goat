@@ -20,8 +20,8 @@ extension LiveGoatCoreClient {
         environmentID: String,
         settings: HostNotificationSettings
     ) async throws -> HostNotificationSettings {
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
+        let (envID, transportEnvID) = try requireConnectedSettingsHost(environmentID)
+        guard frames.botSettings.snapshot(for: transportEnvID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change notification settings on this computer.")
         }
         let notificationsPayload = RustSettingsSuiteStore.shared.buildHostNotificationPayload(environmentID: envID, settings: settings)
@@ -94,8 +94,8 @@ extension LiveGoatCoreClient {
     }
 
     public func saveDefaultExecutionMachine(environmentID: String, machineID: String) async throws -> Bool {
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else { return false }
+        let (envID, transportEnvID) = try requireConnectedSettingsHost(environmentID)
+        guard frames.botSettings.snapshot(for: transportEnvID).canWriteSettings(connected: true) else { return false }
         let trimmed = machineID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let wireMachineID = lock.withLock { pairedMachines.values.first(where: { $0.nodeID == trimmed })?.environmentID ?? trimmed }
@@ -134,8 +134,8 @@ extension LiveGoatCoreClient {
     }
 
     public func resetHostAgentTheme(environmentID: String) async throws {
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
+        let (envID, transportEnvID) = try requireConnectedSettingsHost(environmentID)
+        guard frames.botSettings.snapshot(for: transportEnvID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "This phone does not have permission to reset the host theme.")
         }
         let params = LiveGoatCoreClientProjections.encodeJSON(["themeAction": ["kind": "resetToDefault"]])
@@ -188,7 +188,7 @@ extension LiveGoatCoreClient {
             if let scopes = snap.scopes {
                 record.permissionScopes = orderedScopes.map { SettingsMachinePermissionScope(id: $0.0, label: $0.1, granted: scopes.contains($0.0)) }
             }
-            if record.isOnline, (try? requireAttachedSocket(for: record.id)) != nil {
+            if record.isOnline, (try? resolveCanonicalRPCRoute(environmentID: record.id, paramsJSON: "{}")) != nil {
                 record.computerUse = await fetchComputerUseReadiness(environmentID: record.id)
             }
             out.append(record)
@@ -238,7 +238,8 @@ extension LiveGoatCoreClient {
 
     private func requireConnectedSettingsHost(_ environmentID: String) throws -> (String, String) {
         let envID = try resolveEnvironmentID(explicit: environmentID)
-        return (envID, try requireAttachedSocket(for: envID))
+        let route = try resolveCanonicalRPCRoute(environmentID: envID, paramsJSON: "{}")
+        return (envID, route.transportEnvironmentID)
     }
 
     private func waitForSettingsSnapshotIfNeeded(environmentID: String) async {
@@ -246,7 +247,7 @@ extension LiveGoatCoreClient {
         _ = await frames.botSettings.waitForSettings(
             environmentID: environmentID,
             timeoutNanoseconds: 1_500_000_000,
-            isStillConnected: { [weak self] in (try? self?.requireAttachedSocket(for: environmentID)) != nil }
+            isStillConnected: { [weak self] in (try? self?.resolveCanonicalRPCRoute(environmentID: environmentID, paramsJSON: "{}")) != nil }
         )
     }
 }

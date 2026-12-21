@@ -117,12 +117,14 @@ extension LiveGoatCoreClient {
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> (transportEnvironmentID: String, metadata: UploadedAttachmentWireMetadata, localPreviewData: Data?) {
         try Task.checkCancellation()
-        let envID = try requireExplicitEnvironmentID(transportEnvironmentID)
+        let requestedEnvID = try requireExplicitEnvironmentID(transportEnvironmentID)
+        let route = try resolveCanonicalRPCRoute(environmentID: requestedEnvID, paramsJSON: "{}")
+        let envID = route.transportEnvironmentID
         let (machine, socket) = try lock.withLock { () throws -> (PersistedPairedMachineRecord, String) in
             guard let machine = pairedMachines[envID],
                   let socket = socketIDByEnv[envID],
                   !revokedEnvIDs.contains(envID) else {
-                throw GoatCoreError.environmentOffline(environmentID: envID)
+                throw GoatCoreError.environmentOffline(environmentID: requestedEnvID)
             }
             return (machine, socket)
         }

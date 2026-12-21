@@ -129,6 +129,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var cardsCaughtUpEnvs: Set<String> = []
     var bufferedPhoneAlerts: [(environmentID: String, socketID: String, event: HostPhoneAlertEvent)] = []
     var _onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)?
+    var bufferedTemporaryWebSessionAlerts: [(environmentID: String, alert: HostTemporaryWebSessionAlertEvent)] = []
+    var _onTemporaryWebSessionAlert: (@Sendable (_ environmentID: String, _ alert: HostTemporaryWebSessionAlertEvent) -> Void)?
     static let maxBufferedPhoneAlerts = 64
     var _perfFallbackJSONParseCount: Int = 0
     var seenPhoneAlertKeys: Set<String> = []
@@ -220,6 +222,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
     var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
     var onHostStatusPoolOwnerUpdated: (@Sendable (_ environmentID: String, _ owner: LivePoolOwnerRecord?) -> Void)?
+    var onRemoteFleetChanged: (@Sendable (_ transportEnvironmentID: String) -> Void)?
+    var onProvidersUpdated: (@Sendable (_ targetEnvironmentID: String) -> Void)?
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
     var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
     var onPhoneAlert: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostPhoneAlertEvent) -> Void)? {
@@ -239,7 +243,23 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             }
         }
     }
-    var onTemporaryWebSessionAlert: (@Sendable (_ environmentID: String, _ alert: HostTemporaryWebSessionAlertEvent) -> Void)?
+    var onTemporaryWebSessionAlert: (@Sendable (_ environmentID: String, _ alert: HostTemporaryWebSessionAlertEvent) -> Void)? {
+        get { lock.withLock { _onTemporaryWebSessionAlert } }
+        set {
+            let drained: [(environmentID: String, alert: HostTemporaryWebSessionAlertEvent)] = lock.withLock {
+                _onTemporaryWebSessionAlert = newValue
+                guard newValue != nil else { return [] }
+                let out = bufferedTemporaryWebSessionAlerts
+                bufferedTemporaryWebSessionAlerts.removeAll()
+                return out
+            }
+            if let handler = newValue {
+                for item in drained {
+                    handler(item.environmentID, item.alert)
+                }
+            }
+        }
+    }
 
     func caughtUpCardEnvironments() -> Set<String> {
         lock.withLock { cardsCaughtUpEnvs }

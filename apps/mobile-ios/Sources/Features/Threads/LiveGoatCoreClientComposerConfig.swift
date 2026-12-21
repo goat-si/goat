@@ -50,6 +50,116 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
         )
     }
 
+    private static func parseOptionSelections(_ rawOptions: [[String: Any]]?) -> [ProviderOptionSelection] {
+        (rawOptions ?? []).compactMap { entry in
+            guard let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                  let rawValue = entry["value"] else {
+                return nil
+            }
+            if let num = rawValue as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return ProviderOptionSelection(id: id, value: .bool(num.boolValue))
+            }
+            if let str = (rawValue as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+                return ProviderOptionSelection(id: id, value: .string(str))
+            }
+            return nil
+        }
+    }
+
+    /// Reconstructs `LiveThreadEngineConfig` from `read_page` log lines (`thread.created`,
+    /// `thread.changed`, `provider.switched`, `run.accepted.actualExecution`) when a remote
+    /// subthread has no cached `ThreadCard` in memory yet.
+    static func extractFromLogLines(_ lines: [[String: Any]]) -> LiveThreadEngineConfig? {
+        guard !lines.isEmpty else { return nil }
+        var providerInstanceID: String?
+        var modelID: String?
+        var optionSelections: [ProviderOptionSelection] = []
+        var runtimeMode: ComposerRuntimeMode = .defaultMode
+        var interactionMode: ComposerInteractionMode = .build
+        var found = false
+
+        for line in lines {
+            guard let type = (line["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                continue
+            }
+            switch type {
+            case "thread.created":
+                if let parsed = Self.parse(from: line) {
+                    providerInstanceID = parsed.providerInstanceID
+                    modelID = parsed.modelID
+                    optionSelections = parsed.optionSelections
+                    runtimeMode = parsed.runtimeMode
+                    interactionMode = parsed.interactionMode
+                    found = true
+                }
+            case "thread.changed":
+                if let sel = line["modelSelection"] as? [String: Any] {
+                    if let m = (sel["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                        modelID = m
+                        found = true
+                    }
+                    if let inst = (sel["instanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                        providerInstanceID = inst
+                        found = true
+                    }
+                    if sel["options"] != nil {
+                        optionSelections = parseOptionSelections(sel["options"] as? [[String: Any]])
+                    }
+                }
+                if let inst = (line["providerInstanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                    providerInstanceID = inst
+                    found = true
+                }
+                if let rm = ((line["runtimeMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(ComposerRuntimeMode.init(rawValue:)) {
+                    runtimeMode = rm
+                    found = true
+                }
+                if let im = ((line["interactionMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(ComposerInteractionMode.init(rawValue:)) {
+                    interactionMode = im
+                    found = true
+                }
+            case "provider.switched":
+                if let inst = (line["providerInstanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                    providerInstanceID = inst
+                    found = true
+                }
+                if let sel = line["modelSelection"] as? [String: Any] {
+                    if let m = (sel["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                        modelID = m
+                        found = true
+                    }
+                    if let inst = (sel["instanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                        providerInstanceID = inst
+                    }
+                    optionSelections = parseOptionSelections(sel["options"] as? [[String: Any]])
+                }
+            case "run.accepted":
+                if !found, let exec = line["actualExecution"] as? [String: Any] {
+                    let sel = exec["modelSelection"] as? [String: Any]
+                    let m = (sel?["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                    let inst = (exec["providerInstanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                        ?? (sel?["instanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                    if m != nil || inst != nil {
+                        modelID = m ?? "default"
+                        providerInstanceID = inst
+                        optionSelections = parseOptionSelections(sel?["options"] as? [[String: Any]])
+                        found = true
+                    }
+                }
+            default:
+                break
+            }
+        }
+        guard found else { return nil }
+        return LiveThreadEngineConfig(
+            providerInstanceID: providerInstanceID,
+            modelID: modelID ?? "default",
+            optionSelections: optionSelections,
+            runtimeMode: runtimeMode,
+            interactionMode: interactionMode
+        )
+    }
+
     func toComposerConfiguration(availableModels: [ComposerModelOption]) -> ComposerConfiguration {
         let matched = ComposerModelOption.resolve(
             in: availableModels,

@@ -93,38 +93,6 @@ extension LiveGoatCoreClient {
         )
     }
 
-    func fetchThreadSummary(
-        environmentID: String,
-        rawThreadID: String,
-        fallbackPinned: Bool?,
-        fallbackArchived: Bool?
-    ) async throws -> ThreadSummary {
-        let scoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
-        // Search deduped live threads across transports so relayed remote threads (stored under
-        // hub transport envID rather than `remoteNodeID`) resolve their real card summary.
-        if let live = frames.liveThreads().first(where: { $0.id == scoped }) {
-            return live.copying(
-                isPinned: fallbackPinned ?? live.isPinned,
-                isArchived: fallbackArchived ?? live.isArchived
-            )
-        }
-        let cards = (try? bridge.queryShellCards(environmentID: environmentID, limit: 200)) ?? []
-        if let card = cards.first(where: { $0.threadID == rawThreadID }) {
-            let base = LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
-            return base.copying(
-                isPinned: fallbackPinned ?? base.isPinned,
-                isArchived: fallbackArchived ?? base.isArchived
-            )
-        }
-        return ThreadSummary(
-            id: scoped,
-            title: rawThreadID, projectName: "", machineName: machineDisplayName(for: environmentID),
-            previewText: "", runState: .idle, unreadCount: 0,
-            isPinned: fallbackPinned ?? false, isArchived: fallbackArchived ?? false, isOwnedAgent: true, machineID: environmentID,
-            status: .ready
-        )
-    }
-
     func buildWorkspaceSnapshot(
         shellCards: [NativeShellCardRecord]? = nil,
         allowSyncShellCardsFFI: Bool = true,
@@ -654,7 +622,10 @@ extension LiveGoatCoreClient {
     }
 
     func machineDisplayName(for environmentID: String) -> String {
-        frames.hostLabel(for: environmentID) ?? lock.withLock { pairedMachines[environmentID]?.displayName } ?? environmentID
+        frames.hostLabel(for: environmentID)
+            ?? lock.withLock { pairedMachines[environmentID]?.displayName }
+            ?? frames.catalog.fleetPeer(nodeID: environmentID)?.label
+            ?? environmentID
     }
 
     func persistMachinesSnapshot() {
