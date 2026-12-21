@@ -69,6 +69,11 @@ sealed interface ThreadFeedRow {
         val header: String get() = "${subagents.size} ${if (subagents.size == 1) "subagent" else "subagents"}"
         val statusCounts: Map<ThreadFeedSubagentStatus, Int> get() = subagents.groupingBy { it.status }.eachCount()
     }
+    data class TurnThreadCards(
+        override val key: String,
+        val runId: String,
+        val targets: List<TurnThreadCardTarget>,
+    ) : ThreadFeedRow
     data class Thinking(override val key: String, val label: String) : ThreadFeedRow
     data class ErrorRow(override val key: String, val message: String, val usageLimit: Boolean) : ThreadFeedRow
     data class PendingMessage(

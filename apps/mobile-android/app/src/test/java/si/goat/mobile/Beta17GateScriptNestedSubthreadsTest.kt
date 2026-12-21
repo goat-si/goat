@@ -446,7 +446,7 @@ class Beta17GateScriptNestedSubthreadsTest {
         val childGroup = partition.entries
             .filterIsInstance<ThreadListV2Entry.LaunchGroupRow>()
             .single { it.parentKey == "peer-node:peer-node::thr_child" }
-        assertTrue("Remote depth-1 group must show combined total 4 from launch_pages", childGroup.label.startsWith("4 launched"))
+        assertTrue("Remote depth-1 group must show combined total 4 from launch_pages", childGroup.label.startsWith("4 subthreads"))
         val moreRow = partition.entries
             .filterIsInstance<ThreadListV2Entry.LaunchMoreRow>()
             .single { it.parentKey == "peer-node:peer-node::thr_child" }

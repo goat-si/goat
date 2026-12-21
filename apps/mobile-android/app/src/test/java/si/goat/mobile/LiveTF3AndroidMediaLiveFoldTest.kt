@@ -670,9 +670,12 @@ class LiveTF3AndroidMediaLiveFoldTest {
         assertEquals(listOf("env-mac-1::thr-parent"), visibleThreadRows.map { it.thread.id })
         val groupRow = collapsedRows.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
         assertFalse(groupRow.expanded)
+        assertEquals(3, groupRow.kindCounts.totalCount)
         assertTrue(
-            "Launch group label should reflect rollup total=3 and running=1; actual='${groupRow.label}'",
-            groupRow.label.contains("3") && groupRow.label.contains("1 working"),
+            "Launch group label should reflect rollup breakdown (subthread + subagent) and running=1; actual='${groupRow.label}'",
+            groupRow.label.contains("subthread") &&
+                groupRow.label.contains("subagent") &&
+                groupRow.label.contains("1 working"),
         )
 
         // Expand launch group: both children appear at depth 1
@@ -799,7 +802,7 @@ class LiveTF3AndroidMediaLiveFoldTest {
         runCurrent()
 
         val group = vm.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("5 launched · 2 working", group.label)
+        assertEquals("5 subthreads · 2 working", group.label)
     }
 
     // ---- Perf & Crash Guard Addendum: 120Hz Markdown Memoization + 10+ Older History Pages ----

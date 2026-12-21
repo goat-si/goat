@@ -1,9 +1,13 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.features.threads.LaunchGroupKindCounts
 import si.goat.mobile.features.threads.PendingThreadDraft
+import si.goat.mobile.features.threads.ThreadChildKind
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadProjectLabel
+import si.goat.mobile.features.threads.formatLaunchGroupSummary
+import si.goat.mobile.features.threads.resolveThreadChildKind
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 
@@ -464,19 +468,35 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         } else {
             loadedStates
         }).take(8)
+        var loadedSubagentCount = 0
+        var loadedSubthreadCount = 0
+        for (child in children) {
+            when (resolveThreadChildKind(child, metaMap[child.id], depth = depth + 1)) {
+                ThreadChildKind.SUBAGENT -> loadedSubagentCount++
+                else -> loadedSubthreadCount++
+            }
+        }
+        val unloadedChildren = (totalCount - children.size).coerceAtLeast(0)
+        val unloadedAreSubagents = unloadedChildren > 0 &&
+            loadedSubagentCount > 0 &&
+            loadedSubthreadCount == 0 &&
+            input.launchPages.totalFor(thread) == null
+        val kindCounts = LaunchGroupKindCounts(
+            totalCount = totalCount,
+            subthreadCount = loadedSubthreadCount + if (unloadedAreSubagents) 0 else unloadedChildren,
+            subagentCount = loadedSubagentCount + if (unloadedAreSubagents) unloadedChildren else 0,
+            attentionCount = maxOf(loadedAttentionCount, thread.childrenNeedsYou),
+            workingCount = maxOf(loadedWorkingCount, thread.childrenRunning),
+        )
         entries += ThreadListV2Entry.LaunchGroupRow(
             parentKey = parentKey,
             depth = depth,
-            label = formatLaunchGroupLabel(
-                totalCount = totalCount,
-                states = loadedStates,
-                extraAttention = thread.childrenNeedsYou,
-                extraWorking = thread.childrenRunning,
-            ),
+            label = formatLaunchGroupSummary(kindCounts),
             states = states,
             expanded = expanded,
             disabled = !input.shelfPreferencesLoaded,
             loaded = children.size,
+            kindCounts = kindCounts,
         )
         if (!expanded) return
         val limit = launchGroupLimitFor(thread, parentKey, input.launchGroupLimits)
@@ -765,5 +785,6 @@ private fun buildThreadRowEntry(
         isSettled = isThreadSettled(thread, meta),
         canMoveUp = canMoveUp,
         canMoveDown = canMoveDown,
+        childKind = resolveThreadChildKind(thread, meta, depth),
     )
 }

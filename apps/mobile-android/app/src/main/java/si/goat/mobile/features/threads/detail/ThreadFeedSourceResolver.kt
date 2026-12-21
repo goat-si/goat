@@ -97,6 +97,8 @@ object ThreadFeedSourceResolver {
                         providerId = sub.providerId, modelLabel = sub.modelLabel,
                         detail = sub.detail, startedAt = sub.startedAtEpochMs,
                         completedAt = sub.completedAtEpochMs,
+                        isProviderNative = sub.isProviderNative,
+                        remoteHost = sub.remoteHost,
                     ),
                 )))
             }
@@ -114,6 +116,7 @@ object ThreadFeedSourceResolver {
                     call.itemType == "file_change" -> ThreadFeedItemKind.FILE_CHANGE
                     call.itemType == "file_search" || call.toolName == "file_search" -> ThreadFeedItemKind.FILE_SEARCH
                     call.itemType == "web_search" || call.toolName == "web_search" -> ThreadFeedItemKind.WEB_SEARCH
+                    call.itemType == "thread_created" -> ThreadFeedItemKind.THREAD_CREATED
                     else -> ThreadFeedItemKind.DYNAMIC_TOOL
                 }
                 val action = when (kind) {
@@ -121,6 +124,7 @@ object ThreadFeedSourceResolver {
                     ThreadFeedItemKind.FILE_CHANGE -> ThreadFeedToolAction.EDIT
                     ThreadFeedItemKind.FILE_SEARCH -> ThreadFeedToolAction.CODE_SEARCH
                     ThreadFeedItemKind.WEB_SEARCH -> ThreadFeedToolAction.SEARCH
+                    ThreadFeedItemKind.THREAD_CREATED -> ThreadFeedToolAction.THREAD_CREATE
                     else -> ThreadFeedToolAction.OTHER
                 }
                 val detail = listOfNotNull(
@@ -145,6 +149,7 @@ object ThreadFeedSourceResolver {
                     isUsageLimit = call.isUsageLimit,
                     inlineAppItemId = item.id.takeIf { item.hasInlineApp },
                     inlineAppRevision = item.revision,
+                    threadCardTargets = item.threadCardTargets,
                 )))
             }
             if (item.diff != null || item.kind == ThreadMessageKind.DIFF) {

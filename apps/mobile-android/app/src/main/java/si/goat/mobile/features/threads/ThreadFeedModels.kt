@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads
 
+import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
+
 /** Feed item kinds from RN `apps/mobile/src/lib/threadActivity.ts:331-343`. */
 enum class ThreadFeedItemKind {
     REASONING, COMMAND_EXECUTION, FILE_CHANGE, FILE_SEARCH, WEB_SEARCH, DYNAMIC_TOOL,
@@ -41,6 +43,8 @@ data class ThreadFeedSubagent(
     val detail: String? = null,
     val startedAt: Long? = null,
     val completedAt: Long? = null,
+    val isProviderNative: Boolean = false,
+    val remoteHost: String? = null,
 )
 
 /** Projected work item; RN `apps/mobile/src/lib/threadActivity.ts:568-602`. */
@@ -74,6 +78,7 @@ data class ThreadFeedActivity(
     val delegatedChildId: String? = null,
     val notifiedChildThreadId: String? = null,
     val commandActions: List<ThreadFeedCommandAction> = emptyList(),
+    val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
 ) {
     val isSevereProviderError get() = kind == ThreadFeedItemKind.ERROR && lifecycle == ThreadFeedLifecycle.FAILED
     val isProminent get() = isProminentItem || isSevereProviderError

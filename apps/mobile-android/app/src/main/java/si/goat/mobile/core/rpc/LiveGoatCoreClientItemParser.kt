@@ -22,6 +22,7 @@ import si.goat.mobile.features.threads.detail.ThreadGateScriptMatcher
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
+import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.matchesInlineApp
@@ -388,6 +389,7 @@ internal object LiveGoatCoreClientItemParser {
             ),
             runId = runId,
             createdAtEpochMs = tsMs,
+            threadCardTargets = parseTurnThreadCardTargets(item, bodyType),
         )
     }
 
@@ -433,7 +435,12 @@ internal object LiveGoatCoreClientItemParser {
         val detail = item.optNonNullString("result").trim()
             .ifEmpty { item.optNonNullString("progress").trim() }
             .ifEmpty { null }
+        val remoteObj = item.optJSONObject("remote")
         val childThreadId = item.optNonNullString("childThreadId").trim().ifEmpty { null }
+            ?: remoteObj?.optNonNullString("threadId")?.trim()?.ifEmpty { null }
+        val isProviderNative = item.optNonNullString("origin").trim().equals("provider_native", ignoreCase = true)
+        val remoteHost = remoteObj?.optNonNullString("host")?.trim()?.ifEmpty { null }
+        val workflow = item.optJSONObject("workflow")?.optNonNullString("name")?.trim()?.ifEmpty { null }
         return ThreadFeedItem(
             id = id,
             kind = ThreadMessageKind.SUBAGENT,
@@ -441,16 +448,11 @@ internal object LiveGoatCoreClientItemParser {
             body = "",
             timestampLabel = timestampLabel,
             subagent = SubagentCallPayload(
-                subagentId = subagentId,
-                title = title,
-                status = status,
-                providerId = provider,
-                modelLabel = modelLabel,
-                detail = detail,
-                durationLabel = computedDuration,
-                startedAtEpochMs = startedMs,
-                completedAtEpochMs = completedMs,
-                childThreadId = childThreadId,
+                subagentId = subagentId, title = title, status = status, providerId = provider,
+                modelLabel = modelLabel, detail = detail, durationLabel = computedDuration,
+                startedAtEpochMs = startedMs, completedAtEpochMs = completedMs,
+                childThreadId = childThreadId, isProviderNative = isProviderNative,
+                remoteHost = remoteHost, workflow = workflow,
             ),
             runId = runId,
             createdAtEpochMs = tsMs,

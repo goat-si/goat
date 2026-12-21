@@ -34,11 +34,20 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.SubagentRunStatus
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
+import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.agents.SubagentEntry
+import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.agents.SubagentStatus
 import si.goat.mobile.features.threads.agents.ThreadAgentsSheetContent
+import si.goat.mobile.features.threads.agents.canStopAgentSheetEntry
+import si.goat.mobile.features.threads.agents.deriveAgentsCapsulePill
+import si.goat.mobile.features.threads.agents.projectThreadAgentsSheetSections
 import si.goat.mobile.features.devtools.diff.DiffViewerScreen
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
@@ -91,6 +100,35 @@ internal fun GoatDestinationRegistry.registerThreadSheetDestinations(coreClient:
 }
 
 /**
+ * Collects a `distinctUntilChanged` floating capsule [SubagentPillSegment] aligned 1:1 with
+ * [ThreadAgentsSheet] so streaming workspace updates never recompose `ThreadFeedPane` unless
+ * the capsule label/count actually changes.
+ */
+@Composable
+internal fun rememberEffectiveAgentsCapsulePill(
+    ref: GoatThreadRef,
+    coreClient: GoatCoreClient,
+    fallbackPill: SubagentPillSegment?,
+): SubagentPillSegment? {
+    val pillFlow = remember(coreClient, ref, fallbackPill) {
+        val threadKey = coreClient.threadKey(ref.environmentId, ref.threadId)
+        val metadataFlow = (coreClient as? ThreadsListClient)?.threadsListMetadata
+            ?: MutableStateFlow<Map<String, ThreadListItemMetadata>>(emptyMap())
+        combine(
+            coreClient.observeThread(threadKey),
+            coreClient.workspace,
+            metadataFlow,
+        ) { snapshot, workspace, metadata ->
+            deriveAgentsCapsulePill(
+                sections = projectThreadAgentsSheetSections(ref, snapshot, workspace, metadata),
+                fallbackPill = fallbackPill,
+            )
+        }.distinctUntilChanged()
+    }
+    return pillFlow.collectAsStateWithLifecycle(initialValue = fallbackPill).value
+}
+
+/**
  * Registers `GoatRouteName.ThreadAgents` backed by [GoatCoreClient.observeThread] and
  * [GoatCoreClient.stopThreadRun], scoped strictly to the composable lifecycle (zero leaked
  * background scopes or collectors across recompositions).
@@ -104,37 +142,22 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
             coreClient.threadKey(agentsRoute.ref.environmentId, agentsRoute.ref.threadId)
         }
         val thread by coreClient.observeThread(key).collectAsStateWithLifecycle()
-        val subagents = remember(thread) {
-            thread?.items.orEmpty().mapNotNull { item ->
-                val sub = item.subagent ?: return@mapNotNull null
-                val status = when (sub.status) {
-                    SubagentRunStatus.PENDING -> SubagentStatus.PENDING
-                    SubagentRunStatus.RUNNING -> SubagentStatus.RUNNING
-                    SubagentRunStatus.WAITING -> SubagentStatus.WAITING
-                    SubagentRunStatus.IDLE -> SubagentStatus.IDLE
-                    SubagentRunStatus.COMPLETED -> SubagentStatus.COMPLETED
-                    SubagentRunStatus.FAILED -> SubagentStatus.FAILED
-                    SubagentRunStatus.CANCELLED -> SubagentStatus.CANCELLED
-                    SubagentRunStatus.INTERRUPTED -> SubagentStatus.INTERRUPTED
-                }
-                val ts = sub.startedAtEpochMs ?: item.createdAtEpochMs ?: 0L
-                SubagentEntry(
-                    id = sub.subagentId,
-                    label = sub.title,
-                    runId = item.runId,
-                    status = status,
-                    startedAtMs = sub.startedAtEpochMs ?: item.createdAtEpochMs,
-                    updatedAtMs = ts,
-                    childThreadId = sub.childThreadId,
-                    completedAtMs = sub.completedAtEpochMs,
-                    providerName = sub.providerId,
-                    modelLabel = sub.modelLabel,
-                    detail = sub.detail,
-                )
-            }
+        val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+        val metadataFlow = remember(coreClient) {
+            (coreClient as? ThreadsListClient)?.threadsListMetadata
+                ?: MutableStateFlow<Map<String, ThreadListItemMetadata>>(emptyMap())
+        }
+        val metadata by metadataFlow.collectAsStateWithLifecycle()
+        val sections = remember(agentsRoute.ref, thread, workspace, metadata) {
+            projectThreadAgentsSheetSections(
+                parentRef = agentsRoute.ref,
+                snapshot = thread,
+                workspace = workspace,
+                metadata = metadata,
+            )
         }
         ThreadAgentsSheetContent(
-            subagents = subagents,
+            subagents = sections.allEntries,
             onClose = { navigator.goBack() },
             onOpenChildThread = { childThreadId ->
                 navigator.goBack()
@@ -146,9 +169,21 @@ internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: G
                     ),
                 )
             },
-            onStopSubagent = { entry ->
+            onOpenEntry = { entry ->
                 val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent
-                val targetKey = coreClient.threadKey(agentsRoute.ref.environmentId, childId)
+                val targetEnv = entry.childEnvironmentId?.takeIf { it.isNotBlank() } ?: agentsRoute.ref.environmentId
+                navigator.goBack()
+                navigator.navigate(
+                    GoatRoute.Thread(
+                        GoatThreadTarget.Existing(GoatThreadRef(targetEnv, childId)),
+                    ),
+                )
+            },
+            onStopSubagent = { entry ->
+                if (!canStopAgentSheetEntry(entry)) return@ThreadAgentsSheetContent
+                val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent
+                val targetEnv = entry.childEnvironmentId?.takeIf { it.isNotBlank() } ?: agentsRoute.ref.environmentId
+                val targetKey = coreClient.threadKey(targetEnv, childId)
                 scope.launch { coreClient.stopThreadRun(targetKey) }
             },
         )

@@ -66,6 +66,8 @@ import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.voice.live.ThreadLiveVoiceOverlayCard
 import si.goat.mobile.features.voice.live.rememberLiveVoiceActive
 import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceController
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -289,6 +291,7 @@ fun ThreadDetailScreen(
             workspaceRoot = workspaceRoot,
             boardFlow = wave11f.board,
             workspaceFlow = coreClient.workspace,
+            metadataFlow = (coreClient as? ThreadsListClient)?.threadsListMetadata,
             currentEnvironmentId = environmentId,
             onRetryFileChangeDiff = feedController::retryFileChangeDiff,
         )
@@ -501,6 +504,7 @@ private fun ThreadFeedPane(
     val workspaceOffline by workspaceOfflineFlow.collectAsStateWithLifecycle(
         initialValue = coreClient.workspace.value.isOffline,
     )
+    val effectiveSubagentPill = rememberEffectiveAgentsCapsulePill(ref, coreClient, overlay.subagentPill)
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
     var pendingRevealSubagents by remember(coreClient, ref) { mutableStateOf(false) }
     LaunchedEffect(pendingRevealSubagents, feed.rows) {
@@ -553,7 +557,7 @@ private fun ThreadFeedPane(
     }
     ProvideRichContent(richScope) {
         val chips = visiblePreviewChips(wave11f)
-        val hasFloatingBottomControl = overlay.subagentPill != null || showJumpToBottom || chips.isNotEmpty()
+        val hasFloatingBottomControl = effectiveSubagentPill != null || showJumpToBottom || chips.isNotEmpty()
         Column(modifier = modifier) {
             ThreadWorktreeSetupSlot(feed = feed, controller = feedController, controlCoordinator = controlCoordinator)
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -566,7 +570,7 @@ private fun ThreadFeedPane(
                     actions = feedActions,
                 )
 
-                if (overlay.subagentPill != null || showJumpToBottom) {
+                if (effectiveSubagentPill != null || showJumpToBottom) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -574,7 +578,7 @@ private fun ThreadFeedPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val pill = overlay.subagentPill
+                        val pill = effectiveSubagentPill
                         if (pill != null) {
                             SubagentFloatingCapsule(
                                 pill = pill,
@@ -590,20 +594,24 @@ private fun ThreadFeedPane(
                                     null
                                 },
                                 onOpenAgents = {
-                                    viewModel.revealLatestSubagents()
-                                    val immediateIdx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
-                                    if (immediateIdx >= 0) {
-                                        uiScope.launch { listState.animateScrollToItem(immediateIdx) }
+                                    if (navigator.canOpen(GoatRouteName.ThreadAgents)) {
+                                        navigator.navigate(GoatRoute.ThreadAgents(ref))
                                     } else {
-                                        val latestSubagentRunId = viewModel.uiState.value.items
-                                            .firstOrNull { it.subagent != null }?.runId
-                                        val foldToExpand = feed.rows.asReversed()
-                                            .filterIsInstance<ThreadFeedRow.RunFold>()
-                                            .firstOrNull { !it.expanded && (latestSubagentRunId == null || it.fold.runId == latestSubagentRunId) }
-                                            ?: feed.rows.asReversed().filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull { !it.expanded }
-                                        if (foldToExpand != null) {
-                                            pendingRevealSubagents = true
-                                            feedController.toggleRunFold(foldToExpand.fold.runId)
+                                        viewModel.revealLatestSubagents()
+                                        val immediateIdx = feed.rows.asReversed().indexOfFirst { it is ThreadFeedRow.Subagents }
+                                        if (immediateIdx >= 0) {
+                                            uiScope.launch { listState.animateScrollToItem(immediateIdx) }
+                                        } else {
+                                            val latestSubagentRunId = viewModel.uiState.value.items
+                                                .firstOrNull { it.subagent != null }?.runId
+                                            val foldToExpand = feed.rows.asReversed()
+                                                .filterIsInstance<ThreadFeedRow.RunFold>()
+                                                .firstOrNull { !it.expanded && (latestSubagentRunId == null || it.fold.runId == latestSubagentRunId) }
+                                                ?: feed.rows.asReversed().filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull { !it.expanded }
+                                            if (foldToExpand != null) {
+                                                pendingRevealSubagents = true
+                                                feedController.toggleRunFold(foldToExpand.fold.runId)
+                                            }
                                         }
                                     }
                                 },
