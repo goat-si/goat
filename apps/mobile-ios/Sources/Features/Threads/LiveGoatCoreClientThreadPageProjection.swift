@@ -1,7 +1,12 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Thread page (`HostFrame::Page` `lines: Vec<LogLine>`) projection for `LiveGoatCoreClient`.
-/// Enforces Pass 9 (`L9-02/04/05/06/09/10`), `#6650` (`Date?` + empty `timestampLabel`), and Round-3 E2E parity.
+/// Delegates canonical line classification, ordering, suppression, run lifecycle, and request
+/// reconciliation to Rust `R-17C` `wire_project_thread_page_json` on iOS (`canImport(GoatClientCore)`),
+/// with logged fallback on unexpected FFI errors so a thread is never silently blanked.
 extension LiveGoatCoreClientProjections {
     static func projectThreadPage(
         json: String?,
@@ -11,16 +16,25 @@ extension LiveGoatCoreClientProjections {
         let root = parseJSONObject(json)
         let pageObj = (root?["page"] as? [String: Any]) ?? root
         let inheritedEntries = extractInheritedHistoryLines(from: pageObj, root: root)
-        let unsortedEntries = (pageObj?["lines"] as? [[String: Any]])
-            ?? (pageObj?["items"] as? [[String: Any]])
-            ?? (pageObj?["messages"] as? [[String: Any]])
-            ?? []
-        return projectThreadPage(
-            lines: unsortedEntries,
-            inheritedLines: inheritedEntries,
-            activeMarkdownOverride: activeMarkdownOverride,
-            includeWorkItemsAsMessages: includeWorkItemsAsMessages
-        )
+        let unsortedEntries = (pageObj?["lines"] as? [[String: Any]]) ?? (pageObj?["items"] as? [[String: Any]]) ?? (pageObj?["messages"] as? [[String: Any]]) ?? []
+        #if canImport(GoatClientCore)
+        if let json, root != nil {
+            let ownSorted = sortedEntriesBySeqAscending(unsortedEntries)
+            if let projected = projectThreadPageViaRust(
+                rawPageJSON: json, ownSortedEntries: ownSorted, inheritedEntries: inheritedEntries,
+                activeMarkdownOverride: activeMarkdownOverride, includeWorkItemsAsMessages: includeWorkItemsAsMessages
+            ) {
+                return projected
+            }
+            return projectThreadPageLocal(
+                ownSortedEntries: ownSorted, inheritedEntries: inheritedEntries,
+                activeMarkdownOverride: activeMarkdownOverride, includeWorkItemsAsMessages: includeWorkItemsAsMessages
+            )
+        }
+        return ([], 0, false, false)
+        #else
+        return projectThreadPage(lines: unsortedEntries, inheritedLines: inheritedEntries, activeMarkdownOverride: activeMarkdownOverride, includeWorkItemsAsMessages: includeWorkItemsAsMessages)
+        #endif
     }
 
     static func projectThreadPage(
@@ -30,517 +44,441 @@ extension LiveGoatCoreClientProjections {
         includeWorkItemsAsMessages: Bool = false
     ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool) {
         let ownSortedEntries = sortedEntriesBySeqAscending(unsortedEntries)
-        let rawEntries = inheritedEntries + ownSortedEntries
+        #if canImport(GoatClientCore)
+        var synthPage: [String: Any] = ["lines": ownSortedEntries]
+        if !inheritedEntries.isEmpty { synthPage["inheritedHistory"] = ["status": "resolved", "segments": [["lines": inheritedEntries]]] }
+        if JSONSerialization.isValidJSONObject(synthPage),
+           let data = try? JSONSerialization.data(withJSONObject: synthPage),
+           let rawJSON = String(data: data, encoding: .utf8),
+           let projected = projectThreadPageViaRust(
+               rawPageJSON: rawJSON, ownSortedEntries: ownSortedEntries, inheritedEntries: inheritedEntries,
+               activeMarkdownOverride: activeMarkdownOverride, includeWorkItemsAsMessages: includeWorkItemsAsMessages
+           ) {
+            return projected
+        }
+        #endif
+        return projectThreadPageLocal(
+            ownSortedEntries: ownSortedEntries, inheritedEntries: inheritedEntries,
+            activeMarkdownOverride: activeMarkdownOverride, includeWorkItemsAsMessages: includeWorkItemsAsMessages
+        )
+    }
 
-        var maxSeq: UInt64 = 0
-        for entry in ownSortedEntries {
-            if let seq = uint64Value(entry["seq"]), seq > maxSeq { maxSeq = seq }
+    #if canImport(GoatClientCore)
+    private struct ScopedSeqKey: Hashable { let fromInherited: Bool; let seq: UInt64 }
+
+    private static func projectThreadPageViaRust(
+        rawPageJSON: String, ownSortedEntries: [[String: Any]], inheritedEntries: [[String: Any]],
+        activeMarkdownOverride: String?, includeWorkItemsAsMessages: Bool
+    ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool)? {
+        let projectedJSON: String?
+        do {
+            projectedJSON = try MobileWireFeedBridge.projectThreadPageJSON(
+                rawPageJSON: rawPageJSON, activeMarkdownOverride: activeMarkdownOverride, includeWorkItems: includeWorkItemsAsMessages
+            )
+        } catch {
+            GoatCoreLog.warning("wireProjectThreadPageJson failed; falling back to local projector: \(error)")
+            return nil
         }
-        var hostRequestIDByScopedItem: [String: String] = [:]
-        var hostRequestIDByRunlessItem: [String: String] = [:]
-        var finishedRunIDs: Set<String> = []
-        let completedAssistantTextsByRun = collectCompletedAssistantTextsByRun(from: rawEntries)
+        guard let projectedJSON, let root = parseJSONObject(projectedJSON), let rustItems = root["items"] as? [[String: Any]] else {
+            return nil
+        }
+
+        let rawEntries = inheritedEntries + ownSortedEntries
+        let inheritedCount = inheritedEntries.count
         let inputAttributionByID = collectInputAttributions(from: rawEntries)
-        let inputAttachmentsByID = collectInputAttachments(from: rawEntries)
         let contextRecordsByInputID = collectContextRecordsByInputID(from: rawEntries)
-        func recordHostRequestItemMapping(from req: [String: Any]) {
-            guard let reqID = (req["requestId"] as? String), !reqID.isEmpty else { return }
-            let rawItem = req["item"] as? [String: Any]
-            let itemID = (req["itemId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                ?? (rawItem?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            guard let itemID else { return }
-            let runID = (req["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            hostRequestIDByScopedItem["\(runID ?? "")\u{0000}\(itemID)"] = reqID
-            if runID == nil { hostRequestIDByRunlessItem[itemID] = reqID }
-        }
+        let (scopedReq, runlessReq) = buildHostRequestItemMaps(rawEntries: rawEntries, inheritedCount: inheritedCount)
+
+        // Key raw entries by (fromInherited, seq), by entry/item IDs, and by resolved host requestId
+        // so inherited/own seq=1 collisions, unsequenced lines, and merged request cards never drop.
+        var rawByScopedSeq: [ScopedSeqKey: [String: Any]] = [:]
+        var rawByID: [String: [String: Any]] = [:]
+        var rawRequestsByID: [String: [(entry: [String: Any], typeTag: String)]] = [:]
         for (idx, entry) in rawEntries.enumerated() {
-            let tag = (entry["type"] as? String ?? "").lowercased()
-            if tag == "run.finished",
-               let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
-                finishedRunIDs.insert(rid)
+            let fromInherited = idx < inheritedCount
+            if let seq = uint64Value(entry["seq"]) { rawByScopedSeq[ScopedSeqKey(fromInherited: fromInherited, seq: seq)] = entry }
+            let tag = ((entry["type"] as? String) ?? "").lowercased()
+            let nested = entry["item"] as? [String: Any]
+            for key in [entry["id"], entry["inputId"], entry["messageId"], entry["requestId"], nested?["id"], nested?["messageId"], nested?["requestId"]] {
+                if let k = (key as? String)?.pageTrimmedNonEmpty { rawByID[k] = entry }
             }
-            if tag == "request.opened" || tag == "request_opened" {
-                recordHostRequestItemMapping(from: entry)
-            } else if idx >= inheritedEntries.count,
-                      tag == "checkpoint",
-                      let fold = entry["fold"] as? [String: Any],
-                      let openReqs = fold["openRequests"] as? [[String: Any]] {
-                for req in openReqs {
-                    recordHostRequestItemMapping(from: req)
+            if tag == "request.opened" || tag == "request_opened", let rid = (entry["requestId"] as? String)?.pageTrimmedNonEmpty ?? (entry["id"] as? String)?.pageTrimmedNonEmpty {
+                rawRequestsByID[rid, default: []].append((entry, "request.opened"))
+            } else if tag == "item.completed", let nested {
+                let body = ((nested["type"] as? String) ?? "").lowercased()
+                if body == "approval_request" || body == "user_input_request" {
+                    let itemID = (nested["id"] as? String) ?? uint64Value(entry["seq"]).map { "seq-\($0)" } ?? "item-\(idx)"
+                    let runID = (entry["runId"] as? String)?.pageTrimmedNonEmpty ?? (nested["runId"] as? String)?.pageTrimmedNonEmpty
+                    let reqID = scopedReq["\(runID ?? "")\u{0000}\(itemID)"] ?? (runID == nil ? runlessReq[itemID] : nil) ?? (nested["requestId"] as? String) ?? itemID
+                    var enriched = nested
+                    enriched["requestId"] = reqID
+                    rawRequestsByID[reqID, default: []].append((enriched, body))
                 }
             }
         }
-
-        let (coveredInputIDs, suppressedInputIDs) = collectCoveredAndSuppressedInputIDs(from: rawEntries)
 
         var messages: [ThreadMessageItem] = []
-        messages.reserveCapacity(rawEntries.count)
-        var activeRunID: String?
-        var sawRunLifecycle = false
-        let inheritedCount = inheritedEntries.count
+        messages.reserveCapacity(rustItems.count)
+        var deferredStreamingTail: ThreadMessageItem?
 
-        let lastOwnCheckpointIndex: Int? = ownSortedEntries.lastIndex(where: {
-            (($0["type"] as? String) ?? "").lowercased() == "checkpoint"
-        }).map { inheritedCount + $0 }
+        for item in rustItems {
+            let id = (item["id"] as? String) ?? "", kind = (item["eventKind"] as? String) ?? ""
+            let roleStr = ((item["role"] as? String) ?? "").lowercased(), text = (item["text"] as? String) ?? ""
+            let fromInherited = (item["fromInheritedHistory"] as? Bool) ?? false
+            let tsDate = uint64Value(item["timestampMs"]).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
+            let rawEntry = uint64Value(item["seq"]).flatMap { rawByScopedSeq[ScopedSeqKey(fromInherited: fromInherited, seq: $0)] } ?? rawByID[id]
+            let itemSource = (rawEntry?["item"] as? [String: Any]) ?? rawEntry
 
-        for (index, entry) in rawEntries.enumerated() {
-            // Reset run tracking at the boundary from pre-fork inherited history to the child's own log
-            // so a mid-run fork window never leaves `hasOpenRun == true` on an idle child thread.
-            if index == inheritedCount && inheritedCount > 0 {
-                activeRunID = nil
-                sawRunLifecycle = false
-            }
-            let typeTag = (entry["type"] as? String ?? entry["role"] as? String ?? "").lowercased()
-            if typeTag == "run.started", let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
-                sawRunLifecycle = true
-                activeRunID = rid
-            } else if typeTag == "run.finished" {
-                sawRunLifecycle = true
-                let finishedID = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                if finishedID == nil || activeRunID == nil || activeRunID == finishedID {
-                    activeRunID = nil
-                }
-            }
-            if typeTag == "checkpoint" {
-                // Only hydrate the latest own checkpoint's open requests so neither pre-fork parent checkpoints
-                // nor superseded earlier checkpoints resurrect already-closed pending cards.
-                if index >= inheritedCount, index == lastOwnCheckpointIndex {
-                    hydrateCheckpointOpenRequests(entry, into: &messages)
-                }
+            if kind == "streaming_tail" {
+                deferredStreamingTail = ThreadMessageItem(id: id.isEmpty ? "streaming-tail" : id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "", isStreaming: true, localTime: .now)
                 continue
             }
-            if typeTag == "request.resolved" || typeTag == "request_resolved" {
-                applyRequestResolution(entry, into: &messages)
-                continue
-            }
-            if ignoredLogLineTypes.contains(typeTag) { continue }
-            if typeTag == "input.accepted" {
-                let inputID = (entry["inputId"] as? String) ?? (entry["id"] as? String)
-                if let inputID, coveredInputIDs.contains(inputID) || suppressedInputIDs.contains(inputID) {
-                    continue
+            if kind == "request_opened" || kind == "item_completed:approval_request" || kind == "item_completed:user_input_request" {
+                if (item["isNoticeOnly"] as? Bool) == true { continue }
+                let hostReqID = (item["hostRequestId"] as? String)?.pageTrimmedNonEmpty
+                let candidates = hostReqID.flatMap { rawRequestsByID[$0] } ?? []
+                if !candidates.isEmpty {
+                    for cand in candidates {
+                        if let a = parseInlineApproval(cand.entry, typeTag: cand.typeTag) { attachInlineApproval(a, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
+                        if let q = parseAskRequest(cand.entry, typeTag: cand.typeTag) { attachAskRequest(q, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
+                    }
+                } else if let hostReqID {
+                    var synthetic = itemSource ?? item
+                    if synthetic["requestId"] == nil { synthetic["requestId"] = hostReqID }
+                    let tag = kind == "request_opened" ? "request.opened" : kind
+                    if let a = parseInlineApproval(synthetic, typeTag: tag) { attachInlineApproval(a, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
+                    if let q = parseAskRequest(synthetic, typeTag: tag) { attachAskRequest(q, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
                 }
-            }
-
-            let (entryCreatedAt, entryUpdatedAt) = parseDates(entry)
-            if typeTag == "item.completed", let nested = entry["item"] as? [String: Any] {
-                let runID = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                    ?? (nested["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                    ?? activeRunID
-                projectCompletedTurnItem(
-                    nested,
-                    seq: uint64Value(entry["seq"]),
-                    index: index,
-                    runID: runID,
-                    finishedRunIDs: finishedRunIDs,
-                    inputAttributionByID: inputAttributionByID,
-                    inputAttachmentsByID: inputAttachmentsByID,
-                    contextRecordsByInputID: contextRecordsByInputID,
-                    createdAt: parseDates(nested).createdAt ?? entryCreatedAt,
-                    updatedAt: parseDates(nested).updatedAt ?? entryUpdatedAt,
-                    hostRequestIDByScopedItem: hostRequestIDByScopedItem,
-                    hostRequestIDByRunlessItem: hostRequestIDByRunlessItem,
-                    includeWorkItemsAsMessages: includeWorkItemsAsMessages,
-                    into: &messages
-                )
+                if let res = item["resolution"] as? [String: Any], (item["resolved"] as? Bool) == true { applyRequestResolution(res, into: &messages) }
                 continue
             }
-
-            if typeTag == "user.notified" {
-                let runID = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                if let projectedNotification = projectUserNotifiedEntry(
-                    entry,
-                    index: index,
-                    runID: runID,
-                    createdAt: entryCreatedAt,
-                    updatedAt: entryUpdatedAt,
-                    completedAssistantTextsByRun: completedAssistantTextsByRun
-                ) {
-                    messages.append(projectedNotification)
-                }
+            if kind == "item_completed:proposed_plan" {
+                if !text.isEmpty { messages.append(ThreadMessageItem(id: id, role: .assistant, authorLabel: "Plan", body: text, timestampLabel: "", isStreaming: false, createdAt: tsDate, updatedAt: tsDate, proposedPlan: ThreadProposedPlanCard(planID: id, markdown: text, status: .pending))) }
                 continue
             }
-
-            if typeTag == "request.opened" || typeTag == "request_opened" {
-                if let approval = parseInlineApproval(entry, typeTag: typeTag) {
-                    attachInlineApproval(approval, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
-                }
-                if let ask = parseAskRequest(entry, typeTag: typeTag) {
-                    attachAskRequest(ask, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
-                }
-                if let secret = parseSecretRequestCard(entry, typeTag: typeTag) {
-                    attachSecretRequest(secret, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
-                }
-                if let handoff = parseHumanHandoffCard(entry, typeTag: typeTag) {
-                    attachHumanHandoff(handoff, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
-                }
+            if kind == "item_completed:command_execution" {
+                guard includeWorkItemsAsMessages else { continue }
+                let cmd = (itemSource?["input"] as? String) ?? text, out = (itemSource?["output"] as? String) ?? ""
+                messages.append(ThreadMessageItem(id: id, role: .tool, authorLabel: "Command", body: out.isEmpty ? cmd : "\(cmd)\n\(out)", timestampLabel: "", isStreaming: false, createdAt: tsDate, updatedAt: tsDate))
                 continue
             }
+            if kind.hasPrefix("item_completed:") && kind != "item_completed:user_message" && kind != "item_completed:assistant_message" { continue }
 
-            let isInputType = (typeTag == "input.accepted" || typeTag == "user_message" || typeTag == "user")
-            let id: String
-            if typeTag == "input.accepted" {
-                id = (entry["inputId"] as? String)
-                    ?? (entry["id"] as? String)
-                    ?? uint64Value(entry["seq"]).map { "seq-\($0)" }
-                    ?? "msg-\(index)"
-            } else if typeTag == "user_message" {
-                id = (entry["messageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                    ?? (entry["id"] as? String)
-                    ?? uint64Value(entry["seq"]).map { "seq-\($0)" }
-                    ?? "msg-\(index)"
-            } else {
-                id = (entry["id"] as? String)
-                    ?? (entry["inputId"] as? String)
-                    ?? (entry["itemId"] as? String)
-                    ?? (entry["requestId"] as? String)
-                    ?? uint64Value(entry["seq"]).map { "seq-\($0)" }
-                    ?? "msg-\(index)"
+            var role: ThreadMessageRole = roleStr == "human" ? .user : (roleStr == "assistant" ? .assistant : (roleStr == "tool" ? .tool : .system))
+            var attr: ThreadInputAttribution? = role == .user ? .human : (roleStr == "agent" ? .agent : nil)
+            var taskID: String?
+            if ["input_accepted", "item_completed:user_message", "legacy:user", "legacy:user_message", "legacy:human"].contains(kind), let src = itemSource {
+                let res = resolveInputAttribution(entry: src, inherited: inputAttributionByID[id])
+                role = res.role; attr = res.attribution; taskID = res.scheduledTaskId
             }
-            let rawEntryID = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            let inherited = isInputType ? (inputAttributionByID[id] ?? rawEntryID.flatMap { inputAttributionByID[$0] }) : nil
-            let resolvedInput = isInputType ? resolveInputAttribution(entry: entry, inherited: inherited) : nil
-            guard let mappedRole = resolvedInput?.role ?? mapKnownMessageRole(typeTag: typeTag, entry: entry, inheritedAttribution: inherited) else {
-                continue
-            }
-            let text = extractLineBody(entry)
-            let role = mappedRole
-            let author = (entry["author"] as? String)
-                ?? (resolvedInput?.attribution == .automation
-                    ? "Automation"
-                    : (role == .user ? "You" : (role == .assistant ? "GOAT" : (role == .tool ? "Tool" : "System"))))
-
-            let inlineApproval = parseInlineApproval(entry, typeTag: typeTag)
-            let askRequest = parseAskRequest(entry, typeTag: typeTag)
-            let attachments = decodeMessageAttachments(entry["attachments"])
-            if text.isEmpty && attachments.isEmpty && inlineApproval == nil && askRequest == nil { continue }
-
-            if let inlineApproval, text.isEmpty, attachments.isEmpty {
-                attachInlineApproval(inlineApproval, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
-                continue
-            }
-            if let askRequest, text.isEmpty, attachments.isEmpty {
-                attachAskRequest(askRequest, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
-                continue
-            }
-
+            let defaultAuthor: String = attr == .automation ? "Automation"
+                : (role == .user ? "You" : (role == .assistant ? "GOAT" : (role == .tool ? "Tool" : "System")))
+            let author = (rawEntry?["author"] as? String) ?? defaultAuthor
+            let inlineIDs = inlineAttachmentIDs(
+                text: text,
+                context: itemSource?["context"] ?? rawEntry?["context"],
+                contextRecords: itemSource?["contextRecords"] ?? rawEntry?["contextRecords"] ?? contextRecordsByInputID[id]
+            )
+            let resolvedID = (kind == "user_notified" && (rawEntry?["id"] as? String)?.pageTrimmedNonEmpty == nil)
+                ? (uint64Value(item["seq"]).map { "user-notified-\($0)" } ?? id)
+                : id
             messages.append(ThreadMessageItem(
-                id: id, role: role, authorLabel: author, body: text, timestampLabel: "",
-                isStreaming: (entry["streaming"] as? Bool) ?? (entry["isStreaming"] as? Bool) ?? false,
-                createdAt: entryCreatedAt, updatedAt: entryUpdatedAt ?? entryCreatedAt,
-                inlineApproval: inlineApproval, askRequest: askRequest,
-                attachments: attachments,
-                inlineAttachmentIDs: inlineAttachmentIDs(
-                    text: text,
-                    context: entry["context"],
-                    contextRecords: entry["contextRecords"]
-                ),
-                inputAttribution: resolvedInput?.attribution,
-                scheduledTaskId: resolvedInput?.scheduledTaskId
+                id: resolvedID, role: role, authorLabel: author, body: text, timestampLabel: "",
+                isStreaming: (item["streaming"] as? Bool) ?? false, createdAt: tsDate, updatedAt: tsDate,
+                attachments: decodeMessageAttachments(item["attachments"]), inlineAttachmentIDs: inlineIDs,
+                inputAttribution: attr, scheduledTaskId: taskID
             ))
         }
 
-        if let usageLimit = projectUsageLimitRecovery(from: ownSortedEntries) {
-            attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages)
+        // Hydrate iOS-specific parity cards BEFORE appending `streaming-tail` so cards attach to real messages.
+        let lastOwnCP = ownSortedEntries.lastIndex(where: { (($0["type"] as? String) ?? "").lowercased() == "checkpoint" }).map { inheritedCount + $0 }
+        for (idx, entry) in rawEntries.enumerated() {
+            let tag = ((entry["type"] as? String) ?? "").lowercased(), (cDate, uDate) = parseDates(entry)
+            if tag == "checkpoint", idx >= inheritedCount, idx == lastOwnCP { hydrateCheckpointOpenRequests(entry, into: &messages) }
+            else if tag == "request.opened" || tag == "request_opened" {
+                if let s = parseSecretRequestCard(entry, typeTag: tag) { attachSecretRequest(s, createdAt: cDate, updatedAt: uDate, into: &messages) }
+                if let h = parseHumanHandoffCard(entry, typeTag: tag) { attachHumanHandoff(h, createdAt: cDate, updatedAt: uDate, into: &messages) }
+            } else if tag == "item.completed", let nested = entry["item"] as? [String: Any] {
+                let body = ((nested["type"] as? String) ?? "").lowercased()
+                let itemID = (nested["id"] as? String) ?? uint64Value(entry["seq"]).map { "seq-\($0)" } ?? "item-\(idx)"
+                let rid = (entry["runId"] as? String)?.pageTrimmedNonEmpty ?? (nested["runId"] as? String)?.pageTrimmedNonEmpty
+                let reqID = scopedReq["\(rid ?? "")\u{0000}\(itemID)"] ?? (rid == nil ? runlessReq[itemID] : nil) ?? (nested["requestId"] as? String) ?? itemID
+                let nd = parseDates(nested)
+                if body == "secret_request", let c = parseSecretRequestCard(nested, typeTag: body, resolvedRequestID: reqID) { attachSecretRequest(c, createdAt: nd.createdAt ?? cDate, updatedAt: nd.updatedAt ?? uDate, into: &messages) }
+                else if body == "human_handoff", let c = parseHumanHandoffCard(nested, typeTag: body, resolvedRequestID: reqID) { attachHumanHandoff(c, createdAt: nd.createdAt ?? cDate, updatedAt: nd.updatedAt ?? uDate, into: &messages) }
+            } else if tag == "request.resolved" || tag == "request_resolved" {
+                applyRequestResolution(entry, into: &messages)
+            }
+        }
+        if let usageLimit = projectUsageLimitRecovery(from: ownSortedEntries) { attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages) }
+        if let tail = deferredStreamingTail { messages.append(tail) }
+
+        let cursors = root["cursors"] as? [String: Any], meta = root["metadata"] as? [String: Any]
+        return (
+            messages,
+            uint64Value(cursors?["maxSeq"]) ?? ownSortedEntries.compactMap { uint64Value($0["seq"]) }.max() ?? 0,
+            (meta?["hasOpenRun"] as? Bool) ?? false,
+            (meta?["sawRunLifecycle"] as? Bool) ?? false
+        )
+    }
+    #endif
+
+    // MARK: - Local / SwiftPM Fallback Projector
+
+    private static func projectThreadPageLocal(
+        ownSortedEntries: [[String: Any]], inheritedEntries: [[String: Any]],
+        activeMarkdownOverride: String?, includeWorkItemsAsMessages: Bool
+    ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool) {
+        let rawEntries = inheritedEntries + ownSortedEntries
+        let maxSeq = ownSortedEntries.compactMap { uint64Value($0["seq"]) }.max() ?? 0
+        let inheritedCount = inheritedEntries.count
+        let (scopedReq, runlessReq) = buildHostRequestItemMaps(rawEntries: rawEntries, inheritedCount: inheritedCount)
+        let finishedRuns = Set(rawEntries.compactMap { (($0["type"] as? String) ?? "").lowercased() == "run.finished" ? ($0["runId"] as? String)?.pageTrimmedNonEmpty : nil })
+        let completedByRun = collectCompletedAssistantTextsByRun(from: rawEntries)
+        let inputAttrByID = collectInputAttributions(from: rawEntries)
+        let inputAttsByID = collectInputAttachments(from: rawEntries)
+        let ctxByInputID = collectContextRecordsByInputID(from: rawEntries)
+        let (coveredIDs, suppressedIDs) = collectCoveredAndSuppressedInputIDs(from: rawEntries)
+        let lastOwnCP = ownSortedEntries.lastIndex(where: { (($0["type"] as? String) ?? "").lowercased() == "checkpoint" }).map { inheritedCount + $0 }
+
+        var messages: [ThreadMessageItem] = []
+        messages.reserveCapacity(rawEntries.count)
+        var activeRunID: String?, sawRunLifecycle = false
+
+        for (index, entry) in rawEntries.enumerated() {
+            if index == inheritedCount && inheritedCount > 0 { activeRunID = nil; sawRunLifecycle = false }
+            let tag = ((entry["type"] as? String) ?? (entry["role"] as? String) ?? "").lowercased()
+            if tag == "run.started", let rid = (entry["runId"] as? String)?.pageTrimmedNonEmpty { sawRunLifecycle = true; activeRunID = rid; continue }
+            if tag == "run.finished" {
+                sawRunLifecycle = true
+                let fid = (entry["runId"] as? String)?.pageTrimmedNonEmpty
+                if fid == nil || activeRunID == nil || activeRunID == fid { activeRunID = nil }
+                continue
+            }
+            if tag == "checkpoint" { if index >= inheritedCount, index == lastOwnCP { hydrateCheckpointOpenRequests(entry, into: &messages) }; continue }
+            if tag == "request.resolved" || tag == "request_resolved" { applyRequestResolution(entry, into: &messages); continue }
+            if ignoredLogLineTypes.contains(tag) { continue }
+            if tag == "input.accepted", let iid = (entry["inputId"] as? String) ?? (entry["id"] as? String), coveredIDs.contains(iid) || suppressedIDs.contains(iid) { continue }
+
+            let (cDate, uDate) = parseDates(entry)
+            if tag == "item.completed", let nested = entry["item"] as? [String: Any] {
+                let rid = (entry["runId"] as? String)?.pageTrimmedNonEmpty ?? (nested["runId"] as? String)?.pageTrimmedNonEmpty ?? activeRunID
+                let nd = parseDates(nested)
+                appendCompletedItemLocal(
+                    nested, seq: uint64Value(entry["seq"]), index: index, runID: rid, finishedRuns: finishedRuns,
+                    inputAttrByID: inputAttrByID, inputAttsByID: inputAttsByID, ctxByInputID: ctxByInputID,
+                    createdAt: nd.createdAt ?? cDate, updatedAt: nd.updatedAt ?? uDate,
+                    scopedReq: scopedReq, runlessReq: runlessReq, includeWork: includeWorkItemsAsMessages, into: &messages
+                )
+                continue
+            }
+            if tag == "user.notified" {
+                if let msg = projectUserNotifiedEntry(entry, index: index, runID: (entry["runId"] as? String)?.pageTrimmedNonEmpty, createdAt: cDate, updatedAt: uDate, completedAssistantTextsByRun: completedByRun) { messages.append(msg) }
+                continue
+            }
+            if tag == "request.opened" || tag == "request_opened" {
+                if let a = parseInlineApproval(entry, typeTag: tag) { attachInlineApproval(a, createdAt: cDate, updatedAt: uDate, into: &messages) }
+                if let q = parseAskRequest(entry, typeTag: tag) { attachAskRequest(q, createdAt: cDate, updatedAt: uDate, into: &messages) }
+                if let s = parseSecretRequestCard(entry, typeTag: tag) { attachSecretRequest(s, createdAt: cDate, updatedAt: uDate, into: &messages) }
+                if let h = parseHumanHandoffCard(entry, typeTag: tag) { attachHumanHandoff(h, createdAt: cDate, updatedAt: uDate, into: &messages) }
+                continue
+            }
+
+            let isInput = tag == "input.accepted" || tag == "user_message" || tag == "user"
+            let seqFallback = uint64Value(entry["seq"]).map { "seq-\($0)" } ?? "msg-\(index)"
+            let id: String
+            if tag == "input.accepted" { id = (entry["inputId"] as? String) ?? (entry["id"] as? String) ?? seqFallback }
+            else if tag == "user_message" { id = (entry["messageId"] as? String)?.pageTrimmedNonEmpty ?? (entry["id"] as? String) ?? seqFallback }
+            else { id = (entry["id"] as? String) ?? (entry["inputId"] as? String) ?? (entry["itemId"] as? String) ?? (entry["requestId"] as? String) ?? seqFallback }
+            let inherited = isInput ? (inputAttrByID[id] ?? (entry["id"] as? String)?.pageTrimmedNonEmpty.flatMap { inputAttrByID[$0] }) : nil
+            let resInput = isInput ? resolveInputAttribution(entry: entry, inherited: inherited) : nil
+            let fallbackRole: ThreadMessageRole? = switch tag {
+            case "assistant_message", "assistant", "proposed_plan": .assistant
+            case "tool", "tool_call", "command_execution", "dynamic_tool": .tool
+            case "system", "system_notice", "status", "error": .system
+            default: (tag.contains("approval") || tag.contains("permission") || tag.contains("question") || tag.contains("decision")) ? .assistant : nil
+            }
+            guard let role = resInput?.role ?? fallbackRole else { continue }
+            let text = extractLineBody(entry), approval = parseInlineApproval(entry, typeTag: tag), ask = parseAskRequest(entry, typeTag: tag)
+            let atts = decodeMessageAttachments(entry["attachments"])
+            if text.isEmpty && atts.isEmpty {
+                if let approval { attachInlineApproval(approval, createdAt: cDate, updatedAt: uDate, into: &messages) }
+                else if let ask { attachAskRequest(ask, createdAt: cDate, updatedAt: uDate, into: &messages) }
+                continue
+            }
+            let defaultAuthor: String = resInput?.attribution == .automation ? "Automation"
+                : (role == .user ? "You" : (role == .assistant ? "GOAT" : (role == .tool ? "Tool" : "System")))
+            messages.append(ThreadMessageItem(
+                id: id, role: role, authorLabel: (entry["author"] as? String) ?? defaultAuthor, body: text, timestampLabel: "",
+                isStreaming: (entry["streaming"] as? Bool) ?? (entry["isStreaming"] as? Bool) ?? false,
+                createdAt: cDate, updatedAt: uDate ?? cDate, inlineApproval: approval, askRequest: ask, attachments: atts,
+                inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: entry["context"], contextRecords: entry["contextRecords"]),
+                inputAttribution: resInput?.attribution, scheduledTaskId: resInput?.scheduledTaskId
+            ))
         }
 
+        if let usageLimit = projectUsageLimitRecovery(from: ownSortedEntries) { attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages) }
         let hasOpenRun = activeRunID != nil
-        if let activeMarkdownOverride, !activeMarkdownOverride.isEmpty, !(sawRunLifecycle && !hasOpenRun) {
-            let trimmedOverride = activeMarkdownOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-            let coveredByCompletedAssistant = !trimmedOverride.isEmpty && messages.contains { msg in
-                guard msg.role == .assistant, !msg.isStreaming else { return false }
-                let bodyTrimmed = msg.body.trimmingCharacters(in: .whitespacesAndNewlines)
-                return bodyTrimmed == trimmedOverride || bodyTrimmed.hasPrefix(trimmedOverride)
-            }
-            if let lastIdx = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) {
-                messages[lastIdx] = messages[lastIdx].replacing(body: activeMarkdownOverride, isStreaming: true)
-            } else if !coveredByCompletedAssistant, !trimmedOverride.isEmpty {
-                messages.append(ThreadMessageItem(
-                    id: "streaming-tail", role: .assistant, authorLabel: "GOAT",
-                    body: activeMarkdownOverride, timestampLabel: "", isStreaming: true, localTime: .now
-                ))
-            }
+        if let override = activeMarkdownOverride, !override.isEmpty, !(sawRunLifecycle && !hasOpenRun) {
+            let trimmed = override.trimmingCharacters(in: .whitespacesAndNewlines)
+            let covered = !trimmed.isEmpty && messages.contains { $0.role == .assistant && !$0.isStreaming && ($0.body.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed || $0.body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(trimmed)) }
+            if let idx = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) { messages[idx] = messages[idx].replacing(body: override, isStreaming: true) }
+            else if !covered, !trimmed.isEmpty { messages.append(ThreadMessageItem(id: "streaming-tail", role: .assistant, authorLabel: "GOAT", body: override, timestampLabel: "", isStreaming: true, localTime: .now)) }
         }
-
         return (messages, maxSeq, hasOpenRun, sawRunLifecycle)
     }
-
-    // MARK: - Private Page Helpers
 
     private static let ignoredLogLineTypes: Set<String> = [
         "thread.created", "thread.changed", "run.started", "run.accepted", "run.finished",
         "input.delivered", "input.changed", "input.steering", "input.steer_read",
-        "input.cancelled", "input.dropped",
-        "checkpoint", "goal.updated", "provider.switched", "session.cleared",
-        "branch.switched", "child.started", "child.reported",
+        "input.cancelled", "input.dropped", "checkpoint", "goal.updated",
+        "provider.switched", "session.cleared", "branch.switched", "child.started", "child.reported",
     ]
 
-    /// Mirrors RN `threadProjection.ts:1243-1249, 1546-1557`:
-    /// `input.accepted` is suppressed whenever a matching `item.completed(user_message)` echoes it (`messageId`/`id`)
-    /// or `input.cancelled`/`input.dropped` cancels it, while still rendering prompts for engines that never echo `user_message`.
-    static func collectCoveredAndSuppressedInputIDs(
-        from rawEntries: [[String: Any]]
-    ) -> (coveredIDs: Set<String>, suppressedIDs: Set<String>) {
-        var coveredIDs: Set<String> = []
-        var suppressedIDs: Set<String> = []
+    private static func appendCompletedItemLocal(
+        _ item: [String: Any], seq: UInt64?, index: Int, runID: String?, finishedRuns: Set<String>,
+        inputAttrByID: [String: InputAttribution], inputAttsByID: [String: [ThreadMessageAttachment]],
+        ctxByInputID: [String: [[String: Any]]], createdAt: Date?, updatedAt: Date?,
+        scopedReq: [String: String], runlessReq: [String: String], includeWork: Bool, into messages: inout [ThreadMessageItem]
+    ) {
+        let id = (item["id"] as? String) ?? seq.map { "seq-\($0)" } ?? "item-\(index)"
+        let reqID = scopedReq["\(runID ?? "")\u{0000}\(id)"] ?? (runID == nil ? runlessReq[id] : nil) ?? (item["requestId"] as? String) ?? id
+        let body = ((item["type"] as? String) ?? "").lowercased()
+        switch body {
+        case "user_message":
+            let text = (item["text"] as? String) ?? "", msgID = (item["messageId"] as? String)?.pageTrimmedNonEmpty ?? id
+            let decoded = decodeMessageAttachments(item["attachments"])
+            let atts = decoded.isEmpty ? (inputAttsByID[msgID] ?? inputAttsByID[id] ?? []) : decoded
+            guard !text.isEmpty || !atts.isEmpty else { return }
+            let res = resolveInputAttribution(entry: item, inherited: inputAttrByID[msgID] ?? inputAttrByID[id])
+            messages.append(ThreadMessageItem(
+                id: msgID, role: res.role, authorLabel: res.attribution == .automation ? "Automation" : (res.role == .user ? "You" : "System"),
+                body: text, timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, attachments: atts,
+                inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"], contextRecords: item["contextRecords"] ?? ctxByInputID[msgID] ?? ctxByInputID[id]),
+                inputAttribution: res.attribution, scheduledTaskId: res.scheduledTaskId
+            ))
+        case "assistant_message":
+            let text = (item["text"] as? String) ?? "", atts = decodeMessageAttachments(item["attachments"])
+            guard !text.isEmpty || !atts.isEmpty else { return }
+            let streaming = (runID.map { finishedRuns.contains($0) } ?? false) ? false : ((item["streaming"] as? Bool) ?? false)
+            messages.append(ThreadMessageItem(id: id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "", isStreaming: streaming, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, attachments: atts, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"], contextRecords: item["contextRecords"])))
+        case "proposed_plan":
+            let md = (item["markdown"] as? String) ?? ""
+            if !md.isEmpty { messages.append(ThreadMessageItem(id: id, role: .assistant, authorLabel: "Plan", body: md, timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, proposedPlan: ThreadProposedPlanCard(planID: id, markdown: md, status: .pending))) }
+        case "secret_request":
+            if let c = parseSecretRequestCard(item, typeTag: body, resolvedRequestID: reqID) { attachSecretRequest(c, createdAt: createdAt, updatedAt: updatedAt, into: &messages) }
+        case "human_handoff":
+            if let c = parseHumanHandoffCard(item, typeTag: body, resolvedRequestID: reqID) { attachHumanHandoff(c, createdAt: createdAt, updatedAt: updatedAt, into: &messages) }
+        case "command_execution":
+            guard includeWork else { return }
+            let cmd = (item["input"] as? String) ?? "", out = (item["output"] as? String) ?? ""
+            messages.append(ThreadMessageItem(id: id, role: .tool, authorLabel: "Command", body: out.isEmpty ? cmd : "\(cmd)\n\(out)", timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt))
+        case "approval_request":
+            let k = ((item["requestKind"] as? String) ?? "").lowercased()
+            guard k != "codex-hooks" && k != "codex_hooks" else { return }
+            attachInlineApproval(ThreadInlineApprovalCard(decisionID: reqID, title: approvalTitle(for: item["requestKind"] as? String, fallback: item["title"] as? String), summary: (item["prompt"] as? String) ?? (item["reason"] as? String) ?? "Approval required", requiresBiometricApproval: false, resolutionLabel: nil), createdAt: createdAt, updatedAt: updatedAt, into: &messages)
+        case "user_input_request":
+            let qs = parseUserInputQuestions(item["questions"] as? [[String: Any]])
+            let card: ThreadAskRequestCard = !qs.isEmpty
+                ? ThreadAskRequestCard(decisionID: reqID, questions: qs, dismissible: (item["dismissible"] as? Bool) ?? true, canRespond: (item["canRespond"] as? Bool) ?? true, answeredText: nil)
+                : ThreadAskRequestCard(decisionID: reqID, question: ((item["questions"] as? [[String: Any]])?.first?["question"] as? String) ?? "Input requested", options: (((item["questions"] as? [[String: Any]])?.first?["options"] as? [[String: Any]]) ?? []).compactMap { ($0["label"] as? String) ?? ($0["value"] as? String) }, allowCustomAnswer: true, answeredText: nil)
+            attachAskRequest(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
+        default: break
+        }
+    }
+
+    // MARK: - Shared Request Attachment, Resolution & Input Coverage Helpers
+
+    private static func buildHostRequestItemMaps(rawEntries: [[String: Any]], inheritedCount: Int) -> ([String: String], [String: String]) {
+        var scoped: [String: String] = [:], runless: [String: String] = [:]
+        func record(_ req: [String: Any]) {
+            guard let reqID = req["requestId"] as? String, !reqID.isEmpty,
+                  let itemID = (req["itemId"] as? String)?.pageTrimmedNonEmpty ?? ((req["item"] as? [String: Any])?["id"] as? String)?.pageTrimmedNonEmpty else { return }
+            let rid = (req["runId"] as? String)?.pageTrimmedNonEmpty
+            scoped["\(rid ?? "")\u{0000}\(itemID)"] = reqID
+            if rid == nil { runless[itemID] = reqID }
+        }
+        for (idx, entry) in rawEntries.enumerated() {
+            let tag = ((entry["type"] as? String) ?? "").lowercased()
+            if tag == "request.opened" || tag == "request_opened" { record(entry) }
+            else if idx >= inheritedCount, tag == "checkpoint", let reqs = (entry["fold"] as? [String: Any])?["openRequests"] as? [[String: Any]] { reqs.forEach(record) }
+        }
+        return (scoped, runless)
+    }
+
+    static func collectCoveredAndSuppressedInputIDs(from rawEntries: [[String: Any]]) -> (coveredIDs: Set<String>, suppressedIDs: Set<String>) {
+        var covered: Set<String> = [], suppressed: Set<String> = []
         for entry in rawEntries {
             let tag = ((entry["type"] as? String) ?? "").lowercased()
-            let inputID = (entry["inputId"] as? String) ?? (entry["id"] as? String)
             if tag == "input.cancelled" || tag == "input.dropped"
                 || (tag == "input.changed" && (entry["cancelled"] as? Bool) == true)
                 || (tag == "input.delivered" && ((entry["outcome"] as? String)?.lowercased() == "refused")) {
-                if let inputID, !inputID.isEmpty {
-                    suppressedIDs.insert(inputID)
-                }
-            } else if tag == "item.completed", let nested = entry["item"] as? [String: Any],
-                      ((nested["type"] as? String) ?? "").lowercased() == "user_message" {
-                if let msgID = nested["messageId"] as? String, !msgID.isEmpty { coveredIDs.insert(msgID) }
-                if let id = nested["id"] as? String, !id.isEmpty { coveredIDs.insert(id) }
+                if let iid = (entry["inputId"] as? String) ?? (entry["id"] as? String), !iid.isEmpty { suppressed.insert(iid) }
+            } else if tag == "item.completed", let nested = entry["item"] as? [String: Any], ((nested["type"] as? String) ?? "").lowercased() == "user_message" {
+                if let mid = nested["messageId"] as? String, !mid.isEmpty { covered.insert(mid) }
+                if let id = nested["id"] as? String, !id.isEmpty { covered.insert(id) }
             } else if tag == "user_message" {
-                if let msgID = entry["messageId"] as? String, !msgID.isEmpty { coveredIDs.insert(msgID) }
-                if let id = entry["id"] as? String, !id.isEmpty { coveredIDs.insert(id) }
+                if let mid = entry["messageId"] as? String, !mid.isEmpty { covered.insert(mid) }
+                if let id = entry["id"] as? String, !id.isEmpty { covered.insert(id) }
             }
         }
-        return (coveredIDs, suppressedIDs)
+        return (covered, suppressed)
     }
 
-    static func projectCompletedTurnItem(
-        _ item: [String: Any], seq: UInt64?, index: Int, runID: String?,
-        finishedRunIDs: Set<String>,
-        inputAttributionByID: [String: InputAttribution],
-        inputAttachmentsByID: [String: [ThreadMessageAttachment]],
-        contextRecordsByInputID: [String: [[String: Any]]],
-        createdAt: Date?, updatedAt: Date?,
-        hostRequestIDByScopedItem: [String: String], hostRequestIDByRunlessItem: [String: String],
-        includeWorkItemsAsMessages: Bool, into messages: inout [ThreadMessageItem]
-    ) {
-        let id = (item["id"] as? String) ?? seq.map { "seq-\($0)" } ?? "item-\(index)"
-        func resolveHostRequestID() -> String {
-            if let mapped = hostRequestIDByScopedItem["\(runID ?? "")\u{0000}\(id)"] { return mapped }
-            if runID == nil, let mapped = hostRequestIDByRunlessItem[id] { return mapped }
-            return (item["requestId"] as? String) ?? id
-        }
-        let bodyType = ((item["type"] as? String) ?? "").lowercased()
-        switch bodyType {
-        case "user_message":
-            let text = (item["text"] as? String) ?? ""
-            let userMsgID = (item["messageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? id
-            let decodedAttachments = decodeMessageAttachments(item["attachments"])
-            let attachments = decodedAttachments.isEmpty
-                ? (inputAttachmentsByID[userMsgID] ?? inputAttachmentsByID[id] ?? [])
-                : decodedAttachments
-            guard !text.isEmpty || !attachments.isEmpty else { return }
-            let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[id]
-            let resolved = resolveInputAttribution(entry: item, inherited: inherited)
-            let role = resolved.role
-            let authorLabel = resolved.attribution == .automation ? "Automation" : (role == .user ? "You" : "System")
-            messages.append(ThreadMessageItem(
-                id: userMsgID, role: role, authorLabel: authorLabel, body: text, timestampLabel: "",
-                isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
-                attachments: attachments,
-                inlineAttachmentIDs: inlineAttachmentIDs(
-                    text: text,
-                    context: item["context"],
-                    contextRecords: item["contextRecords"] ?? contextRecordsByInputID[userMsgID] ?? contextRecordsByInputID[id]
-                ),
-                inputAttribution: resolved.attribution,
-                scheduledTaskId: resolved.scheduledTaskId
-            ))
-
-        case "assistant_message":
-            let text = (item["text"] as? String) ?? ""
-            let attachments = decodeMessageAttachments(item["attachments"])
-            guard !text.isEmpty || !attachments.isEmpty else { return }
-            let isRunFinished = runID.map { finishedRunIDs.contains($0) } ?? false
-            let effectiveStreaming = isRunFinished ? false : ((item["streaming"] as? Bool) ?? false)
-            messages.append(ThreadMessageItem(
-                id: id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "",
-                isStreaming: effectiveStreaming,
-                createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
-                attachments: attachments,
-                inlineAttachmentIDs: inlineAttachmentIDs(
-                    text: text,
-                    context: item["context"],
-                    contextRecords: item["contextRecords"]
-                )
-            ))
-
-        case "proposed_plan":
-            let md = (item["markdown"] as? String) ?? ""
-            guard !md.isEmpty else { return }
-            let plan = ThreadProposedPlanCard(planID: id, markdown: md, status: .pending)
-            messages.append(ThreadMessageItem(
-                id: id, role: .assistant, authorLabel: "Plan", body: md, timestampLabel: "",
-                isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
-                proposedPlan: plan
-            ))
-
-        case "secret_request":
-            if let card = parseSecretRequestCard(item, typeTag: bodyType, resolvedRequestID: resolveHostRequestID()) {
-                attachSecretRequest(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
-            }
-
-        case "human_handoff":
-            if let card = parseHumanHandoffCard(item, typeTag: bodyType, resolvedRequestID: resolveHostRequestID()) {
-                attachHumanHandoff(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
-            }
-
-        case "command_execution":
-            // L9-04: when `feed` is populated, command executions live only in `feed` work rows.
-            guard includeWorkItemsAsMessages else { return }
-            let cmd = (item["input"] as? String) ?? ""
-            let out = (item["output"] as? String) ?? ""
-            messages.append(ThreadMessageItem(
-                id: id, role: .tool, authorLabel: "Command", body: out.isEmpty ? cmd : "\(cmd)\n\(out)",
-                timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt
-            ))
-
-        case "approval_request":
-            // `codex-hooks` is a non-approvable notice (`turn_item/types.rs:210-214`, `P1-07`).
-            let rawReqKind = ((item["requestKind"] as? String) ?? "").lowercased()
-            guard rawReqKind != "codex-hooks" && rawReqKind != "codex_hooks" else { return }
-            // L9-04 / L9-09: attach onto an existing message so `ThreadPendingRequestsView` renders one card
-            // above the composer without `ThreadFeedSourceResolver.merge` appending a duplicate plain bubble.
-            let reqID = resolveHostRequestID()
-            let prompt = (item["prompt"] as? String) ?? (item["reason"] as? String) ?? "Approval required"
-            let title = approvalTitle(for: item["requestKind"] as? String, fallback: item["title"] as? String)
-            let card = ThreadInlineApprovalCard(
-                decisionID: reqID,
-                title: title,
-                summary: prompt,
-                requiresBiometricApproval: false,
-                resolutionLabel: nil
-            )
-            attachInlineApproval(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
-
-        case "user_input_request":
-            let reqID = resolveHostRequestID()
-            let questions = parseUserInputQuestions(item["questions"] as? [[String: Any]])
-            let card: ThreadAskRequestCard
-            if !questions.isEmpty {
-                card = ThreadAskRequestCard(
-                    decisionID: reqID,
-                    questions: questions,
-                    dismissible: (item["dismissible"] as? Bool) ?? true,
-                    canRespond: (item["canRespond"] as? Bool) ?? true,
-                    answeredText: nil
-                )
-            } else {
-                let q0 = (item["questions"] as? [[String: Any]])?.first
-                let question = (q0?["question"] as? String) ?? "Input requested"
-                let opts = ((q0?["options"] as? [[String: Any]]) ?? []).compactMap { ($0["label"] as? String) ?? ($0["value"] as? String) }
-                card = ThreadAskRequestCard(decisionID: reqID, question: question, options: opts, allowCustomAnswer: true, answeredText: nil)
-            }
-            attachAskRequest(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
-
-        default:
-            break
-        }
-    }
-
-    static func attachInlineApproval(
-        _ card: ThreadInlineApprovalCard,
-        createdAt: Date?,
-        updatedAt: Date?,
-        into messages: inout [ThreadMessageItem]
-    ) {
+    static func attachInlineApproval(_ card: ThreadInlineApprovalCard, createdAt: Date?, updatedAt: Date?, into messages: inout [ThreadMessageItem]) {
         if let idx = messages.firstIndex(where: { $0.inlineApproval?.decisionID == card.decisionID }) {
-            let existing = messages[idx].inlineApproval
-            let merged = ThreadInlineApprovalCard(
+            let ex = messages[idx].inlineApproval
+            messages[idx] = messages[idx].replacing(inlineApproval: ThreadInlineApprovalCard(
                 decisionID: card.decisionID,
-                title: (existing?.title == "Approval required" && card.title != "Approval required")
-                    ? card.title : (existing?.title ?? card.title),
-                summary: (existing?.summary.count ?? 0) >= card.summary.count ? (existing?.summary ?? card.summary) : card.summary,
-                requiresBiometricApproval: false,
-                resolutionLabel: card.resolutionLabel ?? existing?.resolutionLabel
-            )
-            messages[idx] = messages[idx].replacing(inlineApproval: merged)
+                title: (ex?.title == "Approval required" && card.title != "Approval required") ? card.title : (ex?.title ?? card.title),
+                summary: (ex?.summary.count ?? 0) >= card.summary.count ? (ex?.summary ?? card.summary) : card.summary,
+                requiresBiometricApproval: false, resolutionLabel: card.resolutionLabel ?? ex?.resolutionLabel
+            ))
             return
         }
-        // Attach onto the latest real message with an open `inlineApproval` slot so no synthetic bubble is added.
-        if let idx = messages.lastIndex(where: { $0.inlineApproval == nil }) {
-            messages[idx] = messages[idx].replacing(inlineApproval: card)
-            return
-        }
-        messages.append(ThreadMessageItem(
-            id: "request-approval-\(card.decisionID)",
-            role: .assistant, authorLabel: "Approval", body: "", timestampLabel: "",
-            isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
-            inlineApproval: card
-        ))
+        if let idx = messages.lastIndex(where: { $0.inlineApproval == nil }) { messages[idx] = messages[idx].replacing(inlineApproval: card); return }
+        messages.append(ThreadMessageItem(id: "request-approval-\(card.decisionID)", role: .assistant, authorLabel: "Approval", body: "", timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, inlineApproval: card))
     }
 
-    static func attachAskRequest(
-        _ card: ThreadAskRequestCard,
-        createdAt: Date?,
-        updatedAt: Date?,
-        into messages: inout [ThreadMessageItem]
-    ) {
+    static func attachAskRequest(_ card: ThreadAskRequestCard, createdAt: Date?, updatedAt: Date?, into messages: inout [ThreadMessageItem]) {
         if let idx = messages.firstIndex(where: { $0.askRequest?.decisionID == card.decisionID }) {
-            let existing = messages[idx].askRequest
-            let preferIncoming = Self.isRicherAskCard(incoming: card, existing: existing)
-            if preferIncoming || (existing?.answeredText == nil && card.answeredText != nil) {
-                let merged = ThreadAskRequestCard(
-                    decisionID: card.decisionID,
-                    questions: preferIncoming ? card.questions : (existing?.questions ?? card.questions),
-                    dismissible: preferIncoming ? card.dismissible : (existing?.dismissible ?? card.dismissible),
-                    canRespond: preferIncoming ? card.canRespond : (existing?.canRespond ?? card.canRespond),
-                    answeredText: card.answeredText ?? existing?.answeredText
-                )
-                messages[idx] = messages[idx].replacing(askRequest: merged)
+            let ex = messages[idx].askRequest, richer = isRicherAskCard(incoming: card, existing: ex)
+            if richer || (ex?.answeredText == nil && card.answeredText != nil) {
+                messages[idx] = messages[idx].replacing(askRequest: ThreadAskRequestCard(
+                    decisionID: card.decisionID, questions: richer ? card.questions : (ex?.questions ?? card.questions),
+                    dismissible: richer ? card.dismissible : (ex?.dismissible ?? card.dismissible),
+                    canRespond: richer ? card.canRespond : (ex?.canRespond ?? card.canRespond),
+                    answeredText: card.answeredText ?? ex?.answeredText
+                ))
             }
             return
         }
-        if let idx = messages.lastIndex(where: { $0.askRequest == nil }) {
-            messages[idx] = messages[idx].replacing(askRequest: card)
-            return
-        }
-        messages.append(ThreadMessageItem(
-            id: "request-ask-\(card.decisionID)",
-            role: .assistant, authorLabel: "Question", body: "", timestampLabel: "",
-            isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
-            askRequest: card
-        ))
+        if let idx = messages.lastIndex(where: { $0.askRequest == nil }) { messages[idx] = messages[idx].replacing(askRequest: card); return }
+        messages.append(ThreadMessageItem(id: "request-ask-\(card.decisionID)", role: .assistant, authorLabel: "Question", body: "", timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, askRequest: card))
     }
 
-    static func applyRequestResolution(
-        _ entry: [String: Any],
-        into messages: inout [ThreadMessageItem]
-    ) {
-        guard let reqID = (entry["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !reqID.isEmpty else { return }
-        let outcome = ((entry["outcome"] as? String) ?? "").lowercased()
-        let resolutionLabel: String = switch outcome {
+    private static func applyRequestResolution(_ entry: [String: Any], into messages: inout [ThreadMessageItem]) {
+        guard let reqID = (entry["requestId"] as? String)?.pageTrimmedNonEmpty else { return }
+        let outcome = ((entry["outcome"] as? String) ?? (entry["rawOutcome"] as? String) ?? "").lowercased()
+        let label: String = switch outcome {
         case "accept", "acceptforsession", "acceptalways", "approved": "Approved"
         case "decline", "denied": "Denied"
         case "cancel", "cancelled", "withdrawn", "expired": "Cancelled"
-        case "answered", "decided": (entry["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "Answered"
+        case "answered", "decided": (entry["text"] as? String)?.pageTrimmedNonEmpty ?? (entry["resolvedAnswerSummary"] as? String)?.pageTrimmedNonEmpty ?? "Answered"
         default: outcome.isEmpty ? "Resolved" : outcome.capitalized
         }
-
         for idx in messages.indices {
-            let msg = messages[idx]
-            if let appr = msg.inlineApproval, appr.decisionID == reqID {
-                let updated = ThreadInlineApprovalCard(
-                    decisionID: appr.decisionID,
-                    title: appr.title,
-                    summary: appr.summary,
-                    requiresBiometricApproval: false,
-                    resolutionLabel: resolutionLabel
-                )
-                messages[idx] = msg.replacing(inlineApproval: updated)
+            if let a = messages[idx].inlineApproval, a.decisionID == reqID {
+                messages[idx] = messages[idx].replacing(inlineApproval: ThreadInlineApprovalCard(decisionID: a.decisionID, title: a.title, summary: a.summary, requiresBiometricApproval: false, resolutionLabel: label))
             }
-            // L9-06 + Round-3 E2E #3: settle `askRequest` with the formatted answered summary so the
-            // pending question card collapses cleanly and exposes the chosen answer.
-            if let ask = msg.askRequest, ask.decisionID == reqID {
-                let answeredSummary = formatResolvedQuestionSummary(entry: entry, ask: ask, outcome: outcome)
-                messages[idx] = messages[idx].replacing(askRequest: ask.answered(answeredSummary))
+            if let q = messages[idx].askRequest, q.decisionID == reqID {
+                messages[idx] = messages[idx].replacing(askRequest: q.answered(formatResolvedQuestionSummary(entry: entry, ask: q, outcome: outcome)))
             }
         }
         applyParityCardResolution(requestID: reqID, outcome: outcome, into: &messages)
     }
-
 }
 
 private extension String {
-    var nonEmpty: String? { isEmpty ? nil : self }
+    var pageTrimmedNonEmpty: String? { let t = trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : t }
 }

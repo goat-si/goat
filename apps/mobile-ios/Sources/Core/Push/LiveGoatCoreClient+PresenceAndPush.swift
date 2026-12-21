@@ -16,13 +16,8 @@ public extension Notification.Name {
 
 /// Client surface presence sent via `ClientFrame::SetClientPresence` (`crates/goat2-contracts/src/notifications.rs`).
 public struct ClientPresenceState: Sendable, Equatable {
-    public let focused: Bool
-    public let visible: Bool
-    public let mode: String?
-    public let activeThreadIDs: [String]
-    public let selectedInboxRequestID: String?
-    public let voiceActive: Bool
-    public let bannersDeliverable: Bool
+    public let focused: Bool, visible: Bool, mode: String?, activeThreadIDs: [String]
+    public let selectedInboxRequestID: String?, voiceActive: Bool, bannersDeliverable: Bool
 
     public init(
         focused: Bool, visible: Bool, mode: String? = nil, activeThreadIDs: [String] = [],
@@ -41,13 +36,8 @@ public struct HostNotificationDismissEvent: Sendable, Equatable {
         case threadRead = "thread_read"
     }
 
-    public let environmentID: String
-    public let sequence: UInt64
-    public let threadID: String
-    public let requestID: String?
-    public let reason: Reason
-    public let threadOpenAsks: UInt32
-    public let badgeCount: UInt32?
+    public let environmentID: String, sequence: UInt64, threadID: String, requestID: String?
+    public let reason: Reason, threadOpenAsks: UInt32, badgeCount: UInt32?
 
     public init(
         environmentID: String, sequence: UInt64, threadID: String, requestID: String?,
@@ -70,13 +60,8 @@ public extension HostPhoneAlertEvent {
 
 /// Host-emitted `HostFrame::TemporaryWebSessionAlert` event.
 public struct HostTemporaryWebSessionAlertEvent: Sendable, Equatable {
-    public let environmentID: String
-    public let sessionID: String
-    public let origin: String
-    public let browserLabel: String?
-    public let ipRegion: String?
-    public let createdAt: String
-    public let expiresAt: String
+    public let environmentID: String, sessionID: String, origin: String
+    public let browserLabel: String?, ipRegion: String?, createdAt: String, expiresAt: String
 
     public init(
         environmentID: String, sessionID: String, origin: String, browserLabel: String? = nil,
@@ -89,9 +74,7 @@ public struct HostTemporaryWebSessionAlertEvent: Sendable, Equatable {
 
 /// Push gateway coordinates advertised by a paired host on `phone_hello`.
 public struct HostPushTarget: Sendable, Equatable {
-    public let baseURL: String
-    public let accountID: String
-    public let entitlement: String
+    public let baseURL: String, accountID: String, entitlement: String
     public init(baseURL: String, accountID: String, entitlement: String) {
         self.baseURL = baseURL; self.accountID = accountID; self.entitlement = entitlement
     }
@@ -115,7 +98,8 @@ public protocol LiveBackgroundQuiesceClient: AnyObject, Sendable {
     func quiesceBackgroundSockets(keepActiveMachine: Bool, reason: String)
 }
 
-/// Process-wide cold-start notification deep-link buffer backed by Rust `DeepLinkRouterHandle` (`MIG-17`).
+/// Process-wide cold-start notification deep-link buffer backed by Rust `DeepLinkRouterHandle` (`MIG-17`)
+/// and `R-19D` `normalize_push_payload_json` via `GoatDeepLink.fromNotificationUserInfo`.
 public final class PendingNotificationDeepLinkStore: @unchecked Sendable {
     public static let shared = PendingNotificationDeepLinkStore()
     private let lock = NSLock()
@@ -127,52 +111,60 @@ public final class PendingNotificationDeepLinkStore: @unchecked Sendable {
     public init() {}
 
     public var pendingCount: Int {
-        #if canImport(GoatClientCore)
-        if let count = try? router.pendingCount(), count > 0 { return Int(count) }
-        #endif
-        return lock.withLock { pendingLink == nil ? 0 : 1 }
+        lock.withLock {
+            #if canImport(GoatClientCore)
+            if let count = try? router.pendingCount(), count > 0 { return Int(count) }
+            #endif
+            return pendingLink == nil ? 0 : 1
+        }
+    }
+
+    /// Normalizes a raw APNs `userInfo` payload through Rust `R-19D` and buffers any resulting deep link.
+    @discardableResult
+    public func ingestNotificationUserInfo(_ userInfo: [AnyHashable: Any]) -> GoatDeepLink? {
+        guard let link = GoatDeepLink.fromNotificationUserInfo(userInfo) else { return nil }
+        store(link)
+        return link
     }
 
     public func store(_ link: GoatDeepLink) {
-        #if canImport(GoatClientCore)
-        try? router.markNotReady()
-        if let target = link.toRustDeepLinkTarget() {
-            let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
-            _ = try? router.submitPushTap(target: target, receivedAtMs: nowMs)
+        lock.withLock {
+            #if canImport(GoatClientCore)
+            try? router.clear()
+            try? router.markNotReady()
+            if let target = link.toRustDeepLinkTarget() {
+                let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
+                _ = try? router.submitPushTap(target: target, receivedAtMs: nowMs)
+            }
+            #endif
+            pendingLink = link
         }
-        #endif
-        lock.withLock { pendingLink = link }
         NotificationCenter.default.post(name: .goatNotificationDeepLinkDidReceive, object: nil, userInfo: ["link": link])
     }
 
     public func takePending() -> GoatDeepLink? {
-        #if canImport(GoatClientCore)
-        let drained = (try? router.markReady()) ?? []
-        try? router.clear()
-        try? router.markNotReady()
-        let fallback = lock.withLock { () -> GoatDeepLink? in let l = pendingLink; pendingLink = nil; return l }
-        if let last = drained.last, let mapped = GoatDeepLink.mapRustDeepLinkTarget(last.target) {
-            return mapped
+        lock.withLock {
+            defer { pendingLink = nil }
+            #if canImport(GoatClientCore)
+            let drained = (try? router.markReady()) ?? []
+            try? router.clear()
+            try? router.markNotReady()
+            if let last = drained.last, let mapped = GoatDeepLink.mapRustDeepLinkTarget(last.target) { return mapped }
+            #endif
+            return pendingLink
         }
-        return fallback
-        #else
-        return lock.withLock { let l = pendingLink; pendingLink = nil; return l }
-        #endif
     }
 }
 
 extension CutoverGatedGoatCoreClient: LivePresenceAndPushClient {
     public func updateClientPresence(_ state: ClientPresenceState) {
-        guard cutoverGate.allowsClientStartupSync else { return }
-        (underlying as? any LivePresenceAndPushClient)?.updateClientPresence(state)
+        if cutoverGate.allowsClientStartupSync { (underlying as? any LivePresenceAndPushClient)?.updateClientPresence(state) }
     }
     public func registerApnsDeviceTokenHex(_ tokenHex: String, environment: String) {
-        guard cutoverGate.allowsClientStartupSync else { return }
-        (underlying as? any LivePresenceAndPushClient)?.registerApnsDeviceTokenHex(tokenHex, environment: environment)
+        if cutoverGate.allowsClientStartupSync { (underlying as? any LivePresenceAndPushClient)?.registerApnsDeviceTokenHex(tokenHex, environment: environment) }
     }
     public func updateCloudRelayEntitlement(_ entitlement: String?, accountID: String?) {
-        guard cutoverGate.allowsClientStartupSync else { return }
-        (underlying as? any LivePresenceAndPushClient)?.updateCloudRelayEntitlement(entitlement, accountID: accountID)
+        if cutoverGate.allowsClientStartupSync { (underlying as? any LivePresenceAndPushClient)?.updateCloudRelayEntitlement(entitlement, accountID: accountID) }
     }
 }
 
@@ -193,9 +185,8 @@ extension LiveGoatCoreClient: LiveMemoryTrimClient, LiveBackgroundQuiesceClient 
     public func trimMemoryForSystemWarning() -> NativeTrimReport {
         let volatile = trimVolatileCachesWithReport()
         let bridgeReport = bridge.trimMemory()
-        let resolvedFreedBytes = bridgeReport.freedBytes > 0 ? bridgeReport.freedBytes : volatile.estimatedBytes
         return NativeTrimReport(
-            freedBytes: resolvedFreedBytes,
+            freedBytes: bridgeReport.freedBytes > 0 ? bridgeReport.freedBytes : volatile.estimatedBytes,
             trimmedCacheEntries: bridgeReport.trimmedCacheEntries &+ volatile.evictedEntries,
             reclaimedVolatileBytes: volatile.estimatedBytes
         )
@@ -203,40 +194,32 @@ extension LiveGoatCoreClient: LiveMemoryTrimClient, LiveBackgroundQuiesceClient 
 
     public func quiesceBackgroundSockets(keepActiveMachine: Bool, reason: String) {
         let (closedSockets, affectedEnvs): ([String], [String]) = lock.withLock {
-            var keepEnvID: String?
-            if keepActiveMachine, let active = activeMachineID {
-                if pairedMachines[active] != nil {
-                    keepEnvID = active
-                } else if let peer = frames.catalog.fleetPeer(nodeID: active, connectedTransports: Set(socketIDByEnv.keys)) {
-                    keepEnvID = peer.transportEnvironmentID
-                }
-            }
-            var socketsToClose: [String] = []
-            var envsClosed: [String] = []
+            let keepEnvID: String? = {
+                guard keepActiveMachine, let active = activeMachineID else { return nil }
+                if pairedMachines[active] != nil { return active }
+                return frames.catalog.fleetPeer(nodeID: active, connectedTransports: Set(socketIDByEnv.keys))?.transportEnvironmentID
+            }()
+            var sockets: [String] = [], envs: [String] = []
             for envID in machineOrder where envID != keepEnvID {
                 reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
                 reconnectTokenByEnv.removeValue(forKey: envID)
-                var closedForEnv = false
-                if let activeSock = socketIDByEnv.removeValue(forKey: envID) { socketsToClose.append(activeSock); closedForEnv = true }
-                if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: envID) { socketsToClose.append(pendingSock); closedForEnv = true }
-                if closedForEnv {
-                    subscribedThreadsByEnv.removeValue(forKey: envID)
-                    lastDrainedSocketIDByEnv.removeValue(forKey: envID)
-                    invalidateOfflineShellSummaryLocked()
-                    if !revokedEnvIDs.contains(envID) { connectionStatusByEnv[envID] = .offline }
-                    envsClosed.append(envID)
-                }
+                let closed = [socketIDByEnv.removeValue(forKey: envID), pendingSocketIDByEnv.removeValue(forKey: envID)].compactMap { $0 }
+                guard !closed.isEmpty else { continue }
+                sockets.append(contentsOf: closed)
+                subscribedThreadsByEnv.removeValue(forKey: envID)
+                lastDrainedSocketIDByEnv.removeValue(forKey: envID)
+                invalidateOfflineShellSummaryLocked()
+                if !revokedEnvIDs.contains(envID) { connectionStatusByEnv[envID] = .offline }
+                envs.append(envID)
             }
-            return (socketsToClose, envsClosed)
+            return (sockets, envs)
         }
         guard !closedSockets.isEmpty else { return }
         for sock in closedSockets {
             presenceAndPush.clearSocket(sock)
             bridge.closeManagedSocket(socketID: sock, reason: reason)
         }
-        for envID in affectedEnvs {
-            failPendingRPCs(for: envID, error: GoatCoreError.environmentOffline(environmentID: envID))
-        }
+        for envID in affectedEnvs { failPendingRPCs(for: envID, error: GoatCoreError.environmentOffline(environmentID: envID)) }
         notifyWorkspaceChanged()
     }
 }
@@ -244,8 +227,7 @@ extension LiveGoatCoreClient: LiveMemoryTrimClient, LiveBackgroundQuiesceClient 
 extension LiveGoatCoreClient: LivePresenceAndPushClient {
     public func updateClientPresence(_ state: ClientPresenceState) {
         presenceAndPush.recordLatestPresence(state)
-        let sockets = lock.withLock { socketIDByEnv.map { (envID: $0.key, socketID: $0.value) } }
-        for pair in sockets {
+        for pair in lock.withLock({ socketIDByEnv.map { (envID: $0.key, socketID: $0.value) } }) {
             if let frameJSON = presenceAndPush.nextPresenceFrameJSON(socketID: pair.socketID, environmentID: pair.envID, presence: state) {
                 try? bridge.sendRawText(socketID: pair.socketID, text: frameJSON)
             }
@@ -260,10 +242,8 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
     }
 
     public func registerApnsDeviceTokenHex(_ tokenHex: String, environment: String) {
-        wirePushSyncTrigger()
-        attachCloudAuthPushObserverIfNeeded()
-        guard presenceAndPush.recordApnsToken(hex: tokenHex, environment: environment) else { return }
-        syncPendingPushRegistrations()
+        wirePushSyncTrigger(); attachCloudAuthPushObserverIfNeeded()
+        if presenceAndPush.recordApnsToken(hex: tokenHex, environment: environment) { syncPendingPushRegistrations() }
     }
 
     public func updateCloudRelayEntitlement(_ entitlement: String?, accountID: String?) {
@@ -273,8 +253,7 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
     }
 
     func handlePushTargetAdvertised(environmentID: String, target: HostPushTarget) {
-        wirePushSyncTrigger()
-        attachCloudAuthPushObserverIfNeeded()
+        wirePushSyncTrigger(); attachCloudAuthPushObserverIfNeeded()
         presenceAndPush.recordPushTarget(target, for: environmentID)
         syncPendingPushRegistrations()
     }
@@ -282,11 +261,8 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
     private func attachCloudAuthPushObserverIfNeeded() {
         presenceAndPush.ensureAuthUpdateObserver { [weak self] entitlement, accountID in
             guard let self else { return }
-            if entitlement != nil || accountID != nil {
-                self.presenceAndPush.updateCloudRelayEntitlement(entitlement, accountID: accountID)
-            } else {
-                self.presenceAndPush.clearInMemoryCloudEntitlements()
-            }
+            if entitlement != nil || accountID != nil { self.presenceAndPush.updateCloudRelayEntitlement(entitlement, accountID: accountID) }
+            else { self.presenceAndPush.clearInMemoryCloudEntitlements() }
             self.syncPendingPushRegistrations()
         }
     }
@@ -357,28 +333,20 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
             return (machineOrder, refs)
         }
         let candidates = presenceAndPush.pendingPushCandidates(pairedEnvironments: pairedIDs, phoneKeyRefByEnv: phoneKeyRefByEnv)
-        guard !candidates.isEmpty else { return }
-
         var succeededAccounts = Set<String>()
         for item in candidates where !succeededAccounts.contains(item.accountKey) {
             guard let machine = lock.withLock({ pairedMachines[item.environmentID] }) else { continue }
             let ent = presenceAndPush.resolveEntitlement(for: item.target, keychainAccessGroup: identity.keychainAccessGroup)
-            guard !ent.isEmpty,
-                  let phoneIdentity = try? LiveGoatCoreClientPairing.loadPhoneIdentity(for: machine, bridge: bridge, store: machineStore) else { continue }
+            guard !ent.isEmpty, let phoneIdentity = try? LiveGoatCoreClientPairing.loadPhoneIdentity(for: machine, bridge: bridge, store: machineStore) else { continue }
             let deviceID = LivePresenceAndPushState.resolvePairedDeviceID(pairedPhoneID: frames.phoneID(for: item.environmentID), phoneIdentity: phoneIdentity)
-            let fp = presenceAndPush.registrationFingerprint(
-                target: item.target, deviceID: deviceID, tokenHex: item.tokenHex,
-                environment: item.environment, entitlement: ent, phoneKeyRef: item.phoneKeyRef
-            )
+            let fp = presenceAndPush.registrationFingerprint(target: item.target, deviceID: deviceID, tokenHex: item.tokenHex, environment: item.environment, entitlement: ent, phoneKeyRef: item.phoneKeyRef)
             if presenceAndPush.isRegistered(accountKey: item.accountKey, fingerprint: fp, environmentIDs: item.environmentIDs) {
-                succeededAccounts.insert(item.accountKey)
-                continue
+                succeededAccounts.insert(item.accountKey); continue
             }
             do {
                 try bridge.registerPushDevice(
                     noiseKeyB64: phoneIdentity.noiseKeyB64, baseUrl: item.target.baseURL, accountId: item.target.accountID,
-                    deviceId: deviceID, platform: "ios", pushToken: item.tokenHex,
-                    environment: item.environment, entitlement: ent, timeoutMs: 15_000
+                    deviceId: deviceID, platform: "ios", pushToken: item.tokenHex, environment: item.environment, entitlement: ent, timeoutMs: 15_000
                 )
                 presenceAndPush.markRegistered(
                     accountKey: item.accountKey, fingerprint: fp, environmentIDs: item.environmentIDs,
