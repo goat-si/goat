@@ -7,9 +7,44 @@ import ActivityKit
 #endif
 
 enum WidgetExtensionConstants {
-    static let appGroupID = "group.si.goat.goat2.native"
-    static let urlScheme = "goat2-native"
     static let snapshotFileName = "agent-activity-widget.json"
+
+    static var appGroupID: String {
+        if let configured = cleanString(Bundle.main.infoDictionary?["GOATAppGroupIdentifier"]) {
+            return configured
+        }
+        return "group.\(hostBundleIdentifier)"
+    }
+
+    static var urlScheme: String {
+        if let configured = cleanString(Bundle.main.infoDictionary?["GOATURLScheme"])
+            ?? cleanString(Bundle.main.infoDictionary?["GOATAppURLScheme"])
+        {
+            return configured.lowercased()
+        }
+        switch hostBundleIdentifier.lowercased() {
+        case "si.goat.goat2.mobile": return "goat2"
+        case "si.goat.goat2.mobile.dev": return "goat2-dev"
+        case "si.goat.goat2.native.dev": return "goat2-native-dev"
+        default: return "goat2-native"
+        }
+    }
+
+    private static var hostBundleIdentifier: String {
+        let raw = cleanString(Bundle.main.bundleIdentifier) ?? "si.goat.goat2.native.widgets"
+        for suffix in [".widgets", ".widget"] where raw.lowercased().hasSuffix(suffix) {
+            let trimmed = String(raw.dropLast(suffix.count))
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return raw
+    }
+
+    private static func cleanString(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("$(") else { return nil }
+        return trimmed
+    }
 }
 
 enum WidgetAgentActivityPhase: String, Codable, Hashable, Sendable {

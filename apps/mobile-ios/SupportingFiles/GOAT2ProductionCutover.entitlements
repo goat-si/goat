@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ASC Capability Prerequisites (Team U9ATA49N28, App ID si.goat.goat2.mobile):
+  Push Notifications (`aps-environment`) is provisioned. Enable Associated Domains in Apple Developer
+  Portal and publish `apple-app-site-association` before adding `com.apple.developer.associated-domains`
+  (`applinks:app.trygoat.ai`, `applinks:nightly.app.trygoat.ai`, `applinks:goat.si`).
+-->
 <plist version="1.0">
 <dict>
 	<key>aps-environment</key>
