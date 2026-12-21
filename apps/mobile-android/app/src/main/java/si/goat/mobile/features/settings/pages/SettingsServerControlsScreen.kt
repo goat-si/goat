@@ -79,9 +79,9 @@ internal fun SettingsServerControlsScreen(
         return
     }
 
-    LaunchedEffect(connectedEnv.id) {
+    LaunchedEffect(connectedEnv.id, route) {
         if (betaState.serverControlsEnvironmentId != connectedEnv.id || betaState.serverControls == null) {
-            controller.loadServerControls(connectedEnv.id)
+            controller.loadServerControls(connectedEnv.id, includeSkills = route == SettingsRoute.AGENT_BEHAVIOR)
         }
     }
 
@@ -105,40 +105,25 @@ internal fun SettingsServerControlsScreen(
 
         when (route) {
             SettingsRoute.NEW_THREADS -> {
-                item(key = "default-workspace") {
-                    ServerChoiceSection(
-                        title = "Default workspace",
-                        options = SettingsDefaultWorkspace.entries.map { it.label to null },
-                        selectedIndex = SettingsDefaultWorkspace.entries.indexOf(controls.defaultWorkspace).coerceAtLeast(0),
-                        enabled = !busy,
-                    ) { idx ->
-                        SettingsDefaultWorkspace.entries.getOrNull(idx)?.let { choice ->
-                            controller.updateServerControls(connectedEnv.id, ServerControlsPatch(defaultWorkspace = choice))
-                        }
-                    }
-                }
-                item(key = "worktree-submodules") {
-                    ServerChoiceSection(
-                        title = "Worktree submodules",
-                        options = ServerWorktreeSubmodules.entries.map { it.label to it.description },
-                        selectedIndex = ServerWorktreeSubmodules.entries.indexOf(controls.worktreeSubmodules).coerceAtLeast(0),
-                        enabled = !busy,
-                    ) { idx ->
-                        ServerWorktreeSubmodules.entries.getOrNull(idx)?.let { choice ->
-                            controller.updateServerControls(connectedEnv.id, ServerControlsPatch(worktreeSubmodules = choice))
-                        }
-                    }
-                }
-                item(key = "default-permissions") {
-                    ServerChoiceSection(
-                        title = "Default permissions",
-                        options = SettingsDefaultPermissions.entries.map { it.label to null },
-                        selectedIndex = SettingsDefaultPermissions.entries.indexOf(controls.defaultPermissions).coerceAtLeast(0),
-                        enabled = !busy,
-                    ) { idx ->
-                        SettingsDefaultPermissions.entries.getOrNull(idx)?.let { choice ->
-                            controller.updateServerControls(connectedEnv.id, ServerControlsPatch(defaultPermissions = choice))
-                        }
+                item(key = "new-threads-desktop-managed") {
+                    ServerCardSection("New threads") {
+                        ServerReadOnlyRow(
+                            label = "Default workspace",
+                            value = controls.defaultWorkspace.label,
+                            subtitle = "Changed on GOAT desktop or web.",
+                        )
+                        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+                        ServerReadOnlyRow(
+                            label = "Worktree submodules",
+                            value = controls.worktreeSubmodules.label,
+                            subtitle = "Changed on GOAT desktop or web.",
+                        )
+                        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+                        ServerReadOnlyRow(
+                            label = "Default permissions",
+                            value = controls.defaultPermissions.label,
+                            subtitle = "Changed on GOAT desktop or web.",
+                        )
                     }
                 }
             }
@@ -147,25 +132,23 @@ internal fun SettingsServerControlsScreen(
                 item(key = "source-control") {
                     ServerCardSection("Source control") {
                         ServerToggleRow(
-                            label = "Remove agent credits when merging",
-                            subtitle = "Remove recognized agent credits from merge and squash messages on hosts that support it, keeping human co-authors.",
-                            checked = controls.removeAgentCredits,
-                            enabled = !busy,
-                        ) { controller.updateServerControls(connectedEnv.id, ServerControlsPatch(removeAgentCredits = it)) }
-                        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
-                        ServerToggleRow(
-                            label = "Automatically pull",
-                            subtitle = "Keep the default branch current when there are no local changes.",
-                            checked = controls.automaticallyPull,
-                            enabled = !busy,
-                        ) { controller.updateServerControls(connectedEnv.id, ServerControlsPatch(automaticallyPull = it)) }
-                        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
-                        ServerToggleRow(
                             label = "Start worktrees from remote",
                             subtitle = "Uses the latest commit of the base branch's tracked remote branch when creating worktrees.",
                             checked = controls.newWorktreesStartFromOrigin,
                             enabled = !busy,
                         ) { controller.updateServerControls(connectedEnv.id, ServerControlsPatch(newWorktreesStartFromOrigin = it)) }
+                        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+                        ServerReadOnlyRow(
+                            label = "Remove agent credits when merging",
+                            value = if (controls.removeAgentCredits) "On" else "Off",
+                            subtitle = "Managed on GOAT desktop or web.",
+                        )
+                        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+                        ServerReadOnlyRow(
+                            label = "Automatically pull",
+                            value = if (controls.automaticallyPull) "On" else "Off",
+                            subtitle = "Managed on GOAT desktop or web.",
+                        )
                     }
                 }
             }
@@ -204,15 +187,12 @@ internal fun SettingsServerControlsScreen(
                     }
                 }
                 item(key = "response-streaming") {
-                    ServerChoiceSection(
-                        title = "Response streaming",
-                        options = SettingsResponseStreaming.entries.map { it.label to null },
-                        selectedIndex = SettingsResponseStreaming.entries.indexOf(controls.responseStreaming).coerceAtLeast(0),
-                        enabled = !busy,
-                    ) { idx ->
-                        SettingsResponseStreaming.entries.getOrNull(idx)?.let { choice ->
-                            controller.updateServerControls(connectedEnv.id, ServerControlsPatch(responseStreaming = choice))
-                        }
+                    ServerCardSection("Response streaming") {
+                        ServerReadOnlyRow(
+                            label = "Response streaming",
+                            value = controls.responseStreaming.label,
+                            subtitle = "Managed on GOAT desktop or web.",
+                        )
                     }
                 }
                 item(key = "computer-use") {
@@ -241,26 +221,23 @@ internal fun SettingsServerControlsScreen(
             SettingsRoute.MAINTENANCE -> {
                 item(key = "maintenance") {
                     ServerCardSection("Maintenance") {
-                        ServerToggleRow(
+                        ServerReadOnlyRow(
                             label = "Keep awake while agents work",
-                            subtitle = "Prevent idle sleep during active runs on the selected server.",
-                            checked = controls.keepAwake,
-                            enabled = !busy,
-                        ) { controller.updateServerControls(connectedEnv.id, ServerControlsPatch(keepAwake = it)) }
+                            value = if (controls.keepAwake) "On" else "Off",
+                            subtitle = "Managed on GOAT desktop.",
+                        )
                         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
-                        ServerToggleRow(
+                        ServerReadOnlyRow(
                             label = "Automatic server updates",
-                            subtitle = "Install new releases from this server's channel while no threads are running.",
-                            checked = controls.automaticServerUpdates,
-                            enabled = !busy,
-                        ) { controller.updateServerControls(connectedEnv.id, ServerControlsPatch(automaticServerUpdates = it)) }
+                            value = if (controls.automaticServerUpdates) "On" else "Off",
+                            subtitle = "Managed on GOAT desktop.",
+                        )
                         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
-                        ServerToggleRow(
+                        ServerReadOnlyRow(
                             label = "Share usage data",
-                            subtitle = "Send provider, model, duration, and token counts. Never prompts, responses, code, or credentials.",
-                            checked = controls.shareUsageData,
-                            enabled = !busy,
-                        ) { controller.updateServerControls(connectedEnv.id, ServerControlsPatch(shareUsageData = it)) }
+                            value = if (controls.shareUsageData) "On" else "Off",
+                            subtitle = "Managed on GOAT desktop or web.",
+                        )
                     }
                 }
             }
@@ -318,15 +295,18 @@ private fun ComputerUseSection(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (info.emergencyStopped) {
-                        OutlinedButton(onClick = { controller.resumeComputerUse(environmentId) }, enabled = !busy) {
-                            Text("Resume computer use")
-                        }
+                        Text(
+                            "Emergency stop is active. Resume Computer Use on GOAT desktop.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.danger,
+                            modifier = Modifier.weight(1f),
+                        )
                     } else {
                         OutlinedButton(onClick = { controller.stopComputerUse(environmentId) }, enabled = !busy) {
                             Text("Emergency stop")
                         }
                     }
-                    TextButton(onClick = { controller.loadServerControls(environmentId) }, enabled = !busy) {
+                    TextButton(onClick = { controller.loadServerControls(environmentId, includeSkills = true) }, enabled = !busy) {
                         Text("Check permissions", color = colors.foreground)
                     }
                 }
@@ -440,6 +420,26 @@ private fun ServerCardSection(title: String, content: @Composable () -> Unit) {
         Surface(color = colors.card, shape = RoundedCornerShape(GoatRadius.InsetSection)) {
             Column(Modifier.fillMaxWidth()) { content() }
         }
+    }
+}
+
+@Composable
+private fun ServerReadOnlyRow(
+    label: String,
+    value: String,
+    subtitle: String,
+) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        }
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
     }
 }
 

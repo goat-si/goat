@@ -1,5 +1,6 @@
 package si.goat.mobile.features.inbox
 
+import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -56,6 +57,21 @@ class InboxQueueViewModel(
     private val timers = mutableMapOf<String, Job>()
     private val sends = mutableSetOf<Job>()
     private val handoffGenerations = mutableMapOf<String, Long>()
+    @Volatile private var handoffClipboard: HandoffExpiringClipboard? = null
+
+    fun clipboardFor(context: Context): HandoffExpiringClipboard =
+        handoffClipboard ?: HandoffExpiringClipboard(context).also { handoffClipboard = it }
+
+    fun attachHandoffClipboardForTest(clipboard: HandoffExpiringClipboard) {
+        handoffClipboard = clipboard
+    }
+
+    fun clearOpenedHandoffs() {
+        val ids = (handoffGenerations.keys + state.value.openedHandoffs.keys).toList()
+        ids.forEach { id -> handoffGenerations[id] = (handoffGenerations[id] ?: 0L) + 1L }
+        state.update { it.copy(openedHandoffs = emptyMap()) }
+        handoffClipboard?.clearNow()
+    }
 
     init {
         scope.launch {
@@ -63,6 +79,7 @@ class InboxQueueViewModel(
                 val items = queue.items + listOfNotNull(queue.checkingItem)
                 val live = items.map(::draftKey).toSet()
                 val liveIds = items.map { it.id }.toSet()
+                val removedHandoff = state.value.openedHandoffs.keys.any { it !in liveIds }
                 state.update {
                     val mergedHandoffs = LinkedHashMap<String, InboxHandoffHuman>()
                     for ((id, human) in it.openedHandoffs) {
@@ -81,6 +98,7 @@ class InboxQueueViewModel(
                         errors = it.errors.filterKeys { id -> id in liveIds },
                     )
                 }
+                if (removedHandoff) handoffClipboard?.clearNow()
             }
         }
     }
@@ -272,13 +290,16 @@ class InboxQueueViewModel(
                         )
                     }
                 } else {
-                    when (client.respondInboxHandoff(requireNotNull(latest.requestRef()), action)) {
+                    when (val res = client.respondInboxHandoff(requireNotNull(latest.requestRef()), action)) {
                         CoreActionResult.Accepted -> {
                             handoffGenerations[live.id] = (handoffGenerations[live.id] ?: 0L) + 1L
                             state.update { it.copy(openedHandoffs = it.openedHandoffs - live.id) }
+                            handoffClipboard?.clearNow()
                             CoreActionResult.Accepted
                         }
-                        else -> CoreActionResult.Rejected("Could not answer the request. Try again.")
+                        is CoreActionResult.Rejected -> CoreActionResult.Rejected(res.message.ifBlank { "Could not answer the request. Try again." })
+                        is CoreActionResult.Unavailable -> CoreActionResult.Unavailable(res.reason.ifBlank { "Could not answer the request. Try again." })
+                        is CoreActionResult.QueuedOffline -> CoreActionResult.QueuedOffline(res.outboxId, res.message.ifBlank { "Could not answer the request. Try again." })
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -359,10 +380,7 @@ class InboxQueueViewModel(
 
     fun close() {
         flush()
-        handoffGenerations.keys.toList().forEach { id ->
-            handoffGenerations[id] = (handoffGenerations[id] ?: 0L) + 1L
-        }
-        state.update { it.copy(openedHandoffs = emptyMap()) }
+        clearOpenedHandoffs()
         scope.launch { sends.toList().joinAll(); scope.cancel() }
     }
 }

@@ -142,8 +142,9 @@ object ServerControlsWireCodec {
     }
 
     /**
-     * Encodes only canonical GOAT 2 `update_settings` wire keys (`client_frame_host_settings.rs`).
-     * NEVER emits `cuaStrictInputGuards`.
+     * Encodes only canonical GOAT 2 `update_settings` wire keys writable from Settings Server
+     * Controls (`client_frame_host_settings.rs`). NEVER emits `cuaStrictInputGuards`,
+     * `keepAwakeWhileAgentsWork`, or `automaticServerUpdates` (desktop-only / `LocalUiOnly`).
      */
     fun encodeGoat2Patch(patch: ServerControlsPatch): JSONObject = JSONObject().apply {
         patch.newWorktreesStartFromOrigin?.let { put("newWorktreesStartFromOrigin", it) }
@@ -160,8 +161,6 @@ object ServerControlsWireCodec {
             put("disabledGlobalSkills", JSONArray(skills.map { it.trim() }.filter { it.isNotEmpty() }.distinct()))
         }
         patch.agentToolListing?.let { put("agentToolListing", it.wire) }
-        patch.keepAwake?.let { put("keepAwakeWhileAgentsWork", it) }
-        patch.automaticServerUpdates?.let { put("automaticServerUpdates", it) }
     }
 
     fun applyPatch(current: SettingsServerControls, patch: ServerControlsPatch): SettingsServerControls =
@@ -195,10 +194,11 @@ object ServerControlsWireCodec {
             obj.has("enableCua") && !obj.isNull("enableCua") -> obj.optBoolean("enableCua")
             else -> fallback.enableCua
         }
-        val strictGuards = if (obj.has("cuaStrictInputGuards") && !obj.isNull("cuaStrictInputGuards")) {
-            obj.optBoolean("cuaStrictInputGuards")
-        } else {
-            fallback.cuaStrictInputGuards
+        val strictGuards = when {
+            !obj.has("cuaStrictInputGuards") -> fallback.cuaStrictInputGuards
+            obj.isNull("cuaStrictInputGuards") -> null
+            obj.opt("cuaStrictInputGuards") is Boolean -> obj.optBoolean("cuaStrictInputGuards")
+            else -> null
         }
         val workspace = if (obj.has("defaultThreadEnvMode") && !obj.isNull("defaultThreadEnvMode")) {
             when (obj.optString("defaultThreadEnvMode").trim().lowercase(Locale.US)) {
@@ -280,10 +280,15 @@ object ServerControlsWireCodec {
             state == "permission_missing" || steps.isNotEmpty() -> "Computer Use needs permissions on this computer."
             else -> "Computer Use is ready on this computer."
         }
+        val emergencyStopped = when {
+            p.has("emergencyStopped") && !p.isNull("emergencyStopped") -> p.optBoolean("emergencyStopped")
+            p.has("stopped") && !p.isNull("stopped") -> p.optBoolean("stopped")
+            else -> fallbackEmergencyStopped
+        }
         return enabled to ServerControlsComputerUseReadiness(
             summary = summary,
             steps = steps,
-            emergencyStopped = fallbackEmergencyStopped,
+            emergencyStopped = emergencyStopped,
         )
     }
 

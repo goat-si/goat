@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -143,9 +144,11 @@ class Beta16SettingsHandoffTest {
         assertEquals(LiveVoiceSpeakingProvider.OPENAI, parsed.settings.speakingProvider)
         assertEquals("verse", parsed.settings.voices["openai"])
 
-        // Structural security invariant: consumerOauthProxyingAllowed=true MUST be rejected.
+        // Structural security invariant: consumerOauthProxyingAllowed=true AND non-boolean "false" MUST be rejected.
         val forbiddenJson = JSONObject(validJson).put("consumerOauthProxyingAllowed", true).toString()
         assertNull(LiveVoiceByokCodec.parseSnapshot(forbiddenJson))
+        val stringFalseJson = JSONObject(validJson).put("consumerOauthProxyingAllowed", "false").toString()
+        assertNull("Non-boolean string \"false\" must be rejected", LiveVoiceByokCodec.parseSnapshot(stringFalseJson))
 
         // Live Voice BYOK availability follows connected host presence on Settings > Microphone.
         val connectedSnap = SettingsSuiteFixtures.snapshot()
@@ -332,8 +335,30 @@ class Beta16SettingsHandoffTest {
         assertEquals(1, encoded.getJSONArray("disabledGlobalSkills").length())
         assertEquals("core_eval", encoded.getString("agentToolListing"))
         assertEquals(true, encoded.getBoolean("newWorktreesStartFromOrigin"))
-        // Strict Input Guards MUST NEVER be encoded in any write patch.
+        // Strict Input Guards, keepAwakeWhileAgentsWork, and automaticServerUpdates MUST NEVER be encoded.
         assertFalse(encoded.has("cuaStrictInputGuards"))
+        assertFalse(encoded.has("keepAwakeWhileAgentsWork"))
+        assertFalse(encoded.has("automaticServerUpdates"))
+
+        // P0 #1: cuaStrictInputGuards defaults to null ("Unknown"), and explicit JSON null clears cached true.
+        val defaults = si.goat.mobile.features.settings.SettingsServerControls()
+        assertNull(defaults.cuaStrictInputGuards)
+        assertEquals("Unknown", ServerControlsWireCodec.strictInputGuardsDisplayValue(defaults.cuaStrictInputGuards))
+        val cachedTrue = defaults.copy(cuaStrictInputGuards = true)
+        val absentKept = ServerControlsWireCodec.decodeFromHostSettings(JSONObject(), fallback = cachedTrue)
+        assertEquals(true, absentKept.cuaStrictInputGuards)
+        val explicitNull = ServerControlsWireCodec.decodeFromHostSettings(
+            JSONObject().put("cuaStrictInputGuards", JSONObject.NULL),
+            fallback = cachedTrue,
+        )
+        assertNull("Explicit JSON null must clear stale cached cuaStrictInputGuards", explicitNull.cuaStrictInputGuards)
+        assertEquals("Unknown", ServerControlsWireCodec.strictInputGuardsDisplayValue(explicitNull.cuaStrictInputGuards))
+
+        // P2 #12: parseComputerUseReadiness parses emergencyStopped / stopped from host payload.
+        val (_, stoppedReadiness) = ServerControlsWireCodec.parseComputerUseReadiness(
+            JSONObject().put("state", "ready").put("emergencyStopped", true).toString(),
+        )
+        assertTrue(stoppedReadiness.emergencyStopped)
     }
 
     @Test
@@ -605,6 +630,142 @@ class Beta16SettingsHandoffTest {
         assertEquals("accept", resolveParams.getString("outcome"))
         assertNull("Sensitive HandoffHuman must be wiped after completion", queueVm.actions.value.openedHandoffs[queueItem.id])
         queueVm.close()
+    }
+
+    @Test
+    fun r1_cgate_regressions_byokEnvSwitchBusy_skillPreservationRollback_strictGuardDesktopOnly_signinAndClipboardClear() = runTest {
+        // 1. BYOK env switch while mutation in-flight unlocks liveVoiceBusy and ignores stale response.
+        val slowSaveGate = CompletableDeferred<Unit>()
+        val basePreview = PreviewSettingsSuiteService()
+        var failSkillUpdate = false
+        val controlledService = object : si.goat.mobile.features.settings.SettingsSuiteService by basePreview, SettingsBeta16Service by basePreview {
+            override suspend fun saveLiveVoiceByokProviderKey(
+                environmentId: String,
+                provider: LiveVoiceByokProvider,
+                apiKey: String,
+            ): M4CResult<si.goat.mobile.features.settings.pages.LiveVoiceByokConfigSnapshot> {
+                if (environmentId == "env-a") slowSaveGate.await()
+                return basePreview.saveLiveVoiceByokProviderKey(environmentId, provider, apiKey)
+            }
+
+            override suspend fun updateServerControls(
+                environmentId: String,
+                patch: ServerControlsPatch,
+            ): M4CResult<si.goat.mobile.features.settings.SettingsServerControls> {
+                if (failSkillUpdate) {
+                    return M4CResult.Failure(si.goat.mobile.features.settings.M4CServiceError.ValidationFailed("denied"))
+                }
+                return basePreview.updateServerControls(environmentId, patch)
+            }
+        }
+        val vm = SettingsSuiteViewModel(controlledService)
+        val ctrl = vm.beta16
+        ctrl.loadLiveVoiceByok("env-a")
+        advanceUntilIdle()
+        ctrl.beginEditingByokKey(LiveVoiceByokProvider.OPENAI)
+        ctrl.updateByokDraftKey("sk-slow")
+        ctrl.saveByokKey()
+        runCurrent()
+        assertTrue(ctrl.state.value.liveVoiceBusy)
+
+        // Switch to env-b while env-a save is still in-flight -> MUST unlock liveVoiceBusy!
+        ctrl.loadLiveVoiceByok("env-b")
+        advanceUntilIdle()
+        assertFalse("Switching env must reset liveVoiceBusy", ctrl.state.value.liveVoiceBusy)
+        slowSaveGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("env-b", ctrl.state.value.liveVoiceEnvironmentId)
+        assertFalse(
+            "Stale env-a save must not overwrite env-b config",
+            ctrl.state.value.liveVoiceConfig?.providers?.firstOrNull { it.provider == LiveVoiceByokProvider.OPENAI }?.hasStoredKey == true,
+        )
+
+        // 2. toggleSkill preserves other disabled skills even when serverControls was initially null & rolls back on failure.
+        ctrl.loadSkills("env-skills")
+        advanceUntilIdle()
+        ctrl.toggleSkill("goat-docs", isBuiltIn = true, enabled = false)
+        advanceUntilIdle()
+        assertTrue("goat-docs" in ctrl.state.value.serverControls!!.disabledBuiltInSkills)
+        ctrl.toggleSkill("goat-discipline", isBuiltIn = true, enabled = false)
+        advanceUntilIdle()
+        assertEquals(
+            listOf("goat-discipline", "goat-docs"),
+            ctrl.state.value.serverControls!!.disabledBuiltInSkills.sorted(),
+        )
+        // Rollback on failure
+        failSkillUpdate = true
+        ctrl.toggleSkill("goat-docs", isBuiltIn = true, enabled = true)
+        advanceUntilIdle()
+        assertFalse("Failed toggleSkill must roll back enabled state", ctrl.state.value.allSkills.first { it.name == "goat-docs" }.enabled)
+        assertFalse(ctrl.state.value.serverControlsSaving)
+        assertNotNull(ctrl.state.value.skillsError)
+
+        // 3. inboxHostIsOffline treats isOnline=false as offline even if fleetStatus=ONLINE.
+        val inconsistentHost = HostConnectionSummary(
+            id = "env-stale",
+            name = "Stale",
+            routeKind = ConnectionRouteKind.PEN_RELAY,
+            endpointSummary = "relay",
+            isActive = false,
+            isOnline = false,
+            fleetStatus = FleetStatus.ONLINE,
+        )
+        assertTrue(inboxHostIsOffline(inconsistentHost))
+
+        // 4. HandoffExpiringClipboard clears immediately on clearOpenedHandoffs() + onExpired fires after TTL.
+        val context = RuntimeEnvironment.getApplication()
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        var expiredCalled = false
+        val expiring = HandoffExpiringClipboard(context, backgroundScope, ttlMs = 60_000L)
+        expiring.copySensitive("Verification code", "CLEAR-ME") { expiredCalled = true }
+        assertEquals("CLEAR-ME", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        val queueVm = InboxQueueViewModel(PreviewGoatCoreClient(), backgroundScope)
+        queueVm.attachHandoffClipboardForTest(expiring)
+        queueVm.clearOpenedHandoffs()
+        val afterClear = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        assertFalse("clearOpenedHandoffs must immediately clear sensitive clipboard", afterClear.contains("CLEAR-ME"))
+        expiring.copySensitive("Verification code", "TTL-CODE") { expiredCalled = true }
+        advanceTimeBy(60_500L)
+        advanceUntilIdle()
+        assertTrue("onExpired callback must fire after 60s", expiredCalled)
+        queueVm.close()
+
+        // 5. SERVER_CUA_STRICT_INPUT_GUARDS toggle via LiveSettingsSuiteService.apply is strictly desktop-only.
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { true to "{}" }
+        val (liveClient, socketId) = attachLiveClient(bridge, dispatcher, envId = "env-strict-guard")
+        val denied = liveClient.settingsSuite.apply(
+            si.goat.mobile.features.settings.pages.SettingsMutation.Toggle(SettingsControlIds.SERVER_CUA_STRICT_INPUT_GUARDS, true),
+        )
+        assertTrue("SERVER_CUA_STRICT_INPUT_GUARDS toggle must fail closed desktop-only", denied is M4CResult.Failure)
+        assertTrue("No update_settings may be sent for strict input guards", bridge.sentRpcs.none { it.method == "update_settings" })
+
+        // 6. Signin handoff OPENED must NOT dispatch handoff_take_over.
+        bridge.emitInboundFrame(
+            "env-strict-guard",
+            socketId,
+            JSONObject()
+                .put("type", "inbox")
+                .put(
+                    "items",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "dec-signin-b16")
+                            .put("kind", "signin")
+                            .put("title", "Sign in")
+                            .put("pending", JSONObject().put("threadId", "thr-s").put("requestId", "req-s")),
+                    ),
+                )
+                .toString(),
+        )
+        runCurrent()
+        val signinItem = (liveClient as InboxQueueClient).inboxQueue.value.items.first { it.id == "dec-signin-b16" }
+        val signinVm = InboxQueueViewModel(liveClient, backgroundScope)
+        signinVm.handoff(signinItem, InboxHandoffAction.OPENED)
+        runCurrent()
+        assertTrue("signin OPENED must never dispatch handoff_take_over", bridge.sentRpcs.none { it.method == "handoff_take_over" })
+        signinVm.close()
     }
 
     // ---- S3-02: Offline / Connecting / Auth-Expired Host Exclusion in Inbox ----

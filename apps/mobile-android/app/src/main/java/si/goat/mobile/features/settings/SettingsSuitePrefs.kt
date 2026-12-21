@@ -394,8 +394,8 @@ data class SettingsServerControls(
     val enableAgentBrowserAccess: Boolean = true,
     val blockedBrowserHosts: List<String> = emptyList(),
     val enableCua: Boolean = false,
-    /** Strictly read-only on mobile (`PR #6859/#6753`); changed only on the host desktop app. */
-    val cuaStrictInputGuards: Boolean? = false,
+    /** Strictly read-only on mobile (`PR #6859/#6753`); null until confirmed from host settings. */
+    val cuaStrictInputGuards: Boolean? = null,
     val cuaAllowedApps: List<String> = emptyList(),
     val disabledBuiltInSkills: List<String> = emptyList(),
     val disabledGlobalSkills: List<String> = emptyList(),

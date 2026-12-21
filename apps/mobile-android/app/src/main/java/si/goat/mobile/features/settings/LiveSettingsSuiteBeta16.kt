@@ -10,55 +10,65 @@ import si.goat.mobile.features.settings.pages.LiveVoiceByokProvider
 import si.goat.mobile.features.settings.pages.LiveVoiceKeySource
 import si.goat.mobile.features.settings.pages.LiveVoiceSettings
 import si.goat.mobile.features.settings.pages.LiveVoiceVoiceOption
+import si.goat.mobile.features.settings.pages.ServerAgentToolListing
 import si.goat.mobile.features.settings.pages.ServerControlsComputerUseReadiness
 import si.goat.mobile.features.settings.pages.ServerControlsPatch
 import si.goat.mobile.features.settings.pages.ServerControlsWireCodec
+import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsSkillRecord
 import si.goat.mobile.features.settings.pages.SettingsSkillsSnapshot
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Beta 16 Live Pen HTTP & canonical RPC implementations for [LiveSettingsSuiteService]
  * (`S5-01` Live Voice BYOK, `S5-04` Writable Server Controls + CUA + Read-Only Strict Input Guards,
  * `P1` Built-in & Global Skills), isolated in its own file to stay well under the 800-line ratchet.
  */
-internal object LiveSettingsSuiteBeta16Cache {
-    val confirmedControlsByEnv = ConcurrentHashMap<String, SettingsServerControls>()
-}
-
 internal suspend fun LiveSettingsSuiteService.performBeta16PenHttp(
     environmentId: String,
     method: String,
     path: String,
     body: JSONObject? = null,
-): Pair<Int, String>? {
+): CoreValueResult<Pair<Int, String>> {
+    val upper = method.uppercase()
+    invokeAccountHttpOverride(environmentId, upper, path, body)?.let { return it }
     val (transportEnv, _) = runtime.resolveTransportAndMachine(environmentId)
     val resolvedEnv = transportEnv ?: environmentId
     // Resolve active Noise-encrypted Pen HTTP client (supports GET/POST/PUT/DELETE without reflection).
     val penHttp = LivePenHttp.resolveMediaProxyClient(resolvedEnv) as? LivePenHttp
     if (penHttp != null) {
-        return runCatching {
-            when (method.uppercase()) {
+        return try {
+            val pair = when (upper) {
                 "GET" -> penHttp.get(resolvedEnv, path)
                 "DELETE" -> penHttp.send("DELETE", resolvedEnv, path, "application/json", ByteArray(0))
                 else -> penHttp.send(
-                    method.uppercase(),
+                    upper,
                     resolvedEnv,
                     path,
                     "application/json",
                     (body?.toString() ?: "{}").toByteArray(Charsets.UTF_8),
                 )
             }
-        }.getOrNull()
+            CoreValueResult.Success(pair)
+        } catch (t: Throwable) {
+            CoreValueResult.Failure(t.message?.trim().orEmpty().ifEmpty { "Live Voice transport failed." }, isUnavailable = true)
+        }
     }
-    return performHostHttp(environmentId, method, path, body)
+    // Fail closed for PUT/DELETE when direct Pen HTTP is unavailable — never degrade to POST.
+    if (upper != "GET" && upper != "POST") {
+        return CoreValueResult.Failure("Direct Pen HTTP connection required for Live Voice writes.", isUnavailable = true)
+    }
+    val fallback = performHostHttp(environmentId, upper, path, body)
+        ?: return CoreValueResult.Failure("Paired host connection required.", isUnavailable = true)
+    return CoreValueResult.Success(fallback)
 }
 
 internal suspend fun LiveSettingsSuiteService.fetchLiveVoiceByokProvidersImpl(
     environmentId: String,
 ): M4CResult<LiveVoiceByokConfigSnapshot> {
-    val resp = performBeta16PenHttp(environmentId, "GET", LiveVoiceByokPaths.PROVIDERS)
-        ?: return M4CResult.Failure(M4CServiceError.Offline("Paired host connection required."))
+    val resp = when (val res = performBeta16PenHttp(environmentId, "GET", LiveVoiceByokPaths.PROVIDERS)) {
+        is CoreValueResult.Failure -> return res.toM4c()
+        is CoreValueResult.Success -> res.value
+    }
     if (resp.first !in 200..299) {
         return M4CResult.Failure(
             M4CServiceError.ValidationFailed(
@@ -81,8 +91,10 @@ internal suspend fun LiveSettingsSuiteService.saveLiveVoiceByokProviderKeyImpl(
         return M4CResult.Failure(M4CServiceError.ValidationFailed("Enter an API key before saving."))
     }
     val body = JSONObject().put("apiKey", trimmed)
-    val resp = performBeta16PenHttp(environmentId, "PUT", LiveVoiceByokPaths.providerKey(provider), body)
-        ?: return M4CResult.Failure(M4CServiceError.Offline("Paired host connection required."))
+    val resp = when (val res = performBeta16PenHttp(environmentId, "PUT", LiveVoiceByokPaths.providerKey(provider), body)) {
+        is CoreValueResult.Failure -> return res.toM4c()
+        is CoreValueResult.Success -> res.value
+    }
     if (resp.first !in 200..299) {
         return M4CResult.Failure(
             M4CServiceError.ValidationFailed(
@@ -99,8 +111,10 @@ internal suspend fun LiveSettingsSuiteService.removeLiveVoiceByokProviderKeyImpl
     environmentId: String,
     provider: LiveVoiceByokProvider,
 ): M4CResult<LiveVoiceByokConfigSnapshot> {
-    val resp = performBeta16PenHttp(environmentId, "DELETE", LiveVoiceByokPaths.providerKey(provider))
-        ?: return M4CResult.Failure(M4CServiceError.Offline("Paired host connection required."))
+    val resp = when (val res = performBeta16PenHttp(environmentId, "DELETE", LiveVoiceByokPaths.providerKey(provider))) {
+        is CoreValueResult.Failure -> return res.toM4c()
+        is CoreValueResult.Success -> res.value
+    }
     if (resp.first !in 200..299) {
         return M4CResult.Failure(
             M4CServiceError.ValidationFailed(
@@ -118,8 +132,10 @@ internal suspend fun LiveSettingsSuiteService.updateLiveVoiceByokSettingsImpl(
     settings: LiveVoiceSettings,
 ): M4CResult<LiveVoiceByokConfigSnapshot> {
     val body = LiveVoiceByokCodec.encodeSettings(settings)
-    val resp = performBeta16PenHttp(environmentId, "PUT", LiveVoiceByokPaths.SETTINGS, body)
-        ?: return M4CResult.Failure(M4CServiceError.Offline("Paired host connection required."))
+    val resp = when (val res = performBeta16PenHttp(environmentId, "PUT", LiveVoiceByokPaths.SETTINGS, body)) {
+        is CoreValueResult.Failure -> return res.toM4c()
+        is CoreValueResult.Success -> res.value
+    }
     if (resp.first !in 200..299) {
         return M4CResult.Failure(
             M4CServiceError.ValidationFailed(
@@ -136,8 +152,10 @@ internal suspend fun LiveSettingsSuiteService.fetchLiveVoiceByokProviderVoicesIm
     environmentId: String,
     provider: LiveVoiceByokProvider,
 ): M4CResult<List<LiveVoiceVoiceOption>> {
-    val resp = performBeta16PenHttp(environmentId, "GET", LiveVoiceByokPaths.providerVoices(provider))
-        ?: return M4CResult.Failure(M4CServiceError.Offline("Paired host connection required."))
+    val resp = when (val res = performBeta16PenHttp(environmentId, "GET", LiveVoiceByokPaths.providerVoices(provider))) {
+        is CoreValueResult.Failure -> return res.toM4c()
+        is CoreValueResult.Success -> res.value
+    }
     if (resp.first !in 200..299) {
         return M4CResult.Success(emptyList())
     }
@@ -153,17 +171,19 @@ internal suspend fun LiveSettingsSuiteService.loadServerControlsImpl(
     val hostSettings = runtime.frames.hostSettingsFor(environmentId)
     var controls = ServerControlsWireCodec.decodeFromHostSettings(
         hostSettings,
-        fallback = LiveSettingsSuiteBeta16Cache.confirmedControlsByEnv[environmentId] ?: SettingsServerControls(),
+        fallback = confirmedServerControlsByEnv[environmentId] ?: SettingsServerControls(),
     )
-    // Hydrate Computer Use enabled flag from canonical `computer_use_permissions`.
+    // Hydrate Computer Use enabled flag + readiness once from canonical `computer_use_permissions`.
     (performScopedRpc(environmentId, "computer_use_permissions", JSONObject()) as? CoreValueResult.Success)?.let { res ->
-        val (cuaEnabled, _) = ServerControlsWireCodec.parseComputerUseReadiness(res.value)
+        val (cuaEnabled, readiness) = ServerControlsWireCodec.parseComputerUseReadiness(res.value)
+        cachedReadinessByEnv[environmentId] = readiness
         if (cuaEnabled != null) {
             controls = controls.copy(enableCua = cuaEnabled)
         }
     }
-    // Hydrate disabled built-in and global skills from canonical `rescan_global_skills`.
+    // Hydrate disabled built-in and global skills once from canonical `rescan_global_skills`.
     (loadGlobalAndBuiltInSkillsImpl(environmentId) as? M4CResult.Success)?.let { res ->
+        cachedSkillsByEnv[environmentId] = res.value
         val disabledBuiltIn = res.value.skills.filter { it.isBuiltIn && !it.enabled }.map { it.name }.distinct().sorted()
         val disabledGlobal = res.value.skills.filter { !it.isBuiltIn && !it.enabled }.map { it.name }.distinct().sorted()
         controls = controls.copy(
@@ -171,20 +191,22 @@ internal suspend fun LiveSettingsSuiteService.loadServerControlsImpl(
             disabledGlobalSkills = disabledGlobal,
         )
     }
-    LiveSettingsSuiteBeta16Cache.confirmedControlsByEnv[environmentId] = controls
+    confirmedServerControlsByEnv[environmentId] = controls
     return M4CResult.Success(controls)
 }
 
 internal suspend fun LiveSettingsSuiteService.loadComputerUseReadinessImpl(
     environmentId: String,
-): M4CResult<ServerControlsComputerUseReadiness> =
-    when (val res = performScopedRpc(environmentId, "computer_use_permissions", JSONObject())) {
+): M4CResult<ServerControlsComputerUseReadiness> {
+    cachedReadinessByEnv.remove(environmentId)?.let { return M4CResult.Success(it) }
+    return when (val res = performScopedRpc(environmentId, "computer_use_permissions", JSONObject())) {
         is CoreValueResult.Failure -> res.toM4c()
         is CoreValueResult.Success -> {
             val (_, readiness) = ServerControlsWireCodec.parseComputerUseReadiness(res.value)
             M4CResult.Success(readiness)
         }
     }
+}
 
 internal suspend fun LiveSettingsSuiteService.updateServerControlsImpl(
     environmentId: String,
@@ -197,14 +219,14 @@ internal suspend fun LiveSettingsSuiteService.updateServerControlsImpl(
         )
     }
     return rpcOrFail(environmentId, "update_settings", payload) { raw ->
-        val base = LiveSettingsSuiteBeta16Cache.confirmedControlsByEnv[environmentId]
+        val base = confirmedServerControlsByEnv[environmentId]
             ?: ServerControlsWireCodec.decodeFromHostSettings(runtime.frames.hostSettingsFor(environmentId))
         var next = ServerControlsWireCodec.applyPatch(base, patch)
         runCatching { JSONObject(raw) }.getOrNull()?.let { root ->
             val settingsObj = root.optJSONObject("settings") ?: root
             next = ServerControlsWireCodec.decodeFromHostSettings(settingsObj, fallback = next)
         }
-        LiveSettingsSuiteBeta16Cache.confirmedControlsByEnv[environmentId] = next
+        confirmedServerControlsByEnv[environmentId] = next
         M4CResult.Success(next)
     }
 }
@@ -215,9 +237,60 @@ internal suspend fun LiveSettingsSuiteService.loadGlobalAndBuiltInSkillsImpl(
     val params = JSONObject().put("includeBuiltIn", true)
     return when (val res = performScopedRpc(environmentId, "rescan_global_skills", params)) {
         is CoreValueResult.Failure -> res.toM4c()
-        is CoreValueResult.Success -> M4CResult.Success(
-            ServerControlsWireCodec.parseSkillsInventory(environmentId, res.value),
-        )
+        is CoreValueResult.Success -> {
+            val parsed = ServerControlsWireCodec.parseSkillsInventory(environmentId, res.value)
+            cachedSkillsByEnv[environmentId] = parsed
+            M4CResult.Success(parsed)
+        }
+    }
+}
+
+internal fun LiveSettingsSuiteService.planBeta16ServerToggle(
+    envId: String?,
+    id: String,
+    value: Boolean,
+): LiveSettingsSuiteService.PlannedHostRpc? {
+    val current = envId?.let { confirmedServerControlsByEnv[it] }
+        ?: ServerControlsWireCodec.decodeFromHostSettings(envId?.let { runtime.frames.hostSettingsFor(it) })
+    val patch = when {
+        id == SettingsControlIds.SERVER_CUA_ENABLE -> ServerControlsPatch(enableCua = value)
+        id == SettingsControlIds.SERVER_FINAL_CONFIRM -> ServerControlsPatch(finalConfirm = value)
+        id == SettingsControlIds.SERVER_BROWSER_ACCESS -> ServerControlsPatch(enableAgentBrowserAccess = value)
+        id == SettingsControlIds.SERVER_START_FROM_ORIGIN -> ServerControlsPatch(newWorktreesStartFromOrigin = value)
+        id.startsWith(SettingsControlIds.SERVER_BUILTIN_SKILL_PREFIX) -> {
+            val skillName = id.removePrefix(SettingsControlIds.SERVER_BUILTIN_SKILL_PREFIX).trim()
+            if (skillName.isEmpty()) return null
+            val nextDisabled = current.disabledBuiltInSkills.toMutableSet().apply {
+                if (value) remove(skillName) else add(skillName)
+            }.sorted()
+            ServerControlsPatch(disabledBuiltInSkills = nextDisabled)
+        }
+        else -> return null
+    }
+    val payload = ServerControlsWireCodec.encodeGoat2Patch(patch)
+    if (payload.length() == 0) return null
+    return LiveSettingsSuiteService.PlannedHostRpc("update_settings", payload) {
+        if (!envId.isNullOrBlank()) {
+            confirmedServerControlsByEnv[envId] = ServerControlsWireCodec.applyPatch(current, patch)
+        }
+    }
+}
+
+internal fun LiveSettingsSuiteService.planBeta16ServerChoose(
+    envId: String?,
+    id: String,
+    index: Int,
+): LiveSettingsSuiteService.PlannedHostRpc? {
+    if (id != SettingsControlIds.SERVER_TOOL_LISTING) return null
+    val listing = ServerAgentToolListing.entries.getOrNull(index) ?: return null
+    val current = envId?.let { confirmedServerControlsByEnv[it] }
+        ?: ServerControlsWireCodec.decodeFromHostSettings(envId?.let { runtime.frames.hostSettingsFor(it) })
+    val patch = ServerControlsPatch(agentToolListing = listing)
+    val payload = ServerControlsWireCodec.encodeGoat2Patch(patch)
+    return LiveSettingsSuiteService.PlannedHostRpc("update_settings", payload) {
+        if (!envId.isNullOrBlank()) {
+            confirmedServerControlsByEnv[envId] = ServerControlsWireCodec.applyPatch(current, patch)
+        }
     }
 }
 
@@ -278,7 +351,6 @@ internal class PreviewSettingsBeta16Store {
     ): SettingsServerControls {
         val next = ServerControlsWireCodec.applyPatch(loadServerControls(envId, fallback), patch)
         serverByEnv[envId] = next
-        // Keep preview skills in sync with disabled skill lists.
         val currentSkills = loadSkills(envId).skills
         skillsByEnv[envId] = currentSkills.map { skill ->
             val disabled = if (skill.isBuiltIn) skill.name in next.disabledBuiltInSkills else skill.name in next.disabledGlobalSkills

@@ -47,8 +47,8 @@ internal fun SettingsSkillsSection(
     val colors = GoatTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
 
-    LaunchedEffect(environmentId) {
-        if (state.skillsEnvironmentId != environmentId || !state.skillsLoaded) {
+    LaunchedEffect(environmentId, state.serverControlsLoading) {
+        if (!state.serverControlsLoading && (state.skillsEnvironmentId != environmentId || !state.skillsLoaded)) {
             controller.loadSkills(environmentId)
         }
     }

@@ -49,8 +49,9 @@ data class SettingsBeta16UiState(
 /**
  * State controller for Beta 16 Settings surfaces (`S5-01` Live Voice BYOK, `S5-04` Server Controls
  * + Computer Use + Read-Only Strict Input Guards, `P1` Built-in & Global Skills).
- * Enforces generation fencing against stale async responses and immediate wiping of ephemeral
- * plaintext BYOK API key drafts on save, cancel, environment switch, or clear.
+ * Enforces strict environment/load/mutation generation fencing, busy locks, optimistic rollback,
+ * and immediate wiping of ephemeral plaintext BYOK API key drafts on save, cancel, background, or
+ * environment switch.
  */
 class SettingsBeta16Controller(
     private val service: SettingsSuiteService,
@@ -63,7 +64,13 @@ class SettingsBeta16Controller(
 
     private var voiceEnvGen = 0L
     private var voiceLoadGen = 0L
+    private var voiceMutationGen = 0L
+
+    private var serverEnvGen = 0L
     private var serverLoadGen = 0L
+    private var serverMutationGen = 0L
+
+    private var skillsEnvGen = 0L
     private var skillsLoadGen = 0L
 
     // ---- S5-01: Live Voice BYOK ----
@@ -73,6 +80,7 @@ class SettingsBeta16Controller(
         val envChanged = _state.value.liveVoiceEnvironmentId != environmentId
         if (envChanged) {
             voiceEnvGen += 1L
+            voiceMutationGen += 1L
         }
         val envGen = voiceEnvGen
         val loadGen = ++voiceLoadGen
@@ -84,6 +92,7 @@ class SettingsBeta16Controller(
                 liveVoiceEditingProvider = if (envChanged) null else current.liveVoiceEditingProvider,
                 liveVoiceDraftKey = if (envChanged) "" else current.liveVoiceDraftKey,
                 liveVoiceProviderErrors = if (envChanged) emptyMap() else current.liveVoiceProviderErrors,
+                liveVoiceBusy = if (envChanged) false else current.liveVoiceBusy,
                 liveVoiceLoading = true,
                 liveVoiceError = null,
             )
@@ -110,6 +119,7 @@ class SettingsBeta16Controller(
     }
 
     fun beginEditingByokKey(provider: LiveVoiceByokProvider) {
+        if (_state.value.liveVoiceBusy) return
         _state.update { current ->
             current.copy(
                 liveVoiceEditingProvider = provider,
@@ -140,6 +150,7 @@ class SettingsBeta16Controller(
 
     fun saveByokKey() {
         val snap = _state.value
+        if (snap.liveVoiceBusy) return
         val provider = snap.liveVoiceEditingProvider ?: return
         val envId = snap.liveVoiceEnvironmentId ?: return
         val trimmed = snap.liveVoiceDraftKey.trim()
@@ -151,6 +162,8 @@ class SettingsBeta16Controller(
         }
         val svc = beta16Service ?: return
         val envGen = voiceEnvGen
+        voiceLoadGen += 1L
+        val mutGen = ++voiceMutationGen
         // Wipe plaintext draft from state immediately before awaiting network round-trip.
         _state.update {
             it.copy(
@@ -162,18 +175,19 @@ class SettingsBeta16Controller(
         }
         scope.launch {
             when (val res = svc.saveLiveVoiceByokProviderKey(envId, provider, trimmed)) {
-                is M4CResult.Success -> if (envGen == voiceEnvGen) {
+                is M4CResult.Success -> if (envGen == voiceEnvGen && mutGen == voiceMutationGen) {
                     _state.update {
                         it.copy(
                             liveVoiceConfig = res.value,
                             liveVoiceBusy = false,
+                            liveVoiceLoading = false,
                             liveVoiceEditingProvider = null,
                             liveVoiceDraftKey = "",
                             liveVoiceProviderErrors = it.liveVoiceProviderErrors - provider,
                         )
                     }
                 }
-                is M4CResult.Failure -> if (envGen == voiceEnvGen) {
+                is M4CResult.Failure -> if (envGen == voiceEnvGen && mutGen == voiceMutationGen) {
                     _state.update {
                         it.copy(
                             liveVoiceBusy = false,
@@ -189,9 +203,12 @@ class SettingsBeta16Controller(
     }
 
     fun removeByokKey(provider: LiveVoiceByokProvider) {
+        if (_state.value.liveVoiceBusy) return
         val envId = _state.value.liveVoiceEnvironmentId ?: return
         val svc = beta16Service ?: return
         val envGen = voiceEnvGen
+        voiceLoadGen += 1L
+        val mutGen = ++voiceMutationGen
         _state.update {
             it.copy(
                 liveVoiceBusy = true,
@@ -201,10 +218,17 @@ class SettingsBeta16Controller(
         }
         scope.launch {
             when (val res = svc.removeLiveVoiceByokProviderKey(envId, provider)) {
-                is M4CResult.Success -> if (envGen == voiceEnvGen) {
-                    _state.update { it.copy(liveVoiceConfig = res.value, liveVoiceBusy = false) }
+                is M4CResult.Success -> if (envGen == voiceEnvGen && mutGen == voiceMutationGen) {
+                    _state.update {
+                        it.copy(
+                            liveVoiceConfig = res.value,
+                            liveVoiceExtraVoices = it.liveVoiceExtraVoices - provider,
+                            liveVoiceBusy = false,
+                            liveVoiceLoading = false,
+                        )
+                    }
                 }
-                is M4CResult.Failure -> if (envGen == voiceEnvGen) {
+                is M4CResult.Failure -> if (envGen == voiceEnvGen && mutGen == voiceMutationGen) {
                     _state.update {
                         it.copy(
                             liveVoiceBusy = false,
@@ -219,16 +243,19 @@ class SettingsBeta16Controller(
     }
 
     fun updateByokSettings(next: LiveVoiceSettings) {
+        if (_state.value.liveVoiceBusy) return
         val envId = _state.value.liveVoiceEnvironmentId ?: return
         val svc = beta16Service ?: return
         val envGen = voiceEnvGen
+        voiceLoadGen += 1L
+        val mutGen = ++voiceMutationGen
         _state.update { it.copy(liveVoiceBusy = true, liveVoiceError = null) }
         scope.launch {
             when (val res = svc.updateLiveVoiceByokSettings(envId, next)) {
-                is M4CResult.Success -> if (envGen == voiceEnvGen) {
-                    _state.update { it.copy(liveVoiceConfig = res.value, liveVoiceBusy = false) }
+                is M4CResult.Success -> if (envGen == voiceEnvGen && mutGen == voiceMutationGen) {
+                    _state.update { it.copy(liveVoiceConfig = res.value, liveVoiceBusy = false, liveVoiceLoading = false) }
                 }
-                is M4CResult.Failure -> if (envGen == voiceEnvGen) {
+                is M4CResult.Failure -> if (envGen == voiceEnvGen && mutGen == voiceMutationGen) {
                     _state.update {
                         it.copy(
                             liveVoiceBusy = false,
@@ -241,13 +268,15 @@ class SettingsBeta16Controller(
     }
 
     fun refreshByokVoices(provider: LiveVoiceByokProvider) {
+        if (_state.value.liveVoiceBusy) return
         val envId = _state.value.liveVoiceEnvironmentId ?: return
         val svc = beta16Service ?: return
         val envGen = voiceEnvGen
+        val mutGen = ++voiceMutationGen
         _state.update { it.copy(liveVoiceBusy = true, liveVoiceError = null) }
         scope.launch {
             when (val res = svc.fetchLiveVoiceByokProviderVoices(envId, provider)) {
-                is M4CResult.Success -> if (envGen == voiceEnvGen) {
+                is M4CResult.Success -> if (envGen == voiceEnvGen && mutGen == voiceMutationGen) {
                     _state.update {
                         it.copy(
                             liveVoiceBusy = false,
@@ -259,7 +288,7 @@ class SettingsBeta16Controller(
                         )
                     }
                 }
-                is M4CResult.Failure -> if (envGen == voiceEnvGen) {
+                is M4CResult.Failure -> if (envGen == voiceEnvGen && mutGen == voiceMutationGen) {
                     _state.update {
                         it.copy(
                             liveVoiceBusy = false,
@@ -273,12 +302,21 @@ class SettingsBeta16Controller(
 
     // ---- S5-04: Writable Server Controls + Computer Use ----
 
-    fun loadServerControls(environmentId: String) {
+    fun loadServerControls(environmentId: String, includeSkills: Boolean = false) {
         if (environmentId.isBlank()) return
-        val gen = ++serverLoadGen
-        _state.update {
-            it.copy(
+        val envChanged = _state.value.serverControlsEnvironmentId != environmentId
+        if (envChanged) {
+            serverEnvGen += 1L
+            serverMutationGen += 1L
+        }
+        val envGen = serverEnvGen
+        val loadGen = ++serverLoadGen
+        _state.update { current ->
+            current.copy(
                 serverControlsEnvironmentId = environmentId,
+                serverControls = if (envChanged) null else current.serverControls,
+                computerUseReadiness = if (envChanged) null else current.computerUseReadiness,
+                serverControlsSaving = if (envChanged) false else current.serverControlsSaving,
                 serverControlsLoading = true,
                 serverControlsError = null,
             )
@@ -290,15 +328,25 @@ class SettingsBeta16Controller(
         scope.launch {
             val loaded = svc.loadServerControls(environmentId)
             val readiness = svc.loadComputerUseReadiness(environmentId)
-            if (gen != serverLoadGen) return@launch
+            if (envGen != serverEnvGen || loadGen != serverLoadGen) return@launch
             when (loaded) {
                 is M4CResult.Success -> {
-                    _state.update {
-                        it.copy(
+                    val liveSkills = (service as? LiveSettingsSuiteService)?.cachedSkillsByEnv?.get(environmentId)
+                    _state.update { current ->
+                        val syncedSkills = when {
+                            liveSkills != null && includeSkills -> liveSkills.skills
+                            current.skillsEnvironmentId == environmentId -> syncSkillsWithControls(current.allSkills, loaded.value)
+                            else -> current.allSkills
+                        }
+                        current.copy(
                             serverControls = loaded.value,
                             serverControlsLoading = false,
                             serverControlsError = null,
-                            computerUseReadiness = (readiness as? M4CResult.Success)?.value ?: it.computerUseReadiness,
+                            computerUseReadiness = (readiness as? M4CResult.Success)?.value ?: current.computerUseReadiness,
+                            skillsEnvironmentId = if (liveSkills != null && includeSkills) environmentId else current.skillsEnvironmentId,
+                            globalSkillsDir = if (liveSkills != null && includeSkills) liveSkills.globalSkillsDir else current.globalSkillsDir,
+                            allSkills = syncedSkills,
+                            skillsLoaded = if (liveSkills != null && includeSkills) true else current.skillsLoaded,
                         )
                     }
                     onServerControlsCommitted(loaded.value)
@@ -315,33 +363,52 @@ class SettingsBeta16Controller(
 
     fun updateServerControls(environmentId: String, patch: ServerControlsPatch) {
         if (environmentId.isBlank() || patch.isEmpty()) return
+        if (_state.value.serverControlsSaving) return
         val svc = beta16Service ?: return
+        val envChanged = _state.value.serverControlsEnvironmentId != environmentId
+        if (envChanged) {
+            serverEnvGen += 1L
+        }
+        val envGen = serverEnvGen
+        serverLoadGen += 1L
+        val mutGen = ++serverMutationGen
         val previous = _state.value.serverControls ?: SettingsServerControls()
+        val previousSkills = _state.value.allSkills
         val optimistic = ServerControlsWireCodec.applyPatch(previous, patch)
+        val optimisticSkills = if (patch.disabledBuiltInSkills != null || patch.disabledGlobalSkills != null) {
+            syncSkillsWithControls(previousSkills, optimistic)
+        } else {
+            previousSkills
+        }
         _state.update {
             it.copy(
                 serverControlsEnvironmentId = environmentId,
                 serverControls = optimistic,
+                allSkills = if (it.skillsEnvironmentId == environmentId) optimisticSkills else it.allSkills,
                 serverControlsSaving = true,
                 serverControlsError = null,
             )
         }
         scope.launch {
             when (val res = svc.updateServerControls(environmentId, patch)) {
-                is M4CResult.Success -> {
-                    _state.update {
-                        it.copy(
+                is M4CResult.Success -> if (envGen == serverEnvGen && mutGen == serverMutationGen) {
+                    _state.update { current ->
+                        current.copy(
                             serverControls = res.value,
+                            allSkills = if (current.skillsEnvironmentId == environmentId) {
+                                syncSkillsWithControls(current.allSkills, res.value)
+                            } else current.allSkills,
                             serverControlsSaving = false,
                             serverControlsError = null,
                         )
                     }
                     onServerControlsCommitted(res.value)
                 }
-                is M4CResult.Failure -> {
-                    _state.update {
-                        it.copy(
+                is M4CResult.Failure -> if (envGen == serverEnvGen && mutGen == serverMutationGen) {
+                    _state.update { current ->
+                        current.copy(
                             serverControls = previous,
+                            allSkills = if (current.skillsEnvironmentId == environmentId) previousSkills else current.allSkills,
                             serverControlsSaving = false,
                             serverControlsError = res.error.message.ifBlank { "Could not save host setting." },
                         )
@@ -352,38 +419,25 @@ class SettingsBeta16Controller(
     }
 
     fun stopComputerUse(environmentId: String) {
-        if (environmentId.isBlank()) return
+        if (environmentId.isBlank() || _state.value.serverControlsSaving) return
+        val envGen = serverEnvGen
+        val mutGen = ++serverMutationGen
         _state.update { it.copy(serverControlsSaving = true, serverControlsError = null) }
         scope.launch {
             when (val res = service.stopComputerUse(environmentId, "Stopped from mobile Settings")) {
-                is M4CResult.Success -> _state.update { current ->
-                    val prev = current.computerUseReadiness ?: ServerControlsComputerUseReadiness("Computer Use is paused.")
-                    current.copy(
-                        serverControlsSaving = false,
-                        computerUseReadiness = prev.copy(emergencyStopped = res.value.emergencyStopped),
-                    )
+                is M4CResult.Success -> if (envGen == serverEnvGen && mutGen == serverMutationGen) {
+                    _state.update { current ->
+                        val prev = current.computerUseReadiness ?: ServerControlsComputerUseReadiness("Computer Use is paused.")
+                        current.copy(
+                            serverControlsSaving = false,
+                            computerUseReadiness = prev.copy(emergencyStopped = res.value.emergencyStopped),
+                        )
+                    }
                 }
-                is M4CResult.Failure -> _state.update {
-                    it.copy(serverControlsSaving = false, serverControlsError = res.error.message)
-                }
-            }
-        }
-    }
-
-    fun resumeComputerUse(environmentId: String) {
-        if (environmentId.isBlank()) return
-        _state.update { it.copy(serverControlsSaving = true, serverControlsError = null) }
-        scope.launch {
-            when (val res = service.resumeComputerUse(environmentId)) {
-                is M4CResult.Success -> _state.update { current ->
-                    val prev = current.computerUseReadiness ?: ServerControlsComputerUseReadiness("Computer Use is ready.")
-                    current.copy(
-                        serverControlsSaving = false,
-                        computerUseReadiness = prev.copy(emergencyStopped = res.value.emergencyStopped),
-                    )
-                }
-                is M4CResult.Failure -> _state.update {
-                    it.copy(serverControlsSaving = false, serverControlsError = res.error.message)
+                is M4CResult.Failure -> if (envGen == serverEnvGen && mutGen == serverMutationGen) {
+                    _state.update {
+                        it.copy(serverControlsSaving = false, serverControlsError = res.error.message)
+                    }
                 }
             }
         }
@@ -393,10 +447,19 @@ class SettingsBeta16Controller(
 
     fun loadSkills(environmentId: String) {
         if (environmentId.isBlank()) return
-        val gen = ++skillsLoadGen
-        _state.update {
-            it.copy(
+        val envChanged = _state.value.skillsEnvironmentId != environmentId
+        if (envChanged) {
+            skillsEnvGen += 1L
+        }
+        val envGen = skillsEnvGen
+        val loadGen = ++skillsLoadGen
+        _state.update { current ->
+            current.copy(
                 skillsEnvironmentId = environmentId,
+                globalSkillsDir = if (envChanged) "" else current.globalSkillsDir,
+                allSkills = if (envChanged) emptyList() else current.allSkills,
+                skillsLoaded = if (envChanged) false else current.skillsLoaded,
+                inspectedSkill = if (envChanged) null else current.inspectedSkill,
                 skillsLoading = true,
                 skillsError = null,
             )
@@ -407,18 +470,29 @@ class SettingsBeta16Controller(
         }
         scope.launch {
             when (val res = svc.loadGlobalAndBuiltInSkills(environmentId)) {
-                is M4CResult.Success -> if (gen == skillsLoadGen) {
-                    _state.update {
-                        it.copy(
+                is M4CResult.Success -> if (envGen == skillsEnvGen && loadGen == skillsLoadGen) {
+                    val disabledBuiltIn = res.value.skills.filter { it.isBuiltIn && !it.enabled }.map { it.name }.distinct().sorted()
+                    val disabledGlobal = res.value.skills.filter { !it.isBuiltIn && !it.enabled }.map { it.name }.distinct().sorted()
+                    _state.update { current ->
+                        val syncedControls = if (current.serverControlsEnvironmentId == null || current.serverControlsEnvironmentId == environmentId) {
+                            (current.serverControls ?: SettingsServerControls()).copy(
+                                disabledBuiltInSkills = disabledBuiltIn,
+                                disabledGlobalSkills = disabledGlobal,
+                            )
+                        } else {
+                            current.serverControls
+                        }
+                        current.copy(
                             globalSkillsDir = res.value.globalSkillsDir,
                             allSkills = res.value.skills,
+                            serverControls = syncedControls,
                             skillsLoading = false,
                             skillsLoaded = true,
                             skillsError = null,
                         )
                     }
                 }
-                is M4CResult.Failure -> if (gen == skillsLoadGen) {
+                is M4CResult.Failure -> if (envGen == skillsEnvGen && loadGen == skillsLoadGen) {
                     _state.update {
                         it.copy(
                             skillsLoading = false,
@@ -462,46 +536,81 @@ class SettingsBeta16Controller(
 
     fun toggleSkill(skillName: String, isBuiltIn: Boolean, enabled: Boolean) {
         val current = _state.value
+        if (current.serverControlsSaving) return
         val envId = current.skillsEnvironmentId ?: current.serverControlsEnvironmentId ?: return
         val svc = beta16Service ?: return
+
+        val envGen = skillsEnvGen
+        skillsLoadGen += 1L
+        serverLoadGen += 1L
+        val mutGen = ++serverMutationGen
+
         val previousSkills = current.allSkills
         val previousControls = current.serverControls ?: SettingsServerControls()
 
         val nextSkills = previousSkills.map { skill ->
             if (skill.name == skillName && skill.isBuiltIn == isBuiltIn) skill.copy(enabled = enabled) else skill
         }
+        // Derive disabled list authoritatively from live `nextSkills` (plus any previously disabled
+        // names not in `allSkills`) so toggling one skill never accidentally re-enables others.
         val nextPatch = if (isBuiltIn) {
-            val baseDisabled = previousControls.disabledBuiltInSkills.toMutableSet()
-            if (enabled) baseDisabled.remove(skillName) else baseDisabled.add(skillName)
-            ServerControlsPatch(disabledBuiltInSkills = baseDisabled.sorted())
+            val fromSkills = nextSkills.filter { it.isBuiltIn && !it.enabled }.map { it.name }.toMutableSet()
+            val knownBuiltIn = nextSkills.filter { it.isBuiltIn }.mapTo(HashSet()) { it.name }
+            previousControls.disabledBuiltInSkills.filterTo(fromSkills) { it !in knownBuiltIn }
+            if (enabled) fromSkills.remove(skillName) else fromSkills.add(skillName)
+            ServerControlsPatch(disabledBuiltInSkills = fromSkills.sorted())
         } else {
-            val baseDisabled = previousControls.disabledGlobalSkills.toMutableSet()
-            if (enabled) baseDisabled.remove(skillName) else baseDisabled.add(skillName)
-            ServerControlsPatch(disabledGlobalSkills = baseDisabled.sorted())
+            val fromSkills = nextSkills.filter { !it.isBuiltIn && !it.enabled }.map { it.name }.toMutableSet()
+            val knownGlobal = nextSkills.filter { !it.isBuiltIn }.mapTo(HashSet()) { it.name }
+            previousControls.disabledGlobalSkills.filterTo(fromSkills) { it !in knownGlobal }
+            if (enabled) fromSkills.remove(skillName) else fromSkills.add(skillName)
+            ServerControlsPatch(disabledGlobalSkills = fromSkills.sorted())
         }
+        val optimisticControls = ServerControlsWireCodec.applyPatch(previousControls, nextPatch)
         _state.update {
             it.copy(
                 allSkills = nextSkills,
-                serverControls = ServerControlsWireCodec.applyPatch(previousControls, nextPatch),
+                serverControls = optimisticControls,
+                serverControlsSaving = true,
                 skillsError = null,
             )
         }
         scope.launch {
             when (val res = svc.updateServerControls(envId, nextPatch)) {
-                is M4CResult.Success -> {
-                    _state.update { it.copy(serverControls = res.value, skillsError = null) }
+                is M4CResult.Success -> if (envGen == skillsEnvGen && mutGen == serverMutationGen) {
+                    _state.update { latest ->
+                        latest.copy(
+                            serverControls = res.value,
+                            allSkills = syncSkillsWithControls(latest.allSkills, res.value),
+                            serverControlsSaving = false,
+                            skillsError = null,
+                        )
+                    }
                     onServerControlsCommitted(res.value)
                 }
-                is M4CResult.Failure -> {
-                    _state.update {
-                        it.copy(
+                is M4CResult.Failure -> if (envGen == skillsEnvGen && mutGen == serverMutationGen) {
+                    _state.update { latest ->
+                        latest.copy(
                             allSkills = previousSkills,
                             serverControls = previousControls,
+                            serverControlsSaving = false,
                             skillsError = res.error.message.ifBlank { "Could not update skill state." },
                         )
                     }
                 }
             }
         }
+    }
+
+    private fun syncSkillsWithControls(
+        skills: List<SettingsSkillRecord>,
+        controls: SettingsServerControls,
+    ): List<SettingsSkillRecord> = skills.map { skill ->
+        val disabled = if (skill.isBuiltIn) {
+            skill.name in controls.disabledBuiltInSkills
+        } else {
+            skill.name in controls.disabledGlobalSkills
+        }
+        skill.copy(enabled = !disabled)
     }
 }

@@ -143,7 +143,7 @@ object LiveVoiceByokCodec {
      */
     fun parseSnapshot(raw: String): LiveVoiceByokConfigSnapshot? {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        if (!root.has("consumerOauthProxyingAllowed") || root.optBoolean("consumerOauthProxyingAllowed", true)) {
+        if (root.opt("consumerOauthProxyingAllowed") != false) {
             return null
         }
         val providersArr = root.optJSONArray("providers") ?: return null

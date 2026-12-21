@@ -127,6 +127,9 @@ internal class LiveSettingsSuiteService(
     internal val cachedChannelsByEnv = ConcurrentHashMap<String, List<SettingsChannel>>()
     internal val cachedMemoryByEnv = ConcurrentHashMap<String, List<SettingsMemoryItem>>()
     internal val revokedDeviceIds = ConcurrentHashMap.newKeySet<String>()
+    internal val confirmedServerControlsByEnv = ConcurrentHashMap<String, SettingsServerControls>()
+    internal val cachedReadinessByEnv = ConcurrentHashMap<String, si.goat.mobile.features.settings.pages.ServerControlsComputerUseReadiness>()
+    internal val cachedSkillsByEnv = ConcurrentHashMap<String, si.goat.mobile.features.settings.pages.SettingsSkillsSnapshot>()
 
     @Volatile internal var cachedAccountState: SettingsAccountState? = null
     @Volatile internal var accountStatusError: String? = null
@@ -214,6 +217,12 @@ internal class LiveSettingsSuiteService(
         when (val res = performScopedRpc(targetEnvId, method, params)) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> onSuccess(res.value)
+        }
+
+    internal suspend fun invokeAccountHttpOverride(envId: String, method: String, path: String, body: JSONObject?): CoreValueResult<Pair<Int, String>>? =
+        accountHttpOverride?.let { fn ->
+            try { CoreValueResult.Success(fn(envId, method, path, body)) }
+            catch (t: Throwable) { CoreValueResult.Failure(t.message?.trim().orEmpty().ifEmpty { "HTTP transport failed." }, isUnavailable = true) }
         }
 
     internal suspend fun performHostHttp(envId: String, method: String, path: String, body: JSONObject? = null): Pair<Int, String>? {
@@ -420,6 +429,7 @@ internal class LiveSettingsSuiteService(
         SettingsControlIds.THREAD_AUTO_SETTLE_MERGED -> "Auto-settling merged threads is managed on GOAT Desktop."
         SettingsControlIds.SERVER_AWAKE -> "Keep awake while agents work is managed on GOAT Desktop."
         SettingsControlIds.SERVER_UPDATES -> "Automatic server updates are managed on GOAT Desktop."
+        SettingsControlIds.SERVER_CUA_STRICT_INPUT_GUARDS -> si.goat.mobile.features.settings.pages.ServerControlsWireCodec.STRICT_INPUT_GUARDS_READ_ONLY_ERROR
         SettingsControlIds.GOAT_BOT_AUTO_WORKER -> "Auto-worker settings are managed on GOAT Desktop."
         else -> null
     }
@@ -442,7 +452,7 @@ internal class LiveSettingsSuiteService(
             val botId = id.removePrefix(SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX).ifBlank { resolvedMainBotId(envId) }
             PlannedHostRpc("update_bot", JSONObject().put("botId", botId).put("excludeSharedMemory", value)) { cachedBotExcludeSharedMemoryByKey[botCacheKey(envId, botId)] = value }
         }
-        else -> { synchronized(localPreferencesLock) { localToggles[id] = value }; null }
+        else -> planBeta16ServerToggle(envId, id, value) ?: run { synchronized(localPreferencesLock) { localToggles[id] = value }; null }
     }
 
     private fun handleChooseMutation(envId: String?, id: String, index: Int): PlannedHostRpc? = when (id) {
@@ -467,7 +477,7 @@ internal class LiveSettingsSuiteService(
         SettingsControlIds.GOAT_BOT_MODEL_PICKER -> envId?.let { runtime.frames.usageAndCatalog.availableModels(it) }.orEmpty().getOrNull(index)?.let { picked ->
             PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", picked.providerInstanceId ?: picked.provider.lowercase(Locale.US)).put("model", picked.id)))
         }
-        else -> { synchronized(localPreferencesLock) { localChoices[id] = index }; null }
+        else -> planBeta16ServerChoose(envId, id, index) ?: run { synchronized(localPreferencesLock) { localChoices[id] = index }; null }
     }
 
     private suspend fun handleActMutation(envId: String?, id: String): PlannedHostRpc? = when {

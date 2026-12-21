@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -63,7 +64,8 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
         SettingsAppearanceScreen(viewModel = viewModel)
         return
     }
-    val loadedSnapshot = (viewModel.uiState.value.loadState as? si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded)?.snapshot
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val loadedSnapshot = (uiState.loadState as? si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded)?.snapshot
     if (page.route == SettingsRoute.MICROPHONE && loadedSnapshot != null) {
         SettingsMicrophoneScreen(page = page, snapshot = loadedSnapshot, viewModel = viewModel, actions = actions)
         return

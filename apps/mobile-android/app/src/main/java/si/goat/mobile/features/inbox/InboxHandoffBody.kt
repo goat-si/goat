@@ -18,11 +18,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,7 +30,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -75,19 +75,26 @@ fun maskHandoffUserCode(code: String): String {
 
 /**
  * Copies sensitive handoff values (`userCode`, `command`) to Android's clipboard flagged as
- * `EXTRA_IS_SENSITIVE = true` (API 33+) and clears the clipboard automatically after [ttlMs] if
- * the copied sensitive value is still on the clipboard.
+ * `EXTRA_IS_SENSITIVE = true` (API 33+) and clears the clipboard automatically after [ttlMs] on a
+ * lifecycle-surviving scope (so switching to a browser or collapsing a row never leaves plaintext
+ * on the clipboard), plus supports immediate [clearNow] on handoff resolution/close.
  */
 class HandoffExpiringClipboard(
-    private val context: Context,
-    private val scope: CoroutineScope,
+    context: Context,
+    private val scope: CoroutineScope = sharedExpiryScope,
     private val ttlMs: Long = DEFAULT_TTL_MS,
 ) {
+    private val appContext: Context = context.applicationContext ?: context
+    private val lock = Any()
     private var clearJob: Job? = null
     private var lastCopiedValue: String? = null
 
-    fun copySensitive(label: String, value: String): Boolean {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+    fun copySensitive(
+        label: String,
+        value: String,
+        onExpired: (() -> Unit)? = null,
+    ): Boolean {
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
         val clip = ClipData.newPlainText(label, value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val extras = PersistableBundle().apply {
@@ -96,17 +103,33 @@ class HandoffExpiringClipboard(
             clip.description.extras = extras
         }
         clipboard.setPrimaryClip(clip)
-        lastCopiedValue = value
-        clearJob?.cancel()
-        clearJob = scope.launch {
-            delay(ttlMs)
-            clearIfMatches(value)
+        synchronized(lock) {
+            lastCopiedValue = value
+            clearJob?.cancel()
+            clearJob = scope.launch {
+                delay(ttlMs)
+                clearIfMatches(value)
+                onExpired?.invoke()
+            }
         }
         return true
     }
 
+    fun clearNow() {
+        val valueToClear = synchronized(lock) {
+            clearJob?.cancel()
+            clearJob = null
+            val v = lastCopiedValue
+            lastCopiedValue = null
+            v
+        }
+        if (valueToClear != null) {
+            clearIfMatches(valueToClear)
+        }
+    }
+
     fun clearIfMatches(expectedValue: String) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val currentText = runCatching {
             clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
         }.getOrNull()
@@ -118,18 +141,16 @@ class HandoffExpiringClipboard(
                 clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
             }
         }
-        if (lastCopiedValue == expectedValue) {
-            lastCopiedValue = null
+        synchronized(lock) {
+            if (lastCopiedValue == expectedValue) {
+                lastCopiedValue = null
+            }
         }
-    }
-
-    fun cancelPendingClear() {
-        clearJob?.cancel()
-        clearJob = null
     }
 
     companion object {
         const val DEFAULT_TTL_MS: Long = 60_000L
+        private val sharedExpiryScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     }
 }
 
@@ -185,15 +206,11 @@ internal fun InboxHandoffBody(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
-    val coroutineScope = rememberCoroutineScope()
-    val expiringClipboard = remember(context, coroutineScope) { HandoffExpiringClipboard(context, coroutineScope) }
+    // Hosted on actions/app-lifetime scope so leaving to a browser never cancels the 60s expiry timer.
+    val expiringClipboard = remember(actions, context) { actions.clipboardFor(context) }
     var userCodeRevealed by remember(item.id, item.requestId) { mutableStateOf(false) }
     var copiedField by remember(item.id, item.requestId) { mutableStateOf<String?>(null) }
     var urlError by remember(item.id, item.requestId) { mutableStateOf<String?>(null) }
-
-    DisposableEffect(expiringClipboard) {
-        onDispose { expiringClipboard.cancelPendingClear() }
-    }
 
     Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
     item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
@@ -280,7 +297,10 @@ internal fun InboxHandoffBody(
                         }
                         TextButton(
                             onClick = {
-                                if (expiringClipboard.copySensitive("Verification code", userCode)) {
+                                if (expiringClipboard.copySensitive("Verification code", userCode) {
+                                        if (copiedField == "userCode") copiedField = null
+                                    }
+                                ) {
                                     copiedField = "userCode"
                                 }
                             },
@@ -311,7 +331,10 @@ internal fun InboxHandoffBody(
                     }
                     TextButton(
                         onClick = {
-                            if (expiringClipboard.copySensitive("Command", command)) {
+                            if (expiringClipboard.copySensitive("Command", command) {
+                                    if (copiedField == "command") copiedField = null
+                                }
+                            ) {
                                 copiedField = "command"
                             }
                         },

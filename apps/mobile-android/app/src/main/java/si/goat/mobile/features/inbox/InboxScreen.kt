@@ -84,12 +84,20 @@ fun InboxScreen(
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(actions, lifecycle) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) actions?.flush() }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                actions?.flush()
+                actions?.clearOpenedHandoffs()
+            }
+        }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
     DisposableEffect(actions, sharedActions) {
-        onDispose { if (sharedActions != null) actions?.flush() else actions?.close() }
+        onDispose {
+            actions?.clearOpenedHandoffs()
+            if (sharedActions != null) actions?.flush() else actions?.close()
+        }
     }
     LaunchedEffect(navigator.stack, actions) {
         if (navigator.stack.isNotEmpty()) actions?.flush()
@@ -173,7 +181,8 @@ fun InboxScreen(
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (machines.isNotEmpty() || pair != null) {
                     MachinePill(machines.find { it.id == fleetState.selectedMachineId }?.label,
-                        machines.count { it.status == FleetStatus.ONLINE }, machines.size, queue.items.size,
+                        machines.count { it.status == FleetStatus.ONLINE }, machines.size,
+                        inboxLiveActionableBadgeCount(queue, workspace.hosts),
                         active = fleetState.selectedMachineId != null, compact = true,
                         onClick = if (machines.isEmpty()) pair else ({ fleetOpen = true }))
                 }

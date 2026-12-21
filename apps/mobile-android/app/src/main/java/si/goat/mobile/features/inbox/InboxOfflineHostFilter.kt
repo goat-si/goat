@@ -15,11 +15,12 @@ import si.goat.mobile.core.transport.FleetStatus
 fun inboxFleetStatusIsOffline(status: FleetStatus): Boolean = status != FleetStatus.ONLINE
 
 fun inboxHostIsOffline(host: HostConnectionSummary): Boolean {
+    if (!host.isOnline) return true
     if (host.authExpired) return true
     if (host.routeKind == ConnectionRouteKind.OFFLINE) return true
     val status = host.fleetStatus
     if (status != null) return inboxFleetStatusIsOffline(status)
-    return !host.isOnline
+    return false
 }
 
 fun inboxLiveQueueItems(

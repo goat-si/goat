@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.InboxItemKind
@@ -47,6 +48,7 @@ internal class LiveInboxAndThreadsActions(
 
     private val openedSecretIds = MutableStateFlow<Set<String>>(emptySet())
     private val openedHandoffsById = MutableStateFlow<Map<String, InboxHandoffHuman>>(emptyMap())
+    private val handoffOpenGenById = ConcurrentHashMap<String, Long>()
 
     private fun buildInboxQueueSnapshot(
         snap: si.goat.mobile.core.models.WorkspaceSnapshot,
@@ -274,11 +276,16 @@ internal class LiveInboxAndThreadsActions(
         val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
         val meta = runtime.inboxResolutionMeta(ref.itemId) ?: runtime.inboxResolutionMeta(ref.requestId)
         val rawKind = meta?.rawKind?.lowercase().orEmpty()
+        val gen = handoffOpenGenById.compute(ref.itemId) { _, prev -> (prev ?: 0L) + 1L } ?: 1L
         // Host `handoff_take_over` strictly validates `RequestKind::Handoff` and refuses
         // `RequestKind::Signin`, so opening a signin card only marks it locally.
         if (rawKind == "signin") {
             val human = InboxHandoffHuman(location = meta?.handoffLocation ?: InboxHandoffHuman.DEFAULT_LOCATION)
-            openedHandoffsById.update { it + (ref.itemId to human) }
+            if (handoffOpenGenById[ref.itemId] == gen &&
+                runtime.workspaceFlow.value.inboxItems.any { it.id == ref.itemId }
+            ) {
+                openedHandoffsById.update { it + (ref.itemId to human) }
+            }
             return CoreValueResult.Success(human)
         }
         return when (
@@ -292,7 +299,11 @@ internal class LiveInboxAndThreadsActions(
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val human = parseHandoffHumanFromJson(res.value, meta?.handoffLocation)
-                openedHandoffsById.update { it + (ref.itemId to human) }
+                if (handoffOpenGenById[ref.itemId] == gen &&
+                    runtime.workspaceFlow.value.inboxItems.any { it.id == ref.itemId }
+                ) {
+                    openedHandoffsById.update { it + (ref.itemId to human) }
+                }
                 CoreValueResult.Success(human)
             }
         }
@@ -323,6 +334,7 @@ internal class LiveInboxAndThreadsActions(
         }
         val result = actions.resolveRequestOrQueue(transportEnv, ref.threadId, refParams(ref, machineRef) { put("outcome", outcome) })
         if (result == CoreActionResult.Accepted) {
+            handoffOpenGenById.compute(ref.itemId) { _, prev -> (prev ?: 0L) + 1L }
             openedHandoffsById.update { it - ref.itemId }
         }
         return result
