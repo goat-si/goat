@@ -316,9 +316,13 @@ internal object Beta18TurnItemHelpers {
         }
         val summary = if (fileCount > 0) "Checkpoint · $fileCount ${if (fileCount == 1) "file" else "files"}" else "Checkpoint"
         val hasCounts = fileCount > 0 || additions > 0 || deletions > 0
+        val checkpointTurn = item.optInt("turn", -1).takeIf { it >= 0 }
+            ?: item.optInt("turnCount", -1).takeIf { it >= 0 }
         return ThreadFeedItem(
             id = id, kind = ThreadMessageKind.TOOL, authorLabel = "checkpoint",
             body = "", timestampLabel = timestampLabel,
+            revision = checkpointTurn?.let { "checkpointTurn:$it" }
+                ?: item.optNonNullString("revision").takeIf { it.isNotEmpty() },
             toolCall = ToolCallPayload(
                 toolName = "checkpoint",
                 commandOrPath = item.optNonNullString("checkpointId").ifBlank { item.optNonNullString("checkpoint_id") },
