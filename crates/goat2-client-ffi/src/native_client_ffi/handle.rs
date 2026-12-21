@@ -18,6 +18,7 @@ use crate::domains_parity_ffi::{
 };
 use crate::engine::ClientCoreEngine;
 use crate::error::redact_error_message;
+use crate::indexes::CardIndexes;
 use crate::markdown_ffi::FfiMarkdownSnapshot;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
 use crate::pen_transport_ffi::{PenOpenOptions, PenTransportManager};
@@ -31,8 +32,9 @@ use crate::workspace_ffi::WorkspaceHandle;
 use super::pen_bridge::{InternalPenSocketBridge, pump_supervisor_commands_internal};
 use super::pipeline::MegazordInner;
 use super::types::{
-    FfiBoundaryMetrics, FfiNativeChangeBatch, FfiNativeClientConfig, FfiNativeClientError,
-    FfiNativeIngestOutcome, FfiNativeLifecycleReport, FfiNativeQuiesceReport, FfiNativeTrimReport,
+    FfiBoundaryMetrics, FfiManagedPassthroughMode, FfiManagedSocketInfo, FfiManagedSocketOptions,
+    FfiNativeChangeBatch, FfiNativeClientConfig, FfiNativeClientError, FfiNativeIngestOutcome,
+    FfiNativeLifecycleReport, FfiNativeQuiesceReport, FfiNativeTrimReport, ManagedSocketListener,
     NativeClientWakeListener,
 };
 
@@ -110,6 +112,31 @@ impl NativeClientHandle {
         options: PenOpenOptions,
         now_ms: u64,
     ) -> Result<(), FfiNativeClientError> {
+        let managed_options = FfiManagedSocketOptions {
+            include_schema_binary: self.inner.default_include_schema_binary,
+            passthrough_mode: FfiManagedPassthroughMode::None,
+            auto_reply_ping: true,
+        };
+        self.open_managed_socket_with_options(
+            environment_id,
+            options,
+            managed_options,
+            None,
+            now_ms,
+        )
+    }
+
+    /// Open a managed Pen transport socket with configurable `include_schema_binary` (GSB1 opt-in),
+    /// inline Rust `ping`->`pong` keepalive reply, winning `path` & Noise `refusal_reason`
+    /// reporting, and optional passthrough callback for unhandled host frames.
+    pub fn open_managed_socket_with_options(
+        &self,
+        environment_id: String,
+        options: PenOpenOptions,
+        managed_options: FfiManagedSocketOptions,
+        listener: Option<Arc<dyn ManagedSocketListener>>,
+        now_ms: u64,
+    ) -> Result<(), FfiNativeClientError> {
         self.inner.metrics.inc_ffi_call();
         guard_ffi(|| {
             if environment_id.trim().is_empty() {
@@ -119,11 +146,13 @@ impl NativeClientHandle {
                 });
             }
             let is_speech = crate::pen_transport_ffi::is_speech_route(&options.ws_path);
-            let bridge = Arc::new(InternalPenSocketBridge::new_with_speech(
+            let bridge = Arc::new(InternalPenSocketBridge::new_with_options(
                 Arc::downgrade(&self.inner),
                 environment_id,
                 now_ms,
                 is_speech,
+                managed_options,
+                listener,
             ));
             self.inner.pen.open_socket(options, bridge).map_err(|e| {
                 FfiNativeClientError::SubsystemFailed {
@@ -132,6 +161,15 @@ impl NativeClientHandle {
                 }
             })
         })
+    }
+
+    /// Read the last recorded open path and close/refusal diagnostics for a managed socket.
+    pub fn managed_socket_info(
+        &self,
+        socket_id: String,
+    ) -> Result<Option<FfiManagedSocketInfo>, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.managed_socket_info_internal(&socket_id))
     }
 
     /// Attach a transport socket directly across Supervisor, HostRpc, and Outbox in one Rust call.
@@ -437,6 +475,10 @@ impl NativeClientHandle {
 
     pub fn engine(&self) -> Arc<ClientCoreEngine> {
         Arc::clone(&self.inner.engine)
+    }
+
+    pub fn card_indexes(&self) -> Arc<CardIndexes> {
+        Arc::clone(&self.inner.card_indexes)
     }
 
     pub fn workspace(&self) -> Arc<WorkspaceHandle> {

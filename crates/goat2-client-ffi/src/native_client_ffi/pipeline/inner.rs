@@ -21,6 +21,7 @@ use crate::domains_parity_ffi::{
 };
 use crate::engine::ClientCoreEngine;
 use crate::error::redact_error_message;
+use crate::indexes::CardIndexes;
 use crate::markdown_ffi::FfiMarkdownSnapshot;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
 use crate::pen_http_media_ffi::set_shared_direct_hint_cache;
@@ -32,7 +33,9 @@ use crate::workspace_ffi::WorkspaceHandle;
 
 use super::super::convert::{surface_to_thread_key_core, surface_to_thread_key_ffi};
 use super::super::metrics::AtomicBoundaryMetrics;
-use super::super::types::{FfiNativeClientConfig, FfiNativeClientError, NativeClientWakeListener};
+use super::super::types::{
+    FfiManagedSocketInfo, FfiNativeClientConfig, FfiNativeClientError, NativeClientWakeListener,
+};
 use super::{ActiveMarkdownMap, DbPersistWorker, MegazordInner, PendingWake, RuntimeState};
 
 fn resolve_direct_hints_path(
@@ -131,6 +134,8 @@ impl MegazordInner {
             })?,
         };
 
+        let default_include_schema_binary = config.include_schema_binary;
+
         Ok(Arc::new_cyclic(|weak| Self {
             lifecycle: Mutex::new(()),
             lifecycle_epoch: AtomicU64::new(0),
@@ -139,10 +144,12 @@ impl MegazordInner {
             conv_write_serial: Mutex::new(()),
             self_weak: Weak::clone(weak),
             db_worker: DbPersistWorker::new(),
+            default_include_schema_binary,
             pen,
             supervisor: SupervisorHandle::new(),
             rpc: HostRpcClientHandle::new(),
             engine,
+            card_indexes: CardIndexes::new(None),
             workspace: WorkspaceHandle::new(),
             thread_session: ThreadSessionHandle::new(),
             composer_outbox,
@@ -564,6 +571,14 @@ impl MegazordInner {
             let _ = slot.session.append_and_maybe_finish("", true);
         }
         Ok(count)
+    }
+
+    pub(crate) fn managed_socket_info_internal(
+        &self,
+        socket_id: &str,
+    ) -> Result<Option<FfiManagedSocketInfo>, FfiNativeClientError> {
+        let guard = self.lock_runtime()?;
+        Ok(guard.managed_socket_info(socket_id))
     }
 
     pub(crate) fn shrink_runtime(&self) -> Result<(), FfiNativeClientError> {

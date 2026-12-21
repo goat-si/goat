@@ -581,6 +581,7 @@ fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
         )
         .expect("run.finished");
 
+    let _ = handle.shell_cards_summary().expect("drain shell queue");
     let shell_gen = handle.shell_cache().generation();
     let after_live = handle
         .shell_cache()

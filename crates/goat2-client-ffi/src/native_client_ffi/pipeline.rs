@@ -25,6 +25,7 @@ use crate::domains_parity_ffi::{
     NotesStoreHandle,
 };
 use crate::engine::ClientCoreEngine;
+use crate::indexes::CardIndexes;
 use crate::markdown_ffi::StreamingMarkdownSession;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
 use crate::pen_transport_ffi::PenTransportManager;
@@ -37,12 +38,13 @@ pub(crate) const MAX_DIRTY_SHELL_CARDS: usize = 2_048;
 pub(crate) const MAX_KNOWN_SHELL_CARDS: usize = 4_096;
 pub(crate) const MAX_ENV_EPOCHS: usize = 256;
 pub(crate) const MAX_ACTIVE_MARKDOWN_SLOTS: usize = 64;
+const MAX_MANAGED_SOCKETS: usize = 256;
 const MAX_DEFERRED_SUPERVISOR_COMMANDS: usize = 64;
 const MAX_PENDING_DB_BASELINES: usize = 128;
 const MAX_TRACKED_BASELINE_SCOPES: usize = 512;
 
 use super::metrics::AtomicBoundaryMetrics;
-use super::types::{FfiNativeWakeSignal, NativeClientWakeListener};
+use super::types::{FfiManagedSocketInfo, FfiNativeWakeSignal, NativeClientWakeListener};
 
 mod db_persist;
 mod inner;
@@ -63,12 +65,15 @@ pub(crate) struct RuntimeState {
     pub(crate) wake_armed: bool,
     pub(crate) wake_generation: u64,
     touch_seq: u64,
-    pub(crate) dirty_shell_cards: BTreeMap<(String, String), (u64, FfiShellCard)>,
+    pub(crate) dirty_shell_cards: BTreeMap<(String, String), (u64, u64, FfiShellCard)>,
+    pub(crate) shell_flush_epoch: u64,
+    pub(crate) dirty_flush_enqueued: bool,
     pub(crate) known_shell_cards: BTreeMap<(String, String), (u64, bool, bool)>,
     stream_epochs: BTreeMap<(String, String), (u64, u64)>,
     env_min_epochs: BTreeMap<String, (u64, u64)>,
     global_min_epoch: u64,
     completed_items: BTreeMap<(String, String, String), (u64, u64)>,
+    managed_sockets: BTreeMap<String, (u64, FfiManagedSocketInfo)>,
     pub(crate) deferred_supervisor_commands: VecDeque<FfiSupervisorCommand>,
 }
 
@@ -82,13 +87,38 @@ impl RuntimeState {
             wake_generation: 0,
             touch_seq: 0,
             dirty_shell_cards: BTreeMap::new(),
+            shell_flush_epoch: 0,
+            dirty_flush_enqueued: false,
             known_shell_cards: BTreeMap::new(),
             stream_epochs: BTreeMap::new(),
             env_min_epochs: BTreeMap::new(),
             global_min_epoch: 0,
             completed_items: BTreeMap::new(),
+            managed_sockets: BTreeMap::new(),
             deferred_supervisor_commands: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn upsert_managed_socket_info(&mut self, info: FfiManagedSocketInfo) {
+        let key = info.socket_id.clone();
+        if !self.managed_sockets.contains_key(&key)
+            && self.managed_sockets.len() >= MAX_MANAGED_SOCKETS
+            && let Some(oldest) = self
+                .managed_sockets
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.managed_sockets.remove(&oldest);
+        }
+        let touch = self.next_touch();
+        self.managed_sockets.insert(key, (touch, info));
+    }
+
+    pub(crate) fn managed_socket_info(&self, socket_id: &str) -> Option<FfiManagedSocketInfo> {
+        self.managed_sockets
+            .get(socket_id)
+            .map(|(_, info)| info.clone())
     }
 
     fn next_touch(&mut self) -> u64 {
@@ -119,29 +149,40 @@ impl RuntimeState {
     }
 
     pub(crate) fn insert_dirty_shell_card(&mut self, key: (String, String), card: FfiShellCard) {
+        let epoch = self.shell_flush_epoch;
+        self.insert_dirty_shell_card_with_epoch(key, epoch, card);
+    }
+
+    pub(crate) fn insert_dirty_shell_card_with_epoch(
+        &mut self,
+        key: (String, String),
+        epoch: u64,
+        card: FfiShellCard,
+    ) {
         if !self.dirty_shell_cards.contains_key(&key)
             && self.dirty_shell_cards.len() >= MAX_DIRTY_SHELL_CARDS
             && let Some(oldest) = self
                 .dirty_shell_cards
                 .iter()
-                .min_by_key(|(_, (t, _))| *t)
+                .min_by_key(|(_, (t, _, _))| *t)
                 .map(|(k, _)| k.clone())
         {
             self.dirty_shell_cards.remove(&oldest);
         }
         let touch = self.next_touch();
-        self.dirty_shell_cards.insert(key, (touch, card));
+        self.dirty_shell_cards.insert(key, (touch, epoch, card));
     }
 
     pub(crate) fn requeue_dirty_shell_card_if_absent(
         &mut self,
         key: (String, String),
+        epoch: u64,
         card: FfiShellCard,
     ) {
         if self.dirty_shell_cards.contains_key(&key) {
             return;
         }
-        self.insert_dirty_shell_card(key, card);
+        self.insert_dirty_shell_card_with_epoch(key, epoch, card);
     }
 
     pub(crate) fn current_stream_epoch(&self, key: &(String, String)) -> u64 {
@@ -599,10 +640,9 @@ struct DbPersistQueue {
     /// Bounded coalesced conversation baseline writes (keyed by scope -> `(touch, submitted_gen, seq, payload)`).
     baselines: BTreeMap<String, (u64, u64, u64, Vec<u8>)>,
     /// Bounded monotonic high-water committed sequence per scope (`scope -> (touch, highest_seq)`),
-    /// preventing delayed offloaded writes from regressing newer synchronous writes.
+    /// preventing delayed offloaded writes from regressing newer writes.
     committed_seqs: BTreeMap<String, (u64, u64)>,
     touch_seq: u64,
-    flush_dirty_cards: bool,
     in_flight: bool,
     shutdown: bool,
 }
@@ -669,10 +709,12 @@ pub(crate) struct MegazordInner {
     pub(crate) conv_write_serial: Mutex<()>,
     pub(crate) self_weak: Weak<MegazordInner>,
     pub(crate) db_worker: DbPersistWorker,
+    pub(crate) default_include_schema_binary: bool,
     pub(crate) pen: Arc<PenTransportManager>,
     pub(crate) supervisor: Arc<SupervisorHandle>,
     pub(crate) rpc: Arc<HostRpcClientHandle>,
     pub(crate) engine: Arc<ClientCoreEngine>,
+    pub(crate) card_indexes: Arc<CardIndexes>,
     pub(crate) workspace: Arc<WorkspaceHandle>,
     pub(crate) thread_session: Arc<ThreadSessionHandle>,
     pub(crate) composer_outbox: Arc<ComposerOutboxHandle>,
