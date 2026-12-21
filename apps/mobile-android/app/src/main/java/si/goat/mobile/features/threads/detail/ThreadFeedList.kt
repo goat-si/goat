@@ -134,7 +134,7 @@ internal fun ThreadFeedList(
         rows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
-    val keyedReversed = remember(rows) { deduplicateFeedRowKeys(rows.asReversed()) }
+    val keyedReversed = remember(rows) { deduplicateStableFeedRowKeys(rows.asReversed()) }
     val firstServerQueuedId = remember(rows) {
         rows.asSequence()
             .filterIsInstance<ThreadFeedRow.PendingMessage>()
@@ -150,7 +150,7 @@ internal fun ThreadFeedList(
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier.goatChatColumn().fillMaxSize().then(tapToDismiss),
     ) {
-        items(items = keyedReversed, key = { it.first }, contentType = { it.second::class }) { (_, row) ->
+        items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (_, row) ->
             ThreadFeedRowView(
                 row = row,
                 artifacts = if (row is ThreadFeedRow.Message) artifacts[row.message.item.id].orEmpty() else emptyList(),
@@ -179,11 +179,26 @@ private fun ThreadFeedRowView(
     onCopy: (String, String) -> Unit,
     onRead: (String) -> Unit,
 ) {
+    val plainUserRow = remember(row, firstServerQueuedId, actions) {
+        resolvePlainUserRowInput(row, firstServerQueuedId, actions)
+    }
+    if (plainUserRow != null) {
+        ThreadUserMessageRow(
+            item = plainUserRow.item,
+            footer = plainUserRow.footer,
+            onCopy = { onCopy(row.key, it) },
+            onOpenThreadLink = actions.onOpenThread,
+        )
+        return
+    }
     when (row) {
         is ThreadFeedRow.McpApp -> {
             val scope = LocalRichContentScope.current ?: return
             val threadId = scope.threadId ?: return
             ThreadMcpAppInline(scope.environmentId, threadId, threadId, row.itemId, row.revision, scope.host)
+        }
+        is ThreadFeedRow.HtmlRender -> {
+            ThreadHtmlRenderRetainedCard(row = row)
         }
         is ThreadFeedRow.Message -> {
             val item = row.message.item
