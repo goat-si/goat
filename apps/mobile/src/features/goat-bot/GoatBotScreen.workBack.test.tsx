@@ -4,6 +4,7 @@ import { ChannelTaskId, EnvironmentId, ThreadId, type BotProfile } from "@goat2/
 import { act } from "react";
 import { Platform } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));

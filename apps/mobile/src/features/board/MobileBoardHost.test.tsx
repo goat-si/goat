@@ -5,14 +5,20 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 const mock = vi.hoisted(() => ({
   retry: vi.fn(),
+  dismiss: null as null | (() => void),
   state: { status: "loading" } as Record<string, unknown>,
 }));
 vi.mock("./useMobileBoard", () => ({ useMobileBoard: () => ({ boardId: "brd_thread", state: mock.state, retry: mock.retry, markRead: vi.fn() }) }));
 vi.mock("../../state/entities", () => ({ useQuietThreadShells: () => [] }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (value: string) => value }));
-vi.mock("react-native", () => ({ ActivityIndicator: () => <progress />, View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Pressable: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button> }));
-vi.mock("./MobileBoardSheet", () => ({ MobileBoardSheet: ({ visible, children }: any) => (visible ? <section>{children}</section> : null) }));
-vi.mock("./MobileBoardAdaptiveSplit", () => ({ MobileBoardAdaptiveSplit: ({ overview, detail }: { overview: React.ReactNode; detail: React.ReactNode }) => <><span>split</span>{overview}{detail}</> }));
+vi.mock("react-native", () => ({ Platform: { OS: "ios" }, ActivityIndicator: () => <progress />, View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Pressable: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button> }));
+vi.mock("./MobileBoardSheet", () => ({
+  MobileBoardSheet: ({ visible, onDismiss, children }: any) => {
+    mock.dismiss = onDismiss ?? null;
+    return visible ? <section>{children}</section> : null;
+  },
+}));
+vi.mock("./MobileBoardAdaptiveSplit", () => ({ MobileBoardAdaptiveSplit: ({ overview, detail, footer }: { overview: React.ReactNode; detail: React.ReactNode; footer?: React.ReactNode }) => <><span>split</span>{overview}{detail}{footer}</> }));
 vi.mock("./MobileBoardOverview", () => ({ MobileBoardOverview: ({ onSelectChannel, onJump }: { onSelectChannel: (channel: string) => void; onJump: (seq: number) => void }) => <>
   <button type="button" onClick={() => onSelectChannel("bugs")}>Bugs</button>
   <button type="button" onClick={() => onJump(2)}>Jump</button>
@@ -20,7 +26,12 @@ vi.mock("./MobileBoardOverview", () => ({ MobileBoardOverview: ({ onSelectChanne
 vi.mock("./MobileBoardAttention", () => ({ MobileBoardAttention: () => null }));
 vi.mock("./MobileBoardTimeline", () => ({ MobileBoardTimeline: ({ selectedChannel, jumpSeq }: { selectedChannel: string; jumpSeq: number | null }) => <output>{selectedChannel}/{jumpSeq}</output> }));
 vi.mock("./MobileBoardSteer", () => ({ MobileBoardSteer: () => null }));
-vi.mock("./MobileBoardRescue", () => ({ MobileBoardRescue: () => null }));
+const rescuePush = vi.hoisted(() => vi.fn());
+vi.mock("./MobileBoardRescue", () => ({
+  MobileBoardRescue: ({ onBeforeNavigate }: { onBeforeNavigate?: (go: () => void) => void }) => (
+    <button type="button" aria-label="Rescue open thread" onClick={() => onBeforeNavigate?.(rescuePush)} />
+  ),
+}));
 import { MobileBoardHost } from "./MobileBoardHost";
 import { openBoard, useBoardEntry } from "../../lib/threadBoardEntry";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -122,4 +133,28 @@ it.each([
     expect(container.textContent).toContain(copy);
     expect(container.textContent).toContain("Try again");
   } finally { act(() => root.unmount()); }
+});
+
+it("defers Rescue Open thread navigation until the iOS Board sheet finishes dismissing", () => {
+  rescuePush.mockReset();
+  mock.state = {
+    status: "ready",
+    patch: { summary: { epoch: "e1", activeCount: 1, attentionCount: 0, readOnly: false, tombstoned: false }, members: [{ memberId: "m1", threadKey: "worker-1", active: true }], events: [], attention: [] },
+  };
+  const view = mount();
+  try {
+    act(() => void openBoard(key));
+    const openBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Rescue open thread"]');
+    expect(openBtn).not.toBeNull();
+    act(() => openBtn!.click());
+    // Sheet closed, navigation must wait for iOS onDismiss.
+    expect(view.container.querySelector("section")).toBeNull();
+    expect(rescuePush).not.toHaveBeenCalled();
+
+    expect(mock.dismiss).not.toBeNull();
+    act(() => mock.dismiss?.());
+    expect(rescuePush).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
 });

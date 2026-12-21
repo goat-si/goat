@@ -191,8 +191,11 @@ export function V5CardStackView(
                   const sourceIndex = state.routes.findIndex((current) => current.key === source);
                   const appearingIndex = state.routes.findIndex((current) => current.key === route.key);
                   // Only a card at or beneath `source` counts as revealed by Back; a newly pushed
-                  // screen above `source` must not preserve a stale `nativePopSource`.
-                  if (sourceIndex < 0 || (appearingIndex >= 0 && appearingIndex <= sourceIndex)) {
+                  // screen above `source` must not preserve a stale `nativePopSource`. If `source`
+                  // is already gone from router state, clear it immediately rather than deferring.
+                  if (sourceIndex < 0) {
+                    setNativePopSource(null);
+                  } else if (appearingIndex >= 0 && appearingIndex <= sourceIndex) {
                     cardRevealed.current = true;
                   }
                 } else {

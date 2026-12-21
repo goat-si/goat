@@ -157,6 +157,18 @@ it("clears nativePopSource when a worker thread pushes above GoatBot and pops st
       target: "stack",
     });
     expect(onNativePopChange).toHaveBeenLastCalledWith(null);
+
+    // Apply the dispatched POP(1) so GoatBot is active again. If GoatBot then starts disappearing
+    // and disappears from router state before Home finishes appearing, onWillAppear clears
+    // nativePopSource immediately instead of deferring to onDidAppear.
+    state = { ...state, index: 1, routes: [home, bot] };
+    render();
+    fire("goat-bot", "onWillDisappear");
+    expect(onNativePopChange).toHaveBeenLastCalledWith("goat-bot");
+    state = { ...state, index: 0, routes: [home] };
+    render();
+    fire("home", "onWillAppear");
+    expect(onNativePopChange).toHaveBeenLastCalledWith(null);
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

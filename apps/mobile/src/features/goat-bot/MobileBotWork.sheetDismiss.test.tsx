@@ -401,6 +401,36 @@ describe("MobileBotWork iOS modal dismissal ordering before stack push/pop", () 
     expect(state.onBack).toHaveBeenCalledTimes(1);
   });
 
+  it("recovers direct chore timeline if direct drops mid-dismiss or navigation stays focused (no blank deadlock)", async () => {
+    const choreRows = [
+      taskRow("t-chore", "Travel guide"),
+      codingRow("t-chore", "guide-worker", "Travel guide", "chore"),
+    ];
+    state.rows = choreRows;
+    await mount(<Harness taskId={ChannelTaskId.make("t-chore")} onBack={state.onBack} />);
+    expect(container.querySelector('[data-modal-visible="true"]')).not.toBeNull();
+
+    // Start dismissing via Details, then transiently lose `direct` before iOS onDismiss fires.
+    await press("Details");
+    expect(container.querySelector('[data-modal-visible="true"]')).toBeNull();
+    state.rows = [taskRow("t-chore", "Travel guide")];
+    await mount(<Harness taskId={ChannelTaskId.make("t-chore")} onBack={state.onBack} />);
+
+    // Restoring `direct` must reopen the modal cleanly rather than staying wedged with visible=false.
+    state.rows = choreRows;
+    await mount(<Harness taskId={ChannelTaskId.make("t-chore")} onBack={state.onBack} />);
+    expect(container.querySelector('[data-modal-visible="true"]')).not.toBeNull();
+    expect(state.openThread).not.toHaveBeenCalled();
+
+    // Now complete Details dismissal while staying focused (`visible` never flips false):
+    // must transition out of closing without re-opening modal or leaving a dead blank view.
+    await press("Details");
+    await press("Modal dismissed");
+    expect(state.openThread).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-modal-visible="true"]')).toBeNull();
+    expect(container.textContent).toContain("Travel guide");
+  });
+
   it("runs immediately on Android where Modal has no onDismiss callback", async () => {
     nativePlatform.OS = "android";
     state.rows = [taskRow("t1", "Build release", "worker-1")];

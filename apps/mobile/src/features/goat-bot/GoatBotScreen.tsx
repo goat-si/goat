@@ -386,6 +386,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
       if (landing === null) return undefined;
       if (landing === "task-screen") return () => onSelectTask(ChannelTaskId.make(subject.id));
       return () => {
+        Keyboard.dismiss();
         setHomeFocus((current) => ({ ...landing, seq: (current?.seq ?? 0) + 1 }));
         setHomeOpen(true);
       };

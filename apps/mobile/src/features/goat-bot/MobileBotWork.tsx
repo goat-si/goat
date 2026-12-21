@@ -221,7 +221,6 @@ export function MobileBotWork(props: {
   const [olderHome, setOlderHome] = useState<"open" | "closing" | null>(null);
   const afterOlderHome = useAfterSheetGone(props.visible, Platform.OS !== "android", workOwner);
   const afterHome = useAfterSheetGone(props.visible, Platform.OS !== "android", JSON.stringify([workOwner, sheet.generation]));
-  const afterDirect = useAfterSheetGone(props.visible, Platform.OS !== "android", workOwner);
   // The task this sheet peeks at; its child work loads like a task screen's.
   const [peekTaskId, setPeekTaskId] = useState<ChannelTaskId | null>(null);
   const [board, setBoard] = useState<{ owner: string; generation: number; worker: { environmentId: EnvironmentId; threadId: ThreadId } } | null>(null);
@@ -314,7 +313,10 @@ export function MobileBotWork(props: {
   // A scroll to an entry the list has not measured lands near it and is aimed again as it measures.
   const [homeScroll] = useState(createMobileBotHomeScroll);
   const [returnKey, setReturnKey] = useState<string | null>(null);
-  if (!open && returnKey !== null) setReturnKey(null);
+  if (!open && (returnKey !== null || taskFocus !== null)) {
+    if (returnKey !== null) setReturnKey(null);
+    if (taskFocus !== null) setTaskFocus(null);
+  }
   const scrollHome = (scroll: MobileBotHomeScrollTarget) =>
     homeScroll.scrollTo(() => listRef.current, scroll);
   if (open && props.focus && props.focus.seq !== focusSeq) {
@@ -782,23 +784,24 @@ export function MobileBotWork(props: {
   const listed = task ?? (actions.lookup.state === "known" ? actions.lookup.task : null);
   const worker = choreWorker(listed, task ? rows : actions.lookup.state === "known" ? actions.lookup.result.codingRows : []);
   const [dismissed, setDismissed] = useState<ChannelTaskId | null>(null);
-  const [directClosingFor, setDirectClosingFor] = useState<ChannelTaskId | null>(null);
-  const directClosing = directClosingFor !== null && directClosingFor === props.taskId;
-  if (directClosingFor !== null && (!props.visible || directClosingFor !== props.taskId)) setDirectClosingFor(null);
-  const direct = props.taskId && props.taskId !== dismissed && listed && worker && !threads.error && !children.error && !actions.approvalTask;
+  const [directPhase, setDirectPhase] = useState<{ taskId: ChannelTaskId; state: "closing" | "closed" } | null>(null);
+  const direct = Boolean(props.taskId && props.taskId !== dismissed && listed && worker && !threads.error && !children.error && !actions.approvalTask);
+  if (directPhase !== null && (!props.visible || !direct || directPhase.taskId !== props.taskId)) setDirectPhase(null);
+  const activeDirectPhase = directPhase !== null && directPhase.taskId === props.taskId ? directPhase.state : "open";
+  const afterDirect = useAfterSheetGone(props.visible, Platform.OS !== "android", JSON.stringify([workOwner, props.taskId ?? null, direct]));
   const deferDirect = (go: () => void) => {
     if (Platform.OS !== "android" && direct && props.visible && props.taskId) {
       afterDirect.hold(go);
-      setDirectClosingFor(props.taskId);
+      setDirectPhase({ taskId: props.taskId, state: "closing" });
     } else go();
   };
   const leaveTask = () => {
-    if (directClosing) return;
+    if (activeDirectPhase !== "open") return;
     if (props.onBack) deferDirect(props.onBack);
     else setDismissed(props.taskId ?? null);
   };
   const openDirectDetails = () => {
-    if (directClosing || !worker) return;
+    if (activeDirectPhase !== "open" || !worker) return;
     deferDirect(() => props.onOpenThread({ environmentId: worker.environmentId, id: worker.threadId }));
   };
   const generalProps = {
@@ -807,15 +810,18 @@ export function MobileBotWork(props: {
   };
   return (
     <>
-      {direct && listed && worker ? (
+      {direct && activeDirectPhase !== "closed" && listed && worker ? (
         <AdaptiveSheetContainer
           kind="document"
           className="flex-1 bg-screen"
-          visible={props.visible && !directClosing}
+          visible={props.visible && activeDirectPhase === "open"}
           statusBarTranslucent
           navigationBarTranslucent
           animationType="none"
-          onDismiss={afterDirect.gone}
+          onDismiss={() => {
+            if (props.taskId) setDirectPhase({ taskId: props.taskId, state: "closed" });
+            afterDirect.gone();
+          }}
           onRequestClose={leaveTask}
         >
           <MobileBotWorkSafeArea>
@@ -823,7 +829,7 @@ export function MobileBotWork(props: {
               <MobileGeneralWorkTimeline
                 key={listed.row.task.taskId}
                 {...generalProps}
-                visible={props.visible && !directClosing}
+                visible={props.visible && activeDirectPhase === "open"}
                 entry={listed}
                 worker={worker}
                 onBack={leaveTask}
