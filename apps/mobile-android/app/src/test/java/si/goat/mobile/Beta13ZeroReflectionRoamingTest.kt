@@ -37,6 +37,8 @@ import si.goat.mobile.core.push.PushRegistrationClient
 import si.goat.mobile.core.push.PushRegistrationState
 import si.goat.mobile.core.transport.PenChannel
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -119,6 +121,7 @@ class Beta13ZeroReflectionRoamingTest {
 
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val recorded = CopyOnWriteArrayList<Pair<String, String?>>()
+        val registeredLatch = CountDownLatch(1)
         val fakeClient = object : PushRegistrationClient {
             override val pushRegistrationState: StateFlow<PushRegistrationState> =
                 MutableStateFlow(PushRegistrationState())
@@ -128,6 +131,7 @@ class Beta13ZeroReflectionRoamingTest {
                 environmentId: String?,
             ): CoreActionResult {
                 recorded.add(token to environmentId)
+                if (token == "fcm-live-token-beta13") registeredLatch.countDown()
                 return CoreActionResult.Accepted
             }
 
@@ -140,10 +144,10 @@ class Beta13ZeroReflectionRoamingTest {
         }
         GoatPushMessageHandler.syncTokenForClient(ctx, fakeClient, environmentId = "env-b13")
 
-        val deadline = System.currentTimeMillis() + 3_000L
-        while (recorded.none { it.first == "fcm-live-token-beta13" } && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10L)
-        }
+        assertTrue(
+            "Timed out waiting for registerFcmPushToken callback",
+            registeredLatch.await(3L, TimeUnit.SECONDS),
+        )
         assertEquals("fcm-live-token-beta13", GoatPushMessageHandler.readPersistedToken(ctx))
         assertTrue(
             "Expected registerFcmPushToken to receive live token from FirebaseTokenProvider, got $recorded",
