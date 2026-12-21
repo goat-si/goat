@@ -104,6 +104,25 @@ extension LiveGoatCoreClient {
         )
     }
 
+    /// Extracts a structured error message from a JSON `NoteError` or `NoteConflictError` payload,
+    /// returning `nil` for non-error responses (`packages/contracts/src/notes.ts:280-296`).
+    static func parseNotesHubErrorMessage(
+        _ obj: [String: Any],
+        defaultMessage: String
+    ) -> String? {
+        let isNoteError = (obj["_tag"] as? String) == "NoteError"
+            || (obj["error"] as? String) == "NoteError"
+        let isConflict = isNoteConflictPayload(obj)
+        guard isNoteError || isConflict else { return nil }
+        let msg = (obj["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let msg, !msg.isEmpty { return msg }
+        let reason = (obj["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !reason.isEmpty {
+            return "\(defaultMessage) (\(reason))."
+        }
+        return defaultMessage
+    }
+
     static func parseNotesHubDocumentObject(
         environmentID: String,
         fallbackPath: String,
@@ -111,6 +130,11 @@ extension LiveGoatCoreClient {
         fallbackBody: String? = nil,
         fallbackStatus: GoatNoteStatus? = nil
     ) -> GoatNoteDocument? {
+        // Never misparse a structured `NoteError` / `NoteConflictError` envelope (which carries `path`)
+        // as a valid empty note document (`packages/contracts/src/notes.ts:280-296`).
+        if parseNotesHubErrorMessage(obj, defaultMessage: "") != nil {
+            return nil
+        }
         let hasSignal = obj["body"] != nil
             || obj["contents"] != nil
             || obj["content"] != nil

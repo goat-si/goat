@@ -146,10 +146,14 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
             let chunkLen = max(0, deltaCharCount ?? 0)
             let baseOffset = deltaOffsetUTF16.map { Int(clamping: $0) }
             if let baseOffset {
-                let endOffset = baseOffset + chunkLen
+                let (sum, overflow) = baseOffset.addingReportingOverflow(chunkLen)
+                let endOffset = overflow ? Int.max : sum
                 record.latestReplyChars = sameReply ? max(record.latestReplyChars, endOffset) : endOffset
+            } else if sameReply {
+                let (sum, overflow) = record.latestReplyChars.addingReportingOverflow(chunkLen)
+                record.latestReplyChars = overflow ? Int.max : sum
             } else {
-                record.latestReplyChars = sameReply ? (record.latestReplyChars + chunkLen) : chunkLen
+                record.latestReplyChars = chunkLen
             }
             record.latestReplyIsFinal = deltaIsFinal ?? false
             record.latestReplyAt = now
@@ -228,16 +232,19 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
                     )
                 }
             } else {
-                Task { @MainActor [weak self] in
-                    self?.recordThreadStreamEvent(
-                        environmentID: envID,
-                        threadID: rawThreadID,
-                        deltaItemID: deltaItemID,
-                        deltaOffsetUTF16: deltaOffsetUTF16,
-                        deltaCharCount: deltaCharCount,
-                        deltaIsFinal: deltaIsFinal,
-                        deltaRevision: deltaRevision
-                    )
+                // Preserve strict FIFO delivery order across rapid background-thread stream posts.
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.recordThreadStreamEvent(
+                            environmentID: envID,
+                            threadID: rawThreadID,
+                            deltaItemID: deltaItemID,
+                            deltaOffsetUTF16: deltaOffsetUTF16,
+                            deltaCharCount: deltaCharCount,
+                            deltaIsFinal: deltaIsFinal,
+                            deltaRevision: deltaRevision
+                        )
+                    }
                 }
             }
         }

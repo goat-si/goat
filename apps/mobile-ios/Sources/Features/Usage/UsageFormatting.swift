@@ -200,6 +200,11 @@ public enum UsageFormatting {
             : "\(formatted) machines without limit readings"
     }
 
+    /// Localized "No reading" label for empty online peer limit rows.
+    public static func noReadingLabel(locale: Locale? = nil) -> String {
+        GoatL10n.isKoreanLocale(locale ?? GoatL10n.activeLocale) ? "측정값 없음" : "No reading"
+    }
+
     /// Compact online/offline breakdown for collapsed empty limit peers.
     public static func emptyLimitPeersDetail(peers: [UsagePeer], locale: Locale? = nil) -> String {
         let online = peers.filter(\.online).count
@@ -211,7 +216,7 @@ public enum UsageFormatting {
                 : "\(formatCount(online)) online · \(formatCount(offline)) offline"
         }
         if online > 0 {
-            return isKo ? "측정값 없음" : "No reading"
+            return noReadingLabel(locale: locale)
         }
         return isKo ? "오프라인" : "Offline"
     }

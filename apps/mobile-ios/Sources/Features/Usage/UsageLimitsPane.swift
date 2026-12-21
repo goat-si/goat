@@ -114,7 +114,9 @@ struct UsageLimitsPane: View {
                                             .font(.subheadline)
                                             .foregroundStyle(palette.foreground.color)
                                         Spacer()
-                                        Text(peer.online ? "No reading" : GoatL10n.string(.commonOffline, locale: effectiveLocale))
+                                        Text(peer.online
+                                            ? UsageFormatting.noReadingLabel(locale: effectiveLocale)
+                                            : GoatL10n.string(.commonOffline, locale: effectiveLocale))
                                             .font(GoatTokens.Typography.caption)
                                             .foregroundStyle(palette.foregroundMuted.color)
                                     }

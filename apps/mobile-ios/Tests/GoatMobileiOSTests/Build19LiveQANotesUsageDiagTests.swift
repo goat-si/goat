@@ -633,4 +633,167 @@ final class Build19LiveQANotesUsageDiagTests: XCTestCase {
         XCTAssertTrue(copier.lastCopied?.contains("thr_live_stream_99") == true)
         XCTAssertFalse(copier.lastCopied?.contains("PRIVATE_USER_PROMPT_BODY") == true)
     }
+
+    // MARK: - 4. C-Gate R1 Regressions (P1-1 NoteError Guard, P2-1 Saturation, P2-2 FIFO, P2-3 KO Copy)
+
+    func testNotesReadUpdateAndListSurfaceNoteErrorWithoutFabricatingDocOrDemotingWritability() async throws {
+        let bridge = FakeNativeClientBridge()
+        let (client, _) = try await makeConnectedHubClient(bridge: bridge, fake: bridge)
+        let rev1 = String(repeating: "a", count: 64)
+
+        bridge.rpcResponder = { method, paramsJSON in
+            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
+            switch method {
+            case "notes.list":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "notes": [[
+                        "path": "keep.md", "title": "Keep", "status": "idea",
+                        "pinned": false, "revision": rev1,
+                    ]],
+                    "truncated": false,
+                ]), nil)
+            case "notes.read":
+                let path = params["path"] as? String ?? ""
+                if path == "missing-with-path.md" {
+                    return (true, LiveGoatCoreClientProjections.encodeJSON([
+                        "_tag": "NoteError",
+                        "reason": "not_found",
+                        "path": path,
+                        "message": "Note not found on hub.",
+                    ]), nil)
+                }
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "_tag": "NoteError",
+                    "reason": "not_found",
+                    "message": "Missing note without path.",
+                ]), nil)
+            case "notes.update":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "_tag": "NoteError",
+                    "reason": "not_found",
+                    "path": params["path"] as? String ?? "",
+                    "message": "Cannot update missing note.",
+                ]), nil)
+            default:
+                return (false, nil, "unexpected fallback \(method)")
+            }
+        }
+
+        // Confirm hub is writable first.
+        let feed = try await client.loadNotesFeed(environmentID: Self.hubEnvID)
+        XCTAssertTrue(feed.canEdit)
+        XCTAssertTrue(client.canEditNotes(environmentID: Self.hubEnvID))
+
+        // 1. `notes.read` returning NoteError WITH `path` must throw (never fabricate an empty GoatNoteDocument).
+        do {
+            _ = try await client.readNote(environmentID: Self.hubEnvID, path: "missing-with-path.md")
+            XCTFail("Expected NoteError with path to throw")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Note not found on hub"))
+        }
+
+        // 2. `notes.read` returning NoteError WITHOUT `path` must throw without demoting writability or falling back.
+        do {
+            _ = try await client.readNote(environmentID: Self.hubEnvID, path: "missing-no-path.md")
+            XCTFail("Expected NoteError without path to throw")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Missing note without path"))
+        }
+        XCTAssertTrue(client.canEditNotes(environmentID: Self.hubEnvID), "NoteError must not demote writable hub")
+        XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "workspace_read_file" }))
+
+        // 3. `notes.update` returning NoteError WITH `path` must throw.
+        do {
+            _ = try await client.updateNote(environmentID: Self.hubEnvID, path: "missing-with-path.md", pinned: true)
+            XCTFail("Expected updateNote NoteError to throw")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Cannot update missing note"))
+        }
+
+        // 4. `notes.list` returning NoteError must throw without falling back to `workspace_list_entries`.
+        bridge.rpcResponder = { method, _ in
+            if method == "notes.list" {
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "_tag": "NoteError",
+                    "reason": "io_error",
+                    "message": "Notes store locked.",
+                ]), nil)
+            }
+            return (false, nil, "unexpected fallback \(method)")
+        }
+        do {
+            _ = try await client.loadNotesFeed(environmentID: Self.hubEnvID)
+            XCTFail("Expected loadNotesFeed NoteError to throw")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Notes store locked"))
+        }
+        XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "workspace_list_entries" }))
+    }
+
+    func testLiveStreamDiagnosticsStoreSaturatesMaxOffsetAndPreservesBackgroundFIFO() async {
+        let center = NotificationCenter()
+        let fixedNow = Date(timeIntervalSince1970: 1_766_365_200)
+        let store = LiveStreamDiagnosticsStore(
+            observeNotifications: true,
+            notificationCenter: center,
+            clock: { fixedNow }
+        )
+
+        // P2-1: Malformed UInt64.max offset must saturate cleanly instead of trapping on overflow.
+        store.recordThreadStreamEvent(
+            environmentID: "env-sat",
+            threadID: "thr-sat",
+            deltaItemID: "item-sat",
+            deltaOffsetUTF16: UInt64.max,
+            deltaCharCount: 42,
+            deltaIsFinal: false,
+            deltaRevision: 1
+        )
+        XCTAssertEqual(store.lines().count, 1)
+        XCTAssertTrue(store.lines()[0].contains("\(Int.max) chars"))
+
+        // P2-2: Rapid background-thread posts must arrive in strict FIFO order (delta #1 then delta.final #2).
+        let bgExpectation = expectation(description: "Background FIFO delivery")
+        DispatchQueue.global(qos: .userInitiated).async {
+            center.post(
+                name: .goatLiveThreadDidChange,
+                object: nil,
+                userInfo: [
+                    "environmentId": "env-bg",
+                    "rawThreadId": "thr-fifo",
+                    "deltaItemId": "msg-fifo",
+                    "deltaOffsetUtf16": UInt64(0),
+                    "deltaText": "hello",
+                    "deltaIsFinal": false,
+                    "deltaRevision": UInt64(1),
+                ]
+            )
+            center.post(
+                name: .goatLiveThreadDidChange,
+                object: nil,
+                userInfo: [
+                    "environmentId": "env-bg",
+                    "rawThreadId": "thr-fifo",
+                    "deltaItemId": "msg-fifo",
+                    "deltaOffsetUtf16": UInt64(5),
+                    "deltaText": " world",
+                    "deltaIsFinal": true,
+                    "deltaRevision": UInt64(2),
+                ]
+            )
+            DispatchQueue.main.async {
+                bgExpectation.fulfill()
+            }
+        }
+        await fulfillment(of: [bgExpectation], timeout: 5.0)
+
+        let fifoLine = store.lines().first(where: { $0.contains("thr-fifo") })
+        XCTAssertNotNil(fifoLine)
+        XCTAssertTrue(fifoLine?.contains("last #2 delta.final") == true, "Expected final revision #2 last: \(fifoLine ?? "")")
+        XCTAssertTrue(fifoLine?.contains("11 chars (final)") == true, "Expected 11 chars final: \(fifoLine ?? "")")
+
+        // P2-3: Localized "No reading" label matches EN and KO.
+        XCTAssertEqual(UsageFormatting.noReadingLabel(locale: Locale(identifier: "en_US")), "No reading")
+        XCTAssertEqual(UsageFormatting.noReadingLabel(locale: Locale(identifier: "ko_KR")), "측정값 없음")
+    }
 }
