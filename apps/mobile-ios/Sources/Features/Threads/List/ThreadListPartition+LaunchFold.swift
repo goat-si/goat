@@ -548,7 +548,11 @@ extension ThreadListPartition {
 
     /// Resolves foldable descendants in `candidates` whose ancestor is already present in `roots` via O(N) BFS
     /// (used by `ThreadsViewModel.listedThreads` so orphaned/detached children never bypass host pagination).
-    static func collectFoldableDescendants(of roots: [ThreadSummary], from candidates: [ThreadSummary]) -> [ThreadSummary] {
+    static func collectFoldableDescendants(
+        of roots: [ThreadSummary],
+        from candidates: [ThreadSummary],
+        lifecycle: ThreadListLifecycleSnapshot = .empty
+    ) -> [ThreadSummary] {
         guard !roots.isEmpty, !candidates.isEmpty else { return [] }
         let liveCandidates = candidates.filter { !$0.isArchived && $0.sideChatOfThreadID == nil }
         var combined: [ThreadSummary] = roots
@@ -556,7 +560,9 @@ extension ThreadListPartition {
         for thread in liveCandidates where seenCombined.insert(thread.id).inserted {
             combined.append(thread)
         }
-        let index = ThreadLookupIndex(combined)
+        let visibleCombined = combined.filter { !$0.isHiddenLineageChild || isActiveLocalSubagent($0, lifecycle: lifecycle) }
+        let hiddenOwners = hiddenSubagentOwnerMap(from: combined, visibleIDs: Set(visibleCombined.map(\.id)))
+        let index = ThreadLookupIndex(visibleCombined, hiddenSubagentOwners: hiddenOwners)
         var childrenByParent: [String: [ThreadSummary]] = [:]
         for thread in liveCandidates {
             if let parentID = index.resolveCandidateParentID(for: thread) {
@@ -594,7 +600,9 @@ extension ThreadListPartition {
         for thread in liveCandidates where seenCombined.insert(thread.id).inserted {
             combined.append(thread)
         }
-        let index = ThreadLookupIndex(combined)
+        let visibleCombined = combined.filter { !$0.isHiddenLineageChild || isActiveLocalSubagent($0) }
+        let hiddenOwners = hiddenSubagentOwnerMap(from: combined, visibleIDs: Set(visibleCombined.map(\.id)))
+        let index = ThreadLookupIndex(visibleCombined, hiddenSubagentOwners: hiddenOwners)
         var known = Set(listed.map(\.id))
         var result: [ThreadSummary] = []
         var queue = listed

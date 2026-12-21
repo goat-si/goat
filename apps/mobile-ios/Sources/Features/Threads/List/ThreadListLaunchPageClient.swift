@@ -45,21 +45,24 @@ public enum ThreadLaunchPageClientResolver {
         return current as? any ThreadLaunchPageClient
     }
 
+    /// Mirrors `ThreadListPartition.ThreadLookupIndex` folding rules (`foldsUnderLauncherRow` +
+    /// `organizedParent` + active `parentThreadID`) so promoted or non-foldable local `delegate_task`
+    /// threads never enter `fetchedLaunchChildrenByParentID`.
     static func matchesParent(
         _ candidate: ThreadSummary,
         parentScopedID: String,
         parentRawID: String,
-        parentMachineID: String
+        parentMachineID: String,
+        lifecycle: ThreadListLifecycleSnapshot = .empty
     ) -> Bool {
         guard !candidate.isArchived,
               candidate.sideChatOfThreadID == nil,
-              candidate.id != parentScopedID else {
+              candidate.id != parentScopedID,
+              !candidate.isPinned,
+              candidate.organizedParent != .detached else {
             return false
         }
-        if candidate.isHiddenLineageChild && !ThreadListPartition.isActiveLocalSubagent(candidate) {
-            return false
-        }
-        if candidate.isPinned || candidate.organizedParent == .detached {
+        if candidate.isHiddenLineageChild && !ThreadListPartition.isActiveLocalSubagent(candidate, lifecycle: lifecycle) {
             return false
         }
         if case .parent(let orgTarget) = candidate.organizedParent {
@@ -67,18 +70,34 @@ public enum ThreadLaunchPageClientResolver {
                 && HostScopedThreadID.rawThreadID(from: orgTarget) == parentRawID
         }
         if let origin = candidate.launchOrigin {
-            let rawOrigin = HostScopedThreadID.rawThreadID(from: origin.threadID)
-            if rawOrigin == parentRawID {
-                let env = (origin.environmentID?.isEmpty == false ? origin.environmentID : nil)
-                    ?? HostScopedThreadID.environmentID(from: origin.threadID)
-                if env == nil || env == parentMachineID || candidate.machineID == parentMachineID {
-                    return true
+            let isSubagent = candidate.parentThreadID != nil
+            if foldsUnderLauncherRow(
+                launchedByKind: origin.kind,
+                via: origin.via,
+                launcherEnvironmentID: origin.environmentID,
+                isSubagentLineage: isSubagent,
+                pinned: false
+            ) {
+                let rawOrigin = HostScopedThreadID.rawThreadID(from: origin.threadID)
+                if rawOrigin == parentRawID {
+                    let env = (origin.environmentID?.isEmpty == false ? origin.environmentID : nil)
+                        ?? HostScopedThreadID.environmentID(from: origin.threadID)
+                    if env == nil || env == parentMachineID || candidate.machineID == parentMachineID {
+                        return true
+                    }
                 }
             }
-        }
-        if let launchedBy = candidate.launchedBy, !launchedBy.isEmpty,
-           let lineageParent = candidate.lineageParentThreadID, !lineageParent.isEmpty,
-           HostScopedThreadID.rawThreadID(from: lineageParent) == parentRawID {
+        } else if let launchedBy = candidate.launchedBy,
+                  let lineageParent = candidate.lineageParentThreadID,
+                  !lineageParent.isEmpty,
+                  foldsUnderLauncherRow(
+                      launchedByKind: launchedBy,
+                      via: candidate.launchedByVia,
+                      launcherEnvironmentID: candidate.launchedByEnvironmentID,
+                      isSubagentLineage: candidate.parentThreadID != nil || candidate.lineageRelationship?.lowercased() == "subagent",
+                      pinned: false
+                  ),
+                  HostScopedThreadID.rawThreadID(from: lineageParent) == parentRawID {
             let env = (candidate.launchedByEnvironmentID?.isEmpty == false ? candidate.launchedByEnvironmentID : nil)
                 ?? HostScopedThreadID.environmentID(from: lineageParent)
             if env == nil || env == parentMachineID || candidate.machineID == parentMachineID {
@@ -97,6 +116,10 @@ public enum ThreadLaunchPageClientResolver {
 }
 
 extension LiveGoatCoreClient: ThreadLaunchPageClient {
+    /// Prefix aligned with `LiveFleetCardPagesStore` (`fleet-list-`) so one-shot child fetches are
+    /// accepted by `checkStaleCardsSubID` and never wipe live project/launch pages on `card_page`.
+    static let oneShotLaunchChildrenSubIDPrefix = "fleet-list-launch-children-"
+
     public func fetchLaunchChildren(
         parentThreadID: String,
         machineID: String,
@@ -110,32 +133,32 @@ extension LiveGoatCoreClient: ThreadLaunchPageClient {
             ? parentThreadID
             : HostScopedThreadID.format(environmentID: resolvedMachineID, threadID: rawParentID)
 
-        // 1. Dispatch a one-shot `subscribe_cards` `projectPage: { kind: "children" }` on either the
-        //    direct machine socket or the home hub socket (`includeRemote: true` + `nodeId`) so the
-        //    host streams held-back launched children into `frames` (RN `ProjectCardPager.nextChildren`).
+        // 1. Resolve direct or hub-relayed socket:
+        //    - Direct home-hub socket uses `includeRemote: true` so `launch_pages/2` hosts use
+        //      `LaunchCursorKind::Cross` and return cross-machine children too (P1-3).
+        //    - Hub-relayed peer resolves `frames.catalog.localNodeID(forTransport:)` / paired `nodeID`
+        //      so `projectPage["nodeId"]` carries the peer's real node ID rather than transport env ID.
+        let homeEnvID = socketGovernor.currentHomeEnvironmentID
+            ?? lock.withLock { activeMachineID ?? machineOrder.first }
         let dispatchTarget: (socketID: String, includeRemote: Bool, remoteNodeID: String?)? = lock.withLock {
             if !resolvedMachineID.isEmpty, let directSocket = socketIDByEnv[resolvedMachineID], !directSocket.isEmpty {
-                return (directSocket, false, nil)
+                let isHub = (homeEnvID == nil || homeEnvID == resolvedMachineID)
+                return (directSocket, isHub, nil)
             }
-            let hubEnvID = activeMachineID ?? machineOrder.first
-            if let hubEnvID, let hubSocket = socketIDByEnv[hubEnvID], !hubSocket.isEmpty {
-                let remoteNode = (!resolvedMachineID.isEmpty && resolvedMachineID != hubEnvID) ? resolvedMachineID : nil
-                return (hubSocket, remoteNode != nil, remoteNode)
+            if let hubEnvID = homeEnvID, let hubSocket = socketIDByEnv[hubEnvID], !hubSocket.isEmpty {
+                if !resolvedMachineID.isEmpty && resolvedMachineID != hubEnvID {
+                    let peerNodeID = frames.catalog.localNodeID(forTransport: resolvedMachineID)
+                        ?? pairedMachines[resolvedMachineID]?.nodeID
+                        ?? resolvedMachineID
+                    return (hubSocket, true, peerNodeID)
+                }
+                return (hubSocket, true, nil)
             }
             return nil
         }
 
-        let beforeCount = frames.liveThreads().filter {
-            ThreadLaunchPageClientResolver.matchesParent(
-                $0,
-                parentScopedID: parentScopedID,
-                parentRawID: rawParentID,
-                parentMachineID: resolvedMachineID
-            )
-        }.count
-
         if let target = dispatchTarget {
-            let subID = "launch-children-\(UUID().uuidString)"
+            let subID = "\(Self.oneShotLaunchChildrenSubIDPrefix)\(UUID().uuidString)"
             var projectPage: [String: Any] = [
                 "kind": "children",
                 "parentThreadId": rawParentID,
@@ -150,22 +173,15 @@ extension LiveGoatCoreClient: ThreadLaunchPageClient {
                 "includeRemote": target.includeRemote,
                 "projectPage": projectPage,
             ])
-            if (try? bridge.sendRawText(socketID: target.socketID, text: frameJSON)) != nil {
-                defer {
-                    let unsub = LiveGoatCoreClientProjections.encodeJSON([
-                        "type": "unsubscribe",
-                        "subId": subID,
-                    ])
-                    try? bridge.sendRawText(socketID: target.socketID, text: unsub)
-                }
-                await waitForLiveChildCardsUpdate(
-                    parentScopedID: parentScopedID,
-                    parentRawID: rawParentID,
-                    parentMachineID: resolvedMachineID,
-                    previousCount: beforeCount,
-                    timeoutSeconds: 1.5
-                )
+            try bridge.sendRawText(socketID: target.socketID, text: frameJSON)
+            defer {
+                let unsub = LiveGoatCoreClientProjections.encodeJSON([
+                    "type": "unsubscribe",
+                    "subId": subID,
+                ])
+                try? bridge.sendRawText(socketID: target.socketID, text: unsub)
             }
+            await waitForStreamedChildrenSettle(maxWaitSeconds: 1.2, settleDebounceSeconds: 0.12)
         }
 
         var matched = frames.liveThreads().filter {
@@ -177,8 +193,7 @@ extension LiveGoatCoreClient: ThreadLaunchPageClient {
             )
         }
 
-        // 2. Fallback: query host `searchThreads(rootOnly: false)` scoped to `resolvedMachineID`
-        //    when `frames` still lacks children (e.g. cold-start cache or non-paged peer cards).
+        // 2. Local SQLite/index fallback when `frames` has no live cards yet (e.g., cold start).
         if matched.isEmpty && !resolvedMachineID.isEmpty {
             if let page = try? await searchThreads(
                 query: ThreadSearchQuery(
@@ -200,40 +215,92 @@ extension LiveGoatCoreClient: ThreadLaunchPageClient {
             }
         }
 
-        let nextTarget = ThreadLaunchPageTarget(
-            parentID: parentScopedID,
-            machineID: resolvedMachineID.isEmpty ? nil : resolvedMachineID,
-            beforeCursor: nil,
-            unsent: 0,
-            hostTotal: nil,
-            crossMachineLaunchChildren: false,
-            loading: false,
-            failed: false
-        )
-        return ThreadLaunchPageFetchResult(children: matched, nextTarget: nextTarget)
+        if dispatchTarget == nil && matched.isEmpty {
+            throw GoatCoreError.rpcFailure(message: "Machine is offline.")
+        }
+
+        // Return `nextTarget: nil` so callers preserve existing host `launchPages[parentID]` cursors
+        // (never overwriting `unsent`/`hostTotal`/`beforeCursor` with fake zeroes) and never fabricate
+        // a `launchPage` entry that would hide active `hostCounts` groups (C-Gate R1 P0-2).
+        return ThreadLaunchPageFetchResult(children: matched, nextTarget: nil)
     }
 
-    private func waitForLiveChildCardsUpdate(
-        parentScopedID: String,
-        parentRawID: String,
-        parentMachineID: String,
-        previousCount: Int,
-        timeoutSeconds: Double
+    /// Event-driven settle wait on `.goatLiveWorkspaceDidChange` (zero full-fleet polling loops):
+    /// waits until streamed `card_changed` frames arrive and settle for `settleDebounceSeconds`
+    /// so all cards in a 25-card page land in `frames` before unsubscribing (C-Gate R1 P1-1).
+    private func waitForStreamedChildrenSettle(
+        maxWaitSeconds: Double,
+        settleDebounceSeconds: Double
     ) async {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline && !Task.isCancelled {
-            let currentCount = frames.liveThreads().filter {
-                ThreadLaunchPageClientResolver.matchesParent(
-                    $0,
-                    parentScopedID: parentScopedID,
-                    parentRawID: parentRawID,
-                    parentMachineID: parentMachineID
-                )
-            }.count
-            if currentCount > previousCount {
-                return
+        final class SettleSignal: @unchecked Sendable {
+            private let lock = NSLock()
+            private var lastNotificationAt: Date?
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+
+            func recordEvent() {
+                let toResume: [CheckedContinuation<Void, Never>] = lock.withLock {
+                    lastNotificationAt = Date()
+                    let current = waiters
+                    waiters.removeAll()
+                    return current
+                }
+                for cont in toResume { cont.resume() }
             }
-            try? await Task.sleep(nanoseconds: 75_000_000)
+
+            func lastEventDate() -> Date? {
+                lock.withLock { lastNotificationAt }
+            }
+
+            func waitForEvent(timeoutNanoseconds: UInt64) async {
+                let timerTask = Task {
+                    try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+                    self.wakeAll()
+                }
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    lock.withLock { waiters.append(continuation) }
+                }
+                timerTask.cancel()
+            }
+
+            func wakeAll() {
+                let toResume: [CheckedContinuation<Void, Never>] = lock.withLock {
+                    let current = waiters
+                    waiters.removeAll()
+                    return current
+                }
+                for cont in toResume { cont.resume() }
+            }
+        }
+
+        let signal = SettleSignal()
+        let observer = NotificationCenter.default.addObserver(
+            forName: .goatLiveWorkspaceDidChange,
+            object: nil,
+            queue: nil
+        ) { _ in
+            signal.recordEvent()
+        }
+        defer {
+            NotificationCenter.default.removeObserver(observer)
+            signal.wakeAll()
+        }
+
+        let hardDeadline = Date().addingTimeInterval(maxWaitSeconds)
+        while !Task.isCancelled {
+            let now = Date()
+            let remainingToHard = hardDeadline.timeIntervalSince(now)
+            guard remainingToHard > 0 else { break }
+
+            if let lastEvent = signal.lastEventDate() {
+                let sinceEvent = now.timeIntervalSince(lastEvent)
+                if sinceEvent >= settleDebounceSeconds {
+                    break
+                }
+                let waitSec = min(remainingToHard, settleDebounceSeconds - sinceEvent)
+                await signal.waitForEvent(timeoutNanoseconds: UInt64(max(0.01, waitSec) * 1_000_000_000))
+            } else {
+                await signal.waitForEvent(timeoutNanoseconds: UInt64(max(0.01, remainingToHard) * 1_000_000_000))
+            }
         }
     }
 }
@@ -262,6 +329,7 @@ extension ThreadsViewModel {
         )
         if !willExpand {
             cancelLaunchPageFetch(parentID: parentID)
+            initialEmptyHydrationRevisionByParentID.removeValue(forKey: parentID)
             return
         }
         loadLaunchPageIfNeeded(
@@ -356,7 +424,8 @@ extension ThreadsViewModel {
                             $0,
                             parentScopedID: parentID,
                             parentRawID: rawParentID,
-                            parentMachineID: resolvedMachine
+                            parentMachineID: resolvedMachine,
+                            lifecycle: self.lifecycle
                         )
                     }
                     result = ThreadLaunchPageFetchResult(children: matched, nextTarget: nil)
@@ -365,16 +434,18 @@ extension ThreadsViewModel {
                 self.launchPageFetchTasks.removeValue(forKey: parentID)
                 self.loadingLaunchGroupParentIDs.remove(parentID)
                 self.failedLaunchGroupParentIDs.remove(parentID)
-                self.mergeFetchedLaunchChildren(result.children, forParentID: parentID)
+                let addedCount = self.mergeFetchedLaunchChildren(result.children, forParentID: parentID)
                 if let nextTarget = result.nextTarget {
                     self.launchPages[parentID] = nextTarget
                 } else if let existing = self.launchPages[parentID] {
-                    let remaining = max(0, existing.unsent - result.children.count)
+                    // Preserve existing hostTotal & beforeCursor when client returned nil nextTarget,
+                    // decrementing `unsent` strictly by newly fetched children (C-Gate R1 P0-2).
+                    let remaining = max(0, existing.unsent - addedCount)
                     self.launchPages[parentID] = ThreadLaunchPageTarget(
                         pagerGeneration: existing.pagerGeneration,
                         parentID: existing.parentID,
                         machineID: existing.machineID,
-                        beforeCursor: existing.beforeCursor,
+                        beforeCursor: remaining > 0 ? existing.beforeCursor : nil,
                         unsent: remaining,
                         hostTotal: existing.hostTotal,
                         crossMachineLaunchChildren: existing.crossMachineLaunchChildren,
@@ -401,6 +472,45 @@ extension ThreadsViewModel {
         failedLaunchGroupParentIDs.remove(parentID)
     }
 
+    /// Prunes cached fetched children and cancels in-flight fetches for removed machines (C-Gate R1 P1-2).
+    func pruneLaunchPageState(validMachineIDs: Set<String>) {
+        var didChangeChildren = false
+        for (parentID, children) in fetchedLaunchChildrenByParentID {
+            let parentEnv = HostScopedThreadID.environmentID(from: parentID)
+            if let parentEnv, !validMachineIDs.contains(parentEnv) {
+                fetchedLaunchChildrenByParentID.removeValue(forKey: parentID)
+                didChangeChildren = true
+                continue
+            }
+            let filtered = children.filter { validMachineIDs.contains($0.machineID) }
+            if filtered.count != children.count {
+                if filtered.isEmpty {
+                    fetchedLaunchChildrenByParentID.removeValue(forKey: parentID)
+                } else {
+                    fetchedLaunchChildrenByParentID[parentID] = filtered
+                }
+                didChangeChildren = true
+            }
+        }
+        if didChangeChildren {
+            fetchedLaunchChildrenRevision &+= 1
+        }
+        for parentID in Array(launchPageFetchTasks.keys) {
+            if let env = HostScopedThreadID.environmentID(from: parentID), !validMachineIDs.contains(env) {
+                cancelLaunchPageFetch(parentID: parentID)
+            }
+        }
+        loadingLaunchGroupParentIDs = loadingLaunchGroupParentIDs.filter {
+            HostScopedThreadID.environmentID(from: $0).map { validMachineIDs.contains($0) } ?? true
+        }
+        failedLaunchGroupParentIDs = failedLaunchGroupParentIDs.filter {
+            HostScopedThreadID.environmentID(from: $0).map { validMachineIDs.contains($0) } ?? true
+        }
+        initialEmptyHydrationRevisionByParentID = initialEmptyHydrationRevisionByParentID.filter { key, _ in
+            HostScopedThreadID.environmentID(from: key).map { validMachineIDs.contains($0) } ?? true
+        }
+    }
+
     /// Awaits an in-flight launch-page fetch for `parentID` (deterministic test hook).
     func waitForLaunchPageFetch(parentID: String) async {
         if let task = launchPageFetchTasks[parentID] {
@@ -408,8 +518,9 @@ extension ThreadsViewModel {
         }
     }
 
-    func mergeFetchedLaunchChildren(_ incoming: [ThreadSummary], forParentID parentID: String) {
-        guard !incoming.isEmpty else { return }
+    @discardableResult
+    func mergeFetchedLaunchChildren(_ incoming: [ThreadSummary], forParentID parentID: String) -> Int {
+        guard !incoming.isEmpty else { return 0 }
         var merged = fetchedLaunchChildrenByParentID[parentID] ?? []
         var indexByID: [String: Int] = [:]
         indexByID.reserveCapacity(merged.count)
@@ -417,6 +528,7 @@ extension ThreadsViewModel {
             indexByID[row.id] = idx
         }
         var changed = false
+        var added = 0
         for child in incoming {
             if let idx = indexByID[child.id] {
                 if merged[idx] != child {
@@ -427,16 +539,18 @@ extension ThreadsViewModel {
                 indexByID[child.id] = merged.count
                 merged.append(child)
                 changed = true
+                added += 1
             }
         }
         if changed {
             fetchedLaunchChildrenByParentID[parentID] = merged
             fetchedLaunchChildrenRevision &+= 1
         }
+        return added
     }
 
     /// Dispatches single-shot initial reads for visible saved/route-expanded launch groups that still
-    /// hold zero loaded rows (`unsent > 0` or host `summary.count > 0`).
+    /// hold zero loaded rows (`unsent > 0` or host `summary.count > 0`), re-arming cleanly on reconnect/reload.
     func triggerPendingLaunchGroupInitialReads(
         visible: Bool,
         layout: ThreadListLayout,
@@ -450,6 +564,7 @@ extension ThreadsViewModel {
             dispatched.insert(target.parentID)
             loadLaunchPage(parentID: target.parentID, machineID: machine, client: client)
         }
+        let hydrationEpoch = hostRevision &+ reloadToken
         for item in layout.items {
             guard case .launchGroup(let group) = item,
                   group.expanded,
@@ -458,17 +573,19 @@ extension ThreadsViewModel {
                   !group.isLoading,
                   !group.isFailed,
                   !dispatched.contains(group.parentID),
-                  launchPageFetchGenerationByParentID[group.parentID] == nil else {
+                  initialEmptyHydrationRevisionByParentID[group.parentID] != hydrationEpoch else {
                 continue
             }
+            initialEmptyHydrationRevisionByParentID[group.parentID] = hydrationEpoch
             loadLaunchPage(parentID: group.parentID, machineID: group.machineID, client: client)
         }
     }
 
     /// Key summarizing visible expanded launch groups that still hold zero loaded rows, so
-    /// `ThreadsLiveObservers` triggers single-shot initial reads after cold-start or hydration.
+    /// `ThreadsLiveObservers` triggers single-shot initial reads after cold-start, hydration, or reconnect.
     func launchGroupInitialReadKey(active: Bool, layout: ThreadListLayout) -> String {
         guard active else { return "inactive" }
+        let hydrationEpoch = hostRevision &+ reloadToken
         var parts: [String] = []
         for item in layout.items {
             guard case .launchGroup(let group) = item,
@@ -480,7 +597,7 @@ extension ThreadsViewModel {
                 continue
             }
             let gen = launchPages[group.parentID]?.pagerGeneration ?? 0
-            parts.append("\(group.parentID):\(group.unsentCount):\(group.summary.count):\(gen)")
+            parts.append("\(group.parentID):\(group.unsentCount):\(group.summary.count):\(gen):\(hydrationEpoch)")
         }
         return parts.joined(separator: "|")
     }

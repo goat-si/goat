@@ -270,7 +270,12 @@ extension ThreadsViewModel {
         let fetchedChildren = Self.flattenFetchedLaunchChildren(fetchedLaunchChildrenByParentID)
         guard let liveThreads = workspaceThreads else {
             if isBrowsing && !fetchedChildren.isEmpty {
-                for child in fetchedChildren where !child.isArchived && seenCanonical.insert(canonicalDedupKey(child)).inserted {
+                let attached = ThreadListPartition.collectFoldableDescendants(of: listed, from: fetchedChildren)
+                for child in attached
+                    where !child.isArchived
+                        && child.sideChatOfThreadID == nil
+                        && (!child.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(child, lifecycle: lifecycle))
+                        && seenCanonical.insert(canonicalDedupKey(child)).inserted {
                     listed.append(child)
                 }
             }
@@ -368,7 +373,12 @@ extension ThreadsViewModel {
         }
         guard let liveThreads = workspaceThreads, let liveIndex else {
             if isBrowsing && !fetchedLaunchChildren.isEmpty {
-                for child in fetchedLaunchChildren where !child.isArchived && seenCanonical.insert(canonicalDedupKey(child)).inserted {
+                let attached = ThreadListPartition.collectFoldableDescendants(of: listed, from: fetchedLaunchChildren)
+                for child in attached
+                    where !child.isArchived
+                        && child.sideChatOfThreadID == nil
+                        && (!child.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(child, lifecycle: lifecycle))
+                        && seenCanonical.insert(canonicalDedupKey(child)).inserted {
                     listed.append(child)
                 }
             }
@@ -541,7 +551,11 @@ extension ThreadsViewModel {
                     launcherRollups = lazy.rollups
                 }
                 if !unindexedRoots.isEmpty {
-                    let fallback = ThreadListPartition.collectFoldableDescendants(of: unindexedRoots, from: liveThreads)
+                    let fallback = ThreadListPartition.collectFoldableDescendants(
+                        of: unindexedRoots,
+                        from: liveThreads,
+                        lifecycle: lifecycle
+                    )
                         .filter {
                             (!$0.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent($0, lifecycle: lifecycle))
                                 && !hiddenBotIDs.contains($0.id)
@@ -553,16 +567,30 @@ extension ThreadsViewModel {
                     listed.append(child)
                 }
                 // Merge lazily-fetched launch children (for depth 1/2/3+ parents whose children were
-                // held back by host paging or not yet in `workspaceThreads`).
+                // held back by host paging or not yet in `workspaceThreads`), reconciling against
+                // fresher `liveIndex` rows and attaching ONLY descendants of currently listed parents
+                // so finished/archived subagents never resurrect and orphaned rows never leak (C-Gate R1 P1-2).
                 if !fetchedLaunchChildren.isEmpty {
-                    for child in fetchedLaunchChildren
-                        where !child.isArchived
-                            && child.sideChatOfThreadID == nil
-                            && (!child.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(child, lifecycle: lifecycle))
-                            && !hiddenBotIDs.contains(child.id)
-                            && seen.insert(child.id).inserted
-                            && seenCanonical.insert(canonicalDedupKey(child)).inserted {
-                        listed.append(child)
+                    let reconciledCandidates: [ThreadSummary] = fetchedLaunchChildren.compactMap { cached in
+                        let current = liveIndex.thread(for: cached.id) ?? cached
+                        guard !current.isArchived,
+                              current.sideChatOfThreadID == nil,
+                              (!current.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(current, lifecycle: lifecycle)),
+                              !hiddenBotIDs.contains(current.id) else {
+                            return nil
+                        }
+                        return current
+                    }
+                    if !reconciledCandidates.isEmpty {
+                        let attached = ThreadListPartition.collectFoldableDescendants(
+                            of: listed,
+                            from: reconciledCandidates,
+                            lifecycle: lifecycle
+                        )
+                        for child in attached
+                            where seen.insert(child.id).inserted && seenCanonical.insert(canonicalDedupKey(child)).inserted {
+                            listed.append(child)
+                        }
                     }
                 }
             }

@@ -461,17 +461,12 @@ public struct ThreadsTabView: View {
                     }
                 }
             )
-        case .launchMore(let parentID, let depth, let hidden):
-            let machineID = resolvedThreads.first { $0.id == parentID }?.machineID ?? ""
-            let loaded = layout.items.compactMap { item -> Int? in
-                if case .launchGroup(let g) = item, g.parentID == parentID { return g.loadedCount }
-                return nil
-            }.first ?? 0
+        case .launchMore(let parentID, let machineID, let depth, let hidden, let loadedCount):
             ThreadLaunchMoreRowView(hidden: hidden, depth: depth) {
                 viewModel.showMoreLaunchChildren(
                     parentID: parentID,
                     machineID: machineID,
-                    loadedCount: loaded,
+                    loadedCount: loadedCount,
                     client: workspace.client
                 )
             }

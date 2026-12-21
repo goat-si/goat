@@ -123,6 +123,7 @@ public final class ThreadsViewModel {
     public internal(set) var failedLaunchGroupParentIDs: Set<String> = []
     @ObservationIgnored internal var launchPageFetchTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored internal var launchPageFetchGenerationByParentID: [String: UInt64] = [:]
+    @ObservationIgnored internal var initialEmptyHydrationRevisionByParentID: [String: UInt64] = [:]
     /// Explicit per-launcher `shell_launcher_counts` rollups (when provided by host/FFI cache).
     public internal(set) var explicitLauncherRollups: [String: ThreadLauncherCountRollup] = [:]
     /// Derived per-launcher rollups computed during lazy child materialization from `workspaceThreads`.
@@ -686,6 +687,7 @@ public final class ThreadsViewModel {
             guard let envID = HostScopedThreadID.environmentID(from: key) else { return true }
             return validMachineIDs.contains(envID)
         }
+        pruneLaunchPageState(validMachineIDs: validMachineIDs)
     }
 
     public func loadLifecycle(threads: [ThreadSummary], client: any GoatCoreClientProtocol) async {

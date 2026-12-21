@@ -576,13 +576,15 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             client.activeMachineID = "env-hub"
             client.socketIDByEnv["env-hub"] = "sock-hub"
         }
+        // Record distinct transport env ID -> peer nodeId mapping (C-Gate R1 P1-3).
+        client.frames.catalog.recordLocalNodeID("node-mbp2-real", forTransport: "env-mbp2")
 
-        // Pre-populate one relayed remote child on `macbookpro2` so wait resolves promptly after wire dispatch.
+        // Pre-populate one relayed remote child on `env-mbp2`
         client.frames.handleInboundFrame(
             environmentID: "env-hub",
             rawJSON: """
             {"type":"card_changed","card":{"id":"thr_grand_1","title":"Remote Grandchild","status":"running",
-             "machine":{"nodeId":"macbookpro2","name":"macbookpro2"},
+             "machine":{"nodeId":"node-mbp2-real","name":"macbookpro2"},
              "parent":{"threadId":"thr_d1_remote","byItemId":"it-1"}}}
             """,
             machineNameLookup: { $0 }
@@ -590,13 +592,13 @@ final class Build18NestedSubthreadsTests: XCTestCase {
 
         let fetchTask = Task {
             try await client.fetchLaunchChildren(
-                parentThreadID: "macbookpro2::thr_d1_remote",
-                machineID: "macbookpro2",
+                parentThreadID: "env-mbp2::thr_d1_remote",
+                machineID: "env-mbp2",
                 cursor: "cur-abc"
             )
         }
         // Wait deterministically until the one-shot `subscribe_cards` frame is sent, then inject
-        // the second remote child card arriving asynchronously on the relayed peer.
+        // multiple streamed remote child cards arriving asynchronously before settle (P1-1).
         let deadline = Date().addingTimeInterval(2.0)
         while Date() < deadline {
             let sentSub = bridge.rawFramesSent.contains {
@@ -605,26 +607,35 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             if sentSub { break }
             await Task.yield()
         }
-        client.frames.handleInboundFrame(
-            environmentID: "env-hub",
-            rawJSON: """
-            {"type":"card_changed","card":{"id":"thr_grand_2","title":"Remote Grandchild 2","status":"idle",
-             "machine":{"nodeId":"macbookpro2","name":"macbookpro2"},
-             "launchedBy":{"kind":"launch","threadId":"thr_d1_remote","via":"thread_launch"}}}
-            """,
-            machineNameLookup: { $0 }
-        )
+        for idx in 2...4 {
+            client.frames.handleInboundFrame(
+                environmentID: "env-hub",
+                rawJSON: """
+                {"type":"card_changed","card":{"id":"thr_grand_\(idx)","title":"Remote Grandchild \(idx)","status":"idle",
+                 "machine":{"nodeId":"node-mbp2-real","name":"macbookpro2"},
+                 "launchedBy":{"kind":"launch","threadId":"thr_d1_remote","via":"thread_launch"}}}
+                """,
+                machineNameLookup: { $0 }
+            )
+            NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        }
 
         let result = try await fetchTask.value
-        XCTAssertEqual(Set(result.children.map(\.id)), ["macbookpro2::thr_grand_1", "macbookpro2::thr_grand_2"])
+        XCTAssertEqual(
+            Set(result.children.map(\.id)),
+            ["env-mbp2::thr_grand_1", "env-mbp2::thr_grand_2", "env-mbp2::thr_grand_3", "env-mbp2::thr_grand_4"],
+            "Event-driven settle must capture all streamed cards in the batch instead of truncating after card #1"
+        )
+        XCTAssertNil(result.nextTarget, "Live fetch without card_page metadata must return nil nextTarget so callers preserve cursors/hostCounts")
 
         let sent = bridge.rawFramesSent.filter { $0.socketID == "sock-hub" }.map(\.text)
         let subFrame = try XCTUnwrap(sent.first { $0.contains("\"subscribe_cards\"") && $0.contains("\"children\"") })
+        XCTAssertTrue(subFrame.contains("\"subId\":\"fleet-list-launch-children-"), "subId must use fleet-list- prefix for ccbbe39edc compatibility")
         XCTAssertTrue(subFrame.contains("\"parentThreadId\":\"thr_d1_remote\""))
-        XCTAssertTrue(subFrame.contains("\"nodeId\":\"macbookpro2\""))
+        XCTAssertTrue(subFrame.contains("\"nodeId\":\"node-mbp2-real\""), "Relayed peer nodeId must use catalog localNodeID, not raw transport env ID")
         XCTAssertTrue(subFrame.contains("\"includeRemote\":true"))
         XCTAssertTrue(subFrame.contains("\"before\":\"cur-abc\""))
-        XCTAssertTrue(sent.contains { $0.contains("\"unsubscribe\"") && $0.contains("launch-children-") })
+        XCTAssertTrue(sent.contains { $0.contains("\"unsubscribe\"") && $0.contains("fleet-list-launch-children-") })
     }
 
     // MARK: - 8. Zero-Loaded Expanded Group with `hostCounts.running > 0` Emits Syncing Status (No Void)
@@ -654,6 +665,363 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             return false
         })
     }
+
+    // MARK: - 9. C-Gate R1 Regressions (P0-2, P1-2, P1-4, P2-1, P2-2)
+
+    func testCGateR1_P0_2_EmptyFetchPreservesActiveHostCountsGroupAndMultiPageCursor() async throws {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let activeHostParent = ThreadSummary(
+            id: "macbookpro2::thr_active_host",
+            title: "Active Host Counts Parent",
+            projectName: "goat",
+            machineName: "macbookpro2",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "macbookpro2",
+            updatedAt: base,
+            childCounts: ThreadChildCounts(running: 1, total: 1)
+        )
+        let pagedParent = ThreadSummary(
+            id: "env-hub::thr_paged_parent",
+            title: "Multi-Page Parent",
+            projectName: "goat",
+            machineName: "Studio",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "env-hub",
+            updatedAt: base
+        )
+        let page1Children = (0..<25).map { idx in
+            ThreadSummary(
+                id: "env-hub::thr_p1_c\(idx)",
+                title: "Child \(idx)",
+                projectName: "goat",
+                machineName: "Studio",
+                previewText: "",
+                runState: .idle,
+                unreadCount: 0,
+                isPinned: false,
+                machineID: "env-hub",
+                updatedAt: base.addingTimeInterval(Double(-idx)),
+                launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_paged_parent", via: "thread_launch")
+            )
+        }
+
+        let stub = StubLaunchPageClient()
+        await stub.setHandler { parentID, _, _ in
+            if parentID == activeHostParent.id {
+                return ThreadLaunchPageFetchResult(children: [], nextTarget: nil)
+            }
+            return ThreadLaunchPageFetchResult(children: page1Children, nextTarget: nil)
+        }
+        let vm = ThreadListFixtures.viewModel()
+        vm.setLaunchPages([
+            pagedParent.id: ThreadLaunchPageTarget(
+                pagerGeneration: 1,
+                parentID: pagedParent.id,
+                machineID: "env-hub",
+                beforeCursor: "cur-page-2",
+                unsent: 50,
+                hostTotal: 60,
+                crossMachineLaunchChildren: true
+            ),
+        ])
+        await vm.loadPage { _ in
+            ThreadPageResult(items: [activeHostParent, pagedParent], nextCursor: nil, hasMore: false, totalCount: 2)
+        }
+
+        // 1. Expanding `activeHostParent` when fetch returns 0 cards + nil nextTarget MUST NOT erase the pill!
+        vm.toggleLaunchGroup(
+            parentID: activeHostParent.id,
+            machineID: activeHostParent.machineID,
+            isExpanded: false,
+            onRoute: false,
+            loadedCount: 0,
+            summaryCount: 1,
+            client: stub
+        )
+        await vm.waitForLaunchPageFetch(parentID: activeHostParent.id)
+        XCTAssertNil(vm.launchPages[activeHostParent.id], "Must not fabricate a fake launchPage(unsent:0) entry")
+        let layout1 = vm.layout(threads: [activeHostParent, pagedParent], selectedThreadID: nil)
+        XCTAssertTrue(layout1.items.contains {
+            if case .launchGroup(let g) = $0 { return g.parentID == activeHostParent.id && g.summary.running == 1 }
+            return false
+        }, "Active hostCounts launch group must remain visible after empty hydration")
+
+        // 2. Fetching 25 children for `pagedParent` preserves hostTotal (60), cursor ("cur-page-2"), and decrements unsent to 25!
+        vm.toggleLaunchGroup(
+            parentID: pagedParent.id,
+            machineID: pagedParent.machineID,
+            isExpanded: false,
+            onRoute: false,
+            loadedCount: 0,
+            summaryCount: 60,
+            client: stub
+        )
+        await vm.waitForLaunchPageFetch(parentID: pagedParent.id)
+        let updatedTarget = try XCTUnwrap(vm.launchPages[pagedParent.id])
+        XCTAssertEqual(updatedTarget.unsent, 25)
+        XCTAssertEqual(updatedTarget.hostTotal, 60)
+        XCTAssertEqual(updatedTarget.beforeCursor, "cur-page-2")
+
+        // 3. Offline LiveGoatCoreClient with 0 cached children throws (making `.failed` retry reachable).
+        let offlineClient = LiveGoatCoreClient(
+            bridge: FakeNativeClientBridge(),
+            identity: .dev,
+            machineStore: NativePairedMachineStore(backend: InMemoryKeychainForRealHub()),
+            enableNetworkMonitor: false
+        )
+        do {
+            _ = try await offlineClient.fetchLaunchChildren(parentThreadID: "env-off::thr_1", machineID: "env-off", cursor: nil)
+            XCTFail("Offline client with zero cached children must throw")
+        } catch {
+            // Expected
+        }
+    }
+
+    func testCGateR1_P1_2_FetchedChildrenReconcileAgainstFresherLiveStateAndNeverLeakOrphans() async throws {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let parent = ThreadSummary(
+            id: "macbookpro2::thr_p12",
+            title: "Parent",
+            projectName: "goat",
+            machineName: "macbookpro2",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "macbookpro2",
+            updatedAt: base
+        )
+        let runningSub = ThreadSummary(
+            id: "macbookpro2::thr_sub_live",
+            title: "Running Subagent",
+            projectName: "goat",
+            machineName: "macbookpro2",
+            previewText: "",
+            runState: .running,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "macbookpro2",
+            status: .working,
+            updatedAt: base.addingTimeInterval(5),
+            lineageParentThreadID: "thr_p12",
+            lineageRelationship: "subagent",
+            parentThreadID: "thr_p12"
+        )
+        let finishedSub = ThreadSummary(
+            id: "macbookpro2::thr_sub_live",
+            title: "Running Subagent",
+            projectName: "goat",
+            machineName: "macbookpro2",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "macbookpro2",
+            status: .ready,
+            updatedAt: base.addingTimeInterval(20),
+            lineageParentThreadID: "thr_p12",
+            lineageRelationship: "subagent",
+            parentThreadID: "thr_p12"
+        )
+        let launchedChild = ThreadSummary(
+            id: "macbookpro2::thr_launched_c",
+            title: "Launched Child",
+            projectName: "goat",
+            machineName: "macbookpro2",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "macbookpro2",
+            updatedAt: base.addingTimeInterval(10),
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p12", via: "thread_launch")
+        )
+
+        let vm = ThreadListFixtures.viewModel()
+        vm.mergeFetchedLaunchChildren([runningSub, launchedChild], forParentID: parent.id)
+        await vm.loadPage { _ in
+            ThreadPageResult(items: [parent], nextCursor: nil, hasMore: false, totalCount: 1)
+        }
+
+        // 1. When `runningSub` finishes in `workspaceThreads`, cached `.working` copy MUST NOT resurrect!
+        let listedAfterFinish = vm.listedThreads(workspaceThreads: [parent, finishedSub], selectedThreadID: nil)
+        XCTAssertFalse(listedAfterFinish.contains { $0.id == runningSub.id }, "Finished subagent must not resurrect from fetched cache")
+        XCTAssertTrue(listedAfterFinish.contains { $0.id == launchedChild.id })
+
+        // 2. When `parent` is archived/absent from pager, cached `launchedChild` MUST NOT leak as an orphan root!
+        let unrelated = ThreadSummary(
+            id: "env-other::thr_other",
+            title: "Other Root",
+            projectName: "goat",
+            machineName: "Studio",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "env-other",
+            updatedAt: base
+        )
+        await vm.loadPage { _ in
+            ThreadPageResult(items: [unrelated], nextCursor: nil, hasMore: false, totalCount: 1)
+        }
+        let listedAfterParentGone = vm.listedThreads(workspaceThreads: [unrelated, parent.archived(true)], selectedThreadID: nil)
+        XCTAssertEqual(listedAfterParentGone.map(\.id), [unrelated.id], "Cached children of archived/absent parent must not leak as orphans")
+
+        // 3. Machine removal prunes `fetchedLaunchChildrenByParentID`.
+        vm.invalidateForMachineChange(validMachineIDs: ["env-other"])
+        XCTAssertNil(vm.fetchedLaunchChildrenByParentID[parent.id])
+    }
+
+    func testCGateR1_P1_4_And_P2_1_LifecycleActiveSubagentAndRemoteDelegateTaskAttentionOnlyAndUnreadDepth2() async throws {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        // P1-4: Local subagent whose summary status is `.ready` but `lifecycle.isWorking == true`
+        let parent = ThreadSummary(
+            id: "env-a::thr_life_p",
+            title: "Lifecycle Parent",
+            projectName: "goat",
+            machineName: "Studio",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "env-a",
+            updatedAt: base
+        )
+        let lifeSub = ThreadSummary(
+            id: "env-a::thr_life_sub",
+            title: "Lifecycle-Only Working Sub",
+            projectName: "goat",
+            machineName: "Studio",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "env-a",
+            status: .ready,
+            updatedAt: base.addingTimeInterval(5),
+            lineageParentThreadID: "thr_life_p",
+            lineageRelationship: "subagent",
+            parentThreadID: "thr_life_p"
+        )
+        let lifeClient = StubLifecycleClient(snapshot: ThreadListLifecycleSnapshot(
+            lifecycles: [lifeSub.id: ThreadListLifecycle(isWorking: true)],
+            capabilities: [:],
+            snoozePresets: [:],
+            calls: []
+        ))
+        let vm = ThreadListFixtures.viewModel()
+        await vm.loadPage { _ in
+            ThreadPageResult(items: [parent], nextCursor: nil, hasMore: false, totalCount: 1)
+        }
+        await vm.loadLifecycle(threads: [parent, lifeSub], client: lifeClient)
+        vm.toggleLaunchGroup(parentID: parent.id, isExpanded: false, onRoute: false)
+        let listedLife = vm.listedThreads(workspaceThreads: [parent, lifeSub], selectedThreadID: nil)
+        XCTAssertTrue(listedLife.contains { $0.id == lifeSub.id }, "Lifecycle-only active local subagent must materialize via LiveThreadsLookupIndex")
+
+        // P2-1a: Working remote `delegate_task` grandchild under idle depth-1 must survive cap WITHOUT lifting depth-0 into Priority!
+        let d0 = ThreadSummary(
+            id: "env-a::thr_p21_d0", title: "D0", projectName: "goat", machineName: "Studio",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a", updatedAt: base
+        )
+        let d1 = ThreadSummary(
+            id: "env-b::thr_p21_d1", title: "D1", projectName: "goat", machineName: "Peer B",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-b",
+            updatedAt: base.addingTimeInterval(1),
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p21_d0", environmentID: "env-a", via: "thread_launch")
+        )
+        let remoteWorkingD2 = ThreadSummary(
+            id: "env-c::thr_p21_d2", title: "Remote Delegate D2", projectName: "goat", machineName: "Peer C",
+            previewText: "", runState: .running, unreadCount: 0, isPinned: false, machineID: "env-c", status: .working,
+            updatedAt: base.addingTimeInterval(2),
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p21_d1", environmentID: "env-b", via: "delegate_task")
+        )
+        let vm2 = ThreadListFixtures.viewModel()
+        await vm2.loadPage { _ in
+            ThreadPageResult(items: [d0], nextCursor: nil, hasMore: false, totalCount: 1)
+        }
+        let listed2 = vm2.listedThreads(workspaceThreads: [d0, d1, remoteWorkingD2], selectedThreadID: nil)
+        let layout2 = vm2.layout(threads: listed2, selectedThreadID: nil)
+        XCTAssertTrue(layout2.priorityThreadIDs.isEmpty, "Working remote delegate_task grandchild must NOT lift D0 into Priority")
+
+        // P2-1b: Unread finished depth-2 grandchild under older idle depth-1 survives collapsed 8-cap and lifts D0!
+        let u0 = ThreadSummary(
+            id: "env-a::thr_u0", title: "U0", projectName: "goat", machineName: "Studio",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a", updatedAt: base
+        )
+        let idleSibs = (0..<10).map { idx in
+            ThreadSummary(
+                id: "env-a::thr_usib_\(idx)", title: "Sib \(idx)", projectName: "goat", machineName: "Studio",
+                previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a",
+                updatedAt: base.addingTimeInterval(Double(100 + idx)),
+                launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_u0", via: "thread_launch")
+            )
+        }
+        let u1 = ThreadSummary(
+            id: "env-b::thr_u1", title: "Older U1", projectName: "goat", machineName: "Peer B",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-b",
+            updatedAt: base.addingTimeInterval(1),
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_u0", environmentID: "env-a", via: "thread_launch")
+        )
+        let unreadD2 = ThreadSummary(
+            id: "env-b::thr_u2", title: "Unread D2", projectName: "goat", machineName: "Peer B",
+            previewText: "", runState: .idle, unreadCount: 1, isPinned: false, machineID: "env-b",
+            updatedAt: base.addingTimeInterval(2),
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_u1", via: "thread_launch")
+        )
+        let vm3 = ThreadListFixtures.viewModel()
+        await vm3.loadPage { _ in
+            ThreadPageResult(items: [u0], nextCursor: nil, hasMore: false, totalCount: 1)
+        }
+        let listed3 = vm3.listedThreads(workspaceThreads: [u0] + idleSibs + [u1, unreadD2], selectedThreadID: nil)
+        XCTAssertTrue(listed3.contains { $0.id == unreadD2.id }, "Unread depth-2 grandchild must survive collapsed 8-cap")
+        let layout3 = vm3.layout(threads: listed3, selectedThreadID: nil)
+        XCTAssertEqual(layout3.priorityThreadIDs, [u0.id], "Unread depth-2 grandchild must lift U0 into Priority")
+
+        // P2-2: `matchesParent` must reject promoted threads and local delegate_task without parentThreadID.
+        let promoted = ThreadSummary(
+            id: "env-a::thr_promo", title: "Promoted", projectName: "goat", machineName: "Studio",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a",
+            launchOrigin: ThreadLaunchOrigin(kind: "promotion", threadID: "thr_u0", via: "thread_launch")
+        )
+        let localDelegateNoParent = ThreadSummary(
+            id: "env-a::thr_local_del", title: "Local Del", projectName: "goat", machineName: "Studio",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a",
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_u0", environmentID: nil, via: "delegate_task")
+        )
+        XCTAssertFalse(ThreadLaunchPageClientResolver.matchesParent(
+            promoted, parentScopedID: u0.id, parentRawID: "thr_u0", parentMachineID: "env-a"
+        ))
+        XCTAssertFalse(ThreadLaunchPageClientResolver.matchesParent(
+            localDelegateNoParent, parentScopedID: u0.id, parentRawID: "thr_u0", parentMachineID: "env-a"
+        ))
+    }
+}
+
+private final class StubLifecycleClient: GoatCoreClientForwarding, ThreadListActionsClient, @unchecked Sendable {
+    private let base = PreviewGoatCoreClient()
+    let snapshot: ThreadListLifecycleSnapshot
+    init(snapshot: ThreadListLifecycleSnapshot) { self.snapshot = snapshot }
+    func forwardingTarget(operation: String) async throws -> any GoatCoreClientProtocol { base }
+    var readyForwardingTarget: (any GoatCoreClientProtocol)? { base }
+    func loadThreadListLifecycle(threadIDs: [String]) async throws -> ThreadListLifecycleSnapshot { snapshot }
+    func settleThread(threadID: String) async throws {}
+    func unsettleThread(threadID: String) async throws {}
+    func snoozeThread(threadID: String, until: Date) async throws {}
+    func unsnoozeThread(threadID: String) async throws {}
+    func renameThread(threadID: String, title: String) async throws {}
+    func deleteThread(threadID: String) async throws {}
+    func markThreadUnread(threadID: String) async throws {}
+    func markThreadRead(threadID: String, visitedAt: Date?) async throws {}
+    func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws {}
+    func setThreadAutoSettle(threadID: String, enabled: Bool) async throws {}
+    func turnThreadIntoProject(threadID: String) async throws {}
+    func regenerateThreadTitle(threadID: String) async throws {}
 }
 
 private actor StubLaunchPageClientState {
