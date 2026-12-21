@@ -472,7 +472,7 @@ private fun buildMentionPopoverState(
         val subLower = item.subtitle.lowercase(Locale.ROOT)
         val kindMatch = when (parsed.kind) {
             null -> true
-            MentionKind.FILE -> item.id.startsWith("file:") || titleLower.contains('.') || subLower.contains('/')
+            MentionKind.FILE -> item.id.startsWith("file:")
             MentionKind.SKILL -> false // Skills handled by ranked skill section above.
             MentionKind.APP -> item.id.startsWith("app:")
             MentionKind.THREAD -> item.id.startsWith("thread:")
@@ -482,9 +482,10 @@ private fun buildMentionPopoverState(
         kindMatch && (needle.isEmpty() || titleLower.contains(needle) || subLower.contains(needle))
     }.map { item ->
         val icon = when {
-            item.id.startsWith("file:") || item.title.contains('.') || item.subtitle.contains('/') -> ComposerPopoverIcon.FOLDER
+            item.id.startsWith("file:") -> ComposerPopoverIcon.FOLDER
             item.id.startsWith("app:") -> ComposerPopoverIcon.COMPUTER
             item.id.startsWith("thread:") -> ComposerPopoverIcon.THREAD
+            item.id.startsWith("skill:") -> ComposerPopoverIcon.SKILL
             else -> ComposerPopoverIcon.MENTION
         }
         ComposerPopoverRow(

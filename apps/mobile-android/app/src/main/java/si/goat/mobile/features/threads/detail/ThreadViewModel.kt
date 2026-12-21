@@ -207,6 +207,8 @@ class ThreadViewModel(
             feedbackMessage = chromeState.feedbackMessage,
         ).copy(
             promptSuggestion = projection.promptSuggestion,
+            promptSuggestionEnvironmentId = projection.resolvedEnvironmentId,
+            promptSuggestionRawThreadId = projection.resolvedRawThreadId,
             isSideChat = projection.isSideChat,
             isPlanMode = projection.isPlanMode,
         )
@@ -393,20 +395,9 @@ class ThreadViewModel(
 
     fun prepareSideChat(onOpenThread: ((String) -> Unit)? = null) {
         chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
-        val ext = coreClient as? ThreadExtendedActionsClient
-        if (ext != null && onOpenThread != null) {
+        if (coreClient is ThreadExtendedActionsClient && onOpenThread != null) {
             val currentDraft = store.get(threadId).draftText.trim()
-            launchGuarded("Could not open side chat.") {
-                val (res, createdId) = ext.createSideChat(threadId, currentDraft.ifEmpty { null })
-                if (res == CoreActionResult.Accepted && !createdId.isNullOrBlank()) {
-                    if (currentDraft.isNotEmpty()) {
-                        store.mutate(threadId) { it.copy(draftText = "", draftRevision = it.draftRevision + 1L) }
-                    }
-                    onOpenThread(createdId)
-                } else {
-                    handleActionResult(res)
-                }
-            }
+            dispatchSideChatSend(currentDraft.ifEmpty { null }, onOpenThread, clearDraftOnSuccess = currentDraft.isNotEmpty())
             return
         }
         store.mutate(threadId) { current ->
@@ -525,7 +516,11 @@ class ThreadViewModel(
         val draftNow = store.get(threadId)
         val isSideChat = triggerCoordinator.isSideChatThread()
         val sideChatCmd = ThreadComposerTriggerCoordinator.parseSideChatSendCommand(draftNow.draftText, isSideChat)
-        if (sideChatCmd != null && draftNow.attachments.isEmpty()) {
+        if (sideChatCmd != null) {
+            if (draftNow.attachments.isNotEmpty()) {
+                showFeedback("Remove attachments before starting a side chat with /${sideChatCmd.alias}.")
+                return
+            }
             dispatchSideChatSend(sideChatCmd.prompt, onOpenThread)
             return
         }
@@ -615,16 +610,36 @@ class ThreadViewModel(
         store.mutate(threadId) { it.copy(draftText = "", draftRevision = it.draftRevision + 1L) }
     }
 
-    private fun dispatchSideChatSend(prompt: String?, onOpenThread: ((String) -> Unit)?) {
+    private fun dispatchSideChatSend(
+        prompt: String?,
+        onOpenThread: ((String) -> Unit)?,
+        clearDraftOnSuccess: Boolean = true,
+    ) {
         val ext = coreClient as? ThreadExtendedActionsClient ?: return showFeedback("Side chat is not supported on this host.")
+        val reservation = store.tryReserveSend(threadId) ?: return
         val records = prompt?.let(triggerCoordinator::collectContextRecordsForText).orEmpty()
-        clearDraftTextPreservingAttachments()
-        triggerCoordinator.clearTrackedContextRecords()
-        launchGuarded("Could not open side chat.") {
-            val ctx = if (records.isNotEmpty()) ComposerContextWireContext(records) else EmptyCoroutineContext
-            val (res, createdId) = withContext(ctx) { ext.createSideChat(threadId, prompt) }
-            if (res == CoreActionResult.Accepted && !createdId.isNullOrBlank()) onOpenThread?.invoke(createdId) else handleActionResult(res)
+        chrome.update { it.copy(dismissedPopoverTrigger = null, feedbackMessage = null) }
+        val job = scope.launch {
+            var shouldClearDraft = false
+            try {
+                val ctx = if (records.isNotEmpty()) ComposerContextWireContext(records) else EmptyCoroutineContext
+                val (res, createdId) = withContext(ctx) { ext.createSideChat(threadId, prompt) }
+                if (res == CoreActionResult.Accepted && !createdId.isNullOrBlank()) {
+                    shouldClearDraft = clearDraftOnSuccess
+                    if (clearDraftOnSuccess) triggerCoordinator.clearTrackedContextRecords()
+                    onOpenThread?.invoke(createdId)
+                } else {
+                    handleActionResult(res)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                showFeedback("Could not open side chat (${error::class.simpleName ?: "ActionError"}). Draft preserved.")
+            } finally {
+                store.finishSend(threadId, reservation, clearDraftIfUnchanged = shouldClearDraft)
+            }
         }
+        job.invokeOnCompletion { cause -> if (cause != null) store.finishSend(threadId, reservation, clearDraftIfUnchanged = false) }
     }
 
     fun updateComposerSelection(selection: ComposerSelection) {

@@ -3,6 +3,7 @@ package si.goat.mobile.core.rpc
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
 /**
@@ -78,7 +79,7 @@ object PromptSuggestionFrameStore {
                 true
             }
         }
-        if (changed) _version.value += 1L
+        if (changed) _version.update { it + 1L }
     }
 
     /** Returns the active suggestion for `(environmentId, rawThreadId)`, or null if absent or dismissed for its run. */
@@ -102,7 +103,7 @@ object PromptSuggestionFrameStore {
                 true
             }
         }
-        if (changed) _version.value += 1L
+        if (changed) _version.update { it + 1L }
     }
 
     fun clearThread(environmentId: String, rawThreadId: String) {
@@ -118,7 +119,7 @@ object PromptSuggestionFrameStore {
             val removedDismissals = dismissedRunIds.keys.removeAll { it.startsWith(prefix) }
             removedSuggestions || removedDismissals
         }
-        if (changed) _version.value += 1L
+        if (changed) _version.update { it + 1L }
     }
 
     fun clearForTests() {
@@ -126,7 +127,7 @@ object PromptSuggestionFrameStore {
             suggestions.clear()
             dismissedRunIds.clear()
         }
-        _version.value += 1L
+        _version.update { it + 1L }
     }
 
     private fun keyOf(environmentId: String, rawThreadId: String): String =

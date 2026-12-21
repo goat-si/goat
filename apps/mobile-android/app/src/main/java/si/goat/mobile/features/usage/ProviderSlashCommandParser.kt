@@ -4,6 +4,7 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
@@ -71,18 +72,18 @@ object ProviderSlashCommandParser {
                 entriesByEnv[cleanWire] = parsed
             }
         }
-        _version.value += 1L
+        _version.update { it + 1L }
         return parsed
     }
 
     fun clearEnvironment(environmentId: String) {
         val removed = synchronized(lock) { entriesByEnv.remove(environmentId.trim()) != null }
-        if (removed) _version.value += 1L
+        if (removed) _version.update { it + 1L }
     }
 
     fun clearForTests() {
         synchronized(lock) { entriesByEnv.clear() }
-        _version.value += 1L
+        _version.update { it + 1L }
     }
 
     fun parseProvidersArray(providersArr: JSONArray): List<ParsedProviderCatalogEntry> = buildList {

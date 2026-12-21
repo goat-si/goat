@@ -70,10 +70,16 @@ internal class ThreadComposerTriggerCoordinator(
 
     private var skillsCacheKey: String? = null
     private var skillsCachedAtMs: Long = Long.MIN_VALUE
+    private var skillsInFlightKey: String? = null
     private var cachedGlobalSkills: List<GlobalSkillEntry> = emptyList()
+
+    private var appsCacheKey: String? = null
+    private var appsCachedAtMs: Long = Long.MIN_VALUE
+    private var appsInFlightKey: String? = null
 
     private var cuaPermCachedEnv: String? = null
     private var cuaPermCachedAtMs: Long = Long.MIN_VALUE
+    private var cuaPermInFlightEnv: String? = null
 
     private var fileSearchJob: Job? = null
     private var skillsFetchJob: Job? = null
@@ -133,6 +139,8 @@ internal class ThreadComposerTriggerCoordinator(
         val isSideChat: Boolean,
         val promptSuggestion: si.goat.mobile.core.rpc.ComposerPromptSuggestion?,
         val isPlanMode: Boolean,
+        val resolvedEnvironmentId: String,
+        val resolvedRawThreadId: String,
     )
 
     internal fun projectTriggerAndPopover(
@@ -159,6 +167,10 @@ internal class ThreadComposerTriggerCoordinator(
             liveTriggerData.appSuggestions +
             liveTriggerData.threadSuggestions +
             liveTriggerData.pullRequestSuggestions
+        val effectiveSkills = mergeSkillCandidates(
+            globalSkills = cachedGlobalSkills,
+            providerSkills = ProviderSlashCommandParser.allSkillsForEnvironment(envId, resolveThreadCwd()) + providerCatalog.skills,
+        )
         val mergedSuggestions = if (popoverActive) {
             mergeLiveComposerSuggestions(
                 threadId = threadId,
@@ -166,7 +178,7 @@ internal class ThreadComposerTriggerCoordinator(
                 liveSuggestions = liveCombined,
                 workspaceThreads = coreClient.workspace.value.threads,
                 availableModels = effectiveSnapshot?.availableModels.orEmpty(),
-                liveSkills = liveTriggerData.skills,
+                liveSkills = effectiveSkills,
                 excludedThreadIds = excludedSideChatThreadIds(),
                 currentEnvironmentId = envId,
             )
@@ -198,7 +210,7 @@ internal class ThreadComposerTriggerCoordinator(
                 hasCompactableConversation = effectiveSnapshot?.items?.isNotEmpty() == true,
                 providerDriver = providerCatalog.driver,
                 providerCommands = providerCatalog.slashCommands,
-                skills = liveTriggerData.skills,
+                skills = effectiveSkills,
                 appRecordsBySuggestionId = liveTriggerData.appRecordsBySuggestionId,
                 threadRecordsBySuggestionId = liveTriggerData.threadRecordsBySuggestionId,
                 computerUseUnavailableReason = liveTriggerData.computerUseUnavailableReason,
@@ -214,6 +226,8 @@ internal class ThreadComposerTriggerCoordinator(
             isSideChat = isSideChat,
             promptSuggestion = si.goat.mobile.core.rpc.PromptSuggestionFrameStore.get(envId, rawTid),
             isPlanMode = selection.mode.equals("plan", ignoreCase = true),
+            resolvedEnvironmentId = envId,
+            resolvedRawThreadId = rawTid,
         )
     }
 
@@ -316,16 +330,20 @@ internal class ThreadComposerTriggerCoordinator(
             _liveData.update { it.copy(skills = merged, isLoadingSkills = false) }
             return
         }
+        if (skillsFetchJob?.isActive == true && skillsInFlightKey == cacheKey) {
+            return
+        }
 
         // Publish provider skills immediately while rescanGlobalSkills runs.
         if (providerSkills.isNotEmpty()) {
             _liveData.update { it.copy(skills = mergeSkillCandidates(cachedGlobalSkills, providerSkills)) }
         }
         skillsFetchJob?.cancel()
+        skillsInFlightKey = cacheKey
         _liveData.update { it.copy(isLoadingSkills = true) }
         skillsFetchJob = scope.launch {
             try {
-                val fetched = if (envId.isNotEmpty()) {
+                if (envId.isNotEmpty()) {
                     when (
                         val res = coreClient.settingsSuite.rescanGlobalSkills(
                             environmentId = envId,
@@ -334,19 +352,20 @@ internal class ThreadComposerTriggerCoordinator(
                             includeBuiltIn = true,
                         )
                     ) {
-                        is M4CResult.Success -> res.value.skills
-                        is M4CResult.Failure -> emptyList()
+                        is M4CResult.Success -> {
+                            skillsCacheKey = cacheKey
+                            skillsCachedAtMs = clockMs()
+                            cachedGlobalSkills = res.value.skills
+                        }
+                        is M4CResult.Failure -> {
+                            // Never negative-cache transient failures for 30s.
+                        }
                     }
-                } else {
-                    emptyList()
                 }
-                skillsCacheKey = cacheKey
-                skillsCachedAtMs = clockMs()
-                cachedGlobalSkills = fetched
                 val latestProviderSkills = ProviderSlashCommandParser.allSkillsForEnvironment(envId, cwd)
                 _liveData.update {
                     it.copy(
-                        skills = mergeSkillCandidates(fetched, latestProviderSkills),
+                        skills = mergeSkillCandidates(cachedGlobalSkills, latestProviderSkills),
                         isLoadingSkills = false,
                     )
                 }
@@ -354,6 +373,8 @@ internal class ThreadComposerTriggerCoordinator(
                 throw cancelled
             } catch (_: Throwable) {
                 _liveData.update { it.copy(isLoadingSkills = false) }
+            } finally {
+                if (skillsInFlightKey == cacheKey) skillsInFlightKey = null
             }
         }
     }
@@ -365,8 +386,9 @@ internal class ThreadComposerTriggerCoordinator(
         val fresh = cuaPermCachedEnv == envId &&
             cuaPermCachedAtMs != Long.MIN_VALUE &&
             (now - cuaPermCachedAtMs) in 0L until SKILLS_CACHE_TTL_MS
-        if (fresh) return
+        if (fresh || (cuaPermJob?.isActive == true && cuaPermInFlightEnv == envId)) return
         cuaPermJob?.cancel()
+        cuaPermInFlightEnv = envId
         cuaPermJob = scope.launch {
             try {
                 val res = coreClient.settingsSuite.computerUsePermissions(envId)
@@ -380,6 +402,8 @@ internal class ThreadComposerTriggerCoordinator(
                 throw cancelled
             } catch (_: Throwable) {
                 // Keep existing reason on transient error.
+            } finally {
+                if (cuaPermInFlightEnv == envId) cuaPermInFlightEnv = null
             }
         }
     }
@@ -387,13 +411,22 @@ internal class ThreadComposerTriggerCoordinator(
     private fun refreshApps() {
         val (envId, rawTid) = resolveEnvironmentAndRawThreadId()
         if (envId.isEmpty()) return
+        val cacheKey = "$envId\u0000$rawTid"
+        val now = clockMs()
+        val fresh = appsCacheKey == cacheKey &&
+            appsCachedAtMs != Long.MIN_VALUE &&
+            (now - appsCachedAtMs) in 0L until SKILLS_CACHE_TTL_MS
+        if (fresh || (appFetchJob?.isActive == true && appsInFlightKey == cacheKey)) return
         appFetchJob?.cancel()
+        appsInFlightKey = cacheKey
         _liveData.update { it.copy(isLoadingApps = true) }
         appFetchJob = scope.launch {
             try {
+                var anySucceeded = false
                 val appsById = LinkedHashMap<String, ComputerUseAppRecord>()
                 when (val cuaRes = coreClient.settingsSuite.listComputerUseApps(envId, rawTid)) {
                     is M4CResult.Success -> {
+                        anySucceeded = true
                         for (app in cuaRes.value.apps) {
                             val key = (app.bundleId ?: app.app).trim().lowercase(Locale.ROOT)
                             if (key.isNotEmpty()) appsById.putIfAbsent(key, app)
@@ -411,11 +444,16 @@ internal class ThreadComposerTriggerCoordinator(
                         rpc.performLiveViewRpc(envId, "list_desktop_apps", params, "crq-${UUID.randomUUID()}")
                     }.getOrNull()
                     if (deskRes is CoreValueResult.Success) {
+                        anySucceeded = true
                         for (app in parseDesktopApps(deskRes.value)) {
                             val key = (app.bundleId ?: app.app).trim().lowercase(Locale.ROOT)
                             if (key.isNotEmpty()) appsById.putIfAbsent(key, app)
                         }
                     }
+                }
+                if (anySucceeded) {
+                    appsCacheKey = cacheKey
+                    appsCachedAtMs = clockMs()
                 }
                 val suggestions = ArrayList<ComposerSuggestion>(appsById.size)
                 val records = LinkedHashMap<String, ComposerContextWireRecord.App>(appsById.size)
@@ -450,6 +488,8 @@ internal class ThreadComposerTriggerCoordinator(
                 throw cancelled
             } catch (_: Throwable) {
                 _liveData.update { it.copy(isLoadingApps = false) }
+            } finally {
+                if (appsInFlightKey == cacheKey) appsInFlightKey = null
             }
         }
     }

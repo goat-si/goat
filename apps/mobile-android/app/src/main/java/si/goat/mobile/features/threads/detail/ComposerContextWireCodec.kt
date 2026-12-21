@@ -100,15 +100,12 @@ object ComposerContextWireCodec {
     private val CAPABILITY_CHIP_REGEX = Regex(
         """(?<!!)(?:\[@Browser\]\(capability:browser\)|\[@Computer\]\(capability:computer-use\)|\[@Phone\]\(capability:phone\))""",
     )
-    private val BARE_CAPABILITY_REGEX = Regex(
-        """(?<![A-Za-z0-9_./:-])@(browser|computer|phone)(?![A-Za-z0-9_:-])""",
-        RegexOption.IGNORE_CASE,
-    )
     private val APP_LINK_REGEX = Regex("""(?<!!)\[@([^\]\n]+)\]\(app:([^)\s]+)\)""")
     private val THREAD_LINK_REGEX = Regex("""(?<!!)\[Thread:\s*([^\]\n]+)\]\(thread:([^)\s]+)\)""")
     private val FENCE_OPENER_REGEX = Regex("""^[ \t>]*(`{3,}|~{3,})(.*)$""")
     private val FENCE_CLOSER_REGEX = Regex("""^[ \t>]*(`{3,}|~{3,})[ \t]*$""")
     private val VALID_MENTION_ID_REGEX = Regex("""^[A-Za-z0-9_-]{1,128}$""")
+    private val VALID_MACHINE_NODE_ID_REGEX = Regex("""^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$""")
 
     fun formatAppMention(name: String, appBundleId: String): String {
         val label = escapeReadableLabel(name.ifBlank { appBundleId })
@@ -141,16 +138,11 @@ object ComposerContextWireCodec {
     }
 
     fun expandCapabilityMentionsForSend(text: String): String {
-        if (text.isEmpty()) return text
-        val hasChip = text.contains("](capability:")
-        val hasBare = text.contains("@browser", ignoreCase = true) ||
-            text.contains("@computer", ignoreCase = true) ||
-            text.contains("@phone", ignoreCase = true)
-        if (!hasChip && !hasBare) return text
+        if (text.isEmpty() || !text.contains("](capability:")) return text
 
         val caps = LinkedHashSet<String>()
-        var replaced = replaceOutsideCode(text) { segment ->
-            var next = CAPABILITY_CHIP_REGEX.replace(segment) { match ->
+        val replaced = replaceOutsideCode(text) { segment ->
+            CAPABILITY_CHIP_REGEX.replace(segment) { match ->
                 when (match.value) {
                     "[@Browser](capability:browser)" -> {
                         caps.add("browser")
@@ -167,35 +159,11 @@ object ComposerContextWireCodec {
                     else -> match.value
                 }
             }
-            next = BARE_CAPABILITY_REGEX.replace(next) { match ->
-                when (match.groupValues[1].lowercase()) {
-                    "browser" -> {
-                        caps.add("browser")
-                        "[Capability: Browser; ref=capability_browser]"
-                    }
-                    "computer" -> {
-                        caps.add("computer-use")
-                        "[Capability: Computer; ref=capability_computer-use]"
-                    }
-                    "phone" -> {
-                        caps.add("phone")
-                        "[Capability: Phone; ref=capability_phone]"
-                    }
-                    else -> match.value
-                }
-            }
-            next
         }
 
         if (caps.isEmpty()) return text
         val entries = caps.map { capabilityContextEntry(it) }.joinToString("\n")
-        val closeIdx = replaced.lastIndexOf(CONTEXT_ENVELOPE_CLOSE)
-        replaced = if (closeIdx >= 0 && replaced.contains(CONTEXT_ENVELOPE_OPEN)) {
-            replaced.substring(0, closeIdx) + entries + "\n" + replaced.substring(closeIdx)
-        } else {
-            "$replaced\n\n$CONTEXT_ENVELOPE_OPEN\n$entries\n$CONTEXT_ENVELOPE_CLOSE"
-        }
-        return replaced
+        return "$replaced\n\n$CONTEXT_ENVELOPE_OPEN\n$entries\n$CONTEXT_ENVELOPE_CLOSE"
     }
 
     fun collectReferencedContextRecords(
@@ -210,8 +178,8 @@ object ComposerContextWireCodec {
             when (record) {
                 is ComposerContextWireRecord.App -> trackedAppsByBundle.putIfAbsent(record.appBundleId, record)
                 is ComposerContextWireRecord.Thread -> {
-                    trackedThreadsByKey.putIfAbsent(record.machine?.nodeId to record.threadId, record)
-                    trackedThreadsByKey.putIfAbsent(null to record.threadId, record)
+                    val key = record.machine?.nodeId to record.threadId
+                    trackedThreadsByKey.putIfAbsent(key, record)
                 }
                 is ComposerContextWireRecord.Tab,
                 is ComposerContextWireRecord.Window,
@@ -256,8 +224,16 @@ object ComposerContextWireCodec {
                     null to decodeUriSegment(rawTarget).trim()
                 }
                 if (threadId.isEmpty()) continue
-                val existing = trackedThreadsByKey[hostNodeId to threadId] ?: trackedThreadsByKey[null to threadId]
-                val machine = existing?.machine ?: hostNodeId?.let { ComposerMachineRef(it, it) }
+                val existing = if (hostNodeId != null) {
+                    trackedThreadsByKey[hostNodeId to threadId]
+                } else {
+                    trackedThreadsByKey[null to threadId]
+                }
+                val machine = if (hostNodeId != null) {
+                    existing?.machine ?: ComposerMachineRef(hostNodeId, hostNodeId)
+                } else {
+                    null
+                }
                 val record = existing?.copy(machine = machine) ?: ComposerContextWireRecord.Thread(
                     mentionId = safeMentionId("thr", threadId, usedIds, ordered.size),
                     threadId = threadId,
@@ -376,10 +352,14 @@ object ComposerContextWireCodec {
             }
             is ComposerContextWireRecord.Thread -> {
                 val tid = cleanField(record.threadId) ?: return null
-                val machine = record.machine?.let { m ->
-                    val nid = cleanField(m.nodeId)?.takeIf { !it.any(Char::isWhitespace) }
-                    val mName = cleanLabel(m.name)?.takeIf { it.isNotBlank() }
-                    if (nid != null && mName != null) ComposerMachineRef(nid, mName) else null
+                val machine = if (record.machine != null) {
+                    val nid = cleanField(record.machine.nodeId)
+                        ?.takeIf { VALID_MACHINE_NODE_ID_REGEX.matches(it) }
+                        ?: return null
+                    val mName = cleanLabel(record.machine.name)?.takeIf { it.isNotBlank() } ?: return null
+                    ComposerMachineRef(nid, mName)
+                } else {
+                    null
                 }
                 ComposerContextWireRecord.Thread(mentionId, tid, cleanLabel(record.title), machine)
             }
@@ -442,13 +422,13 @@ object ComposerContextWireCodec {
     }
 
     private fun cleanField(raw: String?): String? {
-        val trimmed = raw?.filterNot { it.isISOControl() }?.trim().orEmpty()
+        val trimmed = raw?.filterNot { it.isISOControl() || it == '\u2028' || it == '\u2029' }?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
         return trimmed.take(MAX_CONTEXT_FIELD_CHARS)
     }
 
     private fun cleanLabel(raw: String?): String? {
-        val cleaned = raw?.filterNot { it.isISOControl() }?.trim() ?: return null
+        val cleaned = raw?.filterNot { it.isISOControl() || it == '\u2028' || it == '\u2029' }?.trim() ?: return null
         return cleaned.takeIf { it.isNotEmpty() }?.take(MAX_CONTEXT_LABEL_CHARS)
     }
 

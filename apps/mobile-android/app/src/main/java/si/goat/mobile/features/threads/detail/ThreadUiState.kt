@@ -610,6 +610,8 @@ data class ThreadUiState(
     val autocompleteSuggestions: List<ComposerSuggestion> = emptyList(),
     val popoverState: ComposerPopoverState? = null,
     val promptSuggestion: ComposerPromptSuggestion? = null,
+    val promptSuggestionEnvironmentId: String = "",
+    val promptSuggestionRawThreadId: String = "",
     val isSideChat: Boolean = false,
     val isPlanMode: Boolean = false,
     val expandedToolCallIds: Set<String> = emptySet(),

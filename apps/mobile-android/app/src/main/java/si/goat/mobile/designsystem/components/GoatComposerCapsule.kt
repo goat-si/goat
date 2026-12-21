@@ -471,7 +471,7 @@ fun GoatComposerFieldText(
             val prevSelectionEnd = sync.value.selection.end
             val changedText = sync.onLocalChange(next)
             if (changedText != null) onValueChange(changedText)
-            if (next.selection.end != prevSelectionEnd) {
+            if (changedText != null || next.selection.end != prevSelectionEnd) {
                 onSelectionChange?.invoke(next.selection.end)
             }
         },

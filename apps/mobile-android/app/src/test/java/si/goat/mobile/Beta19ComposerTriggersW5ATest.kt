@@ -11,6 +11,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -194,6 +195,25 @@ class Beta19ComposerTriggersW5ATest {
         nowMs.set(35_000L)
         vm.updateDraftText("\$")
         assertEquals(2, rescanCalls.get())
+
+        // Transient failure must NOT negative-cache for 30s
+        val failCalls = AtomicInteger(0)
+        val failFixture = createFixture(
+            nowMs = { nowMs.get() },
+            onRescanSkills = {
+                if (failCalls.incrementAndGet() == 1) {
+                    M4CResult.Failure(si.goat.mobile.features.settings.M4CServiceError.CoreBindingNotAttached("offline"))
+                } else {
+                    M4CResult.Success(GlobalSkillsInventoryResult(listOf(GlobalSkillEntry("recovered", "Recovered", "/r", false))))
+                }
+            },
+        )
+        val failVm = ThreadViewModel("env-mac::thr-1", failFixture.client, backgroundScope, clockMs = { nowMs.get() })
+        failVm.updateDraftText("\$")
+        assertEquals(1, failCalls.get())
+        failVm.updateDraftText("\$r")
+        assertEquals(2, failCalls.get())
+        assertTrue(failVm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty().any { it.title == "recovered" })
     }
 
     // -------------------------------------------------------------------------
@@ -251,10 +271,12 @@ class Beta19ComposerTriggersW5ATest {
             vm.selectPopoverRow(appRows.first { it.title == "Safari" })
             assertEquals("[@Safari](app:com.apple.Safari) ", vm.uiState.value.draftText)
 
-            // @file: hits searchFiles with stripped query and inserts canonical markdown link [basename](encoded/path)
+        // @file: hits searchFiles with stripped query, NEVER leaks model:gpt-5.4 or threads, and inserts canonical markdown link
             vm.updateDraftText("@file:My")
             assertEquals(listOf("My"), fileSearchQueries)
             val fileRows = vm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty()
+            assertFalse("@file: must not leak models", fileRows.any { it.id.startsWith("model:") })
+            assertFalse("@file: must not leak threads", fileRows.any { it.id.startsWith("thread:") })
             val fileRow = fileRows.first { it.title == "My File.kt" }
             assertEquals("[My File.kt](src/My%20File.kt) ", fileRow.insertText)
             vm.selectPopoverRow(fileRow)
@@ -332,6 +354,28 @@ class Beta19ComposerTriggersW5ATest {
         assertEquals("thread", jsonArr.getJSONObject(1).getString("kind"))
         assertEquals("thr-42", jsonArr.getJSONObject(1).getString("threadId"))
         assertFalse("Local thread must omit machine field", jsonArr.getJSONObject(1).has("machine"))
+
+        // Bare prose filenames (@browser.ts, @phone.kt, @browser/foo) MUST NOT be rewritten
+        val prose = "Edit @browser.ts and @phone.kt in @browser/index.ts"
+        assertEquals(prose, ComposerContextWireCodec.expandCapabilityMentionsForSend(prose))
+
+        // Code block quoting </goat_context> must never receive injected XML inside the fence
+        val withQuotedEnvelope = "```xml\n<goat_context version=\"1\">\n</goat_context>\n```\nUse [@Phone](capability:phone)"
+        val expandedQuoted = ComposerContextWireCodec.expandCapabilityMentionsForSend(withQuotedEnvelope)
+        assertTrue(expandedQuoted.startsWith("```xml\n<goat_context version=\"1\">\n</goat_context>\n```\nUse [Capability: Phone; ref=capability_phone]"))
+        assertTrue(expandedQuoted.endsWith("</goat_context>"))
+
+        // Local thread link must NOT inherit a remote tracked thread's MachineRef, and invalid nodeId is rejected
+        val localWithRemoteTracked = ComposerContextWireCodec.collectReferencedContextRecords(
+            text = "See [Thread: Local](thread:same-id) and [Thread: Bad](thread:bad%20host:other-id)",
+            trackedRecords = listOf(
+                ComposerContextWireRecord.Thread("thr_r", "same-id", "Remote", ComposerMachineRef("studio-1", "Mac Studio")),
+            ),
+        )
+        assertEquals(1, localWithRemoteTracked.size)
+        val localRec = localWithRemoteTracked.single() as ComposerContextWireRecord.Thread
+        assertEquals("same-id", localRec.threadId)
+        assertNull("Local thread mention must never leak remote MachineRef", localRec.machine)
     }
 
     @Test
@@ -399,15 +443,46 @@ class Beta19ComposerTriggersW5ATest {
         assertEquals("com.apple.Safari", wireRecords.getJSONObject(0).getString("appBundleId"))
         assertEquals("studio-1", wireRecords.getJSONObject(1).getJSONObject("machine").getString("nodeId"))
 
-        // Verify create_side_chat also carries contextRecords + <goat_context version="1"> when sent
-        val preparedSideChat = ComposerContextWireCodec.prepareForWire(
-            text = "Side ask [@Phone](capability:phone) [@Safari](app:com.apple.Safari)",
-            trackedRecords = records,
+        // Verify LiveGoatCoreClientActions.createSideChat end-to-end emits prompt + contextRecords JSON on wire
+        val sideChatBridge = FakeNativeClientBridge().apply {
+            rpcResponder = { true to """{"threadId":"side-wire-1"}""" }
+        }
+        val sideRuntime = LiveGoatCoreClientRuntime(
+            penChannel = PenChannel.DEV,
+            bridge = sideChatBridge,
+            workspaceFlow = workspaceFlow,
+            pairingFlow = MutableStateFlow(si.goat.mobile.core.auth.PairingState.Ready),
+            threadFlows = threadFlows,
+            streamingDeltaFlows = ConcurrentHashMap(),
+            hostLookup = { host },
+            allHostsProvider = { listOf(host) },
+            reconnectHostCallback = {},
+            ioDispatcher = UnconfinedTestDispatcher(),
+            clockMs = { 1000L },
         )
-        assertTrue(preparedSideChat.text.contains("<goat_context version=\"1\">"))
-        assertTrue(preparedSideChat.text.contains("<context kind=\"capability\" id=\"capability_phone\">"))
-        assertEquals(1, preparedSideChat.contextRecords.size)
-        assertEquals("com.apple.Safari", (preparedSideChat.contextRecords.single() as ComposerContextWireRecord.App).appBundleId)
+        sideRuntime.activeEnvironmentId = "env-1"
+        sideChatBridge.wakeCallback = { _, _ -> sideRuntime.scheduleDrain() }
+        sideRuntime.attachedSockets["env-1"] = LiveGoatCoreClientRuntime.AttachedSocket("env-1", "sock-1", 1L)
+        val sideActions = LiveGoatCoreClientActions(
+            runtime = sideRuntime,
+            bridge = sideChatBridge,
+            workspaceFlow = workspaceFlow,
+            threadFlows = threadFlows,
+            allHostsProvider = { listOf(host) },
+            clockMs = { 1000L },
+        )
+        val (sideResult, sideThreadId) = withContext(ComposerContextWireContext(records)) {
+            sideActions.createSideChat("env-1::thr-1", "Side ask [@Phone](capability:phone) [@Safari](app:com.apple.Safari)")
+        }
+        assertEquals(CoreActionResult.Accepted, sideResult)
+        assertEquals("env-1::side-wire-1", sideThreadId)
+        val sideRpc = sideChatBridge.sentRpcs.first { it.method == "create_side_chat" }
+        val sideParams = JSONObject(sideRpc.paramsJson)
+        assertTrue(sideParams.getString("prompt").contains("<goat_context version=\"1\">"))
+        assertTrue(sideParams.getString("prompt").contains("<context kind=\"capability\" id=\"capability_phone\">"))
+        val sideWireRecords = sideParams.getJSONArray("contextRecords")
+        assertEquals(1, sideWireRecords.length())
+        assertEquals("com.apple.Safari", sideWireRecords.getJSONObject(0).getString("appBundleId"))
     }
 
     // -------------------------------------------------------------------------
@@ -527,6 +602,32 @@ class Beta19ComposerTriggersW5ATest {
         assertEquals("explain this error", sideChats.last().second)
         assertTrue("Main thread send must NOT be called for /btw", sentNormal.isEmpty())
 
+        // /side with staged attachments must NOT fall through to main thread
+        vm.addAttachment("pic.png", si.goat.mobile.features.threads.AttachmentKind.IMAGE, "10 KB")
+        vm.updateDraftText("/side with attachment")
+        vm.sendMessage(onOpenThread = { openedThreads += it })
+        assertTrue("Main thread send must NOT receive literal /side when attachments staged", sentNormal.isEmpty())
+        assertEquals("/side with attachment", vm.uiState.value.draftText)
+        assertTrue(vm.uiState.value.feedbackMessage.orEmpty().contains("Remove attachments"))
+
+        // Failed createSideChat must preserve draft text
+        val failFixture = createFixture(
+            onCreateSideChat = { _, _ -> CoreActionResult.Unavailable("Offline") to null },
+        )
+        val failVm = ThreadViewModel("env-mac::thr-1", failFixture.client, backgroundScope)
+        failVm.updateDraftText("/side preserve me")
+        failVm.sendMessage(onOpenThread = {})
+        assertEquals("/side preserve me", failVm.uiState.value.draftText)
+
+        // Mid-text trigger replacement must swallow one existing space (no double space)
+        val (replacedMid, cursorMid) = si.goat.mobile.features.threads.detail.replaceTriggerAtCursor(
+            draftText = "run \$cxc later",
+            cursorOffset = 8,
+            replacement = "\$cxc-loop ",
+        )
+        assertEquals("run \$cxc-loop later", replacedMid)
+        assertEquals("run \$cxc-loop ".length, cursorMid)
+
         // Inside a side chat thread -> /side, /btw, /fork, /clear must be hidden
         val sideVm = ThreadViewModel("env-mac::thr-side", fixture.client, backgroundScope)
         sideVm.updateDraftText("/")
@@ -641,7 +742,7 @@ class Beta19ComposerTriggersW5ATest {
         vm.updateDraftText("review #70")
         assertEquals(listOf("70"), prQueries)
         val rows = vm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty()
-        assertTrue("Expected live PR #7012, got $rows", rows.any { it.title.contains("7012") })
+        assertEquals("PR #7012 must not duplicate across workspace and live list", 1, rows.count { it.title.contains("7012") })
 
         // Clipboard image extraction extracts image URIs cleanly while ignoring plain text
         val imageUri = Uri.parse("content://media/external/images/1")
@@ -702,7 +803,7 @@ class Beta19ComposerTriggersW5ATest {
                 bots = emptyList(),
                 threads = listOf(
                     ThreadSummary(id = "env-mac::thr-1", title = "Current Thread", projectName = "goat", environmentName = "Mac Studio", updatedRelativeLabel = "now", environmentId = "env-mac", threadCwd = "/repo/goat"),
-                    ThreadSummary(id = "env-mac::thr-2", title = "Local Parser Thread", projectName = "goat", environmentName = "Mac Studio", updatedRelativeLabel = "1m", environmentId = "env-mac"),
+                    ThreadSummary(id = "env-mac::thr-2", title = "Local Parser Thread", projectName = "goat", environmentName = "Mac Studio", updatedRelativeLabel = "1m", environmentId = "env-mac", pullRequestNumber = 7012),
                     ThreadSummary(id = "env-mac::thr-side", title = "Side Question", projectName = "goat", environmentName = "Mac Studio", updatedRelativeLabel = "1m", environmentId = "env-mac"),
                 ),
                 inboxItems = emptyList(),

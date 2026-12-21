@@ -33,8 +33,20 @@ internal fun mergeLiveComposerSuggestions(
     currentEnvironmentId: String = HostScopedThreadId.parse(threadId).environmentId,
 ): List<ComposerSuggestion> {
     val out = LinkedHashMap<String, ComposerSuggestion>()
-    for (s in liveSuggestions) out[s.id] = s
-    for (s in snapshotSuggestions) out.putIfAbsent(s.id, s)
+    val seenPrNumbers = HashSet<Int>()
+    for (s in liveSuggestions) {
+        out[s.id] = s
+        if (s.trigger == SuggestionTrigger.PULL_REQUEST) {
+            s.insertText.trim().removePrefix("#").toIntOrNull()?.let(seenPrNumbers::add)
+        }
+    }
+    for (s in snapshotSuggestions) {
+        if (s.trigger == SuggestionTrigger.PULL_REQUEST) {
+            val prNum = s.insertText.trim().removePrefix("#").toIntOrNull()
+            if (prNum != null && !seenPrNumbers.add(prNum)) continue
+        }
+        out.putIfAbsent(s.id, s)
+    }
     for (skill in liveSkills) {
         out.putIfAbsent(
             skill.id,
@@ -70,16 +82,18 @@ internal fun mergeLiveComposerSuggestions(
         )
         if (t.pullRequestNumber != null) {
             val prNum = t.pullRequestNumber
-            out.putIfAbsent(
-                "pr:$prNum",
-                ComposerSuggestion(
-                    id = "pr:$prNum",
-                    trigger = SuggestionTrigger.PULL_REQUEST,
-                    insertText = "#$prNum ",
-                    title = "#$prNum ${t.title}",
-                    subtitle = t.pullRequestUrl ?: t.projectName,
-                ),
-            )
+            if (seenPrNumbers.add(prNum)) {
+                out.putIfAbsent(
+                    "pr:$prNum",
+                    ComposerSuggestion(
+                        id = "pr:$prNum",
+                        trigger = SuggestionTrigger.PULL_REQUEST,
+                        insertText = "#$prNum ",
+                        title = "#$prNum ${t.title}",
+                        subtitle = t.pullRequestUrl ?: t.projectName,
+                    ),
+                )
+            }
         }
     }
     for (m in availableModels.take(10)) {
@@ -189,10 +203,15 @@ internal fun replaceTriggerAtCursor(
         SuggestionTrigger.SKILL -> ComposerTriggerKind.SKILL
         SuggestionTrigger.PULL_REQUEST -> ComposerTriggerKind.PULL_REQUEST
     }
+    val (insertBody, effectiveTrailingSpace) = if (!trailingSpace && replacement.endsWith(" ")) {
+        replacement.dropLast(1) to true
+    } else {
+        replacement to trailingSpace
+    }
     return ComposerTriggerMenuLogic.replaceTrigger(
         text = draftText,
         trigger = ComposerTrigger(kind, trigger.query, trigger.startIndex, trigger.endIndex),
-        insert = replacement,
-        trailingSpace = trailingSpace,
+        insert = insertBody,
+        trailingSpace = effectiveTrailingSpace,
     )
 }

@@ -100,6 +100,8 @@ internal data class ThreadComposerRenderSlice(
     val dictationActive: Boolean,
     val hasVisiblePopover: Boolean = false,
     val promptSuggestion: ComposerPromptSuggestion? = null,
+    val promptSuggestionEnvironmentId: String = "",
+    val promptSuggestionRawThreadId: String = "",
     val hasPendingApproval: Boolean = false,
     val isPlanMode: Boolean = false,
 )
@@ -128,6 +130,8 @@ internal fun buildThreadComposerRenderSlice(
     dictationActive = dictationActive,
     hasVisiblePopover = state.popoverState?.isVisible == true,
     promptSuggestion = state.promptSuggestion,
+    promptSuggestionEnvironmentId = state.promptSuggestionEnvironmentId,
+    promptSuggestionRawThreadId = state.promptSuggestionRawThreadId,
     hasPendingApproval = hasPendingApproval || state.hasPendingApproval,
     isPlanMode = state.isPlanMode,
 )
@@ -271,11 +275,15 @@ private fun ThreadComposerBarContent(
     val showModelTrigger = slice.hasSnapshot && slice.availableModels.isNotEmpty()
 
     val parsedThread = remember(slice.threadId) { HostScopedThreadId.parse(slice.threadId) }
+    val suggestionEnvId = slice.promptSuggestionEnvironmentId.ifBlank { parsedThread.environmentId }
+    val suggestionRawTid = slice.promptSuggestionRawThreadId.ifBlank { parsedThread.threadId }
     val promptSuggestion = slice.promptSuggestion
     val canShowPromptSuggestion = !slice.isStreaming &&
+        !slice.isSending &&
         !slice.hasPendingApproval &&
         !slice.isPlanMode &&
         slice.draftText.isEmpty() &&
+        slice.attachments.isEmpty() &&
         !slice.dictationActive &&
         !slice.hasVisiblePopover
 
@@ -289,11 +297,11 @@ private fun ThreadComposerBarContent(
             ComposerPromptSuggestionChip(
                 suggestion = promptSuggestion,
                 onFill = { suggestedText ->
-                    PromptSuggestionFrameStore.dismiss(parsedThread.environmentId, parsedThread.threadId)
+                    PromptSuggestionFrameStore.dismiss(suggestionEnvId, suggestionRawTid)
                     onDraftChange(suggestedText)
                 },
                 onDismiss = {
-                    PromptSuggestionFrameStore.dismiss(parsedThread.environmentId, parsedThread.threadId)
+                    PromptSuggestionFrameStore.dismiss(suggestionEnvId, suggestionRawTid)
                 },
             )
         }
