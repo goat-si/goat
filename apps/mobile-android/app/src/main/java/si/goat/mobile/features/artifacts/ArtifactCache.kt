@@ -113,6 +113,7 @@ fun createArtifactCache(
                 kv.read(textIndexKey)?.let { ArtifactCacheCodec.decodeTextIndex(it)?.keys }.orEmpty()
                     .forEach { if (textKeyArtifactId(it) != null) kv.remove(it) }
                 readDetailIds().forEach { kv.remove(detailKey(it)) }
+                kv.keys("$base:").forEach { kv.remove(it) }
                 kv.remove(detailsIndexKey); kv.remove(textIndexKey); kv.remove(listKey)
             }
             onClear()

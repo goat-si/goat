@@ -3,7 +3,9 @@ package si.goat.mobile.core.media
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
-import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
+import si.goat.mobile.core.ffi.RustShellKvStore
+import si.goat.mobile.features.artifacts.ARTIFACT_CACHE_TTL_MS
 import si.goat.mobile.features.artifacts.ARTIFACT_LIST_MAX_PAGES
 import si.goat.mobile.features.artifacts.ARTIFACT_LIST_PAGE
 import si.goat.mobile.features.artifacts.ArtifactExportFormat
@@ -23,7 +25,14 @@ internal class LiveGoatRichContentArtifacts(
     suspend fun openArtifactCache(environmentId: String): HostCallResult<ArtifactKeyValueStore> {
         val trimmed = environmentId.trim()
         if (trimmed.isEmpty()) return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED))
-        val store = cachesByEnv.computeIfAbsent(trimmed) { PrefixedArtifactKeyValueStore(it, host.secretStore) }
+        val store = cachesByEnv.computeIfAbsent(trimmed) { env ->
+            PrefixedArtifactKeyValueStore(
+                environmentId = env,
+                shellKvProvider = { DirectFleetBoardUsageUniFfi.createShellKvStore(host.runtime.bridge) },
+                clockMs = host.runtime.clockMs,
+                ttlMs = ARTIFACT_CACHE_TTL_MS,
+            )
+        }
         return HostCallResult.Success(store)
     }
 
@@ -298,46 +307,68 @@ internal class LiveGoatRichContentArtifacts(
     }
 }
 
+/**
+ * Artifact offline KV cache backed by Rust `CacheShellHandle` (`shell-store.sqlite`, 7-day TTL)
+ * with a clean TTL-bounded in-memory fallback when running in headless stub tests.
+ *
+ * Intentionally NEVER touches `SecureSecretStore` (`EncryptedSharedPreferences` / Android Keystore)
+ * so multi-MB artifact blobs do not hammer Keystore crypto or SharedPreferences XML I/O.
+ */
 private class PrefixedArtifactKeyValueStore(
     environmentId: String,
-    private val secretStore: SecureSecretStore?,
+    private val shellKvProvider: () -> RustShellKvStore?,
+    private val clockMs: () -> Long,
+    private val ttlMs: Long,
 ) : ArtifactKeyValueStore {
-    private val prefix = "goat.artifacts.cache.v1.$environmentId."
-    private val indexKey = "${prefix}__keys__"
-    private val memory = ConcurrentHashMap<String, String>()
+    private data class TimedEntry(val value: String, val expiresAtMs: Long)
 
-    override fun read(key: String): String? =
-        memory[key] ?: secretStore?.getString(prefix + key)?.also { memory[key] = it }
+    private val namespace = "artifacts.cache.v1.$environmentId"
+    private val memory = ConcurrentHashMap<String, TimedEntry>()
+    @Volatile private var cachedShellKv: RustShellKvStore? = null
+
+    private fun resolveShellKv(): RustShellKvStore? {
+        DirectFleetBoardUsageUniFfi.shellKvStoreFactoryOverride?.let { return shellKvProvider() }
+        return cachedShellKv ?: shellKvProvider()?.also { cachedShellKv = it }
+    }
+
+    override fun read(key: String): String? {
+        val now = clockMs()
+        memory[key]?.let { entry ->
+            if (ttlMs <= 0L || now < entry.expiresAtMs) return entry.value
+            memory.remove(key, entry)
+        }
+        val (persisted, updatedAtMs) = resolveShellKv()?.getEntry(namespace, key, now) ?: return null
+        val expiresAt = if (ttlMs > 0L) updatedAtMs + ttlMs else Long.MAX_VALUE
+        if (ttlMs > 0L && now >= expiresAt) return null
+        memory[key] = TimedEntry(persisted, expiresAt)
+        return persisted
+    }
 
     override fun write(key: String, value: String) {
-        memory[key] = value
-        secretStore?.putString(prefix + key, value)
-        updateKeyIndex { it + key }
+        val now = clockMs()
+        memory[key] = TimedEntry(value, now + ttlMs)
+        resolveShellKv()?.set(namespace, key, value, ttlMs, now)
     }
 
     override fun remove(key: String) {
         memory.remove(key)
-        secretStore?.remove(prefix + key)
-        updateKeyIndex { it - key }
+        resolveShellKv()?.delete(namespace, key)
     }
 
     @Synchronized
-    override fun keys(prefix: String): List<String> = (readKeyIndex() + memory.keys).filter { it.startsWith(prefix) }.sorted()
-
-    @Synchronized
-    private fun readKeyIndex(): Set<String> {
-        val raw = secretStore?.getString(indexKey) ?: return emptySet()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildSet(arr.length()) {
-                for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+    override fun keys(prefix: String): List<String> {
+        val now = clockMs()
+        val liveMemoryKeys = memory.entries.mapNotNull { (k, entry) ->
+            if (ttlMs > 0L && now >= entry.expiresAtMs) {
+                memory.remove(k, entry)
+                null
+            } else if (k.startsWith(prefix)) {
+                k
+            } else {
+                null
             }
-        }.getOrDefault(emptySet())
-    }
-
-    @Synchronized
-    private fun updateKeyIndex(transform: (Set<String>) -> Set<String>) {
-        val store = secretStore ?: return
-        store.putString(indexKey, JSONArray(transform(readKeyIndex()).toList()).toString())
+        }
+        val persistedKeys = resolveShellKv()?.prefixKeys(namespace, prefix, now).orEmpty()
+        return (persistedKeys + liveMemoryKeys).distinct().sorted()
     }
 }

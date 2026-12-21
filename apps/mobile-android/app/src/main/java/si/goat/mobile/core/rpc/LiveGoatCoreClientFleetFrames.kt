@@ -3,6 +3,9 @@ package si.goat.mobile.core.rpc
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
+import si.goat.mobile.core.ffi.RustFleetProjectorHandle
+import si.goat.mobile.core.ffi.RustFleetProjectorStats
 
 internal data class FleetPeerMachineRecord(
     val hubEnvironmentId: String,
@@ -53,7 +56,9 @@ internal data class HostStatusRecord(
 
 /**
  * Decodes real `goat2-contracts` `HostFrame::Fleet`, `FleetSummary`, `FleetDelta`, and
- * `HostStatus` frames (`N13-308`) into peer machine records for [WorkspaceSnapshot.hosts].
+ * `HostStatus` frames (`N13-308`) into peer machine records for [WorkspaceSnapshot.hosts],
+ * delegating summary/delta suppression & dirty-machine filtering to Rust `FleetProjectorHandle`
+ * (`fleet_ffi.rs`) via [DirectFleetBoardUsageUniFfi].
  */
 internal class LiveGoatCoreClientFleetState(
     private val clockMs: () -> Long,
@@ -61,21 +66,40 @@ internal class LiveGoatCoreClientFleetState(
     private val lock = Any()
     private val machinesByHubEnv = LinkedHashMap<String, LinkedHashMap<String, FleetPeerMachineRecord>>()
     private val hostStatusByEnv = LinkedHashMap<String, HostStatusRecord>()
+    private val projectorsByEnv = LinkedHashMap<String, RustFleetProjectorHandle>()
+
+    private fun projectorFor(environmentId: String): RustFleetProjectorHandle? = synchronized(lock) {
+        projectorsByEnv[environmentId] ?: DirectFleetBoardUsageUniFfi.createFleetProjector()?.also {
+            projectorsByEnv[environmentId] = it
+        }
+    }
+
+    internal fun fleetProjectorStats(environmentId: String): RustFleetProjectorStats? =
+        synchronized(lock) { projectorsByEnv[environmentId]?.let { runCatching { it.stats() }.getOrNull() } }
 
     fun clearEnvironment(environmentId: String) {
-        synchronized(lock) {
+        val removed = synchronized(lock) {
             machinesByHubEnv.remove(environmentId)
             hostStatusByEnv.remove(environmentId)
+            projectorsByEnv.remove(environmentId)
+        }
+        removed?.let {
+            runCatching { it.reset() }
+            runCatching { it.close() }
         }
     }
 
     fun markHubDisconnected(environmentId: String) {
-        synchronized(lock) {
-            val map = machinesByHubEnv[environmentId] ?: return
-            for ((nodeId, rec) in map.entries.toList()) {
-                map[nodeId] = rec.copy(isOnline = false, routeKind = ConnectionRouteKind.OFFLINE)
+        val projector = synchronized(lock) {
+            val map = machinesByHubEnv[environmentId]
+            if (map != null) {
+                for ((nodeId, rec) in map.entries.toList()) {
+                    map[nodeId] = rec.copy(isOnline = false, routeKind = ConnectionRouteKind.OFFLINE)
+                }
             }
+            projectorsByEnv[environmentId]
         }
+        projector?.let { runCatching { it.reset() } }
     }
 
     fun allMachines(): List<FleetPeerMachineRecord> = synchronized(lock) {
@@ -133,8 +157,7 @@ internal class LiveGoatCoreClientFleetState(
         val parsed = LinkedHashMap<String, FleetPeerMachineRecord>(machinesArr.length())
         for (i in 0 until machinesArr.length()) {
             val entry = machinesArr.optJSONObject(i) ?: continue
-            val rec = parseFleetMachine(environmentId, entry) ?: continue
-            parsed[rec.nodeId] = rec
+            parseFleetMachineEntry(environmentId, entry, isSnapshotEntry = true)?.let { parsed[it.nodeId] = it }
         }
         synchronized(lock) {
             machinesByHubEnv[environmentId] = parsed
@@ -142,13 +165,67 @@ internal class LiveGoatCoreClientFleetState(
         return true
     }
 
+    /** Applies a raw `fleet_summary` or `fleet_delta` JSON frame through Rust `FleetProjectorHandle` first. */
+    fun handleFleetFrameJson(environmentId: String, rawJson: String): Boolean {
+        val effectiveJson = synchronized(lock) {
+            val projector = projectorFor(environmentId)
+            if (projector != null) {
+                val outcome = runCatching { projector.applyFrameJson(rawJson) }.getOrNull()
+                if (outcome != null && outcome.handled) {
+                    if (outcome.suppressed) return false
+                    outcome.filteredJson ?: rawJson
+                } else {
+                    rawJson
+                }
+            } else {
+                rawJson
+            }
+        }
+        val root = runCatching { JSONObject(effectiveJson) }.getOrNull() ?: return false
+        return when (root.optNonNullString("type")) {
+            "fleet_summary" -> applyFleetSummaryRoot(environmentId, root)
+            "fleet_delta" -> applyFleetDeltaRoot(environmentId, root)
+            "fleet" -> handleFleetFrame(environmentId, root)
+            else -> false
+        }
+    }
+
     fun handleFleetSummaryFrame(environmentId: String, root: JSONObject): Boolean {
+        val effectiveRoot = filterThroughRustProjector(environmentId, root, "fleet_summary") ?: return false
+        return applyFleetSummaryRoot(environmentId, effectiveRoot)
+    }
+
+    fun handleFleetDeltaFrame(environmentId: String, root: JSONObject): Boolean {
+        val effectiveRoot = filterThroughRustProjector(environmentId, root, "fleet_delta") ?: return false
+        return applyFleetDeltaRoot(environmentId, effectiveRoot)
+    }
+
+    private fun filterThroughRustProjector(
+        environmentId: String,
+        root: JSONObject,
+        expectedType: String,
+    ): JSONObject? {
+        val frameJson = if (root.optNonNullString("type") == expectedType) {
+            root.toString()
+        } else {
+            JSONObject(root.toString()).put("type", expectedType).toString()
+        }
+        val filtered = synchronized(lock) {
+            val projector = projectorFor(environmentId) ?: return root
+            val outcome = runCatching { projector.applyFrameJson(frameJson) }.getOrNull() ?: return root
+            if (!outcome.handled) return root
+            if (outcome.suppressed) return null
+            outcome.filteredJson ?: return root
+        }
+        return if (filtered == frameJson) root else runCatching { JSONObject(filtered) }.getOrDefault(root)
+    }
+
+    private fun applyFleetSummaryRoot(environmentId: String, root: JSONObject): Boolean {
         val machinesArr = root.optJSONArray("machines") ?: return false
         val parsed = LinkedHashMap<String, FleetPeerMachineRecord>(machinesArr.length())
         for (i in 0 until machinesArr.length()) {
             val entry = machinesArr.optJSONObject(i) ?: continue
-            val rec = parseFleetMachineSummary(environmentId, entry) ?: continue
-            parsed[rec.nodeId] = rec
+            parseFleetMachineEntry(environmentId, entry, isSnapshotEntry = false)?.let { parsed[it.nodeId] = it }
         }
         synchronized(lock) {
             machinesByHubEnv[environmentId] = parsed
@@ -156,7 +233,7 @@ internal class LiveGoatCoreClientFleetState(
         return true
     }
 
-    fun handleFleetDeltaFrame(environmentId: String, root: JSONObject): Boolean {
+    private fun applyFleetDeltaRoot(environmentId: String, root: JSONObject): Boolean {
         val updated = root.optJSONArray("updated")
         val removed = root.optJSONArray("removed")
         if (updated == null && removed == null) return false
@@ -171,7 +248,7 @@ internal class LiveGoatCoreClientFleetState(
             if (updated != null) {
                 for (i in 0 until updated.length()) {
                     val entry = updated.optJSONObject(i) ?: continue
-                    val rec = parseFleetMachineSummary(environmentId, entry)
+                    val rec = parseFleetMachineEntry(environmentId, entry, isSnapshotEntry = false)
                     if (rec != null) {
                         map[rec.nodeId] = rec
                     } else {
@@ -187,22 +264,14 @@ internal class LiveGoatCoreClientFleetState(
 
     fun handleHostStatusFrame(environmentId: String, root: JSONObject): Boolean {
         val contractsVersion = root.optInt("contractsVersion", 0)
-        val pressureObj = root.optJSONObject("pressure")
-        val diskObj = root.optJSONObject("disk")
+        val pressureLevel = root.optJSONObject("pressure")?.optNonNullString("level")
+            ?.ifBlank { root.optNonNullString("pressure") }.orEmpty().ifBlank { "nominal" }
+        val diskLevel = root.optJSONObject("disk")?.optNonNullString("level")
+            ?.ifBlank { root.optNonNullString("disk") }.orEmpty().ifBlank { "nominal" }
         val admissionObj = root.optJSONObject("admission")
-        val pressureLevel = pressureObj?.optNonNullString("level")
-            ?.ifBlank { root.optNonNullString("pressure") }
-            .orEmpty()
-            .ifBlank { "nominal" }
-        val diskLevel = diskObj?.optNonNullString("level")
-            ?.ifBlank { root.optNonNullString("disk") }
-            .orEmpty()
-            .ifBlank { "nominal" }
         val admissionBlocked = admissionObj?.optBoolean("blocked", false)
             ?: admissionObj?.optNonNullString("mode")?.equals("reject", ignoreCase = true)
             ?: false
-        val poolOwner = parsePoolOwner(root.optJSONObject("poolOwner"))
-        val poolMain = parsePoolMain(root.optJSONObject("poolMain"))
         synchronized(lock) {
             hostStatusByEnv[environmentId] = HostStatusRecord(
                 environmentId = environmentId,
@@ -211,8 +280,8 @@ internal class LiveGoatCoreClientFleetState(
                 diskLevel = diskLevel,
                 admissionBlocked = admissionBlocked,
                 updatedAtMs = clockMs(),
-                poolOwner = poolOwner,
-                poolMain = poolMain,
+                poolOwner = parsePoolOwner(root.optJSONObject("poolOwner")),
+                poolMain = parsePoolMain(root.optJSONObject("poolMain")),
             )
         }
         return true
@@ -225,10 +294,8 @@ internal class LiveGoatCoreClientFleetState(
         val generation = if (obj.isNull("generation")) "" else obj.opt("generation")?.toString()?.trim().orEmpty()
         val rosterRevision = if (obj.isNull("rosterRevision")) "" else obj.opt("rosterRevision")?.toString()?.trim().orEmpty()
         if (generation.isEmpty() || rosterRevision.isEmpty()) return null
-        val phase = obj.optNonNullString("phase").trim().ifEmpty { "preparing" }
-        val rosterObj = obj.optJSONObject("roster")
         val roster = LinkedHashMap<String, String>()
-        if (rosterObj != null) {
+        obj.optJSONObject("roster")?.let { rosterObj ->
             val keys = rosterObj.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
@@ -241,7 +308,7 @@ internal class LiveGoatCoreClientFleetState(
             generation = generation,
             rosterRevision = rosterRevision,
             nodeId = nodeId,
-            phase = phase,
+            phase = obj.optNonNullString("phase").trim().ifEmpty { "preparing" },
             roster = roster,
         )
     }
@@ -253,24 +320,33 @@ internal class LiveGoatCoreClientFleetState(
         return PoolMainBotRecord(botId = botId, nodeId = nodeId)
     }
 
-    private fun parseFleetMachine(hubEnvironmentId: String, entry: JSONObject): FleetPeerMachineRecord? {
-        val statusObj = entry.optJSONObject("status") ?: return null
+    private fun parseFleetMachineEntry(
+        hubEnvironmentId: String,
+        entry: JSONObject,
+        isSnapshotEntry: Boolean,
+    ): FleetPeerMachineRecord? {
+        val statusObj = if (isSnapshotEntry) (entry.optJSONObject("status") ?: return null) else entry
         if (statusObj.optBoolean("hidden", false)) return null
         if (statusObj.has("enabled") && !statusObj.isNull("enabled") && !statusObj.optBoolean("enabled", true)) {
             return null
         }
-        val machineObj = statusObj.optJSONObject("machine") ?: return null
-        val nodeId = machineObj.optNonNullString("nodeId").trim()
+        val machineObj = statusObj.optJSONObject("machine")
+        if (isSnapshotEntry && machineObj == null) return null
+        val nodeId = (machineObj?.optNonNullString("nodeId") ?: statusObj.optNonNullString("nodeId")).trim()
         if (nodeId.isEmpty()) return null
-        val name = machineObj.optNonNullString("name").trim().ifEmpty { nodeId }
+        val name = (machineObj?.optNonNullString("name") ?: statusObj.optNonNullString("name")).trim().ifEmpty { nodeId }
         val state = statusObj.optNonNullString("state").trim().lowercase()
-        val isOnline = state == "online"
-        val penNodeId = entry.optNonNullString("penNodeId").trim()
-        val hasLink = statusObj.optJSONObject("link") != null
+        val isOnline = state == "online" || (!isSnapshotEntry && statusObj.optBoolean("online", false))
+        val penNodeId = if (isSnapshotEntry) entry.optNonNullString("penNodeId").trim() else ""
         val pathRaw = statusObj.optNonNullString("path").trim().lowercase()
-        val isLocalHub = (penNodeId.isEmpty() && !hasLink && (pathRaw == "local" || nodeId == hubEnvironmentId || pathRaw.isEmpty()))
-
-        val directRoute = statusObj.optJSONObject("directRoute")
+        val isLocalHub = if (isSnapshotEntry) {
+            penNodeId.isEmpty() && statusObj.optJSONObject("link") == null &&
+                (pathRaw == "local" || nodeId == hubEnvironmentId || pathRaw.isEmpty())
+        } else {
+            statusObj.optBoolean("isLocal", false) || statusObj.optBoolean("self", false) ||
+                pathRaw == "local" || nodeId == hubEnvironmentId
+        }
+        val directRoute = if (isSnapshotEntry) statusObj.optJSONObject("directRoute") else null
         val directEndpoint = directRoute?.optNonNullString("address").orEmpty().trim()
             .ifEmpty { directRoute?.optNonNullString("url").orEmpty().trim() }
         val routeKind = when {
@@ -280,9 +356,9 @@ internal class LiveGoatCoreClientFleetState(
             else -> ConnectionRouteKind.PEN_RELAY
         }
         val workObj = entry.optJSONObject("work")
-        val running = workObj?.optInt("running", 0)?.coerceAtLeast(0) ?: 0
-        val attention = workObj?.optInt("attention", 0)?.coerceAtLeast(0) ?: 0
-
+        val running = workObj?.optInt("running", 0) ?: entry.optInt("running", 0)
+        val attention = workObj?.optInt("attention", 0)
+            ?: if (entry.has("waiting")) entry.optInt("waiting", 0) else entry.optInt("attention", 0)
         return FleetPeerMachineRecord(
             hubEnvironmentId = hubEnvironmentId,
             nodeId = nodeId,
@@ -290,48 +366,10 @@ internal class LiveGoatCoreClientFleetState(
             isOnline = isOnline,
             routeKind = routeKind,
             endpointSummary = directEndpoint.ifEmpty { if (isOnline) routeKind.label else "Offline" },
-            activeThreadCount = running,
-            attentionCount = attention,
-            isLocalHub = isLocalHub,
-            penNodeId = penNodeId,
-        )
-    }
-
-    private fun parseFleetMachineSummary(hubEnvironmentId: String, entry: JSONObject): FleetPeerMachineRecord? {
-        if (entry.optBoolean("hidden", false)) return null
-        if (entry.has("enabled") && !entry.isNull("enabled") && !entry.optBoolean("enabled", true)) {
-            return null
-        }
-        val machineObj = entry.optJSONObject("machine")
-        val nodeId = (machineObj?.optNonNullString("nodeId") ?: entry.optNonNullString("nodeId")).trim()
-        if (nodeId.isEmpty()) return null
-        val name = (machineObj?.optNonNullString("name") ?: entry.optNonNullString("name")).trim().ifEmpty { nodeId }
-        val state = entry.optNonNullString("state").trim().lowercase()
-        val isOnline = state == "online" || entry.optBoolean("online", false)
-        val pathRaw = entry.optNonNullString("path").trim().lowercase()
-        val isLocalHub = entry.optBoolean("isLocal", false) ||
-            entry.optBoolean("self", false) ||
-            pathRaw == "local" ||
-            nodeId == hubEnvironmentId
-        val workObj = entry.optJSONObject("work")
-        val running = workObj?.optInt("running", 0) ?: entry.optInt("running", 0)
-        val attention = workObj?.optInt("attention", 0)
-            ?: if (entry.has("waiting")) entry.optInt("waiting", 0) else entry.optInt("attention", 0)
-        val routeKind = when {
-            !isOnline -> ConnectionRouteKind.OFFLINE
-            pathRaw == "direct" -> ConnectionRouteKind.DIRECT_LAN
-            else -> ConnectionRouteKind.PEN_RELAY
-        }
-        return FleetPeerMachineRecord(
-            hubEnvironmentId = hubEnvironmentId,
-            nodeId = nodeId,
-            name = name,
-            isOnline = isOnline,
-            routeKind = routeKind,
-            endpointSummary = if (isOnline) routeKind.label else "Offline",
             activeThreadCount = running.coerceAtLeast(0),
             attentionCount = attention.coerceAtLeast(0),
             isLocalHub = isLocalHub,
+            penNodeId = penNodeId,
         )
     }
 
