@@ -89,6 +89,7 @@ public final class PullRequestDetailViewModel {
     public private(set) var isPerformingAction = false
     public private(set) var isGuideBusy = false
     public private(set) var isReloadingStack = false
+    public private(set) var tabRefreshNonce = 0
 
     public private(set) var loadErrorMessage: String?
     public private(set) var guideErrorMessage: String?
@@ -351,6 +352,7 @@ public final class PullRequestDetailViewModel {
         let ref = PullRequestReference(projectId: target.projectId, repository: target.repository, number: target.number, host: target.host)
         _ = try? await coordinator.client.invalidatePullRequests(environmentID: target.environmentId, reference: ref)
         await loadAll()
+        tabRefreshNonce &+= 1
     }
 
     public func loadGuide() async {

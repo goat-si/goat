@@ -32,6 +32,20 @@ public struct ForgeIssuesListView: View {
                         noticeBanner(ForgeIssuesL10n.incompleteNotice(locale: effectiveLocale))
                     }
 
+                    if let error = viewModel.errorMessage, !viewModel.items.isEmpty {
+                        HStack(spacing: 10) {
+                            Text(error)
+                                .font(GoatTokens.Typography.caption)
+                                .foregroundStyle(palette.danger.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            GoatSecondaryButton(GoatL10n.string(.actionRetry, locale: effectiveLocale)) {
+                                Task { await viewModel.load(reset: true) }
+                            }
+                        }
+                        .padding(10)
+                        .goatCardStyle(palette)
+                    }
+
                     if viewModel.projects.isEmpty {
                         emptyCard(
                             title: ForgeIssuesL10n.noProjectsTitle(locale: effectiveLocale),
@@ -108,9 +122,6 @@ public struct ForgeIssuesListView: View {
             .sheet(isPresented: $showCreateSheet) {
                 ForgeIssueCreateSheet(viewModel: viewModel)
             }
-            .task {
-                await viewModel.load(reset: true)
-            }
             .task(id: viewModel.searchQuery) {
                 let trimmed = viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
@@ -120,6 +131,7 @@ public struct ForgeIssuesListView: View {
                 await viewModel.load(reset: true)
             }
             .onChange(of: viewModel.selectedProjectID) { _, _ in
+                viewModel.resetForProjectChange()
                 Task { await viewModel.load(reset: true) }
             }
             .onChange(of: viewModel.stateFilter) { _, _ in

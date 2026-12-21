@@ -219,6 +219,10 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         return ("github.com", nil)
     }
 
+    private static func stripControlChars(_ value: String) -> String {
+        String(value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+    }
+
     private static func clampIssueUTF16(_ value: String, maxUnits: Int) -> String {
         guard value.utf16.count > maxUnits else { return value }
         var end = value.startIndex
@@ -232,7 +236,7 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         return String(value[..<end])
     }
 
-    private static func sanitizeIssueNames(_ names: [String]?, maxUTF16: Int) -> [String]? {
+    private static func sanitizeIssueNames(_ names: [String]?, maxUTF16: Int, maxCount: Int = 30) -> [String]? {
         guard let names else { return nil }
         var seen = Set<String>()
         var result: [String] = []
@@ -245,7 +249,7 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
             }
             if seen.insert(trimmed.lowercased()).inserted {
                 result.append(trimmed)
-                if result.count >= 30 { break }
+                if result.count >= maxCount { break }
             }
         }
         return result
@@ -253,7 +257,9 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
 
     private static func requireExpectedAccountID(_ raw: String) throws -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.utf16.count <= 512 else {
+        guard !trimmed.isEmpty,
+              trimmed.utf16.count <= 512,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             throw GoatCoreError.rpcFailure(message: "Valid expectedAccountId is required for issue write operations.")
         }
         return trimmed
@@ -290,10 +296,15 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         threadID: String? = nil
     ) async throws -> ForgeIssueSearchPage {
         let (panel, rawThreadID) = try issuePanelContext(environmentID: environmentID, threadID: threadID)
+        let sanitizedQuery = Self.clampIssueUTF16(
+            Self.stripControlChars(input.query).trimmingCharacters(in: .whitespacesAndNewlines),
+            maxUnits: 256
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitizedLabels = Self.sanitizeIssueNames(input.labels, maxUTF16: 100, maxCount: 10) ?? []
         var wireInput: [String: Any] = [
             "state": input.state.rawValue,
-            "query": Self.clampIssueUTF16(input.query.trimmingCharacters(in: .whitespacesAndNewlines), maxUnits: 256),
-            "labels": Array(input.labels.prefix(10)),
+            "query": sanitizedQuery,
+            "labels": sanitizedLabels,
             "assignedToMe": input.assignedToMe,
             "page": max(1, min(34, input.page)),
         ]
@@ -382,8 +393,14 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         let accountID = try Self.requireExpectedAccountID(expectedAccountID)
         let (panel, rawThreadID) = try issuePanelContext(environmentID: environmentID, threadID: threadID)
         var input: [String: Any] = ["kind": "candidates"]
-        if let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            input["query"] = Self.clampIssueUTF16(trimmed, maxUnits: 100)
+        if let query {
+            let cleaned = Self.clampIssueUTF16(
+                Self.stripControlChars(query).trimmingCharacters(in: .whitespacesAndNewlines),
+                maxUnits: 100
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                input["query"] = cleaned
+            }
         }
         let raw = try await performPullRequestRPC(
             panel: panel,
@@ -416,14 +433,15 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         threadID: String? = nil
     ) async throws -> ForgeIssueCreatedReceipt {
         let accountID = try Self.requireExpectedAccountID(expectedAccountID)
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTitle.isEmpty else {
+        let clampedTitle = Self.clampIssueUTF16(title.trimmingCharacters(in: .whitespacesAndNewlines), maxUnits: 1024)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clampedTitle.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Issue title must not be empty.")
         }
         let (panel, rawThreadID) = try issuePanelContext(environmentID: environmentID, threadID: threadID)
         var input: [String: Any] = [
             "kind": "create",
-            "title": Self.clampIssueUTF16(trimmedTitle, maxUnits: 1024),
+            "title": clampedTitle,
             "body": Self.clampIssueUTF16(body, maxUnits: 65_536),
         ]
         if let cleanLabels = Self.sanitizeIssueNames(labels, maxUTF16: 256), !cleanLabels.isEmpty {
@@ -497,11 +515,12 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         let accountID = try Self.requireExpectedAccountID(expectedAccountID)
         var input: [String: Any] = ["kind": "update"]
         if let title {
-            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedTitle.isEmpty else {
+            let clampedTitle = Self.clampIssueUTF16(title.trimmingCharacters(in: .whitespacesAndNewlines), maxUnits: 1024)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clampedTitle.isEmpty else {
                 throw GoatCoreError.rpcFailure(message: "Issue title must not be empty.")
             }
-            input["title"] = Self.clampIssueUTF16(trimmedTitle, maxUnits: 1024)
+            input["title"] = clampedTitle
         }
         if let body { input["body"] = Self.clampIssueUTF16(body, maxUnits: 65_536) }
         if let cleanLabels = Self.sanitizeIssueNames(labels, maxUTF16: 256) { input["labels"] = cleanLabels }

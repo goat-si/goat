@@ -47,6 +47,19 @@ public struct ForgeIssueDetailView: View {
                         onRetry: { Task { await viewModel.loadAll() } }
                     )
                 } else if let detail = viewModel.detail {
+                    if let refreshError = viewModel.errorMessage {
+                        HStack(spacing: 10) {
+                            Text(refreshError)
+                                .font(GoatTokens.Typography.caption)
+                                .foregroundStyle(palette.danger.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            GoatSecondaryButton(GoatL10n.string(.actionRetry, locale: effectiveLocale)) {
+                                Task { await viewModel.loadAll() }
+                            }
+                        }
+                        .padding(10)
+                        .goatCardStyle(palette)
+                    }
                     headerCard(detail)
                     descriptionCard(detail)
                     commentsSection

@@ -245,6 +245,8 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
 
     // MARK: - Live RPCs
 
+    private static let maxJSSafeUInt64: UInt64 = 9_007_199_254_740_991
+
     private static func clampUTF16(_ value: String, maxUnits: Int) -> String {
         guard value.utf16.count > maxUnits else { return value }
         var end = value.startIndex
@@ -258,19 +260,52 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         return String(value[..<end])
     }
 
+    private static func sanitizeCandidateQuery(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let withoutControl = String(raw.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+        let trimmed = withoutControl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let clamped = clampUTF16(trimmed, maxUnits: 100).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clamped.isEmpty ? nil : clamped
+    }
+
+    private static func sanitizedExpectedAccountID(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.utf16.count <= 512,
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func attachingExpectedAccountID(
+        _ input: [String: Any],
+        from target: GoatPullRequestTarget
+    ) -> [String: Any] {
+        guard let accountID = sanitizedExpectedAccountID(target.expectedAccountId) else { return input }
+        var copy = input
+        copy["expectedAccountId"] = accountID
+        return copy
+    }
+
     public func loadPullRequestAssigneeCandidates(
         target: GoatPullRequestTarget,
         query: String?
     ) async throws -> PullRequestAssigneeCandidatesResult {
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         var input: [String: Any] = [:]
-        if let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            input["query"] = Self.clampUTF16(trimmed, maxUnits: 100)
+        if let sanitized = Self.sanitizeCandidateQuery(query) {
+            input["query"] = sanitized
         }
         let raw = try await performPullRequestRPC(
             panel: panel,
             method: "pull_request_assignee_candidates",
-            payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target), "input": input],
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": Self.attachingExpectedAccountID(input, from: target),
+            ],
             threadID: rawThreadID
         )
         return Self.parsePullRequestAssigneeCandidates(LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:])
@@ -286,13 +321,17 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             throw GoatCoreError.rpcFailure(message: "At least one assignee is required.")
         }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
+        let input = Self.attachingExpectedAccountID(
+            ["assignees": cleaned, "assigned": assigned],
+            from: target
+        )
         _ = try await performPullRequestRPC(
             panel: panel,
             method: "pull_request_set_assignees",
             payload: [
                 "cwd": cwd,
                 "pullRequest": pullRequestWireTarget(target),
-                "input": ["assignees": cleaned, "assigned": assigned] as [String: Any],
+                "input": input,
             ],
             threadID: rawThreadID
         )
@@ -308,7 +347,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             payload: [
                 "cwd": cwd,
                 "pullRequest": pullRequestWireTarget(target),
-                "input": [:] as [String: Any],
+                "input": Self.attachingExpectedAccountID([:], from: target),
             ],
             threadID: rawThreadID
         )
@@ -330,7 +369,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             payload: [
                 "cwd": cwd,
                 "pullRequest": pullRequestWireTarget(target),
-                "input": ["baseRefName": trimmed],
+                "input": Self.attachingExpectedAccountID(["baseRefName": trimmed], from: target),
             ],
             threadID: rawThreadID
         )
@@ -343,13 +382,17 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
     ) async throws -> PullRequestMilestoneCandidatesResult {
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         var input: [String: Any] = [:]
-        if let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            input["query"] = Self.clampUTF16(trimmed, maxUnits: 100)
+        if let sanitized = Self.sanitizeCandidateQuery(query) {
+            input["query"] = sanitized
         }
         let raw = try await performPullRequestRPC(
             panel: panel,
             method: "pull_request_milestone_candidates",
-            payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target), "input": input],
+            payload: [
+                "cwd": cwd,
+                "pullRequest": pullRequestWireTarget(target),
+                "input": Self.attachingExpectedAccountID(input, from: target),
+            ],
             threadID: rawThreadID
         )
         return Self.parsePullRequestMilestoneCandidates(LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:])
@@ -370,7 +413,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             payload: [
                 "cwd": cwd,
                 "pullRequest": pullRequestWireTarget(target),
-                "input": ["milestone": milestoneValue] as [String: Any],
+                "input": Self.attachingExpectedAccountID(["milestone": milestoneValue], from: target),
             ],
             threadID: rawThreadID
         )
@@ -381,13 +424,19 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         runID: UInt64? = nil,
         includeWorkflows: Bool = false
     ) async throws -> PullRequestWorkflowRunsResult {
+        if let runID, (runID == 0 || runID > Self.maxJSSafeUInt64) {
+            throw GoatCoreError.rpcFailure(message: "Workflow run ID is out of valid range.")
+        }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         var payload: [String: Any] = [
             "cwd": cwd,
             "pullRequest": pullRequestWireTarget(target),
         ]
-        if let runID { payload["runId"] = runID }
-        if includeWorkflows { payload["includeWorkflows"] = true }
+        if let runID {
+            payload["runId"] = runID
+        } else if includeWorkflows {
+            payload["includeWorkflows"] = true
+        }
         let raw = try await performPullRequestRPC(
             panel: panel,
             method: "pull_request_workflow_runs",
@@ -416,21 +465,25 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         runID: UInt64
     ) async throws {
         let trimmedSha = headSha.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedSha.isEmpty, runID > 0 else {
+        guard !trimmedSha.isEmpty, runID > 0, runID <= Self.maxJSSafeUInt64 else {
             throw GoatCoreError.rpcFailure(message: "Valid headSha and runID are required to cancel a workflow run.")
         }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
+        let input = Self.attachingExpectedAccountID(
+            [
+                "action": "cancel-workflow-run",
+                "headSha": trimmedSha,
+                "runId": runID,
+            ],
+            from: target
+        )
         _ = try await performPullRequestRPC(
             panel: panel,
             method: "pull_request_run_action",
             payload: [
                 "cwd": cwd,
                 "pullRequest": pullRequestWireTarget(target),
-                "input": [
-                    "action": "cancel-workflow-run",
-                    "headSha": trimmedSha,
-                    "runId": runID,
-                ] as [String: Any],
+                "input": input,
             ],
             threadID: rawThreadID
         )
@@ -445,16 +498,20 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             throw GoatCoreError.rpcFailure(message: "Valid headSha is required to re-run failed checks.")
         }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
+        let input = Self.attachingExpectedAccountID(
+            [
+                "action": "rerun-failed-checks",
+                "headSha": trimmedSha,
+            ],
+            from: target
+        )
         _ = try await performPullRequestRPC(
             panel: panel,
             method: "pull_request_run_action",
             payload: [
                 "cwd": cwd,
                 "pullRequest": pullRequestWireTarget(target),
-                "input": [
-                    "action": "rerun-failed-checks",
-                    "headSha": trimmedSha,
-                ] as [String: Any],
+                "input": input,
             ],
             threadID: rawThreadID
         )
@@ -469,8 +526,8 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         message: String?
     ) async throws {
         let trimmedSha = headSha.trimmingCharacters(in: .whitespacesAndNewlines)
-        let validEnvIDs = Array(environmentIDs.filter { $0 > 0 }.prefix(30))
-        guard !trimmedSha.isEmpty, runID > 0, !validEnvIDs.isEmpty else {
+        let validEnvIDs = Array(environmentIDs.filter { $0 > 0 && $0 <= Self.maxJSSafeUInt64 }.prefix(30))
+        guard !trimmedSha.isEmpty, runID > 0, runID <= Self.maxJSSafeUInt64, !validEnvIDs.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Valid headSha, runID, and environmentIDs are required to review a deployment.")
         }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
@@ -481,7 +538,8 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             "environmentIds": validEnvIDs,
         ]
         if let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            input["message"] = Self.clampUTF16(trimmed, maxUnits: 1024)
+            let clamped = Self.clampUTF16(trimmed, maxUnits: 1024).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clamped.isEmpty { input["message"] = clamped }
         }
         _ = try await performPullRequestRPC(
             panel: panel,
@@ -489,7 +547,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             payload: [
                 "cwd": cwd,
                 "pullRequest": pullRequestWireTarget(target),
-                "input": input,
+                "input": Self.attachingExpectedAccountID(input, from: target),
             ],
             threadID: rawThreadID
         )
@@ -499,12 +557,16 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         target: GoatPullRequestTarget
     ) async throws -> PullRequestExtendedCapabilities {
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
-        let capsPayload: [String: Any] = ["cwd": cwd, "pullRequest": pullRequestWireTarget(target)]
+        var capsPayload: [String: Any] = ["cwd": cwd, "pullRequest": pullRequestWireTarget(target)]
+        if let accountID = Self.sanitizedExpectedAccountID(target.expectedAccountId) {
+            capsPayload["expectedAccountId"] = accountID
+        }
+        let capsPayloadSnapshot = capsPayload
         let detailPayload: [String: Any] = ["cwd": cwd, "pullRequest": pullRequestWireTarget(target), "includeDetail": true]
         async let capsRawTask: String? = try? await performPullRequestRPC(
             panel: panel,
             method: "pull_request_capabilities",
-            payload: capsPayload,
+            payload: capsPayloadSnapshot,
             threadID: rawThreadID
         )
         async let detailRawTask: String? = try? await performPullRequestRPC(

@@ -682,5 +682,97 @@ final class Build21NotesPrsIssuesTests: XCTestCase {
         let afterCR = crlf.utf8.index(crlf.utf8.startIndex, offsetBy: 6)
         let res = NoteMarkdownFormatter.apply(.italic, to: crlf, selection: afterCR..<afterCR)
         XCTAssertTrue(res.text.contains("**"))
+
+        // P2 #7: CRLF heading & italic toggle on bold (`**word**`)
+        let crlfHeading = NoteMarkdownFormatter.apply(.heading, to: crlf, selection: crlf.startIndex..<crlf.endIndex)
+        XCTAssertEqual(crlfHeading.text, "# line1\r\n# line2")
+        let boldWord = "**word**"
+        let italicOnBold = NoteMarkdownFormatter.apply(.italic, to: boldWord, selection: boldWord.startIndex..<boldWord.endIndex)
+        XCTAssertEqual(italicOnBold.text, "***word***")
+        let backToBold = NoteMarkdownFormatter.apply(.italic, to: italicOnBold.text, selection: italicOnBold.selectionRange)
+        XCTAssertEqual(backToBold.text, "**word**")
+    }
+
+    func testCGateR2ExpectedAccountForwardingAndWireSanitizationAndCommentErrorPropagation() async throws {
+        let harness = try await makeConnectedLiveHub()
+        let client = harness.client
+        let bridge = harness.bridge
+
+        bridge.rpcResponder = { method, _ in
+            switch method {
+            case "issue_get":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "issue": [
+                        "host": "github.com",
+                        "repository": "goat-si/goat",
+                        "number": 901,
+                        "url": "https://github.com/goat-si/goat/issues/901",
+                        "title": "Comment error test",
+                        "state": "open",
+                        "stateReason": NSNull(),
+                        "body": "Body",
+                        "commentCount": 1,
+                        "author": NSNull(),
+                        "labels": [],
+                        "assignees": [],
+                    ],
+                ]), nil)
+            case "issue_comments":
+                return (false, "", "comments rate limited")
+            default:
+                return (true, "{}", nil)
+            }
+        }
+
+        // P1 #1: target.expectedAccountId forwarded to input & pull_request_capabilities
+        let routedTarget = GoatPullRequestTarget(
+            environmentId: Self.hubEnvID,
+            projectId: "proj-goat",
+            repository: "goat-si/goat",
+            number: 88,
+            host: "github.com",
+            expectedAccountId: "acct-routed"
+        )
+        _ = try await client.loadPullRequestAssigneeCandidates(target: routedTarget, query: "al\u{0007}ice")
+        _ = try await client.loadPullRequestBaseCandidates(target: routedTarget)
+        _ = try await client.loadPullRequestExtendedCapabilities(target: routedTarget)
+        _ = try await client.loadPullRequestWorkflowRuns(target: routedTarget, runID: 42, includeWorkflows: true)
+
+        let assigneeCall = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "pull_request_assignee_candidates" }))
+        let assigneeInput = try XCTUnwrap((LiveGoatCoreClientProjections.parseJSONObject(assigneeCall.paramsJSON)?["input"]) as? [String: Any])
+        XCTAssertEqual(assigneeInput["expectedAccountId"] as? String, "acct-routed")
+        XCTAssertEqual(assigneeInput["query"] as? String, "alice")
+
+        let capsCall = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "pull_request_capabilities" }))
+        XCTAssertEqual(LiveGoatCoreClientProjections.parseJSONObject(capsCall.paramsJSON)?["expectedAccountId"] as? String, "acct-routed")
+
+        // P2 #6: runID + includeWorkflows must omit includeWorkflows when runID is provided
+        let runsCall = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "pull_request_workflow_runs" }))
+        let runsObj = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(runsCall.paramsJSON))
+        XCTAssertEqual(LiveGoatCoreClientProjections.uint64Value(runsObj["runId"]), 42)
+        XCTAssertNil(runsObj["includeWorkflows"])
+
+        // P1 #2: issue_search strips control chars & sanitizes labels
+        _ = try await client.searchForgeIssues(
+            environmentID: Self.hubEnvID,
+            cwd: "/Users/dev/goat",
+            input: ForgeIssueSearchInput(state: .open, query: "bug\u{0000} fix", labels: ["  bug  ", "BUG", "bad\u{0007}", ""], assignedToMe: false, page: 1),
+            threadID: nil
+        )
+        let searchCall = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "issue_search" }))
+        let searchInput = try XCTUnwrap((LiveGoatCoreClientProjections.parseJSONObject(searchCall.paramsJSON)?["input"]) as? [String: Any])
+        XCTAssertEqual(searchInput["query"] as? String, "bug fix")
+        XCTAssertEqual(searchInput["labels"] as? [String], ["bug"])
+
+        // P1 #4: ForgeIssueDetailViewModel surfaces comment load errors instead of swallowing them
+        let detailVM = ForgeIssueDetailViewModel(
+            environmentID: Self.hubEnvID,
+            cwd: "/Users/dev/goat",
+            issueRef: ForgeIssueRef(host: "github.com", repository: "goat-si/goat", number: 901),
+            client: client
+        )
+        await detailVM.loadAll()
+        XCTAssertNotNil(detailVM.detail)
+        XCTAssertNotNil(detailVM.actionErrorMessage, "P1 #4: comment load error must be surfaced, not swallowed")
     }
 }

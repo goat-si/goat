@@ -75,6 +75,19 @@ public final class ForgeIssuesListViewModel {
         }
     }
 
+    public func resetForProjectChange() {
+        searchGeneration &+= 1
+        items = []
+        hasMore = false
+        incomplete = false
+        nextPage = nil
+        nextOffset = nil
+        isLoading = false
+        isLoadingMore = false
+        errorMessage = nil
+        createdNotice = nil
+    }
+
     public func load(reset: Bool = true) async {
         refreshProjects()
         guard let project = selectedProject else {
@@ -87,9 +100,13 @@ public final class ForgeIssuesListViewModel {
         if reset {
             searchGeneration &+= 1
             isLoading = true
+            isLoadingMore = false
+            hasMore = false
+            nextPage = nil
+            nextOffset = nil
             errorMessage = nil
         } else {
-            guard hasMore, let nextPage, !isLoadingMore else { return }
+            guard !isLoading, !isLoadingMore, hasMore, let nextPage else { return }
             _ = nextPage
             isLoadingMore = true
         }
@@ -307,13 +324,15 @@ public final class ForgeIssueDetailViewModel {
                 issue: issueRef,
                 threadID: threadID
             )
-            async let commentsTask: ForgeIssueCommentPage? = try? await client.loadForgeIssueComments(
-                environmentID: environmentID,
-                cwd: cwd,
-                issue: issueRef,
-                page: 0,
-                threadID: threadID
-            )
+            async let commentsResultTask: Result<ForgeIssueCommentPage, any Error> = Self.captureResult { [client, environmentID, cwd, issueRef, threadID] in
+                try await client.loadForgeIssueComments(
+                    environmentID: environmentID,
+                    cwd: cwd,
+                    issue: issueRef,
+                    page: 0,
+                    threadID: threadID
+                )
+            }
             async let capsTask: ForgeIssueWriteCapabilities? = try? await client.loadForgeIssueWriteCapabilities(
                 environmentID: environmentID,
                 cwd: cwd,
@@ -321,23 +340,33 @@ public final class ForgeIssueDetailViewModel {
                 threadID: threadID
             )
             let loadedDetail = try await detailTask
-            let loadedComments = await commentsTask
+            let commentsResult = await commentsResultTask
             let loadedCaps = await capsTask
             guard gen == loadGeneration, !Task.isCancelled else { return }
             detail = loadedDetail
-            if let page = loadedComments {
+            switch commentsResult {
+            case .success(let page):
                 let actual = page.page ?? 1
                 commentPages = [(page: actual, items: page.items)]
                 rebuildFlattenedComments()
                 currentCommentPage = actual
                 latestCommentPage = actual
                 hasOlderComments = page.hasOlder || actual > 1
+                actionErrorMessage = nil
+            case .failure(let commentError):
+                actionErrorMessage = commentError.localizedDescription
             }
             capabilities = loadedCaps
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
+    }
+
+    private nonisolated static func captureResult<T: Sendable>(
+        _ operation: @Sendable () async throws -> T
+    ) async -> Result<T, any Error> {
+        do { return .success(try await operation()) } catch { return .failure(error) }
     }
 
     public func loadComments(page: Int, direction: String = "older") async {

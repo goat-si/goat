@@ -185,7 +185,11 @@ public struct PullRequestWorkflowRunsTabView: View {
                             Task { await cancelRun(run.id) }
                         }
                     }
-                    if let rawURL = run.url, let url = URL(string: rawURL), url.scheme?.lowercased() == "https" {
+                    if let rawURL = run.url,
+                       let url = URL(string: rawURL),
+                       url.scheme?.lowercased() == "https",
+                       url.user == nil,
+                       url.password == nil {
                         GoatSecondaryButton(
                             PullRequestExtendedL10n.openRun(locale: effectiveLocale),
                             systemImage: "arrow.up.right"
@@ -227,6 +231,8 @@ public struct PullRequestWorkflowRunsTabView: View {
             let loaded = try await runsTask
             guard gen == loadGeneration, !Task.isCancelled else { return }
             result = loaded
+            jobsByRunID = [:]
+            jobErrorsByRunID = [:]
             if let caps = await capsTask, gen == loadGeneration { extendedCaps = caps }
             if !loaded.jobs.isEmpty, loaded.runs.count == 1, let onlyRun = loaded.runs.first {
                 jobsByRunID[onlyRun.id] = loaded.jobs

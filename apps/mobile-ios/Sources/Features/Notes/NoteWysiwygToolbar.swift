@@ -136,10 +136,21 @@ public enum NoteMarkdownFormatter {
         let before = String(text[..<selection.lowerBound])
         let after = String(text[selection.upperBound...])
 
-        if !selected.isEmpty,
-           selected.hasPrefix(prefix),
-           selected.hasSuffix(suffix),
-           selected.utf8.count >= prefix.utf8.count + suffix.utf8.count {
+        let isSingleStar = (prefix == "*" && suffix == "*")
+        let canUnwrapSelected: Bool = {
+            guard !selected.isEmpty,
+                  selected.hasPrefix(prefix),
+                  selected.hasSuffix(suffix),
+                  selected.utf8.count >= prefix.utf8.count + suffix.utf8.count else { return false }
+            if isSingleStar {
+                let leadingStars = selected.prefix(while: { $0 == "*" }).count
+                let trailingStars = selected.reversed().prefix(while: { $0 == "*" }).count
+                return leadingStars % 2 == 1 && trailingStars % 2 == 1
+            }
+            return true
+        }()
+
+        if canUnwrapSelected {
             let inner = String(selected.dropFirst(prefix.count).dropLast(suffix.count))
             let updated = before + inner + after
             let start = safeIndex(utf8Offset: before.utf8.count, in: updated)
@@ -147,7 +158,17 @@ public enum NoteMarkdownFormatter {
             return NoteMarkdownEditResult(text: updated, selectionRange: min(start, end)..<max(start, end))
         }
 
-        if before.hasSuffix(prefix), after.hasPrefix(suffix) {
+        let canUnwrapSurrounding: Bool = {
+            guard before.hasSuffix(prefix), after.hasPrefix(suffix) else { return false }
+            if isSingleStar {
+                let beforeStars = before.reversed().prefix(while: { $0 == "*" }).count
+                let afterStars = after.prefix(while: { $0 == "*" }).count
+                return beforeStars % 2 == 1 && afterStars % 2 == 1
+            }
+            return true
+        }()
+
+        if canUnwrapSurrounding {
             let trimmedBefore = String(before.dropLast(prefix.count))
             let trimmedAfter = String(after.dropFirst(suffix.count))
             let updated = trimmedBefore + selected + trimmedAfter
@@ -166,14 +187,23 @@ public enum NoteMarkdownFormatter {
         var lineStart = selection.lowerBound
         while lineStart > text.startIndex {
             let prev = text.index(before: lineStart)
-            if text[prev] == "\n" { break }
+            if text[prev].isNewline { break }
             lineStart = prev
         }
         var lineEnd = selection.upperBound
-        while lineEnd < text.endIndex, text[lineEnd] != "\n" {
+        while lineEnd < text.endIndex, !text[lineEnd].isNewline {
             lineEnd = text.index(after: lineEnd)
         }
         return lineStart..<lineEnd
+    }
+
+    private static func splitPreservingLineEndings(_ block: String) -> (lines: [String], separator: String) {
+        if block.contains("\r\n") {
+            let lines = block.components(separatedBy: "\r\n")
+            return (lines, "\r\n")
+        }
+        let lines = block.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        return (lines, "\n")
     }
 
     private static func toggleHeading(in text: String, selection: Range<String.Index>) -> NoteMarkdownEditResult {
@@ -182,7 +212,7 @@ public enum NoteMarkdownFormatter {
         let block = String(text[bounds])
         let after = String(text[bounds.upperBound...])
 
-        let lines = block.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let (lines, separator) = splitPreservingLineEndings(block)
         let transformed = lines.map { line -> String in
             if line.hasPrefix("### ") {
                 return String(line.dropFirst(4))
@@ -194,7 +224,7 @@ public enum NoteMarkdownFormatter {
                 return "# " + line
             }
         }
-        let replacement = transformed.joined(separator: "\n")
+        let replacement = transformed.joined(separator: separator)
         let updated = before + replacement + after
         let cursor = safeIndex(utf8Offset: before.utf8.count + replacement.utf8.count, in: updated)
         return NoteMarkdownEditResult(text: updated, selectionRange: cursor..<cursor)
@@ -210,7 +240,7 @@ public enum NoteMarkdownFormatter {
         let block = String(text[bounds])
         let after = String(text[bounds.upperBound...])
 
-        let lines = block.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let (lines, separator) = splitPreservingLineEndings(block)
         let allHavePrefix = !lines.isEmpty && lines.allSatisfy { $0.hasPrefix(prefix) }
         let transformed = lines.map { line -> String in
             if allHavePrefix {
@@ -218,7 +248,7 @@ public enum NoteMarkdownFormatter {
             }
             return prefix + line
         }
-        let replacement = transformed.joined(separator: "\n")
+        let replacement = transformed.joined(separator: separator)
         let updated = before + replacement + after
         let cursor = safeIndex(utf8Offset: before.utf8.count + replacement.utf8.count, in: updated)
         return NoteMarkdownEditResult(text: updated, selectionRange: cursor..<cursor)
@@ -230,7 +260,7 @@ public enum NoteMarkdownFormatter {
         let block = String(text[bounds])
         let after = String(text[bounds.upperBound...])
 
-        let lines = block.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let (lines, separator) = splitPreservingLineEndings(block)
         let allNumbered = !lines.isEmpty && lines.allSatisfy { stripNumberPrefix($0) != nil }
         let transformed: [String]
         if allNumbered {
@@ -238,7 +268,7 @@ public enum NoteMarkdownFormatter {
         } else {
             transformed = lines.enumerated().map { idx, line in "\(idx + 1). \(line)" }
         }
-        let replacement = transformed.joined(separator: "\n")
+        let replacement = transformed.joined(separator: separator)
         let updated = before + replacement + after
         let cursor = safeIndex(utf8Offset: before.utf8.count + replacement.utf8.count, in: updated)
         return NoteMarkdownEditResult(text: updated, selectionRange: cursor..<cursor)

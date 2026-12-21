@@ -210,7 +210,7 @@ public struct PullRequestDetailView: View {
                             target: viewModel.target,
                             headSha: viewModel.detail?.entry.headSha ?? "",
                             canWrite: viewModel.canWrite,
-                            refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target),
+                            refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target) &+ viewModel.tabRefreshNonce,
                             client: viewModel.coordinator.client
                         )
                     }
@@ -221,7 +221,7 @@ public struct PullRequestDetailView: View {
                         PullRequestDeploymentsTabView(
                             target: viewModel.target,
                             canWrite: viewModel.canWrite,
-                            refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target),
+                            refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target) &+ viewModel.tabRefreshNonce,
                             client: viewModel.coordinator.client
                         )
                     }
