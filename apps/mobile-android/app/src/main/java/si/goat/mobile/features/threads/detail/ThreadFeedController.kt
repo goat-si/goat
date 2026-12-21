@@ -31,6 +31,7 @@ import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedRunStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadWorkspaceStrategy
@@ -97,6 +98,8 @@ private data class FeedLocalState(
     val usageSnoozedByRun: Map<String, Boolean> = emptyMap(),
     val errorMessage: String? = null,
     val inlineDiffByItemId: Map<String, FileChangeInlineDiffState> = emptyMap(),
+    val lazyDetailByItemId: Map<String, TurnItemLazyDetailState> = emptyMap(),
+    val deferredTurnItemsByRunId: Map<String, List<ThreadFeedItem>> = emptyMap(),
 )
 
 /**
@@ -124,6 +127,30 @@ class ThreadFeedController(
         scope = scope,
         currentStates = { local.value.inlineDiffByItemId },
         updateStates = { transform -> bump { it.copy(inlineDiffByItemId = transform(it.inlineDiffByItemId)) } },
+    )
+    private val controlCoordinator = ThreadControlCoordinator(
+        threadKey = threadId,
+        environmentId = HostScopedThreadId.parse(threadId).environmentId,
+        coreClient = coreClient,
+        scope = scope,
+        onFeedback = { message -> bump { it.copy(errorMessage = message) } },
+    )
+    private val lazyDetailLoader = ThreadFeedLazyDetailLoader(
+        threadId = threadId,
+        coreClient = coreClient,
+        scope = scope,
+        controlCoordinator = controlCoordinator,
+        currentLazyStates = { local.value.lazyDetailByItemId },
+        updateLazyStates = { transform -> bump { it.copy(lazyDetailByItemId = transform(it.lazyDetailByItemId)) } },
+        onDeferredTurnItemsLoaded = { runId, items ->
+            bump { state ->
+                val next = LinkedHashMap(state.deferredTurnItemsByRunId)
+                next[runId] = items
+                state.copy(deferredTurnItemsByRunId = next)
+            }
+        },
+        onFallbackLoadOlderHistory = { loadOlderHistory() },
+        onBump = { bump() },
     )
 
     private val connectionStateFlow = coreClient.workspace
@@ -156,15 +183,21 @@ class ThreadFeedController(
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
         val atHistoryCap = isSnapshotAtHistoryCap(snapshot)
-        val boundedSnapshot = capSnapshotHistory(snapshot)
-        val resolvedSource = ThreadFeedSourceResolver.resolve(boundedSnapshot)
+        val mergedSnapshot = DeferredWorkPageHelper.mergeDeferredTurnItemsIntoSnapshot(
+            snapshot = capSnapshotHistory(snapshot),
+            deferredByRunId = state.deferredTurnItemsByRunId,
+        )
+        val resolvedSource = ThreadFeedSourceResolver.resolve(mergedSnapshot)
         val source = if (resolvedSource.entries.size > MAX_THREAD_HISTORY_ITEMS) {
             resolvedSource.copy(entries = resolvedSource.entries.takeLast(MAX_THREAD_HISTORY_ITEMS))
         } else {
             resolvedSource
         }
         feedState.observeLatestRun(source.latestRun)
-        val rows = inlineDiffLoader.attachStates(feedState.rows(source), state.inlineDiffByItemId)
+        val rows = lazyDetailLoader.attachStates(
+            inlineDiffLoader.attachStates(feedState.rows(source), state.inlineDiffByItemId),
+            state.lazyDetailByItemId,
+        )
         val approvals = snapshot.openApprovals()
         val approvalIndex = state.approvalIndex.coerceIn(0, (approvals.size - 1).coerceAtLeast(0))
         val approval = approvals.getOrNull(approvalIndex)
@@ -289,9 +322,15 @@ class ThreadFeedController(
 
     fun toggleRunFold(runId: String) {
         val fold = uiState.value.rows.filterIsInstance<ThreadFeedRow.RunFold>().find { it.fold.runId == runId }
+        val wasExpanded = fold?.expanded == true
+        val hasDeferredError = DeferredFoldStatusStore.errorFor(runId) != null
+        if (wasExpanded && hasDeferredError && fold?.fold?.deferredWork == true) {
+            lazyDetailLoader.loadDeferredTurnWork(runId)
+            return
+        }
         feedState.toggleRunFold(runId)
         bump()
-        if (fold != null && !fold.expanded && fold.fold.deferredWork) loadOlderHistory()
+        if (fold != null && !wasExpanded && fold.fold.deferredWork) lazyDetailLoader.loadDeferredTurnWork(runId)
     }
 
     fun toggleWorkGroup(groupId: String) = bump { feedState.toggleWorkGroup(groupId); it }
@@ -305,8 +344,22 @@ class ThreadFeedController(
             it
         }
         val activity = targetRow?.activity ?: return
-        if (feedState.isWorkRowExpanded(rowId) && inlineDiffLoader.needsLazyFetch(activity)) {
+        if (!feedState.isWorkRowExpanded(rowId)) return
+        if (inlineDiffLoader.needsLazyFetch(activity)) {
             inlineDiffLoader.ensureLoaded(activity, forceRefresh = false)
+        } else if (lazyDetailLoader.needsLazyDetailFetch(activity)) {
+            lazyDetailLoader.ensureDetailLoaded(activity, forceRefresh = false)
+        }
+    }
+
+    fun retryTurnItemDetail(rowId: String) {
+        val activity = uiState.value.rows
+            .filterIsInstance<ThreadFeedRow.WorkRow>()
+            .firstOrNull { it.activity.id == rowId }
+            ?.activity
+            ?: return
+        if (lazyDetailLoader.needsLazyDetailFetch(activity)) {
+            lazyDetailLoader.ensureDetailLoaded(activity, forceRefresh = true)
         }
     }
 

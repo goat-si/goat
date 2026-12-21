@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.features.threads.SubagentCallPayload
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -165,10 +166,13 @@ internal fun resolveWorkLogRowLabel(item: ThreadFeedItem, expanded: Boolean): St
 internal fun canWorkLogRowExpand(item: ThreadFeedItem): Boolean {
     val tool = item.toolCall ?: return false
     if (tool.isSevereError) return false
+    if (tool.itemType == "thread_created") return false
     return tool.commandOrPath.isNotBlank() ||
         tool.outputPreview.isNotBlank() ||
         tool.exitCode != null ||
-        item.isReasoning
+        item.isReasoning ||
+        item.attachments.isNotEmpty() ||
+        TurnItemRichMetadataStore.canExpand(item.id)
 }
 
 internal fun summarizeToolGroup(items: List<ThreadFeedItem>): Pair<String, WorkLogMicroGlyphKind> {

@@ -21,6 +21,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,15 +32,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.rpc.Beta18NoReplySuppression
+import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
+import si.goat.mobile.features.threads.ThreadFeedCheckpoint
+import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.rememberTurnArtifacts
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.devtools.mcpapp.ThreadMcpAppInline
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.LocalGoatNavigator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import si.goat.mobile.features.adaptive.goatChatColumn
@@ -63,8 +76,10 @@ data class ThreadFeedActions(
     val onEditPending: (outboxId: String) -> Unit,
     val onPromoteToSteer: ((outboxId: String) -> Unit)? = null,
     val onMoveQueuedUp: ((outboxId: String) -> Unit)? = null,
+    val onMoveQueuedDown: ((outboxId: String) -> Unit)? = null,
     val onFork: ((messageId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
+    val onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)? = null,
     val onOpenBoard: (() -> Unit)? = null,
     val onOpenAutomation: ((scheduledTaskId: String) -> Unit)? = null,
     val onApprovePlan: (suspend (itemId: String) -> CoreActionResult)? = null,
@@ -79,6 +94,7 @@ data class ThreadFeedActions(
     val currentEnvironmentId: String? = null,
     val resolveDeliverySource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     val onRetryFileChangeDiff: ((rowId: String) -> Unit)? = null,
+    val onRetryTurnItemDetail: ((rowId: String) -> Unit)? = null,
 )
 
 /** Optional test observer invoked on each [ThreadFeedList] composition; always null in production. */
@@ -145,11 +161,46 @@ internal fun ThreadFeedList(
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
     val keyedReversed = remember(rows) { deduplicateStableFeedRowKeys(rows.asReversed()) }
-    val firstServerQueuedId = remember(rows) {
+    val serverQueuedIds = remember(rows) {
         rows.asSequence()
             .filterIsInstance<ThreadFeedRow.PendingMessage>()
             .map { it.item.id }
-            .firstOrNull(ThreadControlCoordinator::isServerQueuedInputId)
+            .filter(ThreadControlCoordinator::isServerQueuedInputId)
+            .toList()
+    }
+    val firstServerQueuedId = serverQueuedIds.firstOrNull()
+    val lastServerQueuedId = serverQueuedIds.lastOrNull()
+    val foldRunIds = remember(rows) {
+        rows.asSequence().filterIsInstance<ThreadFeedRow.RunFold>().map { it.fold.runId }.toSet()
+    }
+    val navigator = LocalGoatNavigator.current
+    val richScope = LocalRichContentScope.current
+    val coroutineScope = rememberCoroutineScope()
+    val effectiveOnOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)? = remember(actions.onOpenTurnDiff, actions.currentEnvironmentId, richScope, navigator) {
+        actions.onOpenTurnDiff ?: run {
+            val envId = richScope?.environmentId?.takeIf { it.isNotBlank() } ?: actions.currentEnvironmentId?.takeIf { it.isNotBlank() }
+            val tid = richScope?.threadId?.takeIf { it.isNotBlank() }
+            if (envId != null && tid != null && navigator.canOpen(GoatRouteName.ThreadReview)) {
+                { _ -> navigator.navigate(GoatRoute.ThreadReview(GoatThreadRef(envId, tid))) }
+            } else {
+                null
+            }
+        }
+    }
+    val effectiveMoveQueuedDown: ((String) -> Unit)? = remember(actions.onMoveQueuedDown, serverQueuedIds, richScope, coroutineScope) {
+        actions.onMoveQueuedDown ?: run {
+            val hostClient = richScope?.host as? GoatCoreClient
+            val envId = richScope?.environmentId?.takeIf { it.isNotBlank() } ?: actions.currentEnvironmentId.orEmpty()
+            val tid = richScope?.threadId?.takeIf { it.isNotBlank() }
+            if (hostClient != null && tid != null && resolveThreadControlOperationsClient(hostClient) != null) {
+                val threadKey = if (envId.isNotBlank()) HostScopedThreadId.format(envId, tid) else tid
+                val coordinator = ThreadControlCoordinator(threadKey, envId, hostClient, coroutineScope, onFeedback = {})
+                val moveDown: (String) -> Unit = { inputId -> coordinator.moveQueuedInputDown(serverQueuedIds, inputId) }
+                moveDown
+            } else {
+                null
+            }
+        }
     }
     LazyColumn(
         state = listState,
@@ -167,6 +218,10 @@ internal fun ThreadFeedList(
                 streamingState = streamingState,
                 copied = copiedKey == row.key,
                 firstServerQueuedId = firstServerQueuedId,
+                lastServerQueuedId = lastServerQueuedId,
+                foldRunIds = foldRunIds,
+                onOpenTurnDiff = effectiveOnOpenTurnDiff,
+                onMoveQueuedDown = effectiveMoveQueuedDown,
                 actions = actions,
                 onToggle = onToggleHaptic,
                 onCopy = copy,
@@ -184,6 +239,10 @@ private fun ThreadFeedRowView(
     streamingState: State<String>,
     copied: Boolean,
     firstServerQueuedId: String?,
+    lastServerQueuedId: String?,
+    foldRunIds: Set<String>,
+    onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)?,
+    onMoveQueuedDown: ((String) -> Unit)?,
     actions: ThreadFeedActions,
     onToggle: () -> Unit,
     onCopy: (String, String) -> Unit,
@@ -212,6 +271,10 @@ private fun ThreadFeedRowView(
         }
         is ThreadFeedRow.Message -> {
             val item = row.message.item
+            if (isSessionClearedEntryId(item.id)) {
+                SessionClearedDividerRow(entryId = item.id)
+                return
+            }
             val uriHandler = LocalUriHandler.current
             val remoteReports = if (item.kind == ThreadMessageKind.SYSTEM || item.kind == ThreadMessageKind.USER) {
                 remember(item.id, item.body) { ThreadRemoteReportsParser.parse(item.body) }
@@ -298,6 +361,7 @@ private fun ThreadFeedRowView(
                     footer = ThreadUserMessageFooter(
                         intentBadge = steerIntentBadge(row.message.intent, row.message.isUnread),
                         pending = false,
+                        onCopyPromptLink = { link -> onCopy(row.key, link) },
                     ),
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
@@ -324,6 +388,11 @@ private fun ThreadFeedRowView(
                     onOpenThreadLink = actions.onOpenThread,
                 )
                 else -> {
+                    val suppressedSettled = !item.isStreaming && item.attachments.isEmpty() && (
+                        Beta18NoReplySuppression.isSuppressedSettledAssistant(item.body) ||
+                            ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body).isBlank()
+                        )
+                    if (suppressedSettled) return
                     val footer = if (row.showsAssistantMeta) {
                         val sanitizedResponse = remember(row.responseText) {
                             ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText)
@@ -343,11 +412,22 @@ private fun ThreadFeedRowView(
                             else -> (item.artifacts + artifacts).distinctBy { it.artifactId }
                         }
                     }
+                    val turnCheckpoint = row.message.checkpoint
+                        ?: row.message.runId?.takeIf { it !in foldRunIds }?.let(TurnItemRichMetadataStore::checkpointForRun)
+                    val threadTargets = remember(row.message.runId, item.runId) {
+                        TurnItemRichMetadataStore.threadCreatedForRun(row.message.runId ?: item.runId)
+                    }
                     ThreadAssistantMessageRow(
                         item = item,
                         streamingState = if (item.isStreaming) streamingState else null,
                         footer = footer,
                         artifacts = mergedArtifacts,
+                        checkpoint = turnCheckpoint,
+                        onOpenTurnDiff = onOpenTurnDiff,
+                        threadTargets = threadTargets,
+                        currentEnvironmentId = actions.currentEnvironmentId,
+                        workspaceFlow = actions.workspaceFlow,
+                        onOpenThread = actions.onOpenThread,
                     )
                 }
             }
@@ -369,6 +449,7 @@ private fun ThreadFeedRowView(
                     waitReason = row.waitReason,
                     onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,
                     onEditPending = if (row.canEdit) ({ actions.onEditPending(row.item.id) }) else null,
+                    onCancelQueued = if (row.canCancel) ({ actions.onCancelPending(row.item.id) }) else null,
                     onPromoteToSteer = if (isServerQueued && row.canEdit && !row.item.intent.isSteer) {
                         actions.onPromoteToSteer?.let { promote -> { promote(row.item.id) } }
                     } else {
@@ -379,19 +460,29 @@ private fun ThreadFeedRowView(
                     } else {
                         null
                     },
+                    onMoveQueuedDown = if (isServerQueued && row.canEdit && lastServerQueuedId != null && row.item.id != lastServerQueuedId) {
+                        onMoveQueuedDown?.let { moveDown -> { moveDown(row.item.id) } }
+                    } else {
+                        null
+                    },
+                    onCopyPromptLink = { link -> onCopy(row.key, link) },
                 ),
                 onCopy = { onCopy(row.key, it) },
                 onOpenThreadLink = actions.onOpenThread,
             )
         }
         is ThreadFeedRow.RunFold -> {
+            val resolvedCheckpoint = row.checkpoint ?: TurnItemRichMetadataStore.checkpointForRun(row.fold.runId)
             val verifiedTurn = actions.checkpointTurnByRunId[row.fold.runId]
-            ThreadRunFoldRow(
+            ThreadRunFoldRowWithDiff(
                 label = row.fold.label,
                 expanded = row.expanded,
-                lineCounts = row.checkpoint?.let { si.goat.mobile.features.threads.ThreadFeedLineCounts(it.additions, it.deletions) },
+                checkpoint = resolvedCheckpoint,
+                deferredLoading = DeferredFoldStatusStore.isLoading(row.fold.runId),
+                deferredError = DeferredFoldStatusStore.errorFor(row.fold.runId),
                 onToggle = { actions.onToggleRunFold(row.fold.runId) },
-                onRevert = if (row.checkpoint != null && verifiedTurn != null && actions.onRevertCheckpoint != null) {
+                onOpenTurnDiff = onOpenTurnDiff,
+                onRevert = if (resolvedCheckpoint != null && verifiedTurn != null && actions.onRevertCheckpoint != null) {
                     { actions.onRevertCheckpoint.invoke(row.fold.runId, verifiedTurn) }
                 } else null,
             )
@@ -413,36 +504,83 @@ private fun ThreadFeedRowView(
             },
         )
         is ThreadFeedRow.WorkRow -> {
-            val child = row.opensChildThreadId
+            val itemId = row.activity.resolvedTurnItemId
+            if (isSessionClearedEntryId(itemId)) {
+                SessionClearedDividerRow(entryId = itemId)
+                return
+            }
+            val threadCreated = remember(itemId) { TurnItemRichMetadataStore.threadCreatedForItem(itemId) }
+            val child = row.opensChildThreadId ?: threadCreated?.let { target ->
+                resolveTurnThreadOpenId(target, actions.currentEnvironmentId, actions.workspaceFlow?.value)
+            }
             val open = actions.onOpenThread
-            ThreadWorkActivityRow(
-                activity = row.activity,
-                glyph = threadWorkGlyph(listOf(row.activity)),
-                expanded = row.expanded,
-                live = row.live,
+            val meta = TurnItemRichMetadataStore.itemDetail(itemId)
+            val lazyState = TurnItemLazyDetailStore.get(itemId)
+            val effectiveCanExpand = row.canExpand || (meta?.needsLazyFetch == true) || (meta?.hasRichContent == true)
+            val displayActivity = if (row.activity.kind != ThreadFeedItemKind.FILE_CHANGE &&
+                effectiveCanExpand && !row.activity.canExpand
+            ) {
+                row.activity.copy(patchOmitted = true)
+            } else {
+                row.activity
+            }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                ThreadWorkActivityRow(
+                    activity = displayActivity,
+                    glyph = threadWorkGlyph(listOf(row.activity)),
+                    expanded = row.expanded,
+                    live = row.live,
+                    copied = copied,
+                    onTap = when {
+                        child != null && open != null -> ({ open(child) })
+                        effectiveCanExpand -> ({
+                            onToggle()
+                            actions.onToggleWorkRow(row.activity.id, row.standInGroupId)
+                        })
+                        else -> null
+                    },
+                    onLongPress = { onCopy(row.key, row.activity.copyText) },
+                    inlineDiffState = row.inlineDiffState,
+                    onCopyDiff = { diffText -> onCopy(row.key, diffText) },
+                    onRetryInlineDiff = actions.onRetryFileChangeDiff?.let { retry -> { retry(row.activity.id) } },
+                )
+                if (row.expanded && row.activity.kind != ThreadFeedItemKind.FILE_CHANGE) {
+                    val loaded = lazyState as? TurnItemLazyDetailState.Loaded
+                    val attachments = (meta?.attachments.orEmpty() + loaded?.images.orEmpty()).distinctBy { it.id }
+                    val links = (meta?.outputLinks.orEmpty() + loaded?.links.orEmpty()).distinctBy { it.uri }
+                    val lazyError = (lazyState as? TurnItemLazyDetailState.Error)?.message
+                    WorkLogOutputLinksAndImages(
+                        attachments = attachments,
+                        links = links,
+                        errorMessage = lazyError,
+                        onRetry = actions.onRetryTurnItemDetail?.let { retry -> { retry(row.activity.id) } },
+                        onOpenThread = actions.onOpenThread,
+                    )
+                }
+            }
+        }
+        is ThreadFeedRow.ErrorRow -> {
+            val meta = remember(row.key) { TurnItemRichMetadataStore.errorMeta(row.key) }
+            val splitLines = remember(row.message) {
+                val lines = row.message.trim().lines()
+                lines.firstOrNull().orEmpty() to lines.drop(1).joinToString("\n").trim().ifEmpty { null }
+            }
+            val resolvedTitle = meta?.title ?: splitLines.first.ifBlank { row.message }
+            val resolvedMessage = listOfNotNull(
+                meta?.message ?: splitLines.second,
+                meta?.errorLog,
+            ).distinct().joinToString("\n").ifBlank { null }
+            val resolvedTime = meta?.timeLabel
+            val copyText = listOfNotNull(resolvedTitle, resolvedMessage).distinct().joinToString("\n")
+            ThreadWorkErrorRow(
+                title = resolvedTitle,
+                message = resolvedMessage,
+                timeLabel = resolvedTime,
+                usageLimit = row.usageLimit,
                 copied = copied,
-                onTap = when {
-                    child != null && open != null -> ({ open(child) })
-                    row.canExpand -> ({
-                        onToggle()
-                        actions.onToggleWorkRow(row.activity.id, row.standInGroupId)
-                    })
-                    else -> null
-                },
-                onLongPress = { onCopy(row.key, row.activity.copyText) },
-                inlineDiffState = row.inlineDiffState,
-                onCopyDiff = { diffText -> onCopy(row.key, diffText) },
-                onRetryInlineDiff = actions.onRetryFileChangeDiff?.let { retry -> { retry(row.activity.id) } },
+                onLongPress = { onCopy(row.key, copyText) },
             )
         }
-        is ThreadFeedRow.ErrorRow -> ThreadWorkErrorRow(
-            title = row.message,
-            message = null,
-            timeLabel = null,
-            usageLimit = row.usageLimit,
-            copied = copied,
-            onLongPress = { onCopy(row.key, row.message) },
-        )
         is ThreadFeedRow.Subagents -> {
             ThreadSubagentGroup(
                 subagents = row.subagents,

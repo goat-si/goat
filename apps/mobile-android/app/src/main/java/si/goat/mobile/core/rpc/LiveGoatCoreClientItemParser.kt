@@ -58,7 +58,11 @@ internal object LiveGoatCoreClientItemParser {
                 val text = item.optNonNullString("text")
                 val files = item.messageAttachments()
                 val attribution = ThreadRequestWireParser.resolveUserAttribution(item, msgId, text)
-                if (attribution.isAutomation && !ThreadGateScriptMatcher.matches(text)) {
+                val isStandingInstructionsLaunch = text.trimStart().startsWith("<standing_instructions version=\"") &&
+                    item.optNonNullString("senderThreadId").trim().isEmpty() &&
+                    ThreadRemoteReportsParser.parse(text) == null
+                val isHuman = isHumanUserMessageItem(item, msgId, id, inputHumanByInputId) || isStandingInstructionsLaunch
+                if (attribution.isAutomation && !ThreadGateScriptMatcher.matches(text) && !isStandingInstructionsLaunch) {
                     val readAt = resolveUserReadAtMs(item, msgId, id, runId, readAtMsByInputId, runStartMsById)
                     ThreadFeedItem(
                         attachments = files, id = msgId, kind = ThreadMessageKind.USER,
@@ -67,7 +71,7 @@ internal object LiveGoatCoreClientItemParser {
                         readAtEpochMs = readAt, deliverySenderLabel = attribution.taskTitle,
                         revision = attribution.scheduledTaskId?.let { "$SCHEDULED_TASK_REVISION_PREFIX$it" },
                     )
-                } else if (!isHumanUserMessageItem(item, msgId, id, inputHumanByInputId)) {
+                } else if (!isHuman) {
                     val trimmed = text.trimStart()
                     val senderThr = item.optNonNullString("senderThreadId").trim()
                     val createdBy = item.optNonNullString("createdBy").trim().lowercase()
@@ -102,14 +106,17 @@ internal object LiveGoatCoreClientItemParser {
             "assistant_message" -> {
                 val text = item.optNonNullString("text")
                 val files = item.messageAttachments()
+                val streaming = item.optBoolean("streaming", false)
                 val phase = when (item.optNonNullString("phase").trim().lowercase()) {
                     "commentary", "partial_answer" -> ThreadFeedAnswerPhase.COMMENTARY
                     "final_answer" -> ThreadFeedAnswerPhase.FINAL_ANSWER
                     else -> null
                 }
-                if (text.isBlank() && files.isEmpty()) null else ThreadFeedItem(
+                if ((text.isBlank() && files.isEmpty()) ||
+                    (!streaming && files.isEmpty() && Beta18NoReplySuppression.isSuppressedSettledAssistant(text))
+                ) null else ThreadFeedItem(
                     attachments = files, id = id, kind = ThreadMessageKind.ASSISTANT, authorLabel = "Assistant",
-                    body = text, timestampLabel = timestampLabel, isStreaming = item.optBoolean("streaming", false),
+                    body = text, timestampLabel = timestampLabel, isStreaming = streaming,
                     runId = runId, createdAtEpochMs = tsMs, phase = phase,
                 )
             }
@@ -146,43 +153,36 @@ internal object LiveGoatCoreClientItemParser {
                     isReasoning = true,
                 )
             }
-            "command_execution" -> {
-                val cmd = item.optNonNullString("input")
-                val out = item.optNonNullString("output")
-                val exitCode = if (item.has("exitCode") && !item.isNull("exitCode")) {
-                    item.optInt("exitCode", 0)
-                } else {
-                    null
-                }
-                val failed = item.optBoolean("outputIndicatesFailure", false) ||
-                    (exitCode != null && exitCode != 0) ||
-                    item.optNonNullString("status").lowercase() in setOf("failed", "error")
-                ThreadFeedItem(
-                    id = id,
-                    kind = ThreadMessageKind.TOOL,
-                    authorLabel = "Command",
-                    body = "",
-                    timestampLabel = timestampLabel,
-                    toolCall = ToolCallPayload(
-                        toolName = "shell",
-                        commandOrPath = cmd,
-                        summary = cmd.ifBlank { "Command execution" },
-                        outputPreview = out,
-                        status = if (failed) ToolCallStatus.FAILED else ToolCallStatus.SUCCEEDED,
-                        durationLabel = durationLabel,
-                        exitCode = exitCode,
-                        itemType = "command_execution",
-                    ),
-                    runId = runId,
-                    createdAtEpochMs = tsMs,
-                )
-            }
+            "command_execution" -> Beta18TurnItemHelpers.parseCommandExecutionItem(
+                item = item, id = id, timestampLabel = timestampLabel,
+                durationLabel = durationLabel, runId = runId, tsMs = tsMs,
+            )
             "subagent" -> parseSubagentItem(item, id, timestampLabel, durationLabel, runId, tsMs)
             "error" -> parseErrorItem(item, id, timestampLabel, durationLabel, runId, tsMs)
             "file_change" -> FileChangeTurnItemParser.parseFileChangeItem(
                 item = item, id = id, timestampLabel = timestampLabel, runId = runId, tsMs = tsMs,
             )
-            "web_search", "file_search", "dynamic_tool", "todo_list", "checkpoint", "thread_created" -> {
+            "dynamic_tool" -> Beta18TurnItemHelpers.parseDynamicToolItem(
+                item = item, id = id, timestampLabel = timestampLabel,
+                durationLabel = durationLabel, runId = runId, tsMs = tsMs,
+            )
+            "web_search" -> Beta18TurnItemHelpers.parseWebSearchItem(
+                item = item, id = id, timestampLabel = timestampLabel,
+                durationLabel = durationLabel, runId = runId, tsMs = tsMs,
+            )
+            "file_search" -> Beta18TurnItemHelpers.parseFileSearchItem(
+                item = item, id = id, timestampLabel = timestampLabel,
+                durationLabel = durationLabel, runId = runId, tsMs = tsMs,
+            )
+            "thread_created" -> Beta18TurnItemHelpers.parseThreadCreatedItem(
+                item = item, id = id, timestampLabel = timestampLabel,
+                durationLabel = durationLabel, runId = runId, tsMs = tsMs,
+            )
+            "checkpoint" -> Beta18TurnItemHelpers.parseCheckpointItem(
+                item = item, id = id, timestampLabel = timestampLabel,
+                durationLabel = durationLabel, runId = runId, tsMs = tsMs,
+            )
+            "todo_list" -> {
                 parseOtherToolItem(item, bodyType, id, timestampLabel, durationLabel, runId, tsMs)
             }
             "system_notice" -> {
@@ -242,31 +242,10 @@ internal object LiveGoatCoreClientItemParser {
                 }
                 ThreadFeedItem(id = id, kind = ThreadMessageKind.SYSTEM, authorLabel = "System", body = body, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs)
             }
-            "screen_cell" -> {
-                val action = item.optNonNullString("action").trim().ifEmpty { "screen_cell" }
-                val engine = item.optNonNullString("engine").trim()
-                val cellStatus = item.optNonNullString("cellStatus").trim().lowercase()
-                val status = when (cellStatus) {
-                    "failed", "error", "refused", "denied" -> ToolCallStatus.FAILED
-                    "running", "pending" -> ToolCallStatus.RUNNING
-                    else -> ToolCallStatus.SUCCEEDED
-                }
-                val cellDuration = item.optLong("durationMs", -1L).takeIf { it > 0L }?.let(LiveGoatCoreClientFeedParser::formatDurationMs) ?: durationLabel
-                val imagesArr = item.optJSONArray("images")
-                val imageAttachments = buildList {
-                    for (i in 0 until (imagesArr?.length() ?: 0)) {
-                        val attId = imagesArr?.optJSONObject(i)?.optNonNullString("attachmentId")?.trim().orEmpty()
-                        if (attId.isNotEmpty()) add(ComposerAttachment(attId, "screen-$i.png", AttachmentKind.IMAGE, "", mimeType = "image/png"))
-                    }
-                }
-                val label = if (engine.isNotEmpty()) "$action · $engine" else action
-                ThreadFeedItem(
-                    id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Screen", body = "", timestampLabel = timestampLabel,
-                    attachments = imageAttachments,
-                    toolCall = ToolCallPayload("screen_cell", engine, label, cellStatus, status, cellDuration, itemType = "screen_cell"),
-                    runId = runId, createdAtEpochMs = tsMs,
-                )
-            }
+            "screen_cell" -> Beta18TurnItemHelpers.parseScreenCellItem(
+                item = item, id = id, timestampLabel = timestampLabel,
+                durationLabel = durationLabel, runId = runId, tsMs = tsMs,
+            )
             "approval_request" -> {
                 val reqKind = item.optNonNullString("requestKind").trim().lowercase()
                 val reqId = hostRequestIdByItemId[id] ?: item.optNonNullString("requestId").ifBlank { id }
@@ -504,6 +483,21 @@ internal object LiveGoatCoreClientItemParser {
         val isFailed = item.optNonNullString("status").lowercase() in setOf("", "failed", "error")
         if (message.isEmpty() && log == null && !isUsageLimit) return null
         val summary = if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
+        val detailMessage = when {
+            isUsageLimit -> message.takeIf { it.isNotEmpty() && it != summary }
+            message.isNotEmpty() && message != summary -> message
+            else -> null
+        }
+        TurnItemRichMetadataStore.recordErrorMeta(
+            ErrorRowMeta(
+                itemId = id,
+                title = summary,
+                message = detailMessage,
+                errorLog = log,
+                timeLabel = timestampLabel.takeIf { it.isNotBlank() },
+                usageLimit = isUsageLimit,
+            ),
+        )
         return ThreadFeedItem(
             id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Error", body = "", timestampLabel = timestampLabel,
             toolCall = ToolCallPayload(
