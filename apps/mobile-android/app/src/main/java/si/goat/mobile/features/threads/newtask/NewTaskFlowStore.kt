@@ -179,6 +179,13 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
     @Synchronized
     fun isRunning(key: String): Boolean = jobs[key]?.isActive == true
 
+    /** Cancels and removes any tracked job under [key]. */
+    fun cancelTracked(key: String): Boolean {
+        val activeJob = synchronized(this) { jobs.remove(key) } ?: return false
+        activeJob.cancel()
+        return true
+    }
+
     /** Atomically claims `submitting = true` for [requestId] unless already submitting or started. */
     fun claimSubmit(requestId: String): Boolean {
         var claimed = false

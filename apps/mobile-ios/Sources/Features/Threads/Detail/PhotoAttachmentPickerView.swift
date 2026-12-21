@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 #if canImport(PhotosUI)
 import PhotosUI
 #endif
@@ -165,10 +166,13 @@ public struct PhotoAttachmentPickerView: View {
 
     public let limits: PhotoAttachmentLimits
     public let stagingDirectory: URL
+    public let attachmentCapabilities: ComposerAttachmentCapabilities?
     public let onCommit: ([PhotoAttachmentDraft]) -> Void
+    public let onCommitVideos: (([ComposerAttachmentItem]) -> Void)?
     public let onPreview: ((PhotoAttachmentDraft) -> Void)?
 
     @State private var stripState: PhotoAttachmentStripState
+    @State private var stagedVideos: [ComposerAttachmentItem] = []
     @State private var isProcessing: Bool = false
     @State private var isCameraPresented: Bool = false
     @State private var ownedStagedURIs: Set<String> = []
@@ -184,14 +188,36 @@ public struct PhotoAttachmentPickerView: View {
         limits: PhotoAttachmentLimits = .default,
         initialDrafts: [PhotoAttachmentDraft] = [],
         stagingDirectory: URL? = nil,
+        attachmentCapabilities: ComposerAttachmentCapabilities? = nil,
         onCommit: @escaping ([PhotoAttachmentDraft]) -> Void,
+        onCommitVideos: (([ComposerAttachmentItem]) -> Void)? = nil,
         onPreview: ((PhotoAttachmentDraft) -> Void)? = nil
     ) {
         self.limits = limits
         self.stagingDirectory = stagingDirectory ?? PhotoAttachmentProcessor.defaultStagingDirectory()
+        self.attachmentCapabilities = attachmentCapabilities
         self.onCommit = onCommit
+        self.onCommitVideos = onCommitVideos
         self.onPreview = onPreview
         self._stripState = State(initialValue: PhotoAttachmentStripState(limits: limits, items: initialDrafts))
+    }
+
+    /// Returns true when the host/provider attachment capabilities permit selecting videos in the picker.
+    public static func allowsVideoSelection(for capabilities: ComposerAttachmentCapabilities?) -> Bool {
+        guard let capabilities else { return false }
+        return ComposerAttachmentPickers.allowsVideoSelection(for: capabilities)
+    }
+
+    private var allowsVideos: Bool {
+        onCommitVideos != nil && Self.allowsVideoSelection(for: attachmentCapabilities)
+    }
+
+    private var totalStagedCount: Int {
+        stripState.items.count + stagedVideos.count
+    }
+
+    private var remainingTotalCapacity: Int {
+        max(0, limits.maxAttachments - totalStagedCount)
     }
 
     /// Checks whether camera capture is safe to invoke (hardware present AND `NSCameraUsageDescription` configured).
@@ -224,10 +250,23 @@ public struct PhotoAttachmentPickerView: View {
                 )
             }
 
+            if !stagedVideos.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(stagedVideos) { video in
+                            ComposerVideoThumbnailTile(item: video) {
+                                removeVideo(id: video.id)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
             if isProcessing {
                 HStack(spacing: 8) {
                     ProgressView().tint(palette.primary.color)
-                    Text("Optimizing photo...")
+                    Text(allowsVideos ? "Preparing media..." : "Optimizing photo...")
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -239,10 +278,15 @@ public struct PhotoAttachmentPickerView: View {
                 commitButtonTitle,
                 systemImage: "arrow.up.circle",
                 isFullWidth: true,
-                isDisabled: stripState.isEmpty || isProcessing
+                isDisabled: totalStagedCount == 0 || isProcessing
             ) {
                 didCommit = true
-                onCommit(stripState.items)
+                if !stripState.isEmpty {
+                    onCommit(stripState.items)
+                }
+                if !stagedVideos.isEmpty {
+                    onCommitVideos?(stagedVideos)
+                }
                 dismiss()
             }
         }
@@ -278,12 +322,12 @@ public struct PhotoAttachmentPickerView: View {
 
     private var headerBar: some View {
         HStack(spacing: 10) {
-            Text("Attach photos")
+            Text(allowsVideos ? "Attach media" : "Attach photos")
                 .font(GoatTokens.Typography.headerTitle)
                 .foregroundStyle(palette.foreground.color)
 
-            if !stripState.isEmpty {
-                Text("\(stripState.items.count) / \(limits.maxAttachments)")
+            if totalStagedCount > 0 {
+                Text("\(totalStagedCount) / \(limits.maxAttachments)")
                     .font(GoatTokens.Typography.badge)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
@@ -305,21 +349,24 @@ public struct PhotoAttachmentPickerView: View {
     }
 
     private var sourceActionsCard: some View {
-        let remaining = stripState.remainingCapacity
-        let isAtCap = stripState.isAtCapacity
+        let remaining = remainingTotalCapacity
+        let isAtCap = remaining == 0
         let busy = isProcessing
         let librarySubtitle = isAtCap
-            ? "Maximum \(limits.maxAttachments) photos attached"
+            ? "Maximum \(limits.maxAttachments) attachments reached"
             : "Select up to \(remaining) more"
         let libraryEnabled = !isAtCap && !busy
         let cameraEnabled = isCameraHardwareAvailable && !isAtCap && !busy
+        #if canImport(PhotosUI)
+        let pickerFilter: PHPickerFilter = allowsVideos ? .any(of: [.images, .videos]) : .images
+        #endif
 
         return VStack(spacing: 0) {
             #if canImport(PhotosUI)
             PhotosPicker(
                 selection: $selectedPhotoItems,
                 maxSelectionCount: max(1, remaining),
-                matching: .images,
+                matching: pickerFilter,
                 photoLibrary: .shared()
             ) {
                 PhotoAttachmentSourceRowView(
@@ -370,11 +417,26 @@ public struct PhotoAttachmentPickerView: View {
     }
 
     private var commitButtonTitle: String {
-        let count = stripState.items.count
+        let count = totalStagedCount
         if count == 0 {
-            return "Attach photos"
+            return allowsVideos ? "Attach media" : "Attach photos"
+        }
+        if !stagedVideos.isEmpty {
+            return count == 1 ? "Attach 1 item" : "Attach \(count) items"
         }
         return count == 1 ? "Attach 1 photo" : "Attach \(count) photos"
+    }
+
+    private func removeVideo(id: String) {
+        guard let idx = stagedVideos.firstIndex(where: { $0.id == id }) else { return }
+        let removed = stagedVideos.remove(at: idx)
+        if ownedStagedURIs.remove(removed.localURI) != nil {
+            let uri = removed.localURI
+            let currentProcessor = processor
+            Task {
+                await currentProcessor.removeStagedFile(atURI: uri)
+            }
+        }
     }
 
     private func removeDraft(id: String) {
@@ -415,9 +477,63 @@ public struct PhotoAttachmentPickerView: View {
         defer { isProcessing = false }
 
         for (offset, item) in items.enumerated() {
-            if stripState.isAtCapacity {
+            if remainingTotalCapacity == 0 {
                 stripState.recordExternalError(.attachmentCapReached(maxCount: limits.maxAttachments))
                 break
+            }
+            let isVideo = DraftAttachmentMediaMIME.isPickedVideoContentTypes(item.supportedContentTypes)
+            if isVideo, allowsVideos {
+                do {
+                    guard let transferred = try await item.loadTransferable(type: PickedVideoFileTransferable.self) else {
+                        continue
+                    }
+                    let sourceURL = transferred.url
+                    let contentType = item.supportedContentTypes.first
+                    let ext = DraftAttachmentMediaMIME.preferredFileExtension(
+                        forMimeType: contentType?.preferredMIMEType,
+                        isVideoHint: true,
+                        existingExtension: sourceURL.pathExtension.isEmpty
+                            ? (contentType?.preferredFilenameExtension ?? "")
+                            : sourceURL.pathExtension
+                    )
+                    let fileName = item.itemIdentifier.map { "video-\($0.prefix(8)).\(ext)" } ?? "video-\(offset + 1).\(ext)"
+                    let mimeType = DraftAttachmentMediaMIME.resolvedMimeType(
+                        rawMimeType: contentType?.preferredMIMEType ?? "",
+                        fileName: fileName,
+                        localURI: sourceURL.absoluteString
+                    )
+                    let stagingDir = stagingDirectory
+                    let fileID = "vid-\(UUID().uuidString.prefix(8))"
+                    let staged = try await Task.detached(priority: .userInitiated) { () throws -> (url: URL, sizeBytes: Int64) in
+                        defer { try? FileManager.default.removeItem(at: sourceURL) }
+                        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                        let dest = stagingDir.appendingPathComponent("\(fileID)-\(fileName)")
+                        if FileManager.default.fileExists(atPath: dest.path) {
+                            try FileManager.default.removeItem(at: dest)
+                        }
+                        try FileManager.default.copyItem(at: sourceURL, to: dest)
+                        let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path)
+                        let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                        return (dest, sizeBytes)
+                    }.value
+                    guard !isViewDismissed else {
+                        await processor.removeStagedFile(atURI: staged.url.absoluteString)
+                        return
+                    }
+                    ownedStagedURIs.insert(staged.url.absoluteString)
+                    stagedVideos.append(
+                        ComposerAttachmentItem(
+                            id: fileID,
+                            fileName: fileName,
+                            mimeType: mimeType,
+                            sizeLabel: StorageCacheBreakdown.formatBytes(staged.sizeBytes),
+                            localURI: staged.url.absoluteString
+                        )
+                    )
+                } catch {
+                    stripState.recordExternalError(.unsupportedImageData(fileName: "video-\(offset + 1).mp4"))
+                }
+                continue
             }
             do {
                 guard let rawData = try await item.loadTransferable(type: Data.self) else {
@@ -465,6 +581,32 @@ public struct PhotoAttachmentPickerView: View {
 }
 
 public typealias PhotoAttachmentPicker = PhotoAttachmentPickerView
+
+/// Zero-copy disk `Transferable` for picked videos so large iPhone clips never buffer in RAM via `Data.self`.
+private struct PickedVideoFileTransferable: Transferable, Sendable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            try Self.copyReceivedFile(received.file, fallbackExtension: "mp4")
+        }
+        FileRepresentation(importedContentType: .video) { received in
+            try Self.copyReceivedFile(received.file, fallbackExtension: "mp4")
+        }
+        FileRepresentation(importedContentType: .audiovisualContent) { received in
+            try Self.copyReceivedFile(received.file, fallbackExtension: "mp4")
+        }
+    }
+
+    private static func copyReceivedFile(_ file: URL, fallbackExtension: String) throws -> Self {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-picked-videos", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let ext = file.pathExtension.isEmpty ? fallbackExtension : file.pathExtension
+        let dest = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
+        try FileManager.default.copyItem(at: file, to: dest)
+        return Self(url: dest)
+    }
+}
 
 private struct PhotoAttachmentSourceRowView: View {
     @Environment(\.goatPalette) private var palette

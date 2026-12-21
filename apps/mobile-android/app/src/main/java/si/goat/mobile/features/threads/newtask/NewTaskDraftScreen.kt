@@ -63,8 +63,10 @@ import si.goat.mobile.designsystem.components.GoatComposerAttachButton
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatComposerFieldText
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
+import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.threads.detail.WorktreePreparingHeader
 
 /**
  * RN `Thread` with draft params (NewTaskDraftRouteScreen.tsx, NewTaskDraftScreen.tsx): the new-thread draft the
@@ -278,8 +280,30 @@ fun NewTaskDraftScreen(
             !state.submitting &&
             sendGate.allowed &&
             sendGate.reason == null
+        if (state.submitting && state.workspaceMode == NewTaskWorkspaceMode.WORKTREE) {
+            WorktreePreparingHeader()
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                GoatSecondaryButton(
+                    text = "Cancel setup",
+                    destructive = true,
+                    onClick = { controller.cancelWorktreeSetup(requestId) },
+                )
+                GoatSecondaryButton(
+                    text = "Work locally",
+                    onClick = {
+                        controller.cancelWorktreeSetup(requestId)
+                        controller.setWorkspaceMode(requestId, NewTaskWorkspaceMode.LOCAL)
+                    },
+                )
+            }
+        }
         val activeSelection = effectiveSelection ?: ComposerSelection()
         val availableModels = if (modelsForProject) state.availableModels else emptyList()
+        val isFleetTarget = environment?.fleet != null
+        val uploadEnvironmentId = environment?.fleet?.transportEnvironmentId ?: project.environmentId
         NewTaskDraftComposerBar(
             requestId = requestId,
             environmentId = project.environmentId,
@@ -302,6 +326,8 @@ fun NewTaskDraftScreen(
             onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
             onOpenModelPicker = { if (!state.submitting) navigator.navigate(GoatRoute.NewTaskThreadSettings) },
             onSend = { controller.send(requestId, project) },
+            isFleetTarget = isFleetTarget,
+            uploadEnvironmentId = uploadEnvironmentId,
         )
     }
 

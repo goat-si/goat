@@ -8,8 +8,15 @@ import Glibc
 /// Thread-safe broker delivering live `HostFrame::BoardUpdate` (`type: "board_update"`) frames
 /// to `LiveThreadBoardService`, scoped by `environmentID` with exact board-to-host ownership tracking.
 final class LiveBoardEventBroker: @unchecked Sendable {
+    struct BoardRoute: Sendable, Equatable {
+        let transportEnvironmentID: String
+        let logicalEnvironmentID: String
+        let remoteMachine: RemoteMachineWireTarget?
+    }
+
     private let lock = NSLock()
     private var environmentIDByBoardID: [String: String] = [:]
+    private var boardRouteByBoardID: [String: BoardRoute] = [:]
     private var boardIDByThreadKey: [String: String] = [:]
     private var snapshotByEnvBoardKey: [String: ThreadBoardSnapshot] = [:]
     private var subscribersByEnvBoardKey: [String: [UUID: AsyncStream<ThreadBoardLiveUpdate>.Continuation]] = [:]
@@ -18,18 +25,40 @@ final class LiveBoardEventBroker: @unchecked Sendable {
         "\(environmentID)::\(boardID)"
     }
 
-    func recordBoardMapping(environmentID: String, boardID: String, rawThreadID: String?) {
+    func recordBoardMapping(
+        environmentID: String,
+        boardID: String,
+        rawThreadID: String?,
+        logicalEnvironmentID: String? = nil,
+        remoteMachine: RemoteMachineWireTarget? = nil
+    ) {
         guard !environmentID.isEmpty, !boardID.isEmpty else { return }
+        let logicalEnv = (logicalEnvironmentID?.isEmpty == false ? logicalEnvironmentID! : nil)
+            ?? remoteMachine?.nodeID
+            ?? environmentID
         lock.withLock {
             environmentIDByBoardID[boardID] = environmentID
+            boardRouteByBoardID[boardID] = BoardRoute(
+                transportEnvironmentID: environmentID,
+                logicalEnvironmentID: logicalEnv,
+                remoteMachine: remoteMachine
+            )
             if let rawThreadID, !rawThreadID.isEmpty {
-                boardIDByThreadKey["\(environmentID)::\(rawThreadID)"] = boardID
+                boardIDByThreadKey["\(logicalEnv)::\(rawThreadID)"] = boardID
             }
         }
     }
 
     func environmentID(forBoardID boardID: String) -> String? {
         lock.withLock { environmentIDByBoardID[boardID] }
+    }
+
+    func boardRoute(forBoardID boardID: String) -> BoardRoute? {
+        lock.withLock {
+            if let route = boardRouteByBoardID[boardID] { return route }
+            guard let envID = environmentIDByBoardID[boardID] else { return nil }
+            return BoardRoute(transportEnvironmentID: envID, logicalEnvironmentID: envID, remoteMachine: nil)
+        }
     }
 
     func cachedBoardID(environmentID: String, rawThreadID: String) -> String? {
@@ -123,7 +152,8 @@ final class LiveBoardEventBroker: @unchecked Sendable {
                 }
             case .summary(let ownerThreadID, let newTitle, let hw):
                 if let ownerThreadID, !ownerThreadID.isEmpty {
-                    boardIDByThreadKey["\(effectiveEnvID)::\(ownerThreadID)"] = boardID
+                    let logicalEnvID = boardRouteByBoardID[boardID]?.logicalEnvironmentID ?? effectiveEnvID
+                    boardIDByThreadKey["\(logicalEnvID)::\(ownerThreadID)"] = boardID
                 }
                 if let snap = current {
                     let updatedSnap = snap.with(title: newTitle ?? snap.title, highWaterSeq: max(snap.highWaterSeq, hw))
@@ -214,10 +244,12 @@ final class LiveBoardEventBroker: @unchecked Sendable {
             for key in Array(snapshotByEnvBoardKey.keys) where key.hasPrefix(prefix) {
                 snapshotByEnvBoardKey.removeValue(forKey: key)
             }
-            for key in Array(boardIDByThreadKey.keys) where key.hasPrefix(prefix) {
+            let removedBoards = Set(environmentIDByBoardID.compactMap { $0.value == environmentID ? $0.key : nil })
+            for key in Array(boardIDByThreadKey.keys) where key.hasPrefix(prefix) || removedBoards.contains(boardIDByThreadKey[key] ?? "") {
                 boardIDByThreadKey.removeValue(forKey: key)
             }
             environmentIDByBoardID = environmentIDByBoardID.filter { $0.value != environmentID }
+            boardRouteByBoardID = boardRouteByBoardID.filter { $0.value.transportEnvironmentID != environmentID }
             return finished
         }
         for cont in targets {

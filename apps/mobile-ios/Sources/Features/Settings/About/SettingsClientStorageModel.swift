@@ -122,6 +122,43 @@ public final class SettingsClientStorageViewModel {
     public let emptyDetail = "Offline cache records will appear here after environments are used."
     public let footer = "Clearing caches never removes environment connections, credentials, account data, or appearance preferences."
 
+    public func localizedSectionTitle(locale: Locale) -> String {
+        SettingsL10n.pair(en: sectionTitle, ko: "환경 캐시", locale: locale)
+    }
+    public func localizedActionsTitle(locale: Locale) -> String {
+        GoatL10n.string(.prActions, locale: locale)
+    }
+    public func localizedLoadingText(locale: Locale) -> String {
+        SettingsL10n.pair(en: loadingText, ko: "캐시 데이터를 확인하는 중\u{2026}", locale: locale)
+    }
+    public func localizedUnavailableTitle(locale: Locale) -> String {
+        SettingsL10n.pair(en: unavailableTitle, ko: "저장 공간을 사용할 수 없음", locale: locale)
+    }
+    public func localizedUnavailableDetail(locale: Locale) -> String {
+        SettingsL10n.pair(en: unavailableDetail, ko: "앱을 다시 시작한 뒤 다시 시도해 주세요.", locale: locale)
+    }
+    public func localizedEmptyTitle(locale: Locale) -> String {
+        SettingsL10n.pair(en: emptyTitle, ko: "캐시된 데이터 없음", locale: locale)
+    }
+    public func localizedEmptyDetail(locale: Locale) -> String {
+        SettingsL10n.pair(en: emptyDetail, ko: "환경을 사용하면 오프라인 캐시 기록이 여기에 표시됩니다.", locale: locale)
+    }
+    public func localizedFooter(locale: Locale) -> String {
+        SettingsL10n.pair(en: footer, ko: "캐시를 지워도 환경 연결, 인증 정보, 계정 데이터 및 모양 설정은 삭제되지 않습니다.", locale: locale)
+    }
+    public func localizedClearTitle(locale: Locale) -> String {
+        guard GoatL10n.isKoreanLocale(locale) else { return clearTitle }
+        return summary.map { "\(SettingsStorageByteFormat.label($0.payloadBytes)) 캐시 지우기" } ?? "캐시 지우기"
+    }
+    public func localizedFailureText(locale: Locale) -> String? {
+        guard failureText != nil else { return nil }
+        return SettingsL10n.pair(
+            en: "Client storage is temporarily unavailable. Try again after restarting the app.",
+            ko: "클라이언트 저장 공간을 일시적으로 사용할 수 없습니다. 앱을 다시 시작한 뒤 다시 시도해 주세요.",
+            locale: locale
+        )
+    }
+
     public init(service: any ClientStorageServing) {
         self.service = service
     }
@@ -137,9 +174,19 @@ public final class SettingsClientStorageViewModel {
 
     /// RN sorts environments by their saved label.
     public var environmentRows: [(id: String, label: String, detail: String, symbol: String)] {
-        (summary?.environments ?? [])
+        environmentRows(locale: nil)
+    }
+
+    public func environmentRows(locale: Locale? = nil) -> [(id: String, label: String, detail: String, symbol: String)] {
+        let effectiveLocale = locale ?? GoatL10n.activeLocale
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
+        return (summary?.environments ?? [])
             .sorted { $0.label.localizedCompare($1.label) == .orderedAscending }
-            .map { ($0.id, $0.label, "Clear \(SettingsStorageByteFormat.label($0.payloadBytes)) of cached data", $0.symbol) }
+            .map {
+                let size = SettingsStorageByteFormat.label($0.payloadBytes)
+                let detail = isKo ? "캐시된 데이터 \(size) 지우기" : "Clear \(size) of cached data"
+                return ($0.id, $0.label, detail, $0.symbol)
+            }
     }
 
     /// The device breakdown can carry bytes with no environment rows; those bytes are not "No cached data".
@@ -163,22 +210,37 @@ public final class SettingsClientStorageViewModel {
             ? "Client storage is temporarily unavailable. Try again after restarting the app." : nil
     }
 
-    public func requestClearAll() {
+    public func requestClearAll(locale: Locale? = nil) {
+        let effectiveLocale = locale ?? GoatL10n.activeLocale
         pendingClear = .all
         alert = SettingsDeviceAlert(
-            title: "Clear all client caches?",
-            message: "This removes offline data for every environment. Connections, credentials, account data, and app preferences stay intact.",
-            cancel: "Cancel", confirm: "Clear All Caches", confirmIsDestructive: true
+            title: SettingsL10n.pair(en: "Clear all client caches?", ko: "모든 클라이언트 캐시를 지울까요?", locale: effectiveLocale),
+            message: SettingsL10n.pair(
+                en: "This removes offline data for every environment. Connections, credentials, account data, and app preferences stay intact.",
+                ko: "모든 환경의 오프라인 데이터를 삭제합니다. 연결, 인증 정보, 계정 데이터 및 앱 설정은 그대로 유지됩니다.",
+                locale: effectiveLocale
+            ),
+            cancel: GoatL10n.string(.actionCancel, locale: effectiveLocale),
+            confirm: SettingsL10n.pair(en: "Clear All Caches", ko: "모든 캐시 지우기", locale: effectiveLocale),
+            confirmIsDestructive: true
         )
     }
 
-    public func requestClear(environmentID: String) {
-        let label = summary?.environments.first { $0.id == environmentID }?.label ?? "Saved machine"
+    public func requestClear(environmentID: String, locale: Locale? = nil) {
+        let effectiveLocale = locale ?? GoatL10n.activeLocale
+        let fallbackLabel = SettingsL10n.pair(en: "Saved machine", ko: "저장된 기기", locale: effectiveLocale)
+        let label = summary?.environments.first { $0.id == environmentID }?.label ?? fallbackLabel
         pendingClear = .environment(environmentID)
         alert = SettingsDeviceAlert(
-            title: "Clear cache for \(label)?",
-            message: "This removes offline threads, server metadata, and cached branches for this environment. The saved connection and credentials stay intact.",
-            cancel: "Cancel", confirm: "Clear Cache", confirmIsDestructive: true
+            title: SettingsL10n.pair(en: "Clear cache for \(label)?", ko: "\(label) 캐시를 지울까요?", locale: effectiveLocale),
+            message: SettingsL10n.pair(
+                en: "This removes offline threads, server metadata, and cached branches for this environment. The saved connection and credentials stay intact.",
+                ko: "이 환경의 오프라인 스레드, 서버 메타데이터 및 캐시된 브랜치를 삭제합니다. 저장된 연결과 인증 정보는 그대로 유지됩니다.",
+                locale: effectiveLocale
+            ),
+            cancel: GoatL10n.string(.actionCancel, locale: effectiveLocale),
+            confirm: SettingsL10n.pair(en: "Clear Cache", ko: "캐시 지우기", locale: effectiveLocale),
+            confirmIsDestructive: true
         )
     }
 

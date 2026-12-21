@@ -296,7 +296,14 @@ extension LiveGoatCoreClientProjections {
         if let fromObj = entry["from"] as? [String: Any],
            let fromKind = (fromObj["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         {
-            if fromKind == "child" || fromKind == "system" {
+            if fromKind == "child"
+                || fromKind == "system"
+                || fromKind == "automation"
+                || fromKind == "schedule"
+                || fromKind == "scheduled_task"
+                || fromKind == "routine"
+                || fromKind == "gate_script"
+            {
                 return true
             }
         }
@@ -320,17 +327,31 @@ extension LiveGoatCoreClientProjections {
     }
 
     static func extractScheduledTaskId(from entry: [String: Any]) -> String? {
-        for key in ["scheduledTaskId", "scheduled_task_id"] {
+        let taskIDKeys = ["scheduledTaskId", "scheduled_task_id", "routineId", "routine_id"]
+        for key in taskIDKeys {
             if let value = (entry[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
                 return value
             }
         }
-        for containerKey in ["from", "context", "metadata"] {
+        let nestedContainers: [(key: String, allowBareID: Bool)] = [
+            ("from", false),
+            ("context", false),
+            ("metadata", false),
+            ("input", false),
+            ("schedule", true),
+            ("automation", true),
+            ("routine", true),
+        ]
+        for (containerKey, allowBareID) in nestedContainers {
             if let container = entry[containerKey] as? [String: Any] {
-                for key in ["scheduledTaskId", "scheduled_task_id"] {
+                for key in taskIDKeys {
                     if let value = (container[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
                         return value
                     }
+                }
+                if allowBareID,
+                   let value = (container["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                    return value
                 }
             }
         }
@@ -360,18 +381,33 @@ extension LiveGoatCoreClientProjections {
             || (createdBy.isEmpty && humanInputFromKinds.contains(fromKind) && creationSource != "provider")
             || (inherited?.attribution == .human && createdBy.isEmpty && fromKind.isEmpty && creationSource != "mcp" && senderThread.isEmpty)
 
-        // 1. Explicit `scheduledTaskId`, `createdBy == "automation"`, automation source kind,
-        //    or legacy/replayed automation prompt (when not explicitly human-authored).
+        // 1. Explicit `scheduledTaskId`, `createdBy == "automation"`, automation/routine source kind,
+        //    or legacy/replayed automation & gate-script prompt (when not explicitly human-authored).
         if scheduledTaskId != nil
             || inherited?.attribution == .automation
             || createdBy == "automation"
             || fromKind == "automation"
             || fromKind == "schedule"
             || fromKind == "scheduled_task"
+            || fromKind == "routine"
+            || fromKind == "gate_script"
+            || creationSource == "automation"
+            || creationSource == "schedule"
+            || creationSource == "scheduled_task"
+            || creationSource == "routine"
         {
             return (.user, .automation, scheduledTaskId)
         }
-        if !isExplicitHuman && createdBy != "user" && !humanInputFromKinds.contains(fromKind) && inherited?.attribution != .human,
+        let isAgentOrCrossThread = inherited?.attribution == .agent
+            || createdBy == "agent"
+            || creationSource == "mcp"
+            || fromKind == "child"
+            || !senderThread.isEmpty
+        if !isExplicitHuman
+            && !isAgentOrCrossThread
+            && createdBy != "user"
+            && !humanInputFromKinds.contains(fromKind)
+            && inherited?.attribution != .human,
            ThreadAutomationMessageClassifier.matchesLegacyAutomationText(text)
         {
             return (.user, .automation, nil)

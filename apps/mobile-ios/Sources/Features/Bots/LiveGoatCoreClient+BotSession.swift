@@ -218,7 +218,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
                     botEnvironmentID: hubNodeID,
                     transportEnvironmentID: env,
                     machineLabel: hubLabel,
-                    isRemoteHub: true
+                    isRemoteHub: true,
+                    isHubHosted: true
                 )
                 for bot in built where seenBotIDs.insert(bot.id).inserted {
                     collected.append(bot)
@@ -231,12 +232,14 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
             guard let localProfiles = localProfilesByEnv[env], !localProfiles.isEmpty else { continue }
             let machineLabel = botSettingsMachineLabel(for: env, home: home, state: machineState)
+            let isHubEnv = (home.homeID == env) || (envSnap.poolOwner?.nodeID == env)
             let built = buildFullBots(
                 profiles: localProfiles,
                 botEnvironmentID: env,
                 transportEnvironmentID: env,
                 machineLabel: machineLabel,
-                isRemoteHub: false
+                isRemoteHub: false,
+                isHubHosted: isHubEnv
             )
             for bot in built where seenBotIDs.insert(bot.id).inserted {
                 collected.append(bot)
@@ -458,6 +461,12 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         } else {
             briefing = nil
         }
+        let proposals: [GoatBotProposal]
+        if isMainBot && chatID == confirmed.sessionThreadID {
+            proposals = (try? await goatBotListProposals(botID: botID)) ?? []
+        } else {
+            proposals = []
+        }
         let readState = resolveBotChatReadState(
             target: confirmed,
             pageJSON: pageJSON,
@@ -469,6 +478,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             rows: projected.rows,
             approvals: projected.approvals,
             questions: projected.questions,
+            proposals: proposals,
+            canResolveProposals: canOperate && confirmed.remoteMachine == nil,
             liveStatus: projected.liveStatus,
             turnRunning: projected.turnRunning,
             briefing: briefing,

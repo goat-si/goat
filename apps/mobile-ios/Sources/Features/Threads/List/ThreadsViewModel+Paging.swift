@@ -33,6 +33,7 @@ extension ThreadsViewModel {
         let expandedLaunchGroups: [String: Bool]
         let launchGroupLimits: [String: Int]
         let routeCollapsed: Set<String>
+        let fetchedLaunchChildrenRevision: UInt64
         let result: [ThreadSummary]
         let launcherRollups: [String: ThreadLauncherCountRollup]
     }
@@ -236,6 +237,7 @@ extension ThreadsViewModel {
         let expandedGroups = preferences.expandedLaunchGroups
         let groupLimits = launchGroupLimits
         let routeCollapsed = selectedThreadID.flatMap { routeCollapsedLaunchGroupsBySelection[$0] } ?? []
+        let fetchedRevision = fetchedLaunchChildrenRevision
         if let cached = cachedListedThreads,
            cached.pagerIsPending == pagerPending,
            cached.browsing == isBrowsing,
@@ -248,6 +250,7 @@ extension ThreadsViewModel {
            cached.expandedLaunchGroups == expandedGroups,
            cached.launchGroupLimits == groupLimits,
            cached.routeCollapsed == routeCollapsed,
+           cached.fetchedLaunchChildrenRevision == fetchedRevision,
            Self.sameArray(cached.pagerThreads, pagerThreads),
            Self.sameOptionalThreads(cached.workspaceThreads, workspaceThreads) {
             computedLauncherRollups = cached.launcherRollups
@@ -264,7 +267,22 @@ extension ThreadsViewModel {
         for row in pagerThreads where seenCanonical.insert(canonicalDedupKey(row)).inserted {
             listed.append(row)
         }
+        let fetchedChildren = Self.flattenFetchedLaunchChildren(fetchedLaunchChildrenByParentID)
         guard let liveThreads = workspaceThreads else {
+            if isBrowsing && !fetchedChildren.isEmpty {
+                let attached = ThreadListPartition.collectFoldableDescendants(
+                    of: listed,
+                    from: fetchedChildren,
+                    lifecycle: lifecycle
+                )
+                for child in attached
+                    where !child.isArchived
+                        && child.sideChatOfThreadID == nil
+                        && (!child.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(child, lifecycle: lifecycle))
+                        && seenCanonical.insert(canonicalDedupKey(child)).inserted {
+                    listed.append(child)
+                }
+            }
             computedLauncherRollups = [:]
             cachedListedThreads = ListedThreadsCacheEntry(
                 pagerThreads: pagerThreads,
@@ -280,6 +298,7 @@ extension ThreadsViewModel {
                 expandedLaunchGroups: expandedGroups,
                 launchGroupLimits: groupLimits,
                 routeCollapsed: routeCollapsed,
+                fetchedLaunchChildrenRevision: fetchedRevision,
                 result: listed,
                 launcherRollups: [:]
             )
@@ -302,7 +321,8 @@ extension ThreadsViewModel {
             knownBotSessionThreadIDs: knownBotSessionThreadIDs,
             expandedLaunchGroups: expandedGroups,
             launchGroupLimits: groupLimits,
-            routeCollapsedLaunchGroups: routeCollapsed
+            routeCollapsedLaunchGroups: routeCollapsed,
+            fetchedLaunchChildren: fetchedChildren
         )
         computedLauncherRollups = projected.launcherRollups
         cachedListedThreads = ListedThreadsCacheEntry(
@@ -319,6 +339,7 @@ extension ThreadsViewModel {
             expandedLaunchGroups: expandedGroups,
             launchGroupLimits: groupLimits,
             routeCollapsed: routeCollapsed,
+            fetchedLaunchChildrenRevision: fetchedRevision,
             result: projected.threads,
             launcherRollups: projected.launcherRollups
         )
@@ -341,7 +362,8 @@ extension ThreadsViewModel {
         knownBotSessionThreadIDs: Set<String> = [],
         expandedLaunchGroups: [String: Bool] = [:],
         launchGroupLimits: [String: Int] = [:],
-        routeCollapsedLaunchGroups: Set<String> = []
+        routeCollapsedLaunchGroups: Set<String> = [],
+        fetchedLaunchChildren: [ThreadSummary] = []
     ) -> (threads: [ThreadSummary], launcherRollups: [String: ThreadLauncherCountRollup]) {
         guard !pageIsStale, !pagerFailed else { return ([], [:]) }
         func canonicalDedupKey(_ t: ThreadSummary) -> String {
@@ -354,6 +376,20 @@ extension ThreadsViewModel {
             listed.append(row)
         }
         guard let liveThreads = workspaceThreads, let liveIndex else {
+            if isBrowsing && !fetchedLaunchChildren.isEmpty {
+                let attached = ThreadListPartition.collectFoldableDescendants(
+                    of: listed,
+                    from: fetchedLaunchChildren,
+                    lifecycle: lifecycle
+                )
+                for child in attached
+                    where !child.isArchived
+                        && child.sideChatOfThreadID == nil
+                        && (!child.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(child, lifecycle: lifecycle))
+                        && seenCanonical.insert(canonicalDedupKey(child)).inserted {
+                    listed.append(child)
+                }
+            }
             return (listed, [:])
         }
         var launcherRollups: [String: ThreadLauncherCountRollup] = [:]
@@ -523,13 +559,47 @@ extension ThreadsViewModel {
                     launcherRollups = lazy.rollups
                 }
                 if !unindexedRoots.isEmpty {
-                    let fallback = ThreadListPartition.collectFoldableDescendants(of: unindexedRoots, from: liveThreads)
-                        .filter { !$0.isHiddenLineageChild && !hiddenBotIDs.contains($0.id) }
+                    let fallback = ThreadListPartition.collectFoldableDescendants(
+                        of: unindexedRoots,
+                        from: liveThreads,
+                        lifecycle: lifecycle
+                    )
+                        .filter {
+                            (!$0.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent($0, lifecycle: lifecycle))
+                                && !hiddenBotIDs.contains($0.id)
+                        }
                     descendants.append(contentsOf: fallback)
                 }
                 for child in descendants
                     where seen.insert(child.id).inserted && seenCanonical.insert(canonicalDedupKey(child)).inserted {
                     listed.append(child)
+                }
+                // Merge lazily-fetched launch children (for depth 1/2/3+ parents whose children were
+                // held back by host paging or not yet in `workspaceThreads`), reconciling against
+                // fresher `liveIndex` rows and attaching ONLY descendants of currently listed parents
+                // so finished/archived subagents never resurrect and orphaned rows never leak (C-Gate R1 P1-2).
+                if !fetchedLaunchChildren.isEmpty {
+                    let reconciledCandidates: [ThreadSummary] = fetchedLaunchChildren.compactMap { cached in
+                        let current = liveIndex.thread(for: cached.id) ?? cached
+                        guard !current.isArchived,
+                              current.sideChatOfThreadID == nil,
+                              (!current.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(current, lifecycle: lifecycle)),
+                              !hiddenBotIDs.contains(current.id) else {
+                            return nil
+                        }
+                        return current
+                    }
+                    if !reconciledCandidates.isEmpty {
+                        let attached = ThreadListPartition.collectFoldableDescendants(
+                            of: listed,
+                            from: reconciledCandidates,
+                            lifecycle: lifecycle
+                        )
+                        for child in attached
+                            where seen.insert(child.id).inserted && seenCanonical.insert(canonicalDedupKey(child)).inserted {
+                            listed.append(child)
+                        }
+                    }
                 }
             }
         }

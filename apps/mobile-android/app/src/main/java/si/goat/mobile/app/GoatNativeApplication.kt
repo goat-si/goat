@@ -25,6 +25,8 @@ import si.goat.mobile.core.ffi.FfiBoundaryMetricsSnapshot
 import si.goat.mobile.core.transport.FleetSelectionStore
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.GoatCoreLog
+import si.goat.mobile.core.persistence.HotShellColdStartCoordinator
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.ffi.NativeClientBridge
@@ -112,6 +114,9 @@ class GoatNativeApplication : Application() {
     internal val preferencesStore: SharedPreferencesAppPreferencesStore by lazy {
         SharedPreferencesAppPreferencesStore(this)
     }
+    internal val hotShellCoordinator: HotShellColdStartCoordinator by lazy {
+        HotShellColdStartCoordinator.forContext(this)
+    }
 
     /** Zero-SDK redacted crash capture & opt-in bounded report store (zero main-thread disk I/O). */
     val crashCaptureManager: CrashCaptureManager by lazy {
@@ -154,12 +159,20 @@ class GoatNativeApplication : Application() {
         // Probes via compile-time binding flag / ClassLoader.loadClass so main-thread coreClient
         // resolution before setContent never triggers UniFFI/JNA <clinit> or synchronous .so loading.
         if (isUniFfiNativeBridgeLinked()) {
-            CutoverGatedGoatCoreClient(
+            val gated = CutoverGatedGoatCoreClient(
                 penChannel = channel,
                 cutoverState = cutoverMigrationState,
                 underlyingProvider = { resolveOrOpenLiveCoreClient() ?: fallbackUnboundClient },
                 scope = appScope,
                 preferencesStore = preferencesStore,
+            )
+            HotShellOverlayGoatCoreClient(
+                gated = gated,
+                cutoverState = cutoverMigrationState,
+                hotShellWorkspace = hotShellCoordinator.hotShellWorkspace,
+                scope = appScope,
+                dispatcher = Dispatchers.IO,
+                onClearHotShell = { hotShellCoordinator.clearAsync(appScope, Dispatchers.IO) },
             )
         } else {
             val diag = uniFfiAvailabilityDiagnostic()
@@ -192,6 +205,8 @@ class GoatNativeApplication : Application() {
         lifecycleDriver.registerMemoryParticipant(jvmCacheTrimParticipant)
         lifecycleDriver.registerLifecycleParticipant(jvmCacheTrimParticipant)
         lifecycleDriver.registerLifecycleParticipant(roamingLifecycleParticipant)
+        lifecycleDriver.registerLifecycleParticipant(hotShellCoordinator.lifecycleParticipant)
+        hotShellCoordinator.preloadAsync(appScope, Dispatchers.IO)
         preferencesStore.preloadAsync(appScope)
         appScope.launch(Dispatchers.IO) {
             runCatching { crashCaptureManager.collectHistoricalProcessExits() }
@@ -510,6 +525,7 @@ class GoatNativeApplication : Application() {
             lifecycleDriver.registerLifecycleParticipant(client)
             lifecycleDriver.registerMemoryParticipant(client)
             liveCoreClient = client
+            hotShellCoordinator.attachLiveClient(client, appScope, Dispatchers.IO)
             GoatPushMessageHandler.syncTokenForClient(this, client)
             val status = "Active core client: LiveGoatCoreClient (penChannel=${channel.wireName}, secretStore=encrypted)"
             lastCoreStartupStatus = status

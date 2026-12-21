@@ -79,9 +79,14 @@ extension GoatBotPageProjection {
             return false
         }
         if ((entry["creationSource"] as? String) ?? "").lowercased() == "mcp" { return false }
-        if let from = entry["from"] as? [String: Any] {
-            let kind = ((from["kind"] as? String) ?? "").lowercased()
-            if !humanSourceKinds.contains(kind) { return false }
+        for key in ["from", "source"] {
+            if let dict = entry[key] as? [String: Any] {
+                let kind = ((dict["kind"] as? String) ?? "").lowercased()
+                if !humanSourceKinds.contains(kind) { return false }
+            } else if let raw = entry[key] as? String {
+                let kind = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !humanSourceKinds.contains(kind) { return false }
+            }
         }
         return nonEmpty(entry["senderThreadId"]) == nil
     }
@@ -98,6 +103,52 @@ extension GoatBotPageProjection {
             return true
         }
         return ThreadPrWatchParser.parse(t) != nil
+    }
+
+    struct PreparedPage {
+        let entries: [[String: Any]]
+        let dates: [Date]
+        let hasMoreHistory: Bool
+        let oldestSeq: UInt64?
+        let fallbackNow: Date
+    }
+
+    static func preparePage(pageJSON: String?) -> PreparedPage {
+        let root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON)
+        let pageObj = (root?["page"] as? [String: Any]) ?? root
+        let unsorted = (pageObj?["lines"] as? [[String: Any]])
+            ?? (pageObj?["items"] as? [[String: Any]])
+            ?? (pageObj?["messages"] as? [[String: Any]])
+            ?? []
+        let sorted: [[String: Any]] = unsorted.enumerated().sorted { lhs, rhs in
+            let lSeq = LiveGoatCoreClientProjections.uint64Value(lhs.element["seq"])
+            let rSeq = LiveGoatCoreClientProjections.uint64Value(rhs.element["seq"])
+            if let lSeq, let rSeq, lSeq != rSeq { return lSeq < rSeq }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+        let hasMore = (pageObj?["hasMore"] as? Bool) ?? (root?["hasMore"] as? Bool) ?? false
+        let oldest = LiveGoatCoreClientProjections.uint64Value(pageObj?["nextBefore"])
+            ?? LiveGoatCoreClientProjections.uint64Value(root?["nextBefore"])
+            ?? sorted.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }.min()
+        let now = Date()
+        var dates: [Date] = []
+        dates.reserveCapacity(sorted.count)
+        var running = now
+        for entry in sorted {
+            let (c, u) = LiveGoatCoreClientProjections.parseDates(entry)
+            if let d = c ?? u { running = d }
+            dates.append(running)
+        }
+        return PreparedPage(entries: sorted, dates: dates, hasMoreHistory: hasMore, oldestSeq: oldest, fallbackNow: now)
+    }
+
+    static func decodeInlineProposal(_ container: [String: Any], allowSelf: Bool) -> GoatBotProposal? {
+        guard let proposalObj = (container["botProposal"] as? [String: Any])
+            ?? (container["proposal"] as? [String: Any])
+            ?? (allowSelf ? container : nil) else {
+            return nil
+        }
+        return GoatBotProposalProjection.parse(proposalObj)
     }
 
     static func decodeArtifactRef(_ entry: [String: Any], defaultMachineID: String?) -> GoatBotArtifactRef? {

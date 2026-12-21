@@ -1,37 +1,20 @@
 import SwiftUI
 
-/// Direct `ForEach` feed rows inside `GoatBotChatView.liveScrollFeed`'s `LazyVStack`,
-/// splitting older history (lazy) from the trailing live window (eager `VStack` of the latest
-/// `GoatBotFullMetrics.eagerTrailingItemCount` items) so SwiftUI `LazyVStack` can NEVER unmaterialize
-/// the visible bottom viewport to white/blank during active thinking or streaming updates.
+/// Direct `ForEach` feed rows inside `GoatBotChatView.liveScrollFeed`'s `LazyVStack`.
+/// Every row is emitted directly as an independent sibling inside `LazyVStack` (never grouped into
+/// a monolithic nested `VStack`, which iOS 18/26 `LazyVStack` can cull as one giant blank block when
+/// an inner disclosure collapses and shrinks height sharply).
 struct GoatBotChatFeedRows: View {
     let viewModel: GoatBotFullViewModel
     let width: CGFloat
-    var splitEagerTrailingWindow: Bool = true
     var isFollowingBottom: Bool = true
     var scrollViewportSpace: String = "goat-bot-scroll-viewport"
     var onDividerFrameChange: ((CGRect?) -> Void)? = nil
-
-    private var splitIndex: Int {
-        guard splitEagerTrailingWindow else { return viewModel.chatListItems.count }
-        return max(0, viewModel.chatListItems.count - GoatBotFullMetrics.eagerTrailingItemCount)
-    }
+    var onDisclosureToggle: (() -> Void)? = nil
 
     var body: some View {
-        let items = viewModel.chatListItems
-        let cut = splitIndex
-        let older = items[..<cut]
-        let trailing = items[cut...]
-
-        ForEach(older) { item in
+        ForEach(viewModel.chatListItems) { item in
             feedItemView(item)
-        }
-        if !trailing.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(trailing) { item in
-                    feedItemView(item)
-                }
-            }
         }
     }
 
@@ -57,7 +40,7 @@ struct GoatBotChatFeedRows: View {
                 ? max(position.rowGap, 8)
                 : position.rowGap
             VStack(alignment: .leading, spacing: 4) {
-                if row.kind == .bot, let mark = viewModel.activityPlacement.beforeRow[row.id] {
+                if row.kind == .bot, let mark = viewModel.visibleActivityMarkBeforeRow(row.id) {
                     let key: String = {
                         if case .steps(let line) = mark { return line.key }
                         return ""
@@ -65,7 +48,8 @@ struct GoatBotChatFeedRows: View {
                     GoatBotStepsMarkView(
                         mark: mark,
                         isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
-                        onToggle: { viewModel.toggleActivityLine($0) }
+                        onToggle: { viewModel.toggleActivityLine($0) },
+                        onWillToggleDisclosure: onDisclosureToggle
                     )
                 }
                 rowView(row, position)
@@ -85,13 +69,34 @@ struct GoatBotChatFeedRows: View {
                 maxWidth: width,
                 viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
-                clock: viewModel.clock
+                clock: viewModel.clock,
+                onDisclosureToggle: onDisclosureToggle
             )
         case .user:
             GoatBotUserBubbleView(row: row, position: position, maxWidth: width * GoatBotFullMetrics.userBubbleMaxFraction, viewModel: viewModel)
         case .artifact(let artifact):
             VStack(alignment: .leading, spacing: 6) {
                 GoatBotArtifactRowView(artifact: artifact) { viewModel.openArtifact(artifact) }
+                if position.showsTime {
+                    GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock)
+                }
+            }
+        case .proposal(let proposal):
+            VStack(alignment: .leading, spacing: 6) {
+                GoatBotProposalCardView(
+                    proposal: proposal,
+                    effectiveStatus: viewModel.effectiveProposalStatus(proposal),
+                    isExpired: viewModel.isProposalExpired(proposal),
+                    isDeferred: viewModel.isProposalDeferred(proposal.proposalID),
+                    isSaving: viewModel.proposalsInFlight.contains(proposal.proposalID),
+                    canResolve: viewModel.canResolveProposal(proposal) || viewModel.proposalsInFlight.contains(proposal.proposalID),
+                    errorText: viewModel.proposalErrors[proposal.proposalID],
+                    onAccept: { Task { await viewModel.resolveProposal(proposal, accept: true) } },
+                    onDismiss: { Task { await viewModel.resolveProposal(proposal, accept: false) } },
+                    onDefer: { viewModel.deferProposal(proposal) },
+                    onRestoreDeferred: { viewModel.restoreDeferredProposal(proposal.proposalID) },
+                    onWillToggleDisclosure: onDisclosureToggle
+                )
                 if position.showsTime {
                     GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock)
                 }
@@ -110,11 +115,11 @@ struct GoatBotChatFeedContent: View {
         Group {
             if isLazy {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width, splitEagerTrailingWindow: true)
+                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width, splitEagerTrailingWindow: false)
+                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
                 }
             }
         }
@@ -196,6 +201,7 @@ struct GoatBotBotReplyView: View {
     let viewModel: GoatBotFullViewModel
     let botName: String
     let clock: GoatBotClock
+    var onDisclosureToggle: (() -> Void)? = nil
 
     private var prefersFullWidth: Bool {
         if viewModel.cardReplies[row.id] != nil { return true }
@@ -269,7 +275,8 @@ struct GoatBotBotReplyView: View {
                         rowID: row.id,
                         text: row.text,
                         isStreaming: row.isStreaming,
-                        surfaceFill: colors.fill
+                        surfaceFill: colors.fill,
+                        onWillToggleDisclosure: onDisclosureToggle
                     ) {
                         prose(ink: ink)
                     }

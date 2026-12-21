@@ -31,7 +31,9 @@ public struct NotesRouteView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(viewModel.selectedHub?.canEdit == true ? "Drafts last until you leave this screen. They are not synced." : "Select a hub to check note access.")
+                Text(viewModel.selectedHub?.canEdit == true
+                    ? "Notes sync with the selected hub. Offline edits queue until reconnected."
+                    : "Select a hub to view and edit notes.")
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -259,7 +261,7 @@ public struct NotesRouteView: View {
     }
 
     private func noteRowsList(hubID: String) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        LazyVStack(alignment: .leading, spacing: 14) {
             ForEach(Array(viewModel.rows.enumerated()), id: \.element.id) { index, row in
                 VStack(alignment: .leading, spacing: 8) {
                     if index == 0 || viewModel.rows[index - 1].groupLabel != row.groupLabel {
@@ -397,6 +399,17 @@ public struct NotesRouteScreen: View {
         do {
             let feed = try await workspace.client.loadNotesFeed(environmentID: hub.id)
             viewModel.isTruncated = feed.truncated
+            if let hubIndex = viewModel.hubs.firstIndex(where: { $0.id == hub.id }) {
+                let existing = viewModel.hubs[hubIndex]
+                if existing.canEdit != feed.canEdit {
+                    viewModel.hubs[hubIndex] = NotesHubOption(
+                        id: existing.id,
+                        label: existing.label,
+                        isConnected: existing.isConnected,
+                        canEdit: feed.canEdit
+                    )
+                }
+            }
             mergeOutboxRows(for: hub.id, base: feed.notes)
         } catch {
             viewModel.isTruncated = false
@@ -440,9 +453,9 @@ public struct NotesRouteScreen: View {
     }
 
     static func makeHubs(from machines: [MachineSummary], client: any GoatCoreClientProtocol) -> [NotesHubOption] {
-        let canEdit = client.canEditNotes
-        return machines.map { machine in
+        machines.map { machine in
             let connected = LibraryTabModel.isConnected(machine)
+            let canEdit = client.canEditNotes(environmentID: machine.id)
             return NotesHubOption(
                 id: machine.id,
                 label: machine.name,

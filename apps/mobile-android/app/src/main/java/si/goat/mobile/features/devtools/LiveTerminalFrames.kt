@@ -316,10 +316,13 @@ internal class LiveTerminalFrameState(
                     updated.add(seeded to revisionCounter.incrementAndGet())
                 } else {
                     flushBufferOutputLocked(existing, clockMs())
+                    val nextCwd = seeded.cwd.ifBlank { existing.session.cwd }
                     val merged = existing.session.copy(
                         environmentId = seeded.environmentId.ifBlank { existing.session.environmentId },
                         threadId = seeded.threadId.ifBlank { existing.session.threadId },
-                        cwd = seeded.cwd.ifBlank { existing.session.cwd },
+                        cwd = nextCwd,
+                        worktreePath = seeded.worktreePath
+                            ?: if (nextCwd == existing.session.cwd) existing.session.worktreePath else null,
                         status = seeded.status,
                         exitCode = seeded.exitCode ?: existing.session.exitCode,
                         dimensions = seeded.dimensions,
@@ -579,6 +582,7 @@ internal class LiveTerminalFrameState(
         val threadId = root.optNonNullString("threadId").orEmpty()
         val cwd = root.optNonNullString("cwd") ?: "~"
         val title = root.optNonNullString("title") ?: "Shell"
+        val worktreePath = root.optNonNullString("worktreePath")
         val initial = TerminalSessionItem(
             sessionId = terminalId,
             environmentId = environmentId,
@@ -586,6 +590,7 @@ internal class LiveTerminalFrameState(
             cwd = cwd,
             status = TerminalStatus.RUNNING,
             metadata = TerminalMetadata(title = title, scrollbackLines = 0),
+            worktreePath = worktreePath,
         )
         return TerminalBuffer(initial).also { buffers[terminalId] = it }
     }

@@ -56,11 +56,16 @@ public struct ThreadPullRequestsContentView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 6)
 
+                let uniqueLinks = Self.deduplicatedLinks(links)
+                let firstLinkID = uniqueLinks.first?.id
+                let lastLinkID = uniqueLinks.last?.id
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(links.enumerated()), id: \.element.id) { index, link in
+                    ForEach(uniqueLinks) { link in
+                        let isFirst = link.id == firstLinkID
+                        let isLast = link.id == lastLinkID
                         ThreadLinkedPullRequestRowView(
                             link: link,
-                            showSeparator: index < links.count - 1,
+                            showSeparator: !isLast,
                             onSelect: { onSelectLink(link) },
                             onCopyLink: { PullRequestClipboardHelper.copy(link.url) },
                             onOpenInBrowser: {
@@ -71,16 +76,29 @@ public struct ThreadPullRequestsContentView: View {
                             onToggleWatch: { onToggleWatch(link) },
                             onUnlink: { onUnlink(link) }
                         )
+                        .background(
+                            palette.card.color,
+                            in: UnevenRoundedRectangle(
+                                topLeadingRadius: isFirst ? 24 : 0,
+                                bottomLeadingRadius: isLast ? 24 : 0,
+                                bottomTrailingRadius: isLast ? 24 : 0,
+                                topTrailingRadius: isFirst ? 24 : 0,
+                                style: .continuous
+                            )
+                        )
                     }
                 }
-                .background(palette.card.color)
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .padding(.horizontal, 8)
                 .padding(.bottom, 18)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.sheet.color)
+    }
+
+    private static func deduplicatedLinks(_ links: [ThreadLinkedPullRequestRecord]) -> [ThreadLinkedPullRequestRecord] {
+        var seen = Set<String>()
+        return links.filter { seen.insert($0.id).inserted }
     }
 }
 

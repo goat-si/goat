@@ -104,7 +104,11 @@ struct ThreadComposerColumn<Feed: View, Pending: View, Composer: View>: View {
                     ScrollViewReader { reader in
                         VStack(spacing: 0) { pending() }
                             .frame(maxWidth: .infinity)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pendingContentHeight = $0 }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _, newHeight in
+                                if abs(pendingContentHeight - newHeight) > 0.5 {
+                                    pendingContentHeight = newHeight
+                                }
+                            }
                             // A card's focused field asks the slot to bring it (and its Submit) into view.
                             .environment(\.pendingSlotScroller, PendingSlotScroller { id, anchor in reader.scrollTo(id, anchor: anchor) })
                     }
@@ -118,7 +122,11 @@ struct ThreadComposerColumn<Feed: View, Pending: View, Composer: View>: View {
                 VStack(spacing: 0) { composer() }
                     .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _, newHeight in
+                        if abs(composerHeight - newHeight) > 0.5 {
+                            composerHeight = newHeight
+                        }
+                    }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
         }

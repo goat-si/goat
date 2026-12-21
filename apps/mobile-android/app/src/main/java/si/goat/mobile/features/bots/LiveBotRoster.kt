@@ -170,13 +170,17 @@ internal class LiveBotRoster(
             }
         }
         val profiles = state.profiles.values
+        val canCreateOnEffective = paired(effectiveEnvId) &&
+            writable(state) &&
+            !runtime.frames.botRoster.isPoolSecondary(effectiveEnvId) &&
+            (runtime.frames.botRoster.poolOwnerFor(effectiveEnvId)?.isReady != false)
         if (profiles.isEmpty() && !state.didReset && cached != null) {
             return base.copy(
                 entries = cached.entries,
                 phase = BotRosterPhase.READY,
                 connected = true,
                 supportsMembers = true,
-                canCreate = paired(effectiveEnvId) && writable(state),
+                canCreate = canCreateOnEffective,
             )
         }
         val sessionByBotId = HashMap<String, String>(profiles.size * 2)
@@ -229,7 +233,7 @@ internal class LiveBotRoster(
             connected = true,
             reading = !state.ready,
             supportsMembers = true,
-            canCreate = paired(effectiveEnvId) && writable(state),
+            canCreate = canCreateOnEffective,
         )
     }
 
@@ -467,42 +471,157 @@ internal class LiveBotRoster(
         return reconnect(id)
     }
 
+    internal fun resolveBotCreationTarget(preferredEnvironmentId: String?): BotCreationHubResolution {
+        val ws = workspace.value
+        val localNodeToEnv = runtime.frames.localNodeIdToEnvironmentIdSnapshot()
+        val localNodeIdsByEnv = LinkedHashMap<String, MutableSet<String>>()
+        for ((nodeId, envId) in localNodeToEnv) {
+            localNodeIdsByEnv.getOrPut(envId) { LinkedHashSet() }.add(nodeId)
+        }
+        val candidates = LinkedHashMap<String, BotExecutionMachineCandidate>()
+        for (host in ws.hosts) {
+            val isDirect = paired(host.id)
+            val localNodes = localNodeIdsByEnv.getOrPut(host.id) { LinkedHashSet() }
+            localNodes.add(host.id)
+            val nodeId = localNodes.lastOrNull { it != host.id } ?: host.id
+            candidates[host.id] = BotExecutionMachineCandidate(
+                environmentId = host.id,
+                nodeId = nodeId,
+                name = host.name,
+                available = host.isOnline && !host.authExpired,
+                isDirectPaired = isDirect,
+                nodeIds = localNodes.toSet(),
+            )
+        }
+        for (peer in runtime.frames.fleetState.allMachines()) {
+            val mappedEnv = localNodeToEnv[peer.nodeId]
+            if (mappedEnv != null && candidates.containsKey(mappedEnv)) continue
+            if (candidates.containsKey(peer.nodeId)) continue
+            candidates[peer.nodeId] = BotExecutionMachineCandidate(
+                environmentId = peer.nodeId,
+                nodeId = peer.nodeId,
+                name = peer.name,
+                available = peer.isOnline,
+                isDirectPaired = false,
+            )
+        }
+        val readings = LinkedHashMap<String, BotPoolOwnerReading>()
+        for ((envId, status) in runtime.frames.fleetState.allHostStatuses()) {
+            val owner = status.poolOwner
+            val main = status.poolMain
+            val isOwner = owner != null && runtime.frames.isLocalEnvironmentNode(envId, owner.nodeId)
+            readings[envId] = when {
+                owner == null && main == null -> BotPoolOwnerReading.Standalone
+                owner == null || !owner.isReady -> BotPoolOwnerReading.Waiting
+                isOwner -> if (main == null) BotPoolOwnerReading.Ready(owner.nodeId) else BotPoolOwnerReading.Waiting
+                main == null || main.nodeId != owner.nodeId -> BotPoolOwnerReading.Waiting
+                else -> BotPoolOwnerReading.Ready(owner.nodeId)
+            }
+        }
+        val primary = preferredEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: selected.value
+            ?: ws.hosts.firstOrNull { it.isActive }?.id
+            ?: botRoster.value.environmentId
+        return BotsHubTargetResolver.resolveHubCreation(
+            preferredEnvironmentId = primary,
+            machines = candidates.values.toList(),
+            localNodeIdsByEnv = localNodeIdsByEnv,
+            readings = readings,
+        )
+    }
+
     /**
      * Rust `phone_policy.rs:180` classifies `CreateBot { machine: Some(_) }` as `LocalUiOnly`,
-     * so bot creation from phone is strictly limited to directly paired, writable hosts.
+     * and Auto-Hub (#6860 / #6827) requires bot creation to target the directly paired Hub owner.
      */
     override fun botCreationAvailability(id: String): BotCreationAvailability {
-        val directState = live(id)
+        val hub = resolveBotCreationTarget(id)
+        if (hub.blockedMessage != null) {
+            return BotCreationAvailability(
+                canCreate = false,
+                reason = hub.blockedMessage,
+                targetEnvironmentId = null,
+                selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
+                poolTarget = hub.target,
+            )
+        }
+        val effectiveId = hub.resolvedEnvironmentId ?: id
+        val directState = live(effectiveId)
         if (directState != null) {
-            if (!directState.operate) return BotCreationAvailability(false, "You don't have permission to add bots on this computer.")
-            if (!writable(directState)) return BotCreationAvailability(false, "No bot model is available.")
-            return BotCreationAvailability(true)
+            if (!directState.operate) {
+                return BotCreationAvailability(
+                    canCreate = false,
+                    reason = "You don't have permission to add bots on this computer.",
+                    targetEnvironmentId = effectiveId,
+                    selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
+                    poolTarget = hub.target,
+                )
+            }
+            if (!writable(directState)) {
+                return BotCreationAvailability(
+                    canCreate = false,
+                    reason = "No bot model is available.",
+                    targetEnvironmentId = effectiveId,
+                    selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
+                    poolTarget = hub.target,
+                )
+            }
+            return BotCreationAvailability(
+                canCreate = true,
+                targetEnvironmentId = effectiveId,
+                selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
+                poolTarget = hub.target,
+            )
         }
-        if (isActiveReadyPoolHub(id) != null) {
-            return BotCreationAvailability(false, "Pair this computer directly or use desktop to add bots.")
+        if (isActiveReadyPoolHub(effectiveId) != null) {
+            return BotCreationAvailability(
+                canCreate = false,
+                reason = "Pair this computer directly or use desktop to add bots.",
+                targetEnvironmentId = null,
+                selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
+                poolTarget = hub.target,
+            )
         }
-        return BotCreationAvailability(false, "Connect this computer and sync its bots first.")
+        return BotCreationAvailability(
+            canCreate = false,
+            reason = "Connect this computer and sync its bots first.",
+            targetEnvironmentId = effectiveId,
+            selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
+            poolTarget = hub.target,
+        )
     }
 
     override fun botCreationCapabilities(environmentId: String): BotCreationCapabilities {
-        val state = live(environmentId)?.takeIf(::writable) ?: return BotCreationCapabilities()
+        val hub = resolveBotCreationTarget(environmentId)
+        if (hub.blockedMessage != null) return BotCreationCapabilities()
+        val effectiveId = hub.resolvedEnvironmentId ?: environmentId
+        val state = live(effectiveId)?.takeIf(::writable) ?: return BotCreationCapabilities()
         return BotCreationCapabilities(models = state.models.isNotEmpty(), accent = true, generateAvatar = true, uploadAvatar = true)
     }
 
-    override fun botCreationModels(environmentId: String): List<BotCreationModel> =
-        live(environmentId)?.models?.values?.toList().orEmpty()
+    override fun botCreationModels(environmentId: String): List<BotCreationModel> {
+        val hub = resolveBotCreationTarget(environmentId)
+        if (hub.blockedMessage != null) return emptyList()
+        val effectiveId = hub.resolvedEnvironmentId ?: environmentId
+        return live(effectiveId)?.models?.values?.toList().orEmpty()
+    }
 
     override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String) =
         createBotWithProfile(environmentId, BotCreationProfile(name, purpose, avatar), requestId)
 
     override suspend fun createBotWithProfile(environmentId: String, profile: BotCreationProfile, requestId: String): CoreValueResult<BotCreationResult> {
-        if (!paired(environmentId)) {
+        val hub = resolveBotCreationTarget(environmentId)
+        if (hub.blockedMessage != null) {
+            return CoreValueResult.Failure(hub.blockedMessage, isUnavailable = true)
+        }
+        val targetEnvId = hub.resolvedEnvironmentId ?: environmentId
+        if (!paired(targetEnvId)) {
             return CoreValueResult.Failure(
                 "Pair this computer directly or use desktop to add bots.",
                 isUnavailable = true,
             )
         }
-        val directState = live(environmentId)?.takeIf(::writable)
+        val directState = live(targetEnvId)?.takeIf(::writable)
             ?: return CoreValueResult.Failure("This computer is unavailable for bot creation.", true)
         val models = directState.models
         val profiles = directState.profiles
@@ -524,13 +643,13 @@ internal class LiveBotRoster(
         val params = JSONObject().put("name", profile.name.trim()).put("purpose", profile.purpose)
             .put("face", face).put("modelSelection", JSONObject(selection))
         val expectedSocket = directState.socket
-        val response = runtime.performCanonicalRpc(environmentId, "create_bot", params, requestId)
+        val response = runtime.performCanonicalRpc(targetEnvId, "create_bot", params, requestId)
         if (response is CoreValueResult.Failure) return response
         val result = runCatching { JSONObject((response as CoreValueResult.Success).value) }.getOrNull()
         val bot = result?.optJSONObject("bot")
         val key = bot?.string("botId") ?: result?.string("botId")
         val thread = bot?.string("sessionThreadId") ?: result?.string("threadId")
-        val socketStillValid = live(environmentId)?.socket == expectedSocket
+        val socketStillValid = live(targetEnvId)?.socket == expectedSocket
         if (key == null || thread == null || !socketStillValid) {
             return CoreValueResult.Failure("Couldn't confirm bot creation. Check your bots before retrying.")
         }

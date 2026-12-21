@@ -26,6 +26,31 @@ object MermaidLayoutEngine {
 
     fun layout(diagram: ParsedMermaidDiagram): MermaidLayout = layout(diagram, stats = null)
 
+    fun layout(
+        diagram: ParsedMermaidDiagram,
+        preferPortraitVertical: Boolean,
+    ): MermaidLayout {
+        val effective = if (preferPortraitVertical) {
+            MermaidOrientationPolicy.reflowForPortraitVertical(diagram)
+        } else {
+            diagram
+        }
+        return layout(effective, stats = null)
+    }
+
+    fun layoutForViewport(
+        diagram: ParsedMermaidDiagram,
+        viewportWidthDp: Float,
+        orientationOverride: MermaidOrientationOverride = MermaidOrientationOverride.AUTO,
+    ): MermaidLayout = layout(
+        diagram = diagram,
+        preferPortraitVertical = MermaidOrientationPolicy.shouldUsePortraitVertical(
+            diagram = diagram,
+            viewportWidthDp = viewportWidthDp,
+            override = orientationOverride,
+        ),
+    )
+
     internal fun layout(
         diagram: ParsedMermaidDiagram,
         stats: MermaidLayoutStats?,

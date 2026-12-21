@@ -199,6 +199,8 @@ public struct GoatNoteWorkTargetsSnapshot: Sendable, Equatable {
 public protocol GoatCoreNotesCalling: Sendable {
     /// Whether this client can author/save notes on a connected hub (never resolves deferred clients synchronously).
     var canEditNotes: Bool { get }
+    /// Per-hub note writability check (`P0-2`: prevents a writable hub from leaking edit controls onto a read-only hub).
+    func canEditNotes(environmentID: String) -> Bool
     /// Durable Rust `NotesStoreHandle` backend sharing `CacheShellHandle`, when available.
     var notesOutboxBackend: (any GoatNotesOutboxBackend)? { get }
     /// True only for Preview / non-Rust test clients allowed to use the ephemeral in-memory fallback.
@@ -213,6 +215,7 @@ public protocol GoatCoreNotesCalling: Sendable {
         status: GoatNoteStatus,
         baseRevision: String?
     ) async throws -> GoatNoteWriteOutcome
+    func updateNote(environmentID: String, path: String, pinned: Bool?) async throws -> GoatNoteDocument
     func deleteNote(environmentID: String, path: String, baseRevision: String?) async throws
     func loadNoteWorkTargets(environmentID: String) async throws -> GoatNoteWorkTargetsSnapshot
     func startWorkFromNote(
@@ -227,6 +230,10 @@ public protocol GoatCoreNotesCalling: Sendable {
 
 public extension GoatCoreNotesCalling {
     var canEditNotes: Bool { false }
+    func canEditNotes(environmentID: String) -> Bool {
+        _ = environmentID
+        return canEditNotes
+    }
     var notesOutboxBackend: (any GoatNotesOutboxBackend)? { nil }
     var allowsEphemeralNotesOutboxFallback: Bool { true }
 
@@ -257,6 +264,10 @@ public extension GoatCoreNotesCalling {
         throw GoatCoreError.coreBindingNotAttached(operation: "writeNote(\(environmentID), \(path))")
     }
 
+    func updateNote(environmentID: String, path: String, pinned: Bool?) async throws -> GoatNoteDocument {
+        throw GoatCoreError.coreBindingNotAttached(operation: "updateNote(\(environmentID), \(path))")
+    }
+
     func deleteNote(environmentID: String, path: String, baseRevision: String?) async throws {
         throw GoatCoreError.coreBindingNotAttached(operation: "deleteNote(\(environmentID), \(path))")
     }
@@ -281,6 +292,10 @@ public extension GoatCoreNotesCalling {
 
 extension GoatCoreClientForwarding {
     public var canEditNotes: Bool { readyForwardingTarget?.canEditNotes ?? false }
+
+    public func canEditNotes(environmentID: String) -> Bool {
+        readyForwardingTarget?.canEditNotes(environmentID: environmentID) ?? false
+    }
 
     public var notesOutboxBackend: (any GoatNotesOutboxBackend)? { readyForwardingTarget?.notesOutboxBackend }
 
@@ -314,6 +329,14 @@ extension GoatCoreClientForwarding {
             body: body,
             status: status,
             baseRevision: baseRevision
+        )
+    }
+
+    public func updateNote(environmentID: String, path: String, pinned: Bool?) async throws -> GoatNoteDocument {
+        try await forwardingTarget(operation: "updating note").updateNote(
+            environmentID: environmentID,
+            path: path,
+            pinned: pinned
         )
     }
 

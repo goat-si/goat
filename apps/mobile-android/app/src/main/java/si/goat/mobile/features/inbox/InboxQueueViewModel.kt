@@ -76,7 +76,7 @@ class InboxQueueViewModel(
     init {
         scope.launch {
             client.inboxQueue.collect { queue ->
-                val items = queue.items + listOfNotNull(queue.checkingItem)
+                val items = InboxFleetFanInDedup.deduplicateQueueItems(queue.items) + listOfNotNull(queue.checkingItem)
                 val live = items.map(::draftKey).toSet()
                 val liveIds = items.map { it.id }.toSet()
                 val removedHandoff = state.value.openedHandoffs.keys.any { it !in liveIds }
@@ -111,7 +111,7 @@ class InboxQueueViewModel(
 
     private fun current(item: InboxQueueItem): InboxQueueItem? {
         val ref = item.requestRef() ?: return null
-        return client.inboxQueue.value.items.find {
+        return InboxFleetFanInDedup.deduplicateQueueItems(client.inboxQueue.value.items).find {
             it.kind == item.kind && it.requestRef() == ref
         }
     }
@@ -123,8 +123,7 @@ class InboxQueueViewModel(
     fun approve(item: InboxQueueItem, decision: String, grouped: Boolean): Boolean {
         val live = current(item) ?: return false
         val options = if (grouped) live.groupedApprovalOptions else inboxFocusApprovalOptions(live)
-        val capability = if (grouped) live.responseCapability in listOf(null, InboxResponseCapability.LIVE)
-            else live.responseCapability == InboxResponseCapability.LIVE
+        val capability = InboxFleetFanInDedup.isApprovalResumable(live, grouped = grouped)
         if (live.kind != InboxQueueKind.APPROVAL || !enabled(live, allowPending = !grouped) || !capability ||
             options.none { it.decision == decision } || live.groupedApprovalOptions.none { it.decision == decision }) return false
         if (!grouped) {
@@ -182,7 +181,7 @@ class InboxQueueViewModel(
     /** RN userInputDraft.ts:109-181; choosing an option edits a draft, never submits. */
     fun select(item: InboxQueueItem, question: InboxQuestion, value: String) {
         val live = current(item) ?: return
-        if (!enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
+        if (!enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live) ||
             live.questions.none { it == question } || question.options.none { it.answerValue() == value }) return
         val previous = draft(item, question)
         val selected = if (!question.multiSelect) listOf(value) else if (value in previous.selected)
@@ -192,7 +191,7 @@ class InboxQueueViewModel(
 
     fun custom(item: InboxQueueItem, question: InboxQuestion, value: String) {
         val live = current(item) ?: return
-        if (!enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
+        if (!enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live) ||
             live.questions.none { it == question } || !question.allowCustomAnswer) return
         val previous = draft(item, question)
         putDraft(item, question.id, previous.copy(selected = if (value.isNotBlank() || question.initialAnswer != null) emptyList() else previous.selected, custom = value))
@@ -228,12 +227,12 @@ class InboxQueueViewModel(
 
     fun submit(item: InboxQueueItem) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE) return
+        if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live)) return
         val answers = answers(live) ?: return
         perform(live.id) {
             val latest = current(live)
             val result = if (latest == null || !latest.canOperate || latest.paused || latest.responding ||
-                latest.responseCapability == InboxResponseCapability.NOT_RESUMABLE || latest.questions != live.questions) {
+                !InboxFleetFanInDedup.isQuestionResumable(latest) || latest.questions != live.questions) {
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
             } else client.answerInboxQuestions(requireNotNull(latest.requestRef()), answers)
             if (result == CoreActionResult.Accepted) state.update { it.copy(drafts = it.drafts - draftKey(live)) }
@@ -243,10 +242,12 @@ class InboxQueueViewModel(
 
     fun answerDecision(item: InboxQueueItem, optionId: String) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || live.decisionOptions.none { it.id == optionId }) return
+        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !InboxFleetFanInDedup.isDecisionResumable(live) ||
+            live.decisionOptions.none { it.id == optionId }) return
         perform(live.id) {
             val latest = current(live)
-            if (latest == null || !latest.canOperate || latest.paused || latest.responding || latest.decisionOptions.none { it.id == optionId })
+            if (latest == null || !latest.canOperate || latest.paused || latest.responding ||
+                !InboxFleetFanInDedup.isDecisionResumable(latest) || latest.decisionOptions.none { it.id == optionId })
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
             else client.answerInboxDecision(requireNotNull(latest.requestRef()), optionId)
         }
@@ -256,7 +257,8 @@ class InboxQueueViewModel(
 
     fun chooseDecision(item: InboxQueueItem, optionId: String) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || live.decisionOptions.none { it.id == optionId }) return
+        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !InboxFleetFanInDedup.isDecisionResumable(live) ||
+            live.decisionOptions.none { it.id == optionId }) return
         state.update { it.copy(decisionDrafts = it.decisionDrafts + (draftKey(live) to optionId)) }
     }
 
@@ -367,7 +369,8 @@ class InboxQueueViewModel(
 
     private fun setError(id: String, error: String?) {
         val queue = client.inboxQueue.value
-        val stillPresent = queue.items.any { it.id == id } || queue.checkingItem?.id == id
+        val deduped = InboxFleetFanInDedup.deduplicateQueueItems(queue.items)
+        val stillPresent = deduped.any { it.id == id } || queue.checkingItem?.id == id
         state.update { it.copy(errors = if (error == null || !stillPresent) it.errors - id else it.errors + (id to error)) }
     }
 

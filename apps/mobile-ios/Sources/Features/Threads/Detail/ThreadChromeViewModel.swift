@@ -13,6 +13,11 @@ public final class ThreadChromeViewModel {
     /// RN's loading state until the host answers; kept when the load fails, as RN keeps a null git status.
     public private(set) var snapshot: ThreadChromeSnapshot
     public private(set) var lastLoadError: String?
+    /// Main thread ID when viewing a side chat (from `ThreadDetailSnapshot.summary.sideChatOfThreadID`).
+    public private(set) var sideChatParentThreadID: String?
+    /// Reconciled side-chat state from `ThreadDetailViewModel.loadState` so live `loadThreadChrome`
+    /// never overwrites `canOpen: true` or parent-thread metadata.
+    private var syncedDetailSideChat: (role: ThreadSideChatRole, parentThreadID: String?)?
     /// Non-nil while the Find bar is open.
     public private(set) var findViewModel: ConversationFindViewModel?
     /// Non-nil while the Board sheet is up.
@@ -33,12 +38,116 @@ public final class ThreadChromeViewModel {
         self.snapshot = .unloaded(threadID: threadID)
     }
 
+    private var isRemoteMachineThread: Bool {
+        ThreadFloatingControlLogic.isRemoteMachineThread(threadID)
+            || ThreadFloatingControlLogic.isRemoteMachineThread(HostScopedThreadID.rawThreadID(from: threadID))
+    }
+
+    /// Reconciles live side-chat eligibility and parent-thread identity from `ThreadDetailViewModel.loadState`.
+    public func sync(loadState: ThreadDetailLoadState) {
+        guard case .loaded(let detail) = loadState else { return }
+        let trimmedParent = detail.summary.sideChatOfThreadID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parentID = trimmedParent, !parentID.isEmpty {
+            let canArchive = !detail.isMachineOffline && !isRemoteMachineThread
+            let existingSubtitle: String? = if case .sideChat(_, _, let subtitle) = snapshot.sideChat { subtitle } else { nil }
+            syncedDetailSideChat = (.sideChat(hasParent: true, canArchive: canArchive, subtitle: existingSubtitle), parentID)
+        } else {
+            let canOpen = detail.sideChatAllowed && !detail.isMachineOffline
+            syncedDetailSideChat = (.mainThread(canOpen: canOpen), nil)
+        }
+        applySyncedDetailSideChat()
+    }
+
     public func load() async {
         do {
-            snapshot = try await client.loadThreadChrome(threadID: threadID)
+            var loaded = try await client.loadThreadChrome(threadID: threadID)
+            if isRemoteMachineThread {
+                loaded.isRemoteMachineThread = true
+            }
+            snapshot = loaded
+            applySyncedDetailSideChat()
             lastLoadError = nil
+            if !snapshot.isDraft, !snapshot.isRemoteMachineThread, snapshot.board == nil, let boardService {
+                if let boardEntry = await probeBoardEntry(boardService: boardService), !Task.isCancelled {
+                    snapshot.board = boardEntry
+                }
+            }
         } catch {
             lastLoadError = error.localizedDescription
+        }
+    }
+
+    /// Side-effect-free board availability probe: on live hosts sends a read-only `board_action`
+    /// `list_for_thread` RPC (never `subscribe_board`, never leaking Rust projector scopes or
+    /// polluting `boardEvents`); on non-live preview/mock services falls back to `fetchBoard`.
+    private func probeBoardEntry(
+        boardService: any ThreadBoardServiceProtocol
+    ) async -> ThreadBoardEntrySummary? {
+        if let live = try? await mobileLiveClient(client) {
+            guard let (envID, rawThreadID) = try? live.resolveEnvironmentAndThread(scopedOrRawThreadID: threadID) else {
+                return nil
+            }
+            let params = LiveGoatCoreClientProjections.encodeJSON([
+                "action": ["action": "list_for_thread", "threadId": rawThreadID],
+            ])
+            let raw = (try? await live.performCanonicalRPC(
+                environmentID: envID,
+                method: "board_action",
+                paramsJSON: params,
+                clientRequestID: UUID().uuidString
+            )) ?? nil
+            guard let raw else { return nil }
+            return Self.parseListedBoardSummary(from: raw) { boardID in
+                live.frames.botSettings.boardEvents.cachedSnapshot(environmentID: envID, boardID: boardID)
+            }
+        }
+        guard let board = try? await boardService.fetchBoard(threadID: threadID) else {
+            return nil
+        }
+        let needsYou = board.posts.filter { $0.needsAttention && !$0.isStaleAttention }.count
+        let active = board.members.filter(\.isActive).count
+        return ThreadBoardEntrySummary(boardID: board.boardID, needsYou: needsYou, active: active)
+    }
+
+    /// Parses the first non-tombstoned board from a `board_action` `list_for_thread` response.
+    static func parseListedBoardSummary(
+        from rawJSON: String,
+        cachedSnapshot: (String) -> ThreadBoardSnapshot? = { _ in nil }
+    ) -> ThreadBoardEntrySummary? {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
+        let actionObj = (root["boardAction"] as? [String: Any]) ?? root
+        let resultObj = (actionObj["result"] as? [String: Any]) ?? actionObj
+        guard let boards = resultObj["boards"] as? [[String: Any]] else { return nil }
+        for item in boards {
+            guard let summary = item["summary"] as? [String: Any],
+                  let boardID = (summary["boardId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !boardID.isEmpty,
+                  (summary["tombstoned"] as? Bool) != true
+            else {
+                continue
+            }
+            let cached = cachedSnapshot(boardID)
+            let needsYou = cached?.posts.filter { $0.needsAttention && !$0.isStaleAttention }.count ?? 0
+            let activeFromSummary = LiveGoatCoreClientProjections.uint64Value(summary["activeMemberCount"]).map(Int.init)
+            let active = activeFromSummary ?? cached?.members.filter(\.isActive).count ?? 0
+            return ThreadBoardEntrySummary(boardID: boardID, needsYou: needsYou, active: active)
+        }
+        return nil
+    }
+
+    private func applySyncedDetailSideChat() {
+        guard let synced = syncedDetailSideChat else { return }
+        sideChatParentThreadID = synced.parentThreadID
+        if case .sideChat(let hasParent, let canArchive, let syncedSubtitle) = synced.role,
+           case .sideChat(_, _, let currentSubtitle) = snapshot.sideChat
+        {
+            snapshot.sideChat = .sideChat(
+                hasParent: hasParent,
+                canArchive: canArchive,
+                subtitle: currentSubtitle ?? syncedSubtitle
+            )
+        } else {
+            snapshot.sideChat = synced.role
         }
     }
 

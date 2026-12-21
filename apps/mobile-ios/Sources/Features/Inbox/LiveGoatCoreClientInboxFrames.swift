@@ -181,19 +181,30 @@ extension LiveGoatCoreClientFrames {
         }
 
         let isLegacyClamped = (obj["clamped"] as? Bool) == true
-        let canOperate = projected.isLiveAnswerable && !isLegacyClamped
+        let isTruncated = (obj["truncated"] as? Bool) == true
+        let rawThreadID = projected.threadID?.trimmedNonEmpty ?? ""
+        let requestID = projected.requestID?.trimmedNonEmpty ?? ""
+        let isSynthesizedRemote = itemID.contains(":remote-")
+            || (pendingObj == nil && obj["dock"] == nil && source != "decision")
+            || (isTruncated && requestID.isEmpty)
+        let canOperate = projected.isLiveAnswerable && !isLegacyClamped && !isSynthesizedRemote
         let externalSendWarning = (obj["externalSendWarning"] as? String)?.trimmedNonEmpty
 
         let remoteMachine = obj["machine"] as? [String: Any]
-        let remoteMachineNodeID = (remoteMachine?["nodeId"] as? String)?.trimmedNonEmpty
-        let remoteMachineName = (remoteMachine?["name"] as? String)?.trimmedNonEmpty
+        let extractedRemote = inboxExtractRemoteHost(
+            fromObj: fromObj,
+            machineObj: remoteMachine,
+            environmentID: environmentID
+        )
+        let remoteMachineNodeID = extractedRemote.remoteHost
+        let remoteMachineName = extractedRemote.remoteName
         let canonicalPairedEnv = remoteMachineNodeID.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) }
         let resolvedMachineID = canonicalPairedEnv ?? remoteMachineNodeID ?? environmentID
         let isDirectPairedHost = (resolvedMachineID == environmentID)
-        let resolvedMachineName = remoteMachineName ?? envName
+        let resolvedMachineName = isDirectPairedHost
+            ? (remoteMachineName ?? envName)
+            : (remoteMachineName ?? remoteMachineNodeID ?? envName)
 
-        let rawThreadID = projected.threadID?.trimmedNonEmpty ?? ""
-        let requestID = projected.requestID?.trimmedNonEmpty ?? ""
         let firstQuestion = rawQuestions.first
         let firstQuestionID = (firstQuestion?["id"] as? String)?.trimmedNonEmpty
 
@@ -220,10 +231,20 @@ extension LiveGoatCoreClientFrames {
             ?? "Action required on \(resolvedMachineName)"
         let createdRaw = (obj["createdAt"] as? String)?.nilIfEmpty ?? (obj["updatedAt"] as? String)
         let createdAt = Self.parseRFC3339Ms(createdRaw).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
-        let scopedThreadID = HostScopedThreadID.format(
-            environmentID: resolvedMachineID,
-            threadID: rawThreadID.isEmpty ? itemID : rawThreadID
-        )
+        let effectiveRawThreadID = rawThreadID.isEmpty ? itemID : rawThreadID
+        // P1-3: For non-directly-paired remote items relayed by a Hub, encode a hub-scoped
+        // `goat2-remote:<encodedNode>:<rawThreadId>` thread ID so `openThread` routes cleanly
+        // through the relaying Hub even if the peer is absent from `fleetPeer` catalog.
+        let scopedThreadID: String = {
+            if !isDirectPairedHost,
+               canonicalPairedEnv == nil,
+               let remoteNode = remoteMachineNodeID,
+               !remoteNode.isEmpty {
+                let encodedThread = inboxEncodeRemoteMachineThreadID(nodeID: remoteNode, rawThreadID: effectiveRawThreadID)
+                return HostScopedThreadID.format(environmentID: environmentID, threadID: encodedThread)
+            }
+            return HostScopedThreadID.format(environmentID: resolvedMachineID, threadID: effectiveRawThreadID)
+        }()
 
         let approvalRequest: InboxApprovalRequest? = kind == .approval
             ? Self.parseInboxApprovalRequest(
@@ -291,6 +312,18 @@ extension LiveGoatCoreClientFrames {
             remoteMachineName: isDirectPairedHost ? nil : remoteMachineName,
             secretRequestKind: secretRequest?.requestKind
         )
+        InboxRelayOriginRegistry.record(InboxRelayOriginRecord(
+            itemID: itemID,
+            transportEnvironmentID: environmentID,
+            canonicalOwnerID: resolvedMachineID,
+            fromHost: isDirectPairedHost ? nil : remoteMachineNodeID,
+            remoteMachineName: isDirectPairedHost ? nil : resolvedMachineName,
+            rawThreadID: effectiveRawThreadID,
+            requestID: requestID,
+            isDirectToOwner: isDirectPairedHost,
+            isSynthesizedRemote: isSynthesizedRemote,
+            canOperate: canOperate
+        ), on: self)
         return (item, meta)
     }
 

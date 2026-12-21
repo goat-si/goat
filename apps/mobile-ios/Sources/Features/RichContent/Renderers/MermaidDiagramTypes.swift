@@ -41,6 +41,26 @@ public enum MermaidFlowDirection: String, Sendable, Equatable, Hashable {
     public var isHorizontal: Bool {
         self == .leftRight || self == .rightLeft
     }
+
+    /// Vertical equivalent used when reflowing horizontal graphs onto compact portrait viewports.
+    public var portraitVerticalReflowed: MermaidFlowDirection {
+        switch self {
+        case .leftRight: return .topDown
+        case .rightLeft: return .bottomTop
+        case .topDown: return .topDown
+        case .bottomTop: return .bottomTop
+        }
+    }
+}
+
+/// User-selectable layout orientation override for originally horizontal (`LR`/`RL`) Mermaid graphs.
+public enum MermaidDirectionPreference: String, Sendable, Equatable, Hashable {
+    /// Automatically reflows horizontal graphs to vertical when inline width `< 520pt`.
+    case auto
+    /// Forces vertical (`LR -> TD`, `RL -> BT`) regardless of viewport width.
+    case vertical
+    /// Preserves the diagram's declared orientation (`LR`/`RL`).
+    case original
 }
 
 /// Visual shape hint for a flowchart/state node.
@@ -257,6 +277,13 @@ public struct ParsedMermaidDiagram: Sendable, Equatable {
     /// Convenience accessor for the first XY series values.
     public var xyValues: [Double] {
         xySeries.first?.values ?? []
+    }
+
+    /// True when this flowchart or state graph declares horizontal flow (`LR`/`RL`) at top level
+    /// or inside a subgraph and can reflow cleanly to vertical on compact portrait viewports.
+    public var supportsPortraitVerticalReflow: Bool {
+        guard diagramType == .flowchart || diagramType == .state else { return false }
+        return direction.isHorizontal || subgraphs.contains(where: { $0.direction?.isHorizontal == true })
     }
 
     public init(

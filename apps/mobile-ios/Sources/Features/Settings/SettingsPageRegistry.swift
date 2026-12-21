@@ -88,6 +88,14 @@ extension SettingsPageDestinations {
             .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(
                 preferences: preferences,
                 hostSettings: ClientThreadHostSettings(client: context.client, machines: context.machines, scope: { context.scope.selection }),
+                modelFavorites: SettingsModelFavoritesViewModel(
+                    service: LiveSettingsHostModelFavoritesService(
+                        client: context.client,
+                        machines: context.machines,
+                        scope: { context.scope.selection },
+                        preferences: preferences
+                    )
+                ),
                 onOpen: open
             )) {
                 SettingsThreadBehaviorPage(model: $0, onOpen: open)

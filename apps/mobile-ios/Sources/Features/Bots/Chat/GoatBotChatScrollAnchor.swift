@@ -36,20 +36,25 @@ struct GoatBotFeedScrollGeometry: Equatable, Sendable {
 }
 
 /// Bottom-anchoring state machine for `GoatBotChatView` preventing 15-page main-bot `LazyVStack`
-/// height-estimation passes from falsely clearing `isFollowingBottom` or entering scroll-anchor
-/// oscillation loops during active thinking/streaming.
+/// height-estimation passes and disclosure expand/collapse shrinks from falsely clearing
+/// `isFollowingBottom` or causing iOS 18/26 `LazyVStack` blank-viewport culling.
 struct GoatBotFeedAnchorState: Equatable, Sendable {
     static let maxConsecutiveUnsettledAnchors = 6
     var isFollowingBottom: Bool = true
     var userScrolling: Bool = false
     var lastAnchoredKey: String?
     var consecutiveUnsettledAnchors: Int = 0
+    /// True while an inline disclosure (`GoatBotStepsMarkView`, collapsible bubble, proposal details)
+    /// is expanding or collapsing so geometry callbacks do not fight `UIScrollView` offset or cull rows.
+    var isDisclosureSettling: Bool = false
+    var disclosureSettleGeneration: UInt64 = 0
 
     mutating func beginLanding(key: String) -> Bool {
         guard lastAnchoredKey != key else { return false }
         lastAnchoredKey = key
         isFollowingBottom = true
         consecutiveUnsettledAnchors = 0
+        isDisclosureSettling = false
         return true
     }
 
@@ -58,6 +63,27 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         userScrolling = false
         lastAnchoredKey = nil
         consecutiveUnsettledAnchors = 0
+        isDisclosureSettling = false
+        disclosureSettleGeneration &+= 1
+    }
+
+    /// Marks the start of a disclosure expand/collapse inside the feed, suppressing mid-transition
+    /// anchor jumps that trigger iOS 18/26 `LazyVStack` blank-white viewport culling.
+    @discardableResult
+    mutating func beginDisclosureToggle() -> UInt64 {
+        isDisclosureSettling = true
+        consecutiveUnsettledAnchors = 0
+        disclosureSettleGeneration &+= 1
+        return disclosureSettleGeneration
+    }
+
+    /// Ends disclosure settling when `generation` matches the latest toggle; returns `true` when
+    /// the view should perform one gentle post-settle bottom clamp.
+    mutating func finishDisclosureToggle(generation: UInt64, contentFits: Bool) -> Bool {
+        guard generation == disclosureSettleGeneration else { return false }
+        isDisclosureSettling = false
+        consecutiveUnsettledAnchors = 0
+        return isFollowingBottom && !userScrolling && !contentFits
     }
 
     /// Releases bottom-following before a programmatic jump up (such as tapping the `"N new messages"`
@@ -76,12 +102,18 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
 
     /// Processes a scroll geometry update and returns `true` when the view must re-invoke `proxy.scrollTo`
     /// to stay anchored at the latest bottom cells (e.g. while `LazyVStack` measures a 15-page history).
-    /// Suppresses sub-2pt layout jitter and caps consecutive non-growth retries so SwiftUI `LazyVStack`
-    /// never enters a blank-viewport scroll-anchor oscillation loop during thinking/streaming.
+    /// Suppresses sub-2pt layout jitter, disclosure-collapse shrinks, and caps consecutive non-growth
+    /// retries so SwiftUI `LazyVStack` never blanks the viewport.
     mutating func handleGeometryChange(
         old: GoatBotFeedScrollGeometry?,
         new: GoatBotFeedScrollGeometry
     ) -> Bool {
+        if isDisclosureSettling {
+            if new.contentFits {
+                isFollowingBottom = true
+            }
+            return false
+        }
         if new.nearBottom || new.contentFits {
             isFollowingBottom = true
             consecutiveUnsettledAnchors = 0
@@ -92,6 +124,12 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         }
 
         guard isFollowingBottom, !userScrolling else { return false }
+        if let old, new.roundedContentHeight < old.roundedContentHeight {
+            // Content shrank (e.g. collapsed row): never trigger an aggressive re-anchor storm while
+            // UIScrollView clamps bounds, which triggers LazyVStack viewport culling on iOS 18/26.
+            consecutiveUnsettledAnchors = 0
+            return !new.nearBottom && !new.contentFits
+        }
         let heightChanged = old.map {
             abs($0.roundedContentHeight - new.roundedContentHeight) >= 2
                 || abs($0.roundedViewportHeight - new.roundedViewportHeight) >= 2
@@ -118,6 +156,7 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
 final class GoatBotFeedScrollTracker {
     var anchor = GoatBotFeedAnchorState()
     var lastScrollWorkItem: Task<Void, Never>?
+    var disclosureSettleTask: Task<Void, Never>?
     var viewportHeight: CGFloat = 0
     var contentFits: Bool = true
     var lastDividerFrame: CGRect?
@@ -125,5 +164,10 @@ final class GoatBotFeedScrollTracker {
     func cancelPendingScroll() {
         lastScrollWorkItem?.cancel()
         lastScrollWorkItem = nil
+    }
+
+    func cancelDisclosureSettle() {
+        disclosureSettleTask?.cancel()
+        disclosureSettleTask = nil
     }
 }

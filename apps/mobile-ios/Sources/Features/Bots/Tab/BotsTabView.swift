@@ -58,7 +58,7 @@ public struct BotsTabView: View {
         }
         .onChange(of: workspace.snapshot?.activeMachine?.id) { _, machineID in
             viewModel.computerID = machineID ?? ""
-            if let sheet, sheet.openedOnMachineID != viewModel.computerID {
+            if let sheet, !sheet.isHubTarget, !sheet.openedOnMachineID.isEmpty, sheet.openedOnMachineID != viewModel.computerID {
                 self.sheet = nil
             }
             armRecovery()
@@ -288,6 +288,51 @@ public struct BotsTabView: View {
     private func openNewBot() {
         let machines = workspace.snapshot?.machines ?? []
         let active = workspace.snapshot?.activeMachine
+        let takenNames = (workspace.snapshot?.bots ?? []).map(\.name)
+        let hubSnapshot: BotHubTargetSnapshot? = (workspace.client as? any GoatBotClientCalls)?
+            .goatBotCreationHubTarget(machines: machines, primaryMachineID: active?.id)
+
+        // #6860 / #6827: in an Auto-Hub fleet, target the directly paired Fleet Hub (or surface its
+        // waiting/offline/unpaired notice in NewBotSheet) instead of targeting a non-Hub secondary.
+        if let hubSnapshot, hubSnapshot.target != .standalone {
+            if !newBotContext.loadingCatalog, newBotContext.hasMachine, !newBotContext.syncing {
+                switch hubSnapshot.target {
+                case .direct(let envID, let name, _):
+                    sheet = NewBotSheetModel(
+                        openedOnMachineID: envID,
+                        machineName: name,
+                        onlineMachines: hubSnapshot.allowedMachines,
+                        takenNames: takenNames,
+                        canCreate: routes.createBot != nil,
+                        hubTarget: hubSnapshot.target
+                    )
+                    return
+                case .waiting:
+                    sheet = NewBotSheetModel(
+                        openedOnMachineID: "",
+                        machineName: "",
+                        onlineMachines: hubSnapshot.allowedMachines,
+                        takenNames: takenNames,
+                        canCreate: routes.createBot != nil,
+                        hubTarget: .waiting
+                    )
+                    return
+                case .offline(let name), .unpaired(let name):
+                    sheet = NewBotSheetModel(
+                        openedOnMachineID: "",
+                        machineName: name,
+                        onlineMachines: hubSnapshot.allowedMachines,
+                        takenNames: takenNames,
+                        canCreate: routes.createBot != nil,
+                        hubTarget: hubSnapshot.target
+                    )
+                    return
+                case .standalone:
+                    break
+                }
+            }
+        }
+
         switch BotsNewBotGate.evaluate(newBotContext) {
         case .ignore:
             break
@@ -296,15 +341,16 @@ public struct BotsTabView: View {
         case .alert(let title, let message):
             newBotAlert = NewBotAlert(title: title, message: message)
         case .present(let machineID):
-            let online = machines.filter { $0.status.countsAsOnline }.map {
+            let online = hubSnapshot?.allowedMachines ?? machines.filter { $0.status.countsAsOnline }.map {
                 NewBotSheetModel.MachineChoice(id: $0.id, name: $0.name)
             }
             sheet = NewBotSheetModel(
                 openedOnMachineID: machineID,
                 machineName: active?.name ?? machineID,
                 onlineMachines: online,
-                takenNames: (workspace.snapshot?.bots ?? []).map(\.name),
-                canCreate: routes.createBot != nil
+                takenNames: takenNames,
+                canCreate: routes.createBot != nil,
+                hubTarget: .standalone
             )
         }
     }
@@ -364,10 +410,16 @@ public struct BotsTabView: View {
         // A sheet closes only itself: a late answer for an older sheet leaves a newer one open
         // (BotsTabScreen.tsx:976-977).
         if sheet === model { sheet = nil }
+        // P2-1: when opened on a Hub target or from a blocked Hub state where the user chose an
+        // allowed standalone machine (`openedOn.isEmpty`), align routing IDs with `result.machineID`.
+        let effectiveOpenedOn = openedOn.isEmpty ? result.machineID : openedOn
+        let effectiveActiveID = (model.isHubTarget || openedOn.isEmpty)
+            ? result.machineID
+            : workspace.snapshot?.activeMachine?.id
         switch NewBotCreateRouting.open(
             tabMounted: tabMounted && BotsScreenLocation(workspace.navigator) == tapped,
-            activeMachineID: workspace.snapshot?.activeMachine?.id,
-            openedOnMachineID: openedOn,
+            activeMachineID: effectiveActiveID,
+            openedOnMachineID: effectiveOpenedOn,
             resultMachineID: result.machineID,
             botID: result.botID,
             sessionThreadID: result.sessionThreadID

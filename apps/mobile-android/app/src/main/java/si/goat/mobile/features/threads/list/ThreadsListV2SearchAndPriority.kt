@@ -277,6 +277,27 @@ internal fun formatLaunchGroupLabel(
     return parts.joinToString(" · ")
 }
 
+private fun collectFoldedDescendants(
+    rootId: String,
+    childrenByParentId: Map<String, List<ThreadSummary>>,
+): List<ThreadSummary> {
+    val out = ArrayList<ThreadSummary>()
+    val stack = ArrayDeque<String>()
+    val visited = HashSet<String>()
+    visited.add(rootId)
+    stack.addLast(rootId)
+    while (stack.isNotEmpty()) {
+        val current = stack.removeFirst()
+        for (child in childrenByParentId[current].orEmpty()) {
+            if (visited.add(child.id)) {
+                out.add(child)
+                stack.addLast(child.id)
+            }
+        }
+    }
+    return out
+}
+
 internal fun buildMarkAllReadPlan(
     priorityRoots: List<ThreadSummary>,
     childrenByParentId: Map<String, List<ThreadSummary>>,
@@ -291,7 +312,7 @@ internal fun buildMarkAllReadPlan(
             markIds += root.id
             releaseKeys += threadScopeKey(root)
         }
-        for (child in childrenByParentId[root.id].orEmpty()) {
+        for (child in collectFoldedDescendants(root.id, childrenByParentId)) {
             val childMeta = metaMap[child.id]
             if ((childMeta?.canOperate ?: true) && isThreadUnread(child, childMeta)) {
                 markIds += child.id
@@ -322,7 +343,7 @@ internal fun buildClearReadPlan(
                 releaseKeys += key
             }
         }
-        for (child in childrenByParentId[root.id].orEmpty()) {
+        for (child in collectFoldedDescendants(root.id, childrenByParentId)) {
             val childMeta = metaMap[child.id]
             if ((childMeta?.canOperate ?: true) && isThreadUnread(child, childMeta)) {
                 markIds += child.id

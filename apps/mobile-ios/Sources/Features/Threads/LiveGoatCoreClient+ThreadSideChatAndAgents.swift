@@ -30,7 +30,11 @@ extension LiveGoatCoreClient {
             return existing
         }
         let machineName = lock.withLock { pairedMachines[envID]?.displayName } ?? frames.hostLabel(for: envID) ?? envID
-        let parentMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
+        let parentMeta = frames.threadCardMetadata(
+            environmentID: envID,
+            rawThreadID: rawThreadID,
+            remoteMachineNodeID: target.remoteMachineWire?["nodeId"] as? String
+        )
         let projectTitle = parentMeta?.projectID.flatMap { pid in
             frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == pid })?.title
         } ?? ""
@@ -54,10 +58,12 @@ extension LiveGoatCoreClient {
     // MARK: - Kept Item Output (`get_turn_item`)
 
     public func loadKeptItemOutput(threadID: String, itemID: String) async throws -> String {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID, "itemId": itemID])
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        var payload: [String: Any] = ["threadId": route.rawThreadID, "itemId": itemID]
+        if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         let raw = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: route.transportEnvID,
             method: "get_turn_item",
             paramsJSON: params,
             clientRequestID: UUID().uuidString
@@ -82,28 +88,40 @@ extension LiveGoatCoreClient {
     // MARK: - Thread Agents & Background Work
 
     public func canStopThreadAgents(environmentID: String) async throws -> Bool {
-        let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
-        guard (try? requireAttachedSocket(for: envID)) != nil else { return false }
-        return frames.botSettings.snapshot(for: envID).canOperate(connected: true)
+        let panel = try resolvePanelTransport(for: environmentID.isEmpty ? nil : environmentID)
+        guard (try? requireAttachedSocket(for: panel.transportEnvironmentID)) != nil else { return false }
+        return frames.botSettings.snapshot(for: panel.transportEnvironmentID).canOperate(connected: true)
     }
 
     public func stopThreadAgent(environmentID: String, target: AgentStopTarget) async throws {
-        let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
-        let (rawThreadID, subagentID): (String, String) = switch target {
+        let (scopedOrRawThreadID, subagentID): (String, String) = switch target {
         case .workflow(let threadID, let subID), .agent(let threadID, let subID):
-            (HostScopedThreadID.rawThreadID(from: threadID), subID)
+            (threadID, subID)
         }
-        let targets = frames.botSettings.runtimeStore.stopAgentTargets(
-            environmentID: envID,
-            parentRawThreadID: rawThreadID,
+        let route = try resolveDevSurfaceThreadRoute(
+            scopedOrRawThreadID: scopedOrRawThreadID,
+            explicitEnvironmentID: environmentID.isEmpty ? nil : environmentID
+        )
+        let logicalTargets = frames.botSettings.runtimeStore.stopAgentTargets(
+            environmentID: route.logicalEnvID,
+            parentRawThreadID: route.rawThreadID,
             subagentID: subagentID
         )
+        let targets = (logicalTargets.isEmpty && route.logicalEnvID != route.transportEnvID)
+            ? frames.botSettings.runtimeStore.stopAgentTargets(
+                environmentID: route.transportEnvID,
+                parentRawThreadID: route.rawThreadID,
+                subagentID: subagentID
+            )
+            : logicalTargets
         guard !targets.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "That agent is no longer running.")
         }
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID, "targets": targets])
+        var payload: [String: Any] = ["threadId": route.rawThreadID, "targets": targets]
+        if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: route.transportEnvID,
             method: "stop_agents",
             paramsJSON: params,
             clientRequestID: UUID().uuidString

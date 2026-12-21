@@ -64,6 +64,7 @@ import si.goat.mobile.features.prs.data.RustWave2PrStoreAdapter
 import si.goat.mobile.features.prs.data.ThreadPullRequestLink
 import si.goat.mobile.features.prs.data.ThreadPullRequestLinkSource
 import si.goat.mobile.features.prs.data.ThreadPullRequestSnapshot
+import si.goat.mobile.features.prs.list.PullRequestEnvironmentFallbackResolver
 
 /**
  * Live 34-method [PullRequestCoreCalls] implementation over canonical GOAT 2 `pull_request_*` and
@@ -167,16 +168,43 @@ internal class LivePullRequestCoreCalls(
     private suspend fun unitRpc(environmentId: String, method: String, params: JSONObject): CoreValueResult<Unit> =
         rpc(environmentId, method, params) { Unit }
 
+    private fun resolveEffectivePrRef(ref: PullRequestRef): PullRequestRef {
+        val online = runtime.isConnected(ref.environmentId)
+        val hasCwd = projectCwdOrNull(ref.environmentId, ref.projectId) != null
+        if (online && hasCwd) return ref
+        val prEnvs = runtime.workspaceFlow.value.hosts.map { host ->
+            PullRequestEnvironment(
+                id = host.id,
+                name = host.name,
+                connected = (host.isOnline || runtime.isConnected(host.id)) &&
+                    (host.id != ref.environmentId || hasCwd),
+                canWriteSourceControl = true,
+                canOperate = true,
+                canWatch = true,
+                linksThreads = true,
+                reviewGuidesEnabled = false,
+                canManageThreadLinks = false,
+            )
+        }
+        return PullRequestEnvironmentFallbackResolver.resolveFallbackRef(
+            ref = ref,
+            catalog = runtime.newTaskCatalogFlow.value,
+            prEnvironments = prEnvs,
+            treatRequestedAsFailed = !online || !hasCwd,
+        )?.takeIf { projectCwdOrNull(it.environmentId, it.projectId) != null } ?: ref
+    }
+
     private suspend inline fun <T> prRpc(
         ref: PullRequestRef,
         method: String,
         extra: JSONObject.() -> Unit = {},
         parse: (JSONObject) -> T,
     ): CoreValueResult<T> {
-        val cwd = projectCwdOrNull(ref.environmentId, ref.projectId)
+        val effectiveRef = resolveEffectivePrRef(ref)
+        val cwd = projectCwdOrNull(effectiveRef.environmentId, effectiveRef.projectId)
             ?: return CoreValueResult.Failure("Project workspace root is unavailable.", isUnavailable = false)
-        val params = JSONObject().put("cwd", cwd).put("pullRequest", refJson(ref)).apply(extra)
-        return rpc(ref.environmentId, method, params, parse)
+        val params = JSONObject().put("cwd", cwd).put("pullRequest", refJson(effectiveRef)).apply(extra)
+        return rpc(effectiveRef.environmentId, method, params, parse)
     }
 
     private suspend fun prUnitRpc(ref: PullRequestRef, method: String, input: JSONObject? = null, extra: JSONObject.() -> Unit = {}): CoreValueResult<Unit> =
@@ -338,9 +366,10 @@ internal class LivePullRequestCoreCalls(
     }
 
     override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
-        val detailRes = prRpc(ref, "pull_request_get", { put("includeDetail", true) }) { parseDetail(it, ref) }
+        val effectiveRef = resolveEffectivePrRef(ref)
+        val detailRes = prRpc(effectiveRef, "pull_request_get", { put("includeDetail", true) }) { parseDetail(it, effectiveRef) }
         if (detailRes !is CoreValueResult.Success) return detailRes
-        val capsRes = prRpc(ref, "pull_request_capabilities") { it.optJSONObject("pullRequestCapabilities") ?: it }
+        val capsRes = prRpc(effectiveRef, "pull_request_capabilities") { it.optJSONObject("pullRequestCapabilities") ?: it }
         val resolved = if (capsRes is CoreValueResult.Success) applyCapabilitiesPayload(detailRes.value, capsRes.value) else detailRes.value
         prStore.upsertDetailModel(resolved, observedSeq.getAndIncrement())
         return CoreValueResult.Success(resolved)

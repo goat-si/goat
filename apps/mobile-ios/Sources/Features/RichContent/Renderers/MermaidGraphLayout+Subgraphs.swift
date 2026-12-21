@@ -8,7 +8,9 @@ extension MermaidGraphLayoutEngine {
     static let subgraphPaddingBottom: CGFloat = 16
     static let subgraphHeaderBodyGap: CGFloat = 12
     static let subgraphSiblingGap: CGFloat = 32
+    static let portraitSubgraphSiblingGap: CGFloat = 24
     static let subgraphLayerGap: CGFloat = 64
+    static let portraitSubgraphLayerGap: CGFloat = 48
 
     private struct LocalScopeLayout {
         let size: CGSize
@@ -29,7 +31,17 @@ extension MermaidGraphLayoutEngine {
     /// Hierarchical bottom-up compound layout for flowcharts containing `subgraph ... end` clusters.
     /// Groups member nodes inside crisp rounded containers, respects nested subgraphs and per-subgraph
     /// `direction`, prevents any node or sibling subgraph overlap, and routes cross-subgraph edges cleanly.
-    static func layoutGraphWithSubgraphs(_ diagram: ParsedMermaidDiagram) -> MermaidGraphLayout {
+    static func layoutGraphWithSubgraphs(
+        _ diagram: ParsedMermaidDiagram,
+        effectiveDirection: MermaidFlowDirection? = nil,
+        reflowToVertical: Bool = false
+    ) -> MermaidGraphLayout {
+        let rootDirection = effectiveDirection ?? diagram.direction
+        let activeCanvasPadding = reflowToVertical ? portraitCanvasPadding : canvasPadding
+        let activeNodeSiblingGap = reflowToVertical ? portraitSiblingGap : siblingGap
+        let activeClusterSiblingGap = reflowToVertical ? portraitSubgraphSiblingGap : subgraphSiblingGap
+        let activeClusterLayerGap = reflowToVertical ? portraitSubgraphLayerGap : subgraphLayerGap
+        let activeVerticalBaseGap = reflowToVertical ? portraitVerticalLayerGap : baseVerticalLayerGap
         let nodes = Array(diagram.nodes.prefix(MermaidGraphParser.maxFlowNodes))
         let edges = Array(diagram.edges.prefix(MermaidGraphParser.maxFlowEdges))
         let subgraphs = Array(diagram.subgraphs.prefix(MermaidGraphParser.maxSubgraphs))
@@ -38,7 +50,7 @@ extension MermaidGraphLayoutEngine {
             return MermaidGraphLayout(
                 width: 200,
                 height: 88,
-                direction: diagram.direction,
+                direction: rootDirection,
                 nodes: [],
                 edges: [],
                 subgraphs: []
@@ -125,7 +137,10 @@ extension MermaidGraphLayoutEngine {
             subgraph: MermaidSubgraph?,
             inheritedDirection: MermaidFlowDirection
         ) -> LocalScopeLayout {
-            let effectiveDirection = subgraph?.direction ?? inheritedDirection
+            let resolvedSubgraphDirection = subgraph?.direction.map {
+                reflowToVertical ? $0.portraitVerticalReflowed : $0
+            }
+            let effectiveDirection = resolvedSubgraphDirection ?? inheritedDirection
             let scopeID = subgraph?.id
             let childSGs = childrenByParent[scopeID] ?? []
             let directNodes: [MermaidNode] = if let subgraph {
@@ -179,7 +194,12 @@ extension MermaidGraphLayoutEngine {
             let placed = placeScopeItems(
                 items: items,
                 liftedEdges: liftedEdges,
-                direction: effectiveDirection
+                direction: effectiveDirection,
+                reflowToVertical: reflowToVertical,
+                nodeSiblingGap: activeNodeSiblingGap,
+                clusterSiblingGap: activeClusterSiblingGap,
+                clusterLayerGap: activeClusterLayerGap,
+                baseVerticalGap: activeVerticalBaseGap
             )
 
             if scopeID == nil {
@@ -345,7 +365,7 @@ extension MermaidGraphLayoutEngine {
             )
         }
 
-        let rootLayout = layoutScope(subgraph: nil, inheritedDirection: diagram.direction)
+        let rootLayout = layoutScope(subgraph: nil, inheritedDirection: rootDirection)
         var positionedNodes = rootLayout.nodes
         var positionedSubgraphs = rootLayout.subgraphs
 
@@ -363,7 +383,7 @@ extension MermaidGraphLayoutEngine {
             localVisualLayers: rootLayout.localVisualLayers,
             rootVisualLayerByItemKey: rootVisualLayerByItemKey,
             directRootItemKey: { directItemKey(for: $0, inScope: nil) },
-            diagramDirection: diagram.direction,
+            diagramDirection: rootDirection,
             globalBounds: globalBounds
         )
 
@@ -371,8 +391,8 @@ extension MermaidGraphLayoutEngine {
         for item in positionedEdges {
             fullBounds = fullBounds.union(edgeEnvelope(item))
         }
-        let shiftX = fullBounds.isNull ? 0 : (canvasPadding - fullBounds.minX)
-        let shiftY = fullBounds.isNull ? 0 : (canvasPadding - fullBounds.minY)
+        let shiftX = fullBounds.isNull ? 0 : (activeCanvasPadding - fullBounds.minX)
+        let shiftY = fullBounds.isNull ? 0 : (activeCanvasPadding - fullBounds.minY)
 
         if abs(shiftX) > 0.5 || abs(shiftY) > 0.5 {
             for (id, placed) in positionedNodes {
@@ -416,13 +436,13 @@ extension MermaidGraphLayoutEngine {
             )
         }
 
-        let totalWidth = max((fullBounds.isNull ? 160 : fullBounds.width) + canvasPadding * 2, 180)
-        let totalHeight = max((fullBounds.isNull ? 96 : fullBounds.height) + canvasPadding * 2, 108)
+        let totalWidth = max((fullBounds.isNull ? 160 : fullBounds.width) + activeCanvasPadding * 2, 180)
+        let totalHeight = max((fullBounds.isNull ? 96 : fullBounds.height) + activeCanvasPadding * 2, 108)
 
         return MermaidGraphLayout(
             width: ceil(totalWidth),
             height: ceil(totalHeight),
-            direction: diagram.direction,
+            direction: rootDirection,
             nodes: finalNodes,
             edges: finalEdges,
             subgraphs: finalSubgraphs
@@ -441,7 +461,12 @@ extension MermaidGraphLayoutEngine {
     private static func placeScopeItems(
         items: [ScopeItem],
         liftedEdges: [MermaidEdge],
-        direction: MermaidFlowDirection
+        direction: MermaidFlowDirection,
+        reflowToVertical: Bool,
+        nodeSiblingGap: CGFloat,
+        clusterSiblingGap: CGFloat,
+        clusterLayerGap: CGFloat,
+        baseVerticalGap: CGFloat
     ) -> PlacedScopeItems {
         guard !items.isEmpty else {
             return PlacedScopeItems(rects: [:], ranks: [:], lanes: [:], visualLayerByKey: [:])
@@ -461,20 +486,46 @@ extension MermaidGraphLayoutEngine {
             return group
         }
 
-        let layers = reduceLayerCrossings(layers: rawLayers, edges: liftedEdges)
-        let visualLayerByKey = buildLayerIndexMap(layers: layers)
+        var layers = reduceLayerCrossings(layers: rawLayers, edges: liftedEdges)
         let isHorizontal = direction.isHorizontal
         let hasClusters = items.contains(where: \.isCluster)
-        let perpGap = hasClusters ? subgraphSiblingGap : siblingGap
+        if reflowToVertical && !isHorizontal && hasClusters {
+            var incidentKeys: Set<String> = []
+            for edge in liftedEdges {
+                incidentKeys.insert(edge.fromID)
+                incidentKeys.insert(edge.toID)
+            }
+            var stackedLayers: [[MermaidNode]] = []
+            var disconnectedClusters: [MermaidNode] = []
+            for layer in layers {
+                var kept: [MermaidNode] = []
+                for node in layer {
+                    if itemByKey[node.id]?.isCluster == true && !incidentKeys.contains(node.id) {
+                        disconnectedClusters.append(node)
+                    } else {
+                        kept.append(node)
+                    }
+                }
+                if !kept.isEmpty { stackedLayers.append(kept) }
+            }
+            for cluster in disconnectedClusters {
+                stackedLayers.append([cluster])
+            }
+            if !stackedLayers.isEmpty { layers = stackedLayers }
+        }
+
+        let visualLayerByKey = buildLayerIndexMap(layers: layers)
+        let perpGap = hasClusters ? clusterSiblingGap : nodeSiblingGap
 
         var layerGaps = computeLayerGaps(
             layers: layers,
             edges: liftedEdges,
             visualLayerByID: visualLayerByKey,
-            isHorizontal: isHorizontal
+            isHorizontal: isHorizontal,
+            baseVerticalGap: baseVerticalGap
         )
         if hasClusters {
-            layerGaps = layerGaps.map { max($0, subgraphLayerGap) }
+            layerGaps = layerGaps.map { max($0, clusterLayerGap) }
         }
 
         var visualPredecessors: [String: [String]] = [:]

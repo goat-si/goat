@@ -168,7 +168,32 @@ private struct ThreadMarkdownImageGalleryContent: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(images.enumerated()), id: \.offset) { offset, image in
                 if let item = items.first(where: { $0.id == offset }) {
-                    if item.drawsAsFileRow { fileRow(item, image: image) } else { thumbnail(item, image: image) }
+                    if item.kind == .video {
+                        ThreadMarkdownVideoView(
+                            item: item,
+                            image: image,
+                            loader: loader,
+                            workspaceRoot: workspaceRoot,
+                            openFile: openFile,
+                            onOpenFullscreen: {
+                                if let gallery = ThreadMediaItem.viewerGallery(
+                                    selected: image,
+                                    group: group,
+                                    canLoadWorkspace: loader.loadWorkspace != nil
+                                ) {
+                                    presented = ThreadMediaPresentation(items: gallery.items, index: gallery.index)
+                                }
+                            }
+                        )
+                    } else if item.drawsAsFileRow {
+                        fileRow(item, image: image)
+                    } else {
+                        thumbnail(item, image: image)
+                    }
+                } else if ThreadMarkdownStandaloneVideoParser.isVideoExtensionPath(image.source) {
+                    ThreadMarkdownVideoUnavailableCard(
+                        title: ThreadMarkdownVideoLayout.displayTitle(title: image.alt, sourcePath: image.source)
+                    )
                 } else {
                     Text(image.alt.isEmpty ? image.source : image.alt)
                         .font(.subheadline)

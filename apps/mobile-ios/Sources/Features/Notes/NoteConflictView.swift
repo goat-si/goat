@@ -119,7 +119,7 @@ public struct NoteConflictView: View {
                                     )
                             }
                             .buttonStyle(GoatPlainChromeButtonStyle())
-                            .disabled(isResolving || !client.canEditNotes)
+                            .disabled(isResolving || !client.canEditNotes(environmentID: environmentID))
                         }
                     }
                     .padding(GoatTokens.Layout.screenHorizontalPadding)

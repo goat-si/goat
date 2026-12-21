@@ -450,16 +450,29 @@ public struct ThreadsTabView: View {
                     withAnimation(.snappy(duration: 0.2)) {
                         viewModel.toggleLaunchGroup(
                             parentID: group.parentID,
+                            machineID: group.machineID,
                             isExpanded: group.expanded,
                             onRoute: group.onRoute,
-                            selectedThreadID: workspace.selectedThreadID
+                            selectedThreadID: workspace.selectedThreadID,
+                            loadedCount: group.loadedCount,
+                            summaryCount: group.summary.count,
+                            client: workspace.client
                         )
                     }
                 }
             )
-        case .launchMore(let parentID, let depth, let hidden):
+        case .launchMore(let parentID, let machineID, let depth, let hidden, let loadedCount):
             ThreadLaunchMoreRowView(hidden: hidden, depth: depth) {
-                viewModel.showMoreLaunchChildren(parentID: parentID)
+                viewModel.showMoreLaunchChildren(
+                    parentID: parentID,
+                    machineID: machineID,
+                    loadedCount: loadedCount,
+                    client: workspace.client
+                )
+            }
+        case .launchStatus(let parentID, let machineID, let depth, let state):
+            ThreadLaunchGroupStatusRowView(depth: depth, state: state) {
+                viewModel.loadLaunchPage(parentID: parentID, machineID: machineID, client: workspace.client)
             }
         }
     }
@@ -633,6 +646,11 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
             .onChange(of: layout.launchRevealParentIDs, initial: true) { _, ids in
                 if !ids.isEmpty { viewModel.revealLaunchGroups(ids) }
+            }
+            .onChange(of: viewModel.launchGroupInitialReadKey(active: isTabActive, layout: layout), initial: true) { _, key in
+                if !key.isEmpty && key != "inactive" {
+                    viewModel.triggerPendingLaunchGroupInitialReads(visible: isTabActive, layout: layout, client: workspace.client)
+                }
             }
             .onChange(of: workspace.selectedThreadID) { _, selectedID in
                 viewModel.noteSelectedThread(selectedID)

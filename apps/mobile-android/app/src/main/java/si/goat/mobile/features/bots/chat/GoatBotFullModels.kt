@@ -411,7 +411,13 @@ data class GoatBotFullSnapshot(
     val activeWork: List<GoatBotActiveWorkItem> = emptyList(),
     /** Bot instructions / purpose summary shown on Bot Home sheet (`Beta 15`). */
     val botPurpose: String? = null,
-)
+    /** Dedicated task id when inspecting a specific task/work thread; null in Main and Member Bot Chat (D3). */
+    val taskId: String? = null,
+) {
+    /** True strictly when viewing a dedicated task/work thread; Main and Member Bot Chat use D3 Clean View. */
+    val showsTaskSteps: Boolean
+        get() = isTaskView || !taskId.isNullOrBlank()
+}
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */
 enum class GoatBotAvailability {

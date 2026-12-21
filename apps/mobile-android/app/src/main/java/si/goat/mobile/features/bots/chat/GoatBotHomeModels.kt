@@ -495,13 +495,14 @@ data class GoatBotTranscriptState(
     val closedApprovalIds: Set<String> = emptySet(), val settledProposals: Map<String, GoatBotProposalStatus> = emptyMap(),
     val savingProposalIds: Set<String> = emptySet(), val proposalNowMillis: Long = 0L,
     val activityPlacement: GoatBotActivityPlacement = GoatBotActivityPlacement.EMPTY,
+    val showsTaskSteps: Boolean = false,
 ) {
     val hasAnyRows: Boolean get() = settledRows.isNotEmpty() || hasStreaming
     internal fun toEntryBodyState(botName: String): GoatBotFullUiState = GoatBotFullUiState(
         loadState = GoatBotLoadState.Loaded(
             GoatBotFullSnapshot(
                 botName = botName, machineName = "", isOnline = canAnswer, entries = emptyList(),
-                routines = emptyList(), isMember = isMember, avatar = avatar,
+                routines = emptyList(), isMember = isMember, isTaskView = showsTaskSteps, avatar = avatar,
                 avatarColor = avatarColor, avatarImageUrl = avatarImageUrl, avatarCrop = avatarCrop,
                 botId = botId, environmentId = environmentId, activeThreadId = activeThreadId,
             ),
@@ -517,18 +518,20 @@ internal fun GoatBotFullUiState.extractStreamingEntry(): GoatBotEntry.Bot? =
 
 internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
     val snap = snapshot
+    val showsTaskSteps = snap?.showsTaskSteps == true
     val streaming = extractStreamingEntry()
     val rawSettled = if (streaming != null) rows.dropLast(1) else rows
     val placement = computeGoatBotActivityPlacement(
         entries = snap?.entries.orEmpty(),
         activeRunRunning = !snap?.activeRunId.isNullOrBlank(),
+        taskId = snap?.taskId,
+        isTaskView = snap?.isTaskView == true,
     )
-    val settled = if (placement.foldedWorkLogIds.isEmpty()) {
-        rawSettled
-    } else {
-        rawSettled.filterNot { row ->
-            row is GoatBotChatRow.Item && row.entry.id in placement.foldedWorkLogIds
-        }
+    val settled = rawSettled.filterNot { row ->
+        row is GoatBotChatRow.Item && (
+            row.entry.id in placement.foldedWorkLogIds ||
+                (!showsTaskSteps && row.entry is GoatBotEntry.WorkLog)
+            )
     }
     return GoatBotTranscriptState(
         settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id,
@@ -541,6 +544,7 @@ internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
         closedApprovalIds = closedApprovalIds, settledProposals = settledProposals,
         savingProposalIds = savingProposalIds, proposalNowMillis = proposalBoundaryNowMillis(settled, nowMillis),
         activityPlacement = placement,
+        showsTaskSteps = showsTaskSteps,
     )
 }
 
@@ -565,9 +569,10 @@ internal fun renderGoatBotUiState(
     reusableRows: List<GoatBotChatRow>? = null,
 ): GoatBotFullUiState {
     val snap = (state.loadState as? GoatBotLoadState.Loaded)?.snapshot
+    val visibleEntries = GoatBotCleanView.filterEntries(snap)
     val sorted = GoatBotRoutineFormat.sort(snap?.routines.orEmpty())
     val findMatches = if (state.findOpen && state.findQuery.isNotBlank()) {
-        GoatBotFindMatches.matchingEntryIds(snap?.entries.orEmpty(), state.findQuery)
+        GoatBotFindMatches.matchingEntryIds(visibleEntries, state.findQuery)
     } else {
         emptyList()
     }
@@ -581,7 +586,7 @@ internal fun renderGoatBotUiState(
     val chatReady = snap?.isOnline == true &&
         snap.refusedBy == null &&
         snap.availability == GoatBotAvailability.READY
-    val nextRows = reusableRows ?: GoatBotTimeline.build(snap?.entries.orEmpty(), zone, now, locale)
+    val nextRows = reusableRows ?: GoatBotTimeline.build(visibleEntries, zone, now, locale)
     return state.copy(
         rows = nextRows,
         nowMillis = now,

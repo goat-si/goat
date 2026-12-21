@@ -1113,32 +1113,35 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
                     JSONObject().put("path", "notes.md").put("content", "Backup body").put("bytes", 11L),
                 ).toString()
                 "memory_remove_file" -> true to JSONObject().put("memoryRemove", JSONObject().put("removed", true)).toString()
-                "workspace_list_entries" -> true to JSONObject().put(
-                    "workspaceListing",
-                    JSONObject().put(
-                        "entries",
-                        JSONArray().put(JSONObject().put("path", "todo.md").put("kind", "file")),
-                    ).put("truncated", false),
-                ).toString()
-                "workspace_read_file" -> true to JSONObject().put(
-                    "workspaceFile",
-                    JSONObject().put("relativePath", "todo.md").put("contents", "Ship TF4-C").put("byteLength", 10L).put("version", "v1"),
-                ).toString()
-                "workspace_write_file" -> true to JSONObject().put(
-                    "workspaceFileWritten",
-                    JSONObject().put("relativePath", "todo.md").put("version", "v2"),
-                ).toString()
-                "workspace_asset_url" -> true to JSONObject().put(
-                    "assetUrl",
-                    JSONObject().put("url", "/api/assets/tok-1"),
-                ).toString()
-                "get_machine_new_thread_options" -> true to JSONObject().put(
-                    "machineNewThreadOptions",
-                    JSONObject().put(
+                "notes.list" -> true to JSONObject()
+                    .put(
+                        "notes",
+                        JSONArray().put(JSONObject().put("path", "todo.md").put("title", "todo").put("status", "idea").put("revision", "v1").put("updatedAt", "2026-12-21T00:00:00Z")),
+                    )
+                    .put("folders", JSONArray())
+                    .put("truncated", false)
+                    .toString()
+                "notes.read" -> true to JSONObject()
+                    .put("path", "todo.md")
+                    .put("body", "Ship TF4-C")
+                    .put("size", 10)
+                    .put("revision", "v1")
+                    .put("updatedAt", "2026-12-21T00:00:00Z")
+                    .toString()
+                "notes.write" -> true to JSONObject()
+                    .put("path", "todo.md")
+                    .put("revision", "v2")
+                    .put("body", "Ship TF4-C")
+                    .toString()
+                "assets.createUrl" -> true to JSONObject()
+                    .put("relativeUrl", "/api/assets/tok-1")
+                    .toString()
+                "notes.workTargetProjects" -> true to JSONObject()
+                    .put(
                         "projects",
-                        JSONArray().put(JSONObject().put("title", "goat").put("workspaceRoot", "/repo/goat")),
-                    ),
-                ).toString()
+                        JSONArray().put(JSONObject().put("title", "goat").put("path", "/repo/goat")),
+                    )
+                    .toString()
                 "list_scheduled_tasks" -> true to JSONObject().put(
                     "scheduledTasks",
                     JSONArray().put(JSONObject().put("id", "st-1").put("title", "Daily").put("prompt", "Check").put("enabled", true)),
@@ -1227,13 +1230,9 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
                             .put("headSha", "abc1234"),
                     )
                     .toString()
-                "workspace_asset_url" -> true to JSONObject()
-                    .put(
-                        "assetUrl",
-                        JSONObject()
-                            .put("relativeUrl", "/api/assets/real-wire-tok")
-                            .put("expiresAt", 1_750_000_900_000L),
-                    )
+                "assets.createUrl" -> true to JSONObject()
+                    .put("relativeUrl", "/api/assets/real-wire-tok")
+                    .put("expiresAt", 1_750_000_900_000L)
                     .toString()
                 "fleet_update_check" -> true to JSONObject()
                     .put(

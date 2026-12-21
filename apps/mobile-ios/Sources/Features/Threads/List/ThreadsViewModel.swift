@@ -114,6 +114,16 @@ public final class ThreadsViewModel {
     public private(set) var routeCollapsedLaunchGroupsBySelection: [String: Set<String>] = [:]
     /// Host `launch_pages/2` (`crossMachineLaunchChildren`) / `launch_pages/1` per-launcher targets.
     public internal(set) var launchPages: [String: ThreadLaunchPageTarget] = [:]
+    /// Lazily fetched child threads per expanded parent ID (depth 1, 2, 3+ local or remote peer).
+    public internal(set) var fetchedLaunchChildrenByParentID: [String: [ThreadSummary]] = [:]
+    public internal(set) var fetchedLaunchChildrenRevision: UInt64 = 0
+    /// Parent IDs currently fetching unloaded children from host/peer.
+    public internal(set) var loadingLaunchGroupParentIDs: Set<String> = []
+    /// Parent IDs whose latest child fetch failed and offers retry.
+    public internal(set) var failedLaunchGroupParentIDs: Set<String> = []
+    @ObservationIgnored internal var launchPageFetchTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored internal var launchPageFetchGenerationByParentID: [String: UInt64] = [:]
+    @ObservationIgnored internal var initialEmptyHydrationRevisionByParentID: [String: UInt64] = [:]
     /// Explicit per-launcher `shell_launcher_counts` rollups (when provided by host/FFI cache).
     public internal(set) var explicitLauncherRollups: [String: ThreadLauncherCountRollup] = [:]
     /// Derived per-launcher rollups computed during lazy child materialization from `workspaceThreads`.
@@ -201,6 +211,8 @@ public final class ThreadsViewModel {
         let routeCollapsed: Set<String>
         let launchPages: [String: ThreadLaunchPageTarget]
         let launcherRollups: [String: ThreadLauncherCountRollup]
+        let loadingLaunchGroupParentIDs: Set<String>
+        let failedLaunchGroupParentIDs: Set<String>
         let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
         let clockTick: UInt64
         let searchMinuteBucket: Int64?
@@ -378,6 +390,8 @@ public final class ThreadsViewModel {
             routeCollapsed: routeCollapsed,
             launchPages: launchPages,
             launcherRollups: resolvedRollups,
+            loadingLaunchGroupParentIDs: loadingLaunchGroupParentIDs,
+            failedLaunchGroupParentIDs: failedLaunchGroupParentIDs,
             projectRepositoryCatalog: projectRepositoryCatalog,
             clockTick: clockTick,
             searchMinuteBucket: searchBucket
@@ -407,6 +421,8 @@ public final class ThreadsViewModel {
         input.routeCollapsedLaunchGroups = routeCollapsed
         input.launchPages = launchPages
         input.launcherRollups = resolvedRollups
+        input.loadingLaunchGroupParentIDs = loadingLaunchGroupParentIDs
+        input.failedLaunchGroupParentIDs = failedLaunchGroupParentIDs
         input.projectRepositoryCatalog = projectRepositoryCatalog
         input.now = currentNow
         let built = ThreadListPartition.build(input)
@@ -671,6 +687,7 @@ public final class ThreadsViewModel {
             guard let envID = HostScopedThreadID.environmentID(from: key) else { return true }
             return validMachineIDs.contains(envID)
         }
+        pruneLaunchPageState(validMachineIDs: validMachineIDs)
     }
 
     public func loadLifecycle(threads: [ThreadSummary], client: any GoatCoreClientProtocol) async {

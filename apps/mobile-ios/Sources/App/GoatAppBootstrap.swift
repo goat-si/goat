@@ -62,17 +62,18 @@ public actor BootstrapCutoverGate {
     private final class GateStateBox: @unchecked Sendable {
         private let lock = NSLock()
         private var state: CutoverMigrationState = .pending
+        private var firstFrameReady: Bool = false
 
-        var current: CutoverMigrationState {
-            lock.withLock { state }
-        }
-
-        func set(_ next: CutoverMigrationState) {
-            lock.withLock { state = next }
-        }
+        var current: CutoverMigrationState { lock.withLock { state } }
+        func set(_ next: CutoverMigrationState) { lock.withLock { state = next } }
+        var isFirstFrameReady: Bool { lock.withLock { firstFrameReady } }
+        func markFirstFrameReady() { lock.withLock { firstFrameReady = true } }
     }
 
     public nonisolated let migrator: LegacyExpoSecureStoreMigrator
+    /// Canonical hot-shell store owned by `GoatAppBootstrap` so `GoatAppRootView` / `WorkspaceViewModel`
+    /// always read the exact same file URL written by `LiveGoatCoreClient` (`B18-PERF-01`).
+    public nonisolated let hotShellStore: NativeHotShellSnapshotStore?
     private nonisolated let stateBox = GateStateBox()
     private var state: CutoverMigrationState = .pending
     private var uiState: KeychainCutoverMigrationState = .idle
@@ -82,9 +83,11 @@ public actor BootstrapCutoverGate {
 
     public init(
         migrator: LegacyExpoSecureStoreMigrator,
+        hotShellStore: NativeHotShellSnapshotStore? = nil,
         onCompleted: (@Sendable (CutoverMigrationState) async -> Void)? = nil
     ) {
         self.migrator = migrator
+        self.hotShellStore = hotShellStore
         self.onCompleted = onCompleted
     }
 
@@ -95,18 +98,11 @@ public actor BootstrapCutoverGate {
         stateBox.current
     }
 
-    /// Whether the cutover gate has reached a completed terminal state (`.completed` or `.noLegacyData`).
-    public nonisolated var allowsClientStartupSync: Bool {
-        stateBox.current.allowsClientStartup
-    }
-
-    public func currentState() -> CutoverMigrationState {
-        state
-    }
-
-    public func currentUIState() -> KeychainCutoverMigrationState {
-        uiState
-    }
+    public nonisolated var allowsClientStartupSync: Bool { stateBox.current.allowsClientStartup }
+    public nonisolated var isFirstFrameReadySync: Bool { stateBox.isFirstFrameReady }
+    public nonisolated func markFirstFrameReady() { stateBox.markFirstFrameReady() }
+    public func currentState() -> CutoverMigrationState { state }
+    public func currentUIState() -> KeychainCutoverMigrationState { uiState }
 
     private func commitMigrationResult(
         mapped: CutoverMigrationState,
@@ -240,6 +236,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
 
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate
+    public let hotShellStore: NativeHotShellSnapshotStore
     public let legacySecureStoreReader: LegacyExpoSecureStoreReader
     public let legacySecureStoreMigrator: LegacyExpoSecureStoreMigrator
     public let cutoverGate: BootstrapCutoverGate
@@ -310,6 +307,11 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     ) {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
+        let canonicalHotShellStore = NativeHotShellSnapshotStore.liveDefault(
+            bundleIdentifier: identity.bundleIdentifier,
+            directoryOverride: cacheDirectoryOverride
+        )
+        self.hotShellStore = canonicalHotShellStore
         self.keychainBackend = keychainBackend
         let catalogProvider = localCatalogMetadataProvider ?? SQLiteHotShellCatalogMetadataProvider()
         self.localCatalogMetadataProvider = catalogProvider
@@ -340,7 +342,11 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         if let postCutoverHook {
             onCompleted = { state in await postCutoverHook(state, reader) }
         }
-        self.cutoverGate = BootstrapCutoverGate(migrator: migrator, onCompleted: onCompleted)
+        self.cutoverGate = BootstrapCutoverGate(
+            migrator: migrator,
+            hotShellStore: canonicalHotShellStore,
+            onCompleted: onCompleted
+        )
         self.suspensionCoordinator = suspensionCoordinator
         self.suspensionDriver = GoatSuspensionDriver(
             target: suspensionCoordinator,
@@ -619,9 +625,6 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     backend: keychainBackend,
                     accessGroup: identity.keychainAccessGroup
                 )
-                let hotShellStore = NativeHotShellSnapshotStore(
-                    fileURL: cacheDir.appendingPathComponent("goat-native-hot-shell.v1.json")
-                )
                 let live = LiveGoatCoreClient(
                     bridge: bridge,
                     identity: identity,
@@ -632,6 +635,10 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     goatBotSelection: { GoatBotDeviceSelection.read(from: UserDefaultsPreferenceStorage()) }
                 )
                 live.botPreferences = { .app }
+                live.applyColdStartBotHydrationTuning(
+                    hasCachedState: live.cachedHotShellSnapshot != nil,
+                    firstFrameReady: cutoverGate.isFirstFrameReadySync
+                )
                 // Register SQLite 0xdead10cc suspension participant BEFORE any shell-store.sqlite
                 // legacy import runs, so background transitions always acquire a background task
                 // and cancel in-flight legacy import readers via Rust's ExternalOpGuard.

@@ -138,6 +138,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     static let maxAlertDedupEntries = 256
     let rpcSession = LiveHostRpcSessionCoordinator()
     let cardCursorStore: LiveCardCursorStore
+    let fleetPages = LiveFleetCardPagesStore()
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -199,12 +200,17 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         lock.withLock { _workspaceDataRevision }
     }
 
+    var cardsRevisionSnapshot: UInt64 {
+        lock.withLock { cardsRevision }
+    }
+
     func bumpWorkspaceDataRevision() {
         lock.withLock { _workspaceDataRevision &+= 1 }
     }
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onPushCapabilityAdvertised: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
+    var onFleetPageOneShotCompleted: (@Sendable (_ environmentID: String, _ socketID: String, _ subID: String) -> Void)?
     var onInboundActivity: (@Sendable (_ environmentID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
     /// Coalesced burst workspace change callback for high-frequency `card_changed`/`cards_changed`/`card_removed`
@@ -295,11 +301,6 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         lock.withLock { threadRequestTargetsByID[requestID] }
     }
 
-    func threadCardMetadata(environmentID: String, rawThreadID: String) -> LiveThreadCardMetadata? {
-        let scoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
-        return lock.withLock { cardsByEnv[environmentID]?[scoped]?.metadata }
-    }
-
     func liveCardMetadataByRawID(environmentID: String) -> [String: LiveThreadCardMetadata] {
         lock.withLock {
             var out: [String: LiveThreadCardMetadata] = [:]
@@ -316,7 +317,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     /// Deterministic card precedence for relayed-vs-direct & multi-hub deduplication:
     /// direct paired host ALWAYS beats relayed copy; among relayed copies prefer higher appliedSeq,
     /// then newer updatedMs, then lexicographically smallest transport environment ID.
-    private static func shouldPreferCard(_ lhs: CardEntry, over rhs: CardEntry) -> Bool {
+    static func shouldPreferCard(_ lhs: CardEntry, over rhs: CardEntry) -> Bool {
         if lhs.isDirect != rhs.isDirect { return lhs.isDirect }
         if lhs.appliedSeq != rhs.appliedSeq { return lhs.appliedSeq > rhs.appliedSeq }
         if lhs.updatedMs != rhs.updatedMs { return lhs.updatedMs > rhs.updatedMs }
@@ -758,6 +759,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
         rpcSession.clearEnvironment(environmentID)
         cardCursorStore.clear(environmentID: environmentID)
+        fleetPages.clearEnvironment(environmentID)
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)

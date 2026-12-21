@@ -8,9 +8,11 @@ public final class NewBotSheetModel: Identifiable {
     public struct MachineChoice: Identifiable, Equatable, Sendable {
         public let id: String
         public let name: String
-        public init(id: String, name: String) {
+        public let isHub: Bool
+        public init(id: String, name: String, isHub: Bool = false) {
             self.id = id
             self.name = name
+            self.isHub = isHub
         }
     }
 
@@ -19,6 +21,8 @@ public final class NewBotSheetModel: Identifiable {
     public var machineID: String
     public var machineName: String
     public var onlineMachines: [MachineChoice]
+    /// Resolved #6860 Auto-Hub target state (`nil` for standalone legacy callers).
+    public var hubTarget: BotHubCreationTarget?
     public var name: String
     public var purpose: String
     public var shapeIndex: Int
@@ -41,13 +45,15 @@ public final class NewBotSheetModel: Identifiable {
         takenNames: [String],
         seed: String = "new-bot",
         moreOpen: Bool = false,
-        canCreate: Bool = true
+        canCreate: Bool = true,
+        hubTarget: BotHubCreationTarget? = nil
     ) {
-        self.id = openedOnMachineID
+        self.id = openedOnMachineID.isEmpty ? "hub-target-sheet" : openedOnMachineID
         self.openedOnMachineID = openedOnMachineID
         self.machineID = openedOnMachineID
         self.machineName = machineName
         self.onlineMachines = onlineMachines
+        self.hubTarget = hubTarget
         self.name = NewBotNaming.generatedName(taken: takenNames)
         self.purpose = ""
         let face = BotFaceContractBridge.deriveBotFace(botID: seed)
@@ -55,6 +61,24 @@ public final class NewBotSheetModel: Identifiable {
         self.colorHex = face.colorHex
         self.moreOpen = moreOpen
         self.canCreate = canCreate
+    }
+
+    public var isHubTarget: Bool {
+        if let choice = onlineMachines.first(where: { $0.id == machineID }) {
+            return choice.isHub
+        }
+        return hubTarget?.isHubTarget == true && !machineID.isEmpty
+    }
+
+    /// RN #6860 Auto-Hub block message when no valid target is selected (`waiting` / `offline` / `unpaired`).
+    public var hubBlockNotice: String? {
+        guard machineID.isEmpty, let hubTarget else { return nil }
+        return hubTarget.blockNotice()
+    }
+
+    public func localizedHubBlockNotice(locale: Locale) -> String? {
+        guard machineID.isEmpty, let hubTarget else { return nil }
+        return hubTarget.blockNotice(locale: locale)
     }
 
     public var trimmedName: String {
@@ -69,6 +93,10 @@ public final class NewBotSheetModel: Identifiable {
         onlineMachines.count >= 2 && !busy
     }
 
+    public var canChooseAlternateMachineWhenBlocked: Bool {
+        hubBlockNotice != nil && !onlineMachines.isEmpty && !busy
+    }
+
     public var unavailableReason: String? {
         guard !machineID.isEmpty else { return nil }
         if onlineMachines.contains(where: { $0.id == machineID }) { return nil }
@@ -77,6 +105,7 @@ public final class NewBotSheetModel: Identifiable {
     }
 
     public var noTargetNotice: String? {
+        if let hubBlockNotice { return hubBlockNotice }
         guard machineID.isEmpty else { return nil }
         let label = machineName.isEmpty ? "this computer" : machineName
         return "Bots on " + label + " are created from a computer, or pair this phone with it."

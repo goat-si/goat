@@ -1,10 +1,16 @@
 import SwiftUI
 
-/// Bot Home routines and approvals. Scrolling and the run confirmation live on this view.
+/// Bot Home routines, approvals, and files. Scrolling and the run confirmation live on this view.
 /// GoatBotRoutinesContent is the static body rendered under ImageRenderer.
 public struct GoatBotRoutinesAndApprovalsView: View {
+    private enum HomeTab: String, CaseIterable {
+        case home
+        case files
+    }
+
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @State private var selectedTab: HomeTab = .home
     let viewModel: GoatBotFullViewModel
     public init(viewModel: GoatBotFullViewModel) {
         self.viewModel = viewModel
@@ -16,7 +22,16 @@ public struct GoatBotRoutinesAndApprovalsView: View {
 
     public var body: some View {
         ScrollView {
-            GoatBotRoutinesContent(viewModel: viewModel)
+            VStack(alignment: .leading, spacing: 0) {
+                homeTabSwitcher
+                switch selectedTab {
+                case .home:
+                    GoatBotRoutinesContent(viewModel: viewModel)
+                case .files:
+                    GoatBotHomeFilesView(viewModel: viewModel)
+                        .padding(.bottom, GoatTokens.Layout.screenHorizontalPadding)
+                }
+            }
         }
         .background(palette.screen.color.ignoresSafeArea())
         .scrollContentBackground(.hidden)
@@ -34,11 +49,73 @@ public struct GoatBotRoutinesAndApprovalsView: View {
             onDismiss: { viewModel.cancelDeleteRoutine() },
             onConfirm: { confirmation in Task { await viewModel.confirmDeleteRoutine(confirmation) } }
         )
+        .sheet(
+            item: Binding(
+                get: { viewModel.presentedBotFilePreview },
+                set: { if $0 == nil { viewModel.dismissBotFilePreview() } }
+            )
+        ) { previewState in
+            GoatBotFilePreviewSheet(
+                state: previewState,
+                onClose: { viewModel.dismissBotFilePreview() },
+                onRetry: { Task { await viewModel.openBotFilePreview(previewState.file) } },
+                onOpenArtifactViewer: previewState.file.artifactID != nil
+                    ? { viewModel.openBotFileInArtifactViewer(previewState.file) }
+                    : nil
+            )
+            .environment(\.goatPalette, palette)
+        }
         .task {
             if viewModel.homePhase == .idle {
                 viewModel.reloadHome()
             }
         }
+        .task(id: filesLoadTaskID) {
+            // P1-3: keyed on tab + bot + connectivity so switching bots or reconnecting while on Files always loads.
+            if selectedTab == .files {
+                await viewModel.loadBotFiles()
+            }
+        }
+    }
+
+    private var filesLoadTaskID: String {
+        "\(selectedTab.rawValue)|\(viewModel.bot?.id ?? "")|\(viewModel.bot?.isConnected == true)"
+    }
+
+    private var homeTabSwitcher: some View {
+        let isKorean = GoatBotHomeL10n.isKorean(effectiveLocale)
+        return HStack(spacing: 6) {
+            tabPill(tab: .home, label: isKorean ? "홈" : "Home", symbol: "house")
+            tabPill(tab: .files, label: isKorean ? "파일" : "Files", symbol: "folder")
+        }
+        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+
+    private func tabPill(tab: HomeTab, label: String, symbol: String) -> some View {
+        let isSelected = selectedTab == tab
+        return Button {
+            selectedTab = tab
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .accessibilityHidden(true)
+                Text(label)
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+            }
+            .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .background(isSelected ? palette.primary.color : palette.groupedCard.color, in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(
+                    isSelected ? Color.clear : palette.border.color,
+                    lineWidth: GoatTokens.Layout.hairlineWidth
+                )
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 

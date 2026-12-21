@@ -11,6 +11,7 @@ struct GoatBotStepsMarkView: View {
     let mark: GoatBotActivityMark
     let isOpen: Bool
     let onToggle: (String) -> Void
+    var onWillToggleDisclosure: (() -> Void)? = nil
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -36,7 +37,12 @@ struct GoatBotStepsMarkView: View {
         VStack(alignment: .leading, spacing: 4) {
             if expandable {
                 Button {
-                    withAnimation(.snappy(duration: 0.18)) {
+                    onWillToggleDisclosure?()
+                    // Perform the disclosure layout change in a single non-animated pass inside LazyVStack
+                    // so collapsing tall step stretches never triggers iOS 18/26 blank-viewport culling.
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
                         onToggle(line.key)
                     }
                 } label: {
@@ -149,6 +155,7 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
     let text: String
     let isStreaming: Bool
     let surfaceFill: Color
+    var onWillToggleDisclosure: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
     @State private var expandedRowID: String?
 
@@ -181,7 +188,10 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
                 }
             if collapsible {
                 Button {
-                    withAnimation(.snappy(duration: 0.18)) {
+                    onWillToggleDisclosure?()
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
                         expandedRowID = isExpanded ? nil : rowID
                     }
                 } label: {

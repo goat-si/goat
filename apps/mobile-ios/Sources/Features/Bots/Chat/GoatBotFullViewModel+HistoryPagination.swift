@@ -259,6 +259,8 @@ extension GoatBotFullViewModel {
             approvalErrors = approvalErrors.filter { open.contains($0.key) }
         case .questions(let list):
             applyQuestions(list)
+        case .proposals(let list):
+            applyProposals(list)
         case .liveStatus(let phase):
             liveStatus = phase
         case .turnRunning(let running):

@@ -291,31 +291,37 @@ public enum ThreadHeaderLogic {
     public static func threadActionEntries(
         snapshot: ThreadChromeSnapshot,
         layout: ThreadHeaderLayout,
-        available: Set<ThreadChromeActionKind>
+        available: Set<ThreadChromeActionKind>,
+        locale: Locale = Locale(identifier: "en")
     ) -> [ThreadMenuEntry] {
+        let isKo = GoatL10n.isKoreanLocale(locale)
         var entries: [ThreadMenuEntry] = []
         func add(_ kind: ThreadChromeActionKind, _ entry: ThreadMenuEntry) {
             if available.contains(kind) { entries.append(entry) }
         }
         if !snapshot.isDraft, let board = snapshot.board {
             add(.openBoard, ThreadMenuEntry(
-                id: "board", title: "Board",
-                subtitle: boardMenuSubtitle(needsYou: board.needsYou, active: board.active),
+                id: "board", title: isKo ? "보드" : "Board",
+                subtitle: boardMenuSubtitle(needsYou: board.needsYou, active: board.active, locale: locale),
                 action: .openBoard
             ))
         }
         if !snapshot.isDraft {
-            add(.copyThread, ThreadMenuEntry(id: "copy-thread", title: "Copy thread", action: .copyThread))
-            add(.findInThread, ThreadMenuEntry(id: "find-in-thread", title: "Find in thread", action: .findInThread))
+            add(.copyThread, ThreadMenuEntry(
+                id: "copy-thread", title: isKo ? "스레드 복사" : "Copy thread", action: .copyThread
+            ))
+            add(.findInThread, ThreadMenuEntry(
+                id: "find-in-thread", title: isKo ? "스레드에서 찾기" : "Find in thread", action: .findInThread
+            ))
             add(.revertCheckpoint, ThreadMenuEntry(
                 id: "revert-checkpoint",
-                title: "Revert to checkpoint…",
+                title: isKo ? "체크포인트로 되돌리기…" : "Revert to checkpoint…",
                 symbol: "clock.arrow.circlepath",
                 action: .revertCheckpoint
             ))
             add(.undoCheckpointRevert, ThreadMenuEntry(
                 id: "undo-checkpoint-revert",
-                title: "Undo last revert",
+                title: isKo ? "마지막 되돌리기 취소" : "Undo last revert",
                 symbol: "arrow.uturn.backward",
                 action: .undoCheckpointRevert
             ))
@@ -323,7 +329,8 @@ public enum ThreadHeaderLogic {
         if layout.oneTapTerminal && snapshot.canOperateTerminal {
             for script in snapshot.projectScripts {
                 add(.runProjectScript, ThreadMenuEntry(
-                    id: "project-script:\(script.id)", title: "Run \(script.label)",
+                    id: "project-script:\(script.id)",
+                    title: isKo ? "\(script.label) 실행" : "Run \(script.label)",
                     action: .runProjectScript(id: script.id)
                 ))
             }
@@ -331,30 +338,44 @@ public enum ThreadHeaderLogic {
         switch snapshot.sideChat {
         case .mainThread(let canOpen):
             if canOpen {
-                add(.openSideChat, ThreadMenuEntry(id: "side-chat-open", title: "Open side chat", action: .openSideChat))
+                add(.openSideChat, ThreadMenuEntry(
+                    id: "side-chat-open", title: isKo ? "사이드 채팅 열기" : "Open side chat", action: .openSideChat
+                ))
             }
         case .sideChat(let hasParent, let canArchive, _):
             if hasParent {
                 add(.backToMainThread, ThreadMenuEntry(
-                    id: "side-chat-back", title: "Back to main thread", action: .backToMainThread
+                    id: "side-chat-back",
+                    title: isKo ? "메인 스레드로 돌아가기" : "Back to main thread",
+                    action: .backToMainThread
                 ))
             }
             if canArchive {
                 add(.archiveSideChat, ThreadMenuEntry(
-                    id: "side-chat-archive", title: "Archive side chat", action: .archiveSideChat
+                    id: "side-chat-archive",
+                    title: isKo ? "사이드 채팅 보관" : "Archive side chat",
+                    action: .archiveSideChat
                 ))
             }
         }
         if !snapshot.isDraft && snapshot.remoteManagementReason == nil {
             if snapshot.canReadComputerUseHistory {
                 add(.openComputerUseHistory, ThreadMenuEntry(
-                    id: "input-history", title: "Computer use history", action: .openComputerUseHistory
+                    id: "input-history",
+                    title: isKo ? "컴퓨터 조작 기록" : "Computer use history",
+                    action: .openComputerUseHistory
                 ))
             }
             if snapshot.followAvailable {
-                add(.followThread, ThreadMenuEntry(id: "bot-follow", title: "Ask a bot to follow…", action: .followThread))
+                add(.followThread, ThreadMenuEntry(
+                    id: "bot-follow",
+                    title: isKo ? "봇에게 팔로우 요청…" : "Ask a bot to follow…",
+                    action: .followThread
+                ))
                 add(.stopFollowing, ThreadMenuEntry(
-                    id: "bot-stop-following", title: "Stop following", action: .stopFollowing
+                    id: "bot-stop-following",
+                    title: isKo ? "팔로우 중지" : "Stop following",
+                    action: .stopFollowing
                 ))
             }
         }
@@ -393,10 +414,19 @@ public enum ThreadHeaderLogic {
     }
 
     /// RN `boardMenuSubtitle` (`threadBoardEntry.ts:54-64`).
-    public static func boardMenuSubtitle(needsYou: Int, active: Int) -> String? {
+    public static func boardMenuSubtitle(
+        needsYou: Int,
+        active: Int,
+        locale: Locale = Locale(identifier: "en")
+    ) -> String? {
+        let isKo = GoatL10n.isKoreanLocale(locale)
         var parts: [String] = []
-        if needsYou > 0 { parts.append(needsYou == 1 ? "1 needs you" : "\(needsYou) need you") }
-        if active > 0 { parts.append("\(active) active") }
+        if needsYou > 0 {
+            parts.append(isKo ? "\(needsYou)건 확인 필요" : (needsYou == 1 ? "1 needs you" : "\(needsYou) need you"))
+        }
+        if active > 0 {
+            parts.append(isKo ? "\(active)개 활성" : "\(active) active")
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -406,9 +436,12 @@ public enum ThreadHeaderLogic {
         snapshot: ThreadChromeSnapshot,
         threadTitle: String,
         threadID: String? = nil,
-        firstPrompt: ThreadUnsentTitle.Prompt? = nil
+        firstPrompt: ThreadUnsentTitle.Prompt? = nil,
+        locale: Locale = Locale(identifier: "en")
     ) -> String {
-        if case .sideChat = snapshot.sideChat { return "Side chat" }
+        if case .sideChat = snapshot.sideChat {
+            return GoatL10n.isKoreanLocale(locale) ? "사이드 채팅" : "Side chat"
+        }
         let trimmed = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         // A thread the host has not titled yet: no title, or its own id where the live client has nothing else.
         let untitled = trimmed.isEmpty || threadID.map { id in

@@ -161,10 +161,11 @@ extension MermaidGraphLayoutEngine {
         layers: [[MermaidNode]],
         edges: [MermaidEdge],
         visualLayerByID: [String: Int],
-        isHorizontal: Bool
+        isHorizontal: Bool,
+        baseVerticalGap: CGFloat = baseVerticalLayerGap
     ) -> [CGFloat] {
         guard layers.count > 1 else { return [] }
-        let baseGap = isHorizontal ? baseHorizontalLayerGap : baseVerticalLayerGap
+        let baseGap = isHorizontal ? baseHorizontalLayerGap : baseVerticalGap
         var gaps = Array(repeating: baseGap, count: layers.count - 1)
 
         for edge in edges {
@@ -188,7 +189,9 @@ extension MermaidGraphLayoutEngine {
         visualLayerByID: [String: Int],
         measuredByID: [String: (size: CGSize, lines: [String])],
         layerGaps: [CGFloat],
-        isHorizontal: Bool
+        isHorizontal: Bool,
+        nodeSiblingGap: CGFloat = siblingGap,
+        padding: CGFloat = canvasPadding
     ) -> [String: MermaidPositionedNode] {
         var visualPredecessors: [String: [String]] = [:]
         for edge in edges {
@@ -215,12 +218,12 @@ extension MermaidGraphLayoutEngine {
                 let s = measuredByID[node.id]?.size ?? CGSize(width: 96, height: 44)
                 return partial + (isHorizontal ? s.height : s.width)
             }
-            return sum + siblingGap * CGFloat(max(0, layer.count - 1))
+            return sum + nodeSiblingGap * CGFloat(max(0, layer.count - 1))
         }
         let maxPerpSpan = perpendicularSpans.max() ?? 44
-        let defaultAxisCenter = canvasPadding + maxPerpSpan / 2
+        let defaultAxisCenter = padding + maxPerpSpan / 2
 
-        var primaryCursor = canvasPadding
+        var primaryCursor = padding
         var positionedByID: [String: MermaidPositionedNode] = [:]
 
         for (layerIdx, layer) in layers.enumerated() {
@@ -247,7 +250,7 @@ extension MermaidGraphLayoutEngine {
             let resolvedCenters = resolveNonOverlappingCenters(
                 desiredCenters: desiredCenters,
                 sizes: perpSizes,
-                gap: siblingGap
+                gap: nodeSiblingGap
             )
 
             for (laneIdx, node) in layer.enumerated() {
