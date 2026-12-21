@@ -124,33 +124,22 @@ class Beta11PairingEnvHardeningTest {
             val c = src[i]
             val next = if (i + 1 < n) src[i + 1] else '\u0000'
             when {
-                c == '/' && next == '/' -> {
-                    i += 2
-                    while (i < n && src[i] != '\n') i++
-                }
+                c == '/' && next == '/' -> { i += 2; while (i < n && src[i] != '\n') i++ }
                 c == '/' && next == '*' -> {
                     i += 2
                     var depth = 1
                     while (i < n && depth > 0) {
-                        if (src[i] == '/' && i + 1 < n && src[i + 1] == '*') {
-                            depth++
-                            i += 2
-                        } else if (src[i] == '*' && i + 1 < n && src[i + 1] == '/') {
-                            depth--
-                            i += 2
-                        } else {
-                            if (src[i] == '\n') out.append('\n')
-                            i++
+                        when {
+                            src[i] == '/' && i + 1 < n && src[i + 1] == '*' -> { depth++; i += 2 }
+                            src[i] == '*' && i + 1 < n && src[i + 1] == '/' -> { depth--; i += 2 }
+                            else -> { if (src[i] == '\n') out.append('\n'); i++ }
                         }
                     }
                 }
                 c == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"' -> {
                     i += 3
                     while (i < n) {
-                        if (src[i] == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"') {
-                            i += 3
-                            break
-                        }
+                        if (src[i] == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"') { i += 3; break }
                         if (src[i] == '\n') out.append('\n')
                         i++
                     }
@@ -159,22 +148,13 @@ class Beta11PairingEnvHardeningTest {
                 c == '"' -> {
                     i++
                     while (i < n && src[i] != '\n') {
-                        if (src[i] == '\\') {
-                            i += 2
-                            continue
-                        }
-                        if (src[i] == '"') {
-                            i++
-                            break
-                        }
+                        if (src[i] == '\\') { i += 2; continue }
+                        if (src[i] == '"') { i++; break }
                         i++
                     }
                     out.append("\"\"")
                 }
-                else -> {
-                    out.append(c)
-                    i++
-                }
+                else -> { out.append(c); i++ }
             }
         }
         return out.toString()
