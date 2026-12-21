@@ -713,6 +713,119 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
         XCTAssertNil(TurnThreadCardsProjector.resolvePendingTarget(localTarget, fromRawJSON: stillOmitted))
     }
 
+    // MARK: - C-Gate R2 Regressions (P1-1..P1-6 + P2s)
+
+    func testCGateR2_P11_RunPrefixGoatCallAndArgumentsArgsUnwrap() throws {
+        let pageJSON = #"""
+        {
+          "type": "page",
+          "threadId": "thr-1",
+          "lines": [
+            {
+              "seq": 1,
+              "type": "item.completed",
+              "runId": "run-r2",
+              "item": {
+                "type": "dynamic_tool",
+                "id": "dt-run-goat-call",
+                "toolName": "Run mcp_goat_goat_call",
+                "status": "completed",
+                "input": { "arguments": { "path": "thread.launch", "args": { "title": "Wrapped Title" } } },
+                "output": { "status": "ok", "value": { "threadId": "thr-wrapped-1", "peerNodeId": "peer-r2", "host": "Build Mini" } }
+              }
+            }
+          ]
+        }
+        """#
+        let feed = try XCTUnwrap(projectFeed(pageJSON))
+        let targets = TurnThreadCardsProjector.targets(in: feed.entries, forRunID: "run-r2")
+        XCTAssertEqual(targets.count, 1)
+        XCTAssertEqual(targets[0].threadID, "thr-wrapped-1")
+        XCTAssertEqual(targets[0].title, "Wrapped Title")
+        XCTAssertEqual(targets[0].machineNodeID, "peer-r2")
+        XCTAssertEqual(targets[0].machineName, "Build Mini")
+    }
+
+    func testCGateR2_P12_HostOnlySendAndLocalNodeIDRouting() {
+        let hostOnlySend = ThreadFeedTurnThreadTarget(
+            threadID: "child-host-1", via: .send, machineNodeID: nil, machineName: "Mac Studio", placed: true
+        )
+        XCTAssertEqual(
+            TurnThreadCardsProjector.destinationThreadID(
+                for: hostOnlySend, currentThreadID: "hub-uuid::thr-p", currentEnvironmentID: "hub-uuid",
+                currentMachineNodeID: "hub-pen-node", currentMachineName: "Hub MBP"
+            ),
+            HostScopedThreadID.format(environmentID: "Mac Studio", threadID: "child-host-1")
+        )
+        // Same local machine matched via currentMachineNodeID (even when currentEnvironmentID is an env UUID) must NOT wrap in goat2-remote:.
+        let localByNode = ThreadFeedTurnThreadTarget(
+            threadID: "child-local-1", via: .launch, machineNodeID: "hub-pen-node", machineName: "Hub MBP", placed: true
+        )
+        XCTAssertEqual(
+            TurnThreadCardsProjector.destinationThreadID(
+                for: localByNode, currentThreadID: "hub-uuid::thr-p", currentEnvironmentID: "hub-uuid",
+                currentMachineNodeID: "hub-pen-node", currentMachineName: "Hub MBP"
+            ),
+            "child-local-1"
+        )
+    }
+
+    func testCGateR2_P13_ScreenshotlessHealthyScreenCellDoesNotForceExpandOrSpuriousFetch() throws {
+        let pageJSON = #"""
+        {
+          "type": "page",
+          "threadId": "thr-1",
+          "lines": [
+            {
+              "seq": 1,
+              "type": "item.completed",
+              "runId": "run-sc",
+              "item": {
+                "type": "screen_cell",
+                "id": "sc-healthy-empty",
+                "cellStatus": "completed",
+                "action": "observe",
+                "engine": "chrome",
+                "durationMs": 125000,
+                "images": []
+              }
+            }
+          ]
+        }
+        """#
+        let feed = try XCTUnwrap(projectFeed(pageJSON))
+        let sc = try XCTUnwrap(activity(in: feed, id: "sc-healthy-empty"))
+        XCTAssertNil(sc.detail)
+        XCTAssertFalse(sc.canExpand)
+        XCTAssertFalse(sc.needsLazyDetailFetch)
+        XCTAssertEqual(sc.screenCell?.inlineMeta, "2m 5s", "Multi-unit duration must retain space between minutes and seconds")
+        XCTAssertEqual(
+            ThreadScreenCellSanitizer.sanitizeText("Crash at C:\\app\\run.js:12", maxLen: 120, stripStackFrame: true),
+            "Crash"
+        )
+    }
+
+    @MainActor
+    func testCGateR2_P15_CacheTrueLRUPromotionLifecycleRevisionAndXCTestIsolation() async {
+        XCTAssertNil(ThreadWorkItemDetailCache.defaultForCurrentProcess, "XCTest must isolate shared cache by default")
+        let liveKey = ThreadWorkItemDetailCache.cacheKey(threadID: "t", itemID: "i", runID: "r", lifecycle: .inProgress)
+        let doneKey = ThreadWorkItemDetailCache.cacheKey(threadID: "t", itemID: "i", runID: "r", lifecycle: .completed)
+        XCTAssertNotEqual(liveKey, doneKey)
+
+        let cache = ThreadWorkItemDetailCache(maxEntries: 2)
+        let act1 = ThreadFeedActivity(id: "c1", createdAt: Date(), runID: "r", kind: .commandExecution, lifecycle: .completed, outputOmitted: true)
+        let act2 = ThreadFeedActivity(id: "c2", createdAt: Date(), runID: "r", kind: .commandExecution, lifecycle: .completed, outputOmitted: true)
+        let act3 = ThreadFeedActivity(id: "c3", createdAt: Date(), runID: "r", kind: .commandExecution, lifecycle: .completed, outputOmitted: true)
+        _ = await cache.load(key: "k1", activity: act1) { _, _ in #"{"turnItem":{"body":{"output":"1"}}}"# }
+        _ = await cache.load(key: "k2", activity: act2) { _, _ in #"{"turnItem":{"body":{"output":"2"}}}"# }
+        // Access k1 again so k1 is promoted to MRU and k2 becomes LRU.
+        _ = await cache.load(key: "k1", activity: act1) { _, _ in "{}" }
+        _ = await cache.load(key: "k3", activity: act3) { _, _ in #"{"turnItem":{"body":{"output":"3"}}}"# }
+        XCTAssertNotNil(cache.state(forKey: "k1"), "LRU hit on k1 must promote it ahead of k2")
+        XCTAssertNil(cache.state(forKey: "k2"), "k2 should be evicted as least-recently-used")
+        XCTAssertNotNil(cache.state(forKey: "k3"))
+    }
+
     // MARK: - Helpers
 
     private func projectFeed(_ pageJSON: String) -> ThreadFeedSource? {

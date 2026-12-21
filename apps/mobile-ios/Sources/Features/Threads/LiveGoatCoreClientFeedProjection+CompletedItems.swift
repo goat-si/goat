@@ -482,7 +482,7 @@ extension LiveGoatCoreClientFeedProjection {
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .dynamicTool, lifecycle: lifecycle, action: toolAction,
                 label: hostTitle.isEmpty ? screenCell.inlinePrimary : hostTitle,
-                detail: screenCell.diagnosticNote ?? engine,
+                detail: screenCell.diagnosticNote,
                 indicatesFailure: failed,
                 isProminentItem: lifecycle == .inProgress,
                 outputOmitted: outputOmitted,

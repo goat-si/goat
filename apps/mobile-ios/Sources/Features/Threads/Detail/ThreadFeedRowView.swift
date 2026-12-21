@@ -208,6 +208,10 @@ public struct ThreadFeedRowView: View {
         let currentEnvID = HostScopedThreadID.environmentID(from: vm.threadID)
             ?? vm.machineID
             ?? vm.feedDetail?.summary.machineID
+        let currentMachineName = vm.feedDetail?.summary.machineName
+        let currentMachineNodeID = currentEnvID.flatMap {
+            (client as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: $0)
+        }
         let detailLoader: (@Sendable (_ itemID: String, _ runID: String?) async throws -> String) = { itemID, runID in
             if let detailClient = client as? any GoatCoreTurnItemDetailClient {
                 return try await detailClient.loadTurnItemRawJSON(
@@ -234,7 +238,9 @@ public struct ThreadFeedRowView: View {
             onOpenTurnDiff: onOpenTurnDiff,
             turnItemDetailLoader: detailLoader,
             currentThreadID: scopedThreadID,
-            currentEnvironmentID: currentEnvID
+            currentEnvironmentID: currentEnvID,
+            currentMachineNodeID: currentMachineNodeID,
+            currentMachineName: currentMachineName
         )
     }
 
@@ -434,10 +440,16 @@ public struct ThreadFeedRowView: View {
                     let currentEnvID = HostScopedThreadID.environmentID(from: viewModel.threadID)
                         ?? viewModel.machineID
                         ?? viewModel.feedDetail?.summary.machineID
+                    let currentMachineName = viewModel.feedDetail?.summary.machineName
+                    let currentMachineNodeID = currentEnvID.flatMap {
+                        (client as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: $0)
+                    }
                     TurnThreadCardsView(
                         targets: targets,
                         currentThreadID: viewModel.threadID,
                         currentEnvironmentID: currentEnvID,
+                        currentMachineNodeID: currentMachineNodeID,
+                        currentMachineName: currentMachineName,
                         onOpenThread: onOpenThread,
                         resolveKeptOutput: { itemID, sourceRunID in
                             if let detailClient = client as? any GoatCoreTurnItemDetailClient {

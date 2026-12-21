@@ -86,36 +86,30 @@ public struct ThreadWorkActivityRowView: View {
     /// Optional thread scope for cache isolation and target-machine child thread routing.
     public let currentThreadID: String?
     public let currentEnvironmentID: String?
+    public let currentMachineNodeID: String?
+    public let currentMachineName: String?
 
-    @State private var detailCache: ThreadWorkItemDetailCache = .shared
+    @State private var localFetchState: ThreadWorkItemDetailFetchState?
+    @State private var localFetchKey: String?
     @State private var previewedImage: ThreadWorkItemOutputImage?
 
     public init(
-        row: ThreadWorkActivityRow,
-        isExpanded: Bool,
-        isCopied: Bool,
-        onToggle: @escaping () -> Void,
-        onCopied: @escaping () -> Void,
+        row: ThreadWorkActivityRow, isExpanded: Bool, isCopied: Bool,
+        onToggle: @escaping () -> Void, onCopied: @escaping () -> Void,
         onOpenThread: ((String) -> Void)?,
         inlineDiffState: ThreadInlineFileDiffState? = nil,
         onLoadInlineDiff: ((Bool) -> Void)? = nil,
         onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)? = nil,
         turnItemDetailLoader: (@Sendable (_ itemID: String, _ runID: String?) async throws -> String)? = nil,
-        currentThreadID: String? = nil,
-        currentEnvironmentID: String? = nil
+        currentThreadID: String? = nil, currentEnvironmentID: String? = nil,
+        currentMachineNodeID: String? = nil, currentMachineName: String? = nil
     ) {
-        self.row = row
-        self.isExpanded = isExpanded
-        self.isCopied = isCopied
-        self.onToggle = onToggle
-        self.onCopied = onCopied
-        self.onOpenThread = onOpenThread
-        self.inlineDiffState = inlineDiffState
-        self.onLoadInlineDiff = onLoadInlineDiff
-        self.onOpenTurnDiff = onOpenTurnDiff
-        self.turnItemDetailLoader = turnItemDetailLoader
-        self.currentThreadID = currentThreadID
-        self.currentEnvironmentID = currentEnvironmentID
+        self.row = row; self.isExpanded = isExpanded; self.isCopied = isCopied
+        self.onToggle = onToggle; self.onCopied = onCopied; self.onOpenThread = onOpenThread
+        self.inlineDiffState = inlineDiffState; self.onLoadInlineDiff = onLoadInlineDiff
+        self.onOpenTurnDiff = onOpenTurnDiff; self.turnItemDetailLoader = turnItemDetailLoader
+        self.currentThreadID = currentThreadID; self.currentEnvironmentID = currentEnvironmentID
+        self.currentMachineNodeID = currentMachineNodeID; self.currentMachineName = currentMachineName
     }
 
     private var activity: ThreadFeedActivity { row.activity }
@@ -159,11 +153,13 @@ public struct ThreadWorkActivityRowView: View {
         ThreadWorkItemDetailCache.cacheKey(
             threadID: currentThreadID ?? mcpContext?.viewModel.inlineDiffScopedThreadID,
             itemID: activity.id,
-            runID: activity.runID
+            runID: activity.runID,
+            lifecycle: activity.lifecycle
         )
     }
     private var fetchedDetailState: ThreadWorkItemDetailFetchState? {
-        detailCache.state(forKey: detailCacheKey)
+        if localFetchKey == detailCacheKey, let localFetchState { return localFetchState }
+        return ThreadWorkItemDetailCache.defaultForCurrentProcess?.state(forKey: detailCacheKey)
     }
     private var fetchedDetail: ThreadWorkItemFetchedDetail? {
         if case .loaded(let detail) = fetchedDetailState { return detail }
@@ -174,11 +170,7 @@ public struct ThreadWorkActivityRowView: View {
     }
     private var needsLazyTurnItemFetch: Bool {
         guard activity.kind != .fileChange else { return false }
-        if activity.needsLazyDetailFetch { return true }
-        if let sc = activity.screenCell, sc.images.isEmpty && sc.receipts.isEmpty {
-            return effectiveTurnItemDetailLoader != nil
-        }
-        return false
+        return activity.needsLazyDetailFetch
     }
     private var effectiveTurnItemDetailLoader: (@Sendable (_ itemID: String, _ runID: String?) async throws -> String)? {
         if let turnItemDetailLoader { return turnItemDetailLoader }
@@ -198,14 +190,17 @@ public struct ThreadWorkActivityRowView: View {
     private var effectiveAttachmentThreadRef: GoatThreadRef? {
         activeThreadRef ?? mcpContext?.viewModel.inlineDiffReviewThreadRef
     }
-    /// The child thread this row opens (machine-qualified when `targetMachineNodeID` names another machine).
+    /// The child thread this row opens (machine-qualified when `targetMachineNodeID` / `targetMachineName` names another machine).
     private var openableChild: String? {
         guard onOpenThread != nil, let rawChild = activity.notifiedChildThreadID else { return nil }
         return TurnThreadCardsProjector.openThreadIdentifier(
             threadID: rawChild,
             targetMachineNodeID: activity.targetMachineNodeID,
+            targetMachineName: activity.targetMachineName,
             currentThreadID: currentThreadID ?? mcpContext?.viewModel.threadID,
-            currentEnvironmentID: currentEnvironmentID ?? mcpContext?.environmentID
+            currentEnvironmentID: currentEnvironmentID ?? mcpContext?.environmentID,
+            currentMachineNodeID: currentMachineNodeID,
+            currentMachineName: currentMachineName ?? mcpContext?.viewModel.feedDetail?.summary.machineName
         )
     }
     private var iconColor: Color { ThreadRNFeedStyle.footerIconSubtle(for: palette).color }
@@ -228,7 +223,7 @@ public struct ThreadWorkActivityRowView: View {
         if isExpanded, activity.kind == .reasoning {
             return activity.lifecycle == .inProgress ? "Thinking" : "Thought"
         }
-        if let sc = effectiveScreenCell, row.standInLabel == nil {
+        if let sc = effectiveScreenCell {
             return sc.inlinePrimary
         }
         return row.standInLabel ?? activity.displayLabel
@@ -345,8 +340,25 @@ public struct ThreadWorkActivityRowView: View {
         let key = detailCacheKey
         let captured = activity
         Task { @MainActor in
-            _ = await detailCache.load(key: key, activity: captured, forceRetry: forceRetry, fetcher: loader)
+            await performTurnItemDetailLoad(key: key, activity: captured, forceRetry: forceRetry, loader: loader)
         }
+    }
+
+    @MainActor
+    private func performTurnItemDetailLoad(
+        key: String, activity: ThreadFeedActivity, forceRetry: Bool,
+        loader: @escaping @Sendable (_ itemID: String, _ runID: String?) async throws -> String
+    ) async {
+        localFetchKey = key
+        localFetchState = .loading
+        let next: ThreadWorkItemDetailFetchState
+        if let cache = ThreadWorkItemDetailCache.defaultForCurrentProcess {
+            next = await cache.load(key: key, activity: activity, forceRetry: forceRetry, fetcher: loader)
+        } else {
+            let ephemeral = ThreadWorkItemDetailCache(maxEntries: 4)
+            next = await ephemeral.load(key: key, activity: activity, forceRetry: forceRetry, fetcher: loader)
+        }
+        if localFetchKey == key { localFetchState = next }
     }
 
     private func triggerInlineDiffLoad(forceRetry: Bool) {
@@ -402,7 +414,7 @@ public struct ThreadWorkActivityRowView: View {
         .task(id: "\(detailCacheKey)::\(isExpanded)") {
             guard isExpanded, needsLazyTurnItemFetch, fetchedDetailState == nil,
                   let loader = effectiveTurnItemDetailLoader else { return }
-            _ = await detailCache.load(key: detailCacheKey, activity: activity, forceRetry: false, fetcher: loader)
+            await performTurnItemDetailLoad(key: detailCacheKey, activity: activity, forceRetry: false, loader: loader)
         }
     }
 
@@ -503,7 +515,7 @@ public struct ThreadWorkActivityRowView: View {
     @ViewBuilder
     private func outputLinksList(_ links: [ThreadWorkItemOutputLink]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(links) { link in
+            ForEach(Array(links.enumerated()), id: \.offset) { _, link in
                 Button {
                     if let url = URL(string: link.uri), let scheme = url.scheme?.lowercased() {
                         if scheme == "http" || scheme == "https" { openURL(url) }
@@ -607,13 +619,16 @@ public struct ThreadWorkActivityRowView: View {
                 )
             }
             if let engine = sc.engineLabel, let reason = sc.engineReason {
-                Text("\(engine) · \(reason)")
-                    .font(.caption2)
-                    .foregroundStyle(tertiaryInk)
+                Text("\(engine) · \(reason)").font(.caption2).foregroundStyle(tertiaryInk)
             }
-            if scImages.isEmpty && sc.receipts.isEmpty && sc.diagnosticNote == nil && needsLazyTurnItemFetch {
-                lazyDetailStatusView(hasImagesOrLinks: false)
+            if let call = fetchedDetail?.callText, !call.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(call).font(ThreadWorkLogMetrics.detailFont).foregroundStyle(palette.foreground.color).textSelection(.enabled)
             }
+            if let out = fetchedDetail?.outputText, !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(out).font(ThreadWorkLogMetrics.detailFont).foregroundStyle(palette.foregroundMuted.color).textSelection(.enabled)
+            }
+            if let links = fetchedDetail?.links, !links.isEmpty { outputLinksList(links) }
+            if needsLazyTurnItemFetch && fetchedDetail == nil { lazyDetailStatusView(hasImagesOrLinks: !scImages.isEmpty) }
         }
     }
 

@@ -5,6 +5,11 @@ import Foundation
 /// (input, output, images, links, screen_cell screenshots/receipts/errors) for Build 19 lazy fetches.
 public protocol GoatCoreTurnItemDetailClient: Sendable {
     func loadTurnItemRawJSON(threadID: String, itemID: String, runID: String?) async throws -> String
+    func localMachineNodeID(forEnvironmentID environmentID: String) -> String?
+}
+
+public extension GoatCoreTurnItemDetailClient {
+    func localMachineNodeID(forEnvironmentID environmentID: String) -> String? { nil }
 }
 
 /// Live Side Chat (`create_side_chat`), Kept Item Output (`get_turn_item`), Thread Agents,
@@ -530,7 +535,13 @@ extension CutoverGatedGoatCoreClient: GoatCoreMcpAppClient {
 
 // MARK: - GoatCoreTurnItemDetailClient
 
-extension LiveGoatCoreClient: GoatCoreTurnItemDetailClient {}
+extension LiveGoatCoreClient: GoatCoreTurnItemDetailClient {
+    public func localMachineNodeID(forEnvironmentID environmentID: String) -> String? {
+        let env = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !env.isEmpty else { return nil }
+        return lock.withLock { pairedMachines[env]?.nodeID }?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
 
 extension DeferredLiveGoatCoreClient: GoatCoreTurnItemDetailClient {
     public func loadTurnItemRawJSON(threadID: String, itemID: String, runID: String?) async throws -> String {
@@ -538,6 +549,10 @@ extension DeferredLiveGoatCoreClient: GoatCoreTurnItemDetailClient {
             return try await detailClient.loadTurnItemRawJSON(threadID: threadID, itemID: itemID, runID: runID)
         }
         return try await loadKeptItemOutput(threadID: threadID, itemID: itemID)
+    }
+
+    public func localMachineNodeID(forEnvironmentID environmentID: String) -> String? {
+        (resolveForPenPairing() as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: environmentID)
     }
 }
 
@@ -548,6 +563,10 @@ extension CutoverGatedGoatCoreClient: GoatCoreTurnItemDetailClient {
             return try await detailClient.loadTurnItemRawJSON(threadID: threadID, itemID: itemID, runID: runID)
         }
         return try await underlying.loadKeptItemOutput(threadID: threadID, itemID: itemID)
+    }
+
+    public func localMachineNodeID(forEnvironmentID environmentID: String) -> String? {
+        (underlying as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: environmentID)
     }
 }
 
@@ -601,12 +620,8 @@ public enum ThreadWorkItemDetailParser {
         }
 
         let detail = ThreadWorkItemFetchedDetail(
-            callText: callText,
-            outputText: outputText,
-            links: links,
-            images: images,
-            screenCell: parsedScreenCell,
-            exitCode: exitCode
+            callText: callText, outputText: outputText, links: links,
+            images: images, screenCell: parsedScreenCell, exitCode: exitCode
         )
         return detail.hasRenderableContent ? detail : nil
     }
@@ -616,19 +631,14 @@ public enum ThreadWorkItemDetailParser {
         return ThreadScreenCellData(
             title: fetched.usesActionFallbackTitle ? existing.title : fetched.title,
             usesActionFallbackTitle: fetched.usesActionFallbackTitle && existing.usesActionFallbackTitle,
-            targetLabel: fetched.targetLabel ?? existing.targetLabel,
-            targetKind: fetched.targetKind ?? existing.targetKind,
-            activityLabel: fetched.activityLabel ?? existing.activityLabel,
-            actionCount: fetched.actionCount ?? existing.actionCount,
-            action: fetched.action == "run" ? existing.action : fetched.action,
-            status: fetched.status,
-            durationMs: fetched.durationMs ?? existing.durationMs,
-            durationLabel: fetched.durationLabel ?? existing.durationLabel,
+            targetLabel: fetched.targetLabel ?? existing.targetLabel, targetKind: fetched.targetKind ?? existing.targetKind,
+            activityLabel: fetched.activityLabel ?? existing.activityLabel, actionCount: fetched.actionCount ?? existing.actionCount,
+            action: fetched.action == "run" ? existing.action : fetched.action, status: fetched.status,
+            durationMs: fetched.durationMs ?? existing.durationMs, durationLabel: fetched.durationLabel ?? existing.durationLabel,
             images: fetched.images.isEmpty ? existing.images : fetched.images,
             receipts: fetched.receipts.isEmpty ? existing.receipts : fetched.receipts,
             diagnosticNote: fetched.diagnosticNote ?? existing.diagnosticNote,
-            engineLabel: fetched.engineLabel ?? existing.engineLabel,
-            engineReason: fetched.engineReason ?? existing.engineReason
+            engineLabel: fetched.engineLabel ?? existing.engineLabel, engineReason: fetched.engineReason ?? existing.engineReason
         )
     }
 

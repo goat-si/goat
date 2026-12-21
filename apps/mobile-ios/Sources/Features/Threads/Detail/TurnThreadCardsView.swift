@@ -66,32 +66,19 @@ public enum TurnThreadCardsProjector {
         toolName: String,
         outputOmitted: Bool
     ) -> [ThreadFeedTurnThreadTarget] {
-        let normalized = canonicalToolName(toolName, input: item["input"])
+        let rawName = canonicalToolName(toolName, input: item["input"])
         let via: ThreadFeedTurnThreadTarget.Via
-        if launchToolSuffixes.contains(normalized) {
-            via = .launch
-        } else if sendToolSuffixes.contains(normalized) {
-            via = .send
-        } else {
-            return []
-        }
+        if launchToolSuffixes.contains(rawName) { via = .launch }
+        else if sendToolSuffixes.contains(rawName) { via = .send }
+        else { return [] }
 
         let inputObj = unwrapCallInput(item["input"])
         let outputMeta = item["outputMeta"] as? [String: Any]
         let parsedResult = unwrapToolResult(item["output"])
-        var records: [[String: Any]] = []
-        if let dict = parsedResult as? [String: Any] {
-            if let threads = dict["threads"] as? [[String: Any]], !threads.isEmpty {
-                records = threads
-            } else {
-                records = [dict]
-            }
-        }
+        let records: [[String: Any]] = (parsedResult as? [String: Any]).map { ($0["threads"] as? [[String: Any]]).flatMap { $0.isEmpty ? nil : $0 } ?? [$0] } ?? []
         var threadIDs: [String] = []
         for rec in records {
-            if let tid = nonEmptyString(rec["threadId"])
-                ?? nonEmptyString((rec["thread"] as? [String: Any])?["threadId"]),
-               !threadIDs.contains(tid) {
+            if let tid = nonEmptyString(rec["threadId"]) ?? nonEmptyString((rec["thread"] as? [String: Any])?["threadId"]), !threadIDs.contains(tid) {
                 threadIDs.append(tid)
             }
         }
@@ -105,35 +92,21 @@ public enum TurnThreadCardsProjector {
                 }
             }
             if threadIDs.isEmpty,
-               let metaTID = nonEmptyString(outputMeta?["threadId"])
-                ?? nonEmptyString((outputMeta?["thread"] as? [String: Any])?["threadId"]) {
+               let metaTID = nonEmptyString(outputMeta?["threadId"]) ?? nonEmptyString((outputMeta?["thread"] as? [String: Any])?["threadId"]) {
                 threadIDs.append(metaTID)
             }
         }
         guard !threadIDs.isEmpty else { return [] }
 
         let first = records.first ?? [:]
-        let nodeID = nonEmptyString(first["peerNodeId"])
-            ?? nonEmptyString((first["machine"] as? [String: Any])?["nodeId"])
-        let host: String? = (via == .send || nodeID != nil)
-            ? (nonEmptyString(first["host"]) ?? nonEmptyString((first["machine"] as? [String: Any])?["name"]))
-            : nil
-        let argTitle = nonEmptyString(inputObj?["title"])
-        let resultTitle = nonEmptyString(first["title"])
-        let title = (via == .send || threadIDs.count > 1) ? nil : (argTitle ?? resultTitle)
+        let nodeID = nonEmptyString(first["peerNodeId"]) ?? nonEmptyString((first["machine"] as? [String: Any])?["nodeId"])
+        let host: String? = (via == .send || nodeID != nil) ? (nonEmptyString(first["host"]) ?? nonEmptyString((first["machine"] as? [String: Any])?["name"])) : nil
+        let title = (via == .send || threadIDs.count > 1) ? nil : (nonEmptyString(inputObj?["title"]) ?? nonEmptyString(first["title"]))
         let placed = !outputOmitted
-
-        return threadIDs.map { tid in
+        return threadIDs.map {
             ThreadFeedTurnThreadTarget(
-                threadID: tid,
-                title: title,
-                via: via,
-                machineNodeID: nodeID,
-                machineName: host,
-                modelLabel: nil,
-                placed: placed,
-                pendingSourceItemID: placed ? nil : itemID,
-                pendingSourceRunID: placed ? nil : runID
+                threadID: $0, title: title, via: via, machineNodeID: nodeID, machineName: host,
+                modelLabel: nil, placed: placed, pendingSourceItemID: placed ? nil : itemID, pendingSourceRunID: placed ? nil : runID
             )
         }
     }
@@ -171,92 +144,90 @@ public enum TurnThreadCardsProjector {
         return collected
     }
 
-    /// Resolves a pending target's machine placement (`peerNodeId` / `host` / `title`) from lazy `get_turn_item` JSON
-    /// (RN `keptResultPlace`, `turnThreadTargets.ts:196-204`).
-    public static func resolvePendingTarget(
-        _ target: ThreadFeedTurnThreadTarget,
-        fromRawJSON rawJSON: String
-    ) -> ThreadFeedTurnThreadTarget? {
+    public static func resolvePendingTarget(_ target: ThreadFeedTurnThreadTarget, fromRawJSON rawJSON: String) -> ThreadFeedTurnThreadTarget? {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
         let unwrapped = (root["value"] as? [String: Any]) ?? root
-        let itemObj = (unwrapped["turnItem"] as? [String: Any])
-            ?? (unwrapped["item"] as? [String: Any])
-            ?? unwrapped
+        let itemObj = (unwrapped["turnItem"] as? [String: Any]) ?? (unwrapped["item"] as? [String: Any]) ?? unwrapped
         let bodyObj = (itemObj["body"] as? [String: Any]) ?? itemObj
-        if (bodyObj["outputOmitted"] as? Bool) == true || (bodyObj["output_omitted"] as? Bool) == true {
-            return nil
-        }
+        if (bodyObj["outputOmitted"] as? Bool) == true || (bodyObj["output_omitted"] as? Bool) == true { return nil }
         let parsedResult = unwrapToolResult(bodyObj["output"] ?? itemObj["output"])
-        var records: [[String: Any]] = []
-        if let dict = parsedResult as? [String: Any] {
-            if let threads = dict["threads"] as? [[String: Any]], !threads.isEmpty {
-                records = threads
-            } else {
-                records = [dict]
-            }
-        }
-        guard let matched = records.first(where: { rec in
-            let tid = nonEmptyString(rec["threadId"])
-                ?? nonEmptyString((rec["thread"] as? [String: Any])?["threadId"])
-            return tid == target.threadID
-        }) else {
-            return nil
-        }
-        let nodeID = nonEmptyString(matched["peerNodeId"])
-            ?? nonEmptyString((matched["machine"] as? [String: Any])?["nodeId"])
-        // RN `turnThreadTargets.ts:102, 196-204`: a local launch's result names this machine in `host`, so only
-        // record `host` when the call is a `send` or carries a remote `peerNodeId`.
-        let host: String? = (target.via == .send || nodeID != nil)
-            ? (nonEmptyString(matched["host"]) ?? nonEmptyString((matched["machine"] as? [String: Any])?["name"]))
-            : nil
-        let resolvedTitle = target.title ?? nonEmptyString(matched["title"])
+        let records: [[String: Any]] = (parsedResult as? [String: Any]).map { ($0["threads"] as? [[String: Any]]).flatMap { $0.isEmpty ? nil : $0 } ?? [$0] } ?? []
+        guard let matched = records.first(where: {
+            (nonEmptyString($0["threadId"]) ?? nonEmptyString(($0["thread"] as? [String: Any])?["threadId"])) == target.threadID
+        }) else { return nil }
+        let nodeID = nonEmptyString(matched["peerNodeId"]) ?? nonEmptyString((matched["machine"] as? [String: Any])?["nodeId"])
+        // RN `turnThreadTargets.ts:102, 196-204`: a local launch names this machine in `host`, so only keep `host` on `send` or remote `peerNodeId`.
+        let host: String? = (target.via == .send || nodeID != nil) ? (nonEmptyString(matched["host"]) ?? nonEmptyString((matched["machine"] as? [String: Any])?["name"])) : nil
         return ThreadFeedTurnThreadTarget(
-            threadID: target.threadID,
-            title: resolvedTitle,
-            via: target.via,
-            machineNodeID: nodeID ?? target.machineNodeID,
-            machineName: host ?? target.machineName,
-            modelLabel: target.modelLabel,
-            placed: true,
-            pendingSourceItemID: nil,
-            pendingSourceRunID: nil
+            threadID: target.threadID, title: target.title ?? nonEmptyString(matched["title"]), via: target.via,
+            machineNodeID: nodeID ?? target.machineNodeID, machineName: host ?? target.machineName,
+            modelLabel: target.modelLabel, placed: true, pendingSourceItemID: nil, pendingSourceRunID: nil
         )
     }
 
     /// Computes the thread identifier passed to `onOpenThread` so child threads launched on another machine
-    /// route directly to their target machine via `goat2-remote:<nodeId>:<rawThreadId>` (and inherit context peer
-    /// when launched from inside a relayed remote thread).
+    /// route directly to their target machine (and inherit context peer when launched from inside a relayed thread).
     public static func destinationThreadID(
         for target: ThreadFeedTurnThreadTarget,
         currentThreadID: String?,
-        currentEnvironmentID: String?
+        currentEnvironmentID: String?,
+        currentMachineNodeID: String? = nil,
+        currentMachineName: String? = nil
     ) -> String {
         openThreadIdentifier(
             threadID: target.threadID,
             targetMachineNodeID: target.machineNodeID,
+            targetMachineName: target.machineName,
             currentThreadID: currentThreadID,
-            currentEnvironmentID: currentEnvironmentID
+            currentEnvironmentID: currentEnvironmentID,
+            currentMachineNodeID: currentMachineNodeID,
+            currentMachineName: currentMachineName
         )
     }
 
     public static func openThreadIdentifier(
         threadID: String,
         targetMachineNodeID: String?,
+        targetMachineName: String? = nil,
         currentThreadID: String? = nil,
-        currentEnvironmentID: String? = nil
+        currentEnvironmentID: String? = nil,
+        currentMachineNodeID: String? = nil,
+        currentMachineName: String? = nil
     ) -> String {
         let trimmedThread = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedThread.isEmpty else { return threadID }
         if trimmedThread.hasPrefix("goat2-remote:") || HostScopedThreadID.parse(trimmedThread) != nil {
             return trimmedThread
         }
-        let currentEnv = currentEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let explicitNode = targetMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let contextNode = currentThreadID.flatMap(remoteContextNodeID(from:))
-        let effectiveNode = (explicitNode?.isEmpty == false ? explicitNode : nil) ?? contextNode
-        if let effectiveNode, !effectiveNode.isEmpty, effectiveNode != currentEnv {
-            let encodedNode = effectiveNode.replacingOccurrences(of: ":", with: "%3A")
-            return "goat2-remote:\(encodedNode):\(trimmedThread)"
+        let curEnv = nonEmptyString(currentEnvironmentID)
+        let curNode = nonEmptyString(currentMachineNodeID)
+        let curName = nonEmptyString(currentMachineName)
+        let explicitNode = nonEmptyString(targetMachineNodeID)
+        let explicitHost = nonEmptyString(targetMachineName)
+
+        func isLocal(node: String?, host: String?) -> Bool {
+            if let node {
+                if node == curEnv || node == curNode { return true }
+                if curNode == nil, let host, let curName, host.caseInsensitiveCompare(curName) == .orderedSame { return true }
+                return false
+            }
+            if let host {
+                if host == curEnv || host == curNode { return true }
+                if let curName, host.caseInsensitiveCompare(curName) == .orderedSame { return true }
+            }
+            return false
+        }
+
+        if let explicitNode {
+            if isLocal(node: explicitNode, host: explicitHost) { return trimmedThread }
+            return "goat2-remote:\(explicitNode.replacingOccurrences(of: ":", with: "%3A")):\(trimmedThread)"
+        }
+        if let explicitHost {
+            if isLocal(node: nil, host: explicitHost) { return trimmedThread }
+            return HostScopedThreadID.format(environmentID: explicitHost, threadID: trimmedThread)
+        }
+        if let contextNode = currentThreadID.flatMap(remoteContextNodeID(from:)), !isLocal(node: contextNode, host: nil) {
+            return "goat2-remote:\(contextNode.replacingOccurrences(of: ":", with: "%3A")):\(trimmedThread)"
         }
         return trimmedThread
     }
@@ -302,6 +273,7 @@ public enum TurnThreadCardsProjector {
 
     private static func canonicalToolName(_ rawName: String, input: Any?) -> String {
         var name = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if name.hasPrefix("run ") { name = String(name.dropFirst(4)).trimmingCharacters(in: .whitespaces) }
         for mcpPrefix in ["mcp__", "mcp_", "mcp-"] where name.hasPrefix(mcpPrefix) {
             name = String(name.dropFirst(mcpPrefix.count))
         }
@@ -309,39 +281,33 @@ public enum TurnThreadCardsProjector {
             if let range = name.range(of: sep) {
                 let server = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
                 if serverAliases.contains(server) {
-                    name = String(name[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    break
+                    name = String(name[range.upperBound...]).trimmingCharacters(in: .whitespaces); break
                 }
             }
         }
         for alias in serverAliases {
             for sep in ["_", "-", "."] where name.hasPrefix("\(alias)\(sep)") {
                 let rest = String(name.dropFirst(alias.count + 1))
-                if rest == "call" || rest == "goat_call" || launchToolSuffixes.contains(rest) || sendToolSuffixes.contains(rest)
+                if rest == "call" || rest.hasSuffix("goat_call") || launchToolSuffixes.contains(rest) || sendToolSuffixes.contains(rest)
                     || launchToolSuffixes.contains("goat_\(rest)") || sendToolSuffixes.contains("goat_\(rest)") {
-                    name = rest
-                    break
+                    name = rest; break
                 }
             }
         }
-        if name == "call" || name == "goat_call" || name == "goat.call" {
+        if name == "call" || name == "goat.call" || name.hasSuffix("goat_call") {
             if let rawDict = input as? [String: Any] {
-                if let path = nonEmptyString(rawDict["path"])?.lowercased() ?? nonEmptyString(rawDict["tool"])?.lowercased() {
-                    return path
-                }
+                if let path = nonEmptyString(rawDict["path"])?.lowercased() ?? nonEmptyString(rawDict["tool"])?.lowercased() { return path }
                 if let argsDict = rawDict["arguments"] as? [String: Any],
-                   let path = nonEmptyString(argsDict["path"])?.lowercased() ?? nonEmptyString(argsDict["tool"])?.lowercased() {
-                    return path
-                }
+                   let path = nonEmptyString(argsDict["path"])?.lowercased() ?? nonEmptyString(argsDict["tool"])?.lowercased() { return path }
             }
         }
         return name
     }
 
     private static func unwrapCallInput(_ raw: Any?) -> [String: Any]? {
-        guard let dict = raw as? [String: Any] else { return nil }
+        guard var dict = raw as? [String: Any] else { return nil }
+        if let arguments = dict["arguments"] as? [String: Any] { dict = arguments }
         if let args = dict["args"] as? [String: Any] { return args }
-        if let args = dict["arguments"] as? [String: Any] { return args }
         return dict
     }
 
@@ -385,6 +351,8 @@ public struct TurnThreadCardsView: View {
     public let targets: [ThreadFeedTurnThreadTarget]
     public let currentThreadID: String?
     public let currentEnvironmentID: String?
+    public let currentMachineNodeID: String?
+    public let currentMachineName: String?
     public let onOpenThread: ((String) -> Void)?
     public let resolveKeptOutput: (@Sendable (_ itemID: String, _ runID: String?) async -> String?)?
 
@@ -392,12 +360,13 @@ public struct TurnThreadCardsView: View {
 
     public init(
         targets: [ThreadFeedTurnThreadTarget], currentThreadID: String? = nil, currentEnvironmentID: String? = nil,
+        currentMachineNodeID: String? = nil, currentMachineName: String? = nil,
         onOpenThread: ((String) -> Void)? = nil,
         resolveKeptOutput: (@Sendable (_ itemID: String, _ runID: String?) async -> String?)? = nil
     ) {
-        self.targets = targets; self.currentThreadID = currentThreadID
-        self.currentEnvironmentID = currentEnvironmentID; self.onOpenThread = onOpenThread
-        self.resolveKeptOutput = resolveKeptOutput
+        self.targets = targets; self.currentThreadID = currentThreadID; self.currentEnvironmentID = currentEnvironmentID
+        self.currentMachineNodeID = currentMachineNodeID; self.currentMachineName = currentMachineName
+        self.onOpenThread = onOpenThread; self.resolveKeptOutput = resolveKeptOutput
     }
 
     public var body: some View {
@@ -407,10 +376,9 @@ public struct TurnThreadCardsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(shown) { target in
                     TurnThreadCardRow(
-                        target: target,
-                        currentThreadID: currentThreadID,
-                        currentEnvironmentID: currentEnvironmentID,
-                        onOpenThread: onOpenThread,
+                        target: target, currentThreadID: currentThreadID,
+                        currentEnvironmentID: currentEnvironmentID, currentMachineNodeID: currentMachineNodeID,
+                        currentMachineName: currentMachineName, onOpenThread: onOpenThread,
                         resolveKeptOutput: resolveKeptOutput
                     )
                 }
@@ -440,110 +408,78 @@ private struct TurnThreadCardRow: View {
     let target: ThreadFeedTurnThreadTarget
     let currentThreadID: String?
     let currentEnvironmentID: String?
+    let currentMachineNodeID: String?
+    let currentMachineName: String?
     let onOpenThread: ((String) -> Void)?
     let resolveKeptOutput: (@Sendable (_ itemID: String, _ runID: String?) async -> String?)?
 
-    @State private var resolvedTarget: ThreadFeedTurnThreadTarget?
+    @State private var resolvedByTargetID: [String: ThreadFeedTurnThreadTarget] = [:]
     @State private var isResolving = false
 
-    private var activeTarget: ThreadFeedTurnThreadTarget { resolvedTarget ?? target }
-
-    private var titleText: String {
-        activeTarget.title ?? "Another thread"
-    }
+    private var activeTarget: ThreadFeedTurnThreadTarget { resolvedByTargetID[target.id] ?? target }
+    private var titleText: String { activeTarget.title ?? "Another thread" }
 
     private var subtitleText: String {
         if isResolving { return "Finding where it runs…" }
         let actionText = activeTarget.via == .launch ? "Started in this turn" : "Messaged in this turn"
         let machine = activeTarget.machineName ?? activeTarget.machineNodeID
-        if let machine, !machine.isEmpty {
-            return "\(machine) · \(actionText)"
-        }
-        if let model = activeTarget.modelLabel, !model.isEmpty {
-            return "\(model) · \(actionText)"
-        }
+        if let machine, !machine.isEmpty { return "\(machine) · \(actionText)" }
+        if let model = activeTarget.modelLabel, !model.isEmpty { return "\(model) · \(actionText)" }
         return actionText
     }
 
     private var destinationID: String {
         TurnThreadCardsProjector.destinationThreadID(
-            for: activeTarget,
-            currentThreadID: currentThreadID,
-            currentEnvironmentID: currentEnvironmentID
+            for: activeTarget, currentThreadID: currentThreadID, currentEnvironmentID: currentEnvironmentID,
+            currentMachineNodeID: currentMachineNodeID, currentMachineName: currentMachineName
         )
     }
 
     var body: some View {
         Group {
             if let onOpenThread {
-                Button {
-                    haptics?.selectionTick()
-                    onOpenThread(destinationID)
-                } label: {
-                    cardContent(showsChevron: true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open \(titleText)")
-                .accessibilityHint(subtitleText)
+                Button { haptics?.selectionTick(); onOpenThread(destinationID) } label: { cardContent(showsChevron: true) }
+                    .buttonStyle(.plain).accessibilityLabel("Open \(titleText)").accessibilityHint(subtitleText)
             } else {
-                cardContent(showsChevron: false)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(titleText). \(subtitleText)")
+                cardContent(showsChevron: false).accessibilityElement(children: .combine).accessibilityLabel("\(titleText). \(subtitleText)")
             }
         }
-        .task(id: target.pendingSourceItemID) {
-            guard resolvedTarget == nil,
-                  !target.placed,
-                  let sourceItemID = target.pendingSourceItemID,
-                  let resolveKeptOutput else {
-                return
+        .task(id: "\(target.id)::\(target.pendingSourceItemID ?? "")") {
+            let resolutionKey = "\(currentThreadID ?? "")::\(target.id)::\(target.pendingSourceItemID ?? "")"
+            if let cached = ThreadWorkItemDetailCache.defaultForCurrentProcess?.resolvedTurnThreadTarget(forKey: resolutionKey) {
+                resolvedByTargetID[target.id] = cached; return
             }
+            guard resolvedByTargetID[target.id] == nil, !target.placed,
+                  let sourceItemID = target.pendingSourceItemID, let resolveKeptOutput else { return }
             isResolving = true
             defer { isResolving = false }
             if let raw = await resolveKeptOutput(sourceItemID, target.pendingSourceRunID),
                let next = TurnThreadCardsProjector.resolvePendingTarget(target, fromRawJSON: raw) {
-                resolvedTarget = next
+                resolvedByTargetID[target.id] = next
+                ThreadWorkItemDetailCache.defaultForCurrentProcess?.storeResolvedTurnThreadTarget(next, forKey: resolutionKey)
             }
         }
     }
 
     private func cardContent(showsChevron: Bool) -> some View {
         HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(palette.groupedCard.color)
-                .frame(width: 32, height: 32)
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.groupedCard.color).frame(width: 32, height: 32)
                 .overlay {
                     Image(systemName: activeTarget.via == .launch ? "arrow.up.right.circle" : "bubble.left")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(palette.foregroundMuted.color)
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(palette.foregroundMuted.color)
                 }
             VStack(alignment: .leading, spacing: 2) {
-                Text(titleText)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(subtitleText)
-                    .font(.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+                Text(titleText).font(.subheadline.weight(.medium)).foregroundStyle(palette.foreground.color).lineLimit(1).truncationMode(.tail)
+                Text(subtitleText).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1).truncationMode(.tail)
+            }.frame(maxWidth: .infinity, alignment: .leading)
             if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.foregroundMuted.color)
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.foregroundMuted.color)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12).padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.card.color))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         .contentShape(Rectangle())
     }
 }
@@ -558,31 +494,58 @@ public enum ThreadWorkItemDetailFetchState: Sendable, Equatable {
     case failed(message: String)
 }
 
-/// Bounded in-memory LRU cache with in-flight deduplication for lazy `get_turn_item` fetches (Build 19 P0-A1/P1-A1).
-@Observable
+/// Bounded non-observable LRU cache with in-flight dedup & memory-warning eviction (Build 19 P0-A1/P1-A1).
+/// Intentionally non-`@Observable` so loading one row never invalidates unrelated rows in the thread feed.
 @MainActor
 public final class ThreadWorkItemDetailCache {
     public static let shared = ThreadWorkItemDetailCache()
     public static let defaultMaxEntries = 128
 
-    public private(set) var states: [String: ThreadWorkItemDetailFetchState] = [:]
-    @ObservationIgnored private var order: [String] = []
-    @ObservationIgnored private var inFlight: Set<String> = []
+    /// Returns `.shared` in app runtime and `nil` under XCTest so unit tests stay isolated unless injecting a cache.
+    public static var defaultForCurrentProcess: ThreadWorkItemDetailCache? {
+        NSClassFromString("XCTestCase") != nil ? nil : .shared
+    }
+
+    private var states: [String: ThreadWorkItemDetailFetchState] = [:]
+    private var order: [String] = []
+    private var inFlight: Set<String> = []
+    private var resolvedTargets: [String: ThreadFeedTurnThreadTarget] = [:]
     private let maxEntries: Int
+    #if canImport(UIKit) && !os(macOS)
+    nonisolated(unsafe) private var memoryObserver: (any NSObjectProtocol)?
+    #endif
 
     public init(maxEntries: Int = defaultMaxEntries) {
         self.maxEntries = max(1, maxEntries)
+        #if canImport(UIKit) && !os(macOS)
+        self.memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.clear() }
+        }
+        #endif
     }
 
-    public static func cacheKey(threadID: String?, itemID: String, runID: String?) -> String {
-        "\(threadID ?? "")::\(itemID)::\(runID ?? "")"
+    deinit {
+        #if canImport(UIKit) && !os(macOS)
+        if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
+        #endif
     }
 
-    public func state(forKey key: String) -> ThreadWorkItemDetailFetchState? {
-        states[key]
+    public static func cacheKey(
+        threadID: String?, itemID: String, runID: String?, lifecycle: ThreadFeedLifecycle = .completed
+    ) -> String {
+        let rev = lifecycle == .inProgress ? "live" : lifecycle.rawValue
+        return "\(threadID ?? "")::\(itemID)::\(runID ?? "")::\(rev)"
     }
 
-    public func clear() { states.removeAll(); order.removeAll(); inFlight.removeAll() }
+    public func state(forKey key: String) -> ThreadWorkItemDetailFetchState? { states[key] }
+    public func resolvedTurnThreadTarget(forKey key: String) -> ThreadFeedTurnThreadTarget? { resolvedTargets[key] }
+    public func storeResolvedTurnThreadTarget(_ target: ThreadFeedTurnThreadTarget, forKey key: String) {
+        if resolvedTargets.count >= maxEntries { resolvedTargets.removeAll() }
+        resolvedTargets[key] = target
+    }
+    public func clear() { states.removeAll(); order.removeAll(); inFlight.removeAll(); resolvedTargets.removeAll() }
 
     @discardableResult
     public func load(
@@ -590,25 +553,28 @@ public final class ThreadWorkItemDetailCache {
         fetcher: @escaping @Sendable (_ itemID: String, _ runID: String?) async throws -> String
     ) async -> ThreadWorkItemDetailFetchState {
         if !forceRetry, let existing = states[key] {
-            switch existing { case .loaded, .loading, .empty: return existing; case .failed: break }
+            switch existing {
+            case .loaded, .empty:
+                promote(key); return existing
+            case .loading:
+                return existing
+            case .failed:
+                break
+            }
         }
         guard !inFlight.contains(key) else { return states[key] ?? .loading }
         inFlight.insert(key); store(.loading, forKey: key)
         do {
             let raw = try await fetcher(activity.id, activity.runID)
             inFlight.remove(key)
-            if Task.isCancelled {
-                if case .loading = states[key] { states.removeValue(forKey: key) }
-                return .empty(message: "Cancelled.")
-            }
+            if Task.isCancelled { removeIfLoading(key); return .empty(message: "Cancelled.") }
             let next: ThreadWorkItemDetailFetchState = ThreadWorkItemDetailParser.parse(rawJSON: raw, activity: activity)
                 .map { .loaded($0) } ?? .empty(message: "Output is no longer available.")
             store(next, forKey: key); return next
         } catch {
             inFlight.remove(key)
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
-                if case .loading = states[key] { states.removeValue(forKey: key) }
-                return .empty(message: "Cancelled.")
+                removeIfLoading(key); return .empty(message: "Cancelled.")
             }
             let reason = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             let failedState: ThreadWorkItemDetailFetchState = .failed(message: reason.isEmpty ? "Couldn't load output." : "Couldn't load output: \(reason)")
@@ -616,13 +582,22 @@ public final class ThreadWorkItemDetailCache {
         }
     }
 
+    private func promote(_ key: String) {
+        if let idx = order.firstIndex(of: key) { order.remove(at: idx); order.append(key) }
+    }
+
+    private func removeIfLoading(_ key: String) {
+        if case .loading = states[key] { states.removeValue(forKey: key); order.removeAll { $0 == key } }
+    }
+
     private func store(_ state: ThreadWorkItemDetailFetchState, forKey key: String) {
         states[key] = state
         order.removeAll { $0 == key }
         order.append(key)
         while order.count > maxEntries {
-            let evicted = order.removeFirst()
-            if !inFlight.contains(evicted) { states.removeValue(forKey: evicted) }
+            guard let evictIdx = order.firstIndex(where: { !inFlight.contains($0) }) else { break }
+            let evicted = order.remove(at: evictIdx)
+            states.removeValue(forKey: evicted)
         }
     }
 }
@@ -634,6 +609,7 @@ struct WorkItemImageThumbnail: View {
     let threadRef: GoatThreadRef?
     let height: CGFloat
     @State private var model = SentAttachmentImageModel()
+    @State private var retryNonce = 0
 
     var body: some View {
         Group {
@@ -641,10 +617,14 @@ struct WorkItemImageThumbnail: View {
             case .base64(_, _, let data):
                 decodedImageView(data)
             case .attachment:
-                switch model.state {
-                case .loaded(let data): decodedImageView(data)
-                case .failed: placeholder("Unavailable")
-                case .idle, .loading: placeholder(nil)
+                if loader == nil || threadRef == nil {
+                    placeholder("Unavailable", showRetry: false)
+                } else {
+                    switch model.state {
+                    case .loaded(let data): decodedImageView(data)
+                    case .failed: placeholder("Unavailable", showRetry: true)
+                    case .idle, .loading: placeholder(nil, showRetry: false)
+                    }
                 }
             }
         }
@@ -654,7 +634,7 @@ struct WorkItemImageThumbnail: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
         )
-        .task(id: image.id) {
+        .task(id: "\(image.id)::\(retryNonce)") {
             guard case .attachment(let ref) = image, let loader, let threadRef else { return }
             let att = ThreadMessageAttachment(
                 id: ref.attachmentID, kind: .image, name: "screen.png",
@@ -667,27 +647,27 @@ struct WorkItemImageThumbnail: View {
     @ViewBuilder
     private func decodedImageView(_ data: Data) -> some View {
         #if canImport(UIKit)
-        if let uiImage = UIImage(data: data) {
-            Image(uiImage: uiImage).resizable().scaledToFit()
-        } else {
-            placeholder("Unavailable")
-        }
+        if let uiImage = UIImage(data: data) { Image(uiImage: uiImage).resizable().scaledToFit() } else { placeholder("Unavailable", showRetry: false) }
         #elseif canImport(AppKit)
-        if let nsImage = NSImage(data: data) {
-            Image(nsImage: nsImage).resizable().scaledToFit()
-        } else {
-            placeholder("Unavailable")
-        }
+        if let nsImage = NSImage(data: data) { Image(nsImage: nsImage).resizable().scaledToFit() } else { placeholder("Unavailable", showRetry: false) }
         #else
-        placeholder("Unavailable")
+        placeholder("Unavailable", showRetry: false)
         #endif
     }
 
-    private func placeholder(_ text: String?) -> some View {
+    private func placeholder(_ text: String?, showRetry: Bool) -> some View {
         ZStack {
             palette.groupedCard.color
             if let text {
-                Text(text).font(.caption2).foregroundStyle(palette.foregroundMuted.color)
+                VStack(spacing: 4) {
+                    Text(text).font(.caption2).foregroundStyle(palette.foregroundMuted.color)
+                    if showRetry {
+                        Button("Retry") { retryNonce += 1 }
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .buttonStyle(.plain)
+                    }
+                }
             } else {
                 ProgressView().controlSize(.mini)
             }
@@ -707,36 +687,40 @@ struct ThreadWorkSearchResultsView: View {
 
     private var tertiaryInk: Color { ThreadRNFeedStyle.footerSecondaryInk(for: palette).color }
 
+    private struct FileGroup: Identifiable {
+        let fileName: String
+        let matches: [(line: Int?, col: Int?, preview: String?)]
+        var id: String { fileName }
+    }
+
+    private var groupedFiles: [FileGroup] {
+        var order: [String] = []
+        var map: [String: [(line: Int?, col: Int?, preview: String?)]] = [:]
+        for result in results {
+            guard case .file(let fileName, let line, let col, let preview) = result else { continue }
+            if map[fileName] == nil { order.append(fileName) }
+            map[fileName, default: []].append((line, col, preview))
+        }
+        return order.map { FileGroup(fileName: $0, matches: map[$0] ?? []) }
+    }
+
     var body: some View {
         ThreadFeedScrollBox(maxHeight: ThreadWorkLogMetrics.detailMaxHeight) {
             VStack(alignment: .leading, spacing: 8) {
                 if let callText {
-                    Text(callText)
-                        .font(ThreadWorkLogMetrics.detailFont)
-                        .foregroundStyle(palette.foreground.color)
-                        .textSelection(.enabled)
+                    Text(callText).font(ThreadWorkLogMetrics.detailFont).foregroundStyle(palette.foreground.color).textSelection(.enabled)
                 }
                 if kind == .webSearch {
                     ForEach(Array(results.enumerated()), id: \.offset) { _, result in
-                        if case .web(let title, let urlStr, let snippet) = result {
-                            webRow(title: title, urlStr: urlStr, snippet: snippet)
-                        }
+                        if case .web(let title, let urlStr, let snippet) = result { webRow(title: title, urlStr: urlStr, snippet: snippet) }
                     }
                 } else if let openFeedFile {
-                    ForEach(Array(results.enumerated()), id: \.offset) { _, result in
-                        if case .file(let fileName, let line, let col, let preview) = result {
-                            fileRow(fileName: fileName, line: line, col: col, preview: preview, openFeedFile: openFeedFile)
-                        }
-                    }
+                    ForEach(groupedFiles) { group in fileGroupRow(group, openFeedFile: openFeedFile) }
                 } else if let fallbackDetail {
-                    Text(fallbackDetail)
-                        .font(ThreadWorkLogMetrics.detailFont)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .textSelection(.enabled)
+                    Text(fallbackDetail).font(ThreadWorkLogMetrics.detailFont).foregroundStyle(palette.foregroundMuted.color).textSelection(.enabled)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.trailing, 8)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 8)
         }
     }
 
@@ -747,34 +731,32 @@ struct ThreadWorkSearchResultsView: View {
             if let urlStr, let url = URL(string: urlStr),
                let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                 Button { openURL(url) } label: {
-                    Text(heading).font(.caption.weight(.medium)).foregroundStyle(palette.foreground.color)
-                        .multilineTextAlignment(.leading)
+                    Text(heading).font(.caption.weight(.medium)).foregroundStyle(palette.foreground.color).multilineTextAlignment(.leading)
                 }.buttonStyle(.plain)
-                if title != nil {
-                    Text(urlStr).font(.caption2).foregroundStyle(tertiaryInk).lineLimit(1).truncationMode(.middle)
-                }
+                if title != nil { Text(urlStr).font(.caption2).foregroundStyle(tertiaryInk).lineLimit(1).truncationMode(.middle) }
             } else if !heading.isEmpty {
                 Text(heading).font(.caption.weight(.medium)).foregroundStyle(palette.foreground.color)
             }
-            if let snippet {
-                Text(snippet).font(.caption).foregroundStyle(palette.foregroundMuted.color).textSelection(.enabled)
-            }
+            if let snippet { Text(snippet).font(.caption).foregroundStyle(palette.foregroundMuted.color).textSelection(.enabled) }
         }
     }
 
     @ViewBuilder
-    private func fileRow(fileName: String, line: Int?, col: Int?, preview: String?, openFeedFile: @escaping @MainActor @Sendable (String, Int?) -> Void) -> some View {
+    private func fileGroupRow(_ group: FileGroup, openFeedFile: @escaping @MainActor @Sendable (String, Int?) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Button { openFeedFile(fileName, line) } label: {
-                Text(fileName).font(ThreadWorkLogMetrics.detailFont.weight(.medium)).foregroundStyle(palette.foreground.color)
-                    .lineLimit(1).truncationMode(.middle)
+            let firstLine = group.matches.compactMap(\.line).first
+            Button { openFeedFile(group.fileName, firstLine) } label: {
+                Text(group.fileName).font(ThreadWorkLogMetrics.detailFont.weight(.medium))
+                    .foregroundStyle(palette.foreground.color).lineLimit(1).truncationMode(.middle)
             }.buttonStyle(.plain)
-            if let line {
-                let pos = col.map { "\(line):\($0)" } ?? "\(line)"
-                let lineText = preview.map { "\(pos): \($0.trimmingCharacters(in: .newlines))" } ?? "\(pos):"
-                Text(lineText).font(ThreadWorkLogMetrics.detailFont).foregroundStyle(palette.foregroundMuted.color).textSelection(.enabled)
-            } else if let preview, !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(preview).font(ThreadWorkLogMetrics.detailFont).foregroundStyle(palette.foregroundMuted.color).textSelection(.enabled)
+            ForEach(Array(group.matches.enumerated()), id: \.offset) { _, m in
+                if let line = m.line {
+                    let pos = m.col.map { "\(line):\($0)" } ?? "\(line)"
+                    let text = m.preview.map { "\(pos): \($0.trimmingCharacters(in: .newlines))" } ?? "\(pos):"
+                    Text(text).font(ThreadWorkLogMetrics.detailFont).foregroundStyle(palette.foregroundMuted.color).textSelection(.enabled)
+                } else if let preview = m.preview, !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(preview).font(ThreadWorkLogMetrics.detailFont).foregroundStyle(palette.foregroundMuted.color).textSelection(.enabled)
+                }
             }
         }
     }
