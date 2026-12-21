@@ -3,6 +3,7 @@ package si.goat.mobile.core.rpc
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.transport.FleetKeyValueStore
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -54,6 +55,32 @@ internal object LiveGoatCoreClientCardsPolicy {
             )
         }
         return ParsedProjectsPayload(namesById = map, rootsById = roots, records = records)
+    }
+
+    fun projectNewTaskProjects(projectsByEnv: Map<String, List<LiveProjectRecord>>): List<NewTaskProject> =
+        projectsByEnv.flatMap { (envId, list) ->
+            list.map { proj ->
+                NewTaskProject(
+                    id = proj.id,
+                    environmentId = envId,
+                    title = proj.title,
+                    workspaceRoot = proj.workspaceRoot,
+                    isArchived = proj.archived,
+                )
+            }
+        }
+
+    fun filterCardPages(
+        cardPagesByEnv: Map<String, List<ProjectCardPageRecord>>,
+        projectNamesByEnv: Map<String, Map<String, String>>,
+        environmentId: String?,
+        projectKey: String?,
+    ): List<ProjectCardPageRecord> = cardPagesByEnv.values.flatten().filter { page ->
+        val envMatch = environmentId == null || page.environmentId == environmentId || page.nodeId == environmentId
+        val projTitle = page.projectId?.let { projectNamesByEnv[page.environmentId]?.get(it) }
+        val projMatch = projectKey == null || page.projectId == projectKey ||
+            (projTitle != null && projTitle.equals(projectKey, ignoreCase = true))
+        envMatch && projMatch
     }
 
     fun applyThreadEventToCard(
