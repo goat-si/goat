@@ -123,8 +123,16 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
         }
     }
     val session: DecisionsSession = viewModel(factory = factory)
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
-    val queue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    val rawQueue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    // S3-02: Exclude stale items from offline, connecting, and auth-expired hosts.
+    val queue = remember(rawQueue, workspace.hosts) {
+        rawQueue.copy(
+            items = inboxLiveQueueItems(rawQueue.items, workspace.hosts),
+            checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
+        )
+    }
     val emptyActions = remember { mutableStateOf(InboxActionState()) }
     val actionState by (session.actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val ordered = queue.items.filterNot { it.id in session.skipped } +

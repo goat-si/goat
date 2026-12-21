@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.InboxItemKind
@@ -19,6 +20,7 @@ import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxDecisionOption
 import si.goat.mobile.features.inbox.InboxHandoffAction
+import si.goat.mobile.features.inbox.InboxHandoffHuman
 import si.goat.mobile.features.inbox.InboxHandoffKind
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
 import si.goat.mobile.features.inbox.InboxQueueClient
@@ -31,6 +33,7 @@ import si.goat.mobile.features.inbox.InboxRouting
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretProvider
 import si.goat.mobile.features.inbox.InboxSecretReply
+import si.goat.mobile.features.inbox.parseHandoffHumanFromJson
 
 /**
  * Live [InboxQueueClient], [ThreadsListActionsClient], and [ThreadControlOperationsClient]
@@ -44,12 +47,13 @@ internal class LiveInboxAndThreadsActions(
 ) : ThreadControlOperationsBase(), InboxQueueClient, ThreadsListActionsClient {
 
     private val openedSecretIds = MutableStateFlow<Set<String>>(emptySet())
-    private val openedHandoffIds = MutableStateFlow<Set<String>>(emptySet())
+    private val openedHandoffsById = MutableStateFlow<Map<String, InboxHandoffHuman>>(emptyMap())
+    private val handoffOpenGenById = ConcurrentHashMap<String, Long>()
 
     private fun buildInboxQueueSnapshot(
         snap: si.goat.mobile.core.models.WorkspaceSnapshot,
         openedSecrets: Set<String>,
-        openedHandoffs: Set<String>,
+        openedHandoffs: Map<String, InboxHandoffHuman>,
     ): InboxQueueSnapshot {
         if (snap.inboxItems.isEmpty()) return InboxQueueSnapshot(items = emptyList(), isLoading = snap.isLoading)
         val hostsById = snap.hosts.associateBy { it.id }
@@ -150,7 +154,8 @@ internal class LiveInboxAndThreadsActions(
                 decisionRecommended = meta?.recommended,
                 handoffActions = handoffActions,
                 handoffOpened = item.id in openedHandoffs,
-                handoffLocation = meta?.handoffLocation,
+                handoffLocation = openedHandoffs[item.id]?.location ?: meta?.handoffLocation,
+                handoffHuman = openedHandoffs[item.id],
                 handoffKind = meta?.handoffKind ?: InboxHandoffKind.STEP,
                 handoffCanTarget = true,
                 secretKind = meta?.secretKind ?: InboxSecretKind.SECRET,
@@ -167,11 +172,15 @@ internal class LiveInboxAndThreadsActions(
     override val inboxQueue: StateFlow<InboxQueueSnapshot> = combine(
         runtime.workspaceFlow,
         openedSecretIds,
-        openedHandoffIds,
+        openedHandoffsById,
     ) { snap, openedSecrets, openedHandoffs ->
-        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs)
+        val liveIds = snap.inboxItems.mapTo(HashSet(snap.inboxItems.size * 2)) { it.id }
+        if (openedHandoffs.keys.any { it !in liveIds }) {
+            openedHandoffsById.update { it.filterKeys { id -> id in liveIds } }
+        }
+        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds })
     }.stateInWhileSubscribedOnDemand(runtime.scope, InboxQueueSnapshot()) {
-        buildInboxQueueSnapshot(runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffIds.value)
+        buildInboxQueueSnapshot(runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffsById.value)
     }
 
     init {
@@ -263,20 +272,56 @@ internal class LiveInboxAndThreadsActions(
         return actions.resolveRequestOrQueue(transportEnv, ref.threadId, params)
     }
 
+    override suspend fun openInboxHandoff(ref: InboxRequestRef): CoreValueResult<InboxHandoffHuman> {
+        val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
+        val meta = runtime.inboxResolutionMeta(ref.itemId) ?: runtime.inboxResolutionMeta(ref.requestId)
+        val rawKind = meta?.rawKind?.lowercase().orEmpty()
+        val gen = handoffOpenGenById.compute(ref.itemId) { _, prev -> (prev ?: 0L) + 1L } ?: 1L
+        // Host `handoff_take_over` strictly validates `RequestKind::Handoff` and refuses
+        // `RequestKind::Signin`, so opening a signin card only marks it locally.
+        if (rawKind == "signin") {
+            val human = InboxHandoffHuman(location = meta?.handoffLocation ?: InboxHandoffHuman.DEFAULT_LOCATION)
+            if (handoffOpenGenById[ref.itemId] == gen &&
+                runtime.workspaceFlow.value.inboxItems.any { it.id == ref.itemId }
+            ) {
+                openedHandoffsById.update { it + (ref.itemId to human) }
+            }
+            return CoreValueResult.Success(human)
+        }
+        return when (
+            val res = runtime.performRoutedRpc(
+                transportEnv,
+                "handoff_take_over",
+                refParams(ref, machineRef),
+                "crq-${UUID.randomUUID()}",
+            )
+        ) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                val human = parseHandoffHumanFromJson(res.value, meta?.handoffLocation)
+                if (handoffOpenGenById[ref.itemId] == gen &&
+                    runtime.workspaceFlow.value.inboxItems.any { it.id == ref.itemId }
+                ) {
+                    openedHandoffsById.update { it + (ref.itemId to human) }
+                }
+                CoreValueResult.Success(human)
+            }
+        }
+    }
+
     override suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult {
         val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
         val meta = runtime.inboxResolutionMeta(ref.itemId) ?: runtime.inboxResolutionMeta(ref.requestId)
         val rawKind = meta?.rawKind?.lowercase().orEmpty()
         if (action == InboxHandoffAction.OPENED) {
-            // Host `handoff_take_over` strictly validates `RequestKind::Handoff` and refuses
-            // `RequestKind::Signin`, so opening a signin card only marks it locally.
-            if (rawKind == "signin") {
-                openedHandoffIds.update { it + ref.itemId }
-                return CoreActionResult.Accepted
+            return when (val opened = openInboxHandoff(ref)) {
+                is CoreValueResult.Success -> CoreActionResult.Accepted
+                is CoreValueResult.Failure -> if (opened.isUnavailable) {
+                    CoreActionResult.Unavailable(opened.message)
+                } else {
+                    CoreActionResult.Rejected(opened.message)
+                }
             }
-            val result = actions.rpcToAction(transportEnv, "handoff_take_over", refParams(ref, machineRef))
-            if (result == CoreActionResult.Accepted) openedHandoffIds.update { it + ref.itemId }
-            return result
         }
         val outcome = when (action) {
             InboxHandoffAction.COMPLETED, InboxHandoffAction.OPENED -> "accept"
@@ -287,7 +332,12 @@ internal class LiveInboxAndThreadsActions(
             InboxHandoffAction.DECLINED -> if (rawKind == "handoff") "cancel" else "decline"
             InboxHandoffAction.CANCELLED -> "cancel"
         }
-        return actions.resolveRequestOrQueue(transportEnv, ref.threadId, refParams(ref, machineRef) { put("outcome", outcome) })
+        val result = actions.resolveRequestOrQueue(transportEnv, ref.threadId, refParams(ref, machineRef) { put("outcome", outcome) })
+        if (result == CoreActionResult.Accepted) {
+            handoffOpenGenById.compute(ref.itemId) { _, prev -> (prev ?: 0L) + 1L }
+            openedHandoffsById.update { it - ref.itemId }
+        }
+        return result
     }
 
     override suspend fun openInboxSecret(ref: InboxRequestRef): CoreActionResult {

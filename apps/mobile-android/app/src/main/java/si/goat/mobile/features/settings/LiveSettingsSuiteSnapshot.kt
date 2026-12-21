@@ -115,16 +115,20 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
         connectorApprovals = targetEnvId?.let { cachedApprovalsByEnv[it] } ?: cachedApprovalsByEnv.values.flatten(),
         scheduledTasks = tasks,
         providers = buildProviders(ws, targetEnvId),
-        server = SettingsServerControls(
-            defaultWorkspace = choices[SettingsControlIds.SERVER_WORKSPACE]?.let(SettingsDefaultWorkspace.entries::getOrNull) ?: SettingsDefaultWorkspace.INHERIT,
-            defaultPermissions = choices[SettingsControlIds.SERVER_PERMISSIONS]?.let(SettingsDefaultPermissions.entries::getOrNull) ?: SettingsDefaultPermissions.FULL_ACCESS,
-            automaticallyPull = toggles[SettingsControlIds.SERVER_PULL] ?: false,
-            removeAgentCredits = toggles[SettingsControlIds.SERVER_CREDITS] ?: false,
-            responseStreaming = choices[SettingsControlIds.SERVER_STREAMING]?.let(SettingsResponseStreaming.entries::getOrNull) ?: SettingsResponseStreaming.AFTER_THE_TURN,
-            keepAwake = hostToggles[SettingsControlIds.SERVER_AWAKE] ?: hostSettings?.optBoolean("keepAwakeWhileAgentsWork", false) ?: false,
-            automaticServerUpdates = hostToggles[SettingsControlIds.SERVER_UPDATES] ?: hostSettings?.optBoolean("automaticServerUpdates", false) ?: false,
-            shareUsageData = toggles[SettingsControlIds.SERVER_USAGE] ?: false,
-        ),
+        server = run {
+            val confirmed = targetEnvId?.let { confirmedServerControlsByEnv[it] }
+            val fallback = confirmed ?: SettingsServerControls(
+                defaultWorkspace = choices[SettingsControlIds.SERVER_WORKSPACE]?.let(SettingsDefaultWorkspace.entries::getOrNull) ?: SettingsDefaultWorkspace.INHERIT,
+                defaultPermissions = choices[SettingsControlIds.SERVER_PERMISSIONS]?.let(SettingsDefaultPermissions.entries::getOrNull) ?: SettingsDefaultPermissions.FULL_ACCESS,
+                automaticallyPull = toggles[SettingsControlIds.SERVER_PULL] ?: false,
+                removeAgentCredits = toggles[SettingsControlIds.SERVER_CREDITS] ?: false,
+                responseStreaming = choices[SettingsControlIds.SERVER_STREAMING]?.let(SettingsResponseStreaming.entries::getOrNull) ?: SettingsResponseStreaming.AFTER_THE_TURN,
+                keepAwake = hostToggles[SettingsControlIds.SERVER_AWAKE] ?: hostSettings?.optBoolean("keepAwakeWhileAgentsWork", false) ?: false,
+                automaticServerUpdates = hostToggles[SettingsControlIds.SERVER_UPDATES] ?: hostSettings?.optBoolean("automaticServerUpdates", false) ?: false,
+                shareUsageData = toggles[SettingsControlIds.SERVER_USAGE] ?: false,
+            )
+            si.goat.mobile.features.settings.pages.ServerControlsWireCodec.decodeFromHostSettings(hostSettings, fallback = fallback)
+        },
         caches = buildCaches(ws, appCacheBytes),
         about = SettingsAboutState(versionLabel = versionLabelProvider()),
         webSessions = cachedWebSessions,
