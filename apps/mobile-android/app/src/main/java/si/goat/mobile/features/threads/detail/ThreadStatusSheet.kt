@@ -155,7 +155,10 @@ fun buildThreadSessionStatusSnapshot(
     )
     val providerLabel = matchedModel?.provider?.trim().orEmpty()
         .ifEmpty { sel.providerInstanceId?.trim().orEmpty() }
-    val modelSlug = sel.modelLabel.trim()
+    val explicitModelLabel = sel.modelLabel.trim().takeUnless {
+        sel.modelId.isBlank() && it.equals("Choose model", ignoreCase = true)
+    }.orEmpty()
+    val modelSlug = explicitModelLabel
         .ifEmpty { matchedModel?.label?.trim().orEmpty() }
         .ifEmpty { sel.modelId.trim() }
         .ifEmpty { state.modelLabel.trim() }
@@ -344,7 +347,7 @@ fun ThreadStatusSheet(
                             CircularProgressIndicator(
                                 strokeWidth = 2.dp,
                                 color = colors.onPrimary,
-                                modifier = Modifier.size(16.dp).padding(end = 6.dp),
+                                modifier = Modifier.padding(end = 6.dp).size(16.dp),
                             )
                         }
                         Text(
@@ -425,15 +428,21 @@ internal suspend fun dispatchThreadForceStop(
     val rpc = coreClient as? LiveViewHostRpc
         ?: return CoreActionResult.Unavailable("Force stop is not supported on this host.")
     val parsed = HostScopedThreadId.parse(threadId)
-    val envId = parsed.environmentId.ifBlank { coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id }
+    val logicalEnvId = parsed.environmentId.ifBlank { coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id }
+    val fleetEnv = logicalEnvId?.let { id ->
+        coreClient.newTaskCatalog.value.environments.firstOrNull { it.environmentId == id && it.fleet != null }
+    }
+    val transportEnv = fleetEnv?.fleet?.transportEnvironmentId?.takeIf { it.isNotBlank() } ?: logicalEnvId
+    val remoteHostNodeId = if (fleetEnv != null && transportEnv != logicalEnvId) logicalEnvId else null
     val cid = "crq-${UUID.randomUUID()}"
     val params = LiveGoatCoreClientActions.buildForceStopOrchestrationParams(
         rawThreadId = parsed.threadId,
         runId = runId,
         reason = reason,
+        remoteHostNodeId = remoteHostNodeId,
         clientRequestId = cid,
     )
-    return when (val res = rpc.performLiveViewRpc(envId, LiveGoatCoreClientActions.METHOD_ORCHESTRATION_CHANGE, params, cid)) {
+    return when (val res = rpc.performLiveViewRpc(transportEnv, LiveGoatCoreClientActions.METHOD_ORCHESTRATION_CHANGE, params, cid)) {
         is CoreValueResult.Success -> CoreActionResult.Accepted
         is CoreValueResult.Failure -> if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
     }
@@ -492,11 +501,20 @@ internal fun formatCompactStatusTokens(tokens: Long): String {
     return tokens.toString()
 }
 
-internal fun isCodexSelection(state: ThreadUiState): Boolean {
-    val sel = state.composerSelection
-    val matched = ComposerModelOption.resolve(state.availableModels, sel.modelId, sel.providerInstanceId)
-    val provider = (matched?.provider ?: sel.providerInstanceId).orEmpty().trim().lowercase(Locale.ROOT)
-    val model = (sel.modelId.ifBlank { sel.modelLabel }).trim().lowercase(Locale.ROOT)
+internal fun isCodexSelection(state: ThreadUiState): Boolean =
+    isCodexSelection(state.composerSelection, state.availableModels, state.modelLabel)
+
+internal fun isCodexSelection(
+    selection: ComposerSelection,
+    availableModels: List<ComposerModelOption>,
+    fallbackModelLabel: String = "",
+): Boolean {
+    val matched = ComposerModelOption.resolve(availableModels, selection.modelId, selection.providerInstanceId)
+    val provider = (matched?.provider ?: selection.providerInstanceId).orEmpty().trim().lowercase(Locale.ROOT)
+    val explicitLabel = selection.modelLabel.trim().takeUnless {
+        selection.modelId.isBlank() && it.equals("Choose model", ignoreCase = true)
+    }.orEmpty()
+    val model = selection.modelId.ifBlank { explicitLabel }.ifBlank { fallbackModelLabel }.trim().lowercase(Locale.ROOT)
     return provider.contains("codex") || provider.contains("openai") || model.startsWith("gpt-") || model.startsWith("o1") || model.startsWith("o3")
 }
 
@@ -545,13 +563,15 @@ internal fun assembleThreadUiState(
     val isOffline = liveSnapshot?.isOffline ?: (effectiveSnapshot != null)
     val outbox = effectiveSnapshot?.outbox.orEmpty()
     val canSteer = !isOffline
+    val effectiveSelection = effectiveSnapshot?.composerSelection ?: ComposerSelection()
+    val effectiveModels = effectiveSnapshot?.availableModels.orEmpty()
     val localCommand = resolveComposerSendIntercept(
         text = draft.draftText,
         attachmentCount = draft.attachments.size,
         usageLimitsOffered = true,
         inThread = true,
         boardOffered = hasBoard,
-        feedbackOffered = true,
+        feedbackOffered = isCodexSelection(effectiveSelection, effectiveModels, effectiveSnapshot?.modelLabel.orEmpty()),
     ) != null
     val sendPresentation = resolveComposerSendPresentation(
         running = isStreaming,

@@ -242,7 +242,7 @@ class SharedPreferencesThreadDraftPersistence(
                                     kind = kind,
                                     sizeLabel = item.optString("sizeLabel", ""),
                                     mimeType = item.optString("mimeType", "").takeIf { it.isNotEmpty() },
-                                    sizeBytes = if (item.has("sizeBytes")) item.optLong("sizeBytes") else null,
+                                    sizeBytes = if (item.has("sizeBytes") && !item.isNull("sizeBytes")) item.optLong("sizeBytes") else null,
                                     uriString = item.optString("uriString", "").takeIf { it.isNotEmpty() },
                                 ),
                             )
@@ -518,12 +518,13 @@ class ThreadDraftStore(
             lastPersistenceError = error.message ?: "Could not load drafts."
             return
         }
-        for ((threadId, record) in loaded.entries.take(maxEntries)) {
+        for ((threadId, record) in loaded.entries.sortedByDescending { it.value.updatedAtMs }.take(maxEntries)) {
             if (record.isEmpty || threadId in touchedKeys) continue
+            val flow = getOrCreateLocked(threadId)
+            if (flow.value.isSending) continue
             val maxSeq = record.attachments.mapNotNull { att ->
                 att.id.removePrefix("att-").toIntOrNull()
             }.maxOrNull() ?: 0
-            val flow = getOrCreateLocked(threadId)
             flow.value = flow.value.copy(
                 draftText = record.draftText,
                 attachments = record.attachments,
