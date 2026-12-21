@@ -16,6 +16,7 @@ import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 internal object GoatBotReplySanitizer {
     private const val SILENT_PREFIX = "[SILENT]"
     private const val GOAT_WAKE_PREFIX = "[GOAT "
+    private const val GOAT_TOOLS_WAKE_PREFIX = "[GOAT:"
     private const val FIRST_UNIT_MAX_CHARS = 256
     private const val HOLD_MAX_BYTES = 64
 
@@ -239,7 +240,7 @@ internal object GoatBotReplySanitizer {
     private fun stripTrailingLeakedEnvelopes(text: String, streaming: Boolean): String {
         val hasOpenOrPartial = text.contains("<USER_REQUEST>", ignoreCase = true) ||
             text.contains("<ADDITIONAL_METADATA>", ignoreCase = true) ||
-            (streaming && (text.contains("<USER", ignoreCase = true) || text.contains("<ADDIT", ignoreCase = true) || text.contains("<remote", ignoreCase = true)))
+            (streaming && text.contains('<'))
         if (!hasOpenOrPartial) return text
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
         val lines = normalized.split('\n')
@@ -550,11 +551,15 @@ internal object GoatBotReplySanitizer {
             val tagPart = body.drop(1).removePrefix("/")
             if (TURN_ECHO_TAGS.any { it.startsWith(tagPart, ignoreCase = true) }) return true
         }
-        if (GOAT_WAKE_PREFIX.startsWith(body) || "Silent worker recap".startsWith(body, ignoreCase = true)) return true
+        if (GOAT_WAKE_PREFIX.startsWith(body) ||
+            GOAT_TOOLS_WAKE_PREFIX.startsWith(body) ||
+            "Silent worker recap".startsWith(body, ignoreCase = true)
+        ) return true
         if (!body.startsWith('<')) return false
         val name = templateTagName(body.drop(1)) ?: return false
         val after = body.substring(1 + name.length)
-        return after.startsWith('>') && GOAT_WAKE_PREFIX.startsWith(after.drop(1).trimStart())
+        val afterTag = after.drop(1).trimStart()
+        return after.startsWith('>') && (GOAT_WAKE_PREFIX.startsWith(afterTag) || GOAT_TOOLS_WAKE_PREFIX.startsWith(afterTag))
     }
 
     private fun isTurnEchoRoleLine(line: String): Boolean {
@@ -564,7 +569,9 @@ internal object GoatBotReplySanitizer {
 
     private fun isGoatWakeLine(line: String): Boolean {
         val trimmed = line.trimStart()
-        return trimmed.startsWith(GOAT_WAKE_PREFIX) || trimmed.startsWith("Silent worker recap", ignoreCase = true)
+        return trimmed.startsWith(GOAT_WAKE_PREFIX) ||
+            trimmed.startsWith(GOAT_TOOLS_WAKE_PREFIX) ||
+            trimmed.startsWith("Silent worker recap", ignoreCase = true)
     }
 
     private fun unwrapWholeCodeMarker(trimmed: String): String {
@@ -650,7 +657,9 @@ internal object GoatBotReplySanitizer {
 
     private fun isAscii(text: String): Boolean = text.all { it.code <= 0x7F }
 
-    private fun isMarkerQuoteChar(ch: Char): Boolean = ch == '"' || ch == '\'' || ch == '*' || ch == '_' || ch == '(' || ch == ')'
+    private fun isMarkerQuoteChar(ch: Char): Boolean =
+        ch == '"' || ch == '\'' || ch == '\u201C' || ch == '\u201D' || ch == '\u2018' || ch == '\u2019' ||
+            ch == '*' || ch == '_' || ch == '(' || ch == ')'
     private fun isMarkerClosingChar(ch: Char): Boolean = ch == '.' || ch == '!' || ch == '…' || ch == '。'
     private fun isNoReplyWrappingChar(ch: Char): Boolean =
         ch.isWhitespace() || ch in "()[]<>*_\"'.!…-—–。"

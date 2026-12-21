@@ -11,6 +11,9 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,9 +27,23 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import si.goat.mobile.FakeNativeClientBridge
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.LiveGoatBotFullSupport
+import si.goat.mobile.features.threads.DiffPayload
+import si.goat.mobile.features.threads.SubagentCallPayload
+import si.goat.mobile.features.threads.SubagentRunStatus
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ToolCallPayload
+import si.goat.mobile.features.threads.ToolCallStatus
 import java.time.ZoneOffset
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -483,6 +500,8 @@ class Beta17BotChatCleanViewTest {
             "답변 없음",
             "`NO_REPLY`",
             "```text\nNO_REPLY\n```",
+            "\u201CNO_REPLY\u201D",
+            "NO_REPLY\n[GOAT: the agent in GOAT thread \"thr-1\" sent this message, not the user.]",
         )
         val entries = buildList<GoatBotEntry> {
             add(GoatBotEntry.User("u1", "Check overnight status", 1_000L, GoatBotDelivery.READ))
@@ -541,6 +560,177 @@ class Beta17BotChatCleanViewTest {
             GoatBotEmptyState.Message(GoatBotEmptyCopy.TASK_VIEW),
             GoatBotEmptyStateResolver.resolve(emptyTaskState, "Scout"),
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun liveProjectEntriesPreservesLeadingEchoStrippingStreamingTailHoldAndCleanToolProjection() {
+        val secretStore = object : SecureSecretStore {
+            private val map = ConcurrentHashMap<String, String>()
+            override fun getString(key: String): String? = map[key]
+            override fun putString(key: String, value: String): Boolean {
+                map[key] = value
+                return true
+            }
+            override fun remove(key: String): Boolean = map.remove(key) != null
+            override fun contains(key: String): Boolean = map.containsKey(key)
+        }
+        val client = LiveGoatCoreClient(
+            PenChannel.DEV,
+            FakeNativeClientBridge(),
+            secretStore,
+            UnconfinedTestDispatcher(),
+        )
+        val scopedKey = "env-1::thr-bot-live"
+        // threadFlows stores newest-first (projectEntries iterates asReversed).
+        val newestFirstItems = listOf(
+            ThreadFeedItem(
+                id = "tool-run-1",
+                kind = ThreadMessageKind.TOOL,
+                authorLabel = "Tool",
+                body = "",
+                timestampLabel = "now",
+                createdAtEpochMs = 1_600L,
+                toolCall = ToolCallPayload(
+                    toolName = "web_search",
+                    commandOrPath = "goat2 release notes",
+                    summary = "Searched the web",
+                    outputPreview = "",
+                    status = ToolCallStatus.RUNNING,
+                    durationLabel = "",
+                ),
+            ),
+            ThreadFeedItem(
+                id = "diff-1",
+                kind = ThreadMessageKind.DIFF,
+                authorLabel = "Diff",
+                body = "",
+                timestampLabel = "now",
+                createdAtEpochMs = 1_550L,
+                diff = DiffPayload(filePath = "GoatBotCleanView.kt", additions = 12, deletions = 2, hunkLines = listOf("+clean")),
+            ),
+            ThreadFeedItem(
+                id = "sub-1",
+                kind = ThreadMessageKind.SUBAGENT,
+                authorLabel = "Subagent",
+                body = "",
+                timestampLabel = "now",
+                createdAtEpochMs = 1_500L,
+                subagent = SubagentCallPayload(
+                    subagentId = "sub-1",
+                    title = "Verify Android build",
+                    status = SubagentRunStatus.COMPLETED,
+                ),
+            ),
+            ThreadFeedItem(
+                id = "a-inline-echo",
+                kind = ThreadMessageKind.ASSISTANT,
+                authorLabel = "GOAT Bot",
+                body = "NO_REPLY\n<remote_reports>ok</remote_reports> All checks passed.",
+                timestampLabel = "now",
+                createdAtEpochMs = 1_400L,
+            ),
+            ThreadFeedItem(
+                id = "a-leading-echo",
+                kind = ThreadMessageKind.ASSISTANT,
+                authorLabel = "GOAT Bot",
+                body = "NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED]\n</USER_REQUEST>\nThe release build is ready.",
+                timestampLabel = "now",
+                createdAtEpochMs = 1_300L,
+            ),
+            ThreadFeedItem(
+                id = "a-pure-noreply",
+                kind = ThreadMessageKind.ASSISTANT,
+                authorLabel = "GOAT Bot",
+                body = "NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH]\n</USER_REQUEST>",
+                timestampLabel = "now",
+                createdAtEpochMs = 1_200L,
+            ),
+            ThreadFeedItem(
+                id = "u-1",
+                kind = ThreadMessageKind.USER,
+                authorLabel = "You",
+                body = "Check release readiness",
+                timestampLabel = "now",
+                createdAtEpochMs = 1_000L,
+            ),
+        )
+        client.runtime.threadFlows[scopedKey] = MutableStateFlow(
+            ThreadDetailSnapshot(
+                threadId = scopedKey,
+                title = "GOAT Bot",
+                environmentName = "Mac Studio",
+                modelLabel = "Gemini Neon",
+                isStreaming = true,
+                items = newestFirstItems,
+            ),
+        )
+
+        // 1) Streaming silent prefix is held by live projectEntries -> zero streaming bubble.
+        client.runtime.streamingDeltaFlows[scopedKey] = MutableStateFlow("NO_REPLY\nuser\n<USER")
+        val projectedHeld = LiveGoatBotFullSupport.projectEntries(
+            scopedKey = scopedKey,
+            rawTid = "thr-bot-live",
+            runtime = client.runtime,
+            optimisticMessages = mutableListOf(),
+        )
+        assertTrue(
+            "Live projection must hold streaming NO_REPLY prefix",
+            projectedHeld.none { it.id == "streaming-thr-bot-live" },
+        )
+        val botById = projectedHeld.filterIsInstance<GoatBotEntry.Bot>().associate { it.id to it.text }
+        assertEquals(
+            mapOf(
+                "a-leading-echo" to "The release build is ready.",
+                "a-inline-echo" to "All checks passed.",
+            ),
+            botById,
+        )
+
+        // Feed projected live entries into GoatBotFullViewModel: zero WorkLog rows, zero steps marks, Working footer active.
+        val liveSnap = GoatBotFullSnapshot(
+            botName = "GOAT Bot",
+            machineName = "Mac Studio",
+            isOnline = true,
+            entries = projectedHeld,
+            routines = emptyList(),
+            activeRunId = scopedKey,
+            environmentId = "env-1",
+            activeThreadId = "thr-bot-live",
+        )
+        val vm = GoatBotFullViewModel(
+            service = PreviewGoatBotFullService(liveSnap),
+            clock = { 2_000L },
+            zone = ZoneOffset.UTC,
+            locale = Locale.US,
+        )
+        vm.load()
+        settleCompose()
+        assertEquals(GoatBotActivityPlacement.EMPTY, vm.transcriptState.value.activityPlacement)
+        assertTrue(
+            vm.transcriptState.value.settledRows.none { it is GoatBotChatRow.Item && it.entry is GoatBotEntry.WorkLog },
+        )
+        assertEquals(
+            GoatBotLiveStatus.Phase(GoatBotLivePhase.WORKING),
+            GoatBotLiveStatusResolver.deriveStatus(vm.uiState.value),
+        )
+
+        // 2) Streaming partial tail after closed leaked block (`</USER_REQUEST>\n<A`) and 2-char tail (`user\n<U`).
+        for (rawStream in listOf(
+            "빌드 확인 완료했습니다.\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED]\n</USER_REQUEST>\n<A",
+            "빌드 확인 완료했습니다.\nuser\n<U",
+        )) {
+            client.runtime.streamingDeltaFlows[scopedKey] = MutableStateFlow(rawStream)
+            val projectedStream = LiveGoatBotFullSupport.projectEntries(
+                scopedKey = scopedKey,
+                rawTid = "thr-bot-live",
+                runtime = client.runtime,
+                optimisticMessages = mutableListOf(),
+            )
+            val streamEntry = projectedStream.filterIsInstance<GoatBotEntry.Bot>()
+                .firstOrNull { it.id == "streaming-thr-bot-live" }
+            assertEquals("빌드 확인 완료했습니다.", streamEntry?.text)
+        }
     }
 
     private fun renderCompose(content: @androidx.compose.runtime.Composable () -> Unit): org.robolectric.android.controller.ActivityController<ComponentActivity> {
