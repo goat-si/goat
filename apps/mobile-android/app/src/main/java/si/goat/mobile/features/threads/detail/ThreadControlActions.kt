@@ -81,6 +81,15 @@ class ThreadControlCoordinator(
         reorderQueuedInputs(reordered)
     }
 
+    fun moveQueuedInputDown(allQueuedIds: List<String>, inputId: String) {
+        val idx = allQueuedIds.indexOf(inputId)
+        if (idx < 0 || idx >= allQueuedIds.lastIndex) return
+        val reordered = allQueuedIds.toMutableList()
+        reordered[idx] = reordered[idx + 1]
+        reordered[idx + 1] = inputId
+        reorderQueuedInputs(reordered)
+    }
+
     fun promoteQueuedToSteer(inputId: String) =
         launchAction("Could not steer queued message.") { client ->
             client.promoteQueuedToSteer(threadKey, inputId)

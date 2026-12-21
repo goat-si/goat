@@ -130,7 +130,7 @@ fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTask
             NewTaskAlert(
                 title = "Discard draft?",
                 message = "“${newTaskPendingDraftTitle(draft)}” will be removed.",
-                buttons = listOf(NewTaskAlertButton(cancelLabel), NewTaskAlertButton(discardLabel) { flow.store.remove(draft.requestId) }),
+                buttons = listOf(NewTaskAlertButton(cancelLabel), NewTaskAlertButton(discardLabel) { flow.controller.discardDraft(draft.requestId) }),
             ),
         ) { discarding = null }
     }

@@ -304,6 +304,7 @@ internal fun resolveThreadRouteHeaderModel(
     onStopFollowing: (() -> Unit)? = null,
     onRestoreWorkspace: (() -> Unit)? = null,
     onResumeQueue: (() -> Unit)? = null,
+    onRevertCheckpoint: (() -> Unit)? = null,
 ): ThreadRouteHeaderPresentation {
     val summary = workspace.summaryFor(ref)
     val meta = resolveThreadChromeMetadata(ref, metadata)
@@ -323,6 +324,7 @@ internal fun resolveThreadRouteHeaderModel(
     val resolvedStopFollowing = if (isBotSession) null else (routes.stopFollowing ?: onStopFollowing)
     val resolvedRestoreWorkspace = routes.restoreWorkspace ?: onRestoreWorkspace
     val resolvedResumeQueue = routes.resumeQueue ?: onResumeQueue
+    val resolvedRevertCheckpoint = routes.revertCheckpoint ?: onRevertCheckpoint
 
     val chrome = baseChrome.copy(
         canReadComputerUseHistory = baseChrome.canReadComputerUseHistory || resolvedComputerUseHistory != null,
@@ -344,6 +346,7 @@ internal fun resolveThreadRouteHeaderModel(
         stopFollowing = resolvedStopFollowing,
         restoreWorkspace = resolvedRestoreWorkspace,
         resumeQueue = resolvedResumeQueue,
+        revertCheckpoint = resolvedRevertCheckpoint,
     )
     return ThreadRouteHeaderPresentation(
         title = threadHeaderTitle(state.title, chrome),
@@ -498,6 +501,8 @@ internal fun ThreadRouteHeader(
     latestRunId: String? = null,
     onFollowThread: (() -> Unit)? = null,
     onStopFollowing: (() -> Unit)? = null,
+    latestCheckpointTurn: Int? = null,
+    onRequestRevertCheckpoint: ((Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val haptics = LocalGoatHaptics.current
@@ -629,6 +634,17 @@ internal fun ThreadRouteHeader(
         } else {
             null
         }
+    val defaultRevertCheckpoint: (() -> Unit)? =
+        if (
+            baseChrome.localWorkspaceAvailable &&
+            controlCoordinator?.isAvailable == true &&
+            latestCheckpointTurn != null &&
+            onRequestRevertCheckpoint != null
+        ) {
+            { onRequestRevertCheckpoint(latestCheckpointTurn) }
+        } else {
+            null
+        }
 
     val model = resolveThreadRouteHeaderModel(
         ref = ref,
@@ -651,6 +667,7 @@ internal fun ThreadRouteHeader(
         onStopFollowing = onStopFollowing,
         onRestoreWorkspace = defaultRestoreWorkspace,
         onResumeQueue = defaultResumeQueue,
+        onRevertCheckpoint = defaultRevertCheckpoint,
     )
 
     val localizedBoardTitle = stringResource(R.string.w11f_board_title)

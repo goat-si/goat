@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
@@ -65,6 +66,13 @@ data class ThreadFeedActions(
     val onFork: ((messageId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
     val onOpenBoard: (() -> Unit)? = null,
+    val onOpenAutomation: ((scheduledTaskId: String) -> Unit)? = null,
+    val onApprovePlan: ((itemId: String) -> Unit)? = null,
+    val onRevisePlan: ((itemId: String, feedback: String) -> Unit)? = null,
+    val onSavePlanToWorkspace: (suspend (relativePath: String, markdown: String) -> CoreActionResult)? = null,
+    val onRevertCheckpoint: ((runId: String, turnIndex: Int) -> Unit)? = null,
+    val canOperateThread: Boolean = true,
+    val workspaceRoot: String? = null,
     val boardFlow: StateFlow<Wave11FBoardBinding?>? = null,
     val workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
     val currentEnvironmentId: String? = null,
@@ -135,6 +143,11 @@ internal fun ThreadFeedList(
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
     val keyedReversed = remember(rows) { deduplicateStableFeedRowKeys(rows.asReversed()) }
+    val runFoldTurnIndexByRunId = remember(rows) {
+        rows.filterIsInstance<ThreadFeedRow.RunFold>()
+            .mapIndexed { idx, foldRow -> foldRow.fold.runId to (idx + 1) }
+            .toMap()
+    }
     val firstServerQueuedId = remember(rows) {
         rows.asSequence()
             .filterIsInstance<ThreadFeedRow.PendingMessage>()
@@ -157,6 +170,7 @@ internal fun ThreadFeedList(
                 streamingState = streamingState,
                 copied = copiedKey == row.key,
                 firstServerQueuedId = firstServerQueuedId,
+                runFoldTurnIndexByRunId = runFoldTurnIndexByRunId,
                 actions = actions,
                 onToggle = onToggleHaptic,
                 onCopy = copy,
@@ -174,6 +188,7 @@ private fun ThreadFeedRowView(
     streamingState: State<String>,
     copied: Boolean,
     firstServerQueuedId: String?,
+    runFoldTurnIndexByRunId: Map<String, Int>,
     actions: ThreadFeedActions,
     onToggle: () -> Unit,
     onCopy: (String, String) -> Unit,
@@ -265,12 +280,44 @@ private fun ThreadFeedRowView(
                     currentEnvironmentId = actions.currentEnvironmentId,
                     resolveSource = actions.resolveDeliverySource,
                 )
+                item.kind == ThreadMessageKind.SYSTEM &&
+                    (item.authorLabel == SECRET_REQUEST_AUTHOR_LABEL || item.authorLabel == HANDOFF_REQUEST_AUTHOR_LABEL) -> {
+                    // Pending secret and handoff requests render in `ThreadPendingRequestSlot`.
+                    Text(
+                        text = "${item.authorLabel} · ${item.deliverySenderLabel?.ifBlank { item.body } ?: item.body}",
+                        style = PendingNoteStyle,
+                        color = GoatTheme.colors.foregroundMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                }
+                isAutomationFeedItem(item) -> ThreadAutomationMessageRow(
+                    item = item,
+                    scheduledTaskId = resolveAutomationScheduledTaskId(item),
+                    taskTitle = item.deliverySenderLabel,
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenAutomation = actions.onOpenAutomation,
+                    onOpenThreadLink = actions.onOpenThread,
+                )
                 item.kind == ThreadMessageKind.USER -> ThreadUserMessageRow(
                     item = item,
                     footer = ThreadUserMessageFooter(
                         intentBadge = steerIntentBadge(row.message.intent, row.message.isUnread),
                         pending = false,
                     ),
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenThreadLink = actions.onOpenThread,
+                )
+                isProposedPlanFeedItem(item) -> ThreadProposedPlanCard(
+                    markdown = item.body,
+                    canOperateThread = actions.canOperateThread,
+                    workspaceRoot = actions.workspaceRoot,
+                    isStreaming = item.isStreaming,
+                    onApprove = { actions.onApprovePlan?.invoke(item.id) },
+                    onRevise = { feedback -> actions.onRevisePlan?.invoke(item.id, feedback) },
+                    onSaveToWorkspace = { path ->
+                        actions.onSavePlanToWorkspace?.invoke(path, item.body)
+                            ?: CoreActionResult.Unavailable("Saving plans requires a connected host.")
+                    },
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
                 )
@@ -340,6 +387,12 @@ private fun ThreadFeedRowView(
             expanded = row.expanded,
             lineCounts = row.checkpoint?.let { si.goat.mobile.features.threads.ThreadFeedLineCounts(it.additions, it.deletions) },
             onToggle = { actions.onToggleRunFold(row.fold.runId) },
+            onRevert = if (row.checkpoint != null && actions.onRevertCheckpoint != null) {
+                {
+                    val turnIdx = runFoldTurnIndexByRunId[row.fold.runId] ?: 1
+                    actions.onRevertCheckpoint.invoke(row.fold.runId, turnIdx)
+                }
+            } else null,
         )
         is ThreadFeedRow.Working -> ThreadWorkingRow(row.startedAt)
         is ThreadFeedRow.Thinking -> ThreadThinkingRow(row.label)

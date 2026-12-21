@@ -14,8 +14,11 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.detail.AUTOMATION_AUTHOR_LABEL
+import si.goat.mobile.features.threads.detail.SCHEDULED_TASK_REVISION_PREFIX
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
+import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.matchesInlineApp
@@ -52,18 +55,25 @@ internal object LiveGoatCoreClientItemParser {
                 val msgId = item.optNonNullString("messageId").trim().ifEmpty { id }
                 val text = item.optNonNullString("text")
                 val files = item.messageAttachments()
-                val isHuman = isHumanUserMessageItem(item, msgId, id, inputHumanByInputId)
-                if (!isHuman) {
+                val attribution = ThreadRequestWireParser.resolveUserAttribution(item, msgId, text)
+                if (attribution.isAutomation) {
+                    val readAt = resolveUserReadAtMs(item, msgId, id, runId, readAtMsByInputId, runStartMsById)
+                    ThreadFeedItem(
+                        attachments = files, id = msgId, kind = ThreadMessageKind.USER,
+                        authorLabel = AUTOMATION_AUTHOR_LABEL, body = attribution.displayText,
+                        timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
+                        readAtEpochMs = readAt, deliverySenderLabel = attribution.taskTitle,
+                        revision = attribution.scheduledTaskId?.let { "$SCHEDULED_TASK_REVISION_PREFIX$it" },
+                    )
+                } else if (!isHumanUserMessageItem(item, msgId, id, inputHumanByInputId)) {
                     val trimmed = text.trimStart()
                     val senderThr = item.optNonNullString("senderThreadId").trim()
                     val createdBy = item.optNonNullString("createdBy").trim().lowercase()
                     val creationSource = item.optNonNullString("creationSource").trim().lowercase()
                     val isDeliveryCard = !trimmed.startsWith("<goat_skill") &&
                         (text.isNotBlank() || files.isNotEmpty()) && (
-                            senderThr.isNotEmpty() ||
-                                createdBy == "agent" ||
-                                createdBy == "system" ||
-                                creationSource == "mcp" ||
+                            senderThr.isNotEmpty() || attribution.isAgent ||
+                                createdBy == "agent" || createdBy == "system" || creationSource == "mcp" ||
                                 ThreadRemoteReportsParser.parse(text) != null ||
                                 ThreadInternalDeliveryClassifier.classify(text, isSystemRole = true) != null
                             )
@@ -72,7 +82,8 @@ internal object LiveGoatCoreClientItemParser {
                         attachments = files, id = msgId, kind = ThreadMessageKind.SYSTEM, authorLabel = "System",
                         body = text, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
                         isInternalDelivery = true,
-                        deliverySenderLabel = senderThr.takeIf { it.isNotEmpty() }?.let(ThreadRemoteReportsParser::shortThreadIdLabel),
+                        deliverySenderLabel = senderThr.takeIf { it.isNotEmpty() }
+                            ?.let(ThreadRemoteReportsParser::shortThreadIdLabel) ?: attribution.agentSenderLabel,
                         deliverySenderThreadId = senderThr.takeIf { it.isNotEmpty() },
                     )
                 } else if (text.isBlank() && files.isEmpty()) {
@@ -104,9 +115,13 @@ internal object LiveGoatCoreClientItemParser {
                 val md = item.optNonNullString("markdown")
                 if (md.isBlank()) null else ThreadFeedItem(
                     id = id, kind = ThreadMessageKind.ASSISTANT, authorLabel = "Plan",
-                    body = md, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
+                    body = md, timestampLabel = timestampLabel, isStreaming = item.optBoolean("streaming", false),
+                    runId = runId, createdAtEpochMs = tsMs,
+                    revision = item.optNonNullString("planId").trim().ifEmpty { null },
                 )
             }
+            "secret_request", "human_handoff" ->
+                ThreadRequestWireParser.parseSpecialRequestFeedItem(item, id, timestampLabel, runId, tsMs, itemSeq)
             "reasoning" -> {
                 val text = item.optNonNullString("text").trim()
                 if (text.isEmpty()) null else ThreadFeedItem(
@@ -478,6 +493,9 @@ internal object LiveGoatCoreClientItemParser {
             .ifEmpty { item.optNonNullString("text").trim() }
         val log = failure?.optNonNullString("log").orEmpty().trim().ifEmpty { null }
         val isUsageLimit = failureClass == "usage_limit"
+        val resetAt = item.optNonNullString("resetAt").trim()
+            .ifEmpty { failure?.optNonNullString("resetAt")?.trim().orEmpty() }
+            .ifEmpty { null }
         val isFailed = item.optNonNullString("status").lowercase() in setOf("", "failed", "error")
         if (message.isEmpty() && log == null && !isUsageLimit) return null
         val summary = if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
@@ -501,6 +519,7 @@ internal object LiveGoatCoreClientItemParser {
             ),
             runId = runId,
             createdAtEpochMs = tsMs,
+            revision = if (isUsageLimit) resetAt?.let { "usageResetAt:$it" } else null,
         )
     }
 
@@ -525,18 +544,36 @@ internal object LiveGoatCoreClientItemParser {
         }
         val explicitRole = obj.optNonNullString("role").trim().lowercase()
         val rawType = obj.optNonNullString("type").trim().lowercase()
+        ThreadRequestWireParser.parseSpecialRequestFeedItem(obj, id, timestampLabel, runId, tsMs, itemSeq)?.let {
+            return it
+        }
         val rawKind = (rawType.ifBlank { obj.optNonNullString("kind") })
             .ifBlank { explicitRole.ifBlank { "assistant" } }
             .lowercase()
-        val nonHumanInput = rawType == "input.accepted" && !isHumanInputAccepted(obj)
         val rawBodyCheck = obj.optNonNullString("text")
+        val flatAttribution = if (rawType == "input.accepted" || explicitRole == "user" || rawKind.contains("user")) {
+            ThreadRequestWireParser.resolveUserAttribution(obj, id, rawBodyCheck)
+        } else null
+        if (flatAttribution?.isAutomation == true) {
+            val inputId = obj.optNonNullString("inputId").trim().ifEmpty { id }
+            return ThreadFeedItem(
+                id = id, kind = ThreadMessageKind.USER, authorLabel = AUTOMATION_AUTHOR_LABEL,
+                body = flatAttribution.displayText, timestampLabel = timestampLabel,
+                attachments = obj.messageAttachments(), runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
+                readAtEpochMs = resolveUserReadAtMs(obj, inputId, id, runId, readAtMsByInputId, emptyMap()),
+                deliverySenderLabel = flatAttribution.taskTitle,
+                revision = flatAttribution.scheduledTaskId?.let { "$SCHEDULED_TASK_REVISION_PREFIX$it" },
+            )
+        }
+        val nonHumanInput = rawType == "input.accepted" && !isHumanInputAccepted(obj)
         val flatSenderThr = obj.optNonNullString("senderThreadId").trim()
         if (nonHumanInput) {
             val cb = obj.optNonNullString("createdBy").trim().lowercase()
             val cs = obj.optNonNullString("creationSource").trim().lowercase()
             val isDelivery = !rawBodyCheck.trimStart().startsWith("<goat_skill") &&
                 rawBodyCheck.isNotBlank() && (
-                    flatSenderThr.isNotEmpty() || cb == "agent" || cb == "system" || cs == "mcp" ||
+                    flatSenderThr.isNotEmpty() || flatAttribution?.isAgent == true ||
+                        cb == "agent" || cb == "system" || cs == "mcp" ||
                         ThreadRemoteReportsParser.parse(rawBodyCheck) != null ||
                         ThreadInternalDeliveryClassifier.classify(rawBodyCheck, isSystemRole = true) != null
                     )
@@ -687,13 +724,15 @@ internal object LiveGoatCoreClientItemParser {
         val creationSource = obj.optNonNullString("creationSource").trim().lowercase()
         val legacySource = obj.optNonNullString("source").trim().lowercase()
         val nonHumanCreator = createdBy.isNotEmpty() && createdBy !in HUMAN_CREATORS
+        val inputAttr = obj.optNonNullString("inputAttribution").trim().lowercase()
+        val nonHumanAttr = inputAttr.isNotEmpty() && inputAttr !in HUMAN_CREATORS
         val nonHumanFrom = fromKind.isNotEmpty() && fromKind !in HUMAN_INPUT_FROM_KINDS
         val nonHumanCreationSource = creationSource.isNotEmpty() &&
             (creationSource in NON_HUMAN_CREATION_SOURCES ||
                 (creationSource !in HUMAN_CREATION_SOURCES && creationSource !in HUMAN_INPUT_FROM_KINDS))
         val nonHumanLegacy = legacySource.isNotEmpty() &&
             legacySource !in HUMAN_INPUT_FROM_KINDS && legacySource !in HUMAN_CREATION_SOURCES
-        if (nonHumanCreator || nonHumanFrom || nonHumanCreationSource || nonHumanLegacy) return false
+        if (nonHumanCreator || nonHumanAttr || nonHumanFrom || nonHumanCreationSource || nonHumanLegacy) return false
         if (createdBy == "user" && creationSource != "provider") return true
         return !ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(text)
     }
@@ -709,6 +748,8 @@ internal object LiveGoatCoreClientItemParser {
         if (item.optNonNullString("senderThreadId").trim().isNotEmpty()) return false
         val createdBy = item.optNonNullString("createdBy").trim().lowercase()
         if (createdBy.isNotEmpty() && createdBy !in HUMAN_CREATORS) return false
+        val inputAttr = item.optNonNullString("inputAttribution").trim().lowercase()
+        if (inputAttr.isNotEmpty() && inputAttr !in HUMAN_CREATORS) return false
         val creationSource = item.optNonNullString("creationSource").trim().lowercase()
         if (creationSource.isNotEmpty()) {
             if (creationSource in NON_HUMAN_CREATION_SOURCES) return false
@@ -742,36 +783,5 @@ internal object LiveGoatCoreClientItemParser {
     private val NON_HUMAN_CREATION_SOURCES = setOf("mcp", "system", "routine", "cron", "watchdog", "child", "agent")
 }
 
-private fun JSONObject.messageAttachments(): List<ComposerAttachment> {
-    val files = optJSONArray("attachments") ?: return emptyList()
-    return buildList {
-        for (i in 0 until files.length()) {
-            val file = files.optJSONObject(i) ?: continue
-            val id = file.optString("id").takeIf { it.isNotBlank() && !file.isNull("id") } ?: continue
-            val name = file.optString("name", id).ifBlank { id }
-            val rawMime = file.optString("mimeType").takeUnless { file.isNull("mimeType") }?.trim()
-            val ext = name.substringAfterLast('.', "").lowercase()
-            val isImageExt = ext in setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "avif")
-            val image = file.optString("type").equals("image", ignoreCase = true) ||
-                rawMime?.startsWith("image/", ignoreCase = true) == true ||
-                (rawMime.isNullOrBlank() && isImageExt)
-            val resolvedMime = rawMime?.takeIf { it.isNotEmpty() } ?: if (image) {
-                when (ext) {
-                    "jpg", "jpeg" -> "image/jpeg"
-                    "gif" -> "image/gif"
-                    "webp" -> "image/webp"
-                    "heic" -> "image/heic"
-                    "heif" -> "image/heif"
-                    else -> "image/png"
-                }
-            } else {
-                null
-            }
-            add(ComposerAttachment(
-                id = id, name = name,
-                kind = if (image) AttachmentKind.IMAGE else AttachmentKind.FILE,
-                sizeLabel = "", mimeType = resolvedMime, sizeBytes = file.optLong("sizeBytes", -1).takeIf { it >= 0 },
-            ))
-        }
-    }
-}
+private fun JSONObject.messageAttachments(): List<ComposerAttachment> =
+    ThreadRequestWireParser.parseMessageAttachments(this)
