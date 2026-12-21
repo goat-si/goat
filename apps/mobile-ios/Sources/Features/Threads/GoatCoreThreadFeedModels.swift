@@ -186,6 +186,19 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let notifiedChildThreadID: String?
     /// The artifact a completed tool saved (RN `turnArtifactCards.logic.ts:34-69` reads it from the tool output).
     public let savedArtifact: ThreadFeedArtifactRef?
+    /// True when `command_execution` or `dynamic_tool` output was omitted from `read_page` and needs lazy `get_turn_item`.
+    public let outputOmitted: Bool
+    /// True when `dynamic_tool` `input` was summarized (`{ truncated: true, summary: ... }`) and needs lazy `get_turn_item`.
+    public let inputSummarized: Bool
+    /// Structured results parsed from `web_search` or `file_search` `item["results"]`.
+    public let searchResults: [ThreadFeedSearchResult]
+    /// Structured ScreenCell / CUA presentation data (screenshots, receipts, errors, inline summary).
+    public let screenCell: ThreadScreenCellData?
+    /// Target machine metadata parsed from `thread_created.targetMachine` (`nodeId` + `name`) or `targetPeerNodeId`.
+    public let targetMachineNodeID: String?
+    public let targetMachineName: String?
+    /// Threads launched or messaged by this activity (`thread_created` or GOAT thread/task tool calls) for `TurnThreadCardsView`.
+    public let turnThreadTargets: [ThreadFeedTurnThreadTarget]
 
     public init(
         id: String,
@@ -216,7 +229,14 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         deferredWork: Bool = false,
         delegatedChildID: String? = nil,
         notifiedChildThreadID: String? = nil,
-        savedArtifact: ThreadFeedArtifactRef? = nil
+        savedArtifact: ThreadFeedArtifactRef? = nil,
+        outputOmitted: Bool = false,
+        inputSummarized: Bool = false,
+        searchResults: [ThreadFeedSearchResult] = [],
+        screenCell: ThreadScreenCellData? = nil,
+        targetMachineNodeID: String? = nil,
+        targetMachineName: String? = nil,
+        turnThreadTargets: [ThreadFeedTurnThreadTarget] = []
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -247,6 +267,13 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         self.delegatedChildID = delegatedChildID
         self.notifiedChildThreadID = notifiedChildThreadID
         self.savedArtifact = savedArtifact
+        self.outputOmitted = outputOmitted
+        self.inputSummarized = inputSummarized
+        self.searchResults = searchResults
+        self.screenCell = screenCell
+        self.targetMachineNodeID = targetMachineNodeID
+        self.targetMachineName = targetMachineName
+        self.turnThreadTargets = turnThreadTargets
     }
 
     /// A failed provider error (RN `item.type === "error" && item.status === "failed"`).
@@ -272,10 +299,25 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         return lifecycle == .completed ? .success : .neutral
     }
 
-    /// RN `canExpand` (`lib/threadActivity.ts:585-589`): failed provider errors never expand.
+    /// RN `turnItemNeedsDetailFetch` (`packages/client-runtime/src/work-log/itemDetail.ts:237-246`).
+    public var needsLazyDetailFetch: Bool {
+        if kind == .commandExecution { return outputOmitted }
+        if kind == .dynamicTool {
+            if outputOmitted || inputSummarized { return true }
+            if let screenCell, screenCell.images.isEmpty && screenCell.receipts.isEmpty && screenCell.diagnosticNote == nil {
+                return outputOmitted
+            }
+        }
+        return false
+    }
+
+    /// RN `canExpand` (`lib/threadActivity.ts:585-589`, `itemDetail.ts:360-382`): failed provider errors never expand.
     public var canExpand: Bool {
         if isSevereProviderError || notifiedChildThreadID != nil { return false }
         if kind == .fileChange && lifecycle != .failed && patchOmitted { return true }
+        if outputOmitted || inputSummarized { return true }
+        if !searchResults.isEmpty { return true }
+        if let screenCell, screenCell.canExpand { return true }
         return hasText(callText) || hasText(detail) || hasText(inlineDiff) || questionAnswer != nil || (exitCode ?? 0) != 0
     }
 
@@ -519,4 +561,192 @@ public struct ThreadFeedSource: Sendable, Equatable {
         self.runlessWorkActive = runlessWorkActive
     }
 }
+
+// MARK: - Search Results, ScreenCell, & Lazy Turn Item Detail Models (Build 19)
+
+/// One `web_search` or `file_search` result parsed from `item["results"]` (RN `itemDetail.ts:288-339`).
+public enum ThreadFeedSearchResult: Sendable, Equatable, Hashable {
+    case file(fileName: String, line: Int?, column: Int?, preview: String?)
+    case web(title: String?, url: String?, snippet: String?)
+}
+
+public enum ThreadScreenCellStatus: String, Sendable, Equatable, Hashable {
+    case running, completed, failed, blocked, cancelled
+}
+
+public enum ThreadScreenCellTargetKind: String, Sendable, Equatable, Hashable {
+    case browser, desktop, site, app, phone
+}
+
+public struct ThreadScreenCellImage: Sendable, Equatable, Hashable {
+    public let attachmentID: String
+    public let mimeType: String
+    public let width: Int
+    public let height: Int
+    public let byteLen: Int?
+
+    public init(attachmentID: String, mimeType: String = "image/png", width: Int = 1280, height: Int = 800, byteLen: Int? = nil) {
+        self.attachmentID = attachmentID
+        self.mimeType = mimeType
+        self.width = max(1, width)
+        self.height = max(1, height)
+        self.byteLen = byteLen
+    }
+}
+
+public struct ThreadScreenCellReceipt: Sendable, Equatable, Hashable {
+    public let action: String
+    public let target: String?
+    public let status: String?
+    public let detail: String?
+
+    public init(action: String, target: String? = nil, status: String? = nil, detail: String? = nil) {
+        self.action = action
+        self.target = target
+        self.status = status
+        self.detail = detail
+    }
+}
+
+/// Structured ScreenCell / CUA metadata matching RN `ScreenCellTimelineModel` (`screenCellPresentation.ts`).
+public struct ThreadScreenCellData: Sendable, Equatable, Hashable {
+    public let title: String
+    public let usesActionFallbackTitle: Bool
+    public let targetLabel: String?
+    public let targetKind: ThreadScreenCellTargetKind?
+    public let activityLabel: String?
+    public let actionCount: Int?
+    public let action: String
+    public let status: ThreadScreenCellStatus
+    public let durationMs: Int?
+    public let durationLabel: String?
+    public let images: [ThreadScreenCellImage]
+    public let receipts: [ThreadScreenCellReceipt]
+    public let diagnosticNote: String?
+    public let engineLabel: String?
+    public let engineReason: String?
+
+    public init(
+        title: String,
+        usesActionFallbackTitle: Bool = false,
+        targetLabel: String? = nil,
+        targetKind: ThreadScreenCellTargetKind? = nil,
+        activityLabel: String? = nil,
+        actionCount: Int? = nil,
+        action: String = "run",
+        status: ThreadScreenCellStatus = .completed,
+        durationMs: Int? = nil,
+        durationLabel: String? = nil,
+        images: [ThreadScreenCellImage] = [],
+        receipts: [ThreadScreenCellReceipt] = [],
+        diagnosticNote: String? = nil,
+        engineLabel: String? = nil,
+        engineReason: String? = nil
+    ) {
+        self.title = title
+        self.usesActionFallbackTitle = usesActionFallbackTitle
+        self.targetLabel = targetLabel
+        self.targetKind = targetKind
+        self.activityLabel = activityLabel
+        self.actionCount = actionCount
+        self.action = action
+        self.status = status
+        self.durationMs = durationMs
+        self.durationLabel = durationLabel
+        self.images = images
+        self.receipts = receipts
+        self.diagnosticNote = diagnosticNote
+        self.engineLabel = engineLabel
+        self.engineReason = engineReason
+    }
+
+    public var canExpand: Bool {
+        !images.isEmpty || !receipts.isEmpty || diagnosticNote != nil || engineReason != nil
+    }
+
+    /// RN `formatScreenCellInlineRow` (`screenCellPresentation.ts:680-715`).
+    public var inlinePrimary: String {
+        if let targetLabel, let activityLabel { return "\(targetLabel) · \(activityLabel)" }
+        if let targetLabel {
+            return (usesActionFallbackTitle || title == targetLabel) ? targetLabel : "\(targetLabel) · \(title)"
+        }
+        return activityLabel ?? title
+    }
+
+    public var inlineMeta: String? {
+        var parts: [String] = []
+        if let count = actionCount, count > 0 {
+            parts.append(count == 1 ? "1 action" : "\(count) actions")
+        }
+        let hideSubsecondRunning = status == .running && (durationMs ?? 0) < 1000
+        if !hideSubsecondRunning, let durationLabel {
+            parts.append(durationLabel.replacingOccurrences(of: " ", with: ""))
+        }
+        switch status {
+        case .failed: parts.append("Failed")
+        case .blocked: parts.append("Blocked")
+        case .cancelled: parts.append("Cancelled")
+        case .running, .completed: break
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// Resource link returned in `dynamic_tool` output blocks (`itemDetail.ts:25-46`).
+public struct ThreadWorkItemOutputLink: Identifiable, Sendable, Equatable, Hashable {
+    public let uri: String
+    public let name: String
+    public var id: String { uri }
+
+    public init(uri: String, name: String) {
+        self.uri = uri
+        self.name = name
+    }
+}
+
+/// Image extracted from lazy `get_turn_item` output (base64 raster block or attachment ref).
+public enum ThreadWorkItemOutputImage: Identifiable, Sendable, Equatable, Hashable {
+    case base64(id: String, mimeType: String, data: Data)
+    case attachment(ThreadScreenCellImage)
+
+    public var id: String {
+        switch self {
+        case .base64(let id, _, _): return id
+        case .attachment(let img): return img.attachmentID
+        }
+    }
+}
+
+/// Full parsed payload returned from lazy `get_turn_item` fetch for an expanded work-log row.
+public struct ThreadWorkItemFetchedDetail: Sendable, Equatable {
+    public let callText: String?
+    public let outputText: String?
+    public let links: [ThreadWorkItemOutputLink]
+    public let images: [ThreadWorkItemOutputImage]
+    public let screenCell: ThreadScreenCellData?
+    public let exitCode: Int?
+
+    public init(
+        callText: String? = nil,
+        outputText: String? = nil,
+        links: [ThreadWorkItemOutputLink] = [],
+        images: [ThreadWorkItemOutputImage] = [],
+        screenCell: ThreadScreenCellData? = nil,
+        exitCode: Int? = nil
+    ) {
+        self.callText = callText
+        self.outputText = outputText
+        self.links = links
+        self.images = images
+        self.screenCell = screenCell
+        self.exitCode = exitCode
+    }
+
+    public var hasRenderableContent: Bool {
+        let hasCall = !(callText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasOut = !(outputText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasCall || hasOut || !links.isEmpty || !images.isEmpty || (screenCell?.canExpand == true) || (exitCode ?? 0) != 0
+    }
+}
+
 
