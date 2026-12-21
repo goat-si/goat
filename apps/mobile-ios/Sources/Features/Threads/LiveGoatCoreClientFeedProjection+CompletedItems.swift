@@ -129,9 +129,13 @@ extension LiveGoatCoreClientFeedProjection {
                 }
             }
             guard seenEntryIDs.insert(id).inserted else { return }
-            let diff = (item["diffStr"] as? String) ?? (item["diff"] as? String) ?? (item["patch"] as? String)
             let statusRaw = ((item["status"] as? String) ?? "").lowercased()
             let failed = statusRaw == "failed" || (item["isError"] as? Bool) == true
+            let rawPatchOmitted = (item["patchOmitted"] as? Bool) ?? (item["patch_omitted"] as? Bool) ?? false
+            let inlineDiff = failed
+                ? nil
+                : ThreadInlineFileDiffExtractor.extractInlinePatch(from: item, patchOmitted: rawPatchOmitted)
+            let failureDetail = failed ? ThreadInlineFileDiffExtractor.extractFailureDetail(from: item) : nil
             let additions = item["additions"] as? Int
             let deletions = item["deletions"] as? Int
             let lineCounts: ThreadFeedLineCounts? = {
@@ -144,9 +148,11 @@ extension LiveGoatCoreClientFeedProjection {
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .fileChange, lifecycle: failed ? .failed : .completed, action: .edit,
                 label: hostTitle,
+                detail: failureDetail,
                 changedFiles: files,
                 lineCounts: lineCounts,
-                inlineDiff: diff,
+                inlineDiff: inlineDiff,
+                patchOmitted: !failed && rawPatchOmitted,
                 indicatesFailure: failed
             )))
 

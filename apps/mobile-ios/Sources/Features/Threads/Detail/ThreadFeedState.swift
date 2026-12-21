@@ -182,6 +182,14 @@ public enum ThreadFeedSourceResolver {
     }
 }
 
+/// Per-item lazy fetch & cache state for expanded `.fileChange` work-log rows (RN `FileChangeInlineDiff`).
+public enum ThreadInlineFileDiffState: Sendable, Equatable {
+    case loading
+    case loaded(patch: String, displayPath: String?, lineCount: Int, exceedsInlineLimit: Bool)
+    case empty(message: String)
+    case failed(message: String)
+}
+
 /// What the reader opened in one thread screen (RN `ThreadFeedInteractionState`, `ThreadFeed.tsx:226-232`).
 /// It lives as long as the thread screen; leaving the thread resets it.
 @Observable
@@ -189,9 +197,13 @@ public enum ThreadFeedSourceResolver {
 public final class ThreadFeedState {
     public private(set) var disclosure = ThreadFeedDisclosure()
     public private(set) var copiedRowID: String?
+    /// Per-item lazily fetched file-change inline diffs cached in memory for instant re-toggle.
+    public private(set) var inlineFileDiffStates: [String: ThreadInlineFileDiffState] = [:]
     /// Inner scroll offset of each opened group, so an opened group comes back where the reader left it.
     /// Excluded from `@Observable` tracking so 120Hz work-log scrolling never invalidates SwiftUI feed rows.
     @ObservationIgnored public var groupScrollOffsets: [String: CGFloat] = [:]
+
+    @ObservationIgnored private var inFlightInlineDiffItemIDs: Set<String> = []
 
     @ObservationIgnored private var cachedResolveKey: (feed: ThreadFeedSource?, messages: [ThreadMessageItem], isStreamingActive: Bool)?
     @ObservationIgnored private var cachedResolved: ThreadFeedSourceResolver.Resolved?
@@ -325,6 +337,49 @@ public final class ThreadFeedState {
     /// RN opens the fold that hides a message the reader jumps to (`ThreadFeed.tsx:364-374`).
     public func expandRun(_ runID: String) {
         disclosure.expandedRunIDs.insert(runID)
+    }
+
+    // MARK: - Inline File Diff Cache
+
+    public func inlineFileDiffState(for itemID: String) -> ThreadInlineFileDiffState? {
+        inlineFileDiffStates[itemID]
+    }
+
+    /// Marks `itemID` as loading if it is not already cached or in flight. Returns `true` when the caller
+    /// should issue the network fetch.
+    @discardableResult
+    public func beginInlineFileDiffLoad(for itemID: String, forceRetry: Bool = false) -> Bool {
+        guard !inFlightInlineDiffItemIDs.contains(itemID) else { return false }
+        if !forceRetry {
+            switch inlineFileDiffStates[itemID] {
+            case .loaded, .empty:
+                return false
+            case .loading:
+                return false
+            case .failed, .none:
+                break
+            }
+        }
+        inFlightInlineDiffItemIDs.insert(itemID)
+        inlineFileDiffStates[itemID] = .loading
+        return true
+    }
+
+    public func finishInlineFileDiffLoad(for itemID: String, state: ThreadInlineFileDiffState) {
+        inFlightInlineDiffItemIDs.remove(itemID)
+        inlineFileDiffStates[itemID] = state
+    }
+
+    public func cancelInlineFileDiffLoad(for itemID: String) {
+        inFlightInlineDiffItemIDs.remove(itemID)
+        if case .loading = inlineFileDiffStates[itemID] {
+            inlineFileDiffStates.removeValue(forKey: itemID)
+        }
+    }
+
+    public func resetInlineFileDiffCache() {
+        inFlightInlineDiffItemIDs.removeAll()
+        inlineFileDiffStates.removeAll()
     }
 }
 

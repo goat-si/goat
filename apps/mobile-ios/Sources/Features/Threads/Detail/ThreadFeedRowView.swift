@@ -199,13 +199,26 @@ public struct ThreadFeedRowView: View {
     }
 
     private func activityRow(_ row: ThreadWorkActivityRow) -> some View {
-        ThreadWorkActivityRowView(
+        let isExpanded = feedState.isRowExpanded(row.id)
+        let needsLazyInlineDiff = isExpanded
+            && row.activity.kind == .fileChange
+            && row.activity.lifecycle != .failed
+            && (row.activity.inlineDiff?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let vm = viewModel
+        return ThreadWorkActivityRowView(
             row: row,
-            isExpanded: feedState.isRowExpanded(row.id),
+            isExpanded: isExpanded,
             isCopied: feedState.copiedRowID == row.id,
             onToggle: { disclose { feedState.toggleWorkRow(row.id, standInGroupID: row.standInGroupID) } },
             onCopied: { feedState.markCopied(row.id) },
-            onOpenThread: onOpenThread
+            onOpenThread: onOpenThread,
+            inlineDiffState: needsLazyInlineDiff ? feedState.inlineFileDiffState(for: row.activity.id) : nil,
+            onLoadInlineDiff: row.activity.kind == .fileChange ? { forceRetry in
+                Task { @MainActor in
+                    await vm.ensureInlineFileDiffLoaded(for: row, forceRetry: forceRetry)
+                }
+            } : nil,
+            onOpenTurnDiff: onOpenTurnDiff
         )
     }
 

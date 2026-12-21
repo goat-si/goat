@@ -169,6 +169,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let lineCounts: ThreadFeedLineCounts?
     /// Unified diff a file change opens to.
     public let inlineDiff: String?
+    /// True when the host withheld the file-change patch from `read_page` and expects lazy `get_turn_item`.
+    public let patchOmitted: Bool
     /// RN `workEntryDisplayIndicatesToolFailure`.
     public let indicatesFailure: Bool
     /// RN `itemIsProminent` (fork, thread created, warning notice, plan, handoff, secret request, running screen cell).
@@ -204,6 +206,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         searchTarget: String? = nil,
         lineCounts: ThreadFeedLineCounts? = nil,
         inlineDiff: String? = nil,
+        patchOmitted: Bool = false,
         indicatesFailure: Bool = false,
         isProminentItem: Bool = false,
         isUsageLimit: Bool = false,
@@ -233,6 +236,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         self.searchTarget = searchTarget
         self.lineCounts = lineCounts
         self.inlineDiff = inlineDiff
+        self.patchOmitted = patchOmitted
         self.indicatesFailure = indicatesFailure
         self.isProminentItem = isProminentItem
         self.isUsageLimit = isUsageLimit
@@ -271,6 +275,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     /// RN `canExpand` (`lib/threadActivity.ts:585-589`): failed provider errors never expand.
     public var canExpand: Bool {
         if isSevereProviderError || notifiedChildThreadID != nil { return false }
+        if kind == .fileChange && lifecycle != .failed && patchOmitted { return true }
         return hasText(callText) || hasText(detail) || hasText(inlineDiff) || questionAnswer != nil || (exitCode ?? 0) != 0
     }
 
