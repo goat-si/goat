@@ -1001,6 +1001,98 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             localDelegateNoParent, parentScopedID: u0.id, parentRawID: "thr_u0", parentMachineID: "env-a"
         ))
     }
+
+    // MARK: - 10. C-Gate R2 Regressions (P1-R2-1 Cancellation Wakeup & P1-R2-2 No Refetch Storm on hostRevision)
+
+    func testCGateR2_CancellationWakesSettleImmediatelyAndHostRevisionDoesNotRefetchStorm() async throws {
+        // P1-R2-1: Cancelling an in-flight `fetchLaunchChildren` must wake `waitForStreamedChildrenSettle`
+        // promptly (far below the 1.2s hard timeout) and still send `unsubscribe`.
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
+        client.lock.withLock {
+            client.activeMachineID = "env-hub"
+            client.socketIDByEnv["env-hub"] = "sock-hub"
+        }
+        let start = Date()
+        let task = Task {
+            try await client.fetchLaunchChildren(
+                parentThreadID: "env-hub::thr_cancel_test",
+                machineID: "env-hub",
+                cursor: nil
+            )
+        }
+        let deadline = Date().addingTimeInterval(1.0)
+        while Date() < deadline {
+            if bridge.rawFramesSent.contains(where: { $0.text.contains("\"subscribe_cards\"") && $0.text.contains("thr_cancel_test") }) {
+                break
+            }
+            await Task.yield()
+        }
+        task.cancel()
+        _ = try? await task.value
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(elapsed, 0.5, "Cancelling fetchLaunchChildren must wake SettleSignal immediately instead of hanging 1.2s")
+        XCTAssertTrue(
+            bridge.rawFramesSent.contains { $0.text.contains("\"unsubscribe\"") && $0.text.contains("fleet-list-launch-children-") },
+            "Cancelled fetchLaunchChildren must still clean up its one-shot subscription"
+        )
+
+        // P1-R2-2: Unrelated `hostRevision` bumps must NOT re-trigger `triggerPendingLaunchGroupInitialReads`
+        // (only explicit `reloadToken` bumps or collapse/re-expand re-arm empty hydration).
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let parent = ThreadSummary(
+            id: "macbookpro2::thr_no_storm",
+            title: "No Storm Parent",
+            projectName: "goat",
+            machineName: "macbookpro2",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            machineID: "macbookpro2",
+            updatedAt: base,
+            childCounts: ThreadChildCounts(running: 1, total: 1)
+        )
+        let counter = FetchCallCounter()
+        let stub = StubLaunchPageClient()
+        await stub.setHandler { _, _, _ in
+            await counter.increment()
+            return ThreadLaunchPageFetchResult(children: [], nextTarget: nil)
+        }
+        let vm = ThreadListFixtures.viewModel()
+        vm.preferences.setLaunchGroupExpanded(parent.id, expanded: true)
+        let layout = vm.layout(threads: [parent], selectedThreadID: nil)
+
+        vm.triggerPendingLaunchGroupInitialReads(visible: true, layout: layout, client: stub)
+        await vm.waitForLaunchPageFetch(parentID: parent.id)
+        let countAfterInitial = await counter.value
+        XCTAssertEqual(countAfterInitial, 1)
+
+        // Bumping `hostRevision` (simulating unrelated fleet updates) must NOT change key or re-fetch!
+        let keyBefore = vm.launchGroupInitialReadKey(active: true, layout: layout)
+        vm.hostRevision &+= 1
+        let keyAfterHostBump = vm.launchGroupInitialReadKey(active: true, layout: layout)
+        XCTAssertEqual(keyBefore, keyAfterHostBump)
+        vm.triggerPendingLaunchGroupInitialReads(visible: true, layout: layout, client: stub)
+        await vm.waitForLaunchPageFetch(parentID: parent.id)
+        let countAfterHostBump = await counter.value
+        XCTAssertEqual(countAfterHostBump, 1, "Unrelated hostRevision bumps must never cause refetch storms")
+
+        // Explicit `reloadToken` bump (pull-to-refresh / retry) DOES re-arm one fresh hydration!
+        vm.reloadToken &+= 1
+        let keyAfterReload = vm.launchGroupInitialReadKey(active: true, layout: layout)
+        XCTAssertNotEqual(keyBefore, keyAfterReload)
+        vm.triggerPendingLaunchGroupInitialReads(visible: true, layout: layout, client: stub)
+        await vm.waitForLaunchPageFetch(parentID: parent.id)
+        let countAfterReload = await counter.value
+        XCTAssertEqual(countAfterReload, 2, "Explicit reloadToken bump must re-arm initial hydration")
+    }
+}
+
+private actor FetchCallCounter {
+    private(set) var value = 0
+    func increment() { value += 1 }
 }
 
 private final class StubLifecycleClient: GoatCoreClientForwarding, ThreadListActionsClient, @unchecked Sendable {

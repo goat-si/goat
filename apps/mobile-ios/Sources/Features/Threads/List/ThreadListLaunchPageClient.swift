@@ -227,44 +227,82 @@ extension LiveGoatCoreClient: ThreadLaunchPageClient {
 
     /// Event-driven settle wait on `.goatLiveWorkspaceDidChange` (zero full-fleet polling loops):
     /// waits until streamed `card_changed` frames arrive and settle for `settleDebounceSeconds`
-    /// so all cards in a 25-card page land in `frames` before unsubscribing (C-Gate R1 P1-1).
+    /// so all cards in a 25-card page land in `frames` before unsubscribing (C-Gate R1 P1-1, R2 P1-R2-1).
     private func waitForStreamedChildrenSettle(
         maxWaitSeconds: Double,
         settleDebounceSeconds: Double
     ) async {
         final class SettleSignal: @unchecked Sendable {
             private let lock = NSLock()
+            private var eventVersion: UInt64 = 0
             private var lastNotificationAt: Date?
-            private var waiters: [CheckedContinuation<Void, Never>] = []
+            private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+            private var firedWaiterIDs = Set<UUID>()
 
             func recordEvent() {
                 let toResume: [CheckedContinuation<Void, Never>] = lock.withLock {
+                    eventVersion &+= 1
                     lastNotificationAt = Date()
-                    let current = waiters
+                    let current = Array(waiters.values)
                     waiters.removeAll()
                     return current
                 }
                 for cont in toResume { cont.resume() }
             }
 
-            func lastEventDate() -> Date? {
-                lock.withLock { lastNotificationAt }
+            func snapshot() -> (version: UInt64, lastEvent: Date?) {
+                lock.withLock { (eventVersion, lastNotificationAt) }
             }
 
-            func waitForEvent(timeoutNanoseconds: UInt64) async {
+            func wake(id: UUID) {
+                let cont: CheckedContinuation<Void, Never>? = lock.withLock {
+                    if let pending = waiters.removeValue(forKey: id) {
+                        return pending
+                    }
+                    firedWaiterIDs.insert(id)
+                    return nil
+                }
+                cont?.resume()
+            }
+
+            func cleanup(id: UUID) {
+                lock.withLock {
+                    _ = firedWaiterIDs.remove(id)
+                    _ = waiters.removeValue(forKey: id)
+                }
+            }
+
+            func waitForEvent(expectedVersion: UInt64, timeoutNanoseconds: UInt64) async {
+                let waiterID = UUID()
                 let timerTask = Task {
                     try? await Task.sleep(nanoseconds: timeoutNanoseconds)
-                    self.wakeAll()
+                    self.wake(id: waiterID)
                 }
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    lock.withLock { waiters.append(continuation) }
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        let shouldResumeImmediately: Bool = lock.withLock {
+                            if eventVersion != expectedVersion
+                                || Task.isCancelled
+                                || firedWaiterIDs.remove(waiterID) != nil {
+                                return true
+                            }
+                            waiters[waiterID] = continuation
+                            return false
+                        }
+                        if shouldResumeImmediately {
+                            continuation.resume()
+                        }
+                    }
+                } onCancel: {
+                    self.wake(id: waiterID)
                 }
                 timerTask.cancel()
+                cleanup(id: waiterID)
             }
 
             func wakeAll() {
                 let toResume: [CheckedContinuation<Void, Never>] = lock.withLock {
-                    let current = waiters
+                    let current = Array(waiters.values)
                     waiters.removeAll()
                     return current
                 }
@@ -291,15 +329,22 @@ extension LiveGoatCoreClient: ThreadLaunchPageClient {
             let remainingToHard = hardDeadline.timeIntervalSince(now)
             guard remainingToHard > 0 else { break }
 
-            if let lastEvent = signal.lastEventDate() {
+            let state = signal.snapshot()
+            if let lastEvent = state.lastEvent {
                 let sinceEvent = now.timeIntervalSince(lastEvent)
                 if sinceEvent >= settleDebounceSeconds {
                     break
                 }
                 let waitSec = min(remainingToHard, settleDebounceSeconds - sinceEvent)
-                await signal.waitForEvent(timeoutNanoseconds: UInt64(max(0.01, waitSec) * 1_000_000_000))
+                await signal.waitForEvent(
+                    expectedVersion: state.version,
+                    timeoutNanoseconds: UInt64(max(0.01, waitSec) * 1_000_000_000)
+                )
             } else {
-                await signal.waitForEvent(timeoutNanoseconds: UInt64(max(0.01, remainingToHard) * 1_000_000_000))
+                await signal.waitForEvent(
+                    expectedVersion: state.version,
+                    timeoutNanoseconds: UInt64(max(0.01, remainingToHard) * 1_000_000_000)
+                )
             }
         }
     }
@@ -564,7 +609,9 @@ extension ThreadsViewModel {
             dispatched.insert(target.parentID)
             loadLaunchPage(parentID: target.parentID, machineID: machine, client: client)
         }
-        let hydrationEpoch = hostRevision &+ reloadToken
+        // Key strictly on `reloadToken` (explicit pull-to-refresh / retry; cleared on collapse &
+        // machine removal), NEVER `hostRevision`, so unrelated fleet updates never trigger refetch storms (P1-R2-2).
+        let hydrationEpoch = reloadToken
         for item in layout.items {
             guard case .launchGroup(let group) = item,
                   group.expanded,
@@ -582,10 +629,10 @@ extension ThreadsViewModel {
     }
 
     /// Key summarizing visible expanded launch groups that still hold zero loaded rows, so
-    /// `ThreadsLiveObservers` triggers single-shot initial reads after cold-start, hydration, or reconnect.
+    /// `ThreadsLiveObservers` triggers single-shot initial reads after cold-start, hydration, or reload.
     func launchGroupInitialReadKey(active: Bool, layout: ThreadListLayout) -> String {
         guard active else { return "inactive" }
-        let hydrationEpoch = hostRevision &+ reloadToken
+        let hydrationEpoch = reloadToken
         var parts: [String] = []
         for item in layout.items {
             guard case .launchGroup(let group) = item,

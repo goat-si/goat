@@ -270,7 +270,11 @@ extension ThreadsViewModel {
         let fetchedChildren = Self.flattenFetchedLaunchChildren(fetchedLaunchChildrenByParentID)
         guard let liveThreads = workspaceThreads else {
             if isBrowsing && !fetchedChildren.isEmpty {
-                let attached = ThreadListPartition.collectFoldableDescendants(of: listed, from: fetchedChildren)
+                let attached = ThreadListPartition.collectFoldableDescendants(
+                    of: listed,
+                    from: fetchedChildren,
+                    lifecycle: lifecycle
+                )
                 for child in attached
                     where !child.isArchived
                         && child.sideChatOfThreadID == nil
@@ -373,7 +377,11 @@ extension ThreadsViewModel {
         }
         guard let liveThreads = workspaceThreads, let liveIndex else {
             if isBrowsing && !fetchedLaunchChildren.isEmpty {
-                let attached = ThreadListPartition.collectFoldableDescendants(of: listed, from: fetchedLaunchChildren)
+                let attached = ThreadListPartition.collectFoldableDescendants(
+                    of: listed,
+                    from: fetchedLaunchChildren,
+                    lifecycle: lifecycle
+                )
                 for child in attached
                     where !child.isArchived
                         && child.sideChatOfThreadID == nil
