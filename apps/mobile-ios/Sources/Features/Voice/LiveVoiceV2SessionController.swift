@@ -47,6 +47,7 @@ public final class LiveVoiceV2SessionController {
     private var binding: LiveVoiceV2Binding?
     private var activeSocket: (any LiveVoiceSocketChannel)?
     private var socketTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     private var audioEventTask: Task<Void, Never>?
     private var audioEventContinuation: AsyncStream<LiveVoiceAudioEvent>.Continuation?
     private var uplinkQueue: LiveVoiceUplinkQueue?
@@ -167,6 +168,7 @@ public final class LiveVoiceV2SessionController {
     ) -> UInt64 {
         operationToken &+= 1
         let token = operationToken
+        reconnectTask?.cancel(); reconnectTask = nil
         activeTarget = target; activeOffer = offer; activeModel = model; activeVoice = voice; activeLocale = locale
         errorCause = nil; errorDetail = nil; isMuted = false; isOutputCut = false; isAudioPausedForInterruption = false
         needsResync = false; lastSeq = 0; resyncRequestedForSeq = nil
@@ -298,6 +300,7 @@ public final class LiveVoiceV2SessionController {
 
         _ = (reason == "background") ? rustSession?.onAppBackgrounded() : rustSession?.endSession(reason: reason)
         operationToken &+= 1
+        reconnectTask?.cancel(); reconnectTask = nil
         stopUplinkPump()
         stopAudioEventConsumer()
         socketTask?.cancel(); socketTask = nil
@@ -441,9 +444,7 @@ public final class LiveVoiceV2SessionController {
                     await MainActor.run { [weak self] in
                         guard let self, self.isCurrent(token) else { return }
                         self.droppedUplinkAudioChunkCount = droppedSnapshot
-                        Task { @MainActor [weak self] in
-                            await self?.handleUnexpectedSocketDrop(token: token)
-                        }
+                        self.scheduleUnexpectedSocketDrop(token: token)
                     }
                     break
                 }
@@ -513,7 +514,7 @@ public final class LiveVoiceV2SessionController {
                 case .opened: break
                 case .binary(let pcmData): await self.handleInboundBinaryAudio(pcmData, token: token)
                 case .text(let raw): await self.handleInboundTextFrame(raw, token: token)
-                case .closed: await self.handleUnexpectedSocketDrop(token: token); return
+                case .closed: self.scheduleUnexpectedSocketDrop(token: token); return
                 }
             }
         }
@@ -674,20 +675,27 @@ public final class LiveVoiceV2SessionController {
         } else { activeOutputGeneration = nil }
     }
 
-    private func handleUnexpectedSocketDrop(token: UInt64) async {
+    private func scheduleUnexpectedSocketDrop(token: UInt64) {
         guard isCurrent(token), phase.isActiveSession, let droppedSocket = activeSocket else { return }
         activeSocket = nil
         stopUplinkPump()
         socketTask?.cancel(); socketTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = Task { @MainActor [weak self] in
+            await self?.completeUnexpectedSocketDrop(droppedSocket: droppedSocket, token: token)
+        }
+    }
+
+    private func completeUnexpectedSocketDrop(droppedSocket: any LiveVoiceSocketChannel, token: UInt64) async {
         await audioManager.cutAssistantPlayback()
         await droppedSocket.close(reason: "transport_drop")
-        guard isCurrent(token), phase.isActiveSession else { return }
+        guard !Task.isCancelled, isCurrent(token), phase.isActiveSession else { return }
         guard !hasAttemptedReconnectForSession, let target = activeTarget, let targetRef = target.targetRef, let offer = activeOffer else {
             await failSession(cause: .disconnected, detail: nil, token: token); return
         }
         hasAttemptedReconnectForSession = true; phase = .reconnecting
         if reconnectDelayNanoseconds > 0 { try? await Task.sleep(nanoseconds: reconnectDelayNanoseconds) }
-        guard isCurrent(token), phase.isActiveSession else { return }
+        guard !Task.isCancelled, isCurrent(token), phase.isActiveSession else { return }
         await establishSession(token: token, environmentID: target.environmentID, targetRef: targetRef, offer: offer, model: activeModel, voice: activeVoice, locale: activeLocale, isReconnect: true)
     }
 
@@ -732,6 +740,7 @@ public final class LiveVoiceV2SessionController {
         guard isCurrent(token) else { return }
         operationToken &+= 1
         let failedToken = operationToken
+        reconnectTask?.cancel(); reconnectTask = nil
         stopUplinkPump()
         stopAudioEventConsumer()
         socketTask?.cancel(); socketTask = nil; elapsedTimerTask?.cancel(); elapsedTimerTask = nil
