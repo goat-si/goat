@@ -512,8 +512,4 @@ extension LiveGoatCoreClientFrames {
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
-    var trimmedNonEmpty: String? {
-        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
 }
