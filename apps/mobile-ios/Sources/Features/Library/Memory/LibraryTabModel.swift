@@ -110,19 +110,35 @@ public final class LibraryTabModel {
     }
 
     /// RN resolution (`LibraryTabScreen.tsx:154-185`): a Library pick made under the current shared
-    /// selection, else the shared selection, else the last Library machine, else the first ordered one.
-    /// \`revision\` is the shared selection's revision (RN selectionRevision): a pick made under an earlier one is gone.
+    /// selection, else the shared selection, else the last Library machine (only while still connected,
+    /// or when no machine is connected), else the primary/connected online machine, else the first ordered one.
+    /// `revision` is the shared selection's revision (RN selectionRevision): a pick made under an earlier one is gone.
     public func activeMachine(
         in machines: [MachineSummary],
         sharedID: String?,
         revision: UInt64 = 0,
-        threads: [ThreadSummary] = []
+        threads: [ThreadSummary] = [],
+        preferredMachineID: String? = nil
     ) -> MachineSummary? {
         let local = localChoice.flatMap { $0.sharedID == sharedID && $0.revision == revision ? $0.machineID : nil }
         let candidate = local ?? sharedID
-        return machines.first(where: { $0.id == candidate })
-            ?? machines.first(where: { $0.id == lastMachineID })
-            ?? Self.firstInFleetOrder(machines, threads: threads)
+        if let explicit = machines.first(where: { $0.id == candidate }) {
+            return explicit
+        }
+        let connected = machines.filter(Self.isConnected)
+        if let remembered = machines.first(where: { $0.id == lastMachineID }),
+           Self.isConnected(remembered) || connected.isEmpty {
+            return remembered
+        }
+        if let preferredMachineID,
+           let preferred = connected.first(where: { $0.id == preferredMachineID }) {
+            return preferred
+        }
+        if !connected.isEmpty {
+            return Self.firstInFleetOrder(connected, threads: threads)
+                ?? Self.orderedMachines(connected).first
+        }
+        return Self.firstInFleetOrder(machines, threads: threads)
     }
 
     /// RN takes the first of the same ordered list the Machines sheet shows (LibraryTabScreen.tsx:162-182).
@@ -145,11 +161,17 @@ public final class LibraryTabModel {
     }
 
     /// RN path label (`LibraryTabScreen.tsx:258-272`).
-    public func pathLabel(segment: LibrarySegment, machine: MachineSummary?) -> String {
+    public func pathLabel(
+        segment: LibrarySegment,
+        machine: MachineSummary?,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
         let machineLabel = machine?.name ?? "No machine"
         switch segment {
         case .memory: return "~/.goat2/memory · \(machineLabel)"
-        case .artifacts: return "Artifacts · \(machineLabel)"
+        case .artifacts:
+            let artifacts = MobileFeatureL10n.string(.libraryArtifacts, locale: locale)
+            return "\(artifacts) · \(machineLabel)"
         case .files:
             let root = machineProjects(machine).first?.workspaceRoot ?? "No workspace"
             return "\(root) · \(machineLabel)"

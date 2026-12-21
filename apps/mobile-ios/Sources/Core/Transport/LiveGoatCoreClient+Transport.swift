@@ -80,30 +80,6 @@ extension LiveGoatCoreClient {
         ("subscribe_settings", nil),
     ]
 
-    /// Enforces `crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`:
-    /// `subscribe_cards` MUST NEVER combine `projectPage` with a non-empty `cursor` (`after`)
-    /// or inline `after` / `options.known`.
-    static func sanitizedSubscriptionParamsJSON(
-        topic: String,
-        paramsJSON: String?,
-        cursor: String?
-    ) -> String? {
-        guard topic == "subscribe_cards",
-              let paramsJSON,
-              var obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
-              obj["projectPage"] != nil else {
-            return paramsJSON
-        }
-        let hasCursor = !(cursor?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let hasInlineAfter = obj["after"].map { !($0 is NSNull) } ?? false
-        let hasInlineKnown = (obj["options"] as? [String: Any])?["known"].map { !($0 is NSNull) } ?? false
-        guard hasCursor || hasInlineAfter || hasInlineKnown else {
-            return paramsJSON
-        }
-        obj.removeValue(forKey: "projectPage")
-        return obj.isEmpty ? nil : LiveGoatCoreClientProjections.encodeJSON(obj)
-    }
-
     /// Registers initial host topics (first connect) or replays all retained host + thread
     /// subscriptions via Rust `HostRpcClientHandle.replaySubscriptionsForEnvironment` (reconnect).
     func emitInitialHostSubscriptions(environmentID: String, socketID: String) {
@@ -117,16 +93,18 @@ extension LiveGoatCoreClient {
             toDispatch = replayed.map { ($0.topic, $0.paramsJSON, $0.cursor) }
         } else {
             let scopeID = "\(LiveHostRpcSessionCoordinator.initialHostScopePrefix)\(environmentID)"
+            let coldStartCardsCursor = resolvedColdStartCardsCursor(for: environmentID)
             toDispatch = Self.initialHostSubscriptionTopics.map { entry in
+                let initialCursor = (entry.topic == "subscribe_cards") ? coldStartCardsCursor : nil
                 _ = try? frames.rpcSession.registerSubscription(
                     scopeID: scopeID,
                     environmentID: environmentID,
                     socketID: socketID,
                     topic: entry.topic,
                     paramsJSON: entry.paramsJSON,
-                    cursor: nil
+                    cursor: initialCursor
                 )
-                return (entry.topic, entry.paramsJSON, nil)
+                return (entry.topic, entry.paramsJSON, initialCursor)
             }
         }
         sendCurrentClientPresence(socketID: socketID)
@@ -474,9 +452,7 @@ extension LiveGoatCoreClient {
         }()
         let socketID: String? = lock.withLock {
             guard let sock = socketIDByEnv[environmentID] else { return nil }
-            var set = subscribedThreadsByEnv[environmentID] ?? []
-            guard set.insert(subscriptionKey).inserted else { return nil }
-            subscribedThreadsByEnv[environmentID] = set
+            guard subscribedThreadsByEnv[environmentID, default: []].insert(subscriptionKey).inserted else { return nil }
             return sock
         }
         if let socketID {
@@ -641,6 +617,9 @@ extension LiveGoatCoreClient {
                 }
                 if wasActive || wasPending {
                     frames.rpcSession.onSocketClosed(environmentID: envID, socketID: socketID, closeCode: closeCode)
+                    if isRevoked {
+                        frames.cardCursorStore.clear(environmentID: envID)
+                    }
                 }
                 if wasActive {
                     lock.withLock {

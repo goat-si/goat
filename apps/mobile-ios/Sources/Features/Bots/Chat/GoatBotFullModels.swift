@@ -318,6 +318,14 @@ public enum GoatBotChatCopy {
     /// RN unresolved roster with a retry (GoatBotRouteScreen.tsx:270-285).
     public static let rosterSyncing = "Syncing your bots and recent activity."
     public static let tryAgain = "Try again"
+
+    public static func localizedRosterSyncing(locale: Locale = GoatL10n.activeLocale) -> String {
+        MobileFeatureL10n.string(.botsSyncingActivity, locale: locale)
+    }
+
+    public static func localizedTryAgain(locale: Locale = GoatL10n.activeLocale) -> String {
+        MobileFeatureL10n.string(.actionTryAgain, locale: locale)
+    }
     /// RN named member missing from the roster (GoatBotRouteScreen.tsx:272).
     public static let botUnavailable = "This bot isn't available."
     /// RN close confirmation (MobileBotChatSwitcher.tsx:177-181).
