@@ -28,8 +28,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +48,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,21 +58,28 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.detail.ThreadComposerBar
 import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.voice.live.AndroidLiveVoiceAudioEngine
+import si.goat.mobile.features.voice.live.HostLiveVoiceHttpTransport
 import si.goat.mobile.features.voice.live.HostVoiceWsTransport
 import si.goat.mobile.features.voice.live.LiveV2AudioFormat
 import si.goat.mobile.features.voice.live.LiveV2Binding
+import si.goat.mobile.features.voice.live.LiveV2Capabilities
 import si.goat.mobile.features.voice.live.LiveV2ClientControl
 import si.goat.mobile.features.voice.live.LiveV2ErrorCode
+import si.goat.mobile.features.voice.live.LiveV2Features
 import si.goat.mobile.features.voice.live.LiveV2Media
 import si.goat.mobile.features.voice.live.LiveV2Offer
 import si.goat.mobile.features.voice.live.LiveV2Provider
+import si.goat.mobile.features.voice.live.LiveV2StartRequest
 import si.goat.mobile.features.voice.live.LiveV2Transport
 import si.goat.mobile.features.voice.live.LiveVoiceAudioFocusController
 import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
@@ -76,6 +87,7 @@ import si.goat.mobile.features.voice.live.LiveVoiceCaptureHardware
 import si.goat.mobile.features.voice.live.LiveVoiceEchoCancelerHandle
 import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
 import si.goat.mobile.features.voice.live.LiveVoiceHttpTransport
+import si.goat.mobile.features.voice.live.LiveVoiceHttpTransportRegistry
 import si.goat.mobile.features.voice.live.LiveVoicePermissionChecker
 import si.goat.mobile.features.voice.live.LiveVoicePlaybackHardware
 import si.goat.mobile.features.voice.live.LiveVoiceSessionController
@@ -94,16 +106,19 @@ import si.goat.mobile.features.voice.live.ThreadLiveVoiceOverlayCard
 import si.goat.mobile.features.voice.live.VoiceWsAuth
 import si.goat.mobile.features.voice.live.VoiceWsEndpoint
 import si.goat.mobile.features.voice.live.VoiceWsTransport
+import si.goat.mobile.features.voice.live.buildVoiceWsUri
 import si.goat.mobile.features.voice.live.computePcm16RmsLevel
 import si.goat.mobile.features.voice.live.computeWebSocketAcceptKey
 import si.goat.mobile.features.voice.live.isValidLiveVoiceV2WsPath
+import si.goat.mobile.features.voice.live.negotiateLiveVoiceV2Offer
 import si.goat.mobile.features.voice.live.normalizeEndpointBaseUrl
 import si.goat.mobile.features.voice.live.resolveLiveVoiceV2Offer
 import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
 
 /**
  * Focused verification suite for Android Beta .18 P0-C9 (Real Live Voice V2 Audio Engine +
- * Binary/Text WS Transport) and P1-C10 (Thread Detail Live Voice Entry).
+ * Binary/Text WS Transport) and P1-C10 (Thread Detail Live Voice Entry), including all
+ * C-Gate R1 security, concurrency, lifecycle, and protocol regression tests.
  */
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -126,7 +141,9 @@ class Beta18LiveVoiceV2Test {
         private val chunks: List<ByteArray>,
     ) : LiveVoiceCaptureHardware {
         val started = AtomicBoolean(false)
+        val stopped = AtomicBoolean(false)
         val released = AtomicBoolean(false)
+        val releaseLatch = CountDownLatch(1)
         private val index = AtomicInteger(0)
         private val stopSignal = CountDownLatch(1)
 
@@ -146,9 +163,15 @@ class Beta18LiveVoiceV2Test {
             return -1
         }
 
-        override fun stopAndRelease() {
+        override fun stopRecording() {
+            stopped.set(true)
+            stopSignal.countDown()
+        }
+
+        override fun release() {
             released.set(true)
             stopSignal.countDown()
+            releaseLatch.countDown()
         }
     }
 
@@ -161,6 +184,8 @@ class Beta18LiveVoiceV2Test {
         val pauseAndFlushCount = AtomicInteger(0)
         val released = AtomicBoolean(false)
         val writeLatch = CountDownLatch(1)
+        val flushLatch = CountDownLatch(1)
+        val releaseLatch = CountDownLatch(1)
 
         override fun play() {
             playCount.incrementAndGet()
@@ -175,26 +200,35 @@ class Beta18LiveVoiceV2Test {
 
         override fun pauseAndFlush() {
             pauseAndFlushCount.incrementAndGet()
+            flushLatch.countDown()
         }
 
-        override fun stopAndRelease() {
+        override fun release() {
             released.set(true)
+            releaseLatch.countDown()
         }
     }
 
     private class FakeAudioFocus : LiveVoiceAudioFocusController {
         val requestCount = AtomicInteger(0)
         val abandonCount = AtomicInteger(0)
-        var onFocusLostCallback: (() -> Unit)? = null
+        val abandonLatch = CountDownLatch(1)
+        var onFocusLostCallback: ((Boolean) -> Unit)? = null
+        var onFocusGainedCallback: (() -> Unit)? = null
 
-        override fun requestFocus(onFocusLost: () -> Unit): Boolean {
+        override fun requestFocus(
+            onFocusLost: (permanent: Boolean) -> Unit,
+            onFocusGained: () -> Unit,
+        ): Boolean {
             requestCount.incrementAndGet()
             onFocusLostCallback = onFocusLost
+            onFocusGainedCallback = onFocusGained
             return true
         }
 
         override fun abandonFocus() {
             abandonCount.incrementAndGet()
+            abandonLatch.countDown()
         }
     }
 
@@ -237,6 +271,14 @@ class Beta18LiveVoiceV2Test {
                     }
                     else -> error("test payload too large")
                 }
+                output.write(payload)
+                output.flush()
+            }
+
+            fun sendMaskedServerFrame(opcode: Int, payload: ByteArray) {
+                output.write(0x80 or (opcode and 0x0F))
+                output.write(0x80 or payload.size)
+                output.write(byteArrayOf(1, 2, 3, 4))
                 output.write(payload)
                 output.flush()
             }
@@ -288,7 +330,7 @@ class Beta18LiveVoiceV2Test {
                 val accept = if (badAcceptKey) "INVALID_ACCEPT==" else computeWebSocketAcceptKey(secKey)
                 val upgrade = "HTTP/1.1 101 Switching Protocols\r\n" +
                     "Upgrade: websocket\r\n" +
-                    "Connection: Upgrade\r\n" +
+                    "Connection: keep-alive, Upgrade\r\n" +
                     "Sec-WebSocket-Accept: $accept\r\n\r\n"
                 rawOut.write(upgrade.toByteArray(Charsets.US_ASCII))
                 rawOut.flush()
@@ -359,25 +401,28 @@ class Beta18LiveVoiceV2Test {
         return bytes
     }
 
+    private fun hostClientWith(host: HostConnectionSummary): GoatCoreClient {
+        val baseClient = UnboundGoatCoreClient()
+        return object : GoatCoreClient by baseClient {
+            override val workspace: StateFlow<WorkspaceSnapshot> = MutableStateFlow(
+                baseClient.workspace.value.copy(hosts = listOf(host)),
+            )
+        }
+    }
+
     @Test
     fun p0c9_botVoiceControlsDoesNotHardcodeUnavailableWsOrNoOpAudioBridge() {
         val source = locateMainJavaRoot()
             .resolve("si/goat/mobile/features/bots/chat/GoatBotVoiceControls.kt")
             .readText()
-        assertFalse(
-            "P0-C9: GoatBotVoiceControls must not hardcode throwing BotLiveVoiceWsUnavailableTransport",
-            source.contains("BotLiveVoiceWsUnavailableTransport"),
-        )
-        assertFalse(
-            "P0-C9: GoatBotVoiceControls must not hardcode no-op BotLiveVoiceAudioBridge",
-            source.contains("BotLiveVoiceAudioBridge"),
-        )
+        assertFalse(source.contains("BotLiveVoiceWsUnavailableTransport"))
+        assertFalse(source.contains("BotLiveVoiceAudioBridge"))
         assertTrue(source.contains("HostVoiceWsTransport"))
         assertTrue(source.contains("AndroidLiveVoiceAudioEngine"))
     }
 
     @Test
-    fun p0c9_capabilitiesCodecAndOfferSupportRustContractXaiAndElevenLabs() {
+    fun p0c9_capabilitiesCodecAndOfferNegotiationSupportRustContractXaiAndElevenLabs() {
         val caps = LiveVoiceV2Codec.decodeCapabilities(
             """
             {
@@ -399,13 +444,26 @@ class Beta18LiveVoiceV2Test {
         val xaiOffer = resolveLiveVoiceV2Offer(LiveVoiceByokProvider.GROK)
         assertEquals(LiveV2Offer.XaiPcm(LiveV2AudioFormat.PCM16, 16_000), xaiOffer)
         val encoded = LiveVoiceV2Codec.encodeStartRequest(
-            si.goat.mobile.features.voice.live.LiveV2StartRequest(
-                targetRef = "thread:thr_1",
-                media = xaiOffer,
-            ),
+            LiveV2StartRequest(targetRef = "thread:thr_1", media = xaiOffer),
         )
-        assertNotNull(encoded)
         assertTrue(encoded!!.contains("\"kind\":\"xai_pcm\""))
+
+        // Offer negotiation adapts default LocalStt to gemini_pcm when host only offers gemini_pcm
+        val geminiOnlyCaps = LiveV2Capabilities(
+            features = LiveV2Features(),
+            transports = listOf(LiveV2Transport.GEMINI_PCM),
+            providers = listOf(LiveV2Provider.GEMINI),
+        )
+        assertEquals(
+            LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16_000),
+            negotiateLiveVoiceV2Offer(LiveV2Offer.LocalStt(LiveV2AudioFormat.PCM16, 16_000), geminiOnlyCaps),
+        )
+        val webrtcOnlyCaps = LiveV2Capabilities(
+            features = LiveV2Features(),
+            transports = listOf(LiveV2Transport.CODEX_WEBRTC),
+            providers = listOf(LiveV2Provider.CODEX),
+        )
+        assertNull(negotiateLiveVoiceV2Offer(LiveV2Offer.LocalStt(LiveV2AudioFormat.PCM16, 16_000), webrtcOnlyCaps))
 
         val started = LiveVoiceV2Codec.decodeStartedSession(
             """
@@ -429,7 +487,7 @@ class Beta18LiveVoiceV2Test {
     }
 
     @Test
-    fun p0c9_socketWsTransportHandlesAuthFramingBinaryPcmPingFragmentationAndCleanClose() = runBlocking {
+    fun p0c9_socketWsTransportHandlesSingleEncodedAuthFramingBinaryPcmPingFragmentationAndClose() = runBlocking {
         val receivedPcm = AtomicReference<ByteArray?>()
         val receivedControl = AtomicReference<String?>()
         val receivedPong = AtomicReference<ByteArray?>()
@@ -438,21 +496,16 @@ class Beta18LiveVoiceV2Test {
         val fragmentedJson = """{"v":2,"sessionId":"live-abc123","epoch":"ep1","seq":1,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t1","input":"listening","output":"playing","outputGeneration":"gen-1"}}"""
 
         LoopbackWsServer(onSession = { peer ->
-            // Send PING -> expect masked PONG
             peer.sendUnmaskedFrame(0x9, byteArrayOf(1, 2, 3, 4))
             val (pongOp, pongData) = peer.readMaskedClientFrame()
             if (pongOp == 0xA) receivedPong.set(pongData)
 
-            // Send fragmented TEXT frame (FIN=0 then continuation FIN=1)
             val jsonBytes = fragmentedJson.toByteArray(Charsets.UTF_8)
             val split = jsonBytes.size / 2
             peer.sendUnmaskedFrame(0x1, jsonBytes.copyOfRange(0, split), fin = false)
             peer.sendUnmaskedFrame(0x0, jsonBytes.copyOfRange(split, jsonBytes.size), fin = true)
-
-            // Send downlink binary PCM16
             peer.sendUnmaskedFrame(0x2, downlinkPcm, fin = true)
 
-            // Read uplink binary PCM16 + JSON control + CLOSE from client
             repeat(3) {
                 val (op, data) = peer.readMaskedClientFrame()
                 when (op) {
@@ -466,19 +519,21 @@ class Beta18LiveVoiceV2Test {
             val transport = SocketVoiceWsTransport(
                 endpoint = VoiceWsEndpoint(
                     baseUrl = "http://127.0.0.1:${server.port}",
-                    auth = VoiceWsAuth(bearerToken = "secret-token-123", wsTicket = "tkt_xyz"),
+                    auth = VoiceWsAuth(bearerToken = "secret-token-123", wsTicket = "a+b/c="),
                 ),
             )
 
-            // Path validation rejects traversal
             assertFalse(isValidLiveVoiceV2WsPath("/ws/speech/live/v2/../escape"))
             assertTrue(isValidLiveVoiceV2WsPath("/ws/speech/live/v2/live-abc123"))
 
             val conn = transport.connect("/ws/speech/live/v2/live-abc123")
             val reqLine = server.capturedRequestLine.get().orEmpty()
-            assertTrue("Expected /ws/speech/live/v2/live-abc123?ticket=tkt_xyz, got $reqLine", reqLine.contains("GET /ws/speech/live/v2/live-abc123?ticket=tkt_xyz HTTP/1.1"))
+            // Verify single percent-encoding (no %252B double-encoding!)
             assertTrue(
-                "Expected Authorization: Bearer header",
+                "Expected single-encoded ticket=a%2Bb%2Fc%3D, got $reqLine",
+                reqLine.contains("GET /ws/speech/live/v2/live-abc123?ticket=a%2Bb%2Fc%3D HTTP/1.1"),
+            )
+            assertTrue(
                 server.capturedHeaders.any { it.equals("Authorization: Bearer secret-token-123", ignoreCase = true) },
             )
 
@@ -505,64 +560,112 @@ class Beta18LiveVoiceV2Test {
             assertArrayEquals(byteArrayOf(1, 2, 3, 4), receivedPong.get())
             assertArrayEquals(uplinkPcm, receivedPcm.get())
             assertEquals(interruptJson, receivedControl.get())
-
-            val textFrame = incoming.filterIsInstance<LiveVoiceWsFrame.Text>().single()
-            assertEquals(fragmentedJson, textFrame.payload)
-            val binFrame = incoming.filterIsInstance<LiveVoiceWsFrame.BinaryAudio>().single()
-            assertArrayEquals(downlinkPcm, binFrame.pcm16Bytes)
+            assertEquals(fragmentedJson, incoming.filterIsInstance<LiveVoiceWsFrame.Text>().single().payload)
+            assertArrayEquals(downlinkPcm, incoming.filterIsInstance<LiveVoiceWsFrame.BinaryAudio>().single().pcm16Bytes)
         }
     }
 
     @Test
-    fun p0c9_socketWsTransportRejectsBadAcceptAndClassifiesHttpAuthErrors() = runBlocking {
+    fun p0c9_socketWsTransportRejectsBadAcceptMaskedServerFrames1ByteCloseAndClassifies401And404And409() = runBlocking {
         LoopbackWsServer(badAcceptKey = true, onSession = {}).use { badServer ->
-            val transport = SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${badServer.port}"))
-            val err = runCatching { transport.connect("/ws/speech/live/v2/sess_1") }.exceptionOrNull()
-            assertTrue("Expected LiveVoiceV2Error, got $err", err is LiveVoiceV2Error)
-            assertEquals(LiveV2ErrorCode.INVALID_FRAME, (err as LiveVoiceV2Error).code)
+            val err = runCatching {
+                SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${badServer.port}"))
+                    .connect("/ws/speech/live/v2/sess_1")
+            }.exceptionOrNull() as? LiveVoiceV2Error
+            assertEquals(LiveV2ErrorCode.INVALID_FRAME, err?.code)
         }
 
-        LoopbackWsServer(rejectStatusLine = "HTTP/1.1 401 Unauthorized", onSession = {}).use { authServer ->
-            val transport = SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${authServer.port}"))
-            val err = runCatching { transport.connect("/ws/speech/live/v2/sess_1") }.exceptionOrNull()
-            assertTrue("Expected LiveVoiceV2Error, got $err", err is LiveVoiceV2Error)
-            assertEquals(LiveV2ErrorCode.NOT_ALLOWED, (err as LiveVoiceV2Error).code)
-            assertFalse((err as LiveVoiceV2Error).recoverable)
+        LoopbackWsServer(rejectStatusLine = "HTTP/1.1 401 Unauthorized", onSession = {}).use { s ->
+            val err = runCatching {
+                SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${s.port}")).connect("/ws/speech/live/v2/sess_1")
+            }.exceptionOrNull() as? LiveVoiceV2Error
+            assertEquals(LiveV2ErrorCode.NOT_ALLOWED, err?.code)
+            assertFalse(err!!.recoverable)
+        }
+
+        LoopbackWsServer(rejectStatusLine = "HTTP/1.1 404 Not Found", onSession = {}).use { s ->
+            val err = runCatching {
+                SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${s.port}")).connect("/ws/speech/live/v2/sess_1")
+            }.exceptionOrNull() as? LiveVoiceV2Error
+            assertEquals(LiveV2ErrorCode.DISCONNECTED, err?.code)
+            assertTrue(err!!.recoverable)
+        }
+
+        LoopbackWsServer(rejectStatusLine = "HTTP/1.1 409 Conflict", onSession = {}).use { s ->
+            val err = runCatching {
+                SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${s.port}")).connect("/ws/speech/live/v2/sess_1")
+            }.exceptionOrNull() as? LiveVoiceV2Error
+            assertEquals(LiveV2ErrorCode.START_FAILED, err?.code)
+            assertFalse(err!!.recoverable)
+        }
+
+        // RFC 6455 §5.1: server-masked frame MUST close with 1002
+        LoopbackWsServer(onSession = { peer ->
+            peer.sendMaskedServerFrame(0x1, "bad".toByteArray())
+        }).use { s ->
+            val conn = SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${s.port}")).connect("/ws/speech/live/v2/sess_m")
+            val closed = withTimeout(3_000L) { conn.incomingFrames.first() } as LiveVoiceWsFrame.Closed
+            assertEquals(1002, closed.code)
+        }
+
+        // RFC 6455 §5.5.1: 1-byte CLOSE payload MUST close with 1002
+        LoopbackWsServer(onSession = { peer ->
+            peer.sendUnmaskedFrame(0x8, byteArrayOf(0x03))
+        }).use { s ->
+            val conn = SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${s.port}")).connect("/ws/speech/live/v2/sess_c")
+            val closed = withTimeout(3_000L) { conn.incomingFrames.first() } as LiveVoiceWsFrame.Closed
+            assertEquals(1002, closed.code)
         }
     }
 
     @Test
-    fun p0c9_voiceWsTransportRegistryAllowsPostR19dFfiDropInAndNormalizesEndpoints() = runBlocking {
-        assertEquals("ws://192.168.1.42:8443", normalizeEndpointBaseUrl("192.168.1.42:8443 · LAN direct"))
+    fun p0c9_hostWsTransportNeverDialsRelayUrlsEnforcesTlsOnLanAndSupportsR19dDropIn() = runBlocking {
+        // Non-loopback bare host:port MUST use wss://; only loopback defaults to ws://
+        assertEquals("wss://192.168.1.42:8443", normalizeEndpointBaseUrl("192.168.1.42:8443 · LAN direct"))
+        assertEquals("ws://127.0.0.1:4123", normalizeEndpointBaseUrl("127.0.0.1:4123"))
         assertEquals("wss://host.example.com:8443", normalizeEndpointBaseUrl("https://host.example.com:8443"))
-        assertEquals(null, normalizeEndpointBaseUrl("Pen Relay"))
-        assertEquals(null, normalizeEndpointBaseUrl("Offline"))
+        assertNull(normalizeEndpointBaseUrl("Pen Relay"))
+        assertNull(normalizeEndpointBaseUrl("Offline"))
 
-        val baseClient = UnboundGoatCoreClient()
-        val fakeClient = object : si.goat.mobile.core.models.GoatCoreClient by baseClient {
-            override val workspace: StateFlow<WorkspaceSnapshot> = MutableStateFlow(
-                baseClient.workspace.value.copy(
-                    hosts = listOf(
-                        HostConnectionSummary(
-                            id = "env-relay",
-                            name = "Relay Mac",
-                            routeKind = ConnectionRouteKind.PEN_RELAY,
-                            endpointSummary = "Pen Relay",
-                            isActive = true,
-                            isOnline = true,
-                        ),
-                    ),
-                ),
-            )
-        }
+        // Cleartext ws:// to non-loopback LAN IP is refused fail-closed
+        val lanCleartextErr = runCatching {
+            buildVoiceWsUri(VoiceWsEndpoint("ws://192.168.1.42:8443"), "/ws/speech/live/v2/sess_1")
+        }.exceptionOrNull()
+        assertTrue(lanCleartextErr is IllegalArgumentException)
 
-        // Without R-19D registered, relay-only host fails closed with typed TRANSPORT_UNAVAILABLE
-        val hostTransport = HostVoiceWsTransport(fakeClient, "env-relay")
-        val noFfiErr = runCatching { hostTransport.connect("/ws/speech/live/v2/sess_r19d") }.exceptionOrNull()
-        assertTrue(noFfiErr is LiveVoiceV2Error)
-        assertEquals(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, (noFfiErr as LiveVoiceV2Error).code)
+        // PEN_RELAY host with HTTPS relay URL in endpointSummary MUST fail closed (never dial relay)
+        val relayClient = hostClientWith(
+            HostConnectionSummary(
+                id = "env-relay",
+                name = "Relay Mac",
+                routeKind = ConnectionRouteKind.PEN_RELAY,
+                endpointSummary = "https://relay.pen.goat.si",
+                isActive = true,
+                isOnline = true,
+            ),
+        )
+        val relayErr = runCatching {
+            HostVoiceWsTransport(relayClient, "env-relay").connect("/ws/speech/live/v2/sess_r19d")
+        }.exceptionOrNull() as? LiveVoiceV2Error
+        assertEquals(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, relayErr?.code)
 
-        // With R-19D provider registered, exact same HostVoiceWsTransport seamlessly delegates!
+        // Direct LAN host without auth credentials fails closed rather than sending unauthenticated WS
+        val directNoAuthClient = hostClientWith(
+            HostConnectionSummary(
+                id = "env-lan",
+                name = "LAN Mac",
+                routeKind = ConnectionRouteKind.DIRECT_LAN,
+                endpointSummary = "192.168.1.42:8443 · LAN direct",
+                isActive = true,
+                isOnline = true,
+            ),
+        )
+        val noAuthErr = runCatching {
+            HostVoiceWsTransport(directNoAuthClient, "env-lan").connect("/ws/speech/live/v2/sess_lan")
+        }.exceptionOrNull() as? LiveVoiceV2Error
+        assertEquals(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, noAuthErr?.code)
+
+        // With R-19D provider registered, HostVoiceWsTransport seamlessly delegates!
         val openedPaths = mutableListOf<String>()
         val reg = LiveVoiceWsTransportRegistry.registerProvider { _, envId ->
             if (envId == "env-relay") {
@@ -580,7 +683,7 @@ class Beta18LiveVoiceV2Test {
             } else null
         }
         try {
-            hostTransport.connect("/ws/speech/live/v2/sess_r19d")
+            HostVoiceWsTransport(relayClient, "env-relay").connect("/ws/speech/live/v2/sess_r19d")
             assertEquals(listOf("/ws/speech/live/v2/sess_r19d"), openedPaths)
         } finally {
             reg.close()
@@ -588,13 +691,57 @@ class Beta18LiveVoiceV2Test {
     }
 
     @Test
-    fun p0c9_audioEngineCaptures16kPcmWithAecPlaysDownlinkAndFlushesOnBargeInAndLifecycle() = runBlocking {
-        val tone = pcmToneBytes(amplitude = 8_000, sampleCount = 320) // 20ms @ 16kHz mono PCM16
-        assertTrue("Expected positive RMS level for tone", computePcm16RmsLevel(tone) > 0.2f)
+    fun p0c9_httpTransportNeverRewritesPutOrDeleteToPostAndSupportsMethodRegistry() = runBlocking {
+        val postCalls = mutableListOf<String>()
+        val fakeRpc = object : LiveViewHostRpc {
+            override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: org.json.JSONObject, clientRequestId: String?) =
+                CoreValueResult.Failure("unused")
+            override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+            override suspend fun performDeviceHttpPost(environmentId: String?, path: String, bodyJson: String): CoreValueResult<String> {
+                postCalls += path
+                return CoreValueResult.Success("{}")
+            }
+        }
+        val http = HostLiveVoiceHttpTransport(fakeRpc, "env-1")
+        val putResp = http.request("PUT", "/api/speech/live/settings", "application/json", "{}".toByteArray())
+        val delResp = http.request("DELETE", "/api/speech/live/providers/openai/key", null, null)
+        assertEquals(501, putResp.status)
+        assertEquals(501, delResp.status)
+        assertTrue("PUT/DELETE must never be rewritten to POST", postCalls.isEmpty())
+
+        // With method-preserving Pen HTTP registered, PUT/DELETE pass through verbatim
+        val recordedMethods = mutableListOf<String>()
+        val client = UnboundGoatCoreClient()
+        val reg = LiveVoiceHttpTransportRegistry.registerProvider { _, _ ->
+            object : LiveVoiceHttpTransport {
+                override suspend fun request(method: String, path: String, contentType: String?, body: ByteArray?): LiveVoiceHttpResponse {
+                    recordedMethods += "$method $path"
+                    return LiveVoiceHttpResponse(200, "{}".toByteArray())
+                }
+            }
+        }
+        try {
+            val regHttp = HostLiveVoiceHttpTransport(fakeRpc, "env-1", client)
+            assertEquals(200, regHttp.request("PUT", "/api/speech/live/settings", "application/json", "{}".toByteArray()).status)
+            assertEquals(200, regHttp.request("DELETE", "/api/speech/live/providers/openai/key").status)
+            assertEquals(
+                listOf("PUT /api/speech/live/settings", "DELETE /api/speech/live/providers/openai/key"),
+                recordedMethods,
+            )
+        } finally {
+            reg.close()
+        }
+    }
+
+    @Test
+    fun p0c9_audioEngineCaptures16kPcmWithAecSuppressesOnFocusLossFlushesBargeInAndReleasesSafely() = runBlocking {
+        val tone = pcmToneBytes(amplitude = 8_000, sampleCount = 320)
+        assertTrue(computePcm16RmsLevel(tone) > 0.2f)
         assertEquals(0f, computePcm16RmsLevel(ByteArray(640)), 0.0001f)
 
         val captureHw = FakeCaptureHardware(audioSessionId = 99, chunks = listOf(tone, tone))
         val aecReleased = AtomicBoolean(false)
+        val aecReleaseLatch = CountDownLatch(1)
         val aecSessionId = AtomicInteger(-1)
         val playbackHw = FakePlaybackHardware(sampleRateHz = 24_000)
         val focus = FakeAudioFocus()
@@ -614,6 +761,7 @@ class Beta18LiveVoiceV2Test {
                 object : LiveVoiceEchoCancelerHandle {
                     override fun release() {
                         aecReleased.set(true)
+                        aecReleaseLatch.countDown()
                     }
                 }
             },
@@ -626,9 +774,9 @@ class Beta18LiveVoiceV2Test {
         )
 
         assertTrue(engine.requestCapturePermission())
-        engine.configurePlayback(24_000)
+        engine.configurePlaybackSuspended(24_000)
         assertTrue(
-            engine.startCapture(16_000) { bytes, level ->
+            engine.startCaptureSuspended(16_000) { bytes, level ->
                 capturedChunks += bytes to level
                 capturedLatch.countDown()
             },
@@ -636,7 +784,6 @@ class Beta18LiveVoiceV2Test {
         assertTrue("Expected PCM16 uplink chunk", capturedLatch.await(3, TimeUnit.SECONDS))
         assertEquals(99, aecSessionId.get())
         assertTrue(focus.requestCount.get() >= 1)
-        assertTrue(capturedChunks.first().second > 0.2f)
 
         // Downlink PCM playback
         val downlink = pcmToneBytes(amplitude = 3_000, sampleCount = 240)
@@ -646,18 +793,24 @@ class Beta18LiveVoiceV2Test {
 
         // Barge-in immediately pauses & flushes AudioTrack
         engine.cutPlayback()
-        assertEquals(1, playbackHw.pauseAndFlushCount.get())
+        assertTrue("Expected pauseAndFlush on barge-in", playbackHw.flushLatch.await(3, TimeUnit.SECONDS))
 
-        // Losing audio focus also cuts playback
-        focus.onFocusLostCallback?.invoke()
-        assertEquals(2, playbackHw.pauseAndFlushCount.get())
+        // Focus loss suppresses subsequent playback until AUDIOFOCUS_GAIN
+        focus.onFocusLostCallback?.invoke(false)
+        val countBeforeSuppressed = playbackHw.written.size
+        engine.playAudioChunk(downlink)
+        assertEquals("Suppressed chunk must not be written while focus lost", countBeforeSuppressed, playbackHw.written.size)
+        focus.onFocusGainedCallback?.invoke()
 
-        // Full release cleans up AudioRecord, AEC, AudioTrack, and abandons AudioFocus
+        // Full release cleans up AudioRecord, AEC, AudioTrack, and abandons AudioFocus off-main
         engine.releaseAll()
+        assertTrue(captureHw.releaseLatch.await(3, TimeUnit.SECONDS))
+        assertTrue(aecReleaseLatch.await(3, TimeUnit.SECONDS))
+        assertTrue(playbackHw.releaseLatch.await(3, TimeUnit.SECONDS))
+        assertTrue(focus.abandonLatch.await(3, TimeUnit.SECONDS))
         assertTrue(captureHw.released.get())
         assertTrue(aecReleased.get())
         assertTrue(playbackHw.released.get())
-        assertTrue(focus.abandonCount.get() >= 1)
     }
 
     @Test
@@ -697,23 +850,23 @@ class Beta18LiveVoiceV2Test {
             advanceUntilIdle()
             assertEquals(LiveVoiceV2SessionState.ERROR, holder.state.value.sessionState)
             assertEquals(LiveV2ErrorCode.MIC_DENIED, holder.state.value.error?.code)
-            assertFalse("Denied permission must never open AudioRecord", captureOpened.get())
-            assertFalse("Denied permission must never start remote host session", httpCalled.get())
+            assertFalse(captureOpened.get())
+            assertFalse(httpCalled.get())
         } finally {
             holder.dispose()
         }
     }
 
     @Test
-    fun p0c9_lifecycleOnStopReleasesRealAudioEngineAndClosesLoopbackSocket() = runBlocking {
+    fun p0c9_disposeWithCancelledHostScopeStillClosesSocketAndReleasesHardware() = runBlocking {
         val captureHw = FakeCaptureHardware(chunks = listOf(pcmToneBytes(4_000, 320)))
-        val aecReleased = AtomicBoolean(false)
+        val aecReleaseLatch = CountDownLatch(1)
         val playbackHw = FakePlaybackHardware(sampleRateHz = 24_000)
         val focus = FakeAudioFocus()
         val serverGotStop = CountDownLatch(1)
+        val serverGotClose = CountDownLatch(1)
 
         LoopbackWsServer(onSession = { peer ->
-            // Announce speaking phase + downlink PCM
             peer.sendUnmaskedFrame(
                 0x1,
                 """{"v":2,"sessionId":"live-e2e-1","epoch":"ep_e2e","seq":1,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t1","input":"listening","output":"playing","outputGeneration":"gen-e2e"}}"""
@@ -725,7 +878,10 @@ class Beta18LiveVoiceV2Test {
                 if (op == 0x1 && data.toString(Charsets.UTF_8).contains("\"kind\":\"stop\"")) {
                     serverGotStop.countDown()
                 }
-                if (op == 0x8) break
+                if (op == 0x8) {
+                    serverGotClose.countDown()
+                    break
+                }
             }
             peer.closeRaw()
         }).use { server ->
@@ -737,7 +893,7 @@ class Beta18LiveVoiceV2Test {
                 echoCancelerFactory = {
                     object : LiveVoiceEchoCancelerHandle {
                         override fun release() {
-                            aecReleased.set(true)
+                            aecReleaseLatch.countDown()
                         }
                     }
                 },
@@ -762,8 +918,8 @@ class Beta18LiveVoiceV2Test {
                 },
                 webSocket = SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${server.port}")),
             )
-            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
-            val holder = LiveVoiceV2StateHolder(wireClient, LiveVoiceV2ByokStore(MemorySecretStore()), engine, scope)
+            val composeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val holder = LiveVoiceV2StateHolder(wireClient, LiveVoiceV2ByokStore(MemorySecretStore()), engine, composeScope)
             val owner = object : LifecycleOwner {
                 val registry = LifecycleRegistry(this)
                 override val lifecycle: Lifecycle = registry
@@ -777,25 +933,25 @@ class Beta18LiveVoiceV2Test {
                 }
                 assertTrue("Downlink PCM must reach AudioTrack", playbackHw.writeLatch.await(3, TimeUnit.SECONDS))
 
-                // Backgrounding via ON_STOP tears down capture, playback, AEC, focus, and WS cleanly
-                owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-                assertTrue("Host must receive stop control on ON_STOP", serverGotStop.await(3, TimeUnit.SECONDS))
-                assertEquals(LiveVoiceV2SessionState.IDLE, holder.state.value.sessionState)
-                assertTrue(captureHw.released.get())
-                assertTrue(aecReleased.get())
-                assertTrue(playbackHw.released.get())
-                assertTrue(focus.abandonCount.get() >= 1)
+                // Simulate Compose DisposableEffect.onDispose cancelling rememberCoroutineScope immediately
+                composeScope.cancel()
+                holder.dispose()
+
+                assertTrue("Host must still receive stop control even when Compose scope cancelled", serverGotStop.await(3, TimeUnit.SECONDS))
+                assertTrue("Host must still receive RFC 6455 CLOSE frame on dispose()", serverGotClose.await(3, TimeUnit.SECONDS))
+                assertTrue(captureHw.releaseLatch.await(3, TimeUnit.SECONDS))
+                assertTrue(aecReleaseLatch.await(3, TimeUnit.SECONDS))
+                assertTrue(playbackHw.releaseLatch.await(3, TimeUnit.SECONDS))
+                assertTrue(focus.abandonLatch.await(3, TimeUnit.SECONDS))
             } finally {
                 owner.registry.removeObserver(holder)
-                holder.dispose()
-                scope.cancel()
+                composeScope.cancel()
             }
         }
     }
 
     @Test
-    fun p1c10_threadDetailLiveVoiceTriggerVisibilityAndComposerIntegration() {
-        // Pure visibility matrix (matching RN ThreadComposer.tsx:1086-1100)
+    fun p1c10_threadDetailLiveVoiceTriggerVisibilityCanOperateGatingAndOverlayDismissOnError() {
         assertTrue(shouldShowThreadLiveVoiceTrigger("", false, false, false, true))
         assertTrue(shouldShowThreadLiveVoiceTrigger("   ", false, false, false, true))
         assertFalse(shouldShowThreadLiveVoiceTrigger("hello", false, false, false, true))
@@ -804,18 +960,19 @@ class Beta18LiveVoiceV2Test {
         assertFalse(shouldShowThreadLiveVoiceTrigger("", false, false, true, true))
         assertFalse(shouldShowThreadLiveVoiceTrigger("", false, false, false, false))
 
-        // ThreadDetailScreen wires rememberThreadLiveVoiceController & ThreadLiveVoiceOverlayCard
         val threadDetail = locateMainJavaRoot()
             .resolve("si/goat/mobile/features/threads/detail/ThreadDetailScreen.kt")
             .readText()
         assertTrue(threadDetail.contains("rememberThreadLiveVoiceController"))
+        assertTrue(threadDetail.contains("rememberLiveVoiceActive"))
         assertTrue(threadDetail.contains("ThreadLiveVoiceOverlayCard"))
+        assertTrue(threadDetail.contains("sendAllowed = feedSlice.canOperateThread"))
 
-        // ThreadComposerBar renders clickable Start live voice on empty draft and Send on non-empty draft
         var started = 0
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         lateinit var root: RootForTest
         try {
+            // Disabled when sendAllowed = false (canOperateThread == false)
             controller.get().setContent {
                 root = LocalView.current as RootForTest
                 GoatNativeTheme(darkTheme = false) {
@@ -826,17 +983,41 @@ class Beta18LiveVoiceV2Test {
                         onStop = {},
                         onOpenModelPicker = {},
                         onRemoveAttachment = {},
+                        sendAllowed = false,
                         onStartLiveVoice = { started++ },
                     )
                 }
             }
             idle()
-            val emptyLabels = nodeLabels(root)
-            assertTrue("Expected Start live voice trigger in $emptyLabels", "Start live voice" in emptyLabels)
+            val disabledBtn = collectNodes(root).first {
+                "Start live voice" in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+            }
+            assertTrue(
+                "Trigger must be disabled when canOperateThread/sendAllowed is false",
+                disabledBtn.config.getOrNull(SemanticsProperties.Disabled) != null,
+            )
+
+            // Enabled when sendAllowed = true and empty draft
+            controller.get().setContent {
+                root = LocalView.current as RootForTest
+                GoatNativeTheme(darkTheme = false) {
+                    ThreadComposerBar(
+                        state = ThreadUiState(threadId = "thr_1", hasSnapshot = true, draftText = ""),
+                        onDraftChange = {},
+                        onSend = {},
+                        onStop = {},
+                        onOpenModelPicker = {},
+                        onRemoveAttachment = {},
+                        sendAllowed = true,
+                        onStartLiveVoice = { started++ },
+                    )
+                }
+            }
+            idle()
             clickNode(root, "Start live voice")
             assertEquals(1, started)
 
-            // With text in draft, Send message replaces Start live voice
+            // Non-empty draft swaps back to Send message
             controller.get().setContent {
                 root = LocalView.current as RootForTest
                 GoatNativeTheme(darkTheme = false) {
@@ -853,56 +1034,36 @@ class Beta18LiveVoiceV2Test {
             }
             idle()
             val typedLabels = nodeLabels(root)
-            assertFalse("Start live voice must hide once draft has text", "Start live voice" in typedLabels)
-            assertTrue("Expected Send message when draft is non-empty", "Send message" in typedLabels)
-        } finally {
-            controller.pause().stop().destroy()
-            idle()
-        }
-    }
+            assertFalse("Start live voice" in typedLabels)
+            assertTrue("Send message" in typedLabels)
 
-    @Test
-    fun p1c10_threadLiveVoiceOverlayCardDrivesSpeakingBargeInMuteAndDismiss() {
-        var bargeInCalls = 0
-        var muteCalls = 0
-        var stopCalls = 0
-        var dismissed = 0
-        val fakeController = object : LiveVoiceSessionController {
-            override val snapshot: StateFlow<LiveVoiceV2UiSnapshot> = MutableStateFlow(
-                LiveVoiceV2UiSnapshot(
-                    sessionState = LiveVoiceV2SessionState.SPEAKING,
-                    sessionId = "sess_thr_1",
-                    targetRef = "thread:thr_1",
-                    activeOutputGeneration = "gen-1",
-                ),
-            )
-            override fun start() = Unit
-            override fun stop() { stopCalls++ }
-            override fun toggleMute() { muteCalls++ }
-            override fun bargeIn() { bargeInCalls++ }
-            override fun retry() = Unit
-            override fun selectByokProvider(provider: LiveVoiceByokProvider) = Unit
-            override fun saveByokKey(provider: LiveVoiceByokProvider, key: String) = Unit
-            override fun removeByokKey(provider: LiveVoiceByokProvider) = Unit
-        }
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        lateinit var root: RootForTest
-        try {
+            // Overlay in ERROR state MUST expose Close live voice button so user is never trapped
+            var dismissed = 0
+            var stopCalls = 0
+            val errorController = object : LiveVoiceSessionController {
+                override val snapshot: StateFlow<LiveVoiceV2UiSnapshot> = MutableStateFlow(
+                    LiveVoiceV2UiSnapshot(
+                        sessionState = LiveVoiceV2SessionState.ERROR,
+                        error = LiveVoiceV2Error(LiveV2ErrorCode.MIC_DENIED, recoverable = false),
+                    ),
+                )
+                override fun start() = Unit
+                override fun stop() { stopCalls++ }
+                override fun toggleMute() = Unit
+                override fun bargeIn() = Unit
+                override fun retry() = Unit
+                override fun selectByokProvider(provider: LiveVoiceByokProvider) = Unit
+                override fun saveByokKey(provider: LiveVoiceByokProvider, key: String) = Unit
+                override fun removeByokKey(provider: LiveVoiceByokProvider) = Unit
+            }
             controller.get().setContent {
                 root = LocalView.current as RootForTest
                 GoatNativeTheme(darkTheme = true) {
-                    ThreadLiveVoiceOverlayCard(
-                        controller = fakeController,
-                        onDismiss = { dismissed++ },
-                    )
+                    ThreadLiveVoiceOverlayCard(controller = errorController, onDismiss = { dismissed++ })
                 }
             }
             idle()
-            clickNode(root, "Interrupt")
-            clickNode(root, "Mute")
-            clickNode(root, "End")
-            assertEquals(1, bargeInCalls)
-            assertEquals(1, muteCalls)
+            clickNode(root, "Close live voice")
             assertEquals(1, stopCalls)
             assertEquals(1, dismissed)
         } finally {

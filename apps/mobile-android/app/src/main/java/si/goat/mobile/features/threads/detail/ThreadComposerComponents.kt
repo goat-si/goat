@@ -224,6 +224,7 @@ internal data class ThreadComposerRenderSlice(
     val isStreaming: Boolean,
     val isOffline: Boolean,
     val canSend: Boolean,
+    val sendAllowed: Boolean = true,
     val composerSelection: ComposerSelection,
     val availableModels: List<ComposerModelOption>,
     val placeholder: String,
@@ -248,6 +249,7 @@ internal fun buildThreadComposerRenderSlice(
     isStreaming = state.isStreaming,
     isOffline = state.isOffline,
     canSend = state.canSend && sendAllowed && sendBlockedReason == null,
+    sendAllowed = sendAllowed,
     composerSelection = state.composerSelection,
     availableModels = state.availableModels,
     placeholder = placeholderOverride ?: composerPlaceholderText(state, hasPendingApproval = hasPendingApproval),
@@ -499,7 +501,7 @@ private fun ThreadComposerBarContent(
                     )
                     if (showLiveVoice && onStartLiveVoice != null) {
                         ThreadLiveVoiceTriggerButton(
-                            enabled = slice.hasSnapshot && !slice.isSending && !slice.isOffline && slice.sendBlockedReason == null,
+                            enabled = slice.hasSnapshot && !slice.isSending && !slice.isOffline && slice.sendAllowed && slice.sendBlockedReason == null,
                             isActive = liveVoiceActive,
                             onClick = onStartLiveVoice,
                         )

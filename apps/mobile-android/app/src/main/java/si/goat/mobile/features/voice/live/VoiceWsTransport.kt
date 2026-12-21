@@ -4,7 +4,6 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
-import java.io.EOFException
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -13,22 +12,15 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
-import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.voice.encodeBase64Standard
 
@@ -37,15 +29,8 @@ private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
 private const val DEFAULT_READ_TIMEOUT_MS = 0
 private const val MAX_HANDSHAKE_HEADERS = 64
 private const val MAX_HANDSHAKE_LINE_BYTES = 8 * 1024
-private const val MAX_CONTROL_PAYLOAD_BYTES = 125
-private const val INCOMING_FRAME_BUFFER_CAPACITY = 128
 
-private const val OP_CONTINUATION = 0x0
-private const val OP_TEXT = 0x1
-private const val OP_BINARY = 0x2
-private const val OP_CLOSE = 0x8
-private const val OP_PING = 0x9
-private const val OP_PONG = 0xA
+private val HTTP_HEADER_TOKEN_REGEX = Regex("""^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$""")
 
 /**
  * Redacted authentication credentials for `/ws/speech/live/v2/{session_id}` matching Rust
@@ -58,6 +43,9 @@ class VoiceWsAuth(
     val queryToken: String? = null,
     val extraHeaders: Map<String, String> = emptyMap(),
 ) {
+    fun hasCredentials(): Boolean =
+        !bearerToken.isNullOrBlank() || !wsTicket.isNullOrBlank() || !queryToken.isNullOrBlank()
+
     override fun toString(): String = "VoiceWsAuth(<redacted>)"
 }
 
@@ -66,14 +54,15 @@ data class VoiceWsEndpoint(
     val auth: VoiceWsAuth = VoiceWsAuth(),
     val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+    val allowCleartextNonLoopback: Boolean = false,
 )
 
 /**
  * Clean binary/text WebSocket transport boundary for Live Voice v2.
  *
- * Production uses [SocketVoiceWsTransport] for direct host sockets and checks
- * [LiveVoiceWsTransportRegistry] first so post-R-19D Rust FFI binary Pen WebSockets drop in
- * with zero changes to callers or state holders.
+ * Production checks [LiveVoiceWsTransportRegistry] first so post-R-19D Rust FFI binary Pen
+ * WebSockets drop in with zero changes to callers or state holders, and falls back to
+ * [SocketVoiceWsTransport] only for authenticated direct host endpoints.
  */
 interface VoiceWsTransport : LiveVoiceWebSocketTransport {
     suspend fun connect(path: String, authOverride: VoiceWsAuth? = null): LiveVoiceWebSocketConnection
@@ -102,9 +91,21 @@ internal fun computeWebSocketAcceptKey(secWebSocketKey: String): String {
 private fun hasControlChars(value: String): Boolean =
     value.any { ch -> ch == '\r' || ch == '\n' || ch.code < 0x20 || ch.code == 0x7F }
 
+private fun isPrintableAscii(value: String): Boolean =
+    value.all { ch -> ch.code in 0x20..0x7E }
+
+private fun isLoopbackHost(host: String): Boolean {
+    val lower = host.trim('[', ']').lowercase(Locale.ROOT)
+    return lower == "localhost" || lower == "127.0.0.1" || lower == "::1" || lower == "10.0.2.2"
+}
+
+private fun encodeQueryComponent(value: String): String =
+    URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
 /**
  * Resolves a validated WebSocket [URI] from [endpoint] + validated `/ws/speech/live/v2/<id>` [path]
- * and optional query auth (`ticket` or `token`).
+ * and single-encoded query auth (`ticket` or `token`), refusing cleartext `ws://` for non-loopback
+ * hosts unless explicitly opted in.
  */
 internal fun buildVoiceWsUri(
     endpoint: VoiceWsEndpoint,
@@ -122,25 +123,33 @@ internal fun buildVoiceWsUri(
     }
     val host = base.host?.takeIf { it.isNotBlank() }
         ?: throw IllegalArgumentException("Missing host in Live Voice WebSocket endpoint.")
+    if (wsScheme == "ws" && !isLoopbackHost(host) && !endpoint.allowCleartextNonLoopback) {
+        throw IllegalArgumentException("Cleartext ws:// is restricted to loopback hosts; use wss://.")
+    }
     val port = if (base.port > 0) base.port else if (wsScheme == "wss") 443 else 80
     val queryParts = buildList {
         auth.wsTicket?.trim()?.takeIf { it.isNotEmpty() }?.let { ticket ->
             require(!hasControlChars(ticket)) { "Invalid ws ticket." }
-            add("ticket=${URLEncoder.encode(ticket, "UTF-8")}")
+            add("ticket=${encodeQueryComponent(ticket)}")
         }
         auth.queryToken?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
             require(!hasControlChars(token)) { "Invalid ws token." }
-            add("token=${URLEncoder.encode(token, "UTF-8")}")
+            add("token=${encodeQueryComponent(token)}")
         }
     }
     val query = queryParts.joinToString("&").ifEmpty { null }
-    return URI(wsScheme, null, host, port, path, query, null)
+    val hostAuthority = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+    val fullUrl = buildString {
+        append(wsScheme).append("://").append(hostAuthority).append(':').append(port).append(path)
+        if (query != null) append('?').append(query)
+    }
+    return URI(fullUrl)
 }
 
 /**
- * Normalizes a host endpoint string (such as `"http://127.0.0.1:4123"`, `"wss://host:8443"`, or
- * `"192.168.1.42:8443 · LAN direct"`) into a clean base URL, or returns `null` when the string
- * is a relay/offline label without a directly dialable `host:port`.
+ * Normalizes a direct host endpoint string (`"http://127.0.0.1:4123"`, `"wss://host:8443"`, or
+ * `"192.168.1.42:8443 · LAN direct"`) into a canonical `ws://` (loopback only) or `wss://` base
+ * URL, returning `null` for relay/offline labels without a dialable host.
  */
 internal fun normalizeEndpointBaseUrl(raw: String?): String? {
     val cleaned = raw?.trim()
@@ -159,7 +168,7 @@ internal fun normalizeEndpointBaseUrl(raw: String?): String? {
         cleaned.contains("://") -> return null
         cleaned.contains(':') && !cleaned.contains(' ') -> {
             val hostPart = cleaned.substringBeforeLast(':').trim('[', ']')
-            val scheme = if (isPrivateOrLoopbackHost(hostPart)) "ws" else "wss"
+            val scheme = if (isLoopbackHost(hostPart)) "ws" else "wss"
             "$scheme://$cleaned"
         }
         else -> return null
@@ -175,32 +184,39 @@ internal fun normalizeEndpointBaseUrl(raw: String?): String? {
         val host = uri.host?.takeIf { it.isNotBlank() } ?: return@runCatching null
         val defaultPort = if (wsScheme == "wss") 443 else 80
         val port = if (uri.port > 0) uri.port else defaultPort
-        URI(wsScheme, null, host, port, null, null, null).toString()
+        val hostAuthority = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+        URI("$wsScheme://$hostAuthority:$port").toString()
     }.getOrNull()
 }
 
-private fun isPrivateOrLoopbackHost(host: String): Boolean {
-    val lower = host.lowercase(Locale.ROOT)
-    if (lower == "localhost" || lower == "127.0.0.1" || lower == "::1" || lower == "10.0.2.2") return true
-    if (lower.startsWith("10.") || lower.startsWith("192.168.")) return true
-    if (lower.startsWith("172.")) {
-        val second = lower.removePrefix("172.").substringBefore('.').toIntOrNull()
-        if (second != null && second in 16..31) return true
-    }
-    if (lower.startsWith("100.")) {
-        val second = lower.removePrefix("100.").substringBefore('.').toIntOrNull()
-        if (second != null && second in 64..127) return true
-    }
-    return false
+private fun classifyWsUpgradeHttpError(statusCode: Int): LiveVoiceV2Error = when (statusCode) {
+    401, 403 -> LiveVoiceV2Error(LiveV2ErrorCode.NOT_ALLOWED, recoverable = false, httpStatus = statusCode)
+    404 -> LiveVoiceV2Error(
+        code = LiveV2ErrorCode.DISCONNECTED,
+        recoverable = true,
+        httpStatus = statusCode,
+        detail = "Live Voice session expired or was not found.",
+    )
+    409 -> LiveVoiceV2Error(
+        code = LiveV2ErrorCode.START_FAILED,
+        recoverable = false,
+        httpStatus = statusCode,
+        detail = "Live Voice session is already attached or in conflict.",
+    )
+    413 -> LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false, httpStatus = statusCode)
+    429 -> LiveVoiceV2Error(LiveV2ErrorCode.OVERLOADED, recoverable = true, httpStatus = statusCode)
+    502, 503, 504 -> LiveVoiceV2Error(LiveV2ErrorCode.HOST_OFFLINE, recoverable = true, httpStatus = statusCode)
+    else -> LiveVoiceV2Error(
+        code = LiveV2ErrorCode.DISCONNECTED,
+        recoverable = statusCode >= 500,
+        httpStatus = statusCode,
+        detail = "WebSocket upgrade rejected (HTTP $statusCode).",
+    )
 }
 
 /**
  * Real RFC 6455 binary + text WebSocket transport built on standard JDK [Socket]/[SSLSocket]
  * (zero third-party dependencies, zero `java.util.Base64`, zero reflection).
- *
- * Implements full-duplex masked client uplink (text JSON controls + binary PCM16 frames),
- * fragmented server downlink reassembly (text JSON events + binary PCM16 audio), automatic
- * PING/PONG keepalive, RFC 6455 `Sec-WebSocket-Accept` verification, and clean close handshakes.
  */
 class SocketVoiceWsTransport(
     private val endpointProvider: suspend () -> VoiceWsEndpoint,
@@ -239,8 +255,9 @@ class SocketVoiceWsTransport(
         }
         val useTls = uri.scheme.equals("wss", ignoreCase = true)
         val port = if (uri.port > 0) uri.port else if (useTls) 443 else 80
+        val handshakeTimeoutMs = endpoint.connectTimeoutMs.coerceAtLeast(1_000)
         val socket = try {
-            socketOpener(uri.host, port, useTls, endpoint.connectTimeoutMs, endpoint.readTimeoutMs)
+            socketOpener(uri.host, port, useTls, handshakeTimeoutMs, handshakeTimeoutMs)
         } catch (err: IOException) {
             throw LiveVoiceV2Error(
                 code = LiveV2ErrorCode.HOST_OFFLINE,
@@ -248,10 +265,20 @@ class SocketVoiceWsTransport(
                 detail = err.message?.take(160) ?: "Could not connect to Live Voice host.",
             )
         }
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                runCatching { socket.close() }
+            }
+        }
         try {
+            if (socket is SSLSocket) {
+                socket.startHandshake()
+            }
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream())
             performHandshake(uri, port, useTls, auth, input, output)
+            socket.soTimeout = endpoint.readTimeoutMs
+            cancelHandle?.dispose()
             SocketVoiceWsConnection(
                 socket = socket,
                 input = DataInputStream(input),
@@ -260,6 +287,7 @@ class SocketVoiceWsTransport(
                 random = random,
             )
         } catch (t: Throwable) {
+            cancelHandle?.dispose()
             runCatching { socket.close() }
             if (t is LiveVoiceV2Error || t is CancellationException) throw t
             throw LiveVoiceV2Error(
@@ -285,10 +313,11 @@ class SocketVoiceWsTransport(
             append(uri.rawPath)
             uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { append('?').append(it) }
         }
+        val hostAuthority = if (uri.host.contains(':') && !uri.host.startsWith('[')) "[${uri.host}]" else uri.host
         val hostHeader = if ((!useTls && port == 80) || (useTls && port == 443)) {
-            uri.host
+            hostAuthority
         } else {
-            "${uri.host}:$port"
+            "$hostAuthority:$port"
         }
 
         val req = StringBuilder(256)
@@ -299,13 +328,17 @@ class SocketVoiceWsTransport(
             .append("Sec-WebSocket-Key: ").append(secKey).append("\r\n")
             .append("Sec-WebSocket-Version: 13\r\n")
         auth.bearerToken?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
-            if (hasControlChars(token)) {
+            if (hasControlChars(token) || !isPrintableAscii(token)) {
                 throw LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false, detail = "Invalid bearer token.")
             }
             req.append("Authorization: Bearer ").append(token).append("\r\n")
         }
-        for ((name, value) in auth.extraHeaders) {
-            if (name.isBlank() || hasControlChars(name) || hasControlChars(value)) continue
+        for ((rawName, rawValue) in auth.extraHeaders) {
+            val name = rawName.trim()
+            val value = rawValue.trim()
+            if (!HTTP_HEADER_TOKEN_REGEX.matches(name) || hasControlChars(value) || !isPrintableAscii(value)) {
+                continue
+            }
             if (name.equals("Authorization", ignoreCase = true) ||
                 name.equals("Host", ignoreCase = true) ||
                 name.equals("Upgrade", ignoreCase = true) ||
@@ -314,7 +347,7 @@ class SocketVoiceWsTransport(
             ) {
                 continue
             }
-            req.append(name.trim()).append(": ").append(value.trim()).append("\r\n")
+            req.append(name).append(": ").append(value).append("\r\n")
         }
         req.append("\r\n")
         output.write(req.toString().toByteArray(Charsets.US_ASCII))
@@ -344,12 +377,14 @@ class SocketVoiceWsTransport(
         }
 
         if (statusCode != 101) {
-            throw classifyLiveVoiceHttpError(statusCode, "")
+            throw classifyWsUpgradeHttpError(statusCode)
         }
-        val upgrade = headers["upgrade"]?.lowercase(Locale.ROOT)
-        val connection = headers["connection"]?.lowercase(Locale.ROOT).orEmpty()
+        val upgrade = headers["upgrade"]?.trim()?.lowercase(Locale.ROOT)
+        val hasUpgradeConnection = headers["connection"]
+            ?.split(',')
+            ?.any { it.trim().equals("upgrade", ignoreCase = true) } == true
         val accept = headers["sec-websocket-accept"]
-        if (upgrade != "websocket" || !connection.contains("upgrade") || accept != expectedAccept) {
+        if (upgrade != "websocket" || !hasUpgradeConnection || accept != expectedAccept) {
             throw LiveVoiceV2Error(
                 code = LiveV2ErrorCode.INVALID_FRAME,
                 recoverable = false,
@@ -366,8 +401,7 @@ class SocketVoiceWsTransport(
                 return if (buf.size() == 0) null else buf.toString(Charsets.US_ASCII.name()).trimEnd('\r')
             }
             if (next == '\n'.code) {
-                val raw = buf.toString(Charsets.US_ASCII.name())
-                return raw.trimEnd('\r')
+                return buf.toString(Charsets.US_ASCII.name()).trimEnd('\r')
             }
             if (buf.size() >= MAX_HANDSHAKE_LINE_BYTES) {
                 throw LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false, detail = "Handshake header line too large.")
@@ -380,9 +414,7 @@ class SocketVoiceWsTransport(
         if (!statusLine.startsWith("HTTP/1.")) return null
         val firstSpace = statusLine.indexOf(' ')
         if (firstSpace < 0) return null
-        val rest = statusLine.substring(firstSpace + 1).trimStart()
-        val codeStr = rest.take(3)
-        return codeStr.toIntOrNull()?.takeIf { it in 100..599 }
+        return statusLine.substring(firstSpace + 1).trimStart().take(3).toIntOrNull()?.takeIf { it in 100..599 }
     }
 
     companion object {
@@ -407,269 +439,8 @@ class SocketVoiceWsTransport(
             if (readTimeoutMs > 0) {
                 socket.soTimeout = readTimeoutMs
             }
-            if (socket is SSLSocket) {
-                socket.startHandshake()
-            }
             return socket
         }
-    }
-}
-
-internal class SocketVoiceWsConnection(
-    private val socket: Socket,
-    private val input: DataInputStream,
-    private val output: BufferedOutputStream,
-    private val ioDispatcher: CoroutineDispatcher,
-    private val random: SecureRandom,
-) : LiveVoiceWebSocketConnection {
-
-    private val writeLock = Any()
-    private val closed = AtomicBoolean(false)
-    private val terminalEmitted = AtomicBoolean(false)
-    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
-    private val incomingChannel = Channel<LiveVoiceWsFrame>(capacity = INCOMING_FRAME_BUFFER_CAPACITY)
-    private val readerJob: Job
-
-    override val incomingFrames: Flow<LiveVoiceWsFrame> = incomingChannel.receiveAsFlow()
-
-    init {
-        readerJob = scope.launch { runReadLoop() }
-    }
-
-    override suspend fun sendText(payload: String): Boolean {
-        val bytes = payload.toByteArray(Charsets.UTF_8)
-        if (bytes.size > LIVE_V2_CLIENT_MAX_BYTES) return false
-        return sendFrame(OP_TEXT, bytes)
-    }
-
-    override suspend fun sendAudio(pcm16Bytes: ByteArray): Boolean {
-        if (pcm16Bytes.isEmpty() || pcm16Bytes.size % 2 != 0 || pcm16Bytes.size > LIVE_V2_PCM_CHUNK_MAX_BYTES) {
-            return false
-        }
-        return sendFrame(OP_BINARY, pcm16Bytes)
-    }
-
-    override suspend fun close(code: Int, reason: String) {
-        if (!closed.compareAndSet(false, true)) return
-        withContext(ioDispatcher) {
-            runCatching {
-                val closePayload = encodeClosePayload(code, reason)
-                writeFrameLocked(OP_CLOSE, closePayload)
-            }
-            runCatching { socket.close() }
-        }
-        emitTerminalClose(code, reason)
-        readerJob.cancel()
-        scope.cancel()
-    }
-
-    private suspend fun sendFrame(opcode: Int, payload: ByteArray): Boolean {
-        if (closed.get()) return false
-        return withContext(ioDispatcher) {
-            try {
-                writeFrameLocked(opcode, payload)
-                true
-            } catch (_: IOException) {
-                false
-            }
-        }
-    }
-
-    private fun writeFrameLocked(opcode: Int, payload: ByteArray) {
-        synchronized(writeLock) {
-            val mask = ByteArray(4).also(random::nextBytes)
-            val len = payload.size
-            val headerLen = when {
-                len <= 125 -> 2
-                len <= 0xFFFF -> 4
-                else -> 10
-            }
-            val frame = ByteArray(headerLen + 4 + len)
-            frame[0] = (0x80 or (opcode and 0x0F)).toByte()
-            var pos = 2
-            when {
-                len <= 125 -> frame[1] = (0x80 or len).toByte()
-                len <= 0xFFFF -> {
-                    frame[1] = (0x80 or 126).toByte()
-                    frame[2] = ((len ushr 8) and 0xFF).toByte()
-                    frame[3] = (len and 0xFF).toByte()
-                    pos = 4
-                }
-                else -> {
-                    frame[1] = (0x80 or 127).toByte()
-                    val longLen = len.toLong()
-                    for (i in 0 until 8) {
-                        frame[2 + i] = ((longLen ushr ((7 - i) * 8)) and 0xFFL).toByte()
-                    }
-                    pos = 10
-                }
-            }
-            System.arraycopy(mask, 0, frame, pos, 4)
-            pos += 4
-            for (i in 0 until len) {
-                frame[pos + i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
-            }
-            output.write(frame)
-            output.flush()
-        }
-    }
-
-    private fun runReadLoop() {
-        var fragmentedOpcode: Int? = null
-        var fragmentBuffer: ByteArrayOutputStream? = null
-        try {
-            while (!closed.get()) {
-                val b0 = input.read()
-                if (b0 == -1) {
-                    emitTerminalClose(1006, "eof")
-                    return
-                }
-                val b1 = input.read()
-                if (b1 == -1) {
-                    emitTerminalClose(1006, "eof")
-                    return
-                }
-                val fin = (b0 and 0x80) != 0
-                val rsv = b0 and 0x70
-                val opcode = b0 and 0x0F
-                if (rsv != 0) {
-                    closeFromReader(1002, "unsupported_rsv")
-                    return
-                }
-                val masked = (b1 and 0x80) != 0
-                val rawLen = b1 and 0x7F
-                val payloadLen: Long = when (rawLen) {
-                    126 -> input.readUnsignedShort().toLong()
-                    127 -> input.readLong()
-                    else -> rawLen.toLong()
-                }
-                val isControl = (opcode and 0x08) != 0
-                if (isControl && (!fin || payloadLen > MAX_CONTROL_PAYLOAD_BYTES)) {
-                    closeFromReader(1002, "invalid_control_frame")
-                    return
-                }
-                if (payloadLen < 0 || payloadLen > LIVE_V2_SERVER_MAX_BYTES.toLong()) {
-                    closeFromReader(1009, "frame_too_large")
-                    return
-                }
-                val maskKey = if (masked) ByteArray(4).also(input::readFully) else null
-                val payload = ByteArray(payloadLen.toInt())
-                if (payload.isNotEmpty()) {
-                    input.readFully(payload)
-                    if (maskKey != null) {
-                        for (i in payload.indices) {
-                            payload[i] = (payload[i].toInt() xor maskKey[i and 3].toInt()).toByte()
-                        }
-                    }
-                }
-                when (opcode) {
-                    OP_PING -> {
-                        if (!closed.get()) {
-                            runCatching { writeFrameLocked(OP_PONG, payload) }
-                        }
-                    }
-                    OP_PONG -> Unit
-                    OP_CLOSE -> {
-                        val (code, reason) = decodeClosePayload(payload)
-                        if (closed.compareAndSet(false, true)) {
-                            runCatching { writeFrameLocked(OP_CLOSE, encodeClosePayload(code, "")) }
-                            runCatching { socket.close() }
-                        }
-                        emitTerminalClose(code, reason)
-                        return
-                    }
-                    OP_TEXT, OP_BINARY -> {
-                        if (fragmentedOpcode != null) {
-                            closeFromReader(1002, "unexpected_data_frame")
-                            return
-                        }
-                        if (fin) {
-                            deliverDataFrame(opcode, payload)
-                        } else {
-                            fragmentedOpcode = opcode
-                            fragmentBuffer = ByteArrayOutputStream(payload.size).apply { write(payload) }
-                        }
-                    }
-                    OP_CONTINUATION -> {
-                        val activeOpcode = fragmentedOpcode
-                        val buffer = fragmentBuffer
-                        if (activeOpcode == null || buffer == null) {
-                            closeFromReader(1002, "unexpected_continuation")
-                            return
-                        }
-                        if (buffer.size() + payload.size > LIVE_V2_SERVER_MAX_BYTES) {
-                            closeFromReader(1009, "fragment_too_large")
-                            return
-                        }
-                        buffer.write(payload)
-                        if (fin) {
-                            val combined = buffer.toByteArray()
-                            fragmentedOpcode = null
-                            fragmentBuffer = null
-                            deliverDataFrame(activeOpcode, combined)
-                        }
-                    }
-                    else -> {
-                        closeFromReader(1002, "unknown_opcode")
-                        return
-                    }
-                }
-            }
-        } catch (_: EOFException) {
-            emitTerminalClose(1006, "eof")
-        } catch (err: IOException) {
-            emitTerminalClose(1006, err.message?.take(64) ?: "io_error")
-        } finally {
-            runCatching { socket.close() }
-            incomingChannel.close()
-        }
-    }
-
-    private fun deliverDataFrame(opcode: Int, payload: ByteArray) {
-        when (opcode) {
-            OP_TEXT -> incomingChannel.trySend(LiveVoiceWsFrame.Text(payload.toString(Charsets.UTF_8)))
-            OP_BINARY -> if (payload.isNotEmpty()) {
-                incomingChannel.trySend(LiveVoiceWsFrame.BinaryAudio(payload))
-            }
-        }
-    }
-
-    private fun closeFromReader(code: Int, reason: String) {
-        if (closed.compareAndSet(false, true)) {
-            runCatching { writeFrameLocked(OP_CLOSE, encodeClosePayload(code, reason)) }
-            runCatching { socket.close() }
-        }
-        emitTerminalClose(code, reason)
-    }
-
-    private fun emitTerminalClose(code: Int, reason: String) {
-        if (terminalEmitted.compareAndSet(false, true)) {
-            incomingChannel.trySend(LiveVoiceWsFrame.Closed(code, reason))
-            incomingChannel.close()
-        }
-    }
-
-    private fun encodeClosePayload(code: Int, reason: String): ByteArray {
-        val reasonBytes = reason.toByteArray(Charsets.UTF_8)
-        val trimmedLen = minOf(reasonBytes.size, MAX_CONTROL_PAYLOAD_BYTES - 2)
-        val out = ByteArray(2 + trimmedLen)
-        out[0] = ((code ushr 8) and 0xFF).toByte()
-        out[1] = (code and 0xFF).toByte()
-        if (trimmedLen > 0) {
-            System.arraycopy(reasonBytes, 0, out, 2, trimmedLen)
-        }
-        return out
-    }
-
-    private fun decodeClosePayload(payload: ByteArray): Pair<Int, String> {
-        if (payload.size < 2) return 1000 to ""
-        val code = ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
-        val reason = if (payload.size > 2) {
-            String(payload, 2, payload.size - 2, Charsets.UTF_8)
-        } else {
-            ""
-        }
-        return code to reason
     }
 }
 
@@ -701,7 +472,10 @@ object LiveVoiceWsTransportRegistry {
 /**
  * Production [VoiceWsTransport] resolving either:
  * 1. A registered R-19D Rust FFI binary Pen WebSocket provider via [LiveVoiceWsTransportRegistry], or
- * 2. A direct LAN / Tailscale / loopback host WebSocket via [SocketVoiceWsTransport].
+ * 2. An authenticated direct (`DIRECT_LAN` / `TAILSCALE`) host WebSocket via [SocketVoiceWsTransport].
+ *
+ * Fails closed with [LiveV2ErrorCode.TRANSPORT_UNAVAILABLE] for `PEN_RELAY`/`OFFLINE` hosts
+ * (never dialing relay URLs directly) and when no direct host credentials exist.
  */
 class HostVoiceWsTransport(
     private val coreClient: GoatCoreClient,
@@ -718,13 +492,30 @@ class HostVoiceWsTransport(
             return registered.connect(path, authOverride)
         }
         val host = coreClient.workspace.value.hosts.firstOrNull { it.id == environmentId }
-        val baseUrl = normalizeEndpointBaseUrl(host?.endpointSummary)
+        if (host == null ||
+            host.routeKind == ConnectionRouteKind.PEN_RELAY ||
+            host.routeKind == ConnectionRouteKind.OFFLINE
+        ) {
+            throw LiveVoiceV2Error(
+                code = LiveV2ErrorCode.TRANSPORT_UNAVAILABLE,
+                recoverable = false,
+                detail = "Live Voice WebSocket requires Pen binary WebSocket transport (R-19D) or a direct host endpoint.",
+            )
+        }
+        val baseUrl = normalizeEndpointBaseUrl(host.endpointSummary)
             ?: throw LiveVoiceV2Error(
                 code = LiveV2ErrorCode.TRANSPORT_UNAVAILABLE,
                 recoverable = false,
-                detail = "Live Voice WebSocket requires a direct host endpoint or Pen binary WebSocket transport.",
+                detail = "Live Voice WebSocket requires a dialable direct host URL or Pen binary WebSocket transport.",
             )
         val auth = authOverride ?: authProvider(environmentId)
+        if (!auth.hasCredentials()) {
+            throw LiveVoiceV2Error(
+                code = LiveV2ErrorCode.TRANSPORT_UNAVAILABLE,
+                recoverable = false,
+                detail = "Direct Live Voice WebSocket requires host credentials; paired Pen sessions require R-19D binary WebSocket transport.",
+            )
+        }
         val direct = SocketVoiceWsTransport(
             endpoint = VoiceWsEndpoint(baseUrl = baseUrl, auth = auth),
             ioDispatcher = ioDispatcher,

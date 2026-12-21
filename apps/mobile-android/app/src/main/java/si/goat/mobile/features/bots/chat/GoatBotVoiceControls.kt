@@ -250,7 +250,7 @@ internal fun rememberGoatBotLiveVoiceController(
         val byokStore = runCatching { LiveVoiceV2ByokStore.open(appContext) }
             .getOrElse { LiveVoiceV2ByokStore(InMemoryLiveVoiceSecretStore()) }
         val wireClient = LiveVoiceV2WireClient(
-            http = HostLiveVoiceHttpTransport(coreClient as? LiveViewHostRpc, env),
+            http = HostLiveVoiceHttpTransport(coreClient as? LiveViewHostRpc, env, coreClient),
             webSocket = HostVoiceWsTransport(coreClient = coreClient, environmentId = env),
         )
         val holder = LiveVoiceV2StateHolder(
@@ -278,20 +278,22 @@ internal fun GoatBotLiveVoiceOverlayCard(
     modifier: Modifier = Modifier,
 ) {
     val snap by controller.snapshot.collectAsStateWithLifecycle()
+    val closeAndDismiss: () -> Unit = {
+        controller.stop()
+        onDismiss()
+    }
     Box(modifier = modifier.padding(horizontal = GoatLayout.ComposerScreenInset, vertical = 6.dp)) {
         LiveVoiceV2Overlay(
             snapshot = snap,
             onStart = controller::start,
-            onStop = {
-                controller.stop()
-                onDismiss()
-            },
+            onStop = closeAndDismiss,
             onToggleMute = controller::toggleMute,
             onBargeIn = controller::bargeIn,
             onRetry = controller::retry,
             onSelectByokProvider = controller::selectByokProvider,
             onSaveByokKey = controller::saveByokKey,
             onRemoveByokKey = controller::removeByokKey,
+            onDismiss = closeAndDismiss,
         )
     }
 }
