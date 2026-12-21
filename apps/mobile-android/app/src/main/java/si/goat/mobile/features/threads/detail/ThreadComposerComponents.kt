@@ -231,7 +231,11 @@ internal fun ThreadComposerBar(
     val canSend = state.canSend && sendAllowed && sendBlockedReason == null
     val expanded = state.attachments.isNotEmpty() || state.draftText.contains('\n')
     val fieldPlaceholder = placeholder ?: composerPlaceholderText(state, hasPendingApproval = hasPendingApproval)
-    val selectedModel = state.availableModels.singleOrNull { it.matchesSelection(state.composerSelection) }
+    val selectedModel = ComposerModelOption.resolve(
+        models = state.availableModels,
+        modelId = state.composerSelection.modelId,
+        providerInstanceId = state.composerSelection.providerInstanceId,
+    )
     val showModelTrigger = state.hasSnapshot && state.availableModels.isNotEmpty()
 
     Box(
@@ -384,7 +388,7 @@ internal fun ComposerCompactModelTrigger(
             )
         }
         GoatProviderGlyph(
-            provider = model?.provider,
+            provider = model?.provider ?: selection.providerInstanceId,
             modelId = selection.modelId,
             size = 18.dp,
             renderingMode = GoatGlyphRenderingMode.MONOCHROME,
@@ -554,7 +558,7 @@ internal fun ComposerModelChip(
                 )
             }
             GoatProviderGlyph(
-                provider = model?.provider,
+                provider = model?.provider ?: selection.providerInstanceId,
                 modelId = selection.modelId,
                 size = 16.dp,
                 renderingMode = GoatGlyphRenderingMode.MONOCHROME,

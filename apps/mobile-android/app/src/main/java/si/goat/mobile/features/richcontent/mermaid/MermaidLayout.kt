@@ -20,9 +20,9 @@ object MermaidLayoutEngine {
     private const val CANVAS_PAD = 24f
     private const val CHAR_WIDTH_ESTIMATE = 7.6f
     private const val NODE_MIN_W = 86f
-    private const val NODE_MAX_W = 210f
+    private const val NODE_MAX_W = 240f
     private const val NODE_H = 42f
-    private const val DIAMOND_H = 62f
+    private const val DIAMOND_H = 68f
     private const val CIRCLE_MIN_SIZE = 54f
     private const val LAYER_GAP = 64f
     private const val SIBLING_GAP = 28f
@@ -75,6 +75,13 @@ object MermaidLayoutEngine {
 
         val nodeSizes = nodes.associate { it.id to measureNode(it) }
         val isHorizontal = diagram.direction.isHorizontal
+        val maxEdgeLabelW = edges.mapNotNull { it.label?.takeIf(String::isNotBlank) }
+            .maxOfOrNull { estimateTextWidth(it, 6.8f) } ?: 0f
+        val layerGap = if (maxEdgeLabelW > 0f) {
+            max(LAYER_GAP, maxEdgeLabelW + 32f).coerceAtMost(128f)
+        } else {
+            LAYER_GAP
+        }
 
         val positionedById = LinkedHashMap<String, PositionedNode>(nodes.size)
         val totalWidth: Float
@@ -87,7 +94,7 @@ object MermaidLayoutEngine {
                     SIBLING_GAP * max(0, layer.size - 1)
             }
             val contentH = layerHeights.maxOrNull() ?: NODE_H
-            val contentW = layerWidths.sum() + LAYER_GAP * max(0, grouped.size - 1)
+            val contentW = layerWidths.sum() + layerGap * max(0, grouped.size - 1)
             totalWidth = contentW + CANVAS_PAD * 2f
             totalHeight = contentH + CANVAS_PAD * 2f
 
@@ -106,7 +113,7 @@ object MermaidLayoutEngine {
                     )
                     cursorY += h + SIBLING_GAP
                 }
-                cursorX += colW + LAYER_GAP
+                cursorX += colW + layerGap
             }
         } else {
             val layerHeights = grouped.map { layer -> layer.maxOf { nodeSizes.getValue(it.id).second } }
@@ -115,7 +122,7 @@ object MermaidLayoutEngine {
                     SIBLING_GAP * max(0, layer.size - 1)
             }
             val contentW = layerWidths.maxOrNull() ?: NODE_MIN_W
-            val contentH = layerHeights.sum() + LAYER_GAP * max(0, grouped.size - 1)
+            val contentH = layerHeights.sum() + layerGap * max(0, grouped.size - 1)
             totalWidth = contentW + CANVAS_PAD * 2f
             totalHeight = contentH + CANVAS_PAD * 2f
 
@@ -134,7 +141,7 @@ object MermaidLayoutEngine {
                     )
                     cursorX += w + SIBLING_GAP
                 }
-                cursorY += rowH + LAYER_GAP
+                cursorY += rowH + layerGap
             }
         }
 
@@ -306,19 +313,27 @@ object MermaidLayoutEngine {
         return mutableLayers
     }
 
+    private fun estimateTextWidth(text: String, narrowCharWidth: Float = CHAR_WIDTH_ESTIMATE): Float {
+        var total = 0f
+        for (ch in text) {
+            total += if (ch.code >= 0x1100) narrowCharWidth * 1.75f else narrowCharWidth
+        }
+        return total
+    }
+
     private fun measureNode(node: MermaidNode): Pair<Float, Float> {
-        val textW = node.label.length * CHAR_WIDTH_ESTIMATE
+        val textW = estimateTextWidth(node.label)
         return when (node.shape) {
             MermaidNodeShape.DIAMOND -> {
-                val w = (textW + 52f).coerceIn(104f, NODE_MAX_W + 24f)
+                val w = (textW + 64f).coerceIn(112f, NODE_MAX_W + 28f)
                 w to DIAMOND_H
             }
             MermaidNodeShape.CIRCLE -> {
-                val size = (textW + 24f).coerceIn(CIRCLE_MIN_SIZE, 96f)
+                val size = (textW + 28f).coerceIn(CIRCLE_MIN_SIZE, 108f)
                 size to size
             }
             else -> {
-                val w = (textW + 28f).coerceIn(NODE_MIN_W, NODE_MAX_W)
+                val w = (textW + 32f).coerceIn(NODE_MIN_W, NODE_MAX_W)
                 w to NODE_H
             }
         }

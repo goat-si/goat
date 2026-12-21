@@ -47,9 +47,11 @@ internal class LiveThreadModels(
         for (key in (threads.keys + selected.keys)) {
             if (!key.startsWith("$id::")) continue
             val current = current(key)
-            val label = models.firstOrNull {
-                it.id == current.modelId && it.providerInstanceId == current.providerInstanceId
-            }?.label ?: current.modelId
+            val label = ComposerModelOption.resolve(
+                models = models,
+                modelId = current.modelId,
+                providerInstanceId = current.providerInstanceId,
+            )?.label ?: current.modelId
             if (current.modelId.isNotBlank()) update(key, current.copy(modelLabel = label))
             threads[key]?.update { it?.copy(availableModels = models) }
         }
@@ -75,7 +77,11 @@ internal class LiveThreadModels(
         val instance = selection.string("instanceId") ?: return
         val slug = selection.string("model") ?: return
         val env = HostScopedThreadId.parse(key).environmentId
-        val option = catalog.availableModels(env).firstOrNull { it.id == slug && it.providerInstanceId == instance }
+        val option = ComposerModelOption.resolve(
+            models = catalog.availableModels(env),
+            modelId = slug,
+            providerInstanceId = instance,
+        )
         val options = selection.optJSONArray("options")
         val effort = (0 until (options?.length() ?: 0)).firstNotNullOfOrNull { i ->
             options?.optJSONObject(i)?.takeIf { it.string("id") == "reasoningEffort" }?.string("value")
