@@ -37,6 +37,7 @@ public struct PullRequestFilesSheetContentView: View {
     public let onSelectFile: (DiffFileDetail) -> Void
     public let onShowTestFiles: () -> Void
     public let onLoadMore: () -> Void
+    public let onToggleViewed: ((String) -> Void)?
 
     public init(
         files: [DiffFileDetail],
@@ -54,7 +55,8 @@ public struct PullRequestFilesSheetContentView: View {
         onToggleDirectory: @escaping (String) -> Void = { _ in },
         onSelectFile: @escaping (DiffFileDetail) -> Void = { _ in },
         onShowTestFiles: @escaping () -> Void = {},
-        onLoadMore: @escaping () -> Void = {}
+        onLoadMore: @escaping () -> Void = {},
+        onToggleViewed: ((String) -> Void)? = nil
     ) {
         self.files = files; self.viewedPaths = viewedPaths; self.supportsViewed = supportsViewed
         self.hideTestFiles = hideTestFiles; self.collapsedDirectories = collapsedDirectories
@@ -63,6 +65,7 @@ public struct PullRequestFilesSheetContentView: View {
         self.unavailableMessage = unavailableMessage; self.errorMessage = errorMessage
         self.viewedError = viewedError; self.onToggleDirectory = onToggleDirectory
         self.onSelectFile = onSelectFile; self.onShowTestFiles = onShowTestFiles; self.onLoadMore = onLoadMore
+        self.onToggleViewed = onToggleViewed
     }
 
     private var visibleFiles: [DiffFileDetail] {
@@ -263,7 +266,18 @@ public struct PullRequestFilesSheetContentView: View {
 
                     PullRequestDiffStatsView(additions: summary.additions, deletions: summary.deletions, compact: true)
 
-                    if isViewed {
+                    if supportsViewed, let onToggleViewed {
+                        Button {
+                            onToggleViewed(summary.path)
+                        } label: {
+                            Image(systemName: isViewed ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(isViewed ? palette.statusOnline.color : palette.iconMuted.color)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isViewed ? "Mark \(basename) unviewed" : "Mark \(basename) viewed")
+                    } else if isViewed {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 17, weight: .medium))
                             .foregroundStyle(palette.statusOnline.color)
@@ -332,7 +346,7 @@ public struct PullRequestFilesSheetView: View {
     @State private var nextCursor: String?
     @State private var truncationNotice: String?
     @State private var viewedPaths: Set<String> = []
-    @State private var supportsViewed = false
+    @State private var supportsViewed = true
     @State private var unavailableMessage: String?
     @State private var collapsedDirectories: Set<String> = []
     @State private var isLoading = false
@@ -381,6 +395,9 @@ public struct PullRequestFilesSheetView: View {
                     },
                     onLoadMore: {
                         Task { await loadMore() }
+                    },
+                    onToggleViewed: { path in
+                        Task { await toggleViewed(path: path) }
                     }
                 )
             }
@@ -467,6 +484,9 @@ public struct PullRequestFilesSheetView: View {
         errorMessage = nil
         viewedError = nil
         defer { isLoading = false }
+        if params.commit != nil {
+            supportsViewed = false
+        }
         if let detail = try? await coordinator.client.loadPullRequestDetailV2(target: params.target) {
             if !detail.capabilities.diff {
                 unavailableMessage = "Changed files aren\u{2019}t available on this host."
@@ -523,6 +543,30 @@ public struct PullRequestFilesSheetView: View {
             errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(
                 error,
                 fallback: "Could not load more files."
+            )
+        }
+    }
+
+    private func toggleViewed(path: String) async {
+        guard supportsViewed else { return }
+        let nextViewed = !viewedPaths.contains(path)
+        let previous = viewedPaths
+        if nextViewed {
+            viewedPaths.insert(path)
+        } else {
+            viewedPaths.remove(path)
+        }
+        viewedError = nil
+        do {
+            viewedPaths = try await coordinator.client.setPullRequestFilesViewed(
+                target: params.target,
+                updates: [path: nextViewed]
+            )
+        } catch {
+            viewedPaths = previous
+            viewedError = ReviewAndDecisionsFormatting.actionErrorMessage(
+                error,
+                fallback: "Could not update viewed state."
             )
         }
     }

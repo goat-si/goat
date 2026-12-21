@@ -7,14 +7,22 @@ public enum PullRequestDetailTab: String, CaseIterable, Identifiable, Sendable, 
     case overview
     case guide
     case activity
+    case workflows
+    case deployments
 
     public var id: String { rawValue }
 
     public var title: String {
+        localizedTitle(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedTitle(locale: Locale) -> String {
         switch self {
         case .overview: return "Overview"
         case .guide: return "Guide"
         case .activity: return "Activity"
+        case .workflows: return PullRequestExtendedL10n.tabWorkflows(locale: locale)
+        case .deployments: return PullRequestExtendedL10n.tabDeployments(locale: locale)
         }
     }
 
@@ -132,7 +140,14 @@ public final class PullRequestDetailViewModel {
     // MARK: - Derived State
 
     public var showGuideTab: Bool { guideEnvelope?.enabled ?? detail?.capabilities.reviewGuidesEnabled ?? false }
-    public var availableTabs: [PullRequestDetailTab] { showGuideTab ? [.overview, .guide, .activity] : [.overview, .activity] }
+    public var supportsExtendedTabs: Bool { coordinator.underlyingClient is any PullRequestExtendedOperationsProviding }
+    public var availableTabs: [PullRequestDetailTab] {
+        var tabs: [PullRequestDetailTab] = showGuideTab ? [.overview, .guide, .activity] : [.overview, .activity]
+        if supportsExtendedTabs {
+            tabs.append(contentsOf: [.workflows, .deployments])
+        }
+        return tabs
+    }
     public var hideTestFiles: Bool { coordinator.preferences.hideTestFiles }
     public var pendingReviewCommentCount: Int { coordinator.draft(for: target).comments.count }
     public var isConnected: Bool { detail?.isConnected ?? true }
