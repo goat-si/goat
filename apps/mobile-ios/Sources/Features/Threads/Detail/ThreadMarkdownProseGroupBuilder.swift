@@ -113,6 +113,17 @@ final class ThreadMarkdownProseLRUCache {
 
     init(capacity: Int = 256) {
         self.capacity = max(32, capacity)
+        #if canImport(UIKit)
+        _ = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.trimMemory()
+            }
+        }
+        #endif
     }
 
     func get(_ key: ThreadMarkdownProseCacheKey) -> ThreadMarkdownProseRenderResult? {
@@ -184,7 +195,9 @@ enum ThreadMarkdownProseGroupBuilder {
         func flushProse() {
             guard !proseBuffer.isEmpty else { return }
             let firstID = proseBuffer[0].stableID
-            let segmentID = "prose-\(firstID)-\(proseBuffer.count)"
+            // Keep identity anchored to the first block so streaming appends do not recreate UITextView
+            // or drop open media previews / active selection handles.
+            let segmentID = "prose-\(firstID)"
             segments.append(.proseGroup(id: segmentID, entries: proseBuffer))
             proseBuffer.removeAll(keepingCapacity: true)
         }

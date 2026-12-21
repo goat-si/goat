@@ -8,7 +8,7 @@ import AppKit
 /// Pure width-constrained intrinsic sizing policy for `SelectableMarkdownTextView`.
 /// Ensures strictly positive SwiftUI layout flexibility (`minWidth < maxWidth`) so `HStack`/`VStack`
 /// NEVER crush prose to 50% width, while allowing assistant prose to span 100% of viewport width
-/// and user message bubbles (`shrinkWrapsWidth: true`) to hug short messages tightly.
+/// and user message bubbles (`shrinkWrapsWidth: true`) to hug short messages without clipping.
 enum SelectableMarkdownSizing {
     static let maxMeasureWidth: CGFloat = 4_096
 
@@ -22,7 +22,7 @@ enum SelectableMarkdownSizing {
             ? min(maxMeasureWidth, max(1, fallbackWidth))
             : 390
 
-        guard let proposedWidth = proposal.width else {
+        guard let proposedWidth = proposal.width, !proposedWidth.isNaN else {
             let fit = measure(safeFallback)
             let width = min(safeFallback, max(1, finiteCeil(fit.width)))
             return CGSize(width: width, height: finiteCeil(fit.height))
@@ -41,10 +41,19 @@ enum SelectableMarkdownSizing {
 
         let targetWidth = min(maxMeasureWidth, max(1, proposedWidth))
         let fit = measure(targetWidth)
-        let resolvedWidth = shrinkWrapsWidth
-            ? min(targetWidth, max(1, finiteCeil(fit.width)))
-            : targetWidth
-        return CGSize(width: resolvedWidth, height: finiteCeil(fit.height))
+        let baseHeight = finiteCeil(fit.height)
+
+        if shrinkWrapsWidth {
+            let naturalWidth = finiteCeil(fit.width)
+            let paddedWidth = min(targetWidth, max(1, naturalWidth + 1))
+            if paddedWidth < targetWidth {
+                let remeasured = measure(paddedWidth)
+                return CGSize(width: paddedWidth, height: max(baseHeight, finiteCeil(remeasured.height)))
+            }
+            return CGSize(width: targetWidth, height: baseHeight)
+        }
+
+        return CGSize(width: targetWidth, height: baseHeight)
     }
 
     private static func finiteCeil(_ value: CGFloat) -> CGFloat {
@@ -53,20 +62,96 @@ enum SelectableMarkdownSizing {
 }
 
 #if canImport(UIKit)
+/// Lightweight `UITextView` subclass that draws RN 1:1 rounded surface + 1pt hairline borders
+/// behind contiguous `.goatBlockquoteSurface` attributed ranges without breaking continuous
+/// cross-block text selection.
+final class GoatSelectableProseUITextView: UITextView {
+    var quoteFillColor: UIColor = .clear
+    var quoteBorderColor: UIColor = .clear
+
+    override func draw(_ rect: CGRect) {
+        drawBlockquoteSurfaces()
+        super.draw(rect)
+    }
+
+    private func drawBlockquoteSurfaces() {
+        guard let attributed = attributedText, attributed.length > 0 else { return }
+        let fullRange = NSRange(location: 0, length: attributed.length)
+        var quoteRanges: [NSRange] = []
+        attributed.enumerateAttribute(.goatBlockquoteSurface, in: fullRange, options: []) { value, range, _ in
+            guard (value as? Bool) == true else { return }
+            if let last = quoteRanges.last, last.location + last.length == range.location {
+                quoteRanges[quoteRanges.count - 1] = NSRange(location: last.location, length: last.length + range.length)
+            } else {
+                quoteRanges.append(range)
+            }
+        }
+        guard !quoteRanges.isEmpty else { return }
+
+        let cornerRadius = ThreadRNFeedStyle.blockquoteCornerRadius
+        let verticalPad: CGFloat = 6
+
+        for nsRange in quoteRanges {
+            guard let textBounds = boundingVerticalSpan(for: nsRange) else { continue }
+            let topY = max(0.5, floor(textBounds.minY - verticalPad))
+            let bottomY = min(bounds.height - 0.5, ceil(textBounds.maxY + verticalPad))
+            let boxRect = CGRect(
+                x: 0.5,
+                y: topY,
+                width: max(0, bounds.width - 1),
+                height: max(0, bottomY - topY)
+            )
+            guard boxRect.width > 2, boxRect.height > 2 else { continue }
+            let path = UIBezierPath(roundedRect: boxRect, cornerRadius: cornerRadius)
+            quoteFillColor.setFill()
+            path.fill()
+            if quoteBorderColor.cgColor.alpha > 0.001 {
+                quoteBorderColor.setStroke()
+                path.lineWidth = ThreadRNFeedStyle.blockquoteBorderWidth
+                path.stroke()
+            }
+        }
+    }
+
+    private func boundingVerticalSpan(for nsRange: NSRange) -> CGRect? {
+        guard let textLayoutManager = textLayoutManager,
+              let contentManager = textLayoutManager.textContentManager,
+              let start = contentManager.location(contentManager.documentRange.location, offsetBy: nsRange.location),
+              let end = contentManager.location(start, offsetBy: nsRange.length),
+              let textRange = NSTextRange(location: start, end: end)
+        else {
+            return nil
+        }
+        textLayoutManager.ensureLayout(for: textRange)
+        var unionRect = CGRect.null
+        _ = textLayoutManager.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
+            if fragment.rangeInElement.location.compare(end) != .orderedAscending { return false }
+            let frame = fragment.layoutFragmentFrame
+            if frame.height > 0 {
+                unionRect = unionRect.isNull ? frame : unionRect.union(frame)
+            }
+            return true
+        }
+        return unionRect.isNull ? nil : unionRect
+    }
+}
+
 /// Unified full-width `UITextView` wrapper rendering one contiguous markdown prose segment
 /// (headings, paragraphs, bullet/ordered/nested lists, blockquotes) so iOS blue text-selection
 /// handles drag continuously across bullets and paragraphs without stopping, while keeping
 /// link taps (`goat-thread://`, files, web) and per-link long-press menus intact.
 struct SelectableMarkdownTextView: UIViewRepresentable {
     let result: ThreadMarkdownProseRenderResult
+    let quoteFillColor: UIColor
+    let quoteBorderColor: UIColor
     let shrinkWrapsWidth: Bool
     let onOpenURL: (URL) -> Void
     let onPerformMenuAction: (ThreadFeedLinkMenu.Action) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+    func makeUIView(context: Context) -> GoatSelectableProseUITextView {
+        let view = GoatSelectableProseUITextView()
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
@@ -75,6 +160,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.textContainer.maximumNumberOfLines = 0
         view.textContainer.lineBreakMode = .byWordWrapping
+        view.textContainer.widthTracksTextView = true
         view.linkTextAttributes = [:]
         view.dataDetectorTypes = []
         view.showsVerticalScrollIndicator = false
@@ -86,21 +172,29 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
+    func updateUIView(_ view: GoatSelectableProseUITextView, context: Context) {
         context.coordinator.menusByKey = result.menusByKey
         context.coordinator.menuOnlyLinks = result.menuOnlyLinks
         context.coordinator.onOpenURL = onOpenURL
         context.coordinator.onPerformMenuAction = onPerformMenuAction
+
+        if view.quoteFillColor != quoteFillColor || view.quoteBorderColor != quoteBorderColor {
+            view.quoteFillColor = quoteFillColor
+            view.quoteBorderColor = quoteBorderColor
+            view.setNeedsDisplay()
+        }
 
         // Avoid reassigning `attributedText` when the cached prose result is unchanged so active
         // iOS selection handles are never interrupted during parent SwiftUI re-renders.
         if context.coordinator.lastAppliedCacheKey != result.cacheKey {
             view.attributedText = result.attributedString
             context.coordinator.lastAppliedCacheKey = result.cacheKey
+            view.invalidateIntrinsicContentSize()
+            view.setNeedsDisplay()
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: GoatSelectableProseUITextView, context: Context) -> CGSize? {
         if context.coordinator.lastAppliedCacheKey != result.cacheKey {
             uiView.attributedText = result.attributedString
             context.coordinator.lastAppliedCacheKey = result.cacheKey
@@ -111,7 +205,24 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             fallbackWidth: fallbackWidth,
             shrinkWrapsWidth: shrinkWrapsWidth
         ) { measureWidth in
-            uiView.sizeThatFits(CGSize(width: measureWidth, height: .greatestFiniteMagnitude))
+            let savedSize = uiView.textContainer.size
+            uiView.textContainer.size = CGSize(width: measureWidth, height: .greatestFiniteMagnitude)
+            let fit = uiView.sizeThatFits(CGSize(width: measureWidth, height: .greatestFiniteMagnitude))
+            var height = fit.height
+            if let textLayoutManager = uiView.textLayoutManager {
+                textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+                let layoutHeight = ceil(textLayoutManager.usageBoundsForTextContainer.maxY)
+                if layoutHeight.isFinite && layoutHeight > height {
+                    height = layoutHeight
+                }
+            }
+            if let attr = uiView.attributedText, attr.length > 0,
+               (attr.attribute(.goatBlockquoteSurface, at: attr.length - 1, effectiveRange: nil) as? Bool) == true
+            {
+                height += 6
+            }
+            uiView.textContainer.size = savedSize
+            return CGSize(width: fit.width, height: height)
         }
     }
 
@@ -139,10 +250,10 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             menuConfigurationFor textItem: UITextItem,
             defaultMenu: UIMenu
         ) -> UITextItem.MenuConfiguration? {
-            guard case .link(let url) = textItem.content,
-                  let menu = menusByKey[url.absoluteString]
-            else {
-                return nil
+            guard case .link(let url) = textItem.content else { return nil }
+            guard let menu = menusByKey[url.absoluteString] else {
+                // Keep native iOS "Open Link / Copy Link" context menu for standard web links.
+                return UITextItem.MenuConfiguration(menu: defaultMenu)
             }
             let perform = onPerformMenuAction
             let actions = menu.actions.map { action in
@@ -193,8 +304,16 @@ struct ThreadMarkdownProseSegmentView: View {
                 canOpenFeedFile: openFeedFile != nil,
                 canOpenFeedMedia: workspaceMediaLoader != nil
             )
+            let quoteFill = UIColor(
+                insideBorderedSurface ? palette.card.color : ThreadRNFeedStyle.blockquoteBg(for: palette).color
+            )
+            let quoteBorder = insideBorderedSurface
+                ? UIColor.clear
+                : UIColor(ThreadRNFeedStyle.subtleBorder(for: palette).color)
             SelectableMarkdownTextView(
                 result: built,
+                quoteFillColor: quoteFill,
+                quoteBorderColor: quoteBorder,
                 shrinkWrapsWidth: insideBorderedSurface,
                 onOpenURL: openFromTextView,
                 onPerformMenuAction: performLinkAction
@@ -434,6 +553,7 @@ struct ThreadMarkdownProseSegmentView: View {
             }
 
         case .blockquote(let id, let text):
+            // 1:1 RN FeedTextView.setQuoteStyle: 8pt radius, subtle 1pt uniform border/fill, 8pt x 10pt inset
             VStack(alignment: .leading, spacing: 4) {
                 if let alert = rustDoc?.blockquoteAlertByBlockID[id] {
                     Text(alert.label)
@@ -450,7 +570,22 @@ struct ThreadMarkdownProseSegmentView: View {
                     onOpenThreadReference: onOpenThreadReference
                 )
             }
-            .padding(.leading, 14)
+            .padding(.vertical, ThreadRNFeedStyle.blockquoteVerticalPadding)
+            .padding(.horizontal, ThreadRNFeedStyle.blockquoteHorizontalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                insideBorderedSurface
+                    ? palette.card.color
+                    : ThreadRNFeedStyle.blockquoteBg(for: palette).color
+            )
+            .clipShape(RoundedRectangle(cornerRadius: ThreadRNFeedStyle.blockquoteCornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: ThreadRNFeedStyle.blockquoteCornerRadius, style: .continuous)
+                    .strokeBorder(
+                        insideBorderedSurface ? Color.clear : ThreadRNFeedStyle.subtleBorder(for: palette).color,
+                        lineWidth: ThreadRNFeedStyle.blockquoteBorderWidth
+                    )
+            )
 
         case .codeBlock, .table, .details, .mathBlock, .horizontalRule:
             EmptyView()

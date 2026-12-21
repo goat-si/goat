@@ -355,9 +355,190 @@ final class Build15SelectableMarkdownTests: XCTestCase {
         }
 
         // Continuation line inside the first bullet must keep firstLineHeadIndent == headIndent
+        // and zero inter-paragraph gap on internal soft breaks.
         let contRange = try XCTUnwrap(fullText.range(of: "Second wrapped line"))
         let contStyle = try XCTUnwrap(attr.attribute(.paragraphStyle, at: NSRange(contRange, in: fullText).location, effectiveRange: nil) as? NSParagraphStyle)
         XCTAssertEqual(contStyle.firstLineHeadIndent, contStyle.headIndent, accuracy: 0.5)
+        XCTAssertEqual(contStyle.paragraphSpacing, 0, accuracy: 0.1)
+        XCTAssertEqual(contStyle.paragraphSpacingBefore, 0, accuracy: 0.1)
         XCTAssertGreaterThan(contStyle.headIndent, 16)
+    }
+
+    // MARK: - 6. C-Gate Regression Guards (Streaming IDs, Soft Breaks, Menu-Only Links, Alerts, Heading Bold, Sizing)
+
+    func testStreamingProseSegmentIDRemainsStableAsBlocksAppend() {
+        let step1 = ThreadMarkdownProseGroupBuilder.group(blocks: [
+            .heading(id: 0, level: 2, text: "Status"),
+        ])
+        let step2 = ThreadMarkdownProseGroupBuilder.group(blocks: [
+            .heading(id: 0, level: 2, text: "Status"),
+            .paragraph(id: 1, text: "Streaming first paragraph"),
+            .bulletList(id: 2, items: ["Bullet one", "Bullet two"]),
+        ])
+        XCTAssertEqual(step1.count, 1)
+        XCTAssertEqual(step2.count, 1)
+        XCTAssertEqual(step1[0].id, step2[0].id, "Streaming prose appends must preserve segment identity so UITextView and media previews are not torn down")
+        XCTAssertEqual(step1[0].id, "prose-b-0")
+    }
+
+    func testInternalSoftBreaksInParagraphAndBlockquoteDoNotAddExtraParagraphSpacing() throws {
+        let blocks: [MarkdownBlock] = [
+            .paragraph(id: 0, text: "Line one\nLine two"),
+            .blockquote(id: 1, text: "Quote line A\nQuote line B"),
+            .paragraph(id: 2, text: "Following paragraph"),
+        ]
+        let entries = blocks.map { ThreadMarkdownProseEntry.block($0) }
+        let built = ThreadMarkdownProseGroupBuilder.buildProseResult(
+            entries: entries,
+            rustDoc: nil,
+            palette: .light,
+            isMutedProse: false,
+            insideBorderedSurface: false
+        )
+        let attr = built.attributedString
+        let text = attr.string
+
+        let line1Loc = NSRange(try XCTUnwrap(text.range(of: "Line one")), in: text).location
+        let line2Loc = NSRange(try XCTUnwrap(text.range(of: "Line two")), in: text).location
+        let quoteALoc = NSRange(try XCTUnwrap(text.range(of: "Quote line A")), in: text).location
+        let quoteBLoc = NSRange(try XCTUnwrap(text.range(of: "Quote line B")), in: text).location
+
+        let line1Style = try XCTUnwrap(attr.attribute(.paragraphStyle, at: line1Loc, effectiveRange: nil) as? NSParagraphStyle)
+        let line2Style = try XCTUnwrap(attr.attribute(.paragraphStyle, at: line2Loc, effectiveRange: nil) as? NSParagraphStyle)
+        let quoteAStyle = try XCTUnwrap(attr.attribute(.paragraphStyle, at: quoteALoc, effectiveRange: nil) as? NSParagraphStyle)
+        let quoteBStyle = try XCTUnwrap(attr.attribute(.paragraphStyle, at: quoteBLoc, effectiveRange: nil) as? NSParagraphStyle)
+
+        XCTAssertEqual(line1Style.paragraphSpacing, 0, accuracy: 0.1)
+        XCTAssertEqual(line2Style.paragraphSpacingBefore, 0, accuracy: 0.1)
+        XCTAssertEqual(line2Style.paragraphSpacing, 0, accuracy: 0.1)
+        XCTAssertGreaterThan(quoteAStyle.paragraphSpacingBefore, 0)
+        XCTAssertEqual(quoteBStyle.paragraphSpacingBefore, 0, accuracy: 0.1)
+        XCTAssertEqual(quoteBStyle.paragraphSpacing, 0, accuracy: 0.1)
+
+        // Blockquote characters carry `.goatBlockquoteSurface` and do NOT force Hangul-skewing obliqueness
+        XCTAssertEqual(attr.attribute(.goatBlockquoteSurface, at: quoteALoc, effectiveRange: nil) as? Bool, true)
+        XCTAssertNil(attr.attribute(.obliqueness, at: quoteALoc, effectiveRange: nil))
+    }
+
+    func testMenuOnlyLinksHeadingBoldWeightAndAlertBlockquoteAndRustDocCacheKey() throws {
+        let blocks: [MarkdownBlock] = [
+            .heading(id: 0, level: 1, text: "Bold Title"),
+            .paragraph(id: 1, text: "Inspect [report.pdf](docs/report.pdf)"),
+            .blockquote(id: 2, text: ""),
+        ]
+        let docWithAlert = RustRichMarkdownParsedDocument(
+            blocks: blocks,
+            tableAlignmentsByBlockID: [:],
+            inlineSpansByBlockID: [
+                0: [.text("Bold Title")],
+                1: [.text("Inspect "), .link(label: "report.pdf", urlString: "docs/report.pdf")],
+                2: [],
+            ],
+            listItemSpansByBlockID: [:],
+            listItemMarkersByBlockID: [:],
+            tableCellSpansByBlockID: [:],
+            detailsChildBlocksByBlockID: [:],
+            blockquoteAlertByBlockID: [2: .note],
+            trailingFenceOpen: false
+        )
+        let entries = blocks.map { ThreadMarkdownProseEntry.block($0) }
+        let built = ThreadMarkdownProseGroupBuilder.buildProseResult(
+            entries: entries,
+            rustDoc: docWithAlert,
+            palette: .light,
+            isMutedProse: false,
+            insideBorderedSurface: false,
+            workspaceRoot: "/repo",
+            canOpenFeedFile: true,
+            canOpenFeedMedia: false
+        )
+        let attr = built.attributedString
+        let text = attr.string
+
+        // Heading keeps `.bold` weight matching RN FeedTheme
+        let titleLoc = NSRange(try XCTUnwrap(text.range(of: "Bold Title")), in: text).location
+        let titleFont = try XCTUnwrap(attr.attribute(.font, at: titleLoc, effectiveRange: nil) as? ThreadMarkdownPlatformFont)
+        #if canImport(UIKit)
+        XCTAssertTrue(titleFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+        #else
+        XCTAssertTrue(titleFont.fontDescriptor.symbolicTraits.contains(.bold))
+        #endif
+
+        // Workspace PDF without media loader is `.menuOnly`: no underline, has `.link`, registered in menuOnlyLinks & menusByKey
+        let pdfLoc = NSRange(try XCTUnwrap(text.range(of: "report.pdf")), in: text).location
+        XCTAssertEqual((attr.attribute(.link, at: pdfLoc, effectiveRange: nil) as? URL)?.absoluteString, "docs/report.pdf")
+        XCTAssertNil(attr.attribute(.underlineStyle, at: pdfLoc, effectiveRange: nil))
+        XCTAssertTrue(built.menuOnlyLinks.contains("docs/report.pdf"))
+        XCTAssertNotNil(built.menusByKey["docs/report.pdf"])
+
+        // Alert-only blockquote at end emits label with NO trailing blank line
+        XCTAssertTrue(text.hasSuffix(RustGithubAlertKind.note.label))
+
+        // Different rustDoc alert produces a distinct cache key & output
+        let docWarning = RustRichMarkdownParsedDocument(
+            blocks: blocks,
+            tableAlignmentsByBlockID: [:],
+            inlineSpansByBlockID: docWithAlert.inlineSpansByBlockID,
+            listItemSpansByBlockID: [:],
+            listItemMarkersByBlockID: [:],
+            tableCellSpansByBlockID: [:],
+            detailsChildBlocksByBlockID: [:],
+            blockquoteAlertByBlockID: [2: .warning],
+            trailingFenceOpen: false
+        )
+        let builtWarning = ThreadMarkdownProseGroupBuilder.buildProseResult(
+            entries: entries,
+            rustDoc: docWarning,
+            palette: .light,
+            isMutedProse: false,
+            insideBorderedSurface: false,
+            workspaceRoot: "/repo",
+            canOpenFeedFile: true,
+            canOpenFeedMedia: false
+        )
+        XCTAssertNotEqual(built.cacheKey, builtWarning.cacheKey)
+        XCTAssertTrue(builtWarning.attributedString.string.hasSuffix(RustGithubAlertKind.warning.label))
+    }
+
+    func testSizingEdgeCasesAndShrinkWrapHeightRemeasurement() {
+        // nil and NaN proposals resolve cleanly against fallbackWidth
+        let nilSize = SelectableMarkdownSizing.resolveSize(
+            proposal: ProposedViewSize(width: nil, height: nil),
+            fallbackWidth: 390,
+            shrinkWrapsWidth: false,
+            measure: { w in CGSize(width: min(w, 220), height: 44) }
+        )
+        XCTAssertEqual(nilSize, CGSize(width: 220, height: 44))
+
+        let nanSize = SelectableMarkdownSizing.resolveSize(
+            proposal: ProposedViewSize(width: .nan, height: nil),
+            fallbackWidth: 390,
+            shrinkWrapsWidth: false,
+            measure: { _ in CGSize(width: 180, height: 23) }
+        )
+        XCTAssertEqual(nanSize, CGSize(width: 180, height: 23))
+
+        let negSize = SelectableMarkdownSizing.resolveSize(
+            proposal: ProposedViewSize(width: -10, height: nil),
+            fallbackWidth: 390,
+            shrinkWrapsWidth: false,
+            measure: { _ in CGSize(width: 200, height: 46) }
+        )
+        XCTAssertEqual(negSize.width, 1)
+        XCTAssertEqual(negSize.height, 46)
+
+        // When shrink-wrapping narrows width and causes an extra line wrap, height is re-measured so bottom lines never clip
+        var measuredWidths: [CGFloat] = []
+        let wrapped = SelectableMarkdownSizing.resolveSize(
+            proposal: ProposedViewSize(width: 320, height: nil),
+            shrinkWrapsWidth: true,
+            measure: { w in
+                measuredWidths.append(w)
+                return w >= 300 ? CGSize(width: 140, height: 23) : CGSize(width: w, height: 46)
+            }
+        )
+        XCTAssertEqual(wrapped.width, 141)
+        XCTAssertEqual(wrapped.height, 46, "Shrink-wrap must adopt re-measured wrapped height")
+        XCTAssertEqual(measuredWidths, [320, 141])
     }
 }
