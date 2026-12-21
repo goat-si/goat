@@ -889,4 +889,33 @@ fn cgate_r1_regressions_p0_p1_p2_all_covered() {
     .unwrap();
     assert_eq!(dedup_bot.context_record_count, 1);
     assert_eq!(dedup_bot.bot_target_id.as_deref(), Some("bot_1"));
+
+    // [C-Gate R2 P2-1] OpenCode 2 dynamic prefix with underscores inside `<threadId>`
+    let underscored = collect_turn_thread_targets(&[TurnThreadItemInput {
+        run_id: Some("r-oc2".to_owned()),
+        item_id: "i-oc2".to_owned(),
+        item_type: "dynamic_tool".to_owned(),
+        status: Some("completed".to_owned()),
+        tool_name: Some("goat-thr_sub_123_goat_task_create".to_owned()),
+        input_json: Some(r#"{"title":"Underscore ID"}"#.to_owned()),
+        output_json: Some(r#"{"threadId":"t-oc2"}"#.to_owned()),
+        output_omitted: false,
+        target_thread_id: None,
+        title: None,
+    }]);
+    assert_eq!(underscored.len(), 1);
+    assert_eq!(underscored[0].thread_id, "t-oc2");
+    assert!(underscored[0].is_subagent);
+
+    // [C-Gate R2 P2-2] NewTask (`has_thread == false`) hides /side, /btw, /fork, /clear in menu
+    let mut new_task_ctx = base_slash_ctx(ComposerSurface::NewTask);
+    new_task_ctx.has_thread = false;
+    let nt_labels: Vec<String> = build_slash_command_menu("", &new_task_ctx)
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert!(!nt_labels.contains(&"/side".to_owned()));
+    assert!(!nt_labels.contains(&"/btw".to_owned()));
+    assert!(!nt_labels.contains(&"/fork".to_owned()));
+    assert!(!nt_labels.contains(&"/clear".to_owned()));
 }

@@ -389,8 +389,11 @@ pub fn build_slash_command_menu(
             );
         }
         let in_side_chat = ctx.surface == ComposerSurface::SideChat;
+        let offers_side_chat = ctx.has_thread && ctx.offers_side_chat && !in_side_chat;
+        let offers_fork = ctx.has_thread && ctx.offers_fork && !in_side_chat;
+        let offers_clear = ctx.has_thread && ctx.offers_clear && !in_side_chat;
         if ctx.at_message_start {
-            if ctx.offers_side_chat && !in_side_chat {
+            if offers_side_chat {
                 push_cmd(
                     &mut commands,
                     &mut seen,
@@ -410,7 +413,7 @@ pub fn build_slash_command_menu(
                     false,
                 );
             }
-            if ctx.offers_fork && !in_side_chat {
+            if offers_fork {
                 push_cmd(
                     &mut commands,
                     &mut seen,
@@ -421,7 +424,7 @@ pub fn build_slash_command_menu(
                     false,
                 );
             }
-            if ctx.offers_clear && !in_side_chat {
+            if offers_clear {
                 push_cmd(
                     &mut commands,
                     &mut seen,
@@ -462,10 +465,10 @@ pub fn build_slash_command_menu(
                 if lower == "compact" && !ctx.has_compactable_conversation {
                     continue;
                 }
-                if lower == "fork" && (ctx.reserves_fork || ctx.offers_fork) {
+                if lower == "fork" && (ctx.reserves_fork || offers_fork) {
                     continue;
                 }
-                if lower == "clear" && ctx.offers_clear {
+                if lower == "clear" && offers_clear {
                     continue;
                 }
                 if lower == "board" && offers_board {
@@ -763,6 +766,9 @@ pub fn route_submitted_slash_command(
     let provider_blocked = (in_side_chat
         && matches!(lower.as_str(), "clear" | "fork" | "side" | "btw"))
         || (lower == "compact" && !ctx.has_compactable_conversation)
+        || (lower == "fork" && (ctx.reserves_fork || (ctx.has_thread && ctx.offers_fork)))
+        || (lower == "clear" && ctx.has_thread && ctx.offers_clear)
+        || (lower == "board" && ctx.has_thread && ctx.offers_board)
         || (lower == "feedback" && !ctx.has_thread && is_codex)
         || (lower == "usage-limits" && ctx.offers_usage_limits && !ctx.has_thread);
 

@@ -149,13 +149,46 @@ fn normalize_tool_name(raw: &str) -> String {
             return rest.to_owned();
         }
     }
-    // OpenCode 2 per-thread dynamic MCP server names: `goat-<threadId>_<tool>` / `t3-code-<threadId>_<tool>`.
+    // OpenCode 2 per-thread dynamic MCP server names: `goat-<threadId>_<tool>` /
+    // `t3-code-<threadId>_<tool>`. Thread IDs can contain `_`, so match the longest known suffix
+    // preceded by `_` with a non-empty thread id (`goatMcpToolPresentationBase.ts:926-933`).
+    const KNOWN_SUFFIXES: &[&str] = &[
+        "goat_thread_create_many",
+        "goat_ssh_thread_launch",
+        "t3_ssh_thread_launch",
+        "goat_thread_launch",
+        "t3_thread_launch",
+        "goat_thread_send",
+        "t3_thread_send",
+        "goat_task_create",
+        "ssh.thread_launch",
+        "thread.create_many",
+        "create_threads",
+        "thread_launch",
+        "thread.launch",
+        "delegate_task",
+        "thread_send",
+        "thread.send",
+        "task_create",
+        "task.create",
+        "goat_call",
+        "call",
+    ];
     for dyn_prefix in ["goat-", "t3-code-"] {
-        if let Some(rest) = trimmed.strip_prefix(dyn_prefix)
-            && let Some(sep) = rest.find('_')
-            && sep > 0
-        {
-            return rest[sep + 1..].to_owned();
+        if let Some(rest) = trimmed.strip_prefix(dyn_prefix) {
+            let mut best: Option<&str> = None;
+            for &suffix in KNOWN_SUFFIXES {
+                if let Some(prefix_before) = rest.strip_suffix(suffix)
+                    && let Some(tid) = prefix_before.strip_suffix('_')
+                    && !tid.is_empty()
+                    && best.is_none_or(|prev| suffix.len() > prev.len())
+                {
+                    best = Some(suffix);
+                }
+            }
+            if let Some(matched) = best {
+                return matched.to_owned();
+            }
         }
     }
     trimmed
