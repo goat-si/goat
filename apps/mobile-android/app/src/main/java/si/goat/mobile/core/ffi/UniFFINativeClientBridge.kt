@@ -51,8 +51,10 @@ class UniFFINativeClientBridge internal constructor(
     private val attachmentEpochsBySocket = ConcurrentHashMap<Pair<String, String>, Long>()
     private val zstdOfferLock = Any()
     private val offeredZstdSockets = HashSet<String>()
+    private val offeredCapabilityKeys = HashSet<String>()
 
     @Volatile private var inboundFrameListener: ((String, String, String) -> Unit)? = null
+    @Volatile private var inboundBinaryFrameListener: ((String, String, ByteArray) -> Boolean)? = null
     @Volatile private var socketCloseDetailListener: ((String, String, Int, String, String?) -> Unit)? = null
     @Volatile private var socketOpenPathListener: ((String, String, String) -> Unit)? = null
 
@@ -72,6 +74,7 @@ class UniFFINativeClientBridge internal constructor(
         socketCallbackExecutors.computeIfAbsent(environmentId) { UniFFIPenSocketProxy.PerKeySerializingExecutor(callbackPool) }
 
     override fun setInboundFrameListener(listener: ((String, String, String) -> Unit)?) { inboundFrameListener = listener }
+    override fun setInboundBinaryFrameListener(listener: ((String, String, ByteArray) -> Boolean)?) { inboundBinaryFrameListener = listener }
     override fun setSocketCloseDetailListener(listener: ((String, String, Int, String, String?) -> Unit)?) { socketCloseDetailListener = listener }
     override fun setSocketOpenPathListener(listener: ((String, String, String) -> Unit)?) { socketOpenPathListener = listener }
 
@@ -147,7 +150,7 @@ class UniFFINativeClientBridge internal constructor(
 
             override fun onClose(event: RustManagedSocketCloseEvent) {
                 attachmentEpochsBySocket.remove(event.environmentId to event.socketId)
-                synchronized(zstdOfferLock) { offeredZstdSockets.remove(event.socketId) }
+                clearOfferedSocketState(event.socketId)
                 passthroughDispatcher.onClose(event.socketId, event.code, event.reason, event.clean, event.refusalReason, event.error)
             }
 
@@ -167,8 +170,11 @@ class UniFFINativeClientBridge internal constructor(
                 onSocketClosed(environmentId, socketId, epoch, code, reason, tsMs)
             },
             onInboundFrame = { socketId, text -> inboundFrameListener?.invoke(environmentId, socketId, text) },
+            onInboundBinaryFrame = { socketId, data -> inboundBinaryFrameListener?.invoke(environmentId, socketId, data) == true },
             onOpenPath = { socketId, path -> socketOpenPathListener?.invoke(environmentId, socketId, path) },
-            onOfferZstd = if (isSpeechRoute) null else { sid -> offerClientWsZstd(sid, "transport-$sid", false) },
+            onOfferZstd = if (isSpeechRoute) null else { sid ->
+                offerTransportCapabilities(sid, "transport-$sid", includeZstd = true, includeSchemaBinary = false, includeTerminalBinary = true)
+            },
         )
         session.openPenSocket(environmentId, options, dispatcher, nowMs)
     }
@@ -181,13 +187,20 @@ class UniFFINativeClientBridge internal constructor(
             session.onSocketClosed(environmentId, socketId, resolveEffectiveEpoch(environmentId, socketId, attachmentEpoch), closeCode, reason, nowMs)
         } finally {
             attachmentEpochsBySocket.remove(environmentId to socketId)
-            synchronized(zstdOfferLock) { offeredZstdSockets.remove(socketId) }
+            clearOfferedSocketState(socketId)
         }
     }
 
     override fun closePenSocket(socketId: String, code: Int, reason: String) {
-        synchronized(zstdOfferLock) { offeredZstdSockets.remove(socketId) }
+        clearOfferedSocketState(socketId)
         session.closePenSocket(socketId, code, reason)
+    }
+
+    private fun clearOfferedSocketState(socketId: String) {
+        synchronized(zstdOfferLock) {
+            offeredZstdSockets.remove(socketId)
+            offeredCapabilityKeys.removeAll { it.startsWith("$socketId|") }
+        }
     }
 
     override fun offerClientWsZstd(socketId: String, reqId: String, includeSchemaBinary: Boolean): Boolean {
@@ -201,6 +214,33 @@ class UniFFINativeClientBridge internal constructor(
             if (offered) offeredZstdSockets.add(socketId)
             return offered
         }
+    }
+
+    override fun offerTransportCapabilities(
+        socketId: String,
+        reqId: String,
+        includeZstd: Boolean,
+        includeSchemaBinary: Boolean,
+        includeTerminalBinary: Boolean,
+    ): Boolean {
+        if (socketId.isBlank() || reqId.isBlank()) return false
+        val capKey = "$socketId|$includeZstd|$includeSchemaBinary|$includeTerminalBinary"
+        synchronized(zstdOfferLock) {
+            if (capKey in offeredCapabilityKeys) return true
+            val transport = penTransport ?: return false
+            val offered = runCatching {
+                DirectWave19BinaryWsAndPushUniFfi.offerTransportCapabilities(
+                    transport, socketId, reqId, includeZstd, includeSchemaBinary, includeTerminalBinary,
+                )
+            }.onFailure { GoatCoreLog.w("transport capabilities offer unavailable socketId=$socketId: ${it.message}") }
+                .getOrDefault(false)
+            if (offered) {
+                offeredCapabilityKeys.add(capKey)
+                if (includeZstd) offeredZstdSockets.add(socketId)
+                return true
+            }
+        }
+        return if (includeZstd) offerClientWsZstd(socketId, reqId, includeSchemaBinary) else false
     }
 
     override fun sendRpcRequest(

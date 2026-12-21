@@ -99,6 +99,7 @@ internal class LiveGoatCoreClientRuntime(
     internal val presenceLock = Any()
     internal val presenceSequence = AtomicLong()
     internal val activeThreadIdsByEnv = ConcurrentHashMap<String, String>()
+    @Volatile internal var onInboundBinaryFrame: ((environmentId: String, payload: ByteArray) -> Boolean)? = null
 
     internal val reconnect: LiveGoatCoreClientReconnect = LiveGoatCoreClientReconnect(
         scope = scope,
@@ -158,6 +159,11 @@ internal class LiveGoatCoreClientRuntime(
                     onAlertFrame?.invoke(envId, rawJson)
                 }
             }
+        }
+        bridge.setInboundBinaryFrameListener { envId, socketId, payload ->
+            if (!isCurrentOrPendingSocket(envId, socketId)) return@setInboundBinaryFrameListener false
+            lastInboundFrameMsByEnv[envId] = clockMs()
+            onInboundBinaryFrame?.invoke(envId, payload) == true
         }
         bridge.setSocketCloseDetailListener { envId, socketId, code, _, refusalReason ->
             synchronized(dialLock(envId)) {

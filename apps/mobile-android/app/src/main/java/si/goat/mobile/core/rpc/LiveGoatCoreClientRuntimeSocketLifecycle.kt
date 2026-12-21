@@ -416,7 +416,15 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 resubscribeCardsOnHost(rt, deferredPreviousOwner, includeRemote = false)
             }
             val includeRemoteForSocket = evaluateRemoteCardsSlot(rt, id, claimIfAllowed = true)
-            runCatching { rt.bridge.offerClientWsZstd(attached.socketId, "transport-${attached.socketId}", includeSchemaBinary = false) }
+            runCatching {
+                rt.bridge.offerTransportCapabilities(
+                    attached.socketId,
+                    "transport-${attached.socketId}",
+                    includeZstd = true,
+                    includeSchemaBinary = false,
+                    includeTerminalBinary = true,
+                )
+            }
             LiveGoatCoreClientRuntimeRouting.reportPresence(rt, attached)
             rt.frames.botRoster.connect(id, attached.socketId, rt.hostLookup(id)?.label ?: id)
 

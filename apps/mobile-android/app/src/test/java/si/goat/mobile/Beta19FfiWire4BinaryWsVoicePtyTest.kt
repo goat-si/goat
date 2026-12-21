@@ -660,6 +660,63 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
         assertEquals(2, capOffers.size)
     }
 
+    @Test
+    fun hostSocketLifecycleOffersCombinedZ1AndT1AndRoutesInboundBinaryFramesToTerminalsStore() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val host = PersistedPairedHost(
+            environmentId = "env-z1t1", label = "Hub", penNodeId = "node-z1t1", remoteNoisePubB64 = "pub",
+            relays = listOf("wss://relay.pen.goat.si"), directUrls = emptyList(), isEnabled = true, pairedAtMs = 1L,
+        )
+        val rt = LiveGoatCoreClientRuntime(
+            penChannel = PenChannel.RELEASE, bridge = bridge,
+            workspaceFlow = MutableStateFlow(WorkspaceSnapshot(CoreConnectionState.Connected, "Hub", "G", 0, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())),
+            pairingFlow = MutableStateFlow(PairingState.Ready), threadFlows = ConcurrentHashMap(),
+            streamingDeltaFlows = ConcurrentHashMap(), hostLookup = { if (it == "env-z1t1") host else null },
+            allHostsProvider = { listOf(host) }, ioDispatcher = UnconfinedTestDispatcher(testScheduler), clockMs = { 20_000L },
+        )
+        rt.activeEnvironmentId = "env-z1t1"
+        val attached = LiveGoatCoreClientRuntime.AttachedSocket("env-z1t1", "sock-z1t1", 1L)
+        rt.attachedSockets["env-z1t1"] = attached
+
+        val hooks = TerminalT1FfiHooks(
+            isBinaryFrame = { it.size >= 2 && it[0] == 'T'.code.toByte() && it[1] == '1'.code.toByte() },
+            decodeBinaryFrame = { data ->
+                RustTerminalBinaryOutputFrame("sub-bin", "term-bin-1", 4L, 99L, false, false, data.copyOfRange(2, data.size))
+            },
+        )
+        val store = LiveThreadsTerminalsStore(rt, t1Hooks = hooks)
+        rt.onInboundBinaryFrame = { envId, payload -> store.handleInboundTerminalBinaryFrame(envId, payload) != null }
+
+        si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle.onHostConnected(rt, attached)
+        val offer = bridge.offeredTransportCapabilities.single()
+        assertEquals("sock-z1t1", offer.socketId)
+        assertEquals("transport-sock-z1t1", offer.reqId)
+        assertTrue("Host attach must offer Z1 zstd", offer.includeZstd)
+        assertFalse("Host attach must keep schema binary disabled", offer.includeSchemaBinary)
+        assertTrue("Host attach must offer T1 terminal binary", offer.includeTerminalBinary)
+
+        val t1Bytes = byteArrayOf('T'.code.toByte(), '1'.code.toByte()) + "binary-pty-line\n".toByteArray()
+        assertTrue(bridge.emitInboundBinaryFrame("env-z1t1", "sock-z1t1", t1Bytes))
+        assertEquals(listOf("binary-pty-line"), rt.frames.terminalState.getSession("term-bin-1")!!.outputLines.map { it.text })
+        assertFalse("Stale socket binary frame must be rejected", bridge.emitInboundBinaryFrame("env-z1t1", "sock-stale", t1Bytes))
+
+        val decodedTextFrames = mutableListOf<String>()
+        val dispatcher = si.goat.mobile.core.ffi.UniFFIPenSocketProxy.Dispatcher(
+            environmentId = "env-z1t1",
+            callbackExecutor = java.util.concurrent.Executor { it.run() },
+            onAttach = { _, _ -> 1L },
+            onIngest = { _, _, _, _ -> },
+            onSendRaw = { _, _ -> },
+            onClosed = { _, _, _, _, _, _ -> },
+            onInboundFrame = { _, text -> decodedTextFrames += text },
+            onInboundBinaryFrame = { _, bytes -> store.handleInboundTerminalBinaryFrame("env-z1t1", bytes) != null },
+        )
+        dispatcher.onBinaryFrame("sock-z1t1", t1Bytes)
+        assertTrue("Consumed T1 binary frame must not decode as UTF-8 JSON", decodedTextFrames.isEmpty())
+        dispatcher.onBinaryFrame("sock-z1t1", """{"type":"pong"}""".toByteArray())
+        assertEquals(listOf("""{"type":"pong"}"""), decodedTextFrames)
+    }
+
     // ---- 5. Hygiene & Ratchet Guardrail for All 6 Owned Production Files ----
 
     @Test

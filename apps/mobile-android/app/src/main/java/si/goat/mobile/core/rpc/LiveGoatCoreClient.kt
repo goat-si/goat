@@ -398,6 +398,7 @@ class LiveGoatCoreClient private constructor(
         surfaces.richContent = LiveRichContentHost(runtime, penHttp)
         surfaces.terminals = terminalsStore
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
+        runtime.onInboundBinaryFrame = { envId, payload -> terminalsStore.handleInboundTerminalBinaryFrame(envId, payload) != null }
         runtime.frames.onCardsCaughtUp = { envId ->
             terminalsStore.onCardsCaughtUp(envId)
             maybeSendSetPushPolicy(envId)
