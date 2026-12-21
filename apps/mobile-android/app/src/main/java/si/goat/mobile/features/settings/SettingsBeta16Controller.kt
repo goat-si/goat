@@ -460,6 +460,7 @@ class SettingsBeta16Controller(
                 allSkills = if (envChanged) emptyList() else current.allSkills,
                 skillsLoaded = if (envChanged) false else current.skillsLoaded,
                 inspectedSkill = if (envChanged) null else current.inspectedSkill,
+                serverControlsSaving = if (envChanged) false else current.serverControlsSaving,
                 skillsLoading = true,
                 skillsError = null,
             )

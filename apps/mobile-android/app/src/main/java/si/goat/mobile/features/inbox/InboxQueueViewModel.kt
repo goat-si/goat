@@ -66,11 +66,11 @@ class InboxQueueViewModel(
         handoffClipboard = clipboard
     }
 
-    fun clearOpenedHandoffs() {
+    fun clearOpenedHandoffs(clearClipboard: Boolean = true) {
         val ids = (handoffGenerations.keys + state.value.openedHandoffs.keys).toList()
         ids.forEach { id -> handoffGenerations[id] = (handoffGenerations[id] ?: 0L) + 1L }
         state.update { it.copy(openedHandoffs = emptyMap()) }
-        handoffClipboard?.clearNow()
+        if (clearClipboard) handoffClipboard?.clearNow()
     }
 
     init {

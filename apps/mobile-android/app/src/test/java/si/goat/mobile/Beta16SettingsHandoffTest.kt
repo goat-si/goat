@@ -712,22 +712,35 @@ class Beta16SettingsHandoffTest {
         )
         assertTrue(inboxHostIsOffline(inconsistentHost))
 
-        // 4. HandoffExpiringClipboard clears immediately on clearOpenedHandoffs() + onExpired fires after TTL.
+        // 4. HandoffExpiringClipboard preserves clipboard across ON_STOP (clearClipboard = false) until 60s TTL,
+        //    and clears immediately on resolve/dispose (clearClipboard = true).
         val context = RuntimeEnvironment.getApplication()
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         var expiredCalled = false
         val expiring = HandoffExpiringClipboard(context, backgroundScope, ttlMs = 60_000L)
-        expiring.copySensitive("Verification code", "CLEAR-ME") { expiredCalled = true }
-        assertEquals("CLEAR-ME", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         val queueVm = InboxQueueViewModel(PreviewGoatCoreClient(), backgroundScope)
         queueVm.attachHandoffClipboardForTest(expiring)
-        queueVm.clearOpenedHandoffs()
-        val afterClear = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
-        assertFalse("clearOpenedHandoffs must immediately clear sensitive clipboard", afterClear.contains("CLEAR-ME"))
-        expiring.copySensitive("Verification code", "TTL-CODE") { expiredCalled = true }
+
+        // Browser-switch (ON_STOP) must preserve copied code so user can paste, then expire at 60s.
+        expiring.copySensitive("Verification code", "BROWSER-CODE") { expiredCalled = true }
+        queueVm.clearOpenedHandoffs(clearClipboard = false)
+        assertEquals(
+            "ON_STOP (clearClipboard = false) must preserve code for browser paste",
+            "BROWSER-CODE",
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString(),
+        )
         advanceTimeBy(60_500L)
         advanceUntilIdle()
         assertTrue("onExpired callback must fire after 60s", expiredCalled)
+        val afterTtl = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        assertFalse("60s TTL must clear sensitive clipboard", afterTtl.contains("BROWSER-CODE"))
+
+        // Explicit close/dispose/resolve (clearClipboard = true) clears immediately.
+        expiring.copySensitive("Verification code", "CLEAR-ME")
+        assertEquals("CLEAR-ME", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        queueVm.clearOpenedHandoffs()
+        val afterClear = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        assertFalse("clearOpenedHandoffs(clearClipboard = true) must immediately clear sensitive clipboard", afterClear.contains("CLEAR-ME"))
         queueVm.close()
 
         // 5. SERVER_CUA_STRICT_INPUT_GUARDS toggle via LiveSettingsSuiteService.apply is strictly desktop-only.

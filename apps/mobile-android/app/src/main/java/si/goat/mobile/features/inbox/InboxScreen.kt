@@ -87,7 +87,7 @@ fun InboxScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 actions?.flush()
-                actions?.clearOpenedHandoffs()
+                actions?.clearOpenedHandoffs(clearClipboard = false)
             }
         }
         lifecycle.addObserver(observer)
