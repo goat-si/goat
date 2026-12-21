@@ -186,7 +186,7 @@ public enum ThreadFeedSourceResolver {
 public enum ThreadInlineFileDiffState: Sendable, Equatable {
     case loading
     case loaded(patch: String, displayPath: String?, lineCount: Int, exceedsInlineLimit: Bool)
-    case empty(message: String)
+    case empty(message: String, awaitingTurnSettlement: Bool = false)
     case failed(message: String)
 }
 
@@ -346,16 +346,24 @@ public final class ThreadFeedState {
     }
 
     /// Marks `itemID` as loading if it is not already cached or in flight. Returns `true` when the caller
-    /// should issue the network fetch.
+    /// should issue the network fetch. An `.empty` state recorded before turn settlement (`awaitingTurnSettlement`)
+    /// allows re-fetching on re-expand or once the turn checkpoint arrives.
     @discardableResult
-    public func beginInlineFileDiffLoad(for itemID: String, forceRetry: Bool = false) -> Bool {
+    public func beginInlineFileDiffLoad(
+        for itemID: String,
+        hasSettledCheckpoint: Bool = false,
+        forceRetry: Bool = false
+    ) -> Bool {
         guard !inFlightInlineDiffItemIDs.contains(itemID) else { return false }
         if !forceRetry {
             switch inlineFileDiffStates[itemID] {
-            case .loaded, .empty:
+            case .loaded, .loading:
                 return false
-            case .loading:
-                return false
+            case .empty(_, let awaitingTurnSettlement):
+                if !awaitingTurnSettlement {
+                    return false
+                }
+                _ = hasSettledCheckpoint
             case .failed, .none:
                 break
             }

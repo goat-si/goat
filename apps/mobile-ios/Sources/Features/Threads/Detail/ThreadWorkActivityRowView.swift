@@ -114,9 +114,22 @@ public struct ThreadWorkActivityRowView: View {
     private var effectiveInlineDiffState: ThreadInlineFileDiffState? {
         inlineDiffState ?? mcpContext?.viewModel.feedState.inlineFileDiffState(for: activity.id)
     }
-    private var openFullDiffAction: (() -> Void)? {
-        guard let checkpoint = row.turnCheckpoint, let onOpenTurnDiff else { return nil }
+    var openFullDiffAction: (() -> Void)? {
+        guard let onOpenTurnDiff else { return nil }
+        let checkpoint = row.turnCheckpoint ?? ThreadFeedCheckpoint(
+            runID: activity.runID ?? "",
+            fileCount: max(1, activity.changedFiles.count),
+            additions: activity.lineCounts?.additions ?? 0,
+            deletions: activity.lineCounts?.deletions ?? 0,
+            turnCount: nil
+        )
         return { onOpenTurnDiff(checkpoint) }
+    }
+    private var inlineDiffLoadKey: String {
+        let cpKey = row.turnCheckpoint.map { cp in
+            cp.turnCount.map { "turn:\($0)" } ?? "cp"
+        } ?? "none"
+        return "\(activity.id)::\(cpKey)"
     }
     private var inlineDisplayPath: String? {
         ThreadInlineFileDiffExtractor.displayPath(
@@ -333,10 +346,10 @@ public struct ThreadWorkActivityRowView: View {
                         precomputedLineCount: lineCount,
                         onOpenFullDiff: openFullDiffAction
                     )
-                case .empty(let message):
+                case .empty(let message, _):
                     ThreadInlineDiffNoteView(
                         message: message,
-                        onRetry: nil,
+                        onRetry: { triggerInlineDiffLoad(forceRetry: true) },
                         onOpenFullDiff: openFullDiffAction
                     )
                 case .failed(let message):
@@ -349,9 +362,14 @@ public struct ThreadWorkActivityRowView: View {
                     ThreadInlineDiffLoadingView()
                 }
             }
-            .task(id: activity.id) {
-                if effectiveInlineDiffState == nil {
+            .task(id: inlineDiffLoadKey) {
+                switch effectiveInlineDiffState {
+                case .none:
                     triggerInlineDiffLoad(forceRetry: false)
+                case .empty(_, let awaitingTurnSettlement) where awaitingTurnSettlement && row.turnCheckpoint != nil:
+                    triggerInlineDiffLoad(forceRetry: false)
+                default:
+                    break
                 }
             }
         }

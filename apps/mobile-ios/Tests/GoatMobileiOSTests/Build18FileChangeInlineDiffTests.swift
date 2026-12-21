@@ -567,6 +567,221 @@ final class Build18FileChangeInlineDiffTests: XCTestCase {
         }
     }
 
+    // MARK: - 5. C-Gate R1 P1/P2 Regression Coverage
+
+    func testCheckpointFallbackUnwrapsGoat2RemoteThreadIDForLoadThreadReview() async throws {
+        let (client, bridge) = makeHubWithRelayedFleetPeer()
+        let hubRelayedThreadID = "\(Self.hubEnvID)::goat2-remote:\(Self.peerNodeID):\(Self.remoteThreadID)"
+        let remotePatch = """
+        diff --git a/Sources/Relayed.swift b/Sources/Relayed.swift
+        --- a/Sources/Relayed.swift
+        +++ b/Sources/Relayed.swift
+        @@ -1,1 +1,1 @@
+        -let relayed = false
+        +let relayed = true
+        """
+        bridge.inner.rpcResponder = { method, _ in
+            switch method {
+            case "get_turn_item":
+                return (false, nil, "not cached")
+            case "vcs_diff":
+                let payload = LiveGoatCoreClientProjections.encodeJSON([
+                    "diff": [
+                        "from": "HEAD~1",
+                        "to": "HEAD",
+                        "patch": remotePatch,
+                        "files": [["path": "Sources/Relayed.swift", "additions": 1, "deletions": 1]],
+                    ],
+                ])
+                return (true, payload, nil)
+            default:
+                return (true, "{}", nil)
+            }
+        }
+
+        let vm = ThreadDetailViewModel(threadID: hubRelayedThreadID, machineID: Self.hubEnvID, client: client)
+        let row = ThreadWorkActivityRow(
+            activity: ThreadFeedActivity(
+                id: "fc-relayed-cp-1",
+                createdAt: Date(),
+                runID: "run-1",
+                kind: .fileChange,
+                lifecycle: .completed,
+                action: .edit,
+                changedFiles: ["Sources/Relayed.swift"],
+                patchOmitted: true
+            ),
+            isLive: false,
+            standInGroupID: nil,
+            standInLabel: nil,
+            turnCheckpoint: ThreadFeedCheckpoint(runID: "run-1", fileCount: 1, additions: 1, deletions: 1, turnCount: 1)
+        )
+
+        await vm.ensureInlineFileDiffLoaded(for: row)
+
+        guard case .loaded(let patch, _, _, _) = vm.feedState.inlineFileDiffState(for: "fc-relayed-cp-1") else {
+            return XCTFail("Expected relayed checkpoint fallback diff to load")
+        }
+        XCTAssertTrue(patch.contains("+let relayed = true"))
+
+        let vcsDiffRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "vcs_diff" }))
+        XCTAssertEqual(vcsDiffRPC.environmentID, Self.hubEnvID)
+        XCTAssertEqual(vcsDiffRPC.params["threadId"] as? String, Self.remoteThreadID)
+        XCTAssertEqual((vcsDiffRPC.params["machine"] as? [String: Any])?["nodeId"] as? String, Self.peerNodeID)
+    }
+
+    func testOpenFullDiffActionRemainsAvailableWithoutTurnCheckpoint() throws {
+        var openedCheckpoint: ThreadFeedCheckpoint?
+        let row = ThreadWorkActivityRow(
+            activity: ThreadFeedActivity(
+                id: "fc-no-cp-1",
+                createdAt: Date(),
+                runID: "run-active",
+                kind: .fileChange,
+                lifecycle: .completed,
+                action: .edit,
+                changedFiles: ["Sources/Huge.swift"],
+                lineCounts: ThreadFeedLineCounts(additions: 500, deletions: 0),
+                patchOmitted: true
+            ),
+            isLive: false,
+            standInGroupID: nil,
+            standInLabel: nil,
+            turnCheckpoint: nil
+        )
+        let view = ThreadWorkActivityRowView(
+            row: row,
+            isExpanded: true,
+            isCopied: false,
+            onToggle: {},
+            onCopied: {},
+            onOpenThread: nil,
+            inlineDiffState: .loaded(patch: "huge", displayPath: "Sources/Huge.swift", lineCount: 500, exceedsInlineLimit: true),
+            onLoadInlineDiff: { _ in },
+            onOpenTurnDiff: { checkpoint in openedCheckpoint = checkpoint }
+        )
+        let action = try XCTUnwrap(
+            view.openFullDiffAction,
+            "Open full diff action must remain available when onOpenTurnDiff is provided even if turnCheckpoint is nil"
+        )
+        action()
+        let cp = try XCTUnwrap(openedCheckpoint)
+        XCTAssertEqual(cp.runID, "run-active")
+        XCTAssertNil(cp.turnCount)
+        XCTAssertEqual(cp.additions, 500)
+    }
+
+    func testEmptyMidTurnStateRefreshesOnceTurnCheckpointArrives() async throws {
+        let (client, bridge) = makeHubWithRelayedFleetPeer()
+        let scopedPeerThread = HostScopedThreadID.format(environmentID: Self.peerNodeID, threadID: Self.remoteThreadID)
+        bridge.inner.rpcResponder = { method, _ in
+            switch method {
+            case "get_turn_item":
+                return (true, #"{"turnItem":{"type":"file_change","fileName":"Sources/Pending.swift"}}"#, nil)
+            case "vcs_diff":
+                return (true, #"{"diff":{"files":[]}}"#, nil)
+            default:
+                return (true, "{}", nil)
+            }
+        }
+        let vm = ThreadDetailViewModel(threadID: scopedPeerThread, machineID: Self.peerNodeID, client: client)
+        let activity = ThreadFeedActivity(
+            id: "fc-midturn-1",
+            createdAt: Date(),
+            runID: "run-1",
+            kind: .fileChange,
+            lifecycle: .completed,
+            action: .edit,
+            changedFiles: ["Sources/Pending.swift"],
+            patchOmitted: true
+        )
+        let midTurnRow = ThreadWorkActivityRow(
+            activity: activity,
+            isLive: false,
+            standInGroupID: nil,
+            standInLabel: nil,
+            turnCheckpoint: nil
+        )
+
+        // First expand mid-turn before checkpoint settles -> .empty(awaitingTurnSettlement: true).
+        await vm.ensureInlineFileDiffLoaded(for: midTurnRow)
+        guard case .empty(_, let awaitingTurnSettlement) = vm.feedState.inlineFileDiffState(for: "fc-midturn-1") else {
+            return XCTFail("Expected .empty state before turn finishes")
+        }
+        XCTAssertTrue(awaitingTurnSettlement)
+
+        // Turn finishes and checkpoint arrives -> re-fetching succeeds without requiring forceRetry.
+        let settledPatch = """
+        diff --git a/Sources/Pending.swift b/Sources/Pending.swift
+        --- a/Sources/Pending.swift
+        +++ b/Sources/Pending.swift
+        @@ -1,1 +1,1 @@
+        -let done = false
+        +let done = true
+        """
+        bridge.inner.rpcResponder = { method, _ in
+            switch method {
+            case "get_turn_item":
+                return (true, #"{"turnItem":{"type":"file_change","fileName":"Sources/Pending.swift"}}"#, nil)
+            case "vcs_diff":
+                let payload = LiveGoatCoreClientProjections.encodeJSON([
+                    "diff": [
+                        "from": "HEAD~1",
+                        "to": "HEAD",
+                        "patch": settledPatch,
+                        "files": [["path": "Sources/Pending.swift", "additions": 1, "deletions": 1]],
+                    ],
+                ])
+                return (true, payload, nil)
+            default:
+                return (true, "{}", nil)
+            }
+        }
+        let settledRow = ThreadWorkActivityRow(
+            activity: activity,
+            isLive: false,
+            standInGroupID: nil,
+            standInLabel: nil,
+            turnCheckpoint: ThreadFeedCheckpoint(runID: "run-1", fileCount: 1, additions: 1, deletions: 1, turnCount: 1)
+        )
+        await vm.ensureInlineFileDiffLoaded(for: settledRow)
+        guard case .loaded(let patch, _, _, _) = vm.feedState.inlineFileDiffState(for: "fc-midturn-1") else {
+            return XCTFail("Expected .empty(awaitingTurnSettlement: true) to refresh once checkpoint arrived")
+        }
+        XCTAssertTrue(patch.contains("+let done = true"))
+    }
+
+    func testExtractorGatesChangesDiffOnPatchOmittedAndRejectsPrimitiveJSONLiterals() {
+        let omittedWithStubDiff: [String: Any] = [
+            "type": "file_change",
+            "patchOmitted": true,
+            "changes": [
+                ["path": "Sources/Stub.swift", "diff": "truncated stub"],
+            ],
+        ]
+        XCTAssertNil(
+            ThreadInlineFileDiffExtractor.extractInlinePatch(from: omittedWithStubDiff, patchOmitted: true),
+            "changes[].diff stub must be ignored when patchOmitted is true"
+        )
+
+        XCTAssertNil(ThreadInlineFileDiffExtractor.extractFetchedPatch(from: "null"))
+        XCTAssertNil(ThreadInlineFileDiffExtractor.extractFetchedPatch(from: "[]"))
+        XCTAssertNil(ThreadInlineFileDiffExtractor.extractFetchedPatch(from: "true"))
+
+        let wrappedValueJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "value": [
+                "turnItem": [
+                    "type": "file_change",
+                    "patch": "@@ -1,1 +1,1 @@\n-v1\n+v2",
+                ],
+            ],
+        ])
+        XCTAssertEqual(
+            ThreadInlineFileDiffExtractor.extractFetchedPatch(from: wrappedValueJSON),
+            "@@ -1,1 +1,1 @@\n-v1\n+v2"
+        )
+    }
+
     // MARK: - Test Doubles
 
     private final class RecordingRemoteClientBridge: NativeClientBridgeProtocol, @unchecked Sendable {
