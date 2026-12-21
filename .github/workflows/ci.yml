@@ -68,8 +68,11 @@ jobs:
   # per job, user ghr-goat, own HOME per slot, /opt/lidge-ci/README there) for pushes, manual runs and same-repository
   # pull requests while the repository variable LIDGE_RUNNERS is on; a fork pull request, or LIDGE_RUNNERS off, runs on
   # ubuntu-latest (the scaler also cancels an untrusted run that asks for lidge). The box keeps pnpm, Go and cargo
-  # registry caches in the slot HOME, so the GitHub caches for those are hosted-only; rust-cache keeps a separate
-  # "lidge" key because the box (Ubuntu 26.04) links build scripts against a newer glibc than ubuntu-latest has.
+  # registry caches in the slot HOME, so the GitHub caches for those are hosted-only. Self-hosted `lidge` Rust jobs
+  # also skip Swatinem/rust-cache and instead keep a bounded, slot-local Cargo target dir in `$HOME/.cache/goat-ci-target`
+  # (`scripts/ci-lidge-target-cache.sh`) and slot-local xwin cache in `$HOME/.cache/goat-ci/xwin-cache-v0.24.2`, so
+  # `lidge` runs never upload multi-GB caches into GitHub's shared 10 GB repository cache budget and evict hosted/Windows
+  # release caches.
   # The fast PR subset (Repo Hygiene, Detect changed areas, Fast TypeScript checks, Fast Rust check,
   # Fast Windows Rust check, PR Fast Gate) ALWAYS runs on hosted ubuntu-latest (never lidge), keeping lidge slots
   # dedicated to CI lane=full, release, and heavy opt-in lanes.
@@ -125,12 +128,19 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      # Preserve external dependency cache when a lint fails (cache-workspace-crates stays false). shared-key: the same
-      # cache as pr-rust-clippy (rust-cache otherwise keys by job id); -lidge keeps the lidge box's newer glibc apart.
+      # Hosted only: preserve external dependency cache when a lint fails (cache-workspace-crates stays false).
+      # shared-key shares the hosted cache with pr-rust-clippy; only refs/heads/goat2 writes so branch dispatches never
+      # bloat the 10 GB repo cache. Self-hosted lidge slots keep a bounded local target dir in their persistent HOME.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
-          shared-key: rust-lint${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          shared-key: rust-lint
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
+
+      - name: Configure slot-local Cargo target cache
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: bash scripts/ci-lidge-target-cache.sh
 
       - name: Check formatting
         run: cargo fmt --check
@@ -191,12 +201,18 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      # One dependency cache per shard: each shard builds a different set of test targets. shared-key: pr-rust-test
-      # restores and (on lidge) saves the same cache per shard (rust-cache otherwise keys by job id).
+      # Hosted only: one dependency cache per shard (shared with hosted pr-rust-test); only refs/heads/goat2 writes.
+      # Self-hosted lidge slots keep a bounded local target dir in their persistent HOME (0 bytes in GitHub remote cache).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
-          shared-key: rust-tests-${{ matrix.shard }}${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          shared-key: rust-tests-${{ matrix.shard }}
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
+
+      - name: Configure slot-local Cargo target cache
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: bash scripts/ci-lidge-target-cache.sh
 
       # ort-sys records a link path under its separate download cache, which
       # rust-cache does not restore. Rerun its build script on each fresh runner.
@@ -295,9 +311,15 @@ jobs:
       - uses: ./.github/actions/setup-cargo-xwin
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
-          key: windows-lint${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          key: windows-lint
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
+
+      - name: Configure slot-local Cargo target cache
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: bash scripts/ci-lidge-target-cache.sh
 
       - name: Lint Windows workspace targets (Clippy)
         # --keep-going: one run reports every crate that fails, instead of stopping at the first (ci:full 49001974276 showed
@@ -355,6 +377,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-tests
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
 
       - name: Run Windows unit tests
@@ -424,6 +447,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-pen-tests
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
 
       # The image's own Go may differ from pen/go.mod; the oracle and interop tests must build what the release ships.
@@ -519,6 +543,7 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         with:
           key: macos
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
 
       - name: Check and lint workspace targets (Clippy)
@@ -871,6 +896,11 @@ jobs:
       - name: Test the workflow pin checker
         shell: bash
         run: node --test scripts/check-workflow-pins.test.mjs
+
+      # Guards the 10 GB GitHub Actions cache budget against eviction of release caches (Node built-ins only).
+      - name: Check CI cache policy and slot target cache helper
+        shell: bash
+        run: node --test scripts/check-ci-cache-policy.test.ts
 
       # File-level mirror of crates/goat2-host-testkit/tests/links.rs (#4118; dropped in #4321): an integration test in a
       # crate that dev-depends on goat2-host-testkit must name it, or its git runs with the user's global config. Without
@@ -1522,7 +1552,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: fast-check
-          save-if: true
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
 
       - name: Warm hosted workspace dependency cache
@@ -1881,13 +1911,19 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      # The rust-tests cache of the same shard (smoke uses core's). Saved only on lidge, which runs same-repository
-      # non-Dependabot PRs alone; a hosted (fork or Dependabot) run restores and never writes.
+      # Hosted fallback only: restores goat2's rust-tests cache for this shard (smoke uses core's) and never saves.
+      # Self-hosted lidge slots keep a bounded local target dir in their persistent HOME so PR shards never upload
+      # ~2.5-3.0 GB per PR into GitHub's shared 10 GB Actions cache and evict release caches.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
-          shared-key: rust-tests-${{ matrix.shard == 'smoke' && 'core' || matrix.shard }}${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
-          save-if: ${{ runner.environment == 'self-hosted' }}
+          shared-key: rust-tests-${{ matrix.shard == 'smoke' && 'core' || matrix.shard }}
+          save-if: false
           cache-on-failure: true
+
+      - name: Configure slot-local Cargo target cache
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: bash scripts/ci-lidge-target-cache.sh
 
       # Crate tests start go and node (fakes, seam fixtures); hosted images ship both, a lidge slot has neither on PATH.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -1975,12 +2011,18 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      # rust-lint's Clippy cache. Saved only on lidge (same-repository non-Dependabot PRs); hosted runs never write.
+      # Hosted fallback only: restores goat2's rust-lint Clippy cache and never saves. Self-hosted lidge slots keep
+      # a bounded local target dir in their persistent HOME (0 bytes uploaded to GitHub's shared 10 GB Actions cache).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
-          shared-key: rust-lint${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
-          save-if: ${{ runner.environment == 'self-hosted' }}
+          shared-key: rust-lint
+          save-if: false
           cache-on-failure: true
+
+      - name: Configure slot-local Cargo target cache
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: bash scripts/ci-lidge-target-cache.sh
 
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -2250,11 +2292,15 @@ jobs:
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
           shared-key: fast-check
-          key: ${{ runner.environment == 'self-hosted' && 'lidge' || '' }}
           save-if: false
           cache-on-failure: true
+
+      - name: Configure slot-local Cargo target cache
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: bash scripts/ci-lidge-target-cache.sh
 
       # Crate tests start go and node (fakes, seam fixtures); hosted images ship both, a lidge slot has neither on PATH.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0

@@ -26,13 +26,33 @@ runs:
         tar -xzf "$archive" -C "$tools_dir/bin" cargo-xwin
         chmod 0755 "$tools_dir/bin/cargo-xwin"
         echo "$tools_dir/bin" >> "$GITHUB_PATH"
-        echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-cache" >> "$GITHUB_ENV"
+        if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && [ -n "${HOME:-}" ] && [ "$HOME" != "/" ] && [ -w "$HOME" ]; then
+          # Self-hosted lidge slots keep their own persistent HOME across jobs: store the CRT/SDK locally instead of
+          # uploading 131 MB to GitHub's shared 10 GB Actions cache. Remove any stale clang-cl symlink so cargo-xwin
+          # 0.24.2 never fails with EEXIST when the toolchain path shifts.
+          xwin_dir="$HOME/.cache/goat-ci/xwin-cache-v0.24.2"
+          mkdir -p "$xwin_dir"
+          rm -f "$xwin_dir/clang-cl"
+          echo "XWIN_CACHE_DIR=$xwin_dir" >> "$GITHUB_ENV"
+        else
+          echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-cache" >> "$GITHUB_ENV"
+        fi
         "$tools_dir/bin/cargo-xwin" --version
 
     # The CRT and SDK download depends only on the cargo-xwin version (it pins the xwin manifest), so one key serves
-    # every job; a goat2 push saves it first and pull requests restore it from there.
-    - name: Cache the MSVC CRT and Windows SDK
+    # every hosted job. Only refs/heads/goat2 saves the entry; pull requests and feature branches restore read-only
+    # (preventing duplicate 131 MB per-PR caches from evicting release caches), and self-hosted lidge slots use their
+    # local HOME cache above.
+    - name: Cache the MSVC CRT and Windows SDK (goat2)
+      if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/xwin-cache
+        key: xwin-cache-v0.24.2-x86_64-pc-windows-msvc
+
+    - name: Restore the MSVC CRT and Windows SDK (read-only)
+      if: ${{ runner.environment == 'github-hosted' && github.ref != 'refs/heads/goat2' }}
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/xwin-cache
         key: xwin-cache-v0.24.2-x86_64-pc-windows-msvc
