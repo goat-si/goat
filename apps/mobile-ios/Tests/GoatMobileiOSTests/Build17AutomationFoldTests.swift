@@ -3,9 +3,9 @@ import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Red-first regression suite for iOS Build 17 Automation & Agent Fold parity
+/// Red-first & C-Gate R2 regression suite for iOS Build 17 Automation & Agent Fold parity
 /// (`apps/mobile/src/features/threads/thread-feed/ThreadAutomationMessageRow.tsx`,
-/// `renderMessageEntry.tsx`, `AgentMessageFold.tsx`, `packages/client-runtime/src/userMessage.ts`).
+/// `renderMessageEntry.tsx`, `InternalSystemMessageRow.tsx`, `packages/client-runtime/src/userMessage.ts`).
 final class Build17AutomationFoldTests: XCTestCase {
     private static let threadID = "thr_b17_auto"
 
@@ -24,7 +24,7 @@ final class Build17AutomationFoldTests: XCTestCase {
           "lines": [
             {
               "v": 1, "seq": 1, "at": "2026-12-21T08:00:00Z",
-              "type": "input.accepted", "inputId": "in-auto-1",
+              "type": "input.accepted", "inputId": "in-auto-1", "id": "evt-auto-1",
               "from": { "kind": "system" },
               "createdBy": "automation",
               "scheduledTaskId": "sched_hourly_wd",
@@ -54,6 +54,19 @@ final class Build17AutomationFoldTests: XCTestCase {
         XCTAssertEqual(msg.role, .user, "Automation prompt must NOT be downgraded to bare .system")
         XCTAssertEqual(msg.inputAttribution, .automation)
         XCTAssertEqual(msg.scheduledTaskId, "sched_hourly_wd")
+
+        // Distinct `inputId` vs `id` must both be indexed in `collectInputAttributions`.
+        let attributions = LiveGoatCoreClientProjections.collectInputAttributions(from: [[
+            "type": "input.accepted",
+            "inputId": "in-auto-1",
+            "id": "evt-auto-1",
+            "createdBy": "automation",
+            "scheduledTaskId": "sched_hourly_wd",
+            "text": prompt,
+        ]])
+        XCTAssertEqual(attributions["in-auto-1"]?.attribution, .automation)
+        XCTAssertEqual(attributions["evt-auto-1"]?.attribution, .automation)
+        XCTAssertEqual(attributions["evt-auto-1"]?.scheduledTaskId, "sched_hourly_wd")
 
         // Feed projection must preserve identical attribution & scheduledTaskId even without messagesByID hit.
         let feedOnly = try XCTUnwrap(
@@ -148,9 +161,61 @@ final class Build17AutomationFoldTests: XCTestCase {
         XCTAssertEqual(legacy.scheduledTaskId, "sched_morning")
     }
 
-    // MARK: - 2. Summary Extraction & Legacy Prefix Stripping
+    func testAgentMcpChildAndSenderThreadWireProjectionRoutesToLeftAlignedCrossThreadDelivery() throws {
+        let pageJSON = """
+        {
+          "type": "page",
+          "threadId": "\(Self.threadID)",
+          "hasMore": false,
+          "lines": [
+            {
+              "v": 1, "seq": 1, "at": "2026-12-21T09:00:00Z",
+              "type": "input.accepted", "inputId": "in-agent-plain",
+              "from": { "kind": "system" }, "createdBy": "agent",
+              "text": "Verify Build 17 crash logs on macbookpro2."
+            },
+            {
+              "v": 1, "seq": 2, "at": "2026-12-21T09:00:01Z",
+              "type": "item.completed", "runId": "run-a1",
+              "item": { "id": "in-agent-plain", "messageId": "in-agent-plain", "type": "user_message", "text": "Verify Build 17 crash logs on macbookpro2." }
+            },
+            {
+              "v": 1, "seq": 3, "at": "2026-12-21T09:01:00Z",
+              "type": "input.accepted", "inputId": "in-mcp",
+              "from": { "kind": "system" }, "creationSource": "mcp",
+              "text": "Ping via MCP tool"
+            },
+            {
+              "v": 1, "seq": 4, "at": "2026-12-21T09:02:00Z",
+              "type": "input.accepted", "inputId": "in-child",
+              "from": { "kind": "child", "threadId": "thr_child_9" },
+              "text": "Child worker follow-up"
+            },
+            {
+              "v": 1, "seq": 5, "at": "2026-12-21T09:03:00Z",
+              "type": "input.accepted", "inputId": "in-sender",
+              "from": { "kind": "system" }, "senderThreadId": "thr_parent_4",
+              "text": "Coordinator status request"
+            }
+          ]
+        }
+        """
 
-    func testSummaryExtractsFirstLineAndPrefersTaskTitleWhenProvided() throws {
+        let projected = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
+        XCTAssertEqual(projected.messages.count, 4)
+        for msg in projected.messages {
+            XCTAssertEqual(msg.role, .system)
+            XCTAssertEqual(msg.inputAttribution, .agent)
+            XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: msg))
+            let delivery = try XCTUnwrap(ThreadAutomationMessageClassifier.classifyAgentDelivery(message: msg))
+            XCTAssertEqual(delivery.kind, .crossThread)
+            XCTAssertEqual(ThreadAutomationMessageClassifier.foldedRowKey(for: msg), "internal:\(msg.id)")
+        }
+    }
+
+    // MARK: - 2. Summary Extraction, Runtime Notes, Cached Task Title & Defensive Routing
+
+    func testSummaryExtractsFirstLinePrefersTaskTitleAndStripsLeadingRuntimeNotes() throws {
         let hourlyPrompt = """
         [Hourly Watchdog Tick — $cxc-loop Neon x Neon Watchdog]
         Step 1: check board events
@@ -172,31 +237,63 @@ final class Build17AutomationFoldTests: XCTestCase {
         XCTAssertEqual(withoutTitle.summary, "[Hourly Watchdog Tick — $cxc-loop Neon x Neon Watchdog]")
         XCTAssertEqual(withoutTitle.scheduledTaskId, "sched_1")
         XCTAssertTrue(withoutTitle.body.contains("Step 1: check board events"))
+        XCTAssertEqual(ThreadAutomationMessageClassifier.foldedRowKey(for: msg), "automation:auto-1")
 
         let withTitle = try XCTUnwrap(
             ThreadAutomationMessageClassifier.classifyAutomation(message: msg, taskTitle: "Hourly Watchdog")
         )
         XCTAssertEqual(withTitle.summary, "Hourly Watchdog")
 
-        // Legacy `[Triggered by schedule task: <title>]\n\n<body>` strips prefix from body and uses extracted title as fallback.
-        let legacyMsg = ThreadMessageItem(
+        // Cached RustSettingsSuiteStore lookup resolves scheduled task title without network I/O.
+        let store = RustSettingsSuiteStore()
+        _ = try store.hydrateSectionJSON(
+            environmentID: "env_test_auto",
+            section: .scheduledTasks,
+            payloadJSON: #"{"scheduledTasks":[{"scheduledTaskId":"sched_1","title":"Cached Hourly Watchdog"}]}"#
+        )
+        XCTAssertEqual(
+            ThreadAutomationMessageClassifier.cachedScheduledTaskTitle(
+                taskID: "sched_1",
+                environmentID: "env_test_auto",
+                store: store
+            ),
+            "Cached Hourly Watchdog"
+        )
+
+        // Leading `[GOAT runtime note: ...]` before `[Triggered by schedule task: Nightly]\n\nRun QA`
+        // must strip both runtime note and legacy prefix cleanly.
+        let runtimeNoteLegacyMsg = ThreadMessageItem(
             id: "scheduled-task-message:sched_2:1766307600:manual",
             role: .user,
             authorLabel: "Automation",
-            body: "[Triggered by schedule task: Nightly QA]\n\nRun regression tests.",
+            body: "[GOAT runtime note: resumed]\n[Triggered by schedule task: Nightly QA]\n\nRun regression tests.",
             timestampLabel: "",
             isStreaming: false,
             inputAttribution: .automation,
             scheduledTaskId: "sched_2"
         )
-        let legacyPresented = try XCTUnwrap(ThreadAutomationMessageClassifier.classifyAutomation(message: legacyMsg))
+        let legacyPresented = try XCTUnwrap(ThreadAutomationMessageClassifier.classifyAutomation(message: runtimeNoteLegacyMsg))
         XCTAssertEqual(legacyPresented.summary, "Nightly QA")
         XCTAssertEqual(legacyPresented.body, "Run regression tests.")
+
+        // Defensive routing: an explicit `.user` automation prompt quoting PR watch or board wake text
+        // must still classify as automation instead of falling through to an unfolded user bubble.
+        let quotedWakeAutomation = ThreadMessageItem(
+            id: "auto-quoted-wake",
+            role: .user,
+            authorLabel: "Automation",
+            body: "[board wake] Board brd_1 has event evt_1. Read it with board.read.",
+            timestampLabel: "",
+            isStreaming: false,
+            inputAttribution: .automation,
+            scheduledTaskId: "sched_board"
+        )
+        XCTAssertNotNil(ThreadAutomationMessageClassifier.classifyAutomation(message: quotedWakeAutomation))
     }
 
     // MARK: - 3. Dedicated Delivery Cards Keep Routing Intact (No Regressions)
 
-    func testDedicatedCardsAndHumanMessagesAreNotHijackedByAutomationOrAgentFold() throws {
+    func testDedicatedCardsAndHumanMessagesAreNotHijackedByAutomationOrAgentDelivery() throws {
         let remoteReportsMsg = ThreadMessageItem(
             id: "m-rr",
             role: .system,
@@ -208,7 +305,8 @@ final class Build17AutomationFoldTests: XCTestCase {
         )
         XCTAssertNotNil(ThreadRemoteReportsParser.parse(remoteReportsMsg.body))
         XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: remoteReportsMsg))
-        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAgentFold(message: remoteReportsMsg))
+        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAgentDelivery(message: remoteReportsMsg))
+        XCTAssertNil(ThreadAutomationMessageClassifier.foldedRowKey(for: remoteReportsMsg))
 
         let prWatchMsg = ThreadMessageItem(
             id: "m-pr",
@@ -220,7 +318,8 @@ final class Build17AutomationFoldTests: XCTestCase {
         )
         XCTAssertNotNil(ThreadPrWatchParser.parse(prWatchMsg.body))
         XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: prWatchMsg))
-        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAgentFold(message: prWatchMsg))
+        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAgentDelivery(message: prWatchMsg))
+        XCTAssertNil(ThreadAutomationMessageClassifier.foldedRowKey(for: prWatchMsg))
 
         let boardWakeMsg = ThreadMessageItem(
             id: "m-bw",
@@ -232,7 +331,8 @@ final class Build17AutomationFoldTests: XCTestCase {
         )
         XCTAssertNotNil(ThreadBoardWakeParser.parse(boardWakeMsg.body))
         XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: boardWakeMsg))
-        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAgentFold(message: boardWakeMsg))
+        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAgentDelivery(message: boardWakeMsg))
+        XCTAssertNil(ThreadAutomationMessageClassifier.foldedRowKey(for: boardWakeMsg))
 
         let goatEnvelopeMsg = ThreadMessageItem(
             id: "m-goat-env",
@@ -246,29 +346,17 @@ final class Build17AutomationFoldTests: XCTestCase {
         XCTAssertEqual(ThreadInternalDeliveryClassifier.classify(message: goatEnvelopeMsg)?.kind, .crossThread)
         XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: goatEnvelopeMsg))
         XCTAssertNil(
-            ThreadAutomationMessageClassifier.classifyAgentFold(message: goatEnvelopeMsg),
-            "[GOAT: ...] cross-thread notices must continue routing to ThreadInternalDeliveryCardView"
+            ThreadAutomationMessageClassifier.classifyAgentDelivery(message: goatEnvelopeMsg),
+            "[GOAT: ...] cross-thread notices must continue routing through ThreadInternalDeliveryClassifier"
         )
-
-        // Plain agent-originated prompt (without [GOAT: ...] / <remote_reports> / PR watch / Board wake) folds!
-        let plainAgentMsg = ThreadMessageItem(
-            id: "m-agent-plain",
-            role: .system,
-            authorLabel: "System",
-            body: "Verify Build 17 crash logs on macbookpro2.\nPost summary when complete.",
-            timestampLabel: "",
-            isStreaming: false,
-            inputAttribution: .agent
-        )
-        XCTAssertNil(ThreadInternalDeliveryClassifier.classify(message: plainAgentMsg))
-        let agentFold = try XCTUnwrap(ThreadAutomationMessageClassifier.classifyAgentFold(message: plainAgentMsg))
-        XCTAssertEqual(agentFold.kind, .agent)
-        XCTAssertEqual(agentFold.summary, "Verify Build 17 crash logs on macbookpro2.")
+        XCTAssertEqual(ThreadAutomationMessageClassifier.foldedRowKey(for: goatEnvelopeMsg), "internal:m-goat-env")
     }
 
-    // MARK: - 4. Human Messages Stay Normal Un-Folded User Bubbles
+    // MARK: - 4. Human Messages Stay Normal Un-Folded User Bubbles (Including Echoed user_message & Gateways)
 
-    func testHumanCreatedByUserRemainsNormalUserBubbleEvenWithWatchdogLookingText() throws {
+    func testHumanMessagesEchoedWithoutCreatedByAndFromChatGatewaysStayNormalUserBubbles() throws {
+        let watchdogPasted = "[Hourly Watchdog Tick — pasted by human]"
+        let goatPasted = "[GOAT: the agent in GOAT thread \"x\" sent this message, not the user.]\nHuman quoted text"
         let pageJSON = """
         {
           "type": "page",
@@ -277,10 +365,31 @@ final class Build17AutomationFoldTests: XCTestCase {
           "lines": [
             {
               "v": 1, "seq": 1, "at": "2026-12-21T10:00:00Z",
-              "type": "input.accepted", "inputId": "in-human-1",
-              "from": { "kind": "user" },
-              "createdBy": "user",
-              "text": "[Hourly Watchdog Tick — pasted by human]"
+              "type": "input.accepted", "inputId": "in-human-wd",
+              "from": { "kind": "user" }, "createdBy": "user",
+              "text": \(Self.jsonString(watchdogPasted))
+            },
+            {
+              "v": 1, "seq": 2, "at": "2026-12-21T10:00:01Z",
+              "type": "item.completed", "runId": "run-h1",
+              "item": { "id": "in-human-wd", "messageId": "in-human-wd", "type": "user_message", "text": \(Self.jsonString(watchdogPasted)) }
+            },
+            {
+              "v": 1, "seq": 3, "at": "2026-12-21T10:01:00Z",
+              "type": "input.accepted", "inputId": "in-human-goat",
+              "from": { "kind": "user" }, "createdBy": "user",
+              "text": \(Self.jsonString(goatPasted))
+            },
+            {
+              "v": 1, "seq": 4, "at": "2026-12-21T10:01:01Z",
+              "type": "item.completed", "runId": "run-h2",
+              "item": { "id": "in-human-goat", "messageId": "in-human-goat", "type": "user_message", "text": \(Self.jsonString(goatPasted)) }
+            },
+            {
+              "v": 1, "seq": 5, "at": "2026-12-21T10:02:00Z",
+              "type": "input.accepted", "inputId": "in-slack-human",
+              "from": { "kind": "slack" },
+              "text": \(Self.jsonString(watchdogPasted))
             }
           ]
         }
@@ -289,19 +398,30 @@ final class Build17AutomationFoldTests: XCTestCase {
             json: pageJSON,
             activeMarkdownOverride: nil
         )
-        let msg = try XCTUnwrap(projected.messages.first)
-        XCTAssertEqual(msg.role, .user)
-        XCTAssertEqual(msg.inputAttribution, .human)
-        XCTAssertNil(msg.scheduledTaskId)
-        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: msg))
-        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAgentFold(message: msg))
-        XCTAssertEqual(ThreadMessageSurfaceTier.tier(for: msg.role), .l2UserBubble)
+        XCTAssertEqual(projected.messages.count, 3)
+        for msg in projected.messages {
+            XCTAssertEqual(msg.role, .user, "Human message \(msg.id) must stay .user even when echoed without createdBy")
+            XCTAssertEqual(msg.inputAttribution, .human)
+            XCTAssertNil(msg.scheduledTaskId)
+            XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: msg))
+            XCTAssertNil(ThreadAutomationMessageClassifier.classifyAgentDelivery(message: msg))
+            XCTAssertNil(ThreadAutomationMessageClassifier.foldedRowKey(for: msg))
+            XCTAssertEqual(ThreadMessageSurfaceTier.tier(for: msg.role), .l2UserBubble)
+        }
     }
 
-    // MARK: - 5. Metadata Preservation Across Copy Helpers & Localization
+    // MARK: - 5. Metadata Preservation Across All Copy Helpers, Equatable & Localization
 
-    func testCopyHelpersPreserveAttributionAndScheduledTaskIdAndL10n() {
+    @MainActor
+    func testCopyHelpersEquatableAndL10nPreserveAttributionAndScheduledTaskId() {
         let baseDate = Date(timeIntervalSince1970: 1_766_300_000)
+        let imgAtt = ThreadMessageAttachment(
+            id: "att-img-1",
+            kind: .image,
+            name: "watchdog.png",
+            mimeType: "image/png",
+            sizeBytes: 1024
+        )
         let original = ThreadMessageItem(
             id: "auto-copy-1",
             role: .user,
@@ -309,6 +429,7 @@ final class Build17AutomationFoldTests: XCTestCase {
             body: "[Hourly Watchdog Tick] check",
             timestampLabel: "",
             isStreaming: false,
+            attachments: [imgAtt],
             inputAttribution: .automation,
             scheduledTaskId: "sched_keep"
         )
@@ -319,6 +440,64 @@ final class Build17AutomationFoldTests: XCTestCase {
         let dated = original.withFeedDates(createdAt: baseDate, updatedAt: baseDate)
         XCTAssertEqual(dated.inputAttribution, .automation)
         XCTAssertEqual(dated.scheduledTaskId, "sched_keep")
+
+        let previewHydrated = ThreadDetailViewModel.preservingLocalPreviews(
+            in: original,
+            previewsByAttachmentID: ["att-img-1": Data([0x89, 0x50, 0x4E, 0x47])]
+        )
+        XCTAssertEqual(previewHydrated.inputAttribution, .automation)
+        XCTAssertEqual(previewHydrated.scheduledTaskId, "sched_keep")
+        XCTAssertNotNil(previewHydrated.attachments.first?.localPreviewData)
+
+        // ThreadMessageCardView Equatable invalidates on attribution, taskID, expanded state, and task title changes.
+        let cardA = ThreadMessageCardView(
+            message: original,
+            streamingTail: nil,
+            askDraftText: .constant(""),
+            onResolveApproval: { _, _ in },
+            onAnswerAsk: { _, _ in },
+            isFoldedRowExpanded: false,
+            onToggleFoldedRow: {},
+            scheduledTaskTitle: "Title A"
+        )
+        let cardExpanded = ThreadMessageCardView(
+            message: original,
+            streamingTail: nil,
+            askDraftText: .constant(""),
+            onResolveApproval: { _, _ in },
+            onAnswerAsk: { _, _ in },
+            isFoldedRowExpanded: true,
+            onToggleFoldedRow: {},
+            scheduledTaskTitle: "Title A"
+        )
+        let cardOtherTitle = ThreadMessageCardView(
+            message: original,
+            streamingTail: nil,
+            askDraftText: .constant(""),
+            onResolveApproval: { _, _ in },
+            onAnswerAsk: { _, _ in },
+            isFoldedRowExpanded: false,
+            onToggleFoldedRow: {},
+            scheduledTaskTitle: "Title B"
+        )
+        let humanCopy = ThreadMessageItem(
+            id: original.id, role: .user, authorLabel: "You", body: original.body,
+            timestampLabel: "", isStreaming: false, attachments: [imgAtt],
+            inputAttribution: .human, scheduledTaskId: nil
+        )
+        let cardHuman = ThreadMessageCardView(
+            message: humanCopy,
+            streamingTail: nil,
+            askDraftText: .constant(""),
+            onResolveApproval: { _, _ in },
+            onAnswerAsk: { _, _ in },
+            isFoldedRowExpanded: false,
+            onToggleFoldedRow: {},
+            scheduledTaskTitle: "Title A"
+        )
+        XCTAssertNotEqual(cardA, cardExpanded)
+        XCTAssertNotEqual(cardA, cardOtherTitle)
+        XCTAssertNotEqual(cardA, cardHuman)
 
         XCTAssertEqual(
             ThreadAutomationMessageRowView.localizedBadgeLabel(kind: .automation, locale: Locale(identifier: "en")),
@@ -338,10 +517,10 @@ final class Build17AutomationFoldTests: XCTestCase {
         )
     }
 
-    // MARK: - 6. Headless SwiftUI Render Smoke (Collapsed vs Expanded, Light & Dark)
+    // MARK: - 6. Headless SwiftUI Render Smoke (Collapsed vs Expanded + Empty-Body Attachments, Light & Dark)
 
     @MainActor
-    func testAutomationBubbleRendersCollapsedAndExpandedInLightAndDark() throws {
+    func testAutomationBubbleRendersCollapsedExpandedAndEmptyBodyAttachmentsInLightAndDark() throws {
         let prompt = """
         [Hourly Watchdog Tick — $cxc-loop Neon x Neon Watchdog]
         Line 2: inspect all active lanes on macbookpro2 and mac-studio.
@@ -361,46 +540,94 @@ final class Build17AutomationFoldTests: XCTestCase {
         )
         let presentation = try XCTUnwrap(ThreadAutomationMessageClassifier.classifyAutomation(message: msg))
 
+        let attachmentOnlyPresentation = ThreadFoldedPromptPresentation(
+            kind: .automation,
+            summary: "",
+            body: "",
+            scheduledTaskId: "sched_att"
+        )
+        let fileAttachment = ThreadMessageAttachment(
+            id: "att-pdf-1",
+            kind: .file,
+            name: "nightly-summary.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 65_536
+        )
+
         for (palette, scheme) in [(GoatColorPalette.light, ColorScheme.light), (GoatColorPalette.dark, ColorScheme.dark)] {
-            let collapsedView = ThreadAutomationMessageRowView(
-                presentation: presentation,
-                timestampLabel: "8:00 AM",
-                expanded: .constant(false),
-                onOpenAutomation: {}
+            let collapsedImage = try renderView(
+                ThreadAutomationMessageRowView(
+                    presentation: presentation,
+                    timestampLabel: "8:00 AM",
+                    expanded: .constant(false),
+                    onOpenAutomation: {}
+                ),
+                palette: palette,
+                scheme: scheme
             )
-            .frame(width: 358)
-            .padding(8)
-            .environment(\.goatPalette, palette)
-            .environment(\.colorScheme, scheme)
-            .environment(\.threadFeedStaticRendering, true)
-
-            let expandedView = ThreadAutomationMessageRowView(
-                presentation: presentation,
-                timestampLabel: "8:00 AM",
-                expanded: .constant(true),
-                onOpenAutomation: {}
+            let expandedImage = try renderView(
+                ThreadAutomationMessageRowView(
+                    presentation: presentation,
+                    timestampLabel: "8:00 AM",
+                    expanded: .constant(true),
+                    onOpenAutomation: {}
+                ),
+                palette: palette,
+                scheme: scheme
             )
-            .frame(width: 358)
-            .padding(8)
-            .environment(\.goatPalette, palette)
-            .environment(\.colorScheme, scheme)
-            .environment(\.threadFeedStaticRendering, true)
-
-            let collapsedRenderer = ImageRenderer(content: collapsedView)
-            collapsedRenderer.scale = 2
-            let collapsedImage = try XCTUnwrap(collapsedRenderer.cgImage)
-
-            let expandedRenderer = ImageRenderer(content: expandedView)
-            expandedRenderer.scale = 2
-            let expandedImage = try XCTUnwrap(expandedRenderer.cgImage)
-
             XCTAssertGreaterThan(collapsedImage.height, 0)
             XCTAssertGreaterThan(
                 expandedImage.height,
                 collapsedImage.height + 60,
                 "Expanded automation bubble must render body + footer significantly taller than collapsed 1-line pill (\(scheme))"
             )
+
+            // Empty-body automation message with attachments must visibly render its attachment tile when expanded.
+            let emptyCollapsed = try renderView(
+                ThreadAutomationMessageRowView(
+                    presentation: attachmentOnlyPresentation,
+                    timestampLabel: "8:05 AM",
+                    attachments: [fileAttachment],
+                    expanded: .constant(false),
+                    onOpenAutomation: {}
+                ),
+                palette: palette,
+                scheme: scheme
+            )
+            let emptyExpanded = try renderView(
+                ThreadAutomationMessageRowView(
+                    presentation: attachmentOnlyPresentation,
+                    timestampLabel: "8:05 AM",
+                    attachments: [fileAttachment],
+                    expanded: .constant(true),
+                    onOpenAutomation: {}
+                ),
+                palette: palette,
+                scheme: scheme
+            )
+            XCTAssertGreaterThan(
+                emptyExpanded.height,
+                emptyCollapsed.height + 30,
+                "Empty-body automation message must render its attachments when expanded (\(scheme))"
+            )
         }
+    }
+
+    @MainActor
+    private func renderView<V: View>(
+        _ content: V,
+        palette: GoatColorPalette,
+        scheme: ColorScheme
+    ) throws -> CGImage {
+        let wrapped = content
+            .frame(width: 358)
+            .padding(8)
+            .environment(\.goatPalette, palette)
+            .environment(\.colorScheme, scheme)
+            .environment(\.threadFeedStaticRendering, true)
+        let renderer = ImageRenderer(content: wrapped)
+        renderer.scale = 2
+        return try XCTUnwrap(renderer.cgImage)
     }
 
     private static func jsonString(_ value: String) -> String {

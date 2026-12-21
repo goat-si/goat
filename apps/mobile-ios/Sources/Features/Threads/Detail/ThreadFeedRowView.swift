@@ -249,6 +249,12 @@ public struct ThreadFeedRowView: View {
         let message = model.message.item
         let askDecisionID = message.askRequest?.decisionID ?? message.id
         let isForkBusy = model.message.runID != nil && viewModel.forkingRunID == model.message.runID
+        let foldedRowKey = ThreadAutomationMessageClassifier.foldedRowKey(for: message)
+        let isAutomationRow = foldedRowKey?.hasPrefix("automation:") == true
+        let isFoldedExpanded = foldedRowKey.map { feedState.isRowExpanded($0) } ?? false
+        let onToggleFolded: (() -> Void)? = foldedRowKey.map { key in
+            { disclose { feedState.toggleWorkRow(key, standInGroupID: nil) } }
+        }
         VStack(alignment: .leading, spacing: 0) {
             ThreadMessageCardView(
                 message: message,
@@ -267,7 +273,9 @@ public struct ThreadFeedRowView: View {
                 },
                 onRetryQueued: { outboxID in
                     Task { await viewModel.retryOutboxEntry(id: outboxID) }
-                }
+                },
+                isFoldedRowExpanded: isFoldedExpanded,
+                onToggleFoldedRow: onToggleFolded
             )
             .equatable()
             .environment(\.threadMessageForkAction, forkAction(for: model))
@@ -301,7 +309,7 @@ public struct ThreadFeedRowView: View {
                 )
             }
         }
-        .padding(.top, message.role == .user ? 8 : 0)
+        .padding(.top, (message.role == .user && !isAutomationRow) ? 8 : 0)
         .padding(.bottom, message.role == .user || model.showsAssistantMeta ? 20 : 4)
     }
 

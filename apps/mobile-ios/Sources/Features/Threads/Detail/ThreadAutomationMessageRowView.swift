@@ -5,7 +5,7 @@ import UIKit
 import AppKit
 #endif
 
-// MARK: - Automation & Agent Fold Classifier (RN `ThreadAutomationMessageRow.tsx` & `AgentMessageFold.tsx`)
+// MARK: - Automation & Plain-Agent Delivery Classifier (RN `ThreadAutomationMessageRow.tsx` & `renderMessageEntry.tsx`)
 
 public enum ThreadFoldedPromptKind: String, Sendable, Equatable, Hashable {
     case automation
@@ -80,15 +80,50 @@ public enum ThreadAutomationMessageClassifier {
         return false
     }
 
+    /// Resolves a scheduled task's human-readable title from the cached Rust settings suite store
+    /// without blocking on network I/O (matching RN `tasks.data?.tasks.find((t) => t.id === scheduledTaskId)?.title`).
+    public static func cachedScheduledTaskTitle(
+        taskID: String?,
+        environmentID: String?,
+        store: RustSettingsSuiteStore = .shared
+    ) -> String? {
+        guard let taskID = taskID?.trimmingCharacters(in: .whitespacesAndNewlines), !taskID.isEmpty,
+              let envID = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines), !envID.isEmpty,
+              let envelope = try? store.snapshotSectionJSON(environmentID: envID, section: .scheduledTasks),
+              let data = envelope.payloadJSON.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let payload = (root["data"] as? [String: Any]) ?? root
+        let rows = (payload["scheduledTasks"] as? [[String: Any]])
+            ?? (payload["tasks"] as? [[String: Any]])
+            ?? (root["scheduledTasks"] as? [[String: Any]])
+            ?? (root["tasks"] as? [[String: Any]])
+            ?? []
+        for row in rows {
+            let rowID = ((row["scheduledTaskId"] as? String) ?? (row["id"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard rowID == taskID else { continue }
+            if let title = (row["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return title
+            }
+        }
+        return nil
+    }
+
     /// Classifies an automation-originated message for RN-parity `ThreadAutomationMessageRow` rendering.
     public static func classifyAutomation(
         message: ThreadMessageItem,
         taskTitle: String? = nil
     ) -> ThreadFoldedPromptPresentation? {
         guard message.role == .user || message.role == .system else { return nil }
-        guard ThreadRemoteReportsParser.parse(message.body) == nil,
-              ThreadPrWatchParser.parse(message.body) == nil,
-              !ThreadBoardWakeParser.isBoardWakeText(message.body) else {
+        guard ThreadRemoteReportsParser.parse(message.body) == nil else {
+            return nil
+        }
+        // Only defer PR watch / Board wake on `.system` messages where `ThreadMessageCardView` routes them
+        // to dedicated cards; an explicit `.user` automation prompt must never fall through to an unfolded bubble.
+        if message.role == .system,
+           (ThreadPrWatchParser.parse(message.body) != nil || ThreadBoardWakeParser.isBoardWakeText(message.body)) {
             return nil
         }
 
@@ -123,8 +158,10 @@ public enum ThreadAutomationMessageClassifier {
     }
 
     /// Classifies a plain agent-originated prompt (excluding `<remote_reports>`, `PR watch`, `Board wake`,
-    /// and `[GOAT: ...]` internal delivery envelopes which keep their dedicated cards).
-    public static func classifyAgentFold(message: ThreadMessageItem) -> ThreadFoldedPromptPresentation? {
+    /// and `[GOAT: ...]` internal delivery envelopes which keep their dedicated classifiers) into a left-aligned
+    /// neutral recessed `ThreadInternalDeliveryPresentation` matching RN `renderMessageEntry.tsx:236-273`
+    /// (`InternalSystemMessageRow` with `kind: "cross_thread"` — NEVER a right-aligned user bubble).
+    public static func classifyAgentDelivery(message: ThreadMessageItem) -> ThreadInternalDeliveryPresentation? {
         guard message.inputAttribution == .agent,
               message.role == .system || message.role == .user else {
             return nil
@@ -136,16 +173,38 @@ public enum ThreadAutomationMessageClassifier {
             return nil
         }
 
-        let cleanBody = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(message.body)
-        let effectiveBody = cleanBody.isEmpty ? message.body : cleanBody
+        let strippedNotes = stripLeadingRuntimeNotes(message.body.trimmingCharacters(in: .whitespacesAndNewlines))
+        let candidate = strippedNotes.isEmpty ? message.body : strippedNotes
+        let cleanBody = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(candidate)
+        let effectiveBody = cleanBody.isEmpty ? candidate : cleanBody
         let summary = firstSummaryLine(of: effectiveBody)
-        return ThreadFoldedPromptPresentation(
-            kind: .agent,
+        return ThreadInternalDeliveryPresentation(
+            kind: .crossThread,
             summary: summary,
-            body: effectiveBody,
-            scheduledTaskId: nil,
-            extractedTaskTitle: nil
+            body: effectiveBody
         )
+    }
+
+    /// Returns the lifted `ThreadFeedState.disclosure.expandedWorkRowIDs` key matching RN
+    /// (`"automation:<id>"` or `"internal:<id>"`), or `nil` for non-folded messages and dedicated
+    /// `<remote_reports>` / `PR watch` / `Board wake` cards.
+    public static func foldedRowKey(for message: ThreadMessageItem) -> String? {
+        if (message.role == .system || message.role == .user),
+           ThreadRemoteReportsParser.parse(message.body) != nil {
+            return nil
+        }
+        if message.role == .system,
+           (ThreadPrWatchParser.parse(message.body) != nil || ThreadBoardWakeParser.isBoardWakeText(message.body)) {
+            return nil
+        }
+        if classifyAutomation(message: message) != nil {
+            return "automation:\(message.id)"
+        }
+        if ThreadInternalDeliveryClassifier.classify(message: message) != nil
+            || classifyAgentDelivery(message: message) != nil {
+            return "internal:\(message.id)"
+        }
+        return nil
     }
 
     /// Extracts the first non-empty line for collapsed 1-line preview matching RN `text.trim().split(/\r?\n/, 1)[0]`.
@@ -163,20 +222,22 @@ public enum ThreadAutomationMessageClassifier {
 
     private static func stripLegacyAutomationPrefix(from text: String) -> (body: String, title: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withoutRuntimeNotes = stripLeadingRuntimeNotes(trimmed)
+        let candidate = withoutRuntimeNotes.isEmpty ? trimmed : withoutRuntimeNotes
         guard let regex = legacyPrefixRegex,
-              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
-              let fullRange = Range(match.range, in: trimmed) else {
-            return (text, nil)
+              let match = regex.firstMatch(in: candidate, range: NSRange(candidate.startIndex..., in: candidate)),
+              let fullRange = Range(match.range, in: candidate) else {
+            return (candidate.isEmpty ? text : candidate, nil)
         }
         let title: String?
-        if match.numberOfRanges > 1, let titleRange = Range(match.range(at: 1), in: trimmed) {
-            let candidate = String(trimmed[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-            title = candidate.isEmpty ? nil : candidate
+        if match.numberOfRanges > 1, let titleRange = Range(match.range(at: 1), in: candidate) {
+            let extracted = String(candidate[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            title = extracted.isEmpty ? nil : extracted
         } else {
             title = nil
         }
-        let remainder = String(trimmed[fullRange.upperBound...])
-        return (remainder.isEmpty ? trimmed : remainder, title)
+        let remainder = String(candidate[fullRange.upperBound...])
+        return (remainder.isEmpty ? candidate : remainder, title)
     }
 
     private static func stripLeadingRuntimeNotes(_ text: String) -> String {
@@ -193,7 +254,7 @@ public enum ThreadAutomationMessageClassifier {
     }
 }
 
-// MARK: - RN-Parity Collapsible Automation / Agent Bubble (`ThreadAutomationMessageRow.tsx`)
+// MARK: - RN-Parity Collapsible Automation Bubble (`ThreadAutomationMessageRow.tsx`)
 
 public struct ThreadAutomationMessageRowView: View {
     @Environment(\.goatPalette) private var palette
@@ -204,6 +265,8 @@ public struct ThreadAutomationMessageRowView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
+    @ScaledMetric(relativeTo: .subheadline) private var iconSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption) private var chevronSize: CGFloat = 11
 
     public let presentation: ThreadFoldedPromptPresentation
     public let timestampLabel: String
@@ -246,13 +309,6 @@ public struct ThreadAutomationMessageRowView: View {
         return ThreadRNFeedStyle.userBubbleMaxWidthFraction
     }
 
-    private var iconName: String {
-        switch presentation.kind {
-        case .automation: return "calendar.badge.clock"
-        case .agent: return "bubble.left.and.bubble.right"
-        }
-    }
-
     private var openAutomationAction: (() -> Void)? {
         guard presentation.kind == .automation,
               let taskID = presentation.scheduledTaskId,
@@ -287,7 +343,16 @@ public struct ThreadAutomationMessageRowView: View {
     public var body: some View {
         let isKo = GoatSupportedLocale.resolve(from: effectiveLocale) == .ko
         let kindLabel = Self.localizedBadgeLabel(kind: presentation.kind, locale: effectiveLocale)
-        let displayedSummary = presentation.summary.isEmpty ? kindLabel : presentation.summary
+        let visibleAttachments = SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs)
+        let trimmedBody = presentation.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasBody = !trimmedBody.isEmpty
+        let hasAttachments = !visibleAttachments.isEmpty
+        let attachmentFallbackSummary: String = {
+            guard hasAttachments else { return "" }
+            if isKo { return "첨부파일 \(visibleAttachments.count)개" }
+            return visibleAttachments.count == 1 ? "1 attachment" : "\(visibleAttachments.count) attachments"
+        }()
+        let summaryText = presentation.summary.isEmpty ? attachmentFallbackSummary : presentation.summary
         let subtleIconColor = ThreadRNFeedStyle.footerIconSubtle(for: palette).color
         let metaColor = ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
 
@@ -299,64 +364,63 @@ public struct ThreadAutomationMessageRowView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Button(action: toggleExpansion) {
                         HStack(spacing: 6) {
-                            Image(systemName: iconName)
-                                .font(.system(size: 14, weight: .medium))
+                            Image(systemName: "calendar.badge.clock")
+                                .font(.system(size: iconSize, weight: .medium))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .accessibilityHidden(true)
 
-                            if presentation.kind == .automation {
-                                Text(kindLabel)
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-
-                            Text(displayedSummary)
-                                .font(.system(size: 14, weight: .regular))
-                                .foregroundStyle(palette.foreground.color)
+                            Text(kindLabel)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
-                                .truncationMode(.tail)
-                                .layoutPriority(-1)
+                                .fixedSize(horizontal: true, vertical: false)
+
+                            if !summaryText.isEmpty {
+                                Text(summaryText)
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.foreground.color)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .layoutPriority(-1)
+                            }
 
                             if isExpanded {
                                 Spacer(minLength: 4)
                             }
 
                             Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: chevronSize, weight: .semibold))
                                 .foregroundStyle(subtleIconColor)
                                 .accessibilityHidden(true)
                         }
-                        .frame(minHeight: 40)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .contentShape(Rectangle())
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle().inset(by: -4))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(
-                        presentation.kind == .automation
-                            ? "\(kindLabel): \(displayedSummary)"
-                            : displayedSummary
-                    )
+                    .accessibilityLabel(summaryText.isEmpty ? kindLabel : "\(kindLabel): \(summaryText)")
+                    .accessibilityValue(isExpanded ? (isKo ? "펼쳐짐" : "Expanded") : (isKo ? "접힘" : "Collapsed"))
                     .accessibilityHint(
                         isExpanded
                             ? (isKo ? "프롬프트를 숨기려면 이중 탭하세요." : "Double tap to hide the prompt.")
                             : (isKo ? "프롬프트를 보려면 이중 탭하세요." : "Double tap to show the prompt.")
                     )
 
-                    if isExpanded {
+                    if isExpanded, hasBody || hasAttachments {
                         VStack(alignment: .leading, spacing: 8) {
-                            if !presentation.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            if hasAttachments {
+                                ThreadMessageAttachmentsView(
+                                    attachments: attachments,
+                                    threadRef: activeThreadRef,
+                                    inlineAttachmentIDs: inlineAttachmentIDs
+                                )
+                            }
+                            if hasBody {
                                 ThreadMarkdownRendererView(
                                     markdown: presentation.body,
                                     isMutedProse: false,
                                     insideBorderedSurface: true
-                                )
-                                .threadMessageAttachments(
-                                    attachments,
-                                    threadRef: activeThreadRef,
-                                    inlineAttachmentIDs: inlineAttachmentIDs
                                 )
                                 .environment(
                                     \.threadMessageImageGroup,
@@ -439,6 +503,14 @@ public struct ThreadAutomationMessageRowView: View {
                             ? (isKo ? "메시지 복사됨" : "Copied message")
                             : (isKo ? "메시지 복사" : "Copy message")
                     )
+                    .contextMenu {
+                        if let link = ThreadPromptLink.link(forMessage: presentation.body) {
+                            Button(isKo ? "프롬프트 링크 복사" : "Copy prompt link", systemImage: "link") {
+                                copyToClipboard(link)
+                                (haptics ?? GoatHaptics.shared).selectionTick()
+                            }
+                        }
+                    }
                 }
             }
             .padding(.trailing, 2)

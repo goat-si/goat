@@ -118,7 +118,13 @@ public struct ThreadMessageCardView: View, Equatable {
     public let onAnswerAsk: (String, String) -> Void
     /// Retries a queued message by its outbox id (RN offers Retry under a failed upload); nil hides Retry.
     public let onRetryQueued: ((String) -> Void)?
+    /// Lifted expansion state for folded automation / internal delivery rows (survives `LazyVStack` recycling).
+    public let isFoldedRowExpanded: Bool
+    public let onToggleFoldedRow: (() -> Void)?
+    /// Optional scheduled task title override; nil falls back to `RustSettingsSuiteStore` cache and 1st prompt line.
+    public let scheduledTaskTitle: String?
     private let hasRetryQueued: Bool
+    private let hasToggleFoldedRow: Bool
 
     public nonisolated static func == (lhs: ThreadMessageCardView, rhs: ThreadMessageCardView) -> Bool {
         guard lhs.message.askRequest == nil && rhs.message.askRequest == nil else {
@@ -130,6 +136,9 @@ public struct ThreadMessageCardView: View, Equatable {
             && lhs.showsAssistantMeta == rhs.showsAssistantMeta
             && lhs.canReadResponse == rhs.canReadResponse
             && lhs.hasRetryQueued == rhs.hasRetryQueued
+            && lhs.isFoldedRowExpanded == rhs.isFoldedRowExpanded
+            && lhs.hasToggleFoldedRow == rhs.hasToggleFoldedRow
+            && lhs.scheduledTaskTitle == rhs.scheduledTaskTitle
     }
 
     public init(
@@ -141,7 +150,10 @@ public struct ThreadMessageCardView: View, Equatable {
         canReadResponse: Bool = false,
         onResolveApproval: @escaping (String, InboxDecisionAction) -> Void,
         onAnswerAsk: @escaping (String, String) -> Void,
-        onRetryQueued: ((String) -> Void)? = nil
+        onRetryQueued: ((String) -> Void)? = nil,
+        isFoldedRowExpanded: Bool = false,
+        onToggleFoldedRow: (() -> Void)? = nil,
+        scheduledTaskTitle: String? = nil
     ) {
         self.message = message
         self.streamingTail = streamingTail
@@ -152,7 +164,30 @@ public struct ThreadMessageCardView: View, Equatable {
         self.onResolveApproval = onResolveApproval
         self.onAnswerAsk = onAnswerAsk
         self.onRetryQueued = onRetryQueued
+        self.isFoldedRowExpanded = isFoldedRowExpanded
+        self.onToggleFoldedRow = onToggleFoldedRow
+        self.scheduledTaskTitle = scheduledTaskTitle
         self.hasRetryQueued = (onRetryQueued != nil)
+        self.hasToggleFoldedRow = (onToggleFoldedRow != nil)
+    }
+
+    private var foldedRowExpandedBinding: Binding<Bool>? {
+        guard let onToggleFoldedRow else { return nil }
+        return Binding(
+            get: { isFoldedRowExpanded },
+            set: { _ in onToggleFoldedRow() }
+        )
+    }
+
+    private var resolvedScheduledTaskTitle: String? {
+        if let scheduledTaskTitle, !scheduledTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return scheduledTaskTitle
+        }
+        let taskID = message.scheduledTaskId ?? ThreadAutomationMessageClassifier.legacyScheduledTaskId(from: message.id)
+        return ThreadAutomationMessageClassifier.cachedScheduledTaskTitle(
+            taskID: taskID,
+            environmentID: activeThreadRef?.environmentId
+        )
     }
 
     public var body: some View {
@@ -173,28 +208,26 @@ public struct ThreadMessageCardView: View, Equatable {
                 wake: boardWake,
                 timestampLabel: ThreadMessageTimestamp.label(for: message)
             )
-        } else if let automation = ThreadAutomationMessageClassifier.classifyAutomation(message: message) {
+        } else if let automation = ThreadAutomationMessageClassifier.classifyAutomation(
+            message: message,
+            taskTitle: resolvedScheduledTaskTitle
+        ) {
             ThreadAutomationMessageRowView(
                 presentation: automation,
                 timestampLabel: ThreadMessageTimestamp.label(for: message),
                 attachments: message.attachments,
-                inlineAttachmentIDs: message.inlineAttachmentIDs
+                inlineAttachmentIDs: message.inlineAttachmentIDs,
+                expanded: foldedRowExpandedBinding
             )
-        } else if message.role == .system,
-                  let delivery = ThreadInternalDeliveryClassifier.classify(message: message) {
+        } else if let delivery = ThreadInternalDeliveryClassifier.classify(message: message)
+                    ?? ThreadAutomationMessageClassifier.classifyAgentDelivery(message: message) {
             ThreadInternalDeliveryCardView(
                 presentation: delivery,
                 timestampLabel: ThreadMessageTimestamp.label(for: message),
                 attachments: message.attachments,
                 inlineAttachmentIDs: message.inlineAttachmentIDs,
-                threadRef: activeThreadRef
-            )
-        } else if let agentFold = ThreadAutomationMessageClassifier.classifyAgentFold(message: message) {
-            ThreadAutomationMessageRowView(
-                presentation: agentFold,
-                timestampLabel: ThreadMessageTimestamp.label(for: message),
-                attachments: message.attachments,
-                inlineAttachmentIDs: message.inlineAttachmentIDs
+                threadRef: activeThreadRef,
+                expanded: foldedRowExpandedBinding
             )
         } else {
             switch ThreadMessageSurfaceTier.tier(for: message.role) {
