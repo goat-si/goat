@@ -21,6 +21,7 @@ import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadProjectLabel
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -30,6 +31,7 @@ internal data class LiveProjectRecord(
     val workspaceRoot: String,
     val pinned: Boolean = false,
     val archived: Boolean = false,
+    val repositoryKey: String? = null,
 )
 
 /**
@@ -207,6 +209,8 @@ internal class LiveGoatCoreClientCardsStore(
                     environmentId = envId,
                     title = proj.title,
                     workspaceRoot = proj.workspaceRoot,
+                    scopeKey = proj.repositoryKey ?: "$envId:${proj.id}",
+                    repositoryKey = proj.repositoryKey,
                     isArchived = proj.archived,
                 )
             }
@@ -352,9 +356,10 @@ internal class LiveGoatCoreClientCardsStore(
             val id = proj.optNonNullString("id").trim()
             if (id.isEmpty()) continue
             val workspaceRoot = proj.optNonNullString("workspaceRoot").trim()
-            val title = proj.optNonNullString("title").trim()
-                .ifEmpty { proj.optNonNullString("name").trim() }
-                .ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(workspaceRoot).orEmpty() }
+            val rawTitle = proj.optNonNullString("title").trim().ifEmpty { proj.optNonNullString("name").trim() }
+            val title = ThreadProjectLabel.folderLabel(workspaceRoot, rawTitle.ifEmpty { null })
+                ?: rawTitle.ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(workspaceRoot).orEmpty() }
+            val repositoryKey = ThreadProjectLabel.repositoryGroupingKey(proj)
             if (title.isNotEmpty()) map[id] = title
             if (workspaceRoot.isNotEmpty()) roots[id] = workspaceRoot
             records.add(
@@ -364,6 +369,7 @@ internal class LiveGoatCoreClientCardsStore(
                     workspaceRoot = workspaceRoot,
                     pinned = proj.optBoolean("pinned", proj.optNonNullString("pinnedAt").isNotBlank()),
                     archived = proj.optBoolean("archived", proj.optNonNullString("archivedAt").isNotBlank()),
+                    repositoryKey = repositoryKey,
                 ),
             )
         }

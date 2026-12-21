@@ -143,9 +143,13 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             guard let id = Self.nonEmpty(obj["id"]) else { continue }
             let workspaceRoot = Self.nonEmpty(obj["workspaceRoot"]) ?? Self.nonEmpty(obj["root"]) ?? ""
             let rawTitle = Self.nonEmpty(obj["title"]) ?? Self.nonEmpty(obj["name"])
-            let fallbackName = workspaceRoot.isEmpty ? id : URL(fileURLWithPath: workspaceRoot).lastPathComponent
-            let title = rawTitle ?? fallbackName
-            let repoIdentity = Self.nonEmpty((obj["repositoryIdentity"] as? [String: Any])?["canonicalKey"])
+            let fallbackName = workspaceRoot.isEmpty
+                ? id
+                : (ThreadProjectLabel.folderLabel(workspaceRoot, nil) ?? URL(fileURLWithPath: workspaceRoot).lastPathComponent)
+            let title = rawTitle.map { ThreadProjectLabel.folderLabel(workspaceRoot, $0) ?? $0 } ?? fallbackName
+            let repoObj = obj["repositoryIdentity"] as? [String: Any]
+            let repoIdentity = Self.nonEmpty((repoObj?["origin"] as? [String: Any])?["canonicalKey"])
+                ?? Self.nonEmpty(repoObj?["canonicalKey"])
                 ?? Self.nonEmpty(obj["repositoryIdentity"])
             let defaultModelID = Self.nonEmpty((obj["defaultModelSelection"] as? [String: Any])?["model"])
             let isPinned = Self.nonEmpty(obj["pinnedAt"]) != nil

@@ -36,10 +36,17 @@ internal object LiveThreadCardParser {
         }
         val title = obj.optNonNullString("title").trim().ifEmpty { "Untitled thread" }
         val rawProjectId = obj.optNonNullString("projectId").trim().takeIf { it.isNotEmpty() }
+        val workspaceObj = obj.optJSONObject("workspace")
+        val checkoutRoot = obj.optJSONObject("checkout")?.optNonNullString("mainRoot")?.trim()?.ifEmpty { null }
+        val workspaceRoot = workspaceObj?.optNonNullString("root")?.trim()?.ifEmpty { null }
+        val cwdPath = obj.optNonNullString("effectiveCwd").ifBlank { obj.optNonNullString("cwd") }.trim().ifEmpty { null }
         val resolvedProject = rawProjectId?.let { projectNames[it] }
-            ?: obj.optNonNullString("projectName").trim().takeIf { it.isNotEmpty() && !LiveGoatCoreClientProjections.looksLikeUuid(it) }
-            ?: LiveGoatCoreClientProjections.lastPathSegment(obj.optNonNullString("effectiveCwd").ifBlank { obj.optNonNullString("cwd") })
+            ?: obj.optNonNullString("projectName").trim()
+                .takeIf { it.isNotEmpty() && !LiveGoatCoreClientProjections.looksLikeUuid(it) }
+                ?.let(ThreadProjectLabel::stripManagedBareRepoSuffix)
+            ?: ThreadProjectLabel.folderLabel(checkoutRoot ?: workspaceRoot ?: cwdPath)
             ?: rawProjectId?.takeIf { !LiveGoatCoreClientProjections.looksLikeUuid(it) }
+                ?.let(ThreadProjectLabel::stripManagedBareRepoSuffix)
             ?: ""
         val rawStatus = obj.optNonNullString("status").ifBlank { "idle" }.lowercase()
         val needsYouObj = obj.optJSONObject("needsYou")

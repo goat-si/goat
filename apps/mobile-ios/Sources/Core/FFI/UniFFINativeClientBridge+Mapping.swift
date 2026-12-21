@@ -210,12 +210,12 @@ extension UniFFINativeClientBridge {
         let rawProject = (blob?["projectName"] as? String) ?? ""
         let resolvedProject: String
         if !rawProject.isEmpty, !LiveGoatCoreClientFrames.looksLikeUUID(rawProject) {
-            resolvedProject = rawProject
+            resolvedProject = ThreadProjectLabel.stripManagedBareRepoSuffix(rawProject)
         } else if let cwd = (blob?["effectiveCwd"] as? String) ?? (blob?["cwd"] as? String),
                   !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolvedProject = URL(fileURLWithPath: cwd).lastPathComponent
+            resolvedProject = ThreadProjectLabel.folderLabel(cwd, nil) ?? URL(fileURLWithPath: cwd).lastPathComponent
         } else if !card.projectId.isEmpty, !LiveGoatCoreClientFrames.looksLikeUUID(card.projectId) {
-            resolvedProject = card.projectId
+            resolvedProject = ThreadProjectLabel.stripManagedBareRepoSuffix(card.projectId)
         } else {
             resolvedProject = ""
         }

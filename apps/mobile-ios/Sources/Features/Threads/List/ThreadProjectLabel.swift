@@ -4,19 +4,42 @@ import Foundation
 /// wins, else the folder; a managed checkout (`worktrees/<repository>/<lane>`) shows its repository; a UUID, a bare
 /// drive or an unknown project shows nothing.
 public enum ThreadProjectLabel {
+    /// Strips GOAT's internal bare-repository cache suffix (`<repo>--<sha256_12>.git` from
+    /// `goat2-host-worktree/src/worktree/managed_repo.rs`, or `<repo>--<sha256_12>` when `.git`
+    /// was stripped for a managed worktree parent folder). Display name only.
+    public static func stripManagedBareRepoSuffix(_ text: String) -> String {
+        let ns = text as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        guard let match = bareRepoSuffixRegex.firstMatch(in: text, options: [], range: range),
+              match.numberOfRanges > 1 else {
+            return text
+        }
+        return ns.substring(with: match.range(at: 1))
+    }
+
     public static func folderLabel(_ path: String?, _ title: String?) -> String? {
         let parts = (path?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
             .split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
         let leaf = parts.last
         if let name = title?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != leaf, !isUUID(name) {
-            return name
+            let cleaned = stripManagedBareRepoSuffix(name)
+            return isUUID(cleaned) ? nil : cleaned
         }
         guard let leaf, !isDrive(leaf) else { return nil }
         let managed = parts.count >= 3 && parts[parts.count - 3].lowercased() == "worktrees"
             && (isUUID(leaf) || isGeneratedLane(leaf) || parts.dropLast(3).contains(where: isGoatDataFolder))
-        let folder = managed ? parts[parts.count - 2] : leaf
+        let rawFolder = managed ? parts[parts.count - 2] : leaf
+        let folder = stripManagedBareRepoSuffix(rawFolder)
         return isUUID(folder) ? nil : folder
     }
+
+    private static let bareRepoSuffixRegex: NSRegularExpression = {
+        do {
+            return try NSRegularExpression(pattern: "^(.+)--[0-9a-f]{12}(?:\\.git)?$", options: [.caseInsensitive])
+        } catch {
+            preconditionFailure("Invalid bareRepoSuffixRegex: \(error)")
+        }
+    }()
 
     static func isUUID(_ text: String) -> Bool {
         text.range(of: "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$", options: [.regularExpression, .caseInsensitive]) != nil
