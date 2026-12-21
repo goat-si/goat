@@ -100,6 +100,9 @@ public final class GoatBotFullViewModel {
 
     // MARK: Collapsible Steps & Bot Home Work Folding
 
+    /// RN D3 (`GoatBotScreen.activity.test.tsx:222`) & Desktop (`BotChatCleanView.test.tsx`):
+    /// main bot chat and member bot chat stay free of inline tool-call / steps rows.
+    public var showsInlineActivitySteps = false
     public internal(set) var activityPlacement: GoatBotActivityPlacement = .empty
     public internal(set) var activityMarksStore = GoatBotActivityMarksStore()
     public internal(set) var homeWorkItems: [GoatBotHomeWorkItem] = []

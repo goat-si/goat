@@ -196,6 +196,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
         machineID: String? = "env-hub",
         isConnected: Bool = true,
         chatID: String = "thread-main",
+        isMain: Bool = true,
         isHubHosted: Bool = true
     ) -> GoatBotFullBot {
         GoatBotFullBot(
@@ -206,7 +207,7 @@ final class Build18BotsHubProposalsTests: XCTestCase {
             isConnected: isConnected,
             chats: [GoatBotChat(id: chatID, title: name)],
             chatTabsSupported: true,
-            isMain: true,
+            isMain: isMain,
             isHubHosted: isHubHosted
         )
     }
@@ -1041,5 +1042,149 @@ final class Build18BotsHubProposalsTests: XCTestCase {
         XCTAssertEqual(GoatBotProposalStatus(wireValue: "future_terminal_state"), .unknown)
         let pending = GoatBotProposal(proposalID: "p-ro", name: "Ops", purpose: "Checks", reason: "Help", status: .pending)
         XCTAssertFalse(vm.canResolveProposal(pending))
+    }
+
+    // MARK: - Coordinator P0 Addendum #2: RN & Desktop D3 Clean Bot Chat (Zero Inline Steps / Tool Calls)
+
+    @MainActor
+    func testD3CleanBotChat_HidesStepsLinesAndInternalNoiseForMainAndMemberBots() async throws {
+        // Reproduces JUN real-device screenshot 000E3351 ("Searched the web 5 times, 1 step >" above bot reply)
+        // plus Web `BotChatCleanView.test.tsx` (<remote_reports>, cross-thread agent messages, memory_search).
+        let page: [String: Any] = [
+            "lines": [
+                [
+                    "seq": 1, "type": "input.accepted", "inputId": "in-human", "at": "2026-12-21T12:00:00Z",
+                    "from": ["kind": "user"], "text": "Compare the latest release notes.",
+                ],
+                ["seq": 2, "type": "run.started", "runId": "run-1", "inputIds": ["in-human"], "at": "2026-12-21T12:00:01Z"],
+                [
+                    "seq": 3, "type": "item.completed", "runId": "run-1", "at": "2026-12-21T12:00:02Z",
+                    "item": ["id": "mem-1", "type": "dynamic_tool", "toolName": "memory_search", "status": "completed"],
+                ],
+                [
+                    "seq": 4, "type": "item.completed", "runId": "run-1", "at": "2026-12-21T12:00:03Z",
+                    "item": ["id": "ws-1", "type": "web_search", "query": "release notes 1", "status": "completed"],
+                ],
+                [
+                    "seq": 5, "type": "item.completed", "runId": "run-1", "at": "2026-12-21T12:00:04Z",
+                    "item": ["id": "ws-2", "type": "web_search", "query": "release notes 2", "status": "completed"],
+                ],
+                [
+                    "seq": 6, "type": "item.completed", "runId": "run-1", "at": "2026-12-21T12:00:05Z",
+                    "item": ["id": "ws-3", "type": "web_search", "query": "release notes 3", "status": "completed"],
+                ],
+                [
+                    "seq": 7, "type": "item.completed", "runId": "run-1", "at": "2026-12-21T12:00:06Z",
+                    "item": ["id": "ws-4", "type": "web_search", "query": "release notes 4", "status": "completed"],
+                ],
+                [
+                    "seq": 8, "type": "item.completed", "runId": "run-1", "at": "2026-12-21T12:00:07Z",
+                    "item": ["id": "ws-5", "type": "web_search", "query": "release notes 5", "status": "completed"],
+                ],
+                [
+                    "seq": 9, "type": "item.completed", "runId": "run-1", "at": "2026-12-21T12:00:08Z",
+                    "item": ["id": "cmd-1", "type": "command_execution", "command": "pnpm test --filter raw-tool-call", "status": "completed"],
+                ],
+                [
+                    "seq": 10, "type": "item.completed", "runId": "run-1", "at": "2026-12-21T12:00:09Z",
+                    "item": ["id": "bot-reply-1", "type": "assistant_message", "text": "Here is the clean summary."],
+                ],
+                ["seq": 11, "type": "run.finished", "runId": "run-1", "at": "2026-12-21T12:00:10Z"],
+                [
+                    "seq": 12, "type": "input.accepted", "inputId": "in-remote", "at": "2026-12-21T12:00:11Z",
+                    "from": ["kind": "child", "threadId": "t-lane-b"],
+                    "text": "<remote_reports>\nLane B finished: 12 tests pass.\n</remote_reports>",
+                ],
+                [
+                    "seq": 13, "type": "item.completed", "runId": "run-2", "at": "2026-12-21T12:00:12Z",
+                    "item": [
+                        "id": "u-agent", "type": "user_message", "messageId": "m-agent",
+                        "text": "Lane C says the build is green.",
+                        "createdBy": "agent", "senderThreadId": "t-lane-c", "creationSource": "mcp",
+                    ],
+                ],
+                ["seq": 14, "type": "run.started", "runId": "run-2", "inputIds": [], "at": "2026-12-21T12:00:13Z"],
+                [
+                    "seq": 15, "type": "item.started", "runId": "run-2", "at": "2026-12-21T12:00:14Z",
+                    "item": ["id": "ws-live", "type": "web_search", "query": "live follow-up"],
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: page)
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+
+        let snap = GoatBotPageProjection.project(
+            pageJSON: json,
+            activeMarkdownOverride: nil,
+            botID: "env-hub::goat",
+            chatID: "thread-main",
+            canOperate: true
+        )
+
+        // Clean transcript: ONLY human message + clean bot reply (no <remote_reports>, no agent cross-thread echo, no memory/tool rows).
+        XCTAssertEqual(snap.rows.map(\.kind), [.user, .bot])
+        XCTAssertEqual(snap.rows.map(\.text), ["Compare the latest release notes.", "Here is the clean summary."])
+        XCTAssertNotNil(snap.activityPlacement.beforeRow["bot-reply-1"], "Projection still retains step metadata for task/work tools")
+        XCTAssertNotNil(snap.activityPlacement.trailing)
+        XCTAssertEqual(snap.liveStatus, .working)
+
+        // RN `GoatBotScreen.activity.test.tsx:222` (D3): BOTH main bot and member bot keep main chat free of steps lines.
+        let mainBot = makeBot(id: "env-hub::goat", name: "GOAT Bot", isConnected: true, isMain: true)
+        let memberBot = makeBot(id: "env-hub::scout", name: "Scout", isConnected: true, isMain: false)
+        for targetBot in [mainBot, memberBot] {
+            let botSnap = GoatBotChatSnapshot(
+                botID: targetBot.id,
+                chatID: "thread-main",
+                rows: snap.rows,
+                liveStatus: .working,
+                turnRunning: true,
+                activityPlacement: snap.activityPlacement
+            )
+            let vm = GoatBotFullViewModel(service: Build18BotService(bots: [targetBot], snapshots: ["thread-main": botSnap]))
+            vm.requestedBotID = targetBot.id
+            await vm.start()
+            for _ in 0..<20 where vm.loadPhase != .loaded { await Task.yield() }
+
+            XCTAssertFalse(vm.showsInlineActivitySteps, "Main & member bot chat must hide inline steps by default (D3)")
+            XCTAssertNil(vm.visibleActivityMarkBeforeRow("bot-reply-1"), "Must not render 'Searched the web 5 times, 1 step' above bot reply")
+            XCTAssertNil(vm.visibleTrailingActivityMark, "Must not render trailing tool-call steps mark in main/member bot chat")
+            XCTAssertTrue(vm.showsLiveStatusFooter, "Connected working bot keeps quiet live 'Working' footer")
+
+            // Opting into task trace still exposes the projected marks when explicitly enabled.
+            vm.showsInlineActivitySteps = true
+            XCTAssertNotNil(vm.visibleActivityMarkBeforeRow("bot-reply-1"))
+            XCTAssertNotNil(vm.visibleTrailingActivityMark)
+        }
+
+        // RN `GoatBotScreen.activity.test.tsx:246`: offline bot hides live progress footer (kept activity is never live).
+        let offlineBot = makeBot(id: "env-hub::goat", name: "GOAT Bot", isConnected: false, isMain: true)
+        let offlineSnap = GoatBotChatSnapshot(
+            botID: offlineBot.id,
+            chatID: "thread-main",
+            rows: snap.rows,
+            liveStatus: .working,
+            turnRunning: true,
+            activityPlacement: snap.activityPlacement
+        )
+        let offlineVM = GoatBotFullViewModel(service: Build18BotService(bots: [offlineBot], snapshots: ["thread-main": offlineSnap]))
+        await offlineVM.start()
+        for _ in 0..<20 where offlineVM.loadPhase != .loaded { await Task.yield() }
+        XCTAssertFalse(offlineVM.showsLiveStatusFooter, "Offline bot must never display live 'Working' footer")
+
+        // Source-level invariant: chat views must route steps marks through the D3-gated accessors, never raw `activityPlacement`.
+        let botsChatDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/Bots/Chat")
+        let feedSource = try String(contentsOf: botsChatDir.appendingPathComponent("GoatBotChatFeedViews.swift"), encoding: .utf8)
+        let viewSource = try String(contentsOf: botsChatDir.appendingPathComponent("GoatBotChatView.swift"), encoding: .utf8)
+        let scrollingSource = try String(contentsOf: botsChatDir.appendingPathComponent("GoatBotChatView+Scrolling.swift"), encoding: .utf8)
+        XCTAssertTrue(feedSource.contains("viewModel.visibleActivityMarkBeforeRow("))
+        XCTAssertFalse(feedSource.contains("viewModel.activityPlacement."))
+        XCTAssertTrue(viewSource.contains("viewModel.visibleTrailingActivityMark"))
+        XCTAssertFalse(viewSource.contains("viewModel.activityPlacement."))
+        XCTAssertTrue(viewSource.contains("viewModel.showsLiveStatusFooter"))
+        XCTAssertTrue(scrollingSource.contains("viewModel.showsLiveStatusFooter"))
     }
 }

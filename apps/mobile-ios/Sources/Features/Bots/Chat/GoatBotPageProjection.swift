@@ -394,11 +394,7 @@ enum GoatBotPageProjection {
                 switch itemType {
                 case "user_message":
                     let msgID = nonEmpty(nested["messageId"]) ?? itemID
-                    let createdBy = ((nested["createdBy"] as? String) ?? "").lowercased()
-                    let creationSource = ((nested["creationSource"] as? String) ?? "").lowercased()
-                    if createdBy == "system" || createdBy == "agent" || createdBy == "t3code" || createdBy == "automation"
-                        || creationSource == "mcp"
-                        || nonEmpty(nested["senderThreadId"]) != nil
+                    if !isPersonInput(nested)
                         || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID) {
                         continue
                     }

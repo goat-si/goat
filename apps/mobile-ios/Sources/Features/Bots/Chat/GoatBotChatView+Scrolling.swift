@@ -72,7 +72,7 @@ extension GoatBotChatView {
                     isLazy: false
                 )
             }
-            if viewModel.liveStatus != nil || !viewModel.activeWork.isEmpty {
+            if viewModel.showsLiveStatusFooter {
                 GoatBotLiveStatusFooter(
                     phase: viewModel.liveStatus,
                     activeWork: viewModel.activeWork,

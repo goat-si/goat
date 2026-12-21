@@ -79,9 +79,14 @@ extension GoatBotPageProjection {
             return false
         }
         if ((entry["creationSource"] as? String) ?? "").lowercased() == "mcp" { return false }
-        if let from = entry["from"] as? [String: Any] {
-            let kind = ((from["kind"] as? String) ?? "").lowercased()
-            if !humanSourceKinds.contains(kind) { return false }
+        for key in ["from", "source"] {
+            if let dict = entry[key] as? [String: Any] {
+                let kind = ((dict["kind"] as? String) ?? "").lowercased()
+                if !humanSourceKinds.contains(kind) { return false }
+            } else if let raw = entry[key] as? String {
+                let kind = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !humanSourceKinds.contains(kind) { return false }
+            }
         }
         return nonEmpty(entry["senderThreadId"]) == nil
     }

@@ -40,7 +40,7 @@ struct GoatBotChatFeedRows: View {
                 ? max(position.rowGap, 8)
                 : position.rowGap
             VStack(alignment: .leading, spacing: 4) {
-                if row.kind == .bot, let mark = viewModel.activityPlacement.beforeRow[row.id] {
+                if row.kind == .bot, let mark = viewModel.visibleActivityMarkBeforeRow(row.id) {
                     let key: String = {
                         if case .steps(let line) = mark { return line.key }
                         return ""

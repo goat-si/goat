@@ -181,10 +181,7 @@ public struct GoatBotChatView: View {
             }
             feedArea
                 .frame(maxHeight: .infinity)
-            if viewModel.approvals.isEmpty,
-               viewModel.questions.isEmpty,
-               viewModel.bot?.isConnected == true,
-               (viewModel.liveStatus != nil || !viewModel.activeWork.isEmpty) {
+            if viewModel.showsLiveStatusFooter {
                 GoatBotLiveStatusFooter(
                     phase: viewModel.liveStatus,
                     activeWork: viewModel.activeWork,
@@ -368,7 +365,7 @@ public struct GoatBotChatView: View {
                             },
                             onDisclosureToggle: { handleDisclosureToggle(proxy: proxy) }
                         )
-                        if let trailingMark = viewModel.activityPlacement.trailing {
+                        if let trailingMark = viewModel.visibleTrailingActivityMark {
                             let key: String = {
                                 if case .steps(let line) = trailingMark { return line.key }
                                 return ""

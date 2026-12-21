@@ -429,6 +429,26 @@ extension GoatBotFullViewModel {
 
     // MARK: - Bot Chat Collapsible Steps & Bot Home Work Folding
 
+    /// RN D3 (`GoatBotScreen.activity.test.tsx:222`) & Desktop (`BotChatCleanView.test.tsx`):
+    /// returns the pre-reply steps mark ONLY when inline steps are explicitly enabled (off in main/member bot chat).
+    public func visibleActivityMarkBeforeRow(_ rowID: String) -> GoatBotActivityMark? {
+        showsInlineActivitySteps ? activityPlacement.beforeRow[rowID] : nil
+    }
+
+    /// RN D3: returns the trailing live steps mark ONLY when inline steps are explicitly enabled.
+    public var visibleTrailingActivityMark: GoatBotActivityMark? {
+        showsInlineActivitySteps ? activityPlacement.trailing : nil
+    }
+
+    /// RN `GoatBotScreen.activity.test.tsx:246`: quiet live `Working` / active-work progress footer
+    /// shows ONLY while the bot's computer is connected and working (never offline, never competing with approvals/questions).
+    public var showsLiveStatusFooter: Bool {
+        approvals.isEmpty
+            && questions.isEmpty
+            && bot?.isConnected == true
+            && (liveStatus != nil || !activeWork.isEmpty)
+    }
+
     public func isActivityLineOpen(_ key: String) -> Bool {
         guard let conv = conversationKey else { return false }
         return activityMarksStore.isOpen(key: key, in: conv)
