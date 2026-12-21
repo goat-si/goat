@@ -23,6 +23,7 @@ use super::callback_dispatch::CallbackOrderGate;
 use super::codec::{Z1Processor, is_speech_route, parse_open_options};
 use super::direct_hints::{CachedDial, PenDirectHintCache, pen_direct_hint_cache_open};
 use super::lifecycle::{finish_socket_once, finish_socket_once_async, run_socket_lifecycle};
+use super::terminal_binary::TerminalBinaryNegotiation;
 use super::{
     MAX_CONFIG_SOCKETS, PenOpenOptions, PenPathKind, PenSocketListener, PenTransportConfig,
     PenTransportError, PenTransportManager, PenTransportStats, RUNTIME_SHUTDOWN_TIMEOUT,
@@ -57,6 +58,7 @@ pub(super) struct SocketSlot {
     pub(super) cancel_rx: watch::Receiver<bool>,
     pub(super) outbound: Arc<BoundedOutboundQueue>,
     pub(super) negotiation: Arc<Mutex<SocketNegotiationState>>,
+    pub(super) terminal_binary: Mutex<TerminalBinaryNegotiation>,
     /// The relay that carries the socket (`None` before it opened or on a direct path).
     pub(super) relay: Mutex<Option<String>>,
     /// Level-triggered signal set once a failback move claimed this socket (terminal close 4000).
@@ -228,17 +230,32 @@ impl PenTransportManager {
         }
         let frame = {
             let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
-            neg.record_zstd_offer(req_id.clone(), include_schema_binary)
+            let mut term = slot
+                .terminal_binary
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if term.has_offered_or_granted() {
+                return Err(PenTransportError::InvalidArgument {
+                    reason: "transport already offered".into(),
+                });
+            }
+            let frame = neg
+                .record_zstd_offer(req_id.clone(), include_schema_binary)
                 .map_err(|e| PenTransportError::InvalidArgument {
                     reason: e.to_string(),
-                })?
+                })?;
+            term.record_external_offer(req_id.clone());
+            frame
         };
         if let Err(e) = slot.outbound.try_push(OutboundWsFrame::Text(frame)) {
-            // The offer never left: take it back so the socket can offer again.
-            slot.negotiation
+            // The offer never left: take it back cleanly across both negotiation states.
+            let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+            let mut term = slot
+                .terminal_binary
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .withdraw_offer(&req_id);
+                .unwrap_or_else(|e| e.into_inner());
+            *neg = SocketNegotiationState::default();
+            term.withdraw_offer(&req_id);
             return Err(PenTransportError::QueueFull {
                 reason: e.to_string(),
             });
@@ -353,6 +370,7 @@ impl PenTransportManager {
             cancel_rx,
             outbound: Arc::new(BoundedOutboundQueue::new()),
             negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+            terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
             relay: Mutex::new(None),
             redial_tx,
             redial_rx,
@@ -361,22 +379,6 @@ impl PenTransportManager {
         let mut st = self.inner.state.lock().expect("manager state lock");
         st.slots.insert(socket_id.to_owned(), slot);
         st.active_sockets += 1;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn drain_test_outbound_text(&self, socket_id: &str) -> Vec<String> {
-        use futures_util::FutureExt as _;
-        let slot = self
-            .lookup_active_slot(socket_id)
-            .expect("test active slot");
-        let count = slot.outbound.queued_frames();
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            if let Some(Some(OutboundWsFrame::Text(t))) = slot.outbound.pop().now_or_never() {
-                out.push(t);
-            }
-        }
-        out
     }
 
     pub(super) fn lookup_active_slot(
@@ -490,6 +492,7 @@ impl PenTransportManager {
                 cancel_rx,
                 outbound: Arc::new(BoundedOutboundQueue::new()),
                 negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+                terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
                 relay: Mutex::new(None),
                 redial_tx,
                 redial_rx,
@@ -663,17 +666,35 @@ impl PenTransportManager {
             let slot = self.lookup_active_slot(&socket_id)?;
             let frame = {
                 let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
-                neg.record_schema_binary_offer(req_id).map_err(|e| {
-                    PenTransportError::InvalidArgument {
+                let mut term = slot
+                    .terminal_binary
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if term.has_offered_or_granted() {
+                    return Err(PenTransportError::InvalidArgument {
+                        reason: "transport already offered".into(),
+                    });
+                }
+                let frame = neg
+                    .record_schema_binary_offer(req_id.clone())
+                    .map_err(|e| PenTransportError::InvalidArgument {
                         reason: e.to_string(),
-                    }
-                })?
+                    })?;
+                term.record_external_offer(req_id.clone());
+                frame
             };
-            slot.outbound
-                .try_push(OutboundWsFrame::Text(frame))
-                .map_err(|e| PenTransportError::QueueFull {
+            if let Err(e) = slot.outbound.try_push(OutboundWsFrame::Text(frame)) {
+                let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                let mut term = slot
+                    .terminal_binary
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *neg = SocketNegotiationState::default();
+                term.withdraw_offer(&req_id);
+                return Err(PenTransportError::QueueFull {
                     reason: e.to_string(),
-                })?;
+                });
+            }
             self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
             Ok(())
         })

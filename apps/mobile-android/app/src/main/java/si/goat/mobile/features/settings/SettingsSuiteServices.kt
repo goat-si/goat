@@ -3,6 +3,12 @@ package si.goat.mobile.features.settings
 import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2FileDraft
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryRun
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2SearchHit
 import si.goat.mobile.preview.PREVIEW_AREA_MUTATIONS
 import si.goat.mobile.features.settings.memory.PreviewMemoryUndoHelpers
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskBranchOption
@@ -52,6 +58,9 @@ interface SettingsSuiteService {
     /** RN SettingsEnvironmentsRouteScreen.tsx:239 (`onReconnectEnvironment(environmentId)`). */
     suspend fun reconnectMachine(machineId: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("reconnectMachine"))
+
+    /** True when toggling closed decisions in Decision inbox should immediately query the host. */
+    val autoRefreshDecisionsOnToggle: Boolean get() = false
 
     /** Refresh decision inbox items (RN SettingsDecisionInboxRouteScreen.tsx:131-140, serverEnvironment.decisionItems). */
     suspend fun refreshDecisions(includeClosed: Boolean): M4CResult<SettingsSuiteSnapshot> =
@@ -108,6 +117,13 @@ interface SettingsSuiteService {
     /** Restore a removed memory file unless a conflicting file now exists (RN Goat2Memory.ts:26-33, writeFile). */
     suspend fun undoRemoveMemory(environmentId: String, path: String, content: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryUndoResult>> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("undoRemoveMemory"))
+    suspend fun loadMemoryFiles(environmentId: String): M4CResult<SettingsSuiteSnapshot> = M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadMemoryFiles"))
+    suspend fun readMemoryFile(environmentId: String, path: String): M4CResult<SettingsMemoryV2FileDraft> = M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("readMemoryFile"))
+    suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?): M4CResult<Pair<SettingsSuiteSnapshot, SettingsMemoryV2FileDraft>> = M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("writeMemoryFile"))
+    suspend fun searchMemory(environmentId: String, query: String): M4CResult<List<SettingsMemoryV2SearchHit>> = M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("searchMemory"))
+    suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter): M4CResult<List<SettingsMemoryV2HistoryRun>> = M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadMemoryHistoryRuns"))
+    suspend fun revertMemoryHistoryRun(environmentId: String, runId: String): M4CResult<SettingsSuiteSnapshot> = M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("revertMemoryHistoryRun"))
+    suspend fun updateMemoryConfig(environmentId: String, patch: SettingsMemoryV2ConfigPatch): M4CResult<SettingsSuiteSnapshot> = M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("updateMemoryConfig"))
 
     suspend fun loadEnvironmentDetail(environmentId: String): M4CResult<EnvironmentDetailData?> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadEnvironmentDetail"))
@@ -315,11 +331,12 @@ class UnconfiguredSettingsSuiteService : SettingsSuiteService {
 class PreviewSettingsSuiteService(
     initial: SettingsSuiteSnapshot = SettingsSuiteFixtures.snapshot(),
     private val deletionPollsUntilDeleted: Int? = null,
-) : SettingsSuiteService {
+) : SettingsSuiteService, SettingsBeta16Service {
     private var current = initial
     private var remainingPolls: Int? = null
     private val envDetailPreview = SettingsEnvironmentDetailPreviewStore({ current }, { current = it })
     internal val scheduledTaskPreview = SettingsScheduledTaskPreviewStore({ current }, { current = it })
+    private val beta16Preview = PreviewSettingsBeta16Store()
 
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
         val remaining = remainingPolls
@@ -513,6 +530,24 @@ class PreviewSettingsSuiteService(
         PreviewMemoryUndoHelpers.undoRemove(current, environmentId, path, content).also {
             if (it is M4CResult.Success) current = it.value.first
         }
+    override suspend fun loadMemoryFiles(environmentId: String) = M4CResult.Success(current)
+    override suspend fun readMemoryFile(environmentId: String, path: String): M4CResult<SettingsMemoryV2FileDraft> {
+        val text = current.memory.firstOrNull { it.path == path || it.id == path }?.text.orEmpty()
+        return M4CResult.Success(SettingsMemoryV2FileDraft(environmentId, path, text, text, "preview-rev-1"))
+    }
+    override suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?): M4CResult<Pair<SettingsSuiteSnapshot, SettingsMemoryV2FileDraft>> {
+        current = current.copy(memory = current.memory.map { if (it.path == path || it.id == path) it.copy(text = content) else it })
+        return M4CResult.Success(current to SettingsMemoryV2FileDraft(environmentId, path, content, content, "preview-rev-2"))
+    }
+    override suspend fun searchMemory(environmentId: String, query: String) =
+        M4CResult.Success(current.memory.filter { it.text.contains(query, true) || it.path.contains(query, true) }.map { SettingsMemoryV2SearchHit(it.path.ifBlank { it.id }, 1, it.text) })
+    override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter) = M4CResult.Success(emptyList<SettingsMemoryV2HistoryRun>())
+    override suspend fun revertMemoryHistoryRun(environmentId: String, runId: String) = M4CResult.Success(current)
+    override suspend fun updateMemoryConfig(environmentId: String, patch: SettingsMemoryV2ConfigPatch): M4CResult<SettingsSuiteSnapshot> {
+        val nextCfg = (current.memoryConfigByEnvironment[environmentId] ?: SettingsMemoryV2Config()).applyPatch(patch)
+        current = current.copy(memoryConfigByEnvironment = current.memoryConfigByEnvironment + (environmentId to nextCfg))
+        return M4CResult.Success(current)
+    }
     override suspend fun loadEnvironmentDetail(environmentId: String): M4CResult<EnvironmentDetailData?> =
         envDetailPreview.load(environmentId)
 
@@ -615,138 +650,27 @@ class PreviewSettingsSuiteService(
     private var previewComputerUseStopped = false
     private var previewBotNotesRevision = "rev-1"
 
-    override suspend fun listWebhookDeliveries(
-        environmentId: String,
-        scheduledTaskId: String,
-        deliveryId: String?,
-    ): M4CResult<List<WebhookDeliveryRecord>> {
-        val all = listOf(
-            WebhookDeliveryRecord(
-                deliveryId = deliveryId ?: "whdel-1",
-                status = "delivered",
-                receivedAt = "2026-12-20T00:00:00Z",
-            ),
-        )
-        return M4CResult.Success(all)
-    }
-
-    override suspend fun replayWebhookDelivery(
-        environmentId: String,
-        scheduledTaskId: String,
-        deliveryId: String,
-    ): M4CResult<String> = M4CResult.Success("replayed-$deliveryId")
-
-    override suspend fun testWebhookTask(
-        environmentId: String,
-        scheduledTaskId: String,
-        body: String?,
-    ): M4CResult<String> = M4CResult.Success("test-$scheduledTaskId")
-
-    override suspend fun listAppEventCatalog(environmentId: String): M4CResult<List<AppEventCatalogEntry>> =
-        M4CResult.Success(
-            listOf(
-                AppEventCatalogEntry(id = "github.push", label = "GitHub Push", description = "Branch push events"),
-                AppEventCatalogEntry(id = "ci.failed", label = "CI Failed", description = "Workflow failure events"),
-            ),
-        )
-
-    override suspend fun listAppEventAttempts(
-        environmentId: String,
-        scheduledTaskId: String,
-    ): M4CResult<List<AppEventAttemptRecord>> =
-        M4CResult.Success(
-            listOf(AppEventAttemptRecord(attemptId = "att-1", matched = true, status = "matched")),
-        )
-
-    override suspend fun testAppEventTask(
-        environmentId: String,
-        scheduledTaskId: String,
-        text: String?,
-    ): M4CResult<AppEventAttemptRecord> =
-        M4CResult.Success(AppEventAttemptRecord(attemptId = "att-test-1", matched = true, status = "tested"))
-
-    override suspend fun listComputerUseApps(
-        environmentId: String,
-        threadId: String,
-    ): M4CResult<ComputerUseAppsResult> =
-        M4CResult.Success(
-            ComputerUseAppsResult(
-                threadId = threadId,
-                apps = previewComputerUseApps[threadId].orEmpty().map { ComputerUseAppRecord(app = it) },
-            ),
-        )
-
-    override suspend fun computerUsePermissions(environmentId: String): M4CResult<ComputerUsePermissionsResult> =
-        M4CResult.Success(
-            ComputerUsePermissionsResult(
-                platform = "macos",
-                state = "granted",
-                accessibility = "granted",
-                screenRecording = "granted",
-                nextStep = null,
-                checkedAt = 1_765_065_600_000L,
-            ),
-        )
-
-    override suspend fun stopComputerUse(
-        environmentId: String,
-        reason: String?,
-    ): M4CResult<ComputerUseControlStateResult> {
-        previewComputerUseStopped = true
-        return M4CResult.Success(ComputerUseControlStateResult(emergencyStopped = true, reason = reason))
-    }
-
-    override suspend fun resumeComputerUse(environmentId: String): M4CResult<ComputerUseControlStateResult> {
-        previewComputerUseStopped = false
-        return M4CResult.Success(ComputerUseControlStateResult(emergencyStopped = false))
-    }
-
-    override suspend fun revokeComputerUseApp(
-        environmentId: String,
-        threadId: String,
-        app: String,
-    ): M4CResult<ComputerUseAppsResult> {
-        val list = previewComputerUseApps.getOrPut(threadId) { mutableListOf() }
-        list.removeAll { it.equals(app, ignoreCase = true) }
-        return M4CResult.Success(
-            ComputerUseAppsResult(threadId = threadId, apps = list.map { ComputerUseAppRecord(app = it) }),
-        )
-    }
-
-    override suspend fun rescanGlobalSkills(
-        environmentId: String,
-        threadId: String?,
-        cwd: String?,
-        includeBuiltIn: Boolean?,
-    ): M4CResult<GlobalSkillsInventoryResult> =
-        M4CResult.Success(
-            GlobalSkillsInventoryResult(
-                skills = listOf(GlobalSkillEntry(name = "goat2", description = "GOAT 2 development skill", builtIn = true)),
-            ),
-        )
-
-    override suspend fun writeBotNotes(
-        environmentId: String,
-        botId: String,
-        text: String,
-        expectedRevision: String?,
-    ): M4CResult<BotNotesWriteResult> {
-        previewBotNotesRevision = "rev-${previewBotNotesRevision.hashCode().toUInt().toString(16)}"
-        return M4CResult.Success(
-            BotNotesWriteResult(
-                revision = previewBotNotesRevision,
-                noteCount = text.lines().count { it.isNotBlank() },
-                truncated = false,
-            ),
-        )
-    }
-
-    override suspend fun readAppearance(environmentId: String): M4CResult<AppearanceSettingsResult> =
-        M4CResult.Success(
-            AppearanceSettingsResult(
-                theme = current.appearance.palette.name.lowercase(),
-                colorScheme = current.appearance.colorScheme.name.lowercase(),
-                raw = org.json.JSONObject(),
-            ),
-        )
+    override suspend fun listWebhookDeliveries(environmentId: String, scheduledTaskId: String, deliveryId: String?) = M4CResult.Success(listOf(WebhookDeliveryRecord(deliveryId ?: "whdel-1", "delivered", "2026-12-20T00:00:00Z")))
+    override suspend fun replayWebhookDelivery(environmentId: String, scheduledTaskId: String, deliveryId: String) = M4CResult.Success("replayed-$deliveryId")
+    override suspend fun testWebhookTask(environmentId: String, scheduledTaskId: String, body: String?) = M4CResult.Success("test-$scheduledTaskId")
+    override suspend fun listAppEventCatalog(environmentId: String) = M4CResult.Success(listOf(AppEventCatalogEntry("github.push", "GitHub Push", "Branch push events"), AppEventCatalogEntry("ci.failed", "CI Failed", "Workflow failure events")))
+    override suspend fun listAppEventAttempts(environmentId: String, scheduledTaskId: String) = M4CResult.Success(listOf(AppEventAttemptRecord("att-1", true, "matched")))
+    override suspend fun testAppEventTask(environmentId: String, scheduledTaskId: String, text: String?) = M4CResult.Success(AppEventAttemptRecord("att-test-1", true, "tested"))
+    override suspend fun listComputerUseApps(environmentId: String, threadId: String) = M4CResult.Success(ComputerUseAppsResult(threadId, previewComputerUseApps[threadId].orEmpty().map { ComputerUseAppRecord(it) }))
+    override suspend fun computerUsePermissions(environmentId: String) = M4CResult.Success(ComputerUsePermissionsResult("macos", "granted", "granted", "granted", null, 1_765_065_600_000L))
+    override suspend fun stopComputerUse(environmentId: String, reason: String?): M4CResult<ComputerUseControlStateResult> { previewComputerUseStopped = true; return M4CResult.Success(ComputerUseControlStateResult(true, reason)) }
+    override suspend fun resumeComputerUse(environmentId: String): M4CResult<ComputerUseControlStateResult> { previewComputerUseStopped = false; return M4CResult.Success(ComputerUseControlStateResult(false)) }
+    override suspend fun revokeComputerUseApp(environmentId: String, threadId: String, app: String): M4CResult<ComputerUseAppsResult> { val list = previewComputerUseApps.getOrPut(threadId) { mutableListOf() }; list.removeAll { it.equals(app, ignoreCase = true) }; return M4CResult.Success(ComputerUseAppsResult(threadId, list.map { ComputerUseAppRecord(it) })) }
+    override suspend fun rescanGlobalSkills(environmentId: String, threadId: String?, cwd: String?, includeBuiltIn: Boolean?) = M4CResult.Success(GlobalSkillsInventoryResult(listOf(GlobalSkillEntry("goat2", "GOAT 2 development skill", builtIn = true))))
+    override suspend fun writeBotNotes(environmentId: String, botId: String, text: String, expectedRevision: String?): M4CResult<BotNotesWriteResult> { previewBotNotesRevision = "rev-${previewBotNotesRevision.hashCode().toUInt().toString(16)}"; return M4CResult.Success(BotNotesWriteResult(previewBotNotesRevision, text.lines().count { it.isNotBlank() }, false)) }
+    override suspend fun readAppearance(environmentId: String) = M4CResult.Success(AppearanceSettingsResult(current.appearance.palette.name.lowercase(), current.appearance.colorScheme.name.lowercase(), org.json.JSONObject()))
+    override suspend fun fetchLiveVoiceByokProviders(environmentId: String) = M4CResult.Success(beta16Preview.fetchByok(environmentId))
+    override suspend fun saveLiveVoiceByokProviderKey(environmentId: String, provider: si.goat.mobile.features.settings.pages.LiveVoiceByokProvider, apiKey: String) = beta16Preview.saveByokKey(environmentId, provider, apiKey)
+    override suspend fun removeLiveVoiceByokProviderKey(environmentId: String, provider: si.goat.mobile.features.settings.pages.LiveVoiceByokProvider) = beta16Preview.removeByokKey(environmentId, provider)
+    override suspend fun updateLiveVoiceByokSettings(environmentId: String, settings: si.goat.mobile.features.settings.pages.LiveVoiceSettings) = beta16Preview.updateByokSettings(environmentId, settings)
+    override suspend fun fetchLiveVoiceByokProviderVoices(environmentId: String, provider: si.goat.mobile.features.settings.pages.LiveVoiceByokProvider) = M4CResult.Success(beta16Preview.fetchVoices(environmentId, provider))
+    override suspend fun loadServerControls(environmentId: String) = M4CResult.Success(beta16Preview.loadServerControls(environmentId, current.server))
+    override suspend fun loadComputerUseReadiness(environmentId: String) = M4CResult.Success(si.goat.mobile.features.settings.pages.ServerControlsComputerUseReadiness("Computer Use is ready on this computer.", emergencyStopped = previewComputerUseStopped))
+    override suspend fun updateServerControls(environmentId: String, patch: si.goat.mobile.features.settings.pages.ServerControlsPatch): M4CResult<SettingsServerControls> { val next = beta16Preview.updateServerControls(environmentId, current.server, patch); current = current.copy(server = next); return M4CResult.Success(next) }
+    override suspend fun loadGlobalAndBuiltInSkills(environmentId: String) = M4CResult.Success(beta16Preview.loadSkills(environmentId))
 }

@@ -112,4 +112,48 @@
     <string name="thread_remote_report_failed">실패</string>
     <string name="thread_remote_report_fallback">보고</string>
     <string name="thread_remote_report_observed_by_goat">GOAT가 확인함</string>
+    <string name="thread_delivery_open_thread">스레드 열기</string>
+    <string name="thread_board_wake_title">보드 업데이트</string>
+    <string name="thread_board_wake_open_board">보드 열기</string>
+    <string name="thread_pr_watch_pr_ref">PR #%1$d</string>
+    <string name="thread_pr_watch_open_pr_a11y">풀 리퀘스트 #%1$d 열기</string>
+    <string name="thread_pr_watch_open_link_a11y">링크 열기</string>
+    <string name="thread_pr_watch_earlier">이전 항목</string>
+    <string name="thread_pr_watch_status_merged">병합됨</string>
+    <string name="thread_pr_watch_status_closed">닫힘</string>
+    <string name="thread_pr_watch_status_stopped">GOAT 감시 중단</string>
+    <string name="thread_pr_watch_status_checks_failed">검사 실패</string>
+    <string name="thread_pr_watch_status_conflict">충돌 발생</string>
+    <string name="thread_pr_watch_status_queue_removed">병합 대기열에서 제외됨</string>
+    <string name="thread_pr_watch_status_rebase">리베이스 필요</string>
+    <string name="thread_pr_watch_status_approval">승인 대기 중</string>
+    <string name="thread_pr_watch_status_comment">새 댓글</string>
+    <string name="thread_pr_watch_status_checks_passed">검사 통과</string>
+    <string name="thread_pr_watch_status_no_checks">검사 없음</string>
+    <string name="thread_pr_watch_status_other">PR 업데이트</string>
+    <string name="thread_pr_watch_conflicts_with">%1$s 브랜치와 충돌</string>
+    <string name="thread_pr_watch_rebase_onto">%1$s 기준 리베이스 필요</string>
+    <string name="thread_pr_watch_queue_removed_detail">병합 대기열에서 제외되었어요</string>
+    <string name="thread_pr_watch_no_checks_detail">보고된 검사가 없어요</string>
+    <plurals name="thread_pr_watch_updates_count">
+        <item quantity="other">PR 업데이트 %1$d건</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_passed">
+        <item quantity="other">검사 %1$d개 모두 통과</item>
+    </plurals>
+    <plurals name="thread_pr_watch_required_checks_passed">
+        <item quantity="other">필수 검사 %1$d개 모두 통과</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_failed">
+        <item quantity="other">검사 %1$d개 실패</item>
+    </plurals>
+    <plurals name="thread_pr_watch_new_comments">
+        <item quantity="other">새 댓글 %1$d개</item>
+    </plurals>
+    <plurals name="thread_pr_watch_approvals">
+        <item quantity="other">승인 대기 중인 워크플로 %1$d건</item>
+    </plurals>
+    <plurals name="thread_pr_watch_no_checks_after">
+        <item quantity="other">%1$d분 동안 보고된 검사 없음</item>
+    </plurals>
 </resources>

@@ -34,6 +34,13 @@ interface GoatBotFullService {
 
     suspend fun answerQuestion(messageId: String, optionIndex: Int): M4CResult<GoatBotFullSnapshot>
 
+    /** Submits a freeform custom answer to an open bot question (`S1-03`, `GoatBotMessageParts.tsx:473`). */
+    suspend fun answerQuestionFreeform(messageId: String, text: String): M4CResult<GoatBotFullSnapshot> =
+        sendMessage(text)
+
+    /** Persists the user's visit/read cursor for the active bot conversation (`S1-02`). */
+    suspend fun markVisited(threadId: String, visitedAtMillis: Long) {}
+
     suspend fun setRoutineEnabled(routineId: String, enabled: Boolean): M4CResult<GoatBotFullSnapshot>
 
     suspend fun runRoutineNow(routineId: String): M4CResult<GoatBotFullSnapshot>
@@ -431,6 +438,22 @@ open class PreviewGoatBotFullService(
         }
         current = current.copy(entries = current.entries.map { entry ->
             if (entry is GoatBotEntry.Bot && entry.id == messageId) entry.copy(answerIndex = optionIndex) else entry
+        })
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun answerQuestionFreeform(messageId: String, text: String): M4CResult<GoatBotFullSnapshot> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Answer text is required."))
+        }
+        val question = current.entries.filterIsInstance<GoatBotEntry.Bot>().firstOrNull { it.id == messageId }
+            ?: return M4CResult.Failure(M4CServiceError.NotFound("Question"))
+        if (!question.isQuestionOpen) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Question is already answered."))
+        }
+        current = current.copy(entries = current.entries.map { entry ->
+            if (entry is GoatBotEntry.Bot && entry.id == messageId) entry.copy(answeredText = trimmed) else entry
         })
         return M4CResult.Success(current)
     }

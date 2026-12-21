@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -13,8 +14,12 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.core.storage.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
+import si.goat.mobile.core.transport.FleetPreferences
+import si.goat.mobile.features.liveview.overlay.wave11fDictationTranscriber
+import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.genui.card.genUiWorkspaceRelativePathOrNull
 import si.goat.mobile.features.richcontent.markdown.fileRoutePathSegments
@@ -51,9 +56,22 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
     register(GoatRouteName.GoatBot) { route ->
         val bot = route as GoatRoute.GoatBot
         val navigator = LocalGoatNavigator.current
+        val appContext = LocalContext.current.applicationContext
+        remember(appContext) {
+            GoatBotVisitStore.attachStore(
+                FleetPreferences(appContext.getSharedPreferences("goat2_bot_visits", Context.MODE_PRIVATE)),
+            )
+            true
+        }
         val viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId)
         val snapshot = viewModel.uiState.collectAsStateWithLifecycle().value.snapshot
         val environmentId = snapshot?.environmentId
+        val liveVoiceController = rememberGoatBotLiveVoiceController(
+            coreClient = coreClient,
+            environmentId = environmentId,
+            threadId = snapshot?.activeThreadId,
+            botId = snapshot?.botId,
+        )
         val canOpenSettingsGoatBot = navigator.canOpen(GoatRouteName.SettingsGoatBot)
         val editTarget = GoatBotHomeTargets.editBotRoute(snapshot, canOpenSettingsGoatBot)
             ?.let { GoatBotHomeActionTarget.OpenSettingsGoatBot(it) }
@@ -113,6 +131,13 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             onEditBot = editTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
             onCustomize = customizeTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
             onPairComputer = pairTarget?.let { target -> { openGoatBotHomeTarget(navigator, target) } },
+            onManageComputers = if (navigator.canOpen(GoatRouteName.SettingsEnvironments)) {
+                {
+                    GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironments)?.let { page ->
+                        navigator.push(page)
+                    }
+                }
+            } else null,
             canOpenThread = { envId, threadId ->
                 GoatBotHomeTargets.threadRoute(envId, threadId, navigator::canDraw) != null
             },
@@ -123,6 +148,11 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             },
             useAmbientNavigator = true,
             richContentScope = richScope,
+            voiceTranscriber = remember(coreClient) {
+                wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
+            },
+            liveVoiceController = liveVoiceController,
+            presenceClient = coreClient as? ClientPresenceClient,
         )
     }
 }
@@ -142,7 +172,8 @@ fun openGoatBotHomeTarget(navigator: GoatNavigator, target: GoatBotHomeActionTar
         if (!navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) false else navigator.push(target.route)
     }
     is GoatBotHomeActionTarget.OpenThread -> {
-        if (!navigator.canDraw(target.route)) false else navigator.selectDetail(target.route)
+        // Push over the originating Bot Chat so < Back and system Back return to the Bot Chat cleanly.
+        if (!navigator.canDraw(target.route)) false else navigator.push(target.route)
     }
     GoatBotHomeActionTarget.DraftNewRoutine -> false
 }

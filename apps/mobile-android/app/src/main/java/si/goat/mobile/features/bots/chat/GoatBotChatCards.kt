@@ -1,39 +1,112 @@
 package si.goat.mobile.features.bots.chat
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
+/** Round lettered choice badge matching RN `GoatBotChoiceBadge` (`GoatBotMessageParts.tsx:444-466`). */
+@Composable
+private fun GoatBotChoiceBadge(
+    letter: String,
+    chosen: Boolean = false,
+) {
+    val colors = GoatTheme.colors
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .then(
+                if (chosen) {
+                    Modifier.background(colors.primary)
+                } else {
+                    Modifier.border(GoatTokens.BorderWidth, colors.foregroundMuted, CircleShape)
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = letter,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = if (chosen) colors.onPrimary else colors.foregroundMuted,
+        )
+    }
+}
+
+/**
+ * Interactive bot question card matching RN `GoatBotQuestionCard` (`GoatBotMessageParts.tsx:473-562`):
+ * - Lettered choice rows (`A`, `B`, ...) with `48dp` touch targets
+ * - Interactive `"Something else"` row revealing inline freeform answer submission (and optional
+ *   composer handoff via [onSomethingElse])
+ * - Answered state preserving the chosen badge & text (or custom freeform answer) cleanly
+ */
 @Composable
 internal fun GoatBotQuestionCard(
     entry: GoatBotEntry.Bot,
     canAnswer: Boolean,
     onAnswer: (Int) -> Unit,
+    onAnswerFreeform: ((String) -> Unit)? = null,
+    onSomethingElse: (() -> Unit)? = null,
+    isSending: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val answerIndex = entry.answerIndex
     val picked = answerIndex?.let { index -> entry.options.getOrNull(index) }
-    val open = picked == null
+    val customAnswered = entry.answeredText?.takeIf { it.isNotBlank() }
+    val open = picked == null && customAnswered == null
+    var freeformOpen by remember(entry.id) { mutableStateOf(false) }
+    var freeformText by remember(entry.id) { mutableStateOf("") }
+    // Clear and close the freeform draft only after the answer actually lands (never on RPC error).
+    LaunchedEffect(open) {
+        if (!open) {
+            freeformText = ""
+            freeformOpen = false
+        }
+    }
+
     GoatBotInsetCard(
         modifier = if (open) {
             Modifier.semantics { contentDescription = GoatBotQuestionCopy.CHOICES }
@@ -42,43 +115,170 @@ internal fun GoatBotQuestionCard(
         },
     ) {
         if (answerIndex != null && picked != null) {
-            Text(
-                text = GoatBotQuestionCopy.answeredLabel(answerIndex, picked, sending = false),
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.foreground,
-            )
-        } else {
-            entry.options.forEachIndexed { index, option ->
-                TextButton(
-                    onClick = { onAnswer(index) },
-                    enabled = canAnswer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = GoatTokens.MinTouchTarget),
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = colors.foreground,
-                        disabledContentColor = colors.foregroundMuted,
-                    ),
-                ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = GoatBotQuestionCopy.answeredLabel(answerIndex, picked, sending = isSending)
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GoatBotChoiceBadge(letter = GoatBotQuestionCopy.choiceLetter(answerIndex), chosen = true)
+                Text(
+                    text = picked,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.foreground,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isSending) {
                     Text(
-                        text = GoatBotQuestionCopy.choiceLabel(index, option),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Start,
+                        text = GoatBotQuestionCopy.SENDING,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
                     )
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        } else if (customAnswered != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "You answered: $customAnswered"
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GoatBotChoiceBadge(letter = GoatBotQuestionCopy.choiceLetter(entry.options.size), chosen = true)
+                Text(
+                    text = customAnswered,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.foreground,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            entry.options.forEachIndexed { index, option ->
+                val letter = GoatBotQuestionCopy.choiceLetter(index)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .clip(RoundedCornerShape(12.dp))
+                        .alpha(if (canAnswer) 1f else 0.5f)
+                        .clickable(enabled = canAnswer, role = Role.Button) { onAnswer(index) }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = GoatBotQuestionCopy.choiceLabel(index, option)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    GoatBotChoiceBadge(letter = letter)
+                    Text(
+                        text = option,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.foreground,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            val otherLetter = GoatBotQuestionCopy.choiceLetter(entry.options.size)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .clip(RoundedCornerShape(12.dp))
+                    .alpha(if (canAnswer) 1f else 0.5f)
+                    .clickable(enabled = canAnswer, role = Role.Button) {
+                        if (onAnswerFreeform != null) {
+                            freeformOpen = !freeformOpen
+                        } else {
+                            onSomethingElse?.invoke()
+                        }
+                    }
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "${GoatBotQuestionCopy.SOMETHING_ELSE}. ${GoatBotQuestionCopy.SOMETHING_ELSE_HINT}"
+                    }
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GoatBotChoiceBadge(letter = otherLetter, chosen = freeformOpen)
                 Text(
                     text = GoatBotQuestionCopy.SOMETHING_ELSE,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.foreground,
-                )
-                Text(
-                    text = GoatBotQuestionCopy.SOMETHING_ELSE_HINT,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = colors.foregroundMuted,
+                    modifier = Modifier.weight(1f),
                 )
+            }
+            if (freeformOpen && onAnswerFreeform != null) {
+                val canSubmitCustom = canAnswer && !isSending && freeformText.trim().isNotEmpty()
+                val submitCustom: () -> Unit = {
+                    val trimmed = freeformText.trim()
+                    if (canAnswer && !isSending && trimmed.isNotEmpty()) {
+                        onAnswerFreeform(trimmed)
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // INV-03: Flat tonal inner well without nested pill/field border inside bordered GoatBotInsetCard.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = GoatTokens.MinTouchTarget)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.card)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (freeformText.isEmpty()) {
+                            Text(
+                                text = GoatBotQuestionCopy.SOMETHING_ELSE_HINT,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundMuted,
+                            )
+                        }
+                        BasicTextField(
+                            value = freeformText,
+                            onValueChange = { freeformText = it },
+                            enabled = canAnswer && !isSending,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
+                            cursorBrush = SolidColor(colors.foreground),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { submitCustom() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "Custom answer" },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = submitCustom,
+                            enabled = canSubmitCustom,
+                            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = colors.foreground,
+                                disabledContentColor = colors.foregroundMuted,
+                            ),
+                        ) {
+                            Text(
+                                text = if (isSending) GoatBotQuestionCopy.SENDING else "Send answer",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

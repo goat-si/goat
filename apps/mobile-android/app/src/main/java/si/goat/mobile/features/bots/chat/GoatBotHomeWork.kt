@@ -77,7 +77,7 @@ internal fun GoatBotHomeWorkSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "Work",
+            text = stringResource(R.string.bot_home_work_heading),
             style = MaterialTheme.typography.titleMedium,
             color = colors.foreground,
             modifier = Modifier.semantics { heading() },
@@ -131,7 +131,7 @@ internal fun GoatBotHomeWorkSection(
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
-                            text = "$botName is waiting for your answer in the chat. Open the chat",
+                            text = stringResource(R.string.bot_home_waiting_in_chat, botName),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foreground,
                         )
@@ -141,14 +141,14 @@ internal fun GoatBotHomeWorkSection(
                 if (snapshot?.workErrorMessage != null) {
                     if (snapshot.workAccessDenied) {
                         Text(
-                            text = "This device can't read $botName's work.",
+                            text = stringResource(R.string.bot_home_work_access_denied, botName),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Couldn't load $botName's tasks.",
+                                text = stringResource(R.string.bot_home_work_load_failed, botName),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.danger,
                             )
@@ -175,13 +175,13 @@ internal fun GoatBotHomeWorkSection(
                         if (snapshot?.workErrorMessage == null) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "No recent tasks",
+                                    text = stringResource(R.string.bot_home_no_recent_tasks),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = colors.foreground,
                                 )
                                 Text(
-                                    text = "Ask $botName in chat to start work. Unpinned tasks that finished more than three days ago aren't listed here.",
+                                    text = stringResource(R.string.bot_home_no_recent_tasks_detail, botName),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.foregroundMuted,
                                 )
@@ -193,11 +193,22 @@ internal fun GoatBotHomeWorkSection(
                             if (index > 0) {
                                 HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                             }
+                            val workExpanded = task.taskId in state.expandedWorkTaskIds
                             GoatBotWorkTaskRow(
                                 task = task,
                                 openable = workEnabled,
+                                workExpanded = workExpanded,
+                                onToggleWork = { viewModel.toggleWorkTaskExpanded(task.taskId) },
                                 onClick = { viewModel.openTaskPeek(task.taskId) },
                             )
+                            if (workExpanded) {
+                                GoatBotTaskChildWorkDetails(
+                                    task = task,
+                                    openable = workEnabled,
+                                    canOpenThread = canOpenThread,
+                                    onOpenThread = onOpenThread,
+                                )
+                            }
                         }
                         if (partition.hasHiddenFinished) {
                             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -209,11 +220,20 @@ internal fun GoatBotHomeWorkSection(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = if (state.showAllFinishedTasks) stringResource(R.string.bot_roster_show_less) else "Show more",
+                                    text = if (state.showAllFinishedTasks) stringResource(R.string.bot_roster_show_less) else stringResource(R.string.bot_home_show_more),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.foreground,
                                 )
                             }
+                        }
+                        if (partition.snoozed.isNotEmpty()) {
+                            GoatBotSnoozedTasksSection(
+                                snoozed = partition.snoozed,
+                                expanded = state.showSnoozedTasks,
+                                openable = workEnabled,
+                                onToggle = viewModel::toggleShowSnoozedTasks,
+                                onOpenTask = { id -> viewModel.openTaskPeek(id) },
+                            )
                         }
                     }
                 }
@@ -233,7 +253,7 @@ private fun GoatBotFollowedThreadsBlock(
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "Followed threads",
+            text = stringResource(R.string.bot_home_followed_threads),
             style = MaterialTheme.typography.labelMedium,
             color = colors.foregroundMuted,
             modifier = Modifier.semantics { heading() },
@@ -242,7 +262,7 @@ private fun GoatBotFollowedThreadsBlock(
             if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
             val key = "${row.environmentId}:${row.threadId}"
             val stopping = key in stoppingKeys
-            val label = row.title?.takeIf { it.isNotBlank() } ?: "Open followed thread"
+            val label = row.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.bot_home_open_followed_thread)
             val openable = onOpenThread != null && canOpenThread(row.environmentId, row.threadId)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (openable) {
@@ -293,7 +313,7 @@ private fun GoatBotFollowedThreadsBlock(
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
                         Text(
-                            text = if (stopping) stringResource(R.string.w11f_remote_stopping_ellipsis) else "Stop following",
+                            text = if (stopping) stringResource(R.string.w11f_remote_stopping_ellipsis) else stringResource(R.string.bot_home_stop_following),
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.foreground,
                         )
@@ -334,11 +354,12 @@ private fun GoatBotTaskSearchBlock(
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (search.query.isEmpty()) {
                     Text(
-                        text = "Search tasks",
+                        text = stringResource(R.string.bot_home_search_tasks),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
                 }
+                val searchA11y = stringResource(R.string.bot_home_search_tasks_a11y, botName)
                 BasicTextField(
                     value = search.query,
                     onValueChange = onQueryChange,
@@ -348,7 +369,7 @@ private fun GoatBotTaskSearchBlock(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = "Search $botName's tasks" },
+                        .semantics { contentDescription = searchA11y },
                 )
             }
             if (search.query.isNotEmpty()) {
@@ -377,7 +398,7 @@ private fun GoatBotTaskSearchBlock(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    text = "Couldn't search tasks. Try again",
+                    text = stringResource(R.string.bot_home_search_tasks_failed),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.danger,
                 )
@@ -423,21 +444,24 @@ private fun GoatBotTaskSearchBlock(
 private fun GoatBotWorkTaskRow(
     task: GoatBotWorkTask,
     openable: Boolean,
+    workExpanded: Boolean = false,
+    onToggleWork: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
     val label = GoatBotHomeWorkLogic.taskAccessibilityLabel(task)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .alpha(if (openable) 1f else 0.6f)
-            .clickable(enabled = openable, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label }
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .alpha(if (openable) 1f else 0.6f)
+                .clickable(enabled = openable, role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = label }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
         when (task.section) {
             GoatBotWorkSection.RUNNING -> Box(
                 modifier = Modifier
@@ -510,10 +534,11 @@ private fun GoatBotWorkTaskRow(
                             .background(colors.attention),
                     )
                 }
+                val unreadWord = stringResource(R.string.bot_home_task_unread)
                 val meta = buildList {
                     add(task.statusLabel)
                     if (task.lastActivityLabel.isNotBlank()) add(task.lastActivityLabel)
-                    if (task.unread) add("Unread")
+                    if (task.unread) add(unreadWord)
                 }.joinToString(" · ")
                 Text(
                     text = meta,
@@ -538,6 +563,26 @@ private fun GoatBotWorkTaskRow(
                     )
                 }
             }
+        }
+        if (onToggleWork != null && (task.threads.isNotEmpty() || task.activityPreview.isNotEmpty())) {
+            TextButton(
+                onClick = onToggleWork,
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+            ) {
+                Text(
+                    text = if (workExpanded) "Hide work" else "Show work",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.foregroundMuted,
+                )
+            }
+        }
+    }
+        if (!task.summary.isNullOrBlank()) {
+            GoatBotTaskSummaryFold(
+                workKey = task.taskId,
+                summary = task.summary,
+                modifier = Modifier.padding(start = 26.dp, bottom = 4.dp),
+            )
         }
     }
 }

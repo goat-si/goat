@@ -1,6 +1,7 @@
 package si.goat.mobile.features.richcontent.mermaid
 
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -18,12 +19,8 @@ internal class MermaidLayoutStats(
  */
 object MermaidLayoutEngine {
     private const val CANVAS_PAD = 24f
-    private const val CHAR_WIDTH_ESTIMATE = 7.6f
-    private const val NODE_MIN_W = 86f
-    private const val NODE_MAX_W = 240f
+    private const val NODE_MIN_W = 88f
     private const val NODE_H = 42f
-    private const val DIAMOND_H = 68f
-    private const val CIRCLE_MIN_SIZE = 54f
     private const val LAYER_GAP = 64f
     private const val SIBLING_GAP = 28f
 
@@ -44,7 +41,7 @@ object MermaidLayoutEngine {
     ): MermaidLayout.GraphLayout {
         val nodes = diagram.nodes.take(MAX_MERMAID_NODES)
         val edges = diagram.edges.take(MAX_MERMAID_EDGES)
-        if (nodes.isEmpty()) {
+        if (nodes.isEmpty() && diagram.subgraphs.isEmpty()) {
             stats?.layers = 0
             return MermaidLayout.GraphLayout(
                 width = 200f,
@@ -53,6 +50,10 @@ object MermaidLayoutEngine {
                 nodes = emptyList(),
                 edges = emptyList(),
             )
+        }
+
+        if (diagram.subgraphs.isNotEmpty()) {
+            return MermaidSubgraphLayout.layoutCompoundGraph(diagram, nodes, edges, stats)
         }
 
         val ranks = computeRanks(nodes, edges, stats)
@@ -73,10 +74,14 @@ object MermaidLayoutEngine {
         val grouped = reduceLayerCrossings(rawGrouped, edges, stats)
         stats?.layers = grouped.size
 
-        val nodeSizes = nodes.associate { it.id to measureNode(it) }
+        val measuredById = nodes.associate { it.id to MermaidTextMeasure.measureNode(it) }
         val isHorizontal = diagram.direction.isHorizontal
         val maxEdgeLabelW = edges.mapNotNull { it.label?.takeIf(String::isNotBlank) }
-            .maxOfOrNull { estimateTextWidth(it, 6.8f) } ?: 0f
+            .maxOfOrNull { lbl ->
+                lbl.split('\n').maxOfOrNull {
+                    MermaidTextMeasure.estimateTextWidth(it, MermaidTextMeasure.EDGE_LABEL_FONT_SIZE)
+                } ?: 0f
+            } ?: 0f
         val layerGap = if (maxEdgeLabelW > 0f) {
             max(LAYER_GAP, maxEdgeLabelW + 32f).coerceAtMost(128f)
         } else {
@@ -84,19 +89,14 @@ object MermaidLayoutEngine {
         }
 
         val positionedById = LinkedHashMap<String, PositionedNode>(nodes.size)
-        val totalWidth: Float
-        val totalHeight: Float
 
         if (isHorizontal) {
-            val layerWidths = grouped.map { layer -> layer.maxOf { nodeSizes.getValue(it.id).first } }
+            val layerWidths = grouped.map { layer -> layer.maxOf { measuredById.getValue(it.id).width } }
             val layerHeights = grouped.map { layer ->
-                layer.sumOf { nodeSizes.getValue(it.id).second.toDouble() }.toFloat() +
+                layer.sumOf { measuredById.getValue(it.id).height.toDouble() }.toFloat() +
                     SIBLING_GAP * max(0, layer.size - 1)
             }
             val contentH = layerHeights.maxOrNull() ?: NODE_H
-            val contentW = layerWidths.sum() + layerGap * max(0, grouped.size - 1)
-            totalWidth = contentW + CANVAS_PAD * 2f
-            totalHeight = contentH + CANVAS_PAD * 2f
 
             var cursorX = CANVAS_PAD
             for (layerIdx in grouped.indices) {
@@ -105,26 +105,24 @@ object MermaidLayoutEngine {
                 val colH = layerHeights[layerIdx]
                 var cursorY = CANVAS_PAD + (contentH - colH) / 2f
                 for (node in layer) {
-                    val (w, h) = nodeSizes.getValue(node.id)
-                    val left = cursorX + (colW - w) / 2f
+                    val m = measuredById.getValue(node.id)
+                    val left = cursorX + (colW - m.width) / 2f
                     positionedById[node.id] = PositionedNode(
                         node = node,
-                        rect = MermaidRect(left, cursorY, left + w, cursorY + h),
+                        rect = MermaidRect(left, cursorY, left + m.width, cursorY + m.height),
+                        wrappedLines = m.wrappedLines,
                     )
-                    cursorY += h + SIBLING_GAP
+                    cursorY += m.height + SIBLING_GAP
                 }
                 cursorX += colW + layerGap
             }
         } else {
-            val layerHeights = grouped.map { layer -> layer.maxOf { nodeSizes.getValue(it.id).second } }
+            val layerHeights = grouped.map { layer -> layer.maxOf { measuredById.getValue(it.id).height } }
             val layerWidths = grouped.map { layer ->
-                layer.sumOf { nodeSizes.getValue(it.id).first.toDouble() }.toFloat() +
+                layer.sumOf { measuredById.getValue(it.id).width.toDouble() }.toFloat() +
                     SIBLING_GAP * max(0, layer.size - 1)
             }
             val contentW = layerWidths.maxOrNull() ?: NODE_MIN_W
-            val contentH = layerHeights.sum() + layerGap * max(0, grouped.size - 1)
-            totalWidth = contentW + CANVAS_PAD * 2f
-            totalHeight = contentH + CANVAS_PAD * 2f
 
             var cursorY = CANVAS_PAD
             for (layerIdx in grouped.indices) {
@@ -133,30 +131,49 @@ object MermaidLayoutEngine {
                 val rowW = layerWidths[layerIdx]
                 var cursorX = CANVAS_PAD + (contentW - rowW) / 2f
                 for (node in layer) {
-                    val (w, h) = nodeSizes.getValue(node.id)
-                    val top = cursorY + (rowH - h) / 2f
+                    val m = measuredById.getValue(node.id)
+                    val top = cursorY + (rowH - m.height) / 2f
                     positionedById[node.id] = PositionedNode(
                         node = node,
-                        rect = MermaidRect(cursorX, top, cursorX + w, top + h),
+                        rect = MermaidRect(cursorX, top, cursorX + m.width, top + m.height),
+                        wrappedLines = m.wrappedLines,
                     )
-                    cursorX += w + SIBLING_GAP
+                    cursorX += m.width + SIBLING_GAP
                 }
                 cursorY += rowH + layerGap
             }
         }
 
+        val pairTotals = HashMap<Pair<String, String>, Int>()
+        for (edge in edges) {
+            if (edge.fromId == edge.toId) continue
+            val key = if (edge.fromId <= edge.toId) edge.fromId to edge.toId else edge.toId to edge.fromId
+            pairTotals[key] = (pairTotals[key] ?: 0) + 1
+        }
+        val pairSeen = HashMap<Pair<String, String>, Int>()
+
         val positionedEdges = edges.mapNotNull { edge ->
             val from = positionedById[edge.fromId]?.rect ?: return@mapNotNull null
             val to = positionedById[edge.toId]?.rect ?: return@mapNotNull null
-            routeEdge(edge, from, to, diagram.direction)
+            val key = if (edge.fromId <= edge.toId) edge.fromId to edge.toId else edge.toId to edge.fromId
+            val totalForPair = pairTotals[key] ?: 1
+            val slotIndex = pairSeen[key] ?: 0
+            pairSeen[key] = slotIndex + 1
+            MermaidSubgraphLayout.routeSmartEdge(
+                edge = edge,
+                from = from,
+                to = to,
+                direction = diagram.direction,
+                parallelIndex = slotIndex,
+                parallelCount = totalForPair,
+            )
         }
 
-        return MermaidLayout.GraphLayout(
-            width = max(totalWidth, 160f),
-            height = max(totalHeight, 96f),
+        return MermaidSubgraphLayout.normalizeBounds(
             direction = diagram.direction,
             nodes = positionedById.values.toList(),
             edges = positionedEdges,
+            subgraphs = emptyList(),
         )
     }
 
@@ -166,7 +183,7 @@ object MermaidLayoutEngine {
      * 2. Any remaining cyclic components are swept by bounded BFS so each node is settled at most
      *    once and total edge relaxations never exceed [MAX_MERMAID_LAYOUT_RELAXATIONS].
      */
-    private fun computeRanks(
+    internal fun computeRanks(
         nodes: List<MermaidNode>,
         edges: List<MermaidEdge>,
         stats: MermaidLayoutStats?,
@@ -253,7 +270,7 @@ object MermaidLayoutEngine {
      * [MAX_MERMAID_LAYOUT_CROSSING_PASSES] passes so crossing reduction always finishes in
      * bounded time.
      */
-    private fun reduceLayerCrossings(
+    internal fun reduceLayerCrossings(
         layers: List<List<MermaidNode>>,
         edges: List<MermaidEdge>,
         stats: MermaidLayoutStats?,
@@ -313,146 +330,229 @@ object MermaidLayoutEngine {
         return mutableLayers
     }
 
-    private fun estimateTextWidth(text: String, narrowCharWidth: Float = CHAR_WIDTH_ESTIMATE): Float {
-        var total = 0f
-        for (ch in text) {
-            total += if (ch.code >= 0x1100) narrowCharWidth * 1.75f else narrowCharWidth
-        }
-        return total
-    }
-
-    private fun measureNode(node: MermaidNode): Pair<Float, Float> {
-        val textW = estimateTextWidth(node.label)
-        return when (node.shape) {
-            MermaidNodeShape.DIAMOND -> {
-                val w = (textW + 64f).coerceIn(112f, NODE_MAX_W + 28f)
-                w to DIAMOND_H
-            }
-            MermaidNodeShape.CIRCLE -> {
-                val size = (textW + 28f).coerceIn(CIRCLE_MIN_SIZE, 108f)
-                size to size
-            }
-            else -> {
-                val w = (textW + 32f).coerceIn(NODE_MIN_W, NODE_MAX_W)
-                w to NODE_H
-            }
-        }
-    }
-
-    private fun routeEdge(
-        edge: MermaidEdge,
-        from: MermaidRect,
-        to: MermaidRect,
-        direction: MermaidFlowDirection,
-    ): PositionedEdge {
-        if (edge.fromId == edge.toId) {
-            val start = MermaidPoint(from.right, from.centerY - 8f)
-            val end = MermaidPoint(from.right, from.centerY + 8f)
-            val control = MermaidPoint(from.right + 44f, from.centerY)
-            return PositionedEdge(
-                edge = edge,
-                start = start,
-                control = control,
-                end = end,
-                labelCenter = edge.label?.let { MermaidPoint(from.right + 36f, from.centerY) },
-            )
-        }
-
-        val isHorizontal = direction.isHorizontal
-        val forward = when (direction) {
-            MermaidFlowDirection.LEFT_RIGHT -> to.centerX >= from.centerX
-            MermaidFlowDirection.RIGHT_LEFT -> to.centerX <= from.centerX
-            MermaidFlowDirection.TOP_DOWN -> to.centerY >= from.centerY
-            MermaidFlowDirection.BOTTOM_TOP -> to.centerY <= from.centerY
-        }
-
-        val start: MermaidPoint
-        val end: MermaidPoint
-        if (isHorizontal) {
-            if (to.centerX >= from.centerX) {
-                start = MermaidPoint(from.right, from.centerY)
-                end = MermaidPoint(to.left, to.centerY)
-            } else {
-                start = MermaidPoint(from.left, from.centerY)
-                end = MermaidPoint(to.right, to.centerY)
-            }
-        } else {
-            if (to.centerY >= from.centerY) {
-                start = MermaidPoint(from.centerX, from.bottom)
-                end = MermaidPoint(to.centerX, to.top)
-            } else {
-                start = MermaidPoint(from.centerX, from.top)
-                end = MermaidPoint(to.centerX, to.bottom)
-            }
-        }
-
-        val midX = (start.x + end.x) / 2f
-        val midY = (start.y + end.y) / 2f
-        val bend = if (!forward) 28f else 0f
-        val control = if (isHorizontal) {
-            MermaidPoint(midX, midY - bend)
-        } else {
-            MermaidPoint(midX + bend, midY)
-        }
-        val labelPt = edge.label?.let {
-            MermaidPoint(
-                x = 0.25f * start.x + 0.5f * control.x + 0.25f * end.x,
-                y = 0.25f * start.y + 0.5f * control.y + 0.25f * end.y,
-            )
-        }
-
-        return PositionedEdge(
-            edge = edge,
-            start = start,
-            control = control,
-            end = end,
-            labelCenter = labelPt,
-        )
-    }
-
     private fun layoutSequence(diagram: ParsedMermaidDiagram): MermaidLayout.SequenceLayout {
         val participants = diagram.participants.take(MAX_MERMAID_NODES).ifEmpty { listOf("Actor") }
         val messages = diagram.sequenceMessages.take(MAX_MERMAID_EDGES)
-        val boxW = participants.maxOf { (it.length * CHAR_WIDTH_ESTIMATE + 28f).coerceIn(88f, 150f) }
-        val boxH = 38f
-        val colGap = 36f
-        val rowStep = 44f
-        val topY = CANVAS_PAD
-        val messagesStartY = topY + boxH + 30f
-        val bottomBoxY = messagesStartY + max(1, messages.size) * rowStep + 14f
+        val blocks = diagram.sequenceBlocks.take(MAX_MERMAID_SUBGRAPHS)
+        val notes = diagram.sequenceNotes.take(MAX_MERMAID_EDGES)
 
+        val boxW = participants.maxOf { name ->
+            (MermaidTextMeasure.estimateTextWidth(name, 12.5f) + 28f).coerceIn(92f, 176f)
+        }
+        val boxH = 38f
+
+        val participantIdx = participants.withIndex().associate { it.value to it.index }
+        var maxLabelPerSpan = 0f
+        for (msg in messages) {
+            if (msg.sender == msg.receiver) continue
+            val fromIdx = participantIdx[msg.sender] ?: 0
+            val toIdx = participantIdx[msg.receiver] ?: 0
+            val span = max(1, abs(toIdx - fromIdx)).toFloat()
+            val maxLineW = msg.label.split('\n').maxOfOrNull {
+                MermaidTextMeasure.estimateTextWidth(it, 12f)
+            } ?: 0f
+            maxLabelPerSpan = max(maxLabelPerSpan, (maxLineW + 32f) / span)
+        }
+        val colGap = max(40f, maxLabelPerSpan - boxW + 24f)
+
+        val maxBlockDepth = blocks.maxOfOrNull { it.depth } ?: 0
+        val blockInsetStep = 10f
+        val leftMargin = CANVAS_PAD + (if (blocks.isNotEmpty()) (maxBlockDepth + 1) * blockInsetStep + 10f else 0f)
+        val topY = CANVAS_PAD
+        val lifelineByName = LinkedHashMap<String, Float>(participants.size)
+        val topRects = participants.mapIndexed { idx, name ->
+            val left = leftMargin + idx * (boxW + colGap)
+            val rect = MermaidRect(left, topY, left + boxW, topY + boxH)
+            lifelineByName[name] = rect.centerX
+            rect
+        }
+        val firstLeft = topRects.first().left
+        val lastRight = topRects.last().right
+
+        val positionedMessages = ArrayList<PositionedSequenceMessage>(messages.size)
+        val positionedNotes = ArrayList<PositionedSequenceNote>(notes.size)
+        val selfMessageExtents = mutableListOf<Triple<Float, Float, Float>>() // (topY, bottomY, rightX)
+        val blockById = blocks.associateBy { it.id }
+        val blockTopY = HashMap<String, Float>()
+        val blockBottomY = HashMap<String, Float>()
+        val blockDividerYs = HashMap<String, MutableList<PositionedSequenceBlockDivider>>()
+        val openBlockIds = LinkedHashSet<String>()
+
+        var cursorY = topY + boxH + 24f
+        var extraLeft = 0f
+        var extraRight = 0f
+
+        fun placeNote(note: MermaidSequenceNote) {
+            val targetXs = note.participants.mapNotNull { lifelineByName[it] }
+            val minX = targetXs.minOrNull() ?: topRects.first().centerX
+            val maxX = targetXs.maxOrNull() ?: topRects.last().centerX
+            val wrapMaxW = max(140f, (maxX - minX) + boxW * 0.8f).coerceAtMost(240f)
+            val lines = MermaidTextMeasure.wrapLabel(note.text, 12f, wrapMaxW)
+            val textW = lines.maxOfOrNull { MermaidTextMeasure.estimateTextWidth(it, 12f) } ?: 64f
+            val noteW = max(textW + 20f, if (targetXs.size > 1) (maxX - minX) + 40f else 88f)
+            val noteH = max(28f, lines.size * 16f + 12f)
+
+            val noteLeft = when (note.placement) {
+                "left of" -> minX - noteW - 14f
+                "right of" -> maxX + 14f
+                else -> (minX + maxX) / 2f - noteW / 2f
+            }
+            val rect = MermaidRect(noteLeft, cursorY, noteLeft + noteW, cursorY + noteH)
+            if (rect.left < CANVAS_PAD) extraLeft = max(extraLeft, CANVAS_PAD - rect.left)
+            extraRight = max(extraRight, rect.right)
+            positionedNotes.add(PositionedSequenceNote(note = note, rect = rect, wrappedLines = lines))
+            cursorY += noteH + 14f
+        }
+
+        fun placeMessage(msg: MermaidSequenceMessage) {
+            val fromX = lifelineByName[msg.sender] ?: topRects.first().centerX
+            val toX = lifelineByName[msg.receiver] ?: topRects.last().centerX
+            val isSelf = msg.sender == msg.receiver
+            val msgLines = msg.label.split('\n')
+            val labelTopOffset = max(0, msgLines.size - 1) * 15.5f + 16f
+            cursorY += labelTopOffset
+            val msgY = cursorY
+            if (isSelf) {
+                val labelW = msgLines.maxOfOrNull { MermaidTextMeasure.estimateTextWidth(it, 12f) } ?: 40f
+                val selfRight = fromX + 44f + labelW
+                extraRight = max(extraRight, selfRight)
+                selfMessageExtents.add(Triple(msgY - labelTopOffset, msgY + 18f, selfRight))
+            }
+            positionedMessages.add(
+                PositionedSequenceMessage(
+                    message = msg,
+                    fromX = fromX,
+                    toX = toX,
+                    y = msgY,
+                    isSelf = isSelf,
+                ),
+            )
+            cursorY += if (isSelf) 38f else 28f
+        }
+
+        val timelineEvents = diagram.sequenceEvents.ifEmpty {
+            buildList {
+                for (i in messages.indices) add(MermaidSequenceEvent.Message(i))
+                for (i in notes.indices) add(MermaidSequenceEvent.Note(i))
+            }
+        }
+
+        for (event in timelineEvents) {
+            when (event) {
+                is MermaidSequenceEvent.BlockOpen -> {
+                    if (event.blockId in blockById) {
+                        blockTopY[event.blockId] = cursorY
+                        openBlockIds.add(event.blockId)
+                        cursorY += 28f
+                    }
+                }
+                is MermaidSequenceEvent.BlockDivider -> {
+                    val block = blockById[event.blockId]
+                    val div = block?.dividers?.getOrNull(event.dividerIndex)
+                    if (block != null && div != null) {
+                        blockDividerYs.getOrPut(block.id) { mutableListOf() }.add(
+                            PositionedSequenceBlockDivider(div.kind, div.label, cursorY),
+                        )
+                        cursorY += 24f
+                    }
+                }
+                is MermaidSequenceEvent.BlockClose -> {
+                    if (event.blockId in openBlockIds) {
+                        blockBottomY[event.blockId] = cursorY
+                        openBlockIds.remove(event.blockId)
+                        cursorY += 12f
+                    }
+                }
+                is MermaidSequenceEvent.Note -> {
+                    notes.getOrNull(event.noteIndex)?.let { placeNote(it) }
+                }
+                is MermaidSequenceEvent.Message -> {
+                    messages.getOrNull(event.messageIndex)?.let { placeMessage(it) }
+                }
+            }
+        }
+
+        // Close any still-open block defensively.
+        for (block in blocks.sortedByDescending { it.depth }) {
+            if (block.id in openBlockIds) {
+                blockBottomY[block.id] = cursorY
+                openBlockIds.remove(block.id)
+                cursorY += 10f
+            }
+        }
+
+        val bottomBoxY = max(cursorY + 10f, topY + boxH + 64f)
+        val positionedBlocks = blocks.mapNotNull { block ->
+            val top = blockTopY[block.id] ?: return@mapNotNull null
+            val bottom = max(blockBottomY[block.id] ?: (top + 32f), top + 28f)
+            val pad = (maxBlockDepth - block.depth + 1) * blockInsetStep
+            val depthMargin = 8f + (maxBlockDepth - block.depth) * 4f
+            var blockLeft = firstLeft - pad
+            var blockRight = lastRight + pad
+            for (pn in positionedNotes) {
+                val verticallyInside = pn.rect.top >= top && pn.rect.bottom <= bottom
+                if (pn.note.blockId == block.id || verticallyInside) {
+                    blockLeft = min(blockLeft, pn.rect.left - depthMargin)
+                    blockRight = max(blockRight, pn.rect.right + depthMargin)
+                }
+            }
+            for ((msgTop, msgBottom, msgRight) in selfMessageExtents) {
+                if (msgTop >= top && msgBottom <= bottom) {
+                    blockRight = max(blockRight, msgRight + depthMargin)
+                }
+            }
+            val rect = MermaidRect(
+                left = blockLeft,
+                top = top,
+                right = blockRight,
+                bottom = bottom,
+            )
+            if (rect.left < CANVAS_PAD) extraLeft = max(extraLeft, CANVAS_PAD - rect.left)
+            extraRight = max(extraRight, rect.right)
+            PositionedSequenceBlock(
+                block = block,
+                rect = rect,
+                dividers = blockDividerYs[block.id].orEmpty(),
+            )
+        }.sortedBy { it.block.depth }
+
+        val shiftX = extraLeft
         val positionedParticipants = participants.mapIndexed { idx, name ->
-            val left = CANVAS_PAD + idx * (boxW + colGap)
-            val topRect = MermaidRect(left, topY, left + boxW, topY + boxH)
-            val bottomRect = MermaidRect(left, bottomBoxY, left + boxW, bottomBoxY + boxH)
+            val baseTop = topRects[idx].offsetBy(shiftX, 0f)
+            val bottomRect = MermaidRect(baseTop.left, bottomBoxY, baseTop.right, bottomBoxY + boxH)
             PositionedParticipant(
                 name = name,
-                topRect = topRect,
+                topRect = baseTop,
                 bottomRect = bottomRect,
-                lifelineX = topRect.centerX,
+                lifelineX = baseTop.centerX,
             )
         }
-
-        val lifelineByName = positionedParticipants.associate { it.name to it.lifelineX }
-        val positionedMessages = messages.mapIndexed { idx, msg ->
-            val fromX = lifelineByName[msg.sender] ?: positionedParticipants.first().lifelineX
-            val toX = lifelineByName[msg.receiver] ?: positionedParticipants.last().lifelineX
-            PositionedSequenceMessage(
-                message = msg,
-                fromX = fromX,
-                toX = toX,
-                y = messagesStartY + idx * rowStep,
-                isSelf = msg.sender == msg.receiver,
-            )
+        val finalMessages = if (shiftX > 0f) {
+            positionedMessages.map { it.copy(fromX = it.fromX + shiftX, toX = it.toX + shiftX) }
+        } else {
+            positionedMessages
+        }
+        val finalBlocks = if (shiftX > 0f) {
+            positionedBlocks.map { it.copy(rect = it.rect.offsetBy(shiftX, 0f)) }
+        } else {
+            positionedBlocks
+        }
+        val finalNotes = if (shiftX > 0f) {
+            positionedNotes.map { it.copy(rect = it.rect.offsetBy(shiftX, 0f)) }
+        } else {
+            positionedNotes
         }
 
-        val width = CANVAS_PAD * 2f + participants.size * boxW + max(0, participants.size - 1) * colGap
-        val height = bottomBoxY + boxH + CANVAS_PAD
+        val rightmost = max(lastRight + shiftX, extraRight + shiftX)
+        val width = ceil(max(rightmost + CANVAS_PAD, 240f))
+        val height = ceil(max(bottomBoxY + boxH + CANVAS_PAD, 148f))
         return MermaidLayout.SequenceLayout(
-            width = max(width, 220f),
-            height = max(height, 140f),
+            width = width,
+            height = height,
             participants = positionedParticipants,
-            messages = positionedMessages,
+            messages = finalMessages,
+            blocks = finalBlocks,
+            notes = finalNotes,
         )
     }
 

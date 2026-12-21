@@ -75,6 +75,7 @@ import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.voice.VoiceTranscriber
 
 private const val MAX_ATTACHMENT_PICK_COUNT = 8
 
@@ -158,6 +159,9 @@ internal fun GoatBotComposerBar(
     botName: String,
     viewModel: GoatBotFullViewModel,
     modifier: Modifier = Modifier,
+    voiceTranscriber: VoiceTranscriber? = null,
+    onStartLiveVoice: (() -> Unit)? = null,
+    isFocused: Boolean = !state.homeSheetOpen,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -242,15 +246,13 @@ internal fun GoatBotComposerBar(
             }
         }
 
-        // Dictation mic stays hidden on Android because RN `native/voiceTranscription.ts` returns null.
-        @Suppress("SimplifyBooleanWithConstants")
-        if (GoatBotVoiceSupport.TRANSCRIBER_AVAILABLE_ANDROID) {
-            // Intentionally unreachable on Android until native transcriber support lands.
-        }
+        val hasDraft = state.composerText.isNotBlank() || state.attachments.isNotEmpty()
+        val dictationActive = voiceTranscriber != null &&
+            isGoatBotDictationActive(snapshot?.environmentId, snapshot?.activeThreadId)
 
         GoatComposerCapsule(
             modifier = Modifier.fillMaxWidth(),
-            expanded = expanded,
+            expanded = expanded || dictationActive,
             leading = {
                 if (showPlusButton) {
                     GoatBotComposerPlusMenu(
@@ -317,38 +319,60 @@ internal fun GoatBotComposerBar(
                     },
                 )
             },
-            rail = if (!showModelChip) {
+            rail = if (!showModelChip && voiceTranscriber == null) {
                 null
             } else {
                 {
-                    val activeSelection = selectedModel!!
-                    val modelOption = resolveBotComposerModelOption(activeSelection, availableModels)
-                    if (expanded) {
-                        ComposerModelChip(
-                            selection = activeSelection,
-                            model = modelOption,
-                            onClick = { if (hasModelPicker && canSend) viewModel.openModelPicker() },
-                        )
-                    } else {
-                        ComposerCompactModelTrigger(
-                            selection = activeSelection,
-                            model = modelOption,
-                            enabled = hasModelPicker && canSend,
-                            onClick = viewModel::openModelPicker,
+                    if (showModelChip && !dictationActive) {
+                        val activeSelection = selectedModel!!
+                        val modelOption = resolveBotComposerModelOption(activeSelection, availableModels)
+                        if (expanded) {
+                            ComposerModelChip(
+                                selection = activeSelection,
+                                model = modelOption,
+                                onClick = { if (hasModelPicker && canSend) viewModel.openModelPicker() },
+                            )
+                        } else {
+                            ComposerCompactModelTrigger(
+                                selection = activeSelection,
+                                model = modelOption,
+                                enabled = hasModelPicker && canSend,
+                                onClick = viewModel::openModelPicker,
+                            )
+                        }
+                    }
+                    if (voiceTranscriber != null) {
+                        GoatBotDictationControl(
+                            environmentId = snapshot?.environmentId,
+                            threadId = snapshot?.activeThreadId,
+                            botName = botName,
+                            transcriber = voiceTranscriber,
+                            draftText = state.composerText,
+                            disabled = !canSend,
+                            isFocused = isFocused,
+                            onDraftChange = viewModel::updateComposer,
+                            onSend = viewModel::send,
                         )
                     }
                 }
             },
             action = {
-                GoatComposerSendButton(
-                    canSend = state.canSubmit && !state.isSending,
-                    isRunning = state.showsStopAction,
-                    onSend = viewModel::send,
-                    onStop = viewModel::stopActiveRun,
-                    stopPending = state.isStoppingRun,
-                    sendContentDescription = "Send message",
-                    stopContentDescription = stopLabel,
-                )
+                if (!hasDraft && !state.showsStopAction && !dictationActive && onStartLiveVoice != null) {
+                    GoatBotLiveVoiceTriggerButton(
+                        enabled = canSend && !state.isSending,
+                        onClick = onStartLiveVoice,
+                    )
+                } else {
+                    GoatComposerSendButton(
+                        canSend = state.canSubmit && !state.isSending && !dictationActive,
+                        isRunning = state.showsStopAction,
+                        onSend = viewModel::send,
+                        onStop = viewModel::stopActiveRun,
+                        stopPending = state.isStoppingRun,
+                        sendContentDescription = "Send message",
+                        stopContentDescription = stopLabel,
+                    )
+                }
             },
         )
     }

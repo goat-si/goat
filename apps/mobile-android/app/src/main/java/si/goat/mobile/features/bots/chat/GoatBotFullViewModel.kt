@@ -177,11 +177,14 @@ class GoatBotFullViewModel(
                     }
                     when (result) {
                         is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
-                        is M4CResult.Success -> applySnapshot(
-                            snapshot = result.value,
-                            submittedText = text,
-                            submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
-                        )
+                        is M4CResult.Success -> {
+                            applySnapshot(
+                                snapshot = result.value,
+                                submittedText = text,
+                                submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
+                            )
+                            edit { it.copy(sendGeneration = it.sendGeneration + 1) }
+                        }
                     }
                 }
             } finally {
@@ -267,6 +270,34 @@ class GoatBotFullViewModel(
                 edit { it.copy(answeringMessageIds = it.answeringMessageIds - messageId) }
             }
         }
+    }
+
+    fun answerQuestionFreeform(messageId: String, text: String) {
+        val state = _uiState.value
+        val trimmed = text.trim()
+        val question = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Bot>()?.firstOrNull { it.id == messageId }
+        if (trimmed.isEmpty() || messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen) return
+        edit { it.copy(answeringMessageIds = it.answeringMessageIds + messageId, actionErrorMessage = null) }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    when (val result = service.answerQuestionFreeform(messageId, trimmed)) {
+                        is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
+                        is M4CResult.Success -> applySnapshot(result.value)
+                    }
+                }
+            } finally {
+                edit { it.copy(answeringMessageIds = it.answeringMessageIds - messageId) }
+            }
+        }
+    }
+
+    fun recordConversationVisit(visitedAtMillis: Long) {
+        val snap = _uiState.value.snapshot ?: return
+        val envId = snap.environmentId ?: return
+        val threadId = snap.activeThreadId ?: return
+        val persisted = GoatBotVisitStore.recordVisit(envId, threadId, visitedAtMillis) ?: return
+        viewModelScope.launch { service.markVisited(threadId, persisted) }
     }
 
     fun setRoutineEnabled(routineId: String, enabled: Boolean) {
@@ -372,6 +403,13 @@ class GoatBotFullViewModel(
 
     fun toggleShowAllFinishedTasks() = edit { it.copy(showAllFinishedTasks = !it.showAllFinishedTasks) }
 
+    fun toggleWorkTaskExpanded(taskId: String) = edit { state ->
+        val next = if (taskId in state.expandedWorkTaskIds) state.expandedWorkTaskIds - taskId else state.expandedWorkTaskIds + taskId
+        state.copy(expandedWorkTaskIds = next)
+    }
+
+    fun toggleShowSnoozedTasks() = edit { it.copy(showSnoozedTasks = !it.showSnoozedTasks) }
+
     fun hideSuggestion(suggestionId: GoatBotSuggestionId) = runMutating(
         markBusy = { it.copy(actionErrorMessage = null) }, clearBusy = { it }, call = { service.hideSuggestion(suggestionId) },
     )
@@ -468,7 +506,7 @@ class GoatBotFullViewModel(
         val trimmed = text.trim()
         val snap = _uiState.value.snapshot
         if (trimmed.isEmpty() || _uiState.value.isSending || snap?.isOnline != true) return
-        runMutating({ it.copy(isSending = true, actionErrorMessage = null) }, { it.copy(isSending = false) }, { service.sendMessage(trimmed) })
+        runMutating({ it.copy(isSending = true, actionErrorMessage = null) }, { it.copy(isSending = false, sendGeneration = it.sendGeneration + 1) }, { service.sendMessage(trimmed) })
     }
 
     /** Retries a failed/queued user message (`GoatBotUserBubble` Retry parity). */

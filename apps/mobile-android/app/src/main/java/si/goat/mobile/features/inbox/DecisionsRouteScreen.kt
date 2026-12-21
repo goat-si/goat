@@ -33,6 +33,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.R
+import si.goat.mobile.features.prs.review.ReviewAndDecisionsViewModel
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
 import si.goat.mobile.features.settings.rememberSettingsActions
@@ -53,12 +54,44 @@ import si.goat.mobile.navigation.WorkspaceHeaderIconButton
 internal fun GoatDestinationRegistry.registerInboxDestinations(client: GoatCoreClient) {
     register(GoatRouteName.Decisions) { DecisionsRouteScreen(client) }
     register(GoatRouteName.SettingsDecisionInbox) {
-        SettingsSubScreen(
-            viewModel = rememberSettingsSuiteViewModel(client),
-            route = SettingsRoute.DECISION_INBOX,
-            actions = rememberSettingsActions(),
-        )
+        LiveDecisionHistoryRoute(client)
     }
+}
+
+@Composable
+private fun LiveDecisionHistoryRoute(coreClient: GoatCoreClient) {
+    val navigator = LocalGoatNavigator.current
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val environments = remember(workspace.hosts) {
+        workspace.hosts.map { host ->
+            DecisionEnvironment(
+                environmentId = host.id,
+                label = host.name.ifBlank { host.id },
+                connected = host.isOnline,
+            )
+        }
+    }
+    val repository = remember(coreClient) { LiveReviewDecisionsRepository(coreClient) }
+    val factory = remember(repository) {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                ReviewAndDecisionsViewModel(repository = repository, environments = environments) as T
+        }
+    }
+    val viewModel: ReviewAndDecisionsViewModel = viewModel(factory = factory)
+    LaunchedEffect(environments) {
+        viewModel.setHistoryEnvironments(environments)
+    }
+    DecisionHistoryScreen(
+        viewModel = viewModel,
+        onBack = { navigator.goBack() },
+        onPairMachine = {
+            if (navigator.canOpen(GoatRouteName.Settings) && navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
+                navigator.openSettings(requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew)))
+            }
+        },
+    )
 }
 
 /** RN features/decisions/useDecisionInbox.ts:80-102,137-149 retains drafts and skip order while covered. */
@@ -90,8 +123,16 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
         }
     }
     val session: DecisionsSession = viewModel(factory = factory)
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
-    val queue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    val rawQueue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    // S3-02: Exclude stale items from offline, connecting, and auth-expired hosts.
+    val queue = remember(rawQueue, workspace.hosts) {
+        rawQueue.copy(
+            items = inboxLiveQueueItems(rawQueue.items, workspace.hosts),
+            checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
+        )
+    }
     val emptyActions = remember { mutableStateOf(InboxActionState()) }
     val actionState by (session.actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val ordered = queue.items.filterNot { it.id in session.skipped } +

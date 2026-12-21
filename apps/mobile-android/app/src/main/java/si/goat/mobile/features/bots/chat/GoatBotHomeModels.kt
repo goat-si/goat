@@ -110,6 +110,8 @@ data class GoatBotWorkTask(
     val threads: List<GoatBotWorkThreadRef> = emptyList(),
     val ownThread: GoatBotWorkThreadRef? = null,
     val activityPreview: List<GoatBotPeekActivityItem> = emptyList(),
+    val summary: String? = null,
+    val snoozed: Boolean = false,
 )
 
 /** One hit from `channel.searchBotTasks` (`MobileBotTaskSearch.tsx:95-116`). */
@@ -150,9 +152,10 @@ data class GoatBotWorkPartition(
     val waiting: List<GoatBotWorkTask>,
     val visibleFinished: List<GoatBotWorkTask>,
     val totalFinishedCount: Int,
+    val snoozed: List<GoatBotWorkTask> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = running.isEmpty() && waiting.isEmpty() && totalFinishedCount == 0
+        get() = running.isEmpty() && waiting.isEmpty() && totalFinishedCount == 0 && snoozed.isEmpty()
 
     val hasHiddenFinished: Boolean
         get() = totalFinishedCount > GoatBotHomeWorkLogic.COLLAPSED_FINISHED_LIMIT
@@ -343,17 +346,20 @@ object GoatBotHomeWorkLogic {
         }
     }
 
-    /** RN `MobileBotTaskList.tsx:208-217`: running, waiting, then finished (collapsed to 2 unless expanded). */
+    /** RN `MobileBotTaskList.tsx:208-217`: running, waiting, finished (collapsed to 2), and snoozed. */
     fun partitionTasks(tasks: List<GoatBotWorkTask>, showAllFinished: Boolean): GoatBotWorkPartition {
-        val running = tasks.filter { it.section == GoatBotWorkSection.RUNNING }
-        val waiting = tasks.filter { it.section == GoatBotWorkSection.WAITING }
-        val finished = tasks.filter { it.section == GoatBotWorkSection.FINISHED }
+        val snoozed = tasks.filter { it.snoozed }
+        val active = tasks.filterNot { it.snoozed }
+        val running = active.filter { it.section == GoatBotWorkSection.RUNNING }
+        val waiting = active.filter { it.section == GoatBotWorkSection.WAITING }
+        val finished = active.filter { it.section == GoatBotWorkSection.FINISHED }
         val visibleFinished = if (showAllFinished) finished else finished.take(COLLAPSED_FINISHED_LIMIT)
         return GoatBotWorkPartition(
             running = running,
             waiting = waiting,
             visibleFinished = visibleFinished,
             totalFinishedCount = finished.size,
+            snoozed = snoozed,
         )
     }
 
@@ -445,6 +451,8 @@ data class GoatBotFullUiState(
     val homeSheetOpen: Boolean = false,
     val homeTab: GoatBotHomeTab = GoatBotHomeTab.HOME,
     val showAllFinishedTasks: Boolean = false,
+    val expandedWorkTaskIds: Set<String> = emptySet(),
+    val showSnoozedTasks: Boolean = false,
     val peekTaskId: String? = null,
     /** The search hit a Peek was opened from, so tasks outside the work list still open (RN MobileBotTaskSearch.tsx:95-103). */
     val peekSearchHit: GoatBotTaskSearchHit? = null,
@@ -469,6 +477,7 @@ data class GoatBotFullUiState(
     val modelPickerOpen: Boolean = false,
     val showsStopAction: Boolean = false,
     val composerMenuActions: List<GoatBotComposerMenuAction> = emptyList(),
+    val sendGeneration: Int = 0,
 ) {
     val snapshot: GoatBotFullSnapshot?
         get() = (loadState as? GoatBotLoadState.Loaded)?.snapshot
@@ -485,6 +494,7 @@ data class GoatBotTranscriptState(
     val answeringMessageIds: Set<String> = emptySet(), val respondingApprovalId: String? = null,
     val closedApprovalIds: Set<String> = emptySet(), val settledProposals: Map<String, GoatBotProposalStatus> = emptyMap(),
     val savingProposalIds: Set<String> = emptySet(), val proposalNowMillis: Long = 0L,
+    val activityPlacement: GoatBotActivityPlacement = GoatBotActivityPlacement.EMPTY,
 ) {
     val hasAnyRows: Boolean get() = settledRows.isNotEmpty() || hasStreaming
     internal fun toEntryBodyState(botName: String): GoatBotFullUiState = GoatBotFullUiState(
@@ -508,7 +518,18 @@ internal fun GoatBotFullUiState.extractStreamingEntry(): GoatBotEntry.Bot? =
 internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
     val snap = snapshot
     val streaming = extractStreamingEntry()
-    val settled = if (streaming != null) rows.dropLast(1) else rows
+    val rawSettled = if (streaming != null) rows.dropLast(1) else rows
+    val placement = computeGoatBotActivityPlacement(
+        entries = snap?.entries.orEmpty(),
+        activeRunRunning = !snap?.activeRunId.isNullOrBlank(),
+    )
+    val settled = if (placement.foldedWorkLogIds.isEmpty()) {
+        rawSettled
+    } else {
+        rawSettled.filterNot { row ->
+            row is GoatBotChatRow.Item && row.entry.id in placement.foldedWorkLogIds
+        }
+    }
     return GoatBotTranscriptState(
         settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id,
         hasMoreHistory = snap?.hasMoreHistory == true, isLoadingOlderHistory = isLoadingOlderHistory,
@@ -519,6 +540,7 @@ internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
         answeringMessageIds = answeringMessageIds, respondingApprovalId = respondingApprovalId,
         closedApprovalIds = closedApprovalIds, settledProposals = settledProposals,
         savingProposalIds = savingProposalIds, proposalNowMillis = proposalBoundaryNowMillis(settled, nowMillis),
+        activityPlacement = placement,
     )
 }
 

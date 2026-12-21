@@ -500,6 +500,11 @@ fun ThreadsScreen(
                         listState = listState,
                         scopeKey = listScopeKey,
                     )
+                    val (visibleActiveTickKeys, visibleTickNowMs) = rememberVisibleActiveTickState(
+                        listState = listState,
+                        entries = displayedListItems,
+                        clockEpochMs = activeViewModel::currentClockEpochMs,
+                    )
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -540,6 +545,7 @@ fun ThreadsScreen(
                                 is ThreadListV2Entry.BotsFoldRow -> ThreadListV2BotsFoldRow(
                                     entry = entry,
                                     onOpenThread = { onOpenThreadByRef(entry.thread.environmentId, entry.thread.id) },
+                                    liveTickNowMs = if (entry.key in visibleActiveTickKeys) visibleTickNowMs else null,
                                 )
 
                                 is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
@@ -568,6 +574,7 @@ fun ThreadsScreen(
                                         onDiscardDraft = onDiscardThisDraft,
                                         swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
                                         onSwipeRevealedChange = onPendingSwipeChange,
+                                        unsentCount = state.unsentDraftCount,
                                     )
                                 }
 
@@ -633,6 +640,7 @@ fun ThreadsScreen(
                                         menuExpanded = state.rowActions.openMenuRowKey == entry.key,
                                         onMenuExpandedChange = onMenuChange,
                                         onRowAction = onThisRowAction,
+                                        liveTickNowMs = if (entry.key in visibleActiveTickKeys) visibleTickNowMs else null,
                                     )
                                 }
 

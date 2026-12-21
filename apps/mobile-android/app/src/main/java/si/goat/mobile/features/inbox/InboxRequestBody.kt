@@ -124,40 +124,13 @@ fun InboxRequestBody(
                     choice?.let { actions.answerDecision(item, it) }
                 }
             }
-            InboxQueueKind.HANDOFF -> {
-                Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
-                if (item.handoffStateLabel != null) {
-                    val meta = if (item.desktopHandoff) stringResource(R.string.inbox_queue_desktop_state, item.handoffStateLabel)
-                        else "${item.handoffKindLabel ?: stringResource(R.string.inbox_queue_handoff)} · ${item.handoffStateLabel}"
-                    Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                }
-                if (item.paused) Text(stringResource(R.string.inbox_handoff_reconnect), color = colors.foregroundMuted)
-                if (item.handoffOpened && item.canOperate && !item.paused) {
-                    item.handoffLocation?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foreground) }
-                } else if (!item.handoffOpened && (item.desktopHandoff || item.handoffKind == InboxHandoffKind.BROWSER)) {
-                    Text(stringResource(if (item.desktopHandoff) R.string.inbox_handoff_desktop else R.string.inbox_handoff_browser),
-                        style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                }
-                InboxHandoffAction.entries.filter(item::showsHandoff).forEach { action ->
-                    val label = when (action) {
-                        InboxHandoffAction.OPENED -> stringResource(R.string.inbox_handoff_review)
-                        InboxHandoffAction.COMPLETED -> stringResource(when (item.handoffKind) {
-                            InboxHandoffKind.SSH_KEY -> R.string.inbox_handoff_key
-                            InboxHandoffKind.UPDATE -> R.string.inbox_handoff_update
-                            InboxHandoffKind.APPROVAL, InboxHandoffKind.TRUST_HOST -> R.string.inbox_approve
-                            else -> R.string.inbox_handoff_completed
-                        })
-                        InboxHandoffAction.ALLOW_SESSION -> stringResource(R.string.inbox_handoff_session)
-                        InboxHandoffAction.ALLOW_ALWAYS -> stringResource(R.string.inbox_handoff_always, item.handoffApps.joinToString(", "))
-                        InboxHandoffAction.DECLINED -> stringResource(R.string.inbox_queue_decline)
-                        InboxHandoffAction.CANCELLED -> stringResource(if (item.handoffKind == InboxHandoffKind.UPDATE)
-                            R.string.inbox_handoff_cancel_update else R.string.inbox_handoff_cancel)
-                    }
-                    GoatInboxActionPill(label, primary = action !in setOf(InboxHandoffAction.DECLINED, InboxHandoffAction.CANCELLED),
-                        enabled = enabled && item.allowsHandoff(action), modifier = Modifier.fillMaxWidth()) { actions.handoff(item, action) }
-                }
-            }
+            InboxQueueKind.HANDOFF -> InboxHandoffBody(
+                item = item,
+                enabled = enabled,
+                busy = busy,
+                openedHuman = item.handoffHuman ?: state.openedHandoffs[item.id],
+                actions = actions,
+            )
             InboxQueueKind.SECRET -> InboxSecretBody(item, enabled && item.secretCanAnswer, actions)
         }
         state.errors[item.id]?.let { GoatInboxError(it) }

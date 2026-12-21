@@ -3,18 +3,35 @@ package si.goat.mobile.features.richcontent.mermaid
 import si.goat.mobile.R
 
 internal object MermaidFlowchartParser {
-    private val SHAPE_PATTERNS: List<Pair<Regex, MermaidNodeShape>> = listOf(
-        Regex("""^([A-Za-z0-9_.-]+)\(\[([^\]]+)\]\)$""") to MermaidNodeShape.STADIUM,
-        Regex("""^([A-Za-z0-9_.-]+)\(\(([^)]+)\)\)$""") to MermaidNodeShape.CIRCLE,
-        Regex("""^([A-Za-z0-9_.-]+)\[([^\]]+)\]$""") to MermaidNodeShape.RECTANGLE,
-        Regex("""^([A-Za-z0-9_.-]+)\(([^)]+)\)$""") to MermaidNodeShape.ROUNDED,
-        Regex("""^([A-Za-z0-9_.-]+)\{([^}]+)\}$""") to MermaidNodeShape.DIAMOND,
+    private val IGNORED_DIRECTIVE_PREFIXES = listOf(
+        "classdef ",
+        "classdef\t",
+        "style ",
+        "style\t",
+        "linkstyle ",
+        "linkstyle\t",
+        "class ",
+        "class\t",
+        "click ",
+        "click\t",
+        "callback ",
+        "callback\t",
+        "acctitle",
+        "accdescr",
     )
 
-    private data class ScannedArrowOp(
-        val isDashed: Boolean,
-        val label: String?,
+    private class MutableSubgraph(
+        val id: String,
+        val title: String,
+        val parentId: String?,
+        var direction: MermaidFlowDirection? = null,
     )
+
+    fun splitTopLevelStatements(raw: String, separator: Char): List<String> =
+        MermaidFlowchartTokenizer.splitTopLevelStatements(raw, separator)
+
+    fun stripInlineComment(line: String): String =
+        MermaidFlowchartTokenizer.stripInlineComment(line)
 
     fun parse(
         lines: List<String>,
@@ -24,48 +41,116 @@ internal object MermaidFlowchartParser {
         maxEdges: Int = MAX_MERMAID_EDGES,
         counters: MermaidParseCounters? = null,
     ): MermaidParseResult {
+        var rootDirection = direction
         val nodesById = LinkedHashMap<String, MermaidNode>()
+        val explicitlyDeclaredNodeIds = HashSet<String>()
         val edges = mutableListOf<MermaidEdge>()
+        val subgraphs = mutableListOf<MutableSubgraph>()
+        val subgraphById = LinkedHashMap<String, MutableSubgraph>()
+        val subgraphStack = ArrayDeque<MutableSubgraph>()
+        val nodeSubgraphOwner = LinkedHashMap<String, String>()
+        val explicitlyOwnedNodes = HashSet<String>()
 
-        fun register(node: MermaidNode): Boolean {
+        fun register(parsed: MermaidFlowchartTokenizer.ParsedNodeToken, isStandalone: Boolean): Boolean {
+            val node = parsed.node
+            if (node.id.isEmpty()) return true
             val existing = nodesById[node.id]
             if (existing != null) {
-                if (existing.label == existing.id && node.label != node.id) {
+                if (parsed.isExplicitDeclaration && node.id !in explicitlyDeclaredNodeIds) {
                     nodesById[node.id] = node
+                    explicitlyDeclaredNodeIds.add(node.id)
+                } else if (existing.label == existing.id && node.label != node.id && node.id !in explicitlyDeclaredNodeIds) {
+                    nodesById[node.id] = node
+                    explicitlyDeclaredNodeIds.add(node.id)
                 }
-                return true
+            } else {
+                if (exceedsNodeBudget(nodesById.size, additionalNodes = 1, maxNodes = maxNodes)) {
+                    return false
+                }
+                nodesById[node.id] = node
+                if (parsed.isExplicitDeclaration) {
+                    explicitlyDeclaredNodeIds.add(node.id)
+                }
+                counters?.let { it.nodesRegistered++ }
             }
-            if (exceedsNodeBudget(nodesById.size, additionalNodes = 1, maxNodes = maxNodes)) {
-                return false
+
+            val activeSubgraph = subgraphStack.lastOrNull()
+            val explicitHere = parsed.isExplicitDeclaration || isStandalone
+            if (activeSubgraph != null) {
+                val existingOwner = nodeSubgraphOwner[node.id]
+                if (existingOwner == null && node.id !in explicitlyOwnedNodes) {
+                    nodeSubgraphOwner[node.id] = activeSubgraph.id
+                    if (explicitHere) explicitlyOwnedNodes.add(node.id)
+                } else if (existingOwner != activeSubgraph.id && node.id !in explicitlyOwnedNodes && explicitHere) {
+                    nodeSubgraphOwner[node.id] = activeSubgraph.id
+                    explicitlyOwnedNodes.add(node.id)
+                }
+            } else if (explicitHere && node.id !in explicitlyOwnedNodes) {
+                nodeSubgraphOwner.remove(node.id)
+                explicitlyOwnedNodes.add(node.id)
             }
-            nodesById[node.id] = node
-            counters?.let { it.nodesRegistered++ }
             return true
         }
 
         for (line in lines) {
-            for (rawStatement in splitTopLevelStatements(line, ';')) {
+            val withoutComment = stripInlineComment(line)
+            if (withoutComment.isEmpty()) continue
+
+            for (rawStatement in splitTopLevelStatements(withoutComment, ';')) {
                 val trimmed = rawStatement.trim()
                 if (trimmed.isEmpty()) continue
                 val lower = trimmed.lowercase()
-                if (lower.startsWith("subgraph")) {
-                    return MermaidParseResult.Error(R.string.mermaid_error_unsupported_subgraph)
-                }
-                if (
-                    lower == "end" ||
-                    lower.startsWith("classdef ") ||
-                    lower.startsWith("style ") ||
-                    lower.startsWith("linkstyle ") ||
-                    lower.startsWith("direction ")
-                ) {
+
+                if (lower == "subgraph" || lower.startsWith("subgraph ") || lower.startsWith("subgraph\t")) {
+                    if (subgraphs.size >= MAX_MERMAID_SUBGRAPHS || subgraphStack.size >= MAX_MERMAID_SUBGRAPH_DEPTH) {
+                        return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(maxNodes))
+                    }
+                    val (rawId, title) = parseSubgraphHeader(trimmed, subgraphs.size)
+                    var uniqueId = rawId
+                    var suffix = subgraphs.size
+                    while (uniqueId in subgraphById) {
+                        uniqueId = "$rawId-${suffix++}"
+                    }
+                    val sg = MutableSubgraph(
+                        id = uniqueId,
+                        title = title,
+                        parentId = subgraphStack.lastOrNull()?.id,
+                    )
+                    subgraphs.add(sg)
+                    subgraphById[uniqueId] = sg
+                    subgraphStack.addLast(sg)
                     continue
                 }
 
-                if (!hasBalancedDelimiters(trimmed)) {
+                if (lower == "end") {
+                    if (subgraphStack.isNotEmpty()) {
+                        subgraphStack.removeLast()
+                    }
+                    continue
+                }
+
+                if (lower.startsWith("direction ") || lower.startsWith("direction\t")) {
+                    val dirToken = trimmed.split(Regex("\\s+")).getOrNull(1)?.uppercase()
+                    val parsedDir = parseFlowDirectionToken(dirToken)
+                    if (parsedDir != null) {
+                        if (subgraphStack.isNotEmpty()) {
+                            subgraphStack.last().direction = parsedDir
+                        } else {
+                            rootDirection = parsedDir
+                        }
+                    }
+                    continue
+                }
+
+                if (isIgnoredDirective(lower)) {
+                    continue
+                }
+
+                if (!MermaidFlowchartTokenizer.hasBalancedDelimiters(trimmed)) {
                     return MermaidParseResult.Error(R.string.mermaid_error_unbalanced, listOf(trimmed))
                 }
 
-                val (segments, ops) = scanTopLevelArrows(trimmed)
+                val (segments, ops) = MermaidFlowchartTokenizer.scanTopLevelArrows(trimmed)
                 if (ops.isNotEmpty()) {
                     if (segments.size != ops.size + 1 || segments.any { it.isBlank() }) {
                         return MermaidParseResult.Error(R.string.mermaid_error_incomplete_edge, listOf(trimmed))
@@ -80,19 +165,19 @@ internal object MermaidFlowchartParser {
                             return MermaidParseResult.Error(R.string.mermaid_error_edge_limit, listOf(maxEdges))
                         }
 
-                        val leftNodes = ArrayList<MermaidNode>(lhsGroup.size)
+                        val leftNodes = ArrayList<MermaidFlowchartTokenizer.ParsedNodeToken>(lhsGroup.size)
                         for (lhsToken in lhsGroup) {
-                            val leftNode = parseNodeToken(lhsToken)
-                            if (!register(leftNode)) {
+                            val leftNode = MermaidFlowchartTokenizer.parseNodeToken(lhsToken)
+                            if (!register(leftNode, isStandalone = false)) {
                                 return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(maxNodes))
                             }
                             leftNodes.add(leftNode)
                         }
 
-                        val rightNodes = ArrayList<MermaidNode>(rhsGroup.size)
+                        val rightNodes = ArrayList<MermaidFlowchartTokenizer.ParsedNodeToken>(rhsGroup.size)
                         for (rhsToken in rhsGroup) {
-                            val rightNode = parseNodeToken(rhsToken)
-                            if (!register(rightNode)) {
+                            val rightNode = MermaidFlowchartTokenizer.parseNodeToken(rhsToken)
+                            if (!register(rightNode, isStandalone = false)) {
                                 return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(maxNodes))
                             }
                             rightNodes.add(rightNode)
@@ -104,272 +189,111 @@ internal object MermaidFlowchartParser {
                                 edges.add(
                                     MermaidEdge(
                                         id = "edge-${edges.size}",
-                                        fromId = leftNode.id,
-                                        toId = rightNode.id,
+                                        fromId = leftNode.node.id,
+                                        toId = rightNode.node.id,
                                         label = op.label,
                                         isDashed = op.isDashed,
+                                        isThick = op.isThick,
+                                        hasArrowhead = op.hasArrowhead,
                                     ),
                                 )
                                 counters?.let { it.edgesAllocated++ }
                             }
                         }
                     }
-                } else if (!trimmed.contains(' ') || trimmed.contains('[') || trimmed.contains('(') || trimmed.contains('{')) {
-                    val node = parseNodeToken(trimmed)
-                    if (node.id.isNotEmpty() && !register(node)) {
+                } else if (isStandaloneNodeStatement(trimmed)) {
+                    val parsed = MermaidFlowchartTokenizer.parseNodeToken(trimmed)
+                    if (parsed.node.id.isNotEmpty() && !register(parsed, isStandalone = true)) {
                         return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(maxNodes))
                     }
                 }
             }
         }
 
+        // Remove bare auto-created nodes that actually refer to a declared subgraph ID as an edge endpoint.
+        val bareSubgraphRefs = nodesById.keys.filter { id ->
+            id !in explicitlyDeclaredNodeIds && id in subgraphById
+        }
+        for (refId in bareSubgraphRefs) {
+            nodesById.remove(refId)
+            nodeSubgraphOwner.remove(refId)
+        }
+
         val orderedNodes = nodesById.values.toList()
-        if (orderedNodes.isEmpty() && edges.isEmpty()) {
+        val memberIdsBySubgraph = LinkedHashMap<String, MutableList<String>>()
+        for (node in orderedNodes) {
+            val ownerId = nodeSubgraphOwner[node.id] ?: continue
+            memberIdsBySubgraph.getOrPut(ownerId) { mutableListOf() }.add(node.id)
+        }
+        val finalSubgraphs = subgraphs.map { sg ->
+            MermaidSubgraph(
+                id = sg.id,
+                title = sg.title,
+                parentId = sg.parentId,
+                direction = sg.direction,
+                nodeIds = memberIdsBySubgraph[sg.id].orEmpty(),
+            )
+        }
+
+        if (orderedNodes.isEmpty() && edges.isEmpty() && finalSubgraphs.isEmpty()) {
             return MermaidParseResult.Error(R.string.mermaid_error_empty_flowchart)
         }
         return MermaidParseResult.Ready(
             ParsedMermaidDiagram(
                 diagramType = MermaidDiagramType.FLOWCHART,
-                direction = direction,
+                direction = rootDirection,
                 nodes = orderedNodes,
                 edges = edges,
+                subgraphs = finalSubgraphs,
                 rawSource = rawSource,
             ),
         )
     }
 
-    fun splitTopLevelStatements(raw: String, separator: Char): List<String> {
-        val parts = mutableListOf<String>()
-        val current = StringBuilder()
-        var quote: Char? = null
-        var depth = 0
-        var idx = 0
-        while (idx < raw.length) {
-            val ch = raw[idx]
-            if (quote != null) {
-                current.append(ch)
-                if (ch == '\\' && idx + 1 < raw.length) {
-                    idx++
-                    current.append(raw[idx])
-                } else if (ch == quote) {
-                    quote = null
-                }
-                idx++
-                continue
-            }
-            if (ch == '"' || ch == '\'') {
-                quote = ch
-                current.append(ch)
-                idx++
-                continue
-            }
-            if (ch == '[' || ch == '(' || ch == '{') depth++
-            else if (ch == ']' || ch == ')' || ch == '}') depth = maxOf(0, depth - 1)
+    private fun parseSubgraphHeader(statement: String, index: Int): Pair<String, String> {
+        val rest = statement.drop("subgraph".length).trim()
+        if (rest.isEmpty()) return "subgraph-$index" to ""
 
-            if (ch == separator && depth == 0) {
-                parts.add(current.toString().trim())
-                current.clear()
-            } else {
-                current.append(ch)
-            }
-            idx++
+        if ((rest.startsWith('"') || rest.startsWith('\'')) &&
+            MermaidTextMeasure.stripMatchingOuterQuotes(rest) != rest
+        ) {
+            return "subgraph-$index" to MermaidTextMeasure.normalizeLabel(rest)
         }
-        parts.add(current.toString().trim())
-        return parts
+
+        val openBracket = MermaidFlowchartTokenizer.findTopLevelChar(rest, '[')
+        if (openBracket > 0) {
+            val idPart = rest.substring(0, openBracket).trim()
+            val bracketPart = rest.substring(openBracket).trim()
+            if (idPart.isNotEmpty() &&
+                !idPart.any { it.isWhitespace() } &&
+                MermaidFlowchartTokenizer.matchesOuterDelimiter(bracketPart, "[", "]")
+            ) {
+                val rawTitle = bracketPart.substring(1, bracketPart.length - 1)
+                val title = MermaidTextMeasure.normalizeLabel(rawTitle).ifEmpty { idPart }
+                return idPart to title
+            }
+        }
+
+        if (!rest.any { it.isWhitespace() }) {
+            val cleanId = rest.trim('"', '\'', ' ')
+            return cleanId.ifEmpty { "subgraph-$index" } to cleanId
+        }
+
+        return "subgraph-$index" to MermaidTextMeasure.normalizeLabel(rest)
     }
 
-    private fun hasBalancedDelimiters(line: String): Boolean {
-        var quote: Char? = null
-        val stack = ArrayDeque<Char>()
-        var i = 0
-        while (i < line.length) {
-            val ch = line[i]
-            if (quote != null) {
-                if (ch == '\\' && i + 1 < line.length) {
-                    i += 2
-                    continue
-                }
-                if (ch == quote) quote = null
-                i++
-                continue
-            }
-            when (ch) {
-                '"', '\'' -> quote = ch
-                '[', '(', '{' -> stack.addLast(ch)
-                ']' -> if (stack.removeLastOrNull() != '[') return false
-                ')' -> if (stack.removeLastOrNull() != '(') return false
-                '}' -> if (stack.removeLastOrNull() != '{') return false
-            }
-            i++
-        }
-        return quote == null && stack.isEmpty()
+    private fun parseFlowDirectionToken(token: String?): MermaidFlowDirection? = when (token) {
+        "LR" -> MermaidFlowDirection.LEFT_RIGHT
+        "RL" -> MermaidFlowDirection.RIGHT_LEFT
+        "BT" -> MermaidFlowDirection.BOTTOM_TOP
+        "TD", "TB" -> MermaidFlowDirection.TOP_DOWN
+        else -> null
     }
 
-    private fun scanTopLevelArrows(line: String): Pair<List<String>, List<ScannedArrowOp>> {
-        val segments = mutableListOf<String>()
-        val ops = mutableListOf<ScannedArrowOp>()
-        val current = StringBuilder()
-        var quote: Char? = null
-        var bracketDepth = 0
-        var idx = 0
-        val count = line.length
+    private fun isIgnoredDirective(lower: String): Boolean =
+        IGNORED_DIRECTIVE_PREFIXES.any { lower.startsWith(it) }
 
-        fun stripOuterQuotes(raw: String): String {
-            val t = raw.trim()
-            if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith('\'') && t.endsWith('\'')))) {
-                val q = t[0]
-                var i = 1
-                while (i < t.length - 1) {
-                    val c = t[i]
-                    if (c == '\\' && i + 1 < t.length - 1) {
-                        i += 2
-                        continue
-                    }
-                    if (c == q) return t
-                    i++
-                }
-                return t.substring(1, t.length - 1).replace("\\$q", q.toString()).trim()
-            }
-            return t
-        }
-
-        fun matchInlineLabelArrow(pos: Int): Triple<Int, Boolean, String>? {
-            if (pos > 0) {
-                val prev = line[pos - 1]
-                if (!prev.isWhitespace() && prev != ']' && prev != ')' && prev != '}') return null
-            }
-            if (pos + 2 >= count) return null
-            val next = line[pos + 2]
-            if (!next.isWhitespace() && next != '"' && next != '\'') return null
-            val (terminators, isDashed) = when {
-                line.startsWith("--", pos) -> listOf("-->", "---") to false
-                line.startsWith("-.", pos) -> listOf(".->") to true
-                line.startsWith("==", pos) -> listOf("==>") to false
-                else -> return null
-            }
-            var scan = pos + 2
-            var innerQuote: Char? = null
-            while (scan < count) {
-                val c = line[scan]
-                if (innerQuote != null) {
-                    if (c == '\\' && scan + 1 < count) {
-                        scan += 2
-                        continue
-                    }
-                    if (c == innerQuote) innerQuote = null
-                    scan++
-                    continue
-                }
-                if (c == '"' || c == '\'') {
-                    innerQuote = c
-                    scan++
-                    continue
-                }
-                for (term in terminators) {
-                    if (scan + term.length <= count && line.startsWith(term, scan)) {
-                        val rawLabel = line.substring(pos + 2, scan).trim()
-                        if (rawLabel.isEmpty()) return null
-                        return Triple(scan + term.length, isDashed, stripOuterQuotes(rawLabel))
-                    }
-                }
-                scan++
-            }
-            return null
-        }
-
-        fun matchOperator(pos: Int): Pair<Int, Boolean>? {
-            if (pos + 4 <= count && line.startsWith("-.->", pos)) return 4 to true
-            if (pos + 3 <= count && line.startsWith("-->", pos)) return 3 to false
-            if (pos + 3 <= count && line.startsWith("==>", pos)) return 3 to false
-            if (pos + 3 <= count && line.startsWith("---", pos)) return 3 to false
-            return null
-        }
-
-        while (idx < count) {
-            val ch = line[idx]
-            if (quote != null) {
-                current.append(ch)
-                if (ch == '\\' && idx + 1 < count) {
-                    idx++
-                    current.append(line[idx])
-                } else if (ch == quote) {
-                    quote = null
-                }
-                idx++
-                continue
-            }
-            if (ch == '"' || ch == '\'') {
-                quote = ch
-                current.append(ch)
-                idx++
-                continue
-            }
-            if (ch == '[' || ch == '(' || ch == '{') {
-                bracketDepth++
-                current.append(ch)
-                idx++
-                continue
-            }
-            if (ch == ']' || ch == ')' || ch == '}') {
-                bracketDepth = maxOf(0, bracketDepth - 1)
-                current.append(ch)
-                idx++
-                continue
-            }
-            if (bracketDepth == 0) {
-                val inlineMatched = matchInlineLabelArrow(idx)
-                if (inlineMatched != null) {
-                    segments.add(current.toString().trim())
-                    current.clear()
-                    idx = inlineMatched.first
-                    ops.add(
-                        ScannedArrowOp(
-                            isDashed = inlineMatched.second,
-                            label = inlineMatched.third.takeIf { it.isNotEmpty() },
-                        ),
-                    )
-                    continue
-                }
-                val matched = matchOperator(idx)
-                if (matched != null) {
-                    segments.add(current.toString().trim())
-                    current.clear()
-                    idx += matched.first
-                    while (idx < count && line[idx].isWhitespace()) idx++
-                    var edgeLabel: String? = null
-                    if (idx < count && line[idx] == '|') {
-                        idx++
-                        val lbl = StringBuilder()
-                        while (idx < count && line[idx] != '|') {
-                            lbl.append(line[idx])
-                            idx++
-                        }
-                        if (idx < count && line[idx] == '|') idx++
-                        val cleaned = stripOuterQuotes(lbl.toString())
-                        if (cleaned.isNotEmpty()) edgeLabel = cleaned
-                    }
-                    ops.add(ScannedArrowOp(isDashed = matched.second, label = edgeLabel))
-                    continue
-                }
-            }
-            current.append(ch)
-            idx++
-        }
-        segments.add(current.toString().trim())
-        return segments to ops
-    }
-
-    private fun parseNodeToken(raw: String): MermaidNode {
-        val trimmed = raw.trim().trim(';')
-        for ((regex, shape) in SHAPE_PATTERNS) {
-            val match = regex.matchEntire(trimmed)
-            if (match != null) {
-                val id = match.groupValues[1]
-                val label = match.groupValues[2].trim('"', '\'', ' ')
-                return MermaidNode(id = id, label = label.ifEmpty { id }, shape = shape)
-            }
-        }
-        val cleanId = trimmed.trim('"', '\'', ' ')
-        return MermaidNode(id = cleanId, label = cleanId, shape = MermaidNodeShape.RECTANGLE)
-    }
+    private fun isStandaloneNodeStatement(trimmed: String): Boolean =
+        (!trimmed.contains(' ') && !trimmed.contains('\t')) ||
+            trimmed.contains('[') || trimmed.contains('(') || trimmed.contains('{')
 }

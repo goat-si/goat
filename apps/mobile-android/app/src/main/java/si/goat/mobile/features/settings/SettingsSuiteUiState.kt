@@ -3,6 +3,12 @@ package si.goat.mobile.features.settings
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.features.settings.memory.MemoryInterruptedUndoNotice
 import si.goat.mobile.features.settings.memory.MemoryPendingUndo
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2FileDraft
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryRun
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2SearchHit
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Tab
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
 import si.goat.mobile.features.settings.notifications.SettingsAgentScopeError
 import si.goat.mobile.features.settings.pages.SettingsAppTheme
@@ -46,6 +52,16 @@ data class SettingsSuiteUiState(
     val voiceBusy: Boolean = false,
     val memoryUndo: MemoryPendingUndo? = null,
     val interruptedMemoryUndo: MemoryInterruptedUndoNotice? = null,
+    val memoryV2EnvironmentId: String? = null,
+    val memoryV2Tab: SettingsMemoryV2Tab = SettingsMemoryV2Tab.OVERVIEW,
+    val memoryV2HistoryFilter: SettingsMemoryV2HistoryFilter = SettingsMemoryV2HistoryFilter.ALL,
+    val memoryV2HistoryRuns: List<SettingsMemoryV2HistoryRun> = emptyList(),
+    val memoryV2HistoryLoading: Boolean = false,
+    val memoryV2SearchHits: List<SettingsMemoryV2SearchHit> = emptyList(),
+    val memoryV2Searching: Boolean = false,
+    val memoryV2Editor: SettingsMemoryV2FileDraft? = null,
+    val memoryV2Config: SettingsMemoryV2Config = SettingsMemoryV2Config(),
+    val memoryV2ConfigOverrides: Map<String, SettingsMemoryV2Config> = emptyMap(),
     val channelPlatformFilter: SettingsChannelPlatform? = null,
     val archivedEnvironmentId: String? = null,
     /** This device's lock-screen preview choice (AppPreferences.notificationPrivacy, R13-01). */
@@ -94,6 +110,14 @@ data class SettingsSuiteUiState(
             return SettingsSearch.filter(SettingsHub.build(visibility, inputs), query, snapshot.goatConnectEnabled)
         }
 
+    fun effectiveMemoryV2Config(environmentId: String?): SettingsMemoryV2Config {
+        val envId = environmentId?.trim().orEmpty()
+        if (envId.isEmpty()) return memoryV2Config
+        memoryV2ConfigOverrides[envId]?.let { return it }
+        val loaded = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+        return loaded?.memoryConfigByEnvironment?.get(envId) ?: memoryV2Config
+    }
+
     /** The model of one Settings page, or null before the snapshot loads. */
     fun page(route: SettingsRoute): SettingsPage? = page(route, environmentId = null)
 
@@ -110,8 +134,13 @@ data class SettingsSuiteUiState(
             ?.withAppTheme(appTheme)
             ?.withAppLocale(appLocale)
             ?: return null
-        val ui = if (route == SettingsRoute.MEMORY && environmentId != null) {
-            pageUi().copy(memoryEnvironmentId = environmentId, notificationsCopy = notificationsCopy)
+        val resolvedMemoryEnv = if (route == SettingsRoute.MEMORY) environmentId ?: memoryV2EnvironmentId else null
+        val ui = if (route == SettingsRoute.MEMORY && resolvedMemoryEnv != null) {
+            pageUi().copy(
+                memoryEnvironmentId = resolvedMemoryEnv,
+                memoryV2Config = effectiveMemoryV2Config(resolvedMemoryEnv),
+                notificationsCopy = notificationsCopy,
+            )
         } else {
             pageUi().copy(notificationsCopy = notificationsCopy)
         }
@@ -132,6 +161,10 @@ data class SettingsSuiteUiState(
         voiceBusy = voiceBusy,
         memoryUndo = memoryUndo,
         interruptedMemoryUndo = interruptedMemoryUndo,
+        memoryV2Tab = memoryV2Tab,
+        memoryV2HistoryFilter = memoryV2HistoryFilter,
+        memoryV2HistoryRuns = memoryV2HistoryRuns,
+        memoryV2Config = memoryV2Config,
         channelPlatformFilter = channelPlatformFilter,
         archivedEnvironmentId = archivedEnvironmentId,
         lockScreenPreview = lockScreenPreview,

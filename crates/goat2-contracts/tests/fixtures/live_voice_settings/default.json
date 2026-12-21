@@ -1,0 +1,10 @@
+{
+  "hearingProvider": "local",
+  "speakingProvider": "auto",
+  "voices": {
+    "openai": "marin"
+  },
+  "models": {
+    "openai": "gpt-realtime"
+  }
+}

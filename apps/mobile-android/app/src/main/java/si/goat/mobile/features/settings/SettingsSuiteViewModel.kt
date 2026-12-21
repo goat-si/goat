@@ -24,6 +24,11 @@ import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsDecisionsModel
 import si.goat.mobile.features.settings.notifications.SettingsLockScreenPreviewStore
 import si.goat.mobile.features.settings.memory.SettingsMemoryPresentation
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2ControlIds
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Tab
 import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.notifications.SettingsNotificationPrivacyController
@@ -57,7 +62,17 @@ class SettingsSuiteViewModel(
     )
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
     internal val scheduledList = ScheduledListController(service, viewModelScope)
+    val beta16 = SettingsBeta16Controller(service, viewModelScope) { committed ->
+        state.update { current ->
+            val loaded = current.loadState as? SettingsSuiteLoadState.Loaded ?: return@update current
+            current.copy(loadState = SettingsSuiteLoadState.Loaded(loaded.snapshot.copy(server = committed)))
+        }
+    }
     private var loadGeneration = 0
+    private var memoryFilesGeneration = 0
+    private var memoryEditorGeneration = 0
+    private var memorySearchGeneration = 0
+    private var memoryHistoryGeneration = 0
     private val writeMutex = Mutex()
     private val notificationPrivacy =
         SettingsNotificationPrivacyController(state, service, lockScreenStore, viewModelScope, writeMutex) { ++loadGeneration }
@@ -297,10 +312,12 @@ class SettingsSuiteViewModel(
         }
         if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.DECISIONS_SHOW_ANSWERED) {
             setShowAnsweredDecisions(mutation.value)
+            if (service.autoRefreshDecisionsOnToggle) refreshDecisions()
             return
         }
         if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.DECISIONS_SHOW_ANSWERED) {
             setShowAnsweredDecisions(!state.value.showAnsweredDecisions)
+            if (service.autoRefreshDecisionsOnToggle) refreshDecisions()
             return
         }
         if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.DECISIONS_REFRESH) {
@@ -344,6 +361,18 @@ class SettingsSuiteViewModel(
         }
         if (mutation is SettingsMutation.SubmitText && mutation.id.startsWith(SettingsMicrophoneModel.LINK_PREFIX)) {
             linkVoiceModels(mutation.id.removePrefix(SettingsMicrophoneModel.LINK_PREFIX), mutation.text)
+            return
+        }
+        if (mutation is SettingsMutation.Choose && mutation.id == SettingsMemoryV2ControlIds.TAB_CHOICE) {
+            SettingsMemoryV2Tab.entries.getOrNull(mutation.index)?.let(::selectMemoryV2Tab)
+            return
+        }
+        if (mutation is SettingsMutation.Choose && mutation.id == SettingsMemoryV2ControlIds.HISTORY_FILTER) {
+            SettingsMemoryV2HistoryFilter.entries.getOrNull(mutation.index)?.let(::selectMemoryV2HistoryFilter)
+            return
+        }
+        if (mutation is SettingsMutation.Act && mutation.id.startsWith(SettingsMemoryV2ControlIds.SELECT_ENV_PREFIX)) {
+            selectMemoryV2Environment(mutation.id.removePrefix(SettingsMemoryV2ControlIds.SELECT_ENV_PREFIX))
             return
         }
         if (mutation is SettingsMutation.Act) {
@@ -551,6 +580,190 @@ class SettingsSuiteViewModel(
         onFailure: (SettingsSuiteUiState, String) -> SettingsSuiteUiState =
             { current, message -> current.copy(actionErrorMessage = message) },
     ) = launchSettingsSnapshotOp(viewModelScope, writeMutex, state, { ++loadGeneration }, { it.withReconciledScope() }, before, after, call, onSuccess, onFailure)
+
+    fun selectMemoryV2Environment(environmentId: String?) {
+        ++memoryFilesGeneration
+        ++memoryEditorGeneration
+        ++memorySearchGeneration
+        ++memoryHistoryGeneration
+        state.update {
+            it.copy(
+                memoryV2EnvironmentId = environmentId,
+                memoryV2Editor = null,
+                memoryV2SearchHits = emptyList(),
+                memoryV2Searching = false,
+                memoryV2HistoryRuns = emptyList(),
+                memoryV2HistoryLoading = false,
+            )
+        }
+    }
+
+    fun selectMemoryV2Tab(tab: SettingsMemoryV2Tab) {
+        state.update { it.copy(memoryV2Tab = tab) }
+    }
+
+    fun selectMemoryV2HistoryFilter(filter: SettingsMemoryV2HistoryFilter) {
+        state.update { it.copy(memoryV2HistoryFilter = filter) }
+    }
+
+    fun loadMemoryFiles(environmentId: String) {
+        val gen = ++memoryFilesGeneration
+        viewModelScope.launch {
+            when (val res = service.loadMemoryFiles(environmentId)) {
+                is M4CResult.Success -> {
+                    if (gen != memoryFilesGeneration) return@launch
+                    ++loadGeneration
+                    state.update { it.copy(loadState = SettingsSuiteLoadState.Loaded(res.value)).withReconciledScope() }
+                }
+                is M4CResult.Failure -> {
+                    if (gen != memoryFilesGeneration) return@launch
+                    state.update { it.copy(actionErrorMessage = res.error.message) }
+                }
+            }
+        }
+    }
+
+    fun openMemoryV2Editor(environmentId: String, path: String) {
+        val gen = ++memoryEditorGeneration
+        viewModelScope.launch {
+            when (val res = service.readMemoryFile(environmentId, path)) {
+                is M4CResult.Success -> {
+                    if (gen != memoryEditorGeneration) return@launch
+                    state.update { it.copy(memoryV2Editor = res.value, actionErrorMessage = null) }
+                }
+                is M4CResult.Failure -> {
+                    if (gen != memoryEditorGeneration) return@launch
+                    state.update { it.copy(actionErrorMessage = res.error.message) }
+                }
+            }
+        }
+    }
+
+    fun updateMemoryV2DraftContent(content: String) {
+        state.update { current -> current.copy(memoryV2Editor = current.memoryV2Editor?.copy(content = content, error = null)) }
+    }
+
+    fun closeMemoryV2Editor() {
+        ++memoryEditorGeneration
+        state.update { it.copy(memoryV2Editor = null) }
+    }
+
+    fun saveMemoryV2Draft() {
+        val draft = state.value.memoryV2Editor ?: return
+        if (draft.saving) return
+        val gen = ++memoryEditorGeneration
+        state.update { it.copy(memoryV2Editor = draft.copy(saving = true, error = null)) }
+        viewModelScope.launch {
+            writeMutex.withLock {
+                when (val res = service.writeMemoryFile(draft.environmentId, draft.path, draft.content, draft.baseRevision)) {
+                    is M4CResult.Success -> {
+                        ++loadGeneration
+                        state.update { current ->
+                            val stillSameEditor = current.memoryV2Editor?.environmentId == draft.environmentId &&
+                                current.memoryV2Editor.path == draft.path
+                            current.copy(
+                                loadState = SettingsSuiteLoadState.Loaded(res.value.first),
+                                memoryV2Editor = if (gen == memoryEditorGeneration && stillSameEditor) res.value.second else current.memoryV2Editor,
+                                statusBannerMessage = "Saved ${draft.path.substringAfterLast('/')}",
+                                actionErrorMessage = null,
+                            ).withReconciledScope()
+                        }
+                    }
+                    is M4CResult.Failure -> state.update { current ->
+                        val stillSameEditor = gen == memoryEditorGeneration &&
+                            current.memoryV2Editor?.environmentId == draft.environmentId &&
+                            current.memoryV2Editor.path == draft.path
+                        if (stillSameEditor) {
+                            current.copy(memoryV2Editor = current.memoryV2Editor!!.copy(saving = false, error = res.error.message))
+                        } else {
+                            current.copy(actionErrorMessage = res.error.message)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun searchMemoryV2(environmentId: String, query: String) {
+        val clean = query.trim()
+        val gen = ++memorySearchGeneration
+        if (clean.isEmpty()) {
+            state.update { it.copy(memoryV2SearchHits = emptyList(), memoryV2Searching = false) }
+            return
+        }
+        state.update { it.copy(memoryV2Searching = true) }
+        viewModelScope.launch {
+            when (val res = service.searchMemory(environmentId, clean)) {
+                is M4CResult.Success -> {
+                    if (gen != memorySearchGeneration) return@launch
+                    state.update { it.copy(memoryV2SearchHits = res.value, memoryV2Searching = false) }
+                }
+                is M4CResult.Failure -> {
+                    if (gen != memorySearchGeneration) return@launch
+                    state.update { it.copy(memoryV2Searching = false, actionErrorMessage = res.error.message) }
+                }
+            }
+        }
+    }
+
+    fun loadMemoryHistory(environmentId: String, filter: SettingsMemoryV2HistoryFilter) {
+        val gen = ++memoryHistoryGeneration
+        state.update { it.copy(memoryV2HistoryLoading = true) }
+        viewModelScope.launch {
+            when (val res = service.loadMemoryHistoryRuns(environmentId, filter)) {
+                is M4CResult.Success -> {
+                    if (gen != memoryHistoryGeneration) return@launch
+                    state.update { it.copy(memoryV2HistoryRuns = res.value, memoryV2HistoryLoading = false) }
+                }
+                is M4CResult.Failure -> {
+                    if (gen != memoryHistoryGeneration) return@launch
+                    state.update { it.copy(memoryV2HistoryLoading = false, actionErrorMessage = res.error.message) }
+                }
+            }
+        }
+    }
+
+    fun revertMemoryHistoryRun(environmentId: String, runId: String) {
+        runSnapshotOp(
+            call = { service.revertMemoryHistoryRun(environmentId, runId) },
+            onSuccess = { current, snapshot ->
+                current.copy(
+                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
+                    statusBannerMessage = "Reverted memory run",
+                    actionErrorMessage = null,
+                )
+            },
+        )
+        loadMemoryHistory(environmentId, state.value.memoryV2HistoryFilter)
+    }
+
+    fun updateMemoryV2Config(environmentId: String, patch: SettingsMemoryV2ConfigPatch) {
+        if (patch.isEmpty()) return
+        val previous = state.value.effectiveMemoryV2Config(environmentId)
+        val optimistic = previous.applyPatch(patch)
+        state.update {
+            it.copy(
+                memoryV2ConfigOverrides = it.memoryV2ConfigOverrides + (environmentId to optimistic),
+                actionErrorMessage = null,
+            )
+        }
+        runSnapshotOp(
+            call = { service.updateMemoryConfig(environmentId, patch) },
+            onSuccess = { current, snapshot ->
+                current.copy(
+                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
+                    memoryV2ConfigOverrides = current.memoryV2ConfigOverrides - environmentId,
+                    actionErrorMessage = null,
+                )
+            },
+            onFailure = { current, message ->
+                current.copy(
+                    memoryV2ConfigOverrides = current.memoryV2ConfigOverrides - environmentId,
+                    actionErrorMessage = message,
+                )
+            },
+        )
+    }
 
     fun undoMemoryRemove() = runMemoryUndoOp { current -> MemoryUndoRunner.runUndoOrQueue(service, memoryUndoStore, current) }
     fun cancelQueuedMemoryUndo() { memoryUndoStore.clear(); state.update { it.copy(memoryUndo = null) } }

@@ -98,6 +98,10 @@ vi.mock("./components/SettingsScreen", () => ({
   ),
 }));
 
+vi.mock("./LiveVoiceSettingsSection", () => ({
+  LiveVoiceSettingsSection: () => <div data-testid="live-voice-settings" />,
+}));
+
 vi.mock("./VoiceEnvironmentSettings", () => ({
   VoiceEnvironmentSettings: () => <div data-testid="voice-env-settings" />,
   VoiceModelManagementSettings: () => <div data-testid="voice-model-settings" />,

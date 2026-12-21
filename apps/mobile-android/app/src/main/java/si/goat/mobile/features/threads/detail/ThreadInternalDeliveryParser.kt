@@ -37,7 +37,9 @@ data class ThreadRemoteReport(
     val observedByGoat: Boolean,
     val body: String,
 ) {
-    val preview: String get() = ThreadRemoteReportsParser.previewText(body)
+    val preview: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ThreadRemoteReportsParser.previewText(body)
+    }
 }
 
 data class ThreadRemoteReportsMessage(
@@ -88,7 +90,11 @@ object ThreadRemoteReportsParser {
 
     /** Parses `<remote_reports>` frames into structured report cards; returns null for non-report messages. */
     fun parse(text: String): ThreadRemoteReportsMessage? {
-        if (!text.trimStart().startsWith(OPEN_TAG)) return null
+        if (!ThreadMessageParseCache.startsWithTrimmed(text, OPEN_TAG)) return null
+        return ThreadMessageParseCache.getOrParseRemoteReports(text, ::parseUncached)
+    }
+
+    private fun parseUncached(text: String): ThreadRemoteReportsMessage? {
         val reports = ArrayList<ThreadRemoteReport>()
         val outsideParts = ArrayList<String>()
         var cursor = 0
@@ -117,16 +123,11 @@ object ThreadRemoteReportsParser {
      * lines, and `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` blocks outside fenced code blocks.
      */
     fun sanitizeLeakedProtocolTags(text: String): String {
-        val lower = text.lowercase(Locale.US)
-        if (!lower.contains("remote_reports") &&
-            !lower.contains("<user_request") &&
-            !lower.contains("</user_request") &&
-            !lower.contains("<additional_metadata") &&
-            !lower.contains("</additional_metadata")
-        ) {
-            return text
-        }
+        if (!ThreadMessageParseCache.containsProtocolTagToken(text)) return text
+        return ThreadMessageParseCache.getOrSanitizeProtocolTags(text, ::sanitizeUncached)
+    }
 
+    private fun sanitizeUncached(text: String): String {
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
         val lines = normalized.split('\n')
         val out = ArrayList<String>(lines.size)
@@ -435,6 +436,8 @@ object ThreadRemoteReportsParser {
 
 enum class ThreadInternalDeliveryKind(val wireName: String) {
     REMOTE_REPORTS("remote_reports"),
+    PR_WATCH("pr_watch"),
+    BOARD_WAKE("board_wake"),
     CROSS_THREAD("cross_thread"),
     WATCHDOG("watchdog"),
     RUNTIME_NOTE("runtime_note"),
@@ -446,6 +449,8 @@ data class ThreadInternalDeliveryPresentation(
     val kind: ThreadInternalDeliveryKind,
     val watchdogCode: String? = null,
     val senderLabel: String? = null,
+    val senderThreadId: String? = null,
+    val senderMachine: String? = null,
     val summary: String,
     val body: String,
 )
@@ -454,6 +459,8 @@ data class StrippedDeliveryEnvelope(
     val summary: String,
     val body: String,
     val senderLabel: String?,
+    val senderThreadId: String? = null,
+    val senderMachine: String? = null,
 )
 
 object ThreadInternalDeliveryClassifier {
@@ -477,9 +484,12 @@ object ThreadInternalDeliveryClassifier {
 
     /** True when raw text begins with a host/cross-thread/watchdog/remote_reports envelope prefix. */
     fun hasHostEnvelopePrefix(text: String): Boolean {
+        if (!ThreadMessageParseCache.hasHostEnvelopeSignal(text)) return false
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
         if (trimmed.startsWith("<remote_reports>")) return true
+        if (ThreadPrWatchParser.parse(trimmed) != null) return true
+        if (ThreadBoardWakeParser.isBoardWake(trimmed)) return true
         val afterRuntime = stripLeadingRuntimeNotes(trimmed)
         return AGENT_SENDER_REGEX.containsMatchIn(afterRuntime) ||
             TOOLS_SENDER_REGEX.containsMatchIn(afterRuntime) ||
@@ -498,16 +508,15 @@ object ThreadInternalDeliveryClassifier {
         if (item.kind != ThreadMessageKind.SYSTEM) return null
         val byText = classify(rawText = item.body, isSystemRole = true)
         if (byText != null) {
-            return if (byText.senderLabel.isNullOrBlank() && !item.deliverySenderLabel.isNullOrBlank()) {
-                byText.copy(senderLabel = item.deliverySenderLabel)
-            } else {
-                byText
-            }
+            return byText.copy(
+                senderLabel = byText.senderLabel?.takeIf { it.isNotBlank() } ?: item.deliverySenderLabel,
+                senderThreadId = byText.senderThreadId?.takeIf { it.isNotBlank() } ?: item.deliverySenderThreadId,
+            )
         }
         if (!item.isInternalDelivery) return null
         val clean = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body).ifBlank { item.body.trim() }
         if (clean.isEmpty()) return null
-        val kind = if (!item.deliverySenderLabel.isNullOrBlank()) {
+        val kind = if (!item.deliverySenderLabel.isNullOrBlank() || !item.deliverySenderThreadId.isNullOrBlank()) {
             ThreadInternalDeliveryKind.CROSS_THREAD
         } else {
             ThreadInternalDeliveryKind.SYSTEM_NOTICE
@@ -515,12 +524,18 @@ object ThreadInternalDeliveryClassifier {
         return ThreadInternalDeliveryPresentation(
             kind = kind,
             senderLabel = item.deliverySenderLabel,
+            senderThreadId = item.deliverySenderThreadId,
             summary = firstNonEmptyLine(clean),
             body = clean,
         )
     }
 
     fun classify(rawText: String, isSystemRole: Boolean): ThreadInternalDeliveryPresentation? {
+        if (!ThreadMessageParseCache.hasDeliverySignal(rawText, isSystemRole)) return null
+        return ThreadMessageParseCache.getOrClassifyDelivery(rawText, isSystemRole, ::classifyUncached)
+    }
+
+    private fun classifyUncached(rawText: String, isSystemRole: Boolean): ThreadInternalDeliveryPresentation? {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return null
 
@@ -570,17 +585,37 @@ object ThreadInternalDeliveryClassifier {
                 body = stripped.body,
             )
         }
+        if (isSystemRole) {
+            ThreadPrWatchParser.parse(trimmed)?.let { wake ->
+                val first = wake.items.firstOrNull()
+                return ThreadInternalDeliveryPresentation(
+                    kind = ThreadInternalDeliveryKind.PR_WATCH,
+                    summary = first?.let { "PR #${it.number}" } ?: stripped.summary,
+                    body = stripped.body,
+                )
+            }
+            ThreadBoardWakeParser.parse(trimmed)?.let { boardWake ->
+                return ThreadInternalDeliveryPresentation(
+                    kind = ThreadInternalDeliveryKind.BOARD_WAKE,
+                    senderLabel = boardWake.boardId,
+                    summary = boardWake.summary,
+                    body = boardWake.body,
+                )
+            }
+        }
         if (AGENT_SENDER_REGEX.containsMatchIn(afterRuntime) ||
             TOOLS_SENDER_REGEX.containsMatchIn(afterRuntime) ||
             LOCAL_PARENT_REGEX.containsMatchIn(afterRuntime) ||
             CHILD_WAKE_HEADER_REGEX.containsMatchIn(afterRuntime) ||
             trimmed.contains("<goat_skill")
         ) {
-            val childSender = CHILD_WAKE_HEADER_REGEX.find(afterRuntime)?.groupValues?.get(1)
-                ?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
+            val childRawId = CHILD_WAKE_HEADER_REGEX.find(afterRuntime)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+            val childSender = childRawId?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
             return ThreadInternalDeliveryPresentation(
                 kind = ThreadInternalDeliveryKind.CROSS_THREAD,
                 senderLabel = stripped.senderLabel ?: childSender,
+                senderThreadId = stripped.senderThreadId ?: childRawId,
+                senderMachine = stripped.senderMachine,
                 summary = stripped.summary,
                 body = stripped.body,
             )
@@ -610,12 +645,16 @@ object ThreadInternalDeliveryClassifier {
         var remaining = text.trim()
         var runtimeNoteInner: String? = null
         var senderLabel: String? = null
+        var senderThreadId: String? = null
+        var senderMachine: String? = null
 
         for (guard in 0 until 6) {
             AGENT_SENDER_REGEX.find(remaining)?.let { m ->
+                val env = m.groupValues[2].trim()
+                val thr = m.groupValues[1].trim()
+                if (senderThreadId == null && thr.isNotEmpty()) senderThreadId = thr
+                if (senderMachine == null && env.isNotEmpty()) senderMachine = env
                 if (senderLabel == null) {
-                    val env = m.groupValues[2].trim()
-                    val thr = m.groupValues[1].trim()
                     senderLabel = when {
                         env.isNotEmpty() -> env
                         thr.isNotEmpty() -> ThreadRemoteReportsParser.shortThreadIdLabel(thr)
@@ -657,6 +696,8 @@ object ThreadInternalDeliveryClassifier {
             summary = firstNonEmptyLine(effectiveBody),
             body = effectiveBody,
             senderLabel = senderLabel,
+            senderThreadId = senderThreadId,
+            senderMachine = senderMachine,
         )
     }
 

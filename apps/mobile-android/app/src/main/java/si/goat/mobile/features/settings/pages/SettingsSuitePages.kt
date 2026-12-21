@@ -3,6 +3,10 @@ package si.goat.mobile.features.settings.pages
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.features.settings.memory.MemoryInterruptedUndoNotice
 import si.goat.mobile.features.settings.memory.MemoryPendingUndo
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryRun
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Tab
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
 import si.goat.mobile.features.settings.notifications.SettingsAgentScopeError
 import si.goat.mobile.features.settings.SettingsChannelPlatform
@@ -121,6 +125,10 @@ data class SettingsPageUi(
     val memoryEnvironmentId: String? = null,
     val memoryUndo: MemoryPendingUndo? = null,
     val interruptedMemoryUndo: MemoryInterruptedUndoNotice? = null,
+    val memoryV2Tab: SettingsMemoryV2Tab = SettingsMemoryV2Tab.OVERVIEW,
+    val memoryV2HistoryFilter: SettingsMemoryV2HistoryFilter = SettingsMemoryV2HistoryFilter.ALL,
+    val memoryV2HistoryRuns: List<SettingsMemoryV2HistoryRun> = emptyList(),
+    val memoryV2Config: SettingsMemoryV2Config = SettingsMemoryV2Config(),
     val channelPlatformFilter: SettingsChannelPlatform? = null,
     val archivedEnvironmentId: String? = null,
     val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
@@ -208,10 +216,18 @@ object SettingsControlIds {
     const val GOAT_BOT_AUTO_WORKER = "goatBot.autoWorker"
     const val GOAT_BOT_ASK = "goatBot.askBeforeSwitching"
     const val SERVER_WORKSPACE = "server.defaultWorkspace"
+    const val SERVER_SUBMODULES = "server.worktreeSubmodules"
     const val SERVER_PERMISSIONS = "server.defaultPermissions"
     const val SERVER_PULL = "server.automaticallyPull"
     const val SERVER_CREDITS = "server.removeAgentCredits"
+    const val SERVER_START_FROM_ORIGIN = "server.newWorktreesStartFromOrigin"
+    const val SERVER_FINAL_CONFIRM = "server.finalConfirm"
     const val SERVER_STREAMING = "server.responseStreaming"
+    const val SERVER_BROWSER_ACCESS = "server.enableAgentBrowserAccess"
+    const val SERVER_CUA_ENABLE = "server.enableCua"
+    const val SERVER_CUA_STRICT_INPUT_GUARDS = "server.cuaStrictInputGuards"
+    const val SERVER_TOOL_LISTING = "server.agentToolListing"
+    const val SERVER_BUILTIN_SKILL_PREFIX = "server.skill.builtin."
     const val SERVER_AWAKE = "server.keepAwake"
     const val SERVER_UPDATES = "server.automaticUpdates"
     const val SERVER_USAGE = "server.shareUsageData"
@@ -241,6 +257,7 @@ object SettingsControlIds {
     const val CONNECTOR_BOT_SELECT_PREFIX = "connector.bot."
     const val ARCHIVED_REFRESH = "archived.refresh"
     const val ARCHIVED_UNARCHIVE_PREFIX = "archived.unarchive."
+    const val PROVIDERS_REFRESH_PREFIX = "providers.refresh."
     const val PROJECT_PIN = "project.pin"
     const val PROJECT_ARCHIVE_TOGGLE = "project.archiveToggle"
 }
@@ -268,7 +285,7 @@ object SettingsPages {
         SettingsRoute.FOLLOW_UPS -> followUps(snapshot)
         SettingsRoute.ARCHIVED_THREADS -> archived(snapshot, ui)
         SettingsRoute.MEMORY -> memory(snapshot, ui)
-        SettingsRoute.PROVIDER_ACCOUNTS -> providers(snapshot)
+        SettingsRoute.PROVIDER_ACCOUNTS -> providers(snapshot, ui)
         SettingsRoute.NEW_THREADS -> newThreads(snapshot)
         SettingsRoute.SOURCE_CONTROL -> sourceControl(snapshot)
         SettingsRoute.AGENT_BEHAVIOR -> agentBehavior(snapshot)

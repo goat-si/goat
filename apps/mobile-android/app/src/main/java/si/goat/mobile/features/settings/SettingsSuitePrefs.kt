@@ -356,7 +356,13 @@ data class SettingsArchivedThread(
     val isRemoteMachine: Boolean = false,
 )
 
-data class SettingsProviderAccount(val id: String, val providerName: String, val accountLabel: String, val signedIn: Boolean)
+data class SettingsProviderAccount(
+    val id: String,
+    val providerName: String,
+    val accountLabel: String,
+    val signedIn: Boolean,
+    val environmentId: String? = null,
+)
 
 enum class SettingsDefaultWorkspace(val label: String) {
     INHERIT("Inherit"),
@@ -378,10 +384,22 @@ enum class SettingsResponseStreaming(val label: String) {
 
 data class SettingsServerControls(
     val defaultWorkspace: SettingsDefaultWorkspace = SettingsDefaultWorkspace.INHERIT,
+    val worktreeSubmodules: si.goat.mobile.features.settings.pages.ServerWorktreeSubmodules = si.goat.mobile.features.settings.pages.ServerWorktreeSubmodules.INHERIT,
     val defaultPermissions: SettingsDefaultPermissions = SettingsDefaultPermissions.FULL_ACCESS,
     val automaticallyPull: Boolean = false,
     val removeAgentCredits: Boolean = false,
+    val newWorktreesStartFromOrigin: Boolean = false,
+    val finalConfirm: Boolean = false,
     val responseStreaming: SettingsResponseStreaming = SettingsResponseStreaming.AFTER_THE_TURN,
+    val enableAgentBrowserAccess: Boolean = true,
+    val blockedBrowserHosts: List<String> = emptyList(),
+    val enableCua: Boolean = false,
+    /** Strictly read-only on mobile (`PR #6859/#6753`); null until confirmed from host settings. */
+    val cuaStrictInputGuards: Boolean? = null,
+    val cuaAllowedApps: List<String> = emptyList(),
+    val disabledBuiltInSkills: List<String> = emptyList(),
+    val disabledGlobalSkills: List<String> = emptyList(),
+    val agentToolListing: si.goat.mobile.features.settings.pages.ServerAgentToolListing = si.goat.mobile.features.settings.pages.ServerAgentToolListing.CORE,
     val keepAwake: Boolean = false,
     val automaticServerUpdates: Boolean = false,
     val shareUsageData: Boolean = false,
@@ -601,6 +619,7 @@ data class SettingsSuiteSnapshot(
     val followUp: SettingsFollowUpBehavior = SettingsFollowUpBehavior.STEER,
     val archived: List<SettingsArchivedThread> = emptyList(),
     val memory: List<SettingsMemoryItem> = emptyList(),
+    val memoryConfigByEnvironment: Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryV2Config> = emptyMap(),
     val goatBot: SettingsGoatBotPrefs = SettingsGoatBotPrefs(),
     val channels: List<SettingsChannel> = emptyList(),
     val connectors: List<SettingsConnector> = emptyList(),

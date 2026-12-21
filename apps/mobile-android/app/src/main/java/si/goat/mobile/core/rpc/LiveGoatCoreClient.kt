@@ -85,6 +85,9 @@ import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
+import si.goat.mobile.features.threads.detail.ThreadDeliverySourceResolver
+import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
+import si.goat.mobile.features.threads.detail.ThreadMessageParseCache
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
@@ -695,6 +698,9 @@ class LiveGoatCoreClient private constructor(
         runtime.evictIdleThreadFlowsIfNeeded(maxEntries = targetCap)
         botAvatarCache.clearMemory()
         RichMarkdownBlockCache.clear()
+        ThreadMarkdownBlockCache.clear()
+        ThreadMessageParseCache.clear()
+        ThreadDeliverySourceResolver.clearCache()
         if (!bridgeMemoryOwnedByDriver) {
             runCatching { bridge.trimMemory(keepActiveSurface = severity != MemoryPressureLevel.CRITICAL) }
         }

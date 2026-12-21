@@ -58,6 +58,7 @@ data class ThreadsUiState(
     val hubFailoverActiveHubId: String? = null,
     val hubFailedOver: Boolean = false,
     val hubFailbackProbeId: String? = null,
+    val unsentDraftCount: Int = 0,
 ) {
     val selectedMachineLabel: String?
         get() = fleetMachines.find { it.id == selectedMachineId }?.label

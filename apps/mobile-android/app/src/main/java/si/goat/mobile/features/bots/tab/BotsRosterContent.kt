@@ -8,10 +8,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import si.goat.mobile.R
@@ -23,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +49,7 @@ internal fun BotsRosterContent(
     computer: String,
     nowMs: Long,
     showAll: Boolean,
+    hiddenOpen: Boolean = false,
     enabled: Boolean = true,
     canOpenBot: Boolean = true,
     canOpenEntry: (BotRosterEntry) -> Boolean = { canOpenBot },
@@ -50,6 +57,7 @@ internal fun BotsRosterContent(
     onPin: (BotRosterEntry) -> Unit,
     onUnpin: (BotRosterEntry) -> Unit,
     onToggleShowAll: () -> Unit,
+    onToggleHidden: () -> Unit = {},
     imageClient: GoatBotRosterClient? = null,
     environmentId: String? = null,
 ) {
@@ -59,12 +67,14 @@ internal fun BotsRosterContent(
             computer = computer,
             nowMs = nowMs,
             showAll = showAll,
+            hiddenOpen = hiddenOpen,
             enabled = enabled,
             canOpenEntry = canOpenEntry,
             onOpen = onOpen,
             onPin = onPin,
             onUnpin = onUnpin,
             onToggleShowAll = onToggleShowAll,
+            onToggleHidden = onToggleHidden,
             imageClient = imageClient,
             environmentId = environmentId,
         )
@@ -92,12 +102,14 @@ internal fun LazyListScope.botsRosterItems(
     computer: String,
     nowMs: Long,
     showAll: Boolean,
+    hiddenOpen: Boolean = false,
     enabled: Boolean = true,
     canOpenEntry: (BotRosterEntry) -> Boolean,
     onOpen: (BotRosterEntry) -> Unit,
     onPin: (BotRosterEntry) -> Unit,
     onUnpin: (BotRosterEntry) -> Unit,
     onToggleShowAll: () -> Unit,
+    onToggleHidden: () -> Unit = {},
     imageClient: GoatBotRosterClient? = null,
     environmentId: String? = null,
 ) {
@@ -150,12 +162,15 @@ internal fun LazyListScope.botsRosterItems(
                             Modifier.padding(top = 10.dp),
                             color = colors.foreground,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = if (bot.unread) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
                         if (allCount == 1) Text(status.subtitle, fontSize = 13.sp, color = colors.foregroundMuted, maxLines = 1)
+                        else if (bot.unread && !status.needsYou && !status.working) {
+                            Text("Unread", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted, maxLines = 1)
+                        }
                     }
                     if (!bot.isMain) GoatRosterPin(unpinLabel, stringResource(R.string.bot_roster_unpin), enabled) { onUnpin(bot) }
                 }
@@ -175,12 +190,13 @@ internal fun LazyListScope.botsRosterItems(
             contentType = { "bot-row" },
         ) { bot ->
             val status = localizedBotStatus(bot, computer, nowMs)
+            val displaySubtitle = if (bot.unread && !status.needsYou && !status.working) "Unread · ${status.subtitle}" else status.subtitle
             val pinLabel = stringResource(R.string.bot_roster_pin_name, bot.name)
-            val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
+            val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, displaySubtitle)
             Box(itemSemantics) {
                 GoatRosterRow(
                     name = bot.name,
-                    subtitle = status.subtitle,
+                    subtitle = displaySubtitle,
                     openLabel = openLabel,
                     needsYou = status.needsYou,
                     working = status.working,
@@ -204,6 +220,64 @@ internal fun LazyListScope.botsRosterItems(
                     ) {
                         Text(if (showAll) stringResource(R.string.bot_roster_show_less) else stringResource(R.string.bot_roster_show_more, sections.hiddenCount))
                     }
+                }
+            }
+        }
+    }
+
+    // RN MobileBotRosterView.tsx:270-296: collapsible "Hidden bots (N)" fold (default collapsed).
+    if (sections.hidden.isNotEmpty()) {
+        item(key = "hidden-bots-toggle", contentType = "hidden-toggle") {
+            val colors = GoatTheme.colors
+            val label = "Hidden bots (${sections.hidden.size})"
+            Row(
+                modifier = itemSemantics
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onToggleHidden)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = label
+                        stateDescription = if (hiddenOpen) "Expanded" else "Collapsed"
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = if (hiddenOpen) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = label,
+                    color = colors.foregroundMuted,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        if (hiddenOpen) {
+            items(
+                items = sections.hidden,
+                key = { bot -> "hidden-bot:${bot.id}" },
+                contentType = { "bot-row" },
+            ) { bot ->
+                val status = localizedBotStatus(bot, computer, nowMs)
+                val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
+                Box(itemSemantics) {
+                    GoatRosterRow(
+                        name = bot.name,
+                        subtitle = status.subtitle,
+                        openLabel = openLabel,
+                        needsYou = status.needsYou,
+                        working = status.working,
+                        enabled = enabled,
+                        canOpen = canOpenEntry(bot),
+                        avatar = { BotRosterAvatar(bot, 34.dp, status.needsYou, status.working, imageClient, environmentId) },
+                        onOpen = { onOpen(bot) },
+                        trailing = {},
+                    )
                 }
             }
         }

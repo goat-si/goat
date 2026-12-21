@@ -262,6 +262,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun setChecklistDismissed(dismissed: Boolean) = gatedM4c { it.settingsSuite.setChecklistDismissed(dismissed) }
         override suspend fun resetChecklistProgress() = gatedM4c { it.settingsSuite.resetChecklistProgress() }
         override suspend fun reconnectMachine(machineId: String) = gatedM4c { it.settingsSuite.reconnectMachine(machineId) }
+        override val autoRefreshDecisionsOnToggle: Boolean get() = currentClient()?.settingsSuite?.autoRefreshDecisionsOnToggle ?: false
         override suspend fun refreshDecisions(includeClosed: Boolean) = gatedM4c { it.settingsSuite.refreshDecisions(includeClosed) }
         override suspend fun resetHostAppearance() = gatedM4c { it.settingsSuite.resetHostAppearance() }
         override suspend fun requestNotificationPermission() = gatedM4c { it.settingsSuite.requestNotificationPermission() }
@@ -275,6 +276,13 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun deleteArchivedThread(environmentId: String, threadId: String) = gatedM4c { it.settingsSuite.deleteArchivedThread(environmentId, threadId) }
         override suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String) = gatedM4c { it.settingsSuite.removeMemoryWithUndo(environmentId, memoryId) }
         override suspend fun undoRemoveMemory(environmentId: String, path: String, content: String) = gatedM4c { it.settingsSuite.undoRemoveMemory(environmentId, path, content) }
+        override suspend fun loadMemoryFiles(environmentId: String) = gatedM4c { it.settingsSuite.loadMemoryFiles(environmentId) }
+        override suspend fun readMemoryFile(environmentId: String, path: String) = gatedM4c { it.settingsSuite.readMemoryFile(environmentId, path) }
+        override suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?) = gatedM4c { it.settingsSuite.writeMemoryFile(environmentId, path, content, baseRevision) }
+        override suspend fun searchMemory(environmentId: String, query: String) = gatedM4c { it.settingsSuite.searchMemory(environmentId, query) }
+        override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter) = gatedM4c { it.settingsSuite.loadMemoryHistoryRuns(environmentId, filter) }
+        override suspend fun revertMemoryHistoryRun(environmentId: String, runId: String) = gatedM4c { it.settingsSuite.revertMemoryHistoryRun(environmentId, runId) }
+        override suspend fun updateMemoryConfig(environmentId: String, patch: si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch) = gatedM4c { it.settingsSuite.updateMemoryConfig(environmentId, patch) }
         override suspend fun loadEnvironmentDetail(environmentId: String) = gatedM4c { it.settingsSuite.loadEnvironmentDetail(environmentId) }
         override suspend fun setEnvironmentAsHub(environmentId: String) = gatedM4c { it.settingsSuite.setEnvironmentAsHub(environmentId) }
         override suspend fun reconnectEnvironment(environmentId: String) = gatedM4c { it.settingsSuite.reconnectEnvironment(environmentId) }

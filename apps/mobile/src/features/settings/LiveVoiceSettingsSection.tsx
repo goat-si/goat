@@ -191,7 +191,7 @@ function MobileProviderRow(props: {
             autoCorrect={false}
             placeholder={gt("Enter API key")}
             accessibilityLabel={`${props.entry.label} API key`}
-            className="min-h-11 rounded-xl border border-border bg-background px-3 py-2 text-base text-foreground"
+            className="min-h-11 rounded-xl border border-border bg-card px-3 py-2 text-base text-foreground"
           />
           <View className="flex-row gap-2">
             <Button
