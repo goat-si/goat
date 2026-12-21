@@ -600,6 +600,8 @@ public struct ThreadComposerBarView: View {
                 isSending: viewModel.isSending,
                 isDictationBusy: voice.state.blocksSubmission,
                 connection: viewModel.connection,
+                isMachineOffline: viewModel.isMachineOffline,
+                isStagingAttachments: viewModel.isStagingAttachments,
                 awaitingQuestionAnswer: viewModel.awaitingQuestionAnswer,
                 isSessionActive: liveVoiceStore.isSessionActive
             )
