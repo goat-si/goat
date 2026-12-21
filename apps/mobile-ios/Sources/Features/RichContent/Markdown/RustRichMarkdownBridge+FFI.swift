@@ -206,7 +206,7 @@ extension RustRichMarkdownBridge {
         case .mathBlock(tex: let tex, raw: _, closed: _):
             kind = .mathBlock(tex: tex)
         case .details(summary: let summary, summaryText: let summaryText, open: let open, closed: _):
-            let mappedSummaryText = summaryText.map(mapFFIText)
+            let mappedSummaryText = summaryText.map { mapFFIText($0) }
             let resolvedSummary = mappedSummaryText?.text ?? summary ?? "Details"
             kind = .details(summary: resolvedSummary, summaryText: mappedSummaryText, open: open)
         }

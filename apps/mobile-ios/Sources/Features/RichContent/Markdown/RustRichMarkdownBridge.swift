@@ -99,10 +99,6 @@ public enum RustRichMarkdownBridge {
     }
     #endif
 
-    /// Projects a Rust `RustRichMarkdownDocumentDTO` into standalone `[MarkdownBlock]` values that
-    /// preserve raw inline Markdown syntax, `<details>` bodies, table cell markup, and soft/hard
-    /// breaks. Implementation lives in `RustRichMarkdownBridge+RawBlocks.swift`.
-
     private static func parseDocumentUncached(
         _ markdown: String,
         preserveSoftBreaks: Bool
