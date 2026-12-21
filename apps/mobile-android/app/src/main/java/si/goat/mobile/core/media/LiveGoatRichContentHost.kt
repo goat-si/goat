@@ -536,19 +536,21 @@ internal class LiveGoatRichContentHost(
         /** Expands `~/...` against a POSIX home prefix derived from [workspaceCwd] (matching RN `expandHomeWithCwd`). */
         internal fun expandHomeRelativeMediaPath(source: String, workspaceCwd: String?): String {
             if (!source.startsWith("~/")) return source
+            val relative = source.removePrefix("~/")
+            if ('\\' in relative || relative.split('/').any { it == ".." }) return source
             val cwd = workspaceCwd?.trim().orEmpty()
             val homePrefix = when {
                 cwd.startsWith("/Users/") -> {
                     val user = cwd.removePrefix("/Users/").substringBefore('/')
-                    if (user.isNotBlank()) "/Users/$user" else null
+                    if (user.isNotBlank() && user != "." && user != "..") "/Users/$user" else null
                 }
                 cwd.startsWith("/home/") -> {
                     val user = cwd.removePrefix("/home/").substringBefore('/')
-                    if (user.isNotBlank()) "/home/$user" else null
+                    if (user.isNotBlank() && user != "." && user != "..") "/home/$user" else null
                 }
                 else -> null
             } ?: return source
-            return "$homePrefix/${source.removePrefix("~/")}"
+            return "$homePrefix/$relative"
         }
 
         internal fun isAllowedRichAssetPath(path: String): Boolean {

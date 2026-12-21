@@ -36,11 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -231,6 +227,7 @@ internal data class ThreadComposerRenderSlice(
     val placeholder: String,
     val sendBlockedReason: String?,
     val dictationActive: Boolean,
+    val hasVisiblePopover: Boolean = false,
 )
 
 internal fun buildThreadComposerRenderSlice(
@@ -254,7 +251,45 @@ internal fun buildThreadComposerRenderSlice(
     placeholder = placeholderOverride ?: composerPlaceholderText(state, hasPendingApproval = hasPendingApproval),
     sendBlockedReason = sendBlockedReason,
     dictationActive = dictationActive,
+    hasVisiblePopover = state.popoverState?.isVisible == true,
 )
+
+/**
+ * Pure non-snapshot external-revision tracker for [ThreadComposerBarContent]: detects external
+ * draft clears/replacements (Send completion clearing the draft, or popover `/clear` / trigger
+ * replacement) without triggering extra Compose invalidations or corrupting state on aborted frames.
+ */
+internal class ThreadComposerExternalRevisionTracker(
+    initialSending: Boolean,
+    initialPopoverVisible: Boolean,
+    initialDraftText: String,
+) {
+    private var lastSending: Boolean = initialSending
+    private var lastPopoverVisible: Boolean = initialPopoverVisible
+    private var lastDraftText: String = initialDraftText
+    private var revision: Long = 0L
+
+    fun previewRevision(
+        isSending: Boolean,
+        hasVisiblePopover: Boolean,
+        draftText: String,
+    ): Long {
+        val sendCleared = lastSending && !isSending && draftText.isEmpty()
+        val popoverReplaced = lastPopoverVisible && !hasVisiblePopover && draftText != lastDraftText
+        return if (sendCleared || popoverReplaced) revision + 1L else revision
+    }
+
+    fun commit(
+        isSending: Boolean,
+        hasVisiblePopover: Boolean,
+        draftText: String,
+    ) {
+        revision = previewRevision(isSending, hasVisiblePopover, draftText)
+        lastSending = isSending
+        lastPopoverVisible = hasVisiblePopover
+        lastDraftText = draftText
+    }
+}
 
 @Composable
 internal fun ThreadComposerBar(
@@ -315,13 +350,24 @@ private fun ThreadComposerBarContent(
     dictation: (@Composable (Modifier) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
-    var previousSending by remember(slice.threadId) { mutableStateOf(slice.isSending) }
-    var externalRevision by remember(slice.threadId) { mutableLongStateOf(0L) }
-    val sendJustCleared = previousSending && !slice.isSending && slice.draftText.isEmpty()
-    val effectiveRevision = if (sendJustCleared) externalRevision + 1L else externalRevision
+    val revisionTracker = remember(slice.threadId) {
+        ThreadComposerExternalRevisionTracker(
+            initialSending = slice.isSending,
+            initialPopoverVisible = slice.hasVisiblePopover,
+            initialDraftText = slice.draftText,
+        )
+    }
+    val effectiveRevision = revisionTracker.previewRevision(
+        isSending = slice.isSending,
+        hasVisiblePopover = slice.hasVisiblePopover,
+        draftText = slice.draftText,
+    )
     SideEffect {
-        previousSending = slice.isSending
-        if (effectiveRevision != externalRevision) externalRevision = effectiveRevision
+        revisionTracker.commit(
+            isSending = slice.isSending,
+            hasVisiblePopover = slice.hasVisiblePopover,
+            draftText = slice.draftText,
+        )
     }
     val expanded = slice.attachments.isNotEmpty() || slice.draftText.contains('\n')
     val selectedModel = remember(slice.availableModels, slice.composerSelection) {

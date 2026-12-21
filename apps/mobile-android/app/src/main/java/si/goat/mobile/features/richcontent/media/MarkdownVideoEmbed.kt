@@ -94,8 +94,54 @@ fun isMarkdownVideoSource(source: String): Boolean {
 
 internal fun isDirectRemoteVideoUrl(source: String): Boolean {
     val trimmed = unwrapAngleSource(source)
-    return trimmed.startsWith("https://", ignoreCase = true) ||
-        trimmed.startsWith("http://", ignoreCase = true)
+    if (trimmed.isEmpty()) return false
+    if (trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) return false
+    val rest = when {
+        trimmed.startsWith("https://", ignoreCase = true) -> trimmed.substring(8)
+        trimmed.startsWith("http://", ignoreCase = true) -> trimmed.substring(7)
+        else -> return false
+    }
+    if (rest.isEmpty()) return false
+    val authorityEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) rest.length else it }
+    val authority = rest.substring(0, authorityEnd)
+    // Reject empty host, backslash authority termination, or userinfo@ spoofing.
+    if (authority.isEmpty() || '\\' in authority || '@' in authority) return false
+    val host = if (authority.startsWith("[")) {
+        authority.substringBefore(']').removePrefix("[")
+    } else {
+        authority.substringBefore(':')
+    }
+    return host.isNotBlank()
+}
+
+/**
+ * Validates that an HTML `<video>` or `<source>` href is either a safe direct remote video URL
+ * or a host/workspace-relative video path (never `javascript:`, `file://`, `content://`,
+ * `intent:`, control chars, or `..` traversal).
+ */
+internal fun isAllowedMarkdownVideoHref(source: String, explicitMimeType: String? = null): Boolean {
+    val trimmed = unwrapAngleSource(source)
+    if (trimmed.isEmpty()) return false
+    if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) return false
+    if ('\\' in trimmed) return false
+
+    val hasExplicitVideoMime = explicitMimeType?.trim()?.lowercase(Locale.US)
+        ?.let { it.startsWith("video/") && it != "video/mp2t" && it != "video/vnd.dlna.mpeg-tts" } == true
+
+    if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+        return isDirectRemoteVideoUrl(trimmed) && (isMarkdownVideoSource(trimmed) || hasExplicitVideoMime)
+    }
+
+    // Reject any other URI scheme (`javascript:`, `file:`, `content:`, `intent:`, `ftp:`, `data:text/html`, etc.).
+    val colonIdx = trimmed.indexOf(':')
+    val slashIdx = trimmed.indexOf('/')
+    if (colonIdx >= 0 && (slashIdx < 0 || colonIdx < slashIdx)) {
+        return trimmed.startsWith("data:video/", ignoreCase = true)
+    }
+
+    val cleanPath = trimmed.substringBefore('?').substringBefore('#')
+    if (cleanPath.split('/').any { it == ".." }) return false
+    return isMarkdownVideoSource(trimmed) || hasExplicitVideoMime
 }
 
 /**
@@ -291,9 +337,9 @@ private fun scanHtmlVideoTags(text: String): List<ParagraphMediaMatch> {
                     val resolvedSrc = (directSrc ?: sourceTag?.let { extractHtmlAttribute(it, "src") })
                         ?.let(::unwrapAngleSource)
                         ?.takeIf { it.isNotEmpty() }
-                    if (resolvedSrc != null) {
-                        val explicitType = extractHtmlAttribute(openAttrs, "type")
-                            ?: sourceTag?.let { extractHtmlAttribute(it, "type") }
+                    val explicitType = extractHtmlAttribute(openAttrs, "type")
+                        ?: sourceTag?.let { extractHtmlAttribute(it, "type") }
+                    if (resolvedSrc != null && isAllowedMarkdownVideoHref(resolvedSrc, explicitType)) {
                         val title = extractHtmlAttribute(openAttrs, "title")
                             ?: extractHtmlAttribute(openAttrs, "aria-label")
                         results += ParagraphMediaMatch(
@@ -335,16 +381,21 @@ private fun findSourceTagAttrs(innerHtml: String): String? {
     if (start < 0) return null
     val end = innerHtml.indexOf('>', start + 7)
     if (end < 0) return null
-    return innerHtml.substring(start + 7, end)
+    return innerHtml.substring(start + 7, end).trimEnd().removeSuffix("/")
 }
 
 private fun extractHtmlAttribute(attrs: String, name: String): String? {
     val len = attrs.length
     var i = 0
     while (i < len) {
-        while (i < len && attrs[i].isWhitespace()) i++
+        while (i < len && (attrs[i].isWhitespace() || attrs[i] == '/')) i++
+        if (i >= len) break
         val nameStart = i
-        while (i < len && !attrs[i].isWhitespace() && attrs[i] != '=' && attrs[i] != '/') i++
+        while (i < len && !attrs[i].isWhitespace() && attrs[i] != '=' && attrs[i] != '/' && attrs[i] != '>') i++
+        if (i == nameStart) {
+            i++
+            continue
+        }
         val attrName = attrs.substring(nameStart, i)
         while (i < len && attrs[i].isWhitespace()) i++
         var attrValue: String? = null
@@ -359,7 +410,7 @@ private fun extractHtmlAttribute(attrs: String, name: String): String? {
                 if (i < len) i++
             } else {
                 val valStart = i
-                while (i < len && !attrs[i].isWhitespace() && attrs[i] != '>') i++
+                while (i < len && !attrs[i].isWhitespace() && attrs[i] != '>' && attrs[i] != '/') i++
                 attrValue = attrs.substring(valStart, i)
             }
         }
@@ -402,6 +453,7 @@ internal fun InlineVideoFullscreenDialog(
     title: String,
     initialPositionMs: Int,
     onDismiss: (Int) -> Unit,
+    onError: () -> Unit = {},
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
@@ -452,7 +504,10 @@ internal fun InlineVideoFullscreenDialog(
                             if (initialPositionMs > 0) seekTo(initialPositionMs)
                             start()
                         }
-                        setOnErrorListener { _, _, _ -> true }
+                        setOnErrorListener { _, _, _ ->
+                            onError()
+                            true
+                        }
                         tag = sourceTag
                         if (file != null) {
                             setVideoPath(file.absolutePath)
@@ -463,7 +518,10 @@ internal fun InlineVideoFullscreenDialog(
                     }
                 },
                 onRelease = { view ->
-                    runCatching { view.stopPlayback() }
+                    runCatching {
+                        view.setMediaController(null)
+                        view.stopPlayback()
+                    }
                     if (videoViewRef === view) videoViewRef = null
                 },
             )

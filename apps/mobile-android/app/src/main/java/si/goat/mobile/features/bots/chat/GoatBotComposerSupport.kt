@@ -6,8 +6,13 @@ import android.provider.OpenableColumns
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Immutable
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_FILE_BYTES
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
 import si.goat.mobile.features.threads.attach.clampFileAttachmentUploadBytes
 import si.goat.mobile.features.threads.attach.inferVideoMimeType
@@ -47,6 +52,7 @@ internal fun resolveGoatBotDraftAttachmentCandidate(
     sizeBytes: Long,
     fromVisualMediaPicker: Boolean,
     maxVideoBytes: Long?,
+    unreadable: Boolean = false,
 ): GoatBotAttachmentResolution {
     val cleanName = name.trim().ifEmpty { if (fromVisualMediaPicker) "media" else "file" }
     val normalizedMime = mimeType?.trim()?.substringBefore(';')?.trim()?.lowercase().orEmpty()
@@ -55,6 +61,12 @@ internal fun resolveGoatBotDraftAttachmentCandidate(
         isImageMimeOrExtension(cleanName, normalizedMime) ||
             (fromVisualMediaPicker && normalizedMime.isEmpty())
         )
+
+    if (unreadable || sizeBytes <= 0L) {
+        return GoatBotAttachmentResolution(
+            errorMessage = "'$cleanName' is empty or could not be read.",
+        )
+    }
 
     if (isVideo) {
         val clampedMax = maxVideoBytes?.let(::clampFileAttachmentUploadBytes)
@@ -76,10 +88,20 @@ internal fun resolveGoatBotDraftAttachmentCandidate(
         )
     }
 
-    if (isImage && sizeBytes > COMPOSER_MAX_IMAGE_BYTES) {
-        return GoatBotAttachmentResolution(
-            errorMessage = "'$cleanName' exceeds the 10 MB image limit.",
-        )
+    if (isImage) {
+        if (sizeBytes > COMPOSER_MAX_IMAGE_BYTES) {
+            return GoatBotAttachmentResolution(
+                errorMessage = "'$cleanName' exceeds the 10 MB image limit.",
+            )
+        }
+    } else {
+        val clampedFileMax = maxVideoBytes?.let(::clampFileAttachmentUploadBytes)
+            ?: return GoatBotAttachmentResolution(errorMessage = "Files are not supported on this host.")
+        if (sizeBytes > clampedFileMax) {
+            return GoatBotAttachmentResolution(
+                errorMessage = "'$cleanName' exceeds the ${formatByteSize(clampedFileMax)} upload limit.",
+            )
+        }
     }
 
     val effectiveMime = normalizedMime.ifEmpty {
@@ -95,6 +117,31 @@ internal fun resolveGoatBotDraftAttachmentCandidate(
             isImage = isImage,
         ),
     )
+}
+
+/**
+ * Pure non-snapshot external-clear tracker for [GoatBotComposerBarContent]: only advances
+ * `externalRevision` when `sendGeneration` increments **and** `composerText` was actually cleared
+ * to empty. When `sendFollowUp` runs or the user continues typing while `isSending == true`,
+ * `composerText` stays non-empty so active Hangul IME composition and cursor are never clobbered.
+ */
+internal class GoatBotExternalClearTracker(
+    initialSendGeneration: Int,
+) {
+    private var lastSendGeneration: Int = initialSendGeneration
+    private var revision: Long = 0L
+
+    fun previewRevision(sendGeneration: Int, composerText: String): Long =
+        if (sendGeneration != lastSendGeneration && composerText.isEmpty()) {
+            revision + 1L
+        } else {
+            revision
+        }
+
+    fun commit(sendGeneration: Int, composerText: String) {
+        revision = previewRevision(sendGeneration, composerText)
+        lastSendGeneration = sendGeneration
+    }
 }
 
 /**
@@ -152,16 +199,41 @@ internal fun buildGoatBotComposerRenderSlice(
     )
 }
 
-internal fun resolveGoatBotAttachmentFromUri(
+private fun measureStreamBytesBounded(context: Context, uri: Uri, maxAllowedBytes: Long): Long? = try {
+    val stream = context.contentResolver.openInputStream(uri) ?: return null
+    val buffer = ByteArray(16 * 1024)
+    var total = 0L
+    stream.use { input ->
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            total += read.toLong()
+            if (maxAllowedBytes > 0L && total > maxAllowedBytes) break
+        }
+    }
+    total
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Throwable) {
+    null
+}
+
+/**
+ * Resolves display name, MIME type, and bounded stream size off the main thread so `ContentResolver`
+ * queries and stream reads never jank the UI or accept unreadable/oversized videos with missing
+ * `OpenableColumns.SIZE`.
+ */
+internal suspend fun resolveGoatBotAttachmentFromUri(
     context: Context,
     uri: Uri,
     fromVisualMediaPicker: Boolean,
     maxVideoBytes: Long?,
-): GoatBotAttachmentResolution {
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+): GoatBotAttachmentResolution = withContext(dispatcher) {
     var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: if (fromVisualMediaPicker) "media" else "file"
-    var size = 0L
-    val mimeType = context.contentResolver.getType(uri)
+    var queriedSize: Long? = null
+    val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
     runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
             ?.use { cursor ->
@@ -172,18 +244,30 @@ internal fun resolveGoatBotAttachmentFromUri(
                         cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
                     }
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        size = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                        queriedSize = cursor.getLong(sizeIdx).takeIf { it >= 0L }
                     }
                 }
             }
     }
-    return resolveGoatBotDraftAttachmentCandidate(
+    val isVideo = isVideoMimeOrExtension(name, mimeType)
+    val isImage = !isVideo && (isImageMimeOrExtension(name, mimeType) || (fromVisualMediaPicker && mimeType.isNullOrBlank()))
+    val limit = when {
+        isImage -> COMPOSER_MAX_IMAGE_BYTES
+        else -> maxVideoBytes?.let(::clampFileAttachmentUploadBytes) ?: COMPOSER_MAX_FILE_BYTES
+    }
+    val measuredSize = if (queriedSize != null && queriedSize!! > limit) {
+        queriedSize
+    } else {
+        measureStreamBytesBounded(context, uri, limit)
+    }
+    resolveGoatBotDraftAttachmentCandidate(
         id = "${uri}-${UUID.randomUUID()}",
         name = name,
         uriString = uri.toString(),
         mimeType = mimeType,
-        sizeBytes = size,
+        sizeBytes = measuredSize ?: 0L,
         fromVisualMediaPicker = fromVisualMediaPicker,
         maxVideoBytes = maxVideoBytes,
+        unreadable = measuredSize == null,
     )
 }

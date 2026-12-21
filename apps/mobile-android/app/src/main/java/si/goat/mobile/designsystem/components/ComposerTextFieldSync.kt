@@ -13,12 +13,11 @@ private const val MAX_PENDING_LOCAL_COMPOSER_EDITS = 64
  * `selection`) with externally observed draft text across rapid streaming and tool-call
  * recompositions.
  *
- * Why this exists: Jetpack Compose's `BasicTextField(value: String, ...)` derives a fresh
- * `TextFieldValue` from the controlled `String` on every recomposition. When incoming tool-call or
- * feed updates recompose the composer while the ViewModel's `StateFlow` still carries a previous
- * frame's `draftText` (or a delayed echo of an earlier keystroke), the controlled `String`
- * overwrites the active `TextFieldValue`, clobbering Hangul IME composition, bouncing typed
- * syllables, and jumping the cursor.
+ * Compose-safe two-phase design (mirroring Compose Foundation's `BasicTextField(String)`):
+ * - [previewExternal] is **100% pure** (reads state, performs zero mutations) and is safe to call
+ *   directly during composition, even when Compose aborts and restarts a frame.
+ * - [commitExternal] commits the snapshot and bookkeeping updates inside `SideEffect` once the
+ *   composition frame actually lands.
  *
  * Reconciliation rules:
  * 1. Explicit [externalRevision] bump (Send clear, `/clear`, popover insert, draft restore):
@@ -64,43 +63,72 @@ internal class ComposerTextFieldSynchronizer(
     }
 
     /**
-     * Reconciles externally provided [externalText] and [externalRevision] against the local
-     * [TextFieldValue], preserving active IME composition and cursor selection across unrelated
-     * tool-call recompositions and delayed keystroke echoes.
+     * Pure composition-phase preview of the reconciled [TextFieldValue]. Mutates NO snapshot or
+     * bookkeeping state, so aborted/restarted Compose frames can never drop an external update.
      */
-    fun reconcileExternal(
+    fun previewExternal(
         externalText: String,
         externalRevision: Long = lastExternalRevision,
     ): TextFieldValue {
+        val current = value
+        if (externalRevision != lastExternalRevision) {
+            return if (current.text != externalText || current.composition != null) {
+                TextFieldValue(
+                    text = externalText,
+                    selection = TextRange(externalText.length),
+                    composition = null,
+                )
+            } else {
+                current
+            }
+        }
+        if (externalText == current.text) return current
+        if (externalText == lastObservedExternal) return current
+        if (pendingLocalTexts.any { it == externalText }) return current
+        return TextFieldValue(
+            text = externalText,
+            selection = TextRange(externalText.length),
+            composition = null,
+        )
+    }
+
+    /**
+     * Commits external reconciliation after a Compose frame succeeds (invoke inside `SideEffect`).
+     */
+    fun commitExternal(
+        externalText: String,
+        externalRevision: Long = lastExternalRevision,
+    ) {
+        val current = value
         if (externalRevision != lastExternalRevision) {
             lastExternalRevision = externalRevision
             lastObservedExternal = externalText
             pendingLocalTexts.clear()
-            if (value.text != externalText || value.composition != null) {
+            if (current.text != externalText || current.composition != null) {
                 value = TextFieldValue(
                     text = externalText,
                     selection = TextRange(externalText.length),
                     composition = null,
                 )
             }
-            return value
+            return
         }
 
-        if (externalText == value.text) {
+        if (externalText == current.text) {
             lastObservedExternal = externalText
             pendingLocalTexts.clear()
-            return value
+            return
         }
 
         if (externalText == lastObservedExternal) {
-            return value
+            return
         }
 
         val matchIndex = pendingLocalTexts.indexOfFirst { it == externalText }
         if (matchIndex >= 0) {
             repeat(matchIndex + 1) { pendingLocalTexts.removeFirst() }
             lastObservedExternal = externalText
-            return value
+            return
         }
 
         pendingLocalTexts.clear()
@@ -110,6 +138,14 @@ internal class ComposerTextFieldSynchronizer(
             selection = TextRange(externalText.length),
             composition = null,
         )
+    }
+
+    /** Convenience helper for synchronous non-Compose callers and unit tests. */
+    fun reconcileExternal(
+        externalText: String,
+        externalRevision: Long = lastExternalRevision,
+    ): TextFieldValue {
+        commitExternal(externalText = externalText, externalRevision = externalRevision)
         return value
     }
 }

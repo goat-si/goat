@@ -18,6 +18,7 @@ import si.goat.mobile.core.media.LiveGoatRichContentHost
 import si.goat.mobile.designsystem.components.ComposerTextFieldSynchronizer
 import si.goat.mobile.features.bots.chat.GoatBotChatRow
 import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotExternalClearTracker
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullUiState
 import si.goat.mobile.features.bots.chat.GoatBotGroupPosition
@@ -32,6 +33,8 @@ import si.goat.mobile.features.richcontent.markdown.collectMarkdownImages
 import si.goat.mobile.features.richcontent.media.InlineVideoController
 import si.goat.mobile.features.richcontent.media.InlineVideoPhase
 import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
+import si.goat.mobile.features.richcontent.media.isAllowedMarkdownVideoHref
+import si.goat.mobile.features.richcontent.media.isDirectRemoteVideoUrl
 import si.goat.mobile.features.richcontent.media.isMarkdownVideoSource
 import si.goat.mobile.features.richcontent.media.splitMarkdownParagraphMedia
 import si.goat.mobile.features.threads.AttachmentKind
@@ -45,6 +48,7 @@ import si.goat.mobile.features.threads.attach.CandidateAttachmentInput
 import si.goat.mobile.features.threads.attach.inferVideoMimeType
 import si.goat.mobile.features.threads.attach.isComposerVideoAttachment
 import si.goat.mobile.features.threads.attach.validatePickedMediaCandidates
+import si.goat.mobile.features.threads.detail.ThreadComposerExternalRevisionTracker
 import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.threads.detail.buildThreadComposerRenderSlice
 import si.goat.mobile.features.threads.detail.resolveVisualMediaPickerType
@@ -447,5 +451,104 @@ class Beta17ComposerBounceVideoTest {
             "GoatBotComposerBar must not hardcode PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)",
             botComposer.contains("PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)"),
         )
+    }
+
+    // ---- C-Gate R1 Regression Guards ----
+
+    @Test
+    fun htmlVideoScannerHandlesSelfClosingSourceAndMalformedSlashesWithoutHanging() {
+        val selfClosingSource = splitMarkdownParagraphMedia(
+            """<video controls><source src="clip.mp4" /></video>""",
+        )
+        assertEquals(1, selfClosingSource.size)
+        val vid = selfClosingSource[0] as MarkdownParagraphSegment.Video
+        assertEquals("clip.mp4", vid.source)
+        assertEquals("video/mp4", vid.mimeType)
+
+        // Malformed bare slashes must terminate immediately and fall back to text without hanging.
+        val malformed = splitMarkdownParagraphMedia("""<video controls / ></video>""")
+        assertEquals(1, malformed.size)
+        assertTrue(malformed[0] is MarkdownParagraphSegment.Text)
+
+        // Forbidden schemes and traversal paths inside <video> are rejected.
+        val unsafeCases = listOf(
+            """<video src="javascript:alert(1)"></video>""",
+            """<video src="file:///etc/passwd"></video>""",
+            """<video src="content://media/external/video/1"></video>""",
+            """<video src="../../secret.mp4"></video>""",
+            """<video src="https://evil.com\@good.com/clip.mp4"></video>""",
+        )
+        for (html in unsafeCases) {
+            val segs = splitMarkdownParagraphMedia(html)
+            assertEquals("Unsafe HTML video must not promote to player: $html", 1, segs.size)
+            assertTrue("Unsafe HTML video must stay text: $html", segs[0] is MarkdownParagraphSegment.Text)
+        }
+        assertFalse(isDirectRemoteVideoUrl("https://evil.com\\@good.com/clip.mp4"))
+        assertFalse(isDirectRemoteVideoUrl("https://user@evil.com/clip.mp4"))
+        assertFalse(isAllowedMarkdownVideoHref("javascript:alert(1)"))
+        assertFalse(isAllowedMarkdownVideoHref("file:///etc/passwd"))
+        assertEquals(
+            "~/../other/secret.mp4",
+            LiveGoatRichContentHost.expandHomeRelativeMediaPath("~/../other/secret.mp4", "/Users/jun/repo"),
+        )
+    }
+
+    @Test
+    fun composerSyncPreviewExternalIsPureAcrossAbortedFramesAndTrackersPreserveMidSendTyping() {
+        val sync = ComposerTextFieldSynchronizer(initialText = "hello", initialExternalRevision = 0L)
+        // Simulated aborted composition frame: previewExternal returns "" without mutating internal state.
+        val abortedPreview = sync.previewExternal(externalText = "", externalRevision = 1L)
+        assertEquals("", abortedPreview.text)
+        assertEquals("previewExternal must not mutate snapshot value before SideEffect commit", "hello", sync.value.text)
+
+        // Retry frame sees the exact same revision bump and commits cleanly.
+        val retryPreview = sync.previewExternal(externalText = "", externalRevision = 1L)
+        assertEquals("", retryPreview.text)
+        sync.commitExternal(externalText = "", externalRevision = 1L)
+        assertEquals("", sync.value.text)
+
+        // Bot clear tracker: sendFollowUp / mid-send typing keeps composerText non-empty -> NO revision bump.
+        val botTracker = GoatBotExternalClearTracker(initialSendGeneration = 0)
+        assertEquals(0L, botTracker.previewRevision(sendGeneration = 1, composerText = "계속 입력중"))
+        botTracker.commit(sendGeneration = 1, composerText = "계속 입력중")
+        // Send clearing composerText to "" -> bumps revision.
+        assertEquals(1L, botTracker.previewRevision(sendGeneration = 2, composerText = ""))
+        botTracker.commit(sendGeneration = 2, composerText = "")
+
+        // Thread clear tracker: Send clear AND popover /clear both bump revision cleanly.
+        val threadTracker = ThreadComposerExternalRevisionTracker(
+            initialSending = false,
+            initialPopoverVisible = true,
+            initialDraftText = "/clear",
+        )
+        assertEquals(1L, threadTracker.previewRevision(isSending = false, hasVisiblePopover = false, draftText = ""))
+        threadTracker.commit(isSending = false, hasVisiblePopover = false, draftText = "")
+        threadTracker.commit(isSending = true, hasVisiblePopover = false, draftText = "hi")
+        assertEquals(2L, threadTracker.previewRevision(isSending = false, hasVisiblePopover = false, draftText = ""))
+
+        // Unreadable / 0-byte and oversized generic files rejected cleanly in Bot composer.
+        val emptyBotVideo = resolveGoatBotDraftAttachmentCandidate(
+            id = "e1",
+            name = "empty.mp4",
+            uriString = "content://m/empty",
+            mimeType = "video/mp4",
+            sizeBytes = 0L,
+            fromVisualMediaPicker = true,
+            maxVideoBytes = COMPOSER_MAX_FILE_BYTES,
+        )
+        assertNull(emptyBotVideo.attachment)
+        assertNotNull(emptyBotVideo.errorMessage)
+
+        val oversizedDoc = resolveGoatBotDraftAttachmentCandidate(
+            id = "d1",
+            name = "archive.zip",
+            uriString = "content://m/doc",
+            mimeType = "application/zip",
+            sizeBytes = COMPOSER_MAX_FILE_BYTES + 1L,
+            fromVisualMediaPicker = false,
+            maxVideoBytes = COMPOSER_MAX_FILE_BYTES,
+        )
+        assertNull(oversizedDoc.attachment)
+        assertNotNull(oversizedDoc.errorMessage)
     }
 }

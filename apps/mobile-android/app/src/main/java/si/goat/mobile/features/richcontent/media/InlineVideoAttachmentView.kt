@@ -430,7 +430,11 @@ private fun ThreadInlineVideoPlayerCard(
             controller.markError()
         } else if (controller.tryMarkLoading()) {
             if (!directRemoteUrl.isNullOrBlank()) {
-                controller.onDirectUriReady(directRemoteUrl)
+                if (isDirectRemoteVideoUrl(directRemoteUrl)) {
+                    controller.onDirectUriReady(directRemoteUrl)
+                } else {
+                    controller.markError()
+                }
             } else {
                 coroutineScope.launch {
                     val result = withContext(dispatchers.io) { loadHostPayload() }
@@ -605,7 +609,10 @@ private fun ThreadInlineVideoPlayerCard(
                                     }
                                 },
                                 onRelease = { view ->
-                                    runCatching { view.stopPlayback() }
+                                    runCatching {
+                                        view.setMediaController(null)
+                                        view.stopPlayback()
+                                    }
                                     if (videoViewRef === view) videoViewRef = null
                                 },
                             )
@@ -674,6 +681,10 @@ private fun ThreadInlineVideoPlayerCard(
             onDismiss = { returnedPos ->
                 resumePositionMs = returnedPos
                 fullscreenOpen = false
+            },
+            onError = {
+                fullscreenOpen = false
+                controller.markError()
             },
         )
     }

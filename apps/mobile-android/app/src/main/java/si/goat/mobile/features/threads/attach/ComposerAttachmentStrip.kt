@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.attach
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -53,9 +54,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlin.math.max
+import kotlin.math.roundToInt
 import si.goat.mobile.R
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -128,15 +133,46 @@ private fun ComposerVideoAttachmentTile(
         val rawUri = attachment.uriString ?: return@LaunchedEffect
         val parsed = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return@LaunchedEffect
         val frame: Bitmap? = withContext(decodeDispatcher) {
-            runCatching {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(context, parsed)
-                    retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } finally {
-                    runCatching { retriever.release() }
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, parsed)
+                val maxDim = DEFAULT_THUMBNAIL_MAX_DIMENSION_PX
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        0L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        maxDim,
+                        maxDim,
+                    )
+                } else {
+                    val raw = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    if (raw == null) {
+                        null
+                    } else {
+                        val longest = max(raw.width, raw.height)
+                        if (longest <= maxDim || longest <= 0) {
+                            raw
+                        } else {
+                            val scale = maxDim.toFloat() / longest.toFloat()
+                            val dstW = (raw.width * scale).roundToInt().coerceAtLeast(1)
+                            val dstH = (raw.height * scale).roundToInt().coerceAtLeast(1)
+                            val scaled = Bitmap.createScaledBitmap(raw, dstW, dstH, true)
+                            if (scaled !== raw) raw.recycle()
+                            scaled
+                        }
+                    }
                 }
-            }.getOrNull()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        if (!isActive) {
+            frame?.recycle()
+            return@LaunchedEffect
         }
         thumbnail = frame?.asImageBitmap()
     }
