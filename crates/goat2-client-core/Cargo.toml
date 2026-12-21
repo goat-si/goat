@@ -10,16 +10,12 @@ publish = false
 # Plain data, pure domain contracts, and deterministic reducers ready for UniFFI wrappers.
 [dependencies]
 goat2-client-markdown.workspace = true
+goat2-contracts.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 url.workspace = true
 zeroize.workspace = true
-
-[dev-dependencies]
-# Pins local mirrors (`COMMAND_OUTPUT_TAIL_UTF16`, `ALLOWED_OAUTH_SCHEMES`) to the contract
-# constants, and decodes the card-index golden cards as wire ThreadCards (tests only).
-goat2-contracts.workspace = true
 
 # Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]

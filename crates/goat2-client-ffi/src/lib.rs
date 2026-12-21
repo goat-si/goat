@@ -33,6 +33,7 @@ mod engine;
 mod error;
 mod fleet_ffi;
 mod indexes;
+pub mod internal_delivery_ffi;
 mod listener;
 pub mod markdown_ffi;
 mod mobile_ui_contracts_ffi;

@@ -10,7 +10,10 @@ use goat2_client_core::activity::{
 };
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use goat2_client_core::feed_projection::ThreadReplayBackfillStore;
+use goat2_client_core::ingest::{HostFrameRouteKind, parse_and_route_host_frame};
 use goat2_client_core::routing::WireMachineRef;
+
+use crate::internal_delivery_ffi::{FfiHostFrameParseError, FfiNormalizedHostFrame};
 
 use crate::thread_session_ffi::backfill_types::{
     FfiBackfillMachineRef, FfiHistoryBackfillApplyResult, FfiHistoryBackfillCommand,
@@ -601,6 +604,45 @@ impl ThreadSessionHandle {
     ) -> Result<bool, FfiActivityError> {
         let mut guard = self.lock_state()?;
         Ok(guard.backfill.clear_session(&environment_id, &thread_id))
+    }
+
+    /// Exhaustively routes any of the 85 `HostFrame` variants and synchronizes latest-first
+    /// `replayGap` / `history_backfill` state for `ThreadCaughtUp`, `HistoryBackfill`, and
+    /// `ThreadReset` frames under the session handle lock.
+    pub fn route_host_frame_json(
+        &self,
+        environment_id: String,
+        raw_json: String,
+    ) -> Result<FfiNormalizedHostFrame, FfiHostFrameParseError> {
+        let routed = parse_and_route_host_frame(&raw_json).map_err(FfiHostFrameParseError::from)?;
+        match routed.kind {
+            HostFrameRouteKind::ThreadCaughtUp => {
+                let mut guard = self
+                    .lock_state()
+                    .map_err(|_| FfiHostFrameParseError::InternalError)?;
+                let _ = guard
+                    .backfill
+                    .apply_thread_caught_up_json(&environment_id, &raw_json);
+            }
+            HostFrameRouteKind::HistoryBackfill => {
+                let mut guard = self
+                    .lock_state()
+                    .map_err(|_| FfiHostFrameParseError::InternalError)?;
+                let _ = guard
+                    .backfill
+                    .apply_history_backfill_json(&environment_id, &raw_json);
+            }
+            HostFrameRouteKind::ThreadReset => {
+                if let Some(ref thread_id) = routed.thread_id {
+                    let mut guard = self
+                        .lock_state()
+                        .map_err(|_| FfiHostFrameParseError::InternalError)?;
+                    guard.backfill.clear_session(&environment_id, thread_id);
+                }
+            }
+            _ => {}
+        }
+        Ok(routed.into())
     }
 
     pub fn enqueue_session_delta(
