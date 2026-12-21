@@ -162,9 +162,21 @@ public func inboxKindID(_ kind: InboxDecisionKind) -> String {
 }
 
 /// Count line from `InboxTabScreen.tsx`: partial queue, then person-routed waiting, then parent-routed agents.
-public func inboxCountLine(isPartial: Bool, queueCount: Int, waitingCount: Int) -> String? {
+public func inboxCountLine(
+    isPartial: Bool,
+    queueCount: Int,
+    waitingCount: Int,
+    locale: Locale = GoatL10n.activeLocale
+) -> String? {
     if isPartial && queueCount > 0 { return "\(queueCount) loaded" }
-    if waitingCount > 0 { return "\(waitingCount) need you" }
+    if waitingCount > 0 {
+        let template = GoatL10n.string(
+            forKey: "inbox_need_you_count",
+            defaultValue: "%d need you",
+            locale: locale
+        )
+        return String(format: template, locale: locale, waitingCount)
+    }
     if queueCount > 0 { return "\(queueCount) with agents" }
     return nil
 }

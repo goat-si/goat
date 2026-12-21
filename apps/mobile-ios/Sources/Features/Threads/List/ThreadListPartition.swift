@@ -49,13 +49,28 @@ public enum ThreadListPartition {
     public static func build(_ input: ThreadListPartitionInput) -> ThreadListLayout {
         let query = input.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let lifecycle = input.lifecycle
-        // RN drops the hidden GOAT Bot threads only while not searching (`threadListV2.ts:490-495`)
-        // and always excludes archived threads and side chats.
-        let hidesBots = input.hidesGoatBotThreads && query.isEmpty
+        // RN drops hidden GOAT Bot threads & `> Bots · N running` coding threads while not searching
+        // (`threadListV2.ts:490-495`, `goatBotThreadVisibility.ts:17-57`) and always excludes archived
+        // threads and side chats.
+        let runningBotThreads = query.isEmpty
+            ? ThreadGoatBotVisibility.runningBotCodingThreads(
+                in: input.threads,
+                lifecycle: lifecycle,
+                machineID: input.machineID
+            )
+            : []
+        let hiddenBotIDs = query.isEmpty
+            ? ThreadGoatBotVisibility.hiddenBotThreadIDs(
+                in: input.threads,
+                knownBotSessionThreadIDs: input.knownBotSessionThreadIDs,
+                hidesObservationThreads: input.hidesGoatBotThreads,
+                foldedBotThreadIDs: Set(runningBotThreads.map(\.id))
+            )
+            : []
         let live = input.threads.filter {
             !$0.isArchived
                 && $0.sideChatOfThreadID == nil
-                && !(hidesBots && ThreadGoatBotVisibility.isGoatBotThread(id: $0.id))
+                && !hiddenBotIDs.contains($0.id)
         }
         let scoped = live.filter { thread in
             if let machineID = input.machineID, thread.machineID != machineID { return false }
@@ -103,7 +118,7 @@ public enum ThreadListPartition {
             return .active
         }
 
-        let hasAnyThreads = !live.isEmpty
+        let hasAnyThreads = !live.isEmpty || !runningBotThreads.isEmpty
 
         if !query.isEmpty {
             return searchLayout(scoped: scoped, query: query, input: input, section: { section($0, lift: nil) }, hasAny: hasAnyThreads)
@@ -342,7 +357,8 @@ public enum ThreadListPartition {
             hasAnyThreads: hasAnyThreads,
             launchRouteAncestorIDs: routeAncestors,
             launchRevealParentIDs: revealParentIDs,
-            foldedUnseenByParentID: foldedUnseenByParentID
+            foldedUnseenByParentID: foldedUnseenByParentID,
+            runningBotThreads: runningBotThreads
         )
     }
 }

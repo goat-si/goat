@@ -89,6 +89,8 @@ public final class GoatBotFullViewModel {
     public var isModelPickerPresented = false
     /// Optional Pen HTTP loader for host-managed custom bot avatar images (`/api/bots/avatars/...`).
     public var loadAvatar: BotAvatarImageLoader?
+    /// Optional workspace refresh hook run in place when retrying an unresolved roster.
+    public var onRetryWorkspaceRefresh: (@MainActor () async -> Void)?
 
     // MARK: Approvals
 
@@ -443,7 +445,14 @@ public final class GoatBotFullViewModel {
             startTask?.cancel()
             loadTask?.cancel()
             loadPhase = .idle
-            startTask = Task { [weak self] in await self?.start() }
+            let refreshWorkspace = onRetryWorkspaceRefresh
+            startTask = Task { [weak self] in
+                if let refreshWorkspace {
+                    await refreshWorkspace()
+                }
+                guard let self, !Task.isCancelled else { return }
+                await self.start()
+            }
             return
         }
         let captured = generation

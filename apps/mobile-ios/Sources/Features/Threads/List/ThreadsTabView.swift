@@ -92,8 +92,13 @@ public struct ThreadsTabView: View {
     public var body: some View {
         let resolvedThreads = threads
         let resolvedMachines = machines
+        let knownBotSessionThreadIDs = Set(workspace.bots.compactMap(\.activeThreadID))
         let projectOptions = viewModel.projectOptions(from: resolvedThreads)
-        let layout = viewModel.layout(threads: resolvedThreads, selectedThreadID: workspace.selectedThreadID)
+        let layout = viewModel.layout(
+            threads: resolvedThreads,
+            selectedThreadID: workspace.selectedThreadID,
+            knownBotSessionThreadIDs: knownBotSessionThreadIDs
+        )
         VStack(spacing: 0) {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
@@ -232,7 +237,11 @@ public struct ThreadsTabView: View {
         let pending = pendingDrafts(projectOptions: projectOptions)
         if workspace.loadPhase == .loaded,
            Self.showsList(
-               hasThreads: viewModel.hasAnyThreads(layout: layout, threads: workspace.threads),
+               hasThreads: viewModel.hasAnyThreads(
+                   layout: layout,
+                   threads: workspace.threads,
+                   knownBotSessionThreadIDs: Set(workspace.bots.compactMap(\.activeThreadID))
+               ),
                hasPending: !allPending.isEmpty,
                pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
            ) {
@@ -246,6 +255,21 @@ public struct ThreadsTabView: View {
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
+                    }
+                    // RN `ThreadListBotsFold` (`HomeScreen.tsx:886,943,1011`): collapsible `> Bots · N running`
+                    // row cleanly separated above Priority.
+                    if !layout.runningBotThreads.isEmpty {
+                        ThreadListBotsFoldView(
+                            running: layout.runningBotThreads,
+                            allThreads: resolvedThreads,
+                            bots: workspace.bots,
+                            showsMachineLabel: resolvedMachines.count > 1,
+                            isExpanded: $viewModel.isBotsFoldExpanded,
+                            onSelectThread: { open($0) }
+                        )
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                     ForEach(displayItems) { item in
                         displayItemView(item, layout: layout, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)

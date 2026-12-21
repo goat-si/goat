@@ -71,6 +71,19 @@ public struct SettingsChecklistItem: Identifiable, Equatable, Sendable {
         }
     }
 
+    public func localizedTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        switch step {
+        case .pairMachine:
+            return GoatL10n.string(forKey: "settings_checklist_pair_computer", defaultValue: title, locale: locale)
+        case .verifyConnection:
+            return GoatL10n.string(forKey: "settings_checklist_verify_connection", defaultValue: title, locale: locale)
+        case .notifications:
+            return GoatL10n.string(.notificationsEnable, locale: locale)
+        case .account, .providers, .computerUse:
+            return title
+        }
+    }
+
     /// MobileSetupChecklistSection.tsx:45-60.
     public var description: String {
         switch step {
@@ -90,6 +103,19 @@ public struct SettingsChecklistItem: Identifiable, Equatable, Sendable {
         case .attention: "Needs attention"
         case .skipped: "Skipped"
         case .pending: "Not set up"
+        }
+    }
+
+    public func localizedStatusLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        switch status {
+        case .done:
+            return GoatL10n.string(.actionDone, locale: locale)
+        case .attention:
+            return GoatL10n.string(forKey: "settings_checklist_needs_attention", defaultValue: statusLabel, locale: locale)
+        case .skipped:
+            return GoatL10n.string(forKey: "settings_checklist_skipped", defaultValue: statusLabel, locale: locale)
+        case .pending:
+            return GoatL10n.string(forKey: "settings_checklist_not_set_up", defaultValue: statusLabel, locale: locale)
         }
     }
 
@@ -147,6 +173,22 @@ public struct SettingsChecklist: Equatable, Sendable {
 
     public var progressText: String {
         allDone ? "All setup steps complete" : "\(completedCount) of \(totalCount) complete"
+    }
+
+    public func localizedProgressText(locale: Locale = GoatL10n.activeLocale) -> String {
+        if allDone {
+            return GoatL10n.string(
+                forKey: "settings_checklist_all_done",
+                defaultValue: "All setup steps complete",
+                locale: locale
+            )
+        }
+        let template = GoatL10n.string(
+            forKey: "settings_checklist_progress",
+            defaultValue: "%1$d of %2$d complete",
+            locale: locale
+        )
+        return String(format: template, locale: locale, completedCount, totalCount)
     }
 }
 

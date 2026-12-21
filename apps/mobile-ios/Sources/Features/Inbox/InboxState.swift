@@ -6,6 +6,15 @@ public enum InboxViewMode: String, CaseIterable, Identifiable, Sendable {
     case focus = "Focus"
 
     public var id: String { rawValue }
+
+    public func localizedTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        switch self {
+        case .grouped:
+            return GoatL10n.string(forKey: "inbox_mode_grouped", defaultValue: rawValue, locale: locale)
+        case .focus:
+            return GoatL10n.string(forKey: "inbox_mode_focus", defaultValue: rawValue, locale: locale)
+        }
+    }
 }
 
 /// RN request-kind filter. Labels are All, Approvals, Questions, Decisions, Handoffs, Secrets.
@@ -23,10 +32,16 @@ public enum InboxKindFilter: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .all:
             return GoatL10n.string(.commonAll, locale: locale)
+        case .approval:
+            return GoatL10n.string(forKey: "inbox_filter_approvals", defaultValue: rawValue, locale: locale)
+        case .userInput:
+            return GoatL10n.string(forKey: "inbox_filter_questions", defaultValue: rawValue, locale: locale)
         case .decision:
             return GoatL10n.string(.settingsDecisions, locale: locale)
-        case .approval, .userInput, .handoff, .secret:
-            return rawValue
+        case .handoff:
+            return GoatL10n.string(forKey: "inbox_filter_handoffs", defaultValue: rawValue, locale: locale)
+        case .secret:
+            return GoatL10n.string(forKey: "inbox_filter_secrets", defaultValue: rawValue, locale: locale)
         }
     }
 

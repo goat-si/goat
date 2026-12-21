@@ -52,19 +52,27 @@ enum ThreadListPriorityMenu {
 /// RN `ThreadListV2PriorityHeader`: "Priority (n)" with Mark all as read and Clear read threads.
 struct ThreadListPriorityHeader: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let count: Int
     let canMarkAllRead: Bool
     let canClearRead: Bool
     let onMarkAllRead: () -> Void
     let onClearRead: () -> Void
 
+    static func localizedHeaderTitle(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+        let base = GoatL10n.string(forKey: "threads_priority", defaultValue: "Priority", locale: locale)
+        return "\(base) (\(count))"
+    }
+
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let priorityTitle = GoatL10n.string(forKey: "threads_priority", defaultValue: "Priority", locale: effectiveLocale)
         HStack(spacing: 6) {
-            ThreadListSectionLabel(label: "Priority (\(count))")
+            ThreadListSectionLabel(label: Self.localizedHeaderTitle(count: count, locale: effectiveLocale))
                 .padding(.trailing, -20)
             Menu {
                 // RN titles the menu "Priority" (`thread-list-v2-priority-header.tsx:95-99`).
-                Section("Priority") {
+                Section(priorityTitle) {
                     ForEach(ThreadListPriorityMenu.entries(canMarkAllRead: canMarkAllRead, canClearRead: canClearRead),
                             id: \.id) { entry in
                         Button(entry.title, systemImage: entry.systemImage) {
@@ -92,19 +100,22 @@ struct ThreadListPriorityHeader: View {
 
 /// RN shelf header (`thread-list-v2-shelf-header.tsx:48-67`): "X" expanded, "X (n)" collapsed.
 struct ThreadListShelfHeader: View {
+    @Environment(\.locale) private var locale
     let shelf: ThreadListShelf
     let count: Int
     let expanded: Bool
     let onToggle: () -> Void
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let title = shelf.localizedTitle(locale: effectiveLocale)
         Button(action: onToggle) {
-            ThreadListSectionLabel(label: expanded ? shelf.rawValue : "\(shelf.rawValue) (\(count))",
+            ThreadListSectionLabel(label: expanded ? title : "\(title) (\(count))",
                                    snoozedTone: shelf == .snoozed, expanded: expanded)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(count) \(shelf.rawValue.lowercased()) \(count == 1 ? "thread" : "threads")")
+        .accessibilityLabel("\(count) \(title.lowercased()) \(count == 1 ? "thread" : "threads")")
         .accessibilityHint(expanded ? "Collapses the \(shelf.rawValue.lowercased()) threads."
                                     : "Expands the \(shelf.rawValue.lowercased()) threads.")
         .accessibilityAddTraits(.isButton)
