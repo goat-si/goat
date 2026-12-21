@@ -40,7 +40,7 @@ Done means an actor stall is recorded only when the message held a runtime threa
 
 ## Decisions
 
-- `PollMeter` (`crates/goat2-host-kit/src/stall.rs`) wraps the whole actor task once
+- `PollMeter` (`crates/goat2-host-kit/src/stall_poll.rs`, re-exported from `stall.rs`) wraps the whole actor task once
   (`PollMeter::run`) and the loop opens one `PollWindow` per message. Wrapping only the handler future
   would miss the synchronous work the loop does around it (`sync_runtime`, `answer_queued_start`) and
   the polls of `writes.enter`. A per-message async block was not possible because the loop body uses
@@ -64,6 +64,11 @@ Done means an actor stall is recorded only when the message held a runtime threa
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `perf/stall-poll-time-and-release-symbols` | lanes L2a + L2b | `stall.rs`, `spawn.rs`, `Cargo.toml` comment, `goat2-release.yml` | see the commit on the branch (2026-12-21) |
+
+2026-12-21, PR #6991 fix: `Fast TypeScript checks` failed the `rust-file-lines-over-1000` ratchet (135 / 134) because
+`stall.rs` reached 1,022 lines. The meter moved to `stall_poll.rs` (141 lines), leaving `stall.rs` at 891, with the
+tests still inside it. Moving the tests out instead would have made the discipline check read every existing
+test line as new and flag 20 `test-fixed-sleep` lines in old ticker tests, so that move was reverted.
 
 ## Verification Proofs
 
