@@ -590,6 +590,7 @@ impl DeviceService {
         F: FnOnce() -> bool,
     {
         let closing: Vec<DeviceSession>;
+        let release_control_targets: Vec<String>;
         {
             let _close = self.close_lock.lock().await;
             if !still_applies() {
@@ -617,6 +618,31 @@ impl DeviceService {
             if input.shutdown == Some(true) {
                 self.shut_down_closing_devices(&state, &closing).await?;
             }
+            let mut local_targets: Vec<String> = closing
+                .iter()
+                .filter(|s| s.host_id == LOCAL_DEVICE_HOST_ID)
+                .map(|s| s.device_id.clone())
+                .collect();
+            let is_local_scope = input
+                .host_id
+                .as_deref()
+                .is_none_or(|h| h == LOCAL_DEVICE_HOST_ID);
+            if local_targets.is_empty() && is_local_scope {
+                if let Some(dev_id) = input.device_id.as_deref() {
+                    local_targets.push(self.resolve_device_alias(LOCAL_DEVICE_HOST_ID, dev_id));
+                } else {
+                    local_targets.extend(
+                        state
+                            .devices
+                            .iter()
+                            .filter(|d| d.host_id == LOCAL_DEVICE_HOST_ID)
+                            .map(|d| d.id.clone()),
+                    );
+                }
+            }
+            local_targets.sort();
+            local_targets.dedup();
+            release_control_targets = local_targets;
             if !closing.is_empty() {
                 let next_state = self.publish(false, |cur, _| {
                     let mut next = cur.clone();
@@ -635,6 +661,13 @@ impl DeviceService {
                         );
                     }
                 }
+            }
+        }
+        if let Some(bridge) = self.phone_bridge() {
+            for device_id in &release_control_targets {
+                bridge
+                    .release_thread_control(device_id, &input.thread_id)
+                    .await;
             }
         }
         // Release any scoped physical-iOS credential files; simulators/emulators require no

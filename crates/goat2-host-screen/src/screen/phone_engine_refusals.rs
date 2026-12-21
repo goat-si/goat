@@ -52,6 +52,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Phone is read-only; claim control before mutating.",
             "Call phone.claimControl() before mutating.",
         ),
+        "control_lock_denied" => (
+            "control_lock_denied",
+            "Phone control lock is currently held by another owner or unavailable; nothing was sent.",
+            goat2_phone::recovery_next_step("control_lock_denied").unwrap_or(
+                "Call device.open for this device first, wait for the current holder or call phone.releaseControl() from the owning thread, then retry phone.claimControl().",
+            ),
+        ),
         "control_paused" | "device_paused" => (
             "control_paused",
             "Phone is paused (operator pause, human takeover, or emergency stop); nothing was sent.",

@@ -15,6 +15,7 @@ fn el(ref_id: &str, role: &str, x: f64, y: f64, width: f64, height: f64) -> Cove
         },
         enabled: true,
         is_secure: false,
+        focused: false,
     }
 }
 
@@ -415,5 +416,155 @@ fn issue_6586_ios_system_alert_button_overlapped_by_scroll_bar_indicators_is_cle
             reason: "overlapping_element",
             ..
         } if by_ref == "@e2"
+    ));
+}
+
+#[test]
+fn fullscreen_dismiss_backdrop_exempts_safe_area_dismiss_and_stays_fail_closed() {
+    let labeled = |ref_id: &str, role: &str, label: &str, x: f64, y: f64, w: f64, h: f64| {
+        let mut e = el(ref_id, role, x, y, w, h);
+        e.label = label.to_owned();
+        e
+    };
+
+    // 1. Positive: iOS 27.3 safe-area fullscreen dismiss backdrop ("닫기" / "Dismiss", 0,59,430,839
+    // on 430x932) both before and after the target clears and records its role in ignored_containers.
+    for (label, role) in [
+        ("닫기", "button"),
+        ("Dismiss", "button"),
+        ("dismiss popup", "other"),
+        ("Scrim", "generic"),
+        ("Backdrop", "group"),
+        ("閉じる", "button"),
+        ("关闭", "button"),
+        ("關閉", "button"),
+        ("배경", "other"),
+    ] {
+        let before = vec![
+            el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+            labeled("@e1", role, label, 0.0, 59.0, 430.0, 839.0),
+            labeled("@e2", "button", "Settings", 24.0, 120.0, 180.0, 44.0),
+        ];
+        assert_eq!(
+            recheck_ref_tap_cover(&before, "@e2"),
+            CoverRecheck::Clear {
+                x: 114.0,
+                y: 142.0,
+                ignored_containers: vec!["window".to_owned(), role.to_owned()],
+            },
+            "backdrop before target ({role}, {label})"
+        );
+
+        let after = vec![
+            el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+            labeled("@e2", "button", "Settings", 24.0, 120.0, 180.0, 44.0),
+            labeled("@e1", role, label, 0.0, 59.0, 430.0, 839.0),
+        ];
+        assert_eq!(
+            recheck_ref_tap_cover(&after, "@e2"),
+            CoverRecheck::Clear {
+                x: 114.0,
+                y: 142.0,
+                ignored_containers: vec!["window".to_owned(), role.to_owned()],
+            },
+            "backdrop after target ({role}, {label})"
+        );
+    }
+
+    // 2. Negative: small "닫기" button overlapping target MUST stay Covered.
+    let small_close = vec![
+        el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+        labeled("@e1", "button", "Settings", 24.0, 120.0, 180.0, 44.0),
+        labeled("@e2", "button", "닫기", 20.0, 115.0, 200.0, 56.0),
+    ];
+    assert!(
+        matches!(recheck_ref_tap_cover(&small_close, "@e1"), CoverRecheck::Covered { ref by_ref, .. } if by_ref == "@e2"),
+        "small dismiss button must remain covered"
+    );
+
+    // 3. Negative: fullscreen non-dismiss labels ("Pay Now", "Confirm") MUST stay Covered.
+    for label in ["Pay Now", "Confirm", "Continue"] {
+        let non_dismiss = vec![
+            el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+            labeled("@e1", "button", label, 0.0, 59.0, 430.0, 839.0),
+            labeled("@e2", "button", "Item", 24.0, 120.0, 180.0, 44.0),
+        ];
+        assert!(
+            matches!(recheck_ref_tap_cover(&non_dismiss, "@e2"), CoverRecheck::Covered { ref by_ref, .. } if by_ref == "@e1"),
+            "fullscreen {label:?} must remain covered"
+        );
+    }
+
+    // 4. Negative: half-height bottom sheet (y = 400 on 430x932) MUST stay Covered.
+    let half_sheet = vec![
+        el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+        labeled("@e1", "button", "Item", 24.0, 500.0, 180.0, 44.0),
+        labeled("@e2", "button", "닫기", 0.0, 400.0, 430.0, 532.0),
+    ];
+    assert!(
+        matches!(recheck_ref_tap_cover(&half_sheet, "@e1"), CoverRecheck::Covered { ref by_ref, .. } if by_ref == "@e2"),
+        "half-height bottom sheet y=400 must remain covered"
+    );
+
+    // 5. Negative: modal surfaces (alert/dialog/sheet/popover/menu) evaluated BEFORE backdrop check
+    // MUST stay Covered with reason "modal_surface".
+    for modal_role in ["alert", "dialog", "sheet", "popover", "menu"] {
+        let with_modal = vec![
+            el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+            labeled("@e1", "button", "Dismiss", 0.0, 59.0, 430.0, 839.0),
+            labeled("@e2", "button", "Settings", 24.0, 120.0, 180.0, 44.0),
+            el("@e3", modal_role, 40.0, 300.0, 350.0, 220.0),
+        ];
+        assert!(
+            matches!(
+                recheck_ref_tap_cover(&with_modal, "@e2"),
+                CoverRecheck::Covered {
+                    reason: "modal_surface",
+                    ..
+                }
+            ),
+            "modal role {modal_role} must keep modal_surface refusal"
+        );
+    }
+
+    // 6. Negative: keyboard covering target alongside backdrop MUST stay Covered with "keyboard".
+    let with_keyboard = vec![
+        el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+        labeled("@e1", "button", "Dismiss", 0.0, 59.0, 430.0, 839.0),
+        labeled("@e2", "button", "Send", 150.0, 720.0, 120.0, 44.0),
+        el("@e3", "keyboard", 0.0, 600.0, 430.0, 332.0),
+    ];
+    assert!(
+        matches!(
+            recheck_ref_tap_cover(&with_keyboard, "@e2"),
+            CoverRecheck::Covered {
+                reason: "keyboard",
+                ..
+            }
+        ),
+        "keyboard must keep refusal even with fullscreen dismiss backdrop"
+    );
+
+    // 7. Negative: focused or secure backdrop, or target > 35% of backdrop area, MUST stay Covered.
+    let mut focused_backdrop = labeled("@e1", "button", "Dismiss", 0.0, 59.0, 430.0, 839.0);
+    focused_backdrop.focused = true;
+    let focused_tree = vec![
+        el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+        focused_backdrop,
+        labeled("@e2", "button", "Settings", 24.0, 120.0, 180.0, 44.0),
+    ];
+    assert!(matches!(
+        recheck_ref_tap_cover(&focused_tree, "@e2"),
+        CoverRecheck::Covered { .. }
+    ));
+
+    let large_target_tree = vec![
+        el("@e0", "window", 0.0, 0.0, 430.0, 932.0),
+        labeled("@e1", "button", "Dismiss", 0.0, 59.0, 430.0, 839.0),
+        labeled("@e2", "button", "Huge Card", 10.0, 100.0, 400.0, 500.0),
+    ];
+    assert!(matches!(
+        recheck_ref_tap_cover(&large_target_tree, "@e2"),
+        CoverRecheck::Covered { .. }
     ));
 }

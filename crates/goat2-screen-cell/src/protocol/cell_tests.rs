@@ -746,3 +746,142 @@ fn screen_phone_wait_auth_sends_its_wire_method_and_checks_args() {
         "{out}"
     );
 }
+
+#[test]
+fn screen_emit_image_accepts_phone_observe_batch_and_explains_withheld_screenshots() {
+    let mut engine = Engine::new(0).unwrap();
+    let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+    let phone_ref_g1 = json!({
+        "kind": "phone",
+        "environmentId": "env",
+        "runId": "r1",
+        "turnId": "t1",
+        "id": "phone-1",
+        "generation": 1
+    });
+    let phone_ref_g2 = json!({
+        "kind": "phone",
+        "environmentId": "env",
+        "runId": "r1",
+        "turnId": "t1",
+        "id": "phone-1",
+        "generation": 2
+    });
+    let phone_ref_g3 = json!({
+        "kind": "phone",
+        "environmentId": "env",
+        "runId": "r1",
+        "turnId": "t1",
+        "id": "phone-1",
+        "generation": 3
+    });
+    let replies = [
+        json!({"t":"reply","cellId":"c-emit-phone","callId":1,"result":{"v":{"deviceId":"00008130-IOS273","targetRef":phone_ref_g1}}}),
+        // Full realistic phone_observe reply with screenshot attached.
+        json!({"t":"reply","cellId":"c-emit-phone","callId":2,"result":{"v":{
+            "deviceId":"00008130-IOS273",
+            "snapshotId":"snap-obs-1",
+            "locked":false,
+            "secureScreenDetected":false,
+            "privacyCurtainActive":false,
+            "foregroundBundle":"si.goat.goat2.native",
+            "imageRef":"img_phone_obs_1",
+            "imageIncluded":true,
+            "mimeType":"image/png",
+            "targetRef":phone_ref_g2,
+            "elements":[
+                {"elementRef":{"snapshotId":"snap-obs-1","refId":"@e1"},"role":"button","label":"Continue","bounds":{"x":16,"y":700,"width":398,"height":48},"enabled":true,"isSecure":false}
+            ]
+        }}}),
+        // phone.batch reply containing an observe step whose imageRef lives under step.value.imageRef.
+        json!({"t":"reply","cellId":"c-emit-phone","callId":3,"result":{"v":{
+            "halted":false,
+            "completedSteps":1,
+            "totalSteps":1,
+            "finalVerdict":"confirmed",
+            "steps":[
+                {
+                    "stepIndex":0,
+                    "method":"observe",
+                    "verdict":"confirmed",
+                    "effect":"not_sent",
+                    "value":{
+                        "snapshotId":"snap-batch-1",
+                        "imageRef":"img_batch_step_1",
+                        "imageIncluded":true,
+                        "mimeType":"image/png",
+                        "elements":[]
+                    }
+                }
+            ]
+        }}}),
+        // phone_observe reply whose screenshot was withheld (imageIncluded: false).
+        json!({"t":"reply","cellId":"c-emit-phone","callId":4,"result":{"v":{
+            "deviceId":"00008130-IOS273",
+            "snapshotId":"snap-obs-2",
+            "locked":false,
+            "secureScreenDetected":false,
+            "privacyCurtainActive":true,
+            "contextMismatch":true,
+            "contextMismatchReason":"foreground_app_changed",
+            "imageIncluded":false,
+            "targetRef":phone_ref_g3,
+            "elements":[]
+        }}}),
+    ]
+    .iter()
+    .map(|reply| format!("{reply}\n"))
+    .collect::<String>();
+    let mut input = Input::from_bytes(replies.into_bytes());
+    let frame = json!({
+        "runId": "r1",
+        "turnId": "t1",
+        "cellId": "c-emit-phone",
+        "code": r#"
+            const phone = await screen.phone();
+            const obs = await phone.observe({ screenshot: true });
+            screen.emitImage(obs);
+            const batch = await phone.batch([{ method: 'observe', args: { screenshot: true } }]);
+            screen.emitImage(batch.steps[0]);
+            screen.emitImage({ screenshot: { imageRef: 'img_nested_screenshot' } });
+            screen.emitImage({ media: { imageRef: 'img_nested_media' } });
+            screen.emitImage({ image_ref: 'img_snake_ref' });
+            const withheld = await phone.observe({ screenshot: true });
+            let withheldErr = null;
+            try {
+                screen.emitImage(withheld);
+            } catch (e) {
+                withheldErr = { code: e.code, message: e.message, nothingSent: e.nothingSent };
+            }
+            return { obsRef: obs.imageRef, withheldErr };
+        "#,
+        "deadlineMs": now_ms() + 5000
+    });
+    let out = evaluate(
+        &mut engine,
+        &mut input,
+        &frame,
+        limits,
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["emittedImageRefs"],
+        json!([
+            "img_phone_obs_1",
+            "img_batch_step_1",
+            "img_nested_screenshot",
+            "img_nested_media",
+            "img_snake_ref"
+        ]),
+        "{out}"
+    );
+    let withheld_err = &out["value"]["withheldErr"];
+    assert_eq!(withheld_err["code"], json!("invalid_argument"), "{out}");
+    assert_eq!(withheld_err["nothingSent"], json!(true), "{out}");
+    let msg = withheld_err["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("withheld") && msg.contains("privacyCurtainActive") && msg.contains("contextMismatch"),
+        "expected withheld screenshot diagnostic mentioning privacyCurtainActive/contextMismatch, got: {msg}"
+    );
+}

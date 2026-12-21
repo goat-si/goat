@@ -204,6 +204,7 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "secure_element_blocked"
         | "secure_field_requires_fill_secret"
         | "control_disabled"
+        | "control_lock_denied"
         | "foreground_app_unknown"
         | "app_unresponsive"
         | "stale_observation"

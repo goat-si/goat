@@ -171,6 +171,7 @@ pub(crate) fn normalize_policy_denied_receipt(receipt: &mut crate::protocol::Com
 /// The receipt code of a [`crate::PhoneError::PolicyDenied`] with this inner code.
 pub(crate) fn policy_denied_code(code: &str) -> &'static str {
     match code {
+        "control_lock_denied" => "control_lock_denied",
         "launch_rejected" => "launch_rejected",
         "hard_denied_app" => "hard_denied_app",
         "blocked_bundle" => "blocked_bundle",
@@ -248,6 +249,9 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         ),
         "device_locked" | "device_lock_state_unknown" => Some(
             "The phone is locked or its lock state could not be verified; nothing was sent. Ask the person to unlock the device before retrying phone.observe().",
+        ),
+        "control_lock_denied" => Some(
+            "Another owner currently holds control of this device, or it has not been opened yet. Call device.open for this device first, wait for the current holder or call phone.releaseControl() from the owning thread, then retry phone.claimControl().",
         ),
         "operator_only" => Some(
             "This phone is in operator-only mode; nothing was sent. Ask the person to allow agent control for this device before retrying.",

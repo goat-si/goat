@@ -266,6 +266,9 @@ pub trait PhoneEngineBridge: Send + Sync {
     /// control off for a physical Android phone. The access policy already denies the next
     /// mutation; this also ends a lease the engine still holds.
     async fn revoke_device_control(&self, _device_id: &str) {}
+    /// Releases `thread_id`'s `screen-cell:<thread_id>` control lease on `device_id` if held
+    /// (called on `device.close` and thread shutdown; never touches another owner's lease).
+    async fn release_thread_control(&self, _device_id: &str, _thread_id: &str) {}
 }
 
 /// Receives a person's tap (`false`) or typing (`true`) on a device from a live preview, so the

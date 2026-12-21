@@ -479,6 +479,12 @@ pub trait PhysicalIosBackend: Send + Sync {
     async fn check_open_readiness(&self, _udid: &str) -> Result<(), PhysicalIosError> {
         Ok(())
     }
+    /// Returns `true` when any `SERVICE_OWNER` (`"physical-ios-service"`) lease held on `udid`
+    /// is stale/owed/idle (no active human touch or in-flight input, not paused) and safe to
+    /// release via CAS before an agent `claimControl`. Default fails closed (`false`).
+    async fn can_reclaim_stale_service_lease(&self, _udid: &str) -> bool {
+        false
+    }
     async fn foreground_state(&self, udid: &str) -> Result<ForegroundState, PhysicalIosError>;
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError>;
     /// The operator receives any pixels the device can supply, with advisory screen status.
@@ -979,6 +985,22 @@ impl PhysicalIosService {
             }
         }
         Ok(devices)
+    }
+
+    /// Returns `true` when any `physical-ios-service` control lease on `id` is stale/idle and
+    /// safe to release via CAS without preempting an active human touch or paused device.
+    pub async fn can_reclaim_stale_service_lease(&self, id: &str) -> bool {
+        let Ok(id) = validate_udid(id) else {
+            return false;
+        };
+        if self.ensure_running().is_err() {
+            return false;
+        }
+        let policy = self.device_policy(&id);
+        if policy.paused || !policy.allow_control {
+            return false;
+        }
+        self.backend.can_reclaim_stale_service_lease(&id).await
     }
 
     /// Checks whether a physical iOS device is ready to open (`device.open`), refusing with

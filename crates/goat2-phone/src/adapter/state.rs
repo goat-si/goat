@@ -54,7 +54,11 @@ impl Goat2PhoneAdapter {
         if let Some(platform) = guard.platform {
             self.note_device_platform(device_id, platform);
         }
+        let now = std::time::Instant::now();
         guard.generation = capture_started_gen;
+        guard.observed_at = Some(now);
+        guard.mutated_since_observe = false;
+        guard.foreground_verified_at = Some(now);
         if let Some(snap) = guard.snapshot_id.clone() {
             let mut gens = self
                 .observed_snapshot_gens
@@ -83,6 +87,48 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             .is_some_and(|g| g.surface_screened)
+    }
+
+    pub(super) fn mark_mutated_since_observe(&self, device_id: &str) {
+        if let Some(entry) = self
+            .last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(device_id)
+        {
+            entry.mutated_since_observe = true;
+            entry.foreground_verified_at = None;
+        }
+    }
+
+    pub(super) fn note_foreground_verified(&self, device_id: &str) {
+        if let Some(entry) = self
+            .last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(device_id)
+        {
+            entry.foreground_verified_at = Some(std::time::Instant::now());
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn age_cached_observation_for_test(
+        &self,
+        device_id: &str,
+        age: std::time::Duration,
+    ) {
+        if let Some(entry) = self
+            .last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(device_id)
+        {
+            entry.observed_at = entry.observed_at.and_then(|at| at.checked_sub(age));
+            entry.foreground_verified_at = entry
+                .foreground_verified_at
+                .and_then(|at| at.checked_sub(age));
+        }
     }
 
     pub(super) fn is_adapter_tainted(&self, device_id: &str) -> bool {

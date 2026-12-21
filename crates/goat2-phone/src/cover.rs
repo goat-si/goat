@@ -53,6 +53,7 @@ pub(crate) struct CoverElement {
     pub bounds: BoundingBox,
     pub enabled: bool,
     pub is_secure: bool,
+    pub focused: bool,
 }
 
 /// GOAT's verdict on a ref tap the sidecar refused with `target_covered`.
@@ -112,6 +113,12 @@ pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> 
                 },
                 enabled: el.get("enabled").and_then(Value::as_bool).unwrap_or(true),
                 is_secure: el.get("isSecure").and_then(Value::as_bool).unwrap_or(false),
+                focused: el
+                    .get("focused")
+                    .or_else(|| el.get("isFocused"))
+                    .or_else(|| el.get("is_focused"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             })
         })
         .collect()
@@ -202,6 +209,68 @@ fn is_scroll_bar_indicator(role: &str, label: &str, is_secure: bool) -> bool {
 
 fn positive(b: &BoundingBox) -> bool {
     [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite()) && b.width > 0.0 && b.height > 0.0
+}
+
+fn bounds_area(b: &BoundingBox) -> f64 {
+    b.width * b.height
+}
+
+fn is_dismiss_backdrop_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "dismiss"
+            | "close"
+            | "dismiss popup"
+            | "dismiss context menu"
+            | "dismiss menu"
+            | "dismiss sheet"
+            | "dismiss drawer"
+            | "backdrop"
+            | "scrim"
+    ) || matches!(trimmed, "닫기" | "배경" | "閉じる" | "关闭" | "關閉")
+}
+
+/// Strictly fail-closed exemption for a full-viewport iOS/mobile transparent dismiss backdrop
+/// (e.g. a safe-area-sized `"닫기"` / `"Dismiss"` backdrop button wrapping interactive controls).
+/// Evaluated strictly after `is_modal` and `keyboard` checks so real modals/keyboards always
+/// keep the refusal.
+fn is_fullscreen_dismiss_backdrop(
+    overlay: &CoverElement,
+    role: &str,
+    target: &CoverElement,
+    viewport_w: f64,
+    viewport_h: f64,
+    drawn_after_target: bool,
+) -> bool {
+    if overlay.is_secure || overlay.focused || is_modal(role) {
+        return false;
+    }
+    if !matches!(role, "button" | "other" | "generic" | "group") {
+        return false;
+    }
+    let trimmed = overlay.label.trim();
+    let label_allowed = is_dismiss_backdrop_label(trimmed)
+        || (trimmed.is_empty() && (role == "button" || !drawn_after_target));
+    if !label_allowed {
+        return false;
+    }
+    if !positive(&overlay.bounds) || !viewport_w.is_finite() || !viewport_h.is_finite() {
+        return false;
+    }
+    if viewport_w <= 0.0 || viewport_h <= 0.0 {
+        return false;
+    }
+    let overlay_area = bounds_area(&overlay.bounds);
+    let viewport_area = viewport_w * viewport_h;
+    if overlay.bounds.width < 0.85 * viewport_w
+        || overlay.bounds.height < 0.65 * viewport_h
+        || overlay_area < 0.60 * viewport_area
+        || overlay.bounds.y > 0.15 * viewport_h
+    {
+        return false;
+    }
+    encloses(&overlay.bounds, &target.bounds) && bounds_area(&target.bounds) <= 0.35 * overlay_area
 }
 
 fn contains_point(b: &BoundingBox, x: f64, y: f64) -> bool {
@@ -299,6 +368,9 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
         }
     });
 
+    let viewport_w = (screen.x + screen.width).max(screen.width);
+    let viewport_h = (screen.y + screen.height).max(screen.height);
+
     let mut ignored_containers = Vec::new();
     for (j, o) in others().filter(|(_, e)| contains_point(&e.bounds, px, py)) {
         let role = norm(&o.role);
@@ -315,6 +387,14 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
         let ancestor = j < ti && is_structural(&role);
         let window_root = is_window_root(&role) && encloses(&o.bounds, &screen);
         if encloses(&o.bounds, t) && (ancestor || window_root) {
+            if !ignored_containers.contains(&o.role) {
+                ignored_containers.push(o.role.clone());
+            }
+            continue;
+        }
+        // Full-viewport dismiss/scrim backdrop wrapping the target (evaluated strictly after
+        // modal and keyboard checks above).
+        if is_fullscreen_dismiss_backdrop(o, &role, target, viewport_w, viewport_h, j > ti) {
             if !ignored_containers.contains(&o.role) {
                 ignored_containers.push(o.role.clone());
             }

@@ -412,7 +412,7 @@ impl Goat2PhoneEngine {
                 &receipt.detail,
             )
         {
-            let mut reply = self.tap_point(binding, x, y).await?;
+            let mut reply = self.tap_point_after_cover_recheck(binding, x, y).await?;
             if let Some(obj) = reply.value.as_object_mut() {
                 obj.insert("refId".into(), json!(ref_id));
                 obj.insert(
@@ -428,15 +428,17 @@ impl Goat2PhoneEngine {
         map_receipt(receipt, true)
     }
 
-    /// Taps the point `(x, y)` using the sidecar's atomic `tap_point` capability when advertised,
-    /// falling back to a touch begin, short dwell, and touch end otherwise.
-    pub(super) async fn tap_point(
+    /// Taps the point `(x, y)` immediately after `coverRecheck` cleared a `target_covered`
+    /// (`NotSent`) refusal from `act(Tap)`, reusing the foreground verification performed
+    /// milliseconds earlier instead of repeating full pre-mutation probes.
+    async fn tap_point_after_cover_recheck(
         &self,
         binding: &PhoneBinding,
         x: f64,
         y: f64,
     ) -> Result<PhoneReply, PhoneError> {
-        self.tap_point_with_hold(binding, x, y, None).await
+        self.tap_point_with_hold_opts(binding, x, y, None, true)
+            .await
     }
 
     async fn tap_point_with_hold(
@@ -446,14 +448,31 @@ impl Goat2PhoneEngine {
         y: f64,
         hold_ms: Option<u64>,
     ) -> Result<PhoneReply, PhoneError> {
+        self.tap_point_with_hold_opts(binding, x, y, hold_ms, false)
+            .await
+    }
+
+    async fn tap_point_with_hold_opts(
+        &self,
+        binding: &PhoneBinding,
+        x: f64,
+        y: f64,
+        hold_ms: Option<u64>,
+        after_cover_recheck: bool,
+    ) -> Result<PhoneReply, PhoneError> {
         if !x.is_finite() || !y.is_finite() {
             return Err(invalid_arg("Tap coordinates must be finite numbers."));
         }
-        if let Some(receipt) = self
-            .adapter
-            .try_atomic_tap_point(Self::command_target(binding), x, y, hold_ms)
-            .await
-        {
+        let atomic = if after_cover_recheck {
+            self.adapter
+                .try_atomic_tap_point_after_cover_recheck(Self::command_target(binding), x, y)
+                .await
+        } else {
+            self.adapter
+                .try_atomic_tap_point(Self::command_target(binding), x, y, hold_ms)
+                .await
+        };
+        if let Some(receipt) = atomic {
             return map_receipt(receipt, true);
         }
         let Some(epoch) = binding.control_epoch else {

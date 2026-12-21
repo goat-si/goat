@@ -381,3 +381,133 @@ async fn ref_tap_on_ios_system_alert_button_recovers_from_5point_scrollbar_occlu
     assert!(!adapter.is_tainted(DEVICE).await.unwrap());
     server.abort();
 }
+
+#[tokio::test]
+async fn cover_recheck_tap_point_fallback_skips_redundant_foreground_probes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cover-tap-point-fast.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let bg_observe_calls = Arc::new(AtomicUsize::new(0));
+    let tap_point_calls = Arc::new(AtomicUsize::new(0));
+    let probe_ref = Arc::clone(&probe_calls);
+    let bg_ref = Arc::clone(&bg_observe_calls);
+    let tap_ref = Arc::clone(&tap_point_calls);
+
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .unwrap_or(0)
+                == 0
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let result = match method {
+                "status" => json!({
+                    "capabilities": {
+                        "foregroundBinding": true,
+                        "probeForeground": true,
+                        "tapPoint": true
+                    }
+                }),
+                "probe_foreground" => {
+                    probe_ref.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "foregroundBundle": "si.goat.goat2.native",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "surfaceAttested": true
+                    })
+                }
+                "observe" => {
+                    if req["params"]["background"] == true {
+                        bg_ref.fetch_add(1, Ordering::SeqCst);
+                    }
+                    json!({
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_backdrop_1",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "method": "phone.observe",
+                            "deviceId": DEVICE,
+                            "platform": "physical_ios",
+                            "foregroundBundle": "si.goat.goat2.native",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "surfaceAttested": true,
+                            "elements": [
+                                { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e1" }, "role": "window", "label": "", "bounds": { "x": 0.0, "y": 0.0, "width": 430.0, "height": 932.0 }, "enabled": true, "isSecure": false },
+                                { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e2" }, "role": "button", "label": "닫기", "bounds": { "x": 0.0, "y": 59.0, "width": 430.0, "height": 839.0 }, "enabled": true, "isSecure": false },
+                                { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e3" }, "role": "button", "label": "Continue", "bounds": { "x": 40.0, "y": 200.0, "width": 160.0, "height": 44.0 }, "enabled": true, "isSecure": false }
+                            ]
+                        }
+                    })
+                }
+                "act" => json!({
+                    "verdict": "refused",
+                    "effect": "not_sent",
+                    "snapshotId": null,
+                    "errorCode": "target_covered",
+                    "nothingSent": true,
+                    "detail": { "reason": SAME_WINDOW }
+                }),
+                "tap_point" => {
+                    tap_ref.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": null,
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "method": "phone.tapPoint",
+                            "x": req["params"]["x"],
+                            "y": req["params"]["y"]
+                        }
+                    })
+                }
+                _ => json!({}),
+            };
+            let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let (engine, _adapter) = engine_after_observe(&sock).await;
+    let mut tap_ctx = ctx(2);
+    tap_ctx.deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let reply = engine
+        .call(tap_ctx, PhoneMethod::PhoneTap, json!({ "ref": "@e3" }))
+        .await
+        .expect("backdrop-covered ref tap should fall back to atomic tap_point");
+    assert_eq!(reply.effect, Effect::Started);
+    assert_eq!(reply.value["refId"], "@e3");
+    assert_eq!(reply.value["x"], 120.0);
+    assert_eq!(reply.value["y"], 222.0);
+    assert_eq!(tap_point_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        probe_calls.load(Ordering::SeqCst),
+        0,
+        "fresh observe + coverRecheck tap_point fallback must not issue redundant probe_foreground RPCs"
+    );
+    assert_eq!(
+        bg_observe_calls.load(Ordering::SeqCst),
+        0,
+        "coverRecheck tap_point fallback must not repeat full observe_background RPCs"
+    );
+    server.abort();
+}
