@@ -128,13 +128,34 @@ fn normalize_tool_name(raw: &str) -> String {
     for prefix in [
         "mcp__goat__",
         "mcp_goat_",
-        "goat__",
-        "goat:",
+        "mcp__goat-direct__",
+        "mcp__goat_direct__",
+        "mcp__goatdirect__",
         "mcp__t3-code__",
         "mcp__t3_code__",
+        "mcp__t3code__",
+        "goat__",
+        "goat:",
+        "goat.",
+        "goat/",
+        "goat-direct:",
+        "goat_direct:",
+        "goatdirect:",
+        "t3-code:",
+        "t3_code:",
+        "t3code:",
     ] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return rest.to_owned();
+        }
+    }
+    // OpenCode 2 per-thread dynamic MCP server names: `goat-<threadId>_<tool>` / `t3-code-<threadId>_<tool>`.
+    for dyn_prefix in ["goat-", "t3-code-"] {
+        if let Some(rest) = trimmed.strip_prefix(dyn_prefix)
+            && let Some(sep) = rest.find('_')
+            && sep > 0
+        {
+            return rest[sep + 1..].to_owned();
         }
     }
     trimmed
@@ -147,19 +168,37 @@ fn resolve_call_kind(
     let norm = normalize_tool_name(raw_tool_name);
     if norm == "goat_call" || norm == "call" {
         let obj = input_val?.as_object()?;
-        let path = obj.get("path").and_then(Value::as_str)?.trim();
-        let args = obj.get("args").cloned();
-        return resolve_call_kind(path, args.as_ref()).map(|(k, _)| (k, args));
+        let target_name = obj
+            .get("path")
+            .or_else(|| obj.get("name"))
+            .or_else(|| obj.get("tool"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_owned())
+            .or_else(|| {
+                let resource = obj.get("resource").and_then(Value::as_str)?.trim();
+                let verb = obj.get("verb").and_then(Value::as_str)?.trim();
+                (!resource.is_empty() && !verb.is_empty()).then(|| format!("{resource}.{verb}"))
+            })?;
+        let args = obj
+            .get("args")
+            .or_else(|| obj.get("arguments"))
+            .or_else(|| obj.get("input"))
+            .cloned();
+        return resolve_call_kind(&target_name, args.as_ref()).map(|(k, _)| (k, args));
     }
     let kind = match norm.as_str() {
         "goat_thread_launch" | "t3_thread_launch" | "thread.launch" | "thread_launch" => {
             GoatThreadCallKind::Launch
         }
-        "create_threads" | "thread.create_many" => GoatThreadCallKind::CreateMany,
+        "create_threads" | "goat_thread_create_many" | "thread.create_many" => {
+            GoatThreadCallKind::CreateMany
+        }
         "goat_ssh_thread_launch" | "t3_ssh_thread_launch" | "ssh.thread_launch" => {
             GoatThreadCallKind::SshLaunch
         }
-        "delegate_task" | "task.create" | "task_create" => GoatThreadCallKind::Task,
+        "delegate_task" | "goat_task_create" | "task.create" | "task_create" => {
+            GoatThreadCallKind::Task
+        }
         "goat_thread_send" | "t3_thread_send" | "thread.send" | "thread_send" => {
             GoatThreadCallKind::Send
         }

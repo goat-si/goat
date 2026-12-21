@@ -456,13 +456,16 @@ pub fn build_slash_command_menu(
             for pcmd in &ctx.provider_commands {
                 let trimmed = pcmd.name.trim().trim_start_matches('/');
                 let lower = trimmed.to_ascii_lowercase();
+                if in_side_chat && matches!(lower.as_str(), "clear" | "fork" | "side" | "btw") {
+                    continue;
+                }
                 if lower == "compact" && !ctx.has_compactable_conversation {
                     continue;
                 }
-                if lower == "fork" && (ctx.reserves_fork || (ctx.offers_fork && !in_side_chat)) {
+                if lower == "fork" && (ctx.reserves_fork || ctx.offers_fork) {
                     continue;
                 }
-                if lower == "clear" && ctx.offers_clear && !in_side_chat {
+                if lower == "clear" && ctx.offers_clear {
                     continue;
                 }
                 if lower == "board" && offers_board {
@@ -713,8 +716,12 @@ pub fn route_submitted_slash_command(
 
     let in_side_chat = ctx.surface == ComposerSurface::SideChat;
 
-    // `/side` and `/btw` (only when allowed and NOT already inside a Side Chat).
-    if (lower == "side" || lower == "btw") && ctx.offers_side_chat && !in_side_chat {
+    // `/side` and `/btw` (only when allowed, on an existing thread, and NOT already in a Side Chat).
+    if (lower == "side" || lower == "btw")
+        && ctx.has_thread
+        && ctx.offers_side_chat
+        && !in_side_chat
+    {
         return ComposerSlashRoute::OpenSideChat {
             prompt: rest.to_owned(),
         };
@@ -728,10 +735,10 @@ pub fn route_submitted_slash_command(
 
     if rest.is_empty() {
         match lower.as_str() {
-            "clear" if ctx.offers_clear && !in_side_chat => {
+            "clear" if ctx.has_thread && ctx.offers_clear && !in_side_chat => {
                 return ComposerSlashRoute::ClearSession;
             }
-            "fork" if (ctx.offers_fork || ctx.reserves_fork) && !in_side_chat => {
+            "fork" if ctx.has_thread && (ctx.offers_fork || ctx.reserves_fork) && !in_side_chat => {
                 return ComposerSlashRoute::ForkThread;
             }
             "status" if ctx.can_open_status => return ComposerSlashRoute::OpenStatus,
@@ -742,19 +749,31 @@ pub fn route_submitted_slash_command(
             "default" if ctx.allow_interaction_mode && ctx.provider_offers_plan => {
                 return ComposerSlashRoute::SetDefaultMode;
             }
-            "usage" | "usage-limits" if ctx.offers_usage_limits && ctx.has_thread => {
+            "usage-limits" if ctx.offers_usage_limits && ctx.has_thread => {
                 return ComposerSlashRoute::OpenUsageLimits;
             }
             _ => {}
         }
     }
 
-    if ctx.provider_commands.iter().any(|p| {
-        p.name
-            .trim()
-            .trim_start_matches('/')
-            .eq_ignore_ascii_case(&lower)
-    }) {
+    let is_codex = ctx
+        .provider_driver
+        .as_deref()
+        .is_some_and(|d| d.trim().eq_ignore_ascii_case("codex"));
+    let provider_blocked = (in_side_chat
+        && matches!(lower.as_str(), "clear" | "fork" | "side" | "btw"))
+        || (lower == "compact" && !ctx.has_compactable_conversation)
+        || (lower == "feedback" && !ctx.has_thread && is_codex)
+        || (lower == "usage-limits" && ctx.offers_usage_limits && !ctx.has_thread);
+
+    if !provider_blocked
+        && ctx.provider_commands.iter().any(|p| {
+            p.name
+                .trim()
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case(&lower)
+        })
+    {
         return ComposerSlashRoute::ProviderCommand {
             name: lower,
             args: rest.to_owned(),

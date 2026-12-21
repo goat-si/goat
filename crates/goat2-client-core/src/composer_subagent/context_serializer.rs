@@ -509,20 +509,29 @@ fn render_readable_wire_reference(record: &WireContextRecord) -> String {
         }
         WireContextRecord::Window {
             app_bundle_id,
+            window_id,
             app_name,
             window_title,
             ..
         } => {
-            let display = escape_readable_markdown_label(
-                window_title
-                    .as_deref()
-                    .or(app_name.as_deref())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(app_bundle_id),
-            );
+            let app_label = app_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(app_bundle_id.as_str());
+            let win_label = window_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let combined = match win_label {
+                Some(wt) => format!("{app_label} · {wt}"),
+                None => app_label.to_owned(),
+            };
+            let display = escape_readable_markdown_label(&combined);
             format!(
-                "[@{display}](app:{})",
-                encode_uri_component(app_bundle_id.trim())
+                "[@{display}](app:{}:{})",
+                encode_uri_component(app_bundle_id.trim()),
+                encode_uri_component(window_id.trim()),
             )
         }
         WireContextRecord::Tab {
@@ -677,10 +686,7 @@ pub fn prepare_composer_message_for_send(
         String::new()
     });
 
-    let allows_bot = matches!(
-        send_path,
-        ComposerSendPath::GoatBotSend | ComposerSendPath::SendInput
-    );
+    let allows_bot = send_path == ComposerSendPath::GoatBotSend;
 
     let mut used_ids: HashSet<String> = HashSet::new();
     let mut wire_records: Vec<WireContextRecord> = Vec::new();
@@ -688,6 +694,7 @@ pub fn prepare_composer_message_for_send(
     let mut mapped_by_original_id: HashMap<String, WireContextRecord> = HashMap::new();
     let mut stripped_record_count = 0u32;
     let mut bot_target_id: Option<String> = None;
+    let mut accepted_record_count = 0usize;
 
     for (idx, rec) in records.iter().enumerate() {
         let is_referenced = rec.always_attach || referenced_ids.contains(&rec.mention_id);
@@ -695,30 +702,34 @@ pub fn prepare_composer_message_for_send(
             stripped_record_count = stripped_record_count.saturating_add(1);
             continue;
         }
-        if rec.kind == ComposerContextRecordKind::Bot {
-            if !allows_bot {
-                stripped_record_count = stripped_record_count.saturating_add(1);
-                continue;
-            }
-            if bot_target_id.is_some() {
-                return Err(ComposerContextError::MultipleBotTargets);
-            }
+        if rec.kind == ComposerContextRecordKind::Bot && !allows_bot {
+            stripped_record_count = stripped_record_count.saturating_add(1);
+            continue;
         }
         let Some(wire) = to_wire_context_record(rec, &mut used_ids, idx)? else {
             stripped_record_count = stripped_record_count.saturating_add(1);
             continue;
         };
         if let WireContextRecord::Bot { ref bot_id, .. } = wire {
+            if let Some(ref existing_bot_id) = bot_target_id {
+                if existing_bot_id != bot_id {
+                    return Err(ComposerContextError::MultipleBotTargets);
+                }
+                // Duplicate mention of the same bot target: reuse its mapping without duplicating.
+                mapped_by_original_id.insert(rec.mention_id.clone(), wire);
+                continue;
+            }
             bot_target_id = Some(bot_id.clone());
         }
+        if accepted_record_count >= MAX_COMPOSER_CONTEXT_RECORDS {
+            return Err(ComposerContextError::TooManyRecords {
+                count: accepted_record_count + 1,
+                max: MAX_COMPOSER_CONTEXT_RECORDS,
+            });
+        }
+        accepted_record_count += 1;
         mapped_by_original_id.insert(rec.mention_id.clone(), wire.clone());
         if options.structured_records {
-            if wire_records.len() >= MAX_COMPOSER_CONTEXT_RECORDS {
-                return Err(ComposerContextError::TooManyRecords {
-                    count: wire_records.len() + 1,
-                    max: MAX_COMPOSER_CONTEXT_RECORDS,
-                });
-            }
             wire_records.push(wire);
         } else {
             fallback_xml_entries.push(format_inline_fallback_xml_entry(&wire));

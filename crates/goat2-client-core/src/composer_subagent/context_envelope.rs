@@ -221,6 +221,7 @@ pub(super) struct InlineContextRef {
     pub(super) end: usize,
     kind: String,
     pub(super) context_id: String,
+    is_image: bool,
 }
 
 fn parse_context_href(href: &str) -> Option<(String, String)> {
@@ -286,6 +287,7 @@ pub(super) fn scan_inline_context_refs_in_segment(segment: &str) -> Vec<InlineCo
                 end: href_end + 1,
                 kind,
                 context_id,
+                is_image,
             });
             pos = href_end + 1;
         } else {
@@ -343,7 +345,8 @@ pub(super) fn replace_draft_and_context_capabilities(
     let mut out = String::with_capacity(after_draft.len());
     let mut cursor = 0usize;
     for r in refs {
-        if (r.kind == "capability" || r.kind == "phone-capability")
+        if !r.is_image
+            && (r.kind == "capability" || r.kind == "phone-capability")
             && let Some(cap) = ComposerCapabilityKind::from_context_id(&r.context_id)
         {
             out.push_str(&after_draft[cursor..r.start]);
@@ -391,9 +394,20 @@ struct ParsedEnvelopeEntry<'a> {
 
 fn extract_attr<'a>(header: &'a str, attr: &str) -> Option<&'a str> {
     let needle = format!("{attr}=\"");
-    let start = header.find(&needle)? + needle.len();
-    let end = header[start..].find('"')? + start;
-    Some(&header[start..end])
+    let mut offset = 0usize;
+    while let Some(rel) = header[offset..].find(&needle) {
+        let match_pos = offset + rel;
+        let boundary_ok = match_pos == 0
+            || header.as_bytes()[match_pos - 1].is_ascii_whitespace()
+            || header.as_bytes()[match_pos - 1] == b'<';
+        if boundary_ok {
+            let start = match_pos + needle.len();
+            let end = header[start..].find('"')? + start;
+            return Some(&header[start..end]);
+        }
+        offset = match_pos + 1;
+    }
+    None
 }
 
 fn parse_envelope_entries(inner: &str) -> Option<Vec<ParsedEnvelopeEntry<'_>>> {
@@ -478,6 +492,13 @@ fn replace_provider_capability_markers(
             break;
         };
         let candidate = &rest[..=end_rel];
+        // Desktop forbids nested `[` inside the capability label (`[^[\];\n]*`): if another `[`
+        // appears before `]`, advance to it so leading prose isn't swallowed.
+        if let Some(inner_open) = candidate[1..].find('[') {
+            out.push_str(&candidate[..1 + inner_open]);
+            pos = start + 1 + inner_open;
+            continue;
+        }
         if !candidate.contains('\n')
             && let Some(ref_idx) = candidate.find("; ref=")
         {
@@ -527,11 +548,11 @@ pub fn extract_goat_context_for_display(text: &str) -> Option<ExtractedGoatConte
     }
 
     let mut body_end = open_idx;
-    if body_end >= 4 && &text[body_end - 4..body_end] == "\r\n\r\n" {
+    if text[..body_end].ends_with("\r\n\r\n") {
         body_end -= 4;
-    } else if body_end >= 2 && &text[body_end - 2..body_end] == "\n\n" {
+    } else if text[..body_end].ends_with("\n\n") {
         body_end -= 2;
-    } else if body_end >= 1 && text.as_bytes()[body_end - 1] == b'\n' {
+    } else if text[..body_end].ends_with('\n') {
         body_end -= 1;
     }
     let body = &text[..body_end];
@@ -594,7 +615,8 @@ pub fn collapse_goat_context_for_draft(text: &str) -> String {
         let mut out = String::with_capacity(segment.len());
         let mut cursor = 0usize;
         for r in refs {
-            if (r.kind == "capability" || r.kind == "phone-capability")
+            if !r.is_image
+                && (r.kind == "capability" || r.kind == "phone-capability")
                 && let Some(cap) = ComposerCapabilityKind::from_context_id(&r.context_id)
             {
                 out.push_str(&segment[cursor..r.start]);

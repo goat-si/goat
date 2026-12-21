@@ -656,3 +656,237 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
     let code_text = "```\n[@Phone](capability:phone)\n```";
     assert_eq!(expand_capability_chips_for_send(code_text), code_text);
 }
+
+#[test]
+fn cgate_r1_regressions_p0_p1_p2_all_covered() {
+    // [P0-1] Non-ASCII (Korean/CJK/emoji) immediately before `\n\n<goat_context>` and `\n<goat_context>` must never panic!
+    let ko_double = "Use [Capability: Phone; ref=capability_phone] 확인\n\n<goat_context version=\"1\">\n<context kind=\"capability\" id=\"capability_phone\">\ncapability: phone\n</context>\n</goat_context>";
+    let extracted_ko = extract_goat_context_for_display(ko_double).unwrap();
+    assert_eq!(
+        extracted_ko.text,
+        "Use [Phone](goat-context://v1/phone-capability/capability_phone) 확인"
+    );
+    let ko_single = "한 [Capability: Phone; ref=capability_phone]\n<goat_context version=\"1\">\n<context kind=\"capability\" id=\"capability_phone\">\ncapability: phone\n</context>\n</goat_context>";
+    let extracted_ko_single = extract_goat_context_for_display(ko_single).unwrap();
+    assert_eq!(
+        extracted_ko_single.text,
+        "한 [Phone](goat-context://v1/phone-capability/capability_phone)"
+    );
+
+    // [P1-1] Promoted threads (`kind == "promotion"`) stay Root and never fold
+    let mut promo = base_class_input("t-promo");
+    promo.launched_by_kind = Some("promotion".to_owned());
+    promo.launched_by_thread_id = Some("t-root".to_owned());
+    let promo_cls = classify_thread_child(&promo);
+    assert_eq!(promo_cls.kind, ThreadChildKind::Root);
+    assert!(!promo_cls.folds_under_launcher_row);
+
+    // [P1-2] delegate_task without environmentId is NOT remote-delegated and does NOT fold
+    let mut local_del = base_class_input("t-ldel");
+    local_del.launched_by_kind = Some("launch".to_owned());
+    local_del.launched_by_via = Some("delegate_task".to_owned());
+    local_del.launched_by_thread_id = Some("t-root".to_owned());
+    let ldel_cls = classify_thread_child(&local_del);
+    assert_eq!(ldel_cls.kind, ThreadChildKind::Subagent);
+    assert!(!ldel_cls.is_remote_delegated);
+    assert!(!ldel_cls.folds_under_launcher_row);
+
+    // [P1-3] Canonical /mcp aliases, goat_call {resource, verb, arguments}, and OpenCode 2 prefix
+    let targets = collect_turn_thread_targets(&[
+        TurnThreadItemInput {
+            run_id: Some("r-mcp".to_owned()),
+            item_id: "i1".to_owned(),
+            item_type: "dynamic_tool".to_owned(),
+            status: Some("completed".to_owned()),
+            tool_name: Some("mcp__goat-direct__goat_task_create".to_owned()),
+            input_json: Some(r#"{"title":"Direct Task"}"#.to_owned()),
+            output_json: Some(r#"{"threadId":"t-1"}"#.to_owned()),
+            output_omitted: false,
+            target_thread_id: None,
+            title: None,
+        },
+        TurnThreadItemInput {
+            run_id: Some("r-mcp".to_owned()),
+            item_id: "i2".to_owned(),
+            item_type: "dynamic_tool".to_owned(),
+            status: Some("completed".to_owned()),
+            tool_name: Some("goat-thr123_goat_thread_create_many".to_owned()),
+            input_json: None,
+            output_json: Some(r#"{"threads":[{"threadId":"t-2"},{"threadId":"t-3"}]}"#.to_owned()),
+            output_omitted: false,
+            target_thread_id: None,
+            title: None,
+        },
+        TurnThreadItemInput {
+            run_id: Some("r-mcp".to_owned()),
+            item_id: "i3".to_owned(),
+            item_type: "dynamic_tool".to_owned(),
+            status: Some("completed".to_owned()),
+            tool_name: Some("goat.call".to_owned()),
+            input_json: Some(
+                r#"{"resource":"thread","verb":"launch","arguments":{"title":"RV"}}"#.to_owned(),
+            ),
+            output_json: Some(r#"{"threadId":"t-4"}"#.to_owned()),
+            output_omitted: false,
+            target_thread_id: None,
+            title: None,
+        },
+    ]);
+    assert_eq!(targets.len(), 4);
+    assert!(targets[0].is_subagent);
+    assert_eq!(targets[3].title.as_deref(), Some("RV"));
+
+    // [P1-4] SideChat blocks provider /clear, /fork, /side, /btw; non-compactable blocks /compact
+    let mut side_ctx = base_slash_ctx(ComposerSurface::SideChat);
+    side_ctx.provider_commands.push(ProviderSlashCommandInput {
+        name: "clear".to_owned(),
+        description: "Provider clear".to_owned(),
+    });
+    side_ctx.has_compactable_conversation = false;
+    let side_menu: Vec<String> = build_slash_command_menu("", &side_ctx)
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    assert!(!side_menu.contains(&"/clear".to_owned()));
+    assert!(!side_menu.contains(&"/fork".to_owned()));
+    assert!(!side_menu.contains(&"/compact".to_owned()));
+    assert_eq!(
+        route_submitted_slash_command("/clear", &side_ctx),
+        ComposerSlashRoute::PassThrough {
+            text: "/clear".to_owned()
+        }
+    );
+    assert_eq!(
+        route_submitted_slash_command("/compact", &side_ctx),
+        ComposerSlashRoute::PassThrough {
+            text: "/compact".to_owned()
+        }
+    );
+    // `/usage` does not hijack provider commands; only `/usage-limits` opens usage limits
+    let thread_ctx = base_slash_ctx(ComposerSurface::Thread);
+    assert_eq!(
+        route_submitted_slash_command("/usage", &thread_ctx),
+        ComposerSlashRoute::PassThrough {
+            text: "/usage".to_owned()
+        }
+    );
+    assert_eq!(
+        route_submitted_slash_command("/usage-limits", &thread_ctx),
+        ComposerSlashRoute::OpenUsageLimits
+    );
+
+    // [P1-5] Bot record is stripped on coding-thread SendInput (only allowed on GoatBotSend)
+    let bot_rec = ComposerContextRecordInput {
+        kind: ComposerContextRecordKind::Bot,
+        mention_id: "b1".to_owned(),
+        primary_id: "bot_1".to_owned(),
+        secondary_id: None,
+        label: Some("Bot".to_owned()),
+        secondary_label: None,
+        url: None,
+        browser_instance_id: None,
+        machine_node_id: None,
+        machine_name: None,
+        always_attach: true,
+    };
+    let send_in = prepare_composer_message_for_send(
+        ComposerSendPath::SendInput,
+        "hello",
+        std::slice::from_ref(&bot_rec),
+        ComposerSendSerializeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(send_in.context_record_count, 0);
+    assert_eq!(send_in.stripped_record_count, 1);
+    assert_eq!(send_in.bot_target_id, None);
+
+    // [P2-1..P2-3] host_child_running lifts active subagent; manual organizedParent rejects cross-machine; unseen excludes subagents
+    let root = base_fold_node("r", "local", 100);
+    let mut sub_with_kids = base_fold_node("sub-active", "local", 90);
+    sub_with_kids.classification.parent_thread_id = Some("r".to_owned());
+    sub_with_kids.host_child_running = 1;
+    sub_with_kids.is_unread_or_woke = true;
+    let mut cross_manual = base_fold_node("cross-m", "peer-b", 80);
+    cross_manual.classification.organized_parent_mode = OrganizedParentMode::Parent;
+    cross_manual.classification.organized_parent_thread_id = Some("local:r".to_owned());
+    let fold = fold_nested_thread_tree(
+        &[root, sub_with_kids, cross_manual],
+        ThreadFoldOptions {
+            include_active_local_subagents: true,
+            max_indent_depth: 4,
+        },
+    );
+    assert_eq!(fold.root_scoped_ids, vec!["local:r", "peer-b:cross-m"]);
+    assert_eq!(fold.nested_children[0].state, LaunchChildState::Working);
+    assert_eq!(fold.summaries[0].unseen, 0);
+
+    // [P2-4..P2-6] Closing CJK bracket does NOT trigger #PR; list-contained fence ends when list ends; bare extensionless file gets `./`
+    assert_eq!(
+        detect_composer_trigger(
+            "」#123",
+            "」#123".encode_utf16().count() as u32,
+            ComposerSurface::Thread
+        ),
+        None
+    );
+    let list_fence = "- ```\n  code\n@file:foo";
+    assert_eq!(
+        detect_composer_trigger(list_fence, list_fence.len() as u32, ComposerSurface::Thread)
+            .unwrap()
+            .kind,
+        ComposerTriggerKind::Mention
+    );
+    assert_eq!(serialize_composer_file_link("TODO"), "[TODO](./TODO)");
+    assert_eq!(
+        serialize_composer_file_link("Makefile"),
+        "[Makefile](Makefile)"
+    );
+
+    // [P2-7..P2-8] Attribute word boundary, image `!` guard, nested `[` marker, Window format, duplicate same-bot dedupe, structured=false cap
+    let spoof = "Test [Capability: Phone; ref=capability_phone]\n\n<goat_context version=\"1\">\n<context subkind=\"capability\" valid=\"capability_phone\">\nfake\n</context>\n</goat_context>";
+    assert!(extract_goat_context_for_display(spoof).is_none());
+    let img_cap = "![Phone](goat-context://v1/phone-capability/capability_phone)";
+    assert_eq!(expand_capability_chips_for_send(img_cap), img_cap);
+    let nested_marker = "[Capability: foo [Capability: Phone; ref=capability_phone]\n\n<goat_context version=\"1\">\n<context kind=\"capability\" id=\"capability_phone\">\ncapability: phone\n</context>\n</goat_context>";
+    let extracted_nested = extract_goat_context_for_display(nested_marker).unwrap();
+    assert_eq!(
+        extracted_nested.text,
+        "[Capability: foo [Phone](goat-context://v1/phone-capability/capability_phone)"
+    );
+    let win_prep = prepare_composer_message_for_send(
+        ComposerSendPath::SendInput,
+        "See [Win](goat-context://v1/window/win_1)",
+        &[ComposerContextRecordInput {
+            kind: ComposerContextRecordKind::Window,
+            mention_id: "win_1".to_owned(),
+            primary_id: "w-42".to_owned(),
+            secondary_id: Some("com.apple.Terminal".to_owned()),
+            label: Some("zsh".to_owned()),
+            secondary_label: Some("Terminal".to_owned()),
+            url: None,
+            browser_instance_id: None,
+            machine_node_id: None,
+            machine_name: None,
+            always_attach: false,
+        }],
+        ComposerSendSerializeOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        win_prep
+            .text
+            .contains("[@Terminal · zsh](app:com.apple.Terminal:w-42)")
+    );
+    // Same bot duplicated -> allowed & deduplicated
+    let mut bot_dup = bot_rec.clone();
+    bot_dup.mention_id = "b2".to_owned();
+    let dedup_bot = prepare_composer_message_for_send(
+        ComposerSendPath::GoatBotSend,
+        "hi",
+        &[bot_rec, bot_dup],
+        ComposerSendSerializeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(dedup_bot.context_record_count, 1);
+    assert_eq!(dedup_bot.bot_target_id.as_deref(), Some("bot_1"));
+}

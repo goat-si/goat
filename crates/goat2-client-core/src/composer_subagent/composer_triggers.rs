@@ -222,7 +222,20 @@ fn is_currency_symbol(ch: char) -> bool {
 fn is_open_punctuation(ch: char) -> bool {
     matches!(
         ch,
-        '(' | '[' | '{' | '\u{FF08}' | '\u{FF3B}' | '\u{FF5B}' | '\u{3008}'..='\u{301B}'
+        '(' | '['
+            | '{'
+            | '\u{FF08}'
+            | '\u{FF3B}'
+            | '\u{FF5B}'
+            | '\u{3008}'
+            | '\u{300A}'
+            | '\u{300C}'
+            | '\u{300E}'
+            | '\u{3010}'
+            | '\u{3014}'
+            | '\u{3016}'
+            | '\u{3018}'
+            | '\u{301A}'
     )
 }
 
@@ -393,44 +406,43 @@ pub fn bare_at_categories(include_tab: bool) -> Vec<MentionCategoryItem> {
     rows
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FenceContainer {
+    Quote,
+    List { indent: usize },
+}
+
 fn strip_container_prefixes(
     bytes: &[u8],
     line_start: usize,
     line_end: usize,
-    strip_lists: bool,
-    list_indent: usize,
-) -> (usize, usize, usize) {
+) -> (usize, Vec<FenceContainer>) {
     let mut p = line_start;
-    let mut quote_depth = 0usize;
-    let mut next_list_indent = 0usize;
-    let max_leading = if strip_lists { 3 } else { list_indent + 3 };
-
+    let mut containers = Vec::new();
     while p < line_end {
         let mut s = p;
         let mut spaces = 0usize;
-        let limit = if p == line_start { max_leading } else { 3 };
-        while s < line_end && bytes[s] == b' ' && spaces < limit {
+        while s < line_end && bytes[s] == b' ' && spaces < 3 {
             s += 1;
             spaces += 1;
         }
         if s < line_end && bytes[s] == b'>' {
-            quote_depth += 1;
+            containers.push(FenceContainer::Quote);
             p = s + 1;
             if p < line_end && matches!(bytes[p], b' ' | b'\t') {
                 p += 1;
             }
             continue;
         }
-        if strip_lists
-            && s + 1 < line_end
+        if s + 1 < line_end
             && matches!(bytes[s], b'-' | b'*' | b'+')
             && matches!(bytes[s + 1], b' ' | b'\t')
         {
+            containers.push(FenceContainer::List { indent: s + 2 - p });
             p = s + 2;
-            next_list_indent = p - line_start;
             continue;
         }
-        if strip_lists && s < line_end && bytes[s].is_ascii_digit() {
+        if s < line_end && bytes[s].is_ascii_digit() {
             let mut d = s;
             while d < line_end && d - s < 9 && bytes[d].is_ascii_digit() {
                 d += 1;
@@ -439,15 +451,68 @@ fn strip_container_prefixes(
                 && matches!(bytes[d], b'.' | b')')
                 && matches!(bytes[d + 1], b' ' | b'\t')
             {
+                containers.push(FenceContainer::List { indent: d + 2 - p });
                 p = d + 2;
-                next_list_indent = p - line_start;
                 continue;
             }
         }
         p = s;
         break;
     }
-    (p, quote_depth, next_list_indent)
+    (p, containers)
+}
+
+/// Returns content offset when `line` remains inside all enclosing `containers`, or `None` when
+/// any enclosing quote or list item ended (`composerMarkdownCodeContext.ts:53-81`).
+fn fence_content_start(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    containers: &[FenceContainer],
+) -> Option<usize> {
+    let mut p = start;
+    for (idx, container) in containers.iter().enumerate() {
+        match *container {
+            FenceContainer::List { indent } => {
+                let mut spaces = 0usize;
+                while p < end && bytes[p] == b' ' && spaces < indent {
+                    p += 1;
+                    spaces += 1;
+                }
+                if spaces < indent {
+                    let tail_blank = bytes[p..end]
+                        .iter()
+                        .all(|b| matches!(b, b' ' | b'\t' | b'\r'));
+                    if tail_blank {
+                        let has_inner_quote = containers[idx + 1..]
+                            .iter()
+                            .any(|c| matches!(c, FenceContainer::Quote));
+                        return (!has_inner_quote).then_some(end);
+                    }
+                    return None;
+                }
+            }
+            FenceContainer::Quote => {
+                let mut spaces = 0usize;
+                while p < end && bytes[p] == b' ' && spaces < 3 {
+                    p += 1;
+                    spaces += 1;
+                }
+                if bytes.get(p) != Some(&b'>') {
+                    return None;
+                }
+                p += 1;
+                if p < end && matches!(bytes[p], b' ' | b'\t') {
+                    p += 1;
+                }
+            }
+        }
+    }
+    let content = p;
+    while p < end && bytes[p] == b' ' && p - content < 3 {
+        p += 1;
+    }
+    Some(p)
 }
 
 /// CommonMark-compliant code context detector (fenced blocks inside blockquotes/lists + inline
@@ -460,8 +525,7 @@ pub fn is_cursor_in_markdown_code_context(text: &str, cursor_utf16: u32) -> bool
     let bytes = text.as_bytes();
     let mut fence_char: Option<u8> = None;
     let mut fence_len = 0usize;
-    let mut fence_quote_depth = 0usize;
-    let mut fence_list_indent = 0usize;
+    let mut fence_containers: Vec<FenceContainer> = Vec::new();
     let mut inline_ticks = 0usize;
     let mut i = 0usize;
 
@@ -480,20 +544,16 @@ pub fn is_cursor_in_markdown_code_context(text: &str, cursor_utf16: u32) -> bool
                 }
             }
             if inline_ticks == 0 {
-                let (mut p, mut q_depth, mut l_indent) = strip_container_prefixes(
-                    bytes,
-                    i,
-                    line_end,
-                    fence_char.is_none(),
-                    fence_list_indent,
-                );
-                if fence_char.is_some() && fence_quote_depth > 0 && q_depth < fence_quote_depth {
+                let mut p = fence_char
+                    .and_then(|_| fence_content_start(bytes, i, line_end, &fence_containers));
+                if p.is_none() {
                     fence_char = None;
                     fence_len = 0;
-                    fence_quote_depth = 0;
-                    fence_list_indent = 0;
-                    (p, q_depth, l_indent) = strip_container_prefixes(bytes, i, line_end, true, 0);
+                    let (pos, containers) = strip_container_prefixes(bytes, i, line_end);
+                    fence_containers = containers;
+                    p = Some(pos);
                 }
+                let p = p.unwrap_or(line_end);
                 if let Some(fc) = fence_char {
                     if bytes.get(p) == Some(&fc) {
                         let mut run = 0usize;
@@ -509,8 +569,7 @@ pub fn is_cursor_in_markdown_code_context(text: &str, cursor_utf16: u32) -> bool
                             }
                             fence_char = None;
                             fence_len = 0;
-                            fence_quote_depth = 0;
-                            fence_list_indent = 0;
+                            fence_containers.clear();
                             i = line_end + 1;
                             continue;
                         }
@@ -531,8 +590,6 @@ pub fn is_cursor_in_markdown_code_context(text: &str, cursor_utf16: u32) -> bool
                         if !has_backtick_in_info {
                             fence_char = Some(marker);
                             fence_len = run;
-                            fence_quote_depth = q_depth;
-                            fence_list_indent = l_indent;
                             if line_end >= cursor {
                                 return true;
                             }
@@ -840,12 +897,58 @@ pub fn serialize_composer_file_link(path: &str) -> String {
             && path.as_bytes()[0].is_ascii_alphabetic()
             && path.as_bytes()[1] == b':'
             && matches!(path.as_bytes()[2], b'/' | b'\\'));
-    let looks_like_scheme = !is_rooted && has_uri_scheme_prefix(path);
-    let prefix = if looks_like_scheme { "./" } else { "" };
+    let needs_dot_slash = !path.is_empty()
+        && !is_rooted
+        && (has_uri_scheme_prefix(path) || is_unrecognized_bare_filename(path));
+    let prefix = if needs_dot_slash { "./" } else { "" };
     format!("[{label}]({prefix}{dest})")
 }
 
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+const EXTENSIONLESS_FILE_NAMES: &[&str] = &[
+    "Makefile",
+    "makefile",
+    "GNUmakefile",
+    "Dockerfile",
+    "Containerfile",
+    "Justfile",
+    "justfile",
+    "Rakefile",
+    "Gemfile",
+    "Procfile",
+    "Brewfile",
+    "Caddyfile",
+    "Vagrantfile",
+    "Jenkinsfile",
+    "Podfile",
+    "Fastfile",
+    "BUILD",
+    "WORKSPACE",
+    "LICENSE",
+    "LICENCE",
+    "COPYING",
+    "NOTICE",
+    "AUTHORS",
+    "CONTRIBUTORS",
+    "CHANGELOG",
+    "README",
+    "CODEOWNERS",
+];
+
+fn is_unrecognized_bare_filename(path: &str) -> bool {
+    if path.contains('/') || path.contains('\\') {
+        return false;
+    }
+    if EXTENSIONLESS_FILE_NAMES.contains(&path) {
+        return false;
+    }
+    // A bare relative filename needs a non-empty extension (`name.ext`, not `.gitignore` or `TODO`).
+    match path.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < path.len() => path.contains('@'),
+        _ => true,
+    }
+}
 
 fn has_uri_scheme_prefix(path: &str) -> bool {
     let Some(colon) = path.find(':') else {

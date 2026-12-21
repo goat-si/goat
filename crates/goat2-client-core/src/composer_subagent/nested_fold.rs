@@ -197,7 +197,7 @@ pub fn fold_nested_thread_tree(
                 .by_scoped
                 .get(target_raw)
                 .copied()
-                .filter(|&p| p != idx)
+                .filter(|&p| p != idx && nodes[p].machine_id == node.machine_id)
                 .or_else(|| index.resolve_same_machine(&node.machine_id, target_raw, idx))
         } else {
             index.resolve_target(
@@ -390,7 +390,18 @@ pub fn fold_nested_thread_tree(
                 .get(&child_idx)
                 .copied()
                 .unwrap_or(LaunchChildState::Finished);
-            let lift = combined_lift.get(&child_idx).copied().flatten();
+            let raw_lift = combined_lift.get(&child_idx).copied().flatten();
+            let is_manual =
+                child.classification.organized_parent_mode != OrganizedParentMode::Unspecified;
+            let suppress_unseen = !is_manual
+                && (class.is_remote_delegated
+                    || (class.kind == ThreadChildKind::Subagent
+                        && class.subagent_origin == Some(SubagentOrigin::LocalParent)));
+            let lift = if suppress_unseen {
+                raw_lift.filter(|l| *l != LaunchLift::Unseen)
+            } else {
+                raw_lift
+            };
             let entry = FoldedNestedChild {
                 scoped_id: child.scoped_id.clone(),
                 parent_scoped_id: nodes[parent_idx].scoped_id.clone(),

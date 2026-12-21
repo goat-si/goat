@@ -214,8 +214,7 @@ fn eq_ignore_ascii(value: Option<&str>, expected: &str) -> bool {
 }
 
 fn is_launcher_kind(value: Option<&str>) -> bool {
-    trim_opt(value)
-        .is_some_and(|v| v.eq_ignore_ascii_case("launch") || v.eq_ignore_ascii_case("promotion"))
+    trim_opt(value).is_some_and(|v| v.eq_ignore_ascii_case("launch"))
 }
 
 /// Canonical single source of truth classifying every thread/card as:
@@ -285,38 +284,42 @@ pub fn classify_thread_child(input: &ThreadChildClassificationInput) -> ThreadCh
         };
     }
 
-    // 4. Remote delegated subagent (`parent == null && launchedBy.via == "delegate_task"`).
+    // 4. Delegated subagent (`parent == null && launchedBy.via == "delegate_task"`).
+    //    Only remote launches (`kind == "launch"` && `environmentId != null`) fold under their
+    //    launcher row (`threadLaunchState.ts:71-84`, `launchFold.test.ts:30`); local parentless
+    //    `delegate_task` records stay hidden unless manually attached via `organizedParent`.
     if is_delegate_via {
-        let can_fold = !input.is_pinned
-            && input.organized_parent_mode != OrganizedParentMode::Detached
-            && launcher_id.is_some()
-            && (launcher_kind_ok || trim_opt(input.launched_by_kind.as_deref()).is_none());
-        let (target_id, target_env) = match input.organized_parent_mode {
-            OrganizedParentMode::Detached => (None, None),
-            OrganizedParentMode::Parent => (
-                trim_opt(input.organized_parent_thread_id.as_deref()).map(str::to_owned),
-                None,
-            ),
+        let is_remote = launcher_kind_ok && launcher_id.is_some() && launcher_env.is_some();
+        let (folds, target_id, target_env) = match input.organized_parent_mode {
+            OrganizedParentMode::Detached => (false, None, None),
+            OrganizedParentMode::Parent => {
+                let manual =
+                    trim_opt(input.organized_parent_thread_id.as_deref()).map(str::to_owned);
+                (!input.is_pinned && manual.is_some(), manual, None)
+            }
             OrganizedParentMode::Unspecified => (
+                is_remote && !input.is_pinned,
                 launcher_id.map(str::to_owned),
                 launcher_env.map(str::to_owned),
             ),
         };
         return ThreadChildClassification {
             kind: ThreadChildKind::Subagent,
-            subagent_origin: Some(SubagentOrigin::RemoteDelegated),
-            is_remote_delegated: true,
-            folds_under_launcher_row: can_fold
-                || (input.organized_parent_mode == OrganizedParentMode::Parent
-                    && !input.is_pinned
-                    && target_id.is_some()),
-            hidden_from_top_level_list: false,
+            subagent_origin: Some(if is_remote {
+                SubagentOrigin::RemoteDelegated
+            } else {
+                SubagentOrigin::LocalParent
+            }),
+            is_remote_delegated: is_remote,
+            folds_under_launcher_row: folds,
+            hidden_from_top_level_list: !is_remote && !folds,
             target_parent_thread_id: target_id,
             target_parent_environment_id: target_env,
         };
     }
 
-    // 5. Launched subthread (`launchedBy.kind == "launch" | "promotion"` and `via != "delegate_task"`).
+    // 5. Launched subthread (`launchedBy.kind == "launch"` and `via != "delegate_task"`).
+    //    Promoted threads (`kind == "promotion"`) stay top-level `Root` rows.
     if launcher_kind_ok && let Some(origin_id) = launcher_id {
         let (folds, target_id, target_env) = match input.organized_parent_mode {
             OrganizedParentMode::Detached => (false, None, None),
@@ -427,10 +430,10 @@ pub(super) fn own_lift(node: &ThreadFoldNodeInput, can_fold: bool) -> Option<Lau
     if node.has_pending_input {
         return Some(LaunchLift::Input);
     }
-    if node.has_child_attention {
+    if node.has_child_attention || node.host_child_needs_you > 0 {
         return Some(LaunchLift::Approval);
     }
-    if node.is_running {
+    if node.is_running || node.host_child_running > 0 {
         return Some(LaunchLift::Working);
     }
     if can_fold && !node.is_snoozed && node.is_unread_or_woke {

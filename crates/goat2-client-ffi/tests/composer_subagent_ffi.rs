@@ -81,6 +81,7 @@ fn ffi_r20c_classifier_tree_fold_mixed_summary_and_turn_cards() {
     sub_in.launched_by_kind = Some("launch".to_owned());
     sub_in.launched_by_via = Some("delegate_task".to_owned());
     sub_in.launched_by_thread_id = Some("root-1".to_owned());
+    sub_in.launched_by_environment_id = Some("local".to_owned());
     let sub_out = classify_thread_child(sub_in);
     assert_eq!(sub_out.kind, FfiThreadChildKind::Subagent);
     assert_eq!(
@@ -89,6 +90,16 @@ fn ffi_r20c_classifier_tree_fold_mixed_summary_and_turn_cards() {
     );
     assert!(sub_out.is_remote_delegated);
     assert!(sub_out.folds_under_launcher_row);
+
+    // Local parentless delegate_task without environmentId is NOT remote-delegated and does NOT fold
+    let mut local_del = sample_class_input("sub-local");
+    local_del.launched_by_kind = Some("launch".to_owned());
+    local_del.launched_by_via = Some("delegate_task".to_owned());
+    local_del.launched_by_thread_id = Some("root-1".to_owned());
+    let local_del_out = classify_thread_child(local_del);
+    assert_eq!(local_del_out.kind, FfiThreadChildKind::Subagent);
+    assert!(!local_del_out.is_remote_delegated);
+    assert!(!local_del_out.folds_under_launcher_row);
 
     let root = sample_fold_node("root-1", "local", 500);
     let mut subthread = sample_fold_node("child-launch", "local", 400);
