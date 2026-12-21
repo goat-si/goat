@@ -412,6 +412,144 @@ extension GoatBotFullViewModel {
     /// P7T1a-05: the Channels action shows only while its destination can open.
     public var showsChannelsAction: Bool { navigation.channelsAvailable() }
 
+    public var showsBotSettingsAction: Bool { navigation.botSettingsAvailable() }
+    public var showsMemoryAction: Bool { navigation.memoryAvailable() }
+    public var showsMachinesAction: Bool { navigation.machinesAvailable() }
+    public var showsPairMachineAction: Bool { navigation.pairMachineAvailable() }
+
+    public func openBotSettings() { navigation.openBotSettings() }
+    public func openMemory() { navigation.openMemory() }
+    public func openMachines() { navigation.openMachines() }
+    public func openPairMachine() { navigation.openPairMachine() }
+
+    /// Combined running background work from the chat projection AND live running child threads
+    /// launched by this bot's chat thread (RN `mobileBotActiveWork` parity), excluding any thread
+    /// already reported as settled/archived by `workspace.snapshot.threads`.
+    public var activeWork: [GoatBotActiveWorkItem] {
+        var merged: [GoatBotActiveWorkItem] = []
+        var seenKeys: Set<String> = []
+        for item in workspaceActiveWork {
+            let key = item.threadID.map { HostScopedThreadID.rawThreadID(from: $0) } ?? item.id
+            if seenKeys.insert(key).inserted {
+                merged.append(item)
+            }
+        }
+        for item in snapshotActiveWork {
+            let rawThreadID = item.threadID.map { HostScopedThreadID.rawThreadID(from: $0) }
+            let rawItemID = HostScopedThreadID.rawThreadID(from: item.id)
+            if let rawThreadID, settledWorkspaceThreadIDs.contains(rawThreadID) { continue }
+            if settledWorkspaceThreadIDs.contains(rawItemID) { continue }
+            let key = rawThreadID ?? item.id
+            if seenKeys.insert(key).inserted {
+                merged.append(item)
+            }
+        }
+        return merged
+    }
+
+    /// Opens a running background work item: single item with a worker thread opens that thread directly
+    /// (preserving machine scope and pushing above `.goatBot` so Back returns to Bot Chat); otherwise opens Bot Home.
+    public func openActiveWork(_ item: GoatBotActiveWorkItem) {
+        if let raw = item.threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let targetID: String
+            if HostScopedThreadID.parse(raw) == nil,
+               let envID = (item.machineID ?? bot?.machineID ?? requestedMachineID)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !envID.isEmpty {
+                targetID = HostScopedThreadID.format(environmentID: envID, threadID: raw)
+            } else {
+                targetID = raw
+            }
+            navigation.openThread(targetID)
+        } else {
+            navigation.openHome()
+        }
+    }
+
+    /// Synchronizes Bot Home work threads, paired machines summary, and live background active-work
+    /// threads from `workspace.snapshot`.
+    public func syncWorkspaceContext(from snapshot: WorkspaceSnapshot?) {
+        guard let snapshot else {
+            if !homeWorkThreads.isEmpty { homeWorkThreads = [] }
+            if !homeMachines.isEmpty { homeMachines = [] }
+            if !workspaceActiveWork.isEmpty { workspaceActiveWork = [] }
+            if !settledWorkspaceThreadIDs.isEmpty { settledWorkspaceThreadIDs = [] }
+            return
+        }
+        let settled = Set(
+            snapshot.threads
+                .filter { $0.isArchived || ($0.status != .working && $0.runState != .running) }
+                .map { HostScopedThreadID.rawThreadID(from: $0.id) }
+                .filter { !$0.isEmpty }
+        )
+        if settledWorkspaceThreadIDs != settled {
+            settledWorkspaceThreadIDs = settled
+        }
+        if homeMachines != snapshot.machines {
+            homeMachines = snapshot.machines
+        }
+
+        let botEnvID = bot?.machineID ?? requestedMachineID
+        let rawChatIDs: Set<String> = Set(
+            ([chatID].compactMap { $0 } + chats.map(\.id))
+                .map { HostScopedThreadID.rawThreadID(from: $0) }
+                .filter { !$0.isEmpty }
+        )
+
+        let nonArchived = snapshot.threads.filter { !$0.isArchived }
+        let sorted = nonArchived.sorted { lhs, rhs in
+            let lhsActive = lhs.status == .working || lhs.runState == .running
+            let rhsActive = rhs.status == .working || rhs.runState == .running
+            if lhsActive != rhsActive { return lhsActive }
+            return (lhs.updatedAt ?? .distantPast) > (rhs.updatedAt ?? .distantPast)
+        }
+
+        // Child threads launched by this bot's active chat(s).
+        let botLaunchedChildren = sorted.filter { thread in
+            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+            if rawChatIDs.contains(rawID) { return false }
+            if let parent = thread.parentThreadID.map(HostScopedThreadID.rawThreadID(from:)),
+               rawChatIDs.contains(parent) {
+                return true
+            }
+            if let originThreadID = thread.launchOrigin?.threadID {
+                let originID = HostScopedThreadID.rawThreadID(from: originThreadID)
+                if rawChatIDs.contains(originID) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        var runningActiveWork: [GoatBotActiveWorkItem] = []
+        for thread in botLaunchedChildren where thread.status == .working || thread.runState == .running {
+            runningActiveWork.append(GoatBotActiveWorkItem(
+                id: thread.id,
+                title: thread.title,
+                threadID: thread.id,
+                machineID: thread.machineID
+            ))
+        }
+        if workspaceActiveWork != runningActiveWork {
+            workspaceActiveWork = runningActiveWork
+        }
+
+        // Bot Home Work list: prioritize threads launched by this bot, then recent threads on the bot's machine.
+        var workList: [ThreadSummary] = botLaunchedChildren
+        var seen = Set(workList.map(\.id))
+        let sameHost = sorted.filter { thread in
+            guard seen.insert(thread.id).inserted else { return false }
+            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+            if rawChatIDs.contains(rawID) { return false }
+            if let botEnvID, !botEnvID.isEmpty { return thread.machineID == botEnvID }
+            return true
+        }
+        workList.append(contentsOf: sameHost)
+        let cappedWork = Array(workList.prefix(5))
+        if homeWorkThreads != cappedWork {
+            homeWorkThreads = cappedWork
+        }
+    }
+
     // MARK: - Approvals
 
     public func canRespond(to approval: GoatBotApproval) -> Bool {

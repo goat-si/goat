@@ -3,10 +3,37 @@ import SwiftUI
 /// One routine (RN MobileBotRoutines row): summary, switch, run dots, prompt, and Run now.
 struct GoatBotRoutineRowView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
     let routine: GoatBotRoutine
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     private var expanded: Bool { viewModel.expandedRoutineIDs.contains(routine.id) }
+
+    private var lastRunIconName: String {
+        switch routine.lastRunSeverity {
+        case .success: return "checkmark.circle"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "exclamationmark.circle.fill"
+        case .neutral: return "clock"
+        }
+    }
+
+    private var lastRunColor: Color {
+        switch routine.lastRunSeverity {
+        case .success, .neutral: return palette.foregroundMuted.color
+        case .warning: return palette.warning.color
+        case .error: return palette.danger.color
+        }
+    }
+
+    private var lastRunIconColor: Color {
+        switch routine.lastRunSeverity {
+        case .success, .neutral: return palette.iconMuted.color
+        case .warning: return palette.warning.color
+        case .error: return palette.danger.color
+        }
+    }
 
     /// Up to six newest runs, drawn oldest to newest.
     private var shownRuns: [GoatBotRoutineRun] {
@@ -30,20 +57,21 @@ struct GoatBotRoutineRowView: View {
                             .foregroundStyle(palette.foreground.color)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            GoatBotMetaChip(label: routine.schedule.label)
-                            Text(routine.nextRunText(now: viewModel.currentDate))
+                            GoatBotMetaChip(label: routine.schedule.localizedLabel(locale: effectiveLocale))
+                            Text(routine.localizedNextRunText(now: viewModel.currentDate, locale: effectiveLocale))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        HStack(alignment: .center, spacing: 6) {
-                            Image(systemName: routine.lastFailed ? "exclamationmark.circle" : "checkmark.circle")
-                                .font(.system(size: 14))
-                                .foregroundStyle(routine.lastFailed ? palette.danger.color : palette.iconMuted.color)
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: lastRunIconName)
+                                .font(.system(size: 13))
+                                .foregroundStyle(lastRunIconColor)
+                                .padding(.top, 1)
                                 .accessibilityHidden(true)
-                            Text(routine.lastRunText(now: viewModel.currentDate))
+                            Text(routine.localizedLastRunText(now: viewModel.currentDate, locale: effectiveLocale))
                                 .font(.caption)
-                                .foregroundStyle(routine.lastFailed ? palette.danger.color : palette.foregroundMuted.color)
+                                .foregroundStyle(lastRunColor)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -64,8 +92,12 @@ struct GoatBotRoutineRowView: View {
 
             if routine.showsRunStrip {
                 VStack(alignment: .leading, spacing: 4) {
+                    Text(GoatBotHomeL10n.recentRunsLabel(locale: effectiveLocale))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(.top, 2)
                     if routine.recentRunsIncomplete {
-                        Text(GoatBotRoutineCopy.couldNotReadRuns)
+                        Text(GoatBotHomeL10n.couldNotReadRuns(locale: effectiveLocale))
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -98,16 +130,8 @@ struct GoatBotRoutineRowView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if viewModel.showsRoutineCrudControls {
-                crudChips
-            }
-            if routine.showsRunNow {
-                GoatBotActionChip(
-                    label: GoatBotRoutineCopy.runNow,
-                    isDisabled: viewModel.runsInFlight.contains(routine.id)
-                ) {
-                    viewModel.requestRunNow(routine.id)
-                }
+            if routine.showsRunNow || viewModel.showsRoutineCrudControls {
+                unifiedActionRow
             }
             if let error = viewModel.routineErrors[routine.id] {
                 alert(error)
@@ -123,17 +147,47 @@ struct GoatBotRoutineRowView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// RN Edit and Delete (MobileBotRoutines.tsx:364-379), disabled without settings:write. Edit shows only while
-    /// Settings › Scheduled tasks can open.
-    private var crudChips: some View {
+    /// Single tidy action row: primary Run now + secondary Edit on the leading side,
+    /// subdued destructive Delete on the trailing side (never 2 stacked lines of equal-weight pills).
+    private var unifiedActionRow: some View {
         HStack(spacing: 8) {
-            if viewModel.showsRoutineEdit {
-                GoatBotActionChip(label: GoatBotRoutineCrudCopy.edit, isDisabled: viewModel.isRoutineCrudDisabled(routine)) {
+            if routine.showsRunNow {
+                GoatBotActionChip(
+                    label: GoatBotHomeL10n.runNow(locale: effectiveLocale),
+                    isDisabled: viewModel.runsInFlight.contains(routine.id)
+                ) {
+                    viewModel.requestRunNow(routine.id)
+                }
+            }
+            if viewModel.showsRoutineCrudControls && viewModel.showsRoutineEdit {
+                GoatBotActionChip(
+                    label: GoatBotHomeL10n.edit(locale: effectiveLocale),
+                    isDisabled: viewModel.isRoutineCrudDisabled(routine)
+                ) {
                     viewModel.editRoutine(routine.id)
                 }
             }
-            GoatBotActionChip(label: GoatBotRoutineCrudCopy.delete, isDisabled: viewModel.isRoutineCrudDisabled(routine)) {
-                viewModel.requestDeleteRoutine(routine.id)
+            Spacer(minLength: 0)
+            if viewModel.showsRoutineCrudControls {
+                Button {
+                    viewModel.requestDeleteRoutine(routine.id)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12, weight: .medium))
+                            .accessibilityHidden(true)
+                        Text(GoatBotHomeL10n.delete(locale: effectiveLocale))
+                            .font(.system(size: 13, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(palette.danger.color)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isRoutineCrudDisabled(routine))
+                .opacity(viewModel.isRoutineCrudDisabled(routine) ? 0.45 : 0.85)
             }
         }
     }
@@ -307,10 +361,15 @@ private struct GoatBotRunMark: View {
 /// only when an unclamped copy, measured out of sight, needs more lines.
 private struct GoatBotRunReplyView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let text: String
     @State private var expanded = false
     @State private var clampedHeight: CGFloat = 0
     @State private var fullHeight: CGFloat = 0
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     private var isLong: Bool { fullHeight > clampedHeight + 1 }
 
@@ -334,13 +393,13 @@ private struct GoatBotRunReplyView: View {
                 Button {
                     expanded.toggle()
                 } label: {
-                    Text(expanded ? GoatBotRoutineCopy.showLess : GoatBotRoutineCopy.showMore)
+                    Text(expanded ? GoatBotHomeL10n.showLess(locale: effectiveLocale) : GoatBotHomeL10n.showMore(locale: effectiveLocale))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                 }
                 .buttonStyle(.plain)
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-                .accessibilityLabel(expanded ? GoatBotRoutineCopy.showLessReply : GoatBotRoutineCopy.showFullReply)
+                .accessibilityLabel(expanded ? GoatBotHomeL10n.showLess(locale: effectiveLocale) : GoatBotHomeL10n.showMore(locale: effectiveLocale))
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             }
         }

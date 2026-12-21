@@ -134,6 +134,19 @@ public extension GoatBotRunConfirmation {
             .init(confirmText, role: .standard),
         ])
     }
+
+    /// Locale-aware EN/KO alert copy for the Run-now confirmation dialog.
+    func localizedAlert(locale: Locale) -> GoatBotConfirmAlert {
+        guard GoatBotHomeL10n.isKorean(locale) else { return alert }
+        return GoatBotConfirmAlert(
+            title: "\(machineLabel)에서 루틴을 실행할까요?",
+            message: "지금 \(machineLabel)에서 “\(routineTitle)” 루틴을 시작할까요?",
+            actions: [
+                .init(GoatBotHomeL10n.cancel(locale: locale), role: .cancel),
+                .init("\(machineLabel)에서 실행", role: .standard),
+            ]
+        )
+    }
 }
 
 /// Routine create, edit and delete state on the bot Home, kept by the view model across the sheet closing.

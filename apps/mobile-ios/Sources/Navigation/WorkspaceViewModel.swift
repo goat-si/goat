@@ -438,6 +438,16 @@ public final class WorkspaceViewModel {
                     currentEnvironmentID: currentEnvironmentID,
                     currentThreadID: currentThreadID
                 ) ?? .resolved(GoatThreadRef(environmentId: currentEnvironmentID, threadId: targetThreadID))
+            },
+            resolveDeliveryThread: { [weak self] targetThreadID, machineHint in
+                guard let self else { return nil }
+                return ThreadDeliveryTargetResolver.resolve(
+                    threadID: targetThreadID,
+                    machine: machineHint,
+                    threads: self.snapshot?.threads ?? [],
+                    machines: self.snapshot?.machines ?? [],
+                    currentEnvironmentID: resolvedMachineID
+                )
             }
         )
         detailViewModels[key] = created

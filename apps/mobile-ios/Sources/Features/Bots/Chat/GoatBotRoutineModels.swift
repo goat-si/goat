@@ -31,6 +31,36 @@ public enum GoatBotRoutineSchedule: Sendable, Equatable, Hashable {
             return "\(days) at \(time)"
         }
     }
+
+    public func localizedLabel(locale: Locale) -> String {
+        guard GoatBotHomeL10n.isKorean(locale) else { return label }
+        switch self {
+        case .webhook:
+            return "웹훅 수신 시"
+        case .interval(let seconds):
+            if seconds % 60 == 0 { return "\(seconds / 60)분마다" }
+            return "\(seconds)초마다"
+        case .daily(let weekdays, let time):
+            let days: String
+            if weekdays.isEmpty {
+                days = "매일"
+            } else if weekdays.count == 5 && weekdays.allSatisfy({ (1...5).contains($0) }) {
+                days = "평일"
+            } else {
+                days = weekdays.map { GoatBotHomeL10n.weekdayLabel($0, locale: locale) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: ", ")
+            }
+            return "\(days) \(time)"
+        }
+    }
+}
+
+public enum GoatBotRoutineLastRunSeverity: Sendable, Equatable {
+    case success
+    case warning
+    case error
+    case neutral
 }
 
 public enum GoatBotRunTone: Sendable, Equatable {
@@ -254,22 +284,72 @@ public struct GoatBotRoutine: Identifiable, Sendable, Equatable, Hashable {
         if isWebhook { return "Listening" }
         guard let nextRunAt else { return "Not scheduled" }
         let diff = nextRunAt.timeIntervalSince(now)
-        return diff > 60 ? "Next run \(goatBotTimeUntil(diff))" : "Next run due"
+        return diff > 60 ? "Next run \(goatBotTimeUntil(diff))" : "Due now"
     }
 
-    /// RN lastRunText (botRoutines.ts:79-90).
+    /// Localized next-run text replacing ambiguous "Next run due" with clear EN/KO copy.
+    public func localizedNextRunText(now: Date, locale: Locale) -> String {
+        let ko = GoatBotHomeL10n.isKorean(locale)
+        if !enabled { return ko ? "일시중지됨" : "Paused" }
+        if isWebhook { return ko ? "대기 중" : "Listening" }
+        guard let nextRunAt else { return ko ? "예약 없음" : "Not scheduled" }
+        let diff = nextRunAt.timeIntervalSince(now)
+        if diff <= 60 { return ko ? "곧 실행 예정" : "Due now" }
+        return ko ? "다음 실행 \(goatBotLocalizedTimeUntil(diff, locale: locale))" : "Next run \(goatBotTimeUntil(diff))"
+    }
+
+    /// Honest severity for a routine's latest run: any non-empty error or unconfirmed/interrupted state
+    /// NEVER maps to `.success` (prevents green checkmark + "completed" on unconfirmed runs).
+    public var lastRunSeverity: GoatBotRoutineLastRunSeverity {
+        guard let lastRun else { return .neutral }
+        let presentation = goatBotRunStatusPresentation(lastRun.status, dispatchFailed: lastRun.dispatchFailed)
+        if presentation.tone == .error || lastRun.dispatchFailed { return .error }
+        let trimmedError = lastRun.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedError.isEmpty || presentation.tone == .warning { return .warning }
+        if presentation.tone == .success { return .success }
+        return .neutral
+    }
+
+    /// RN lastRunText (botRoutines.ts:79-90), fixed so a run carrying an error/unconfirmed notice
+    /// NEVER displays a contradictory "completed" label.
     public func lastRunText(now: Date) -> String {
-        guard let lastRun else { return "Not run yet" }
-        let when = lastRun.at.map { " \(goatBotTimeAgo($0, now: now))" } ?? ""
-        let label = goatBotRunStatusPresentation(lastRun.status, dispatchFailed: lastRun.dispatchFailed).label.lowercased()
-        let error = lastRun.error?.split(separator: "\n").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-        return "Last run\(when) · \(label)\(error.isEmpty ? "" : ": \(error)")"
+        localizedLastRunText(now: now, locale: Locale(identifier: "en"))
+    }
+
+    public func localizedLastRunText(now: Date, locale: Locale) -> String {
+        let ko = GoatBotHomeL10n.isKorean(locale)
+        guard let lastRun else { return ko ? "아직 실행 없음" : "Not run yet" }
+        let when = lastRun.at.map { " \(goatBotLocalizedTimeAgo($0, now: now, locale: locale))" } ?? ""
+        let rawError = lastRun.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let formattedError = GoatBotRoutineErrorFormatter.localizedSummary(rawError, locale: locale)
+        let presentation = goatBotRunStatusPresentation(lastRun.status, dispatchFailed: lastRun.dispatchFailed)
+        let statusWord: String
+        if !rawError.isEmpty && presentation.tone == .success {
+            statusWord = GoatBotRoutineErrorFormatter.isUnconfirmedError(rawError)
+                ? (ko ? "확인되지 않음" : "unconfirmed")
+                : (ko ? "확인 필요" : "needs attention")
+        } else if ko {
+            switch lastRun.status {
+            case "dispatching": statusWord = "전달 중"
+            case "queued": statusWord = "대기 중"
+            case "running": statusWord = "실행 중"
+            case "completed": statusWord = "완료"
+            case "failed": statusWord = lastRun.dispatchFailed ? "전달 실패" : "실패"
+            case "interrupted": statusWord = "중단됨"
+            case "cancelled": statusWord = "취소됨"
+            case "rolled_back": statusWord = "되돌려짐"
+            default: statusWord = "결과 없음"
+            }
+        } else {
+            statusWord = presentation.label.lowercased()
+        }
+        let prefix = ko ? "마지막 실행\(when)" : "Last run\(when)"
+        return "\(prefix) · \(statusWord)\(formattedError.isEmpty ? "" : ": \(formattedError)")"
     }
 
     /// RN lastFailed = tone error (botRoutines.ts:56).
     public var lastFailed: Bool {
-        guard let lastRun else { return false }
-        return goatBotRunStatusPresentation(lastRun.status, dispatchFailed: lastRun.dispatchFailed).tone == .error
+        lastRunSeverity == .error
     }
 
     /// RN webhook note on a host without routine create, edit and delete (MobileBotRoutines.tsx:350-362).
@@ -313,6 +393,26 @@ public func goatBotTimeAgo(_ date: Date, now: Date) -> String {
     return "\(hours / 24)d ago"
 }
 
+public func goatBotLocalizedTimeUntil(_ seconds: TimeInterval, locale: Locale) -> String {
+    guard GoatBotHomeL10n.isKorean(locale) else { return goatBotTimeUntil(seconds) }
+    let minutes = Int((seconds / 60).rounded(.up))
+    if minutes < 2 { return "1분 이내" }
+    if minutes < 60 { return "\(minutes)분 후" }
+    let hours = Int((Double(minutes) / 60).rounded())
+    if hours < 24 { return "\(hours)시간 후" }
+    return "\(Int((Double(hours) / 24).rounded()))일 후"
+}
+
+public func goatBotLocalizedTimeAgo(_ date: Date, now: Date, locale: Locale) -> String {
+    guard GoatBotHomeL10n.isKorean(locale) else { return goatBotTimeAgo(date, now: now) }
+    let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
+    if minutes < 1 { return "방금 전" }
+    if minutes < 60 { return "\(minutes)분 전" }
+    let hours = minutes / 60
+    if hours < 24 { return "\(hours)시간 전" }
+    return "\(hours / 24)일 전"
+}
+
 /// RN compareRoutines (botRoutines.ts:62-68): enabled first, then the next run, then the title.
 public func goatBotSortedRoutines(_ routines: [GoatBotRoutine]) -> [GoatBotRoutine] {
     routines.sorted { lhs, rhs in
@@ -328,6 +428,8 @@ public func goatBotSortedRoutines(_ routines: [GoatBotRoutine]) -> [GoatBotRouti
 public struct GoatBotRunConfirmation: Identifiable, Sendable, Equatable {
     public var id: String { routineID }
     public let routineID: String
+    public let routineTitle: String
+    public let machineLabel: String
     public let title: String
     public let message: String
     public let confirmText: String
@@ -335,6 +437,8 @@ public struct GoatBotRunConfirmation: Identifiable, Sendable, Equatable {
 
     public init(routineID: String, routineTitle: String, machineLabel: String) {
         self.routineID = routineID
+        self.routineTitle = routineTitle
+        self.machineLabel = machineLabel
         title = "Run routine on \(machineLabel)?"
         message = "Start “\(routineTitle)” now on \(machineLabel)?"
         confirmText = "Run on \(machineLabel)"

@@ -456,6 +456,8 @@ public enum ThreadInternalDeliveryKind: String, Sendable, Equatable {
     case crossThread = "cross_thread"
     case watchdog
     case runtimeNote = "runtime_note"
+    case prWatch = "pr_watch"
+    case boardWake = "board_wake"
     case decision
     case systemNotice = "system_notice"
 }
@@ -464,6 +466,8 @@ public struct ThreadInternalDeliveryPresentation: Sendable, Equatable {
     public let kind: ThreadInternalDeliveryKind
     public let watchdogCode: String?
     public let senderLabel: String?
+    public let senderThreadID: String?
+    public let senderMachine: String?
     public let summary: String
     public let body: String
 
@@ -471,12 +475,16 @@ public struct ThreadInternalDeliveryPresentation: Sendable, Equatable {
         kind: ThreadInternalDeliveryKind,
         watchdogCode: String? = nil,
         senderLabel: String? = nil,
+        senderThreadID: String? = nil,
+        senderMachine: String? = nil,
         summary: String,
         body: String
     ) {
         self.kind = kind
         self.watchdogCode = watchdogCode
         self.senderLabel = senderLabel
+        self.senderThreadID = senderThreadID
+        self.senderMachine = senderMachine
         self.summary = summary
         self.body = body
     }
@@ -508,12 +516,15 @@ public enum ThreadInternalDeliveryClassifier {
         pattern: #"^\[([^\[\]→\n]{1,40})\s*→\s*[^\[\]\n]+\]"#
     )
 
-    /// True when raw text begins with a host/cross-thread/watchdog/remote_reports envelope prefix.
+    /// True when raw text begins with a host/cross-thread/watchdog/pr-watch/board-wake/remote_reports envelope prefix.
     public static func hasHostEnvelopePrefix(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         if trimmed.hasPrefix("<remote_reports>") { return true }
         let afterRuntime = stripLeadingRuntimeNotes(trimmed)
+        if ThreadPrWatchParser.parse(afterRuntime) != nil || ThreadBoardWakeParser.isBoardWakeText(afterRuntime) {
+            return true
+        }
         return matchesAny(
             [agentSenderRegex, toolsSenderRegex, localParentRegex, watchdogRegex, workQueueRegex],
             in: afterRuntime
@@ -572,6 +583,20 @@ public enum ThreadInternalDeliveryClassifier {
                 body: stripped.body
             )
         }
+        if isSystemRole, let prWatch = ThreadPrWatchParser.parse(afterRuntime) {
+            return ThreadInternalDeliveryPresentation(
+                kind: .prWatch,
+                summary: ThreadPrWatchParser.summaryLabel(for: prWatch, locale: GoatL10n.activeLocale),
+                body: ThreadPrWatchParser.cleanDetailBody(for: prWatch, locale: GoatL10n.activeLocale)
+            )
+        }
+        if isSystemRole, let boardWake = ThreadBoardWakeParser.parse(afterRuntime) {
+            return ThreadInternalDeliveryPresentation(
+                kind: .boardWake,
+                summary: boardWake.summary,
+                body: boardWake.detailBody
+            )
+        }
         if let regex = runtimeNoteRegex, firstMatch(regex, in: trimmed) != nil {
             return ThreadInternalDeliveryPresentation(
                 kind: .runtimeNote,
@@ -585,6 +610,8 @@ public enum ThreadInternalDeliveryClassifier {
             return ThreadInternalDeliveryPresentation(
                 kind: .crossThread,
                 senderLabel: stripped.senderLabel,
+                senderThreadID: stripped.senderThreadID,
+                senderMachine: stripped.senderMachine,
                 summary: stripped.summary,
                 body: stripped.body
             )
@@ -596,6 +623,8 @@ public enum ThreadInternalDeliveryClassifier {
             return ThreadInternalDeliveryPresentation(
                 kind: .crossThread,
                 senderLabel: botSender,
+                senderThreadID: stripped.senderThreadID,
+                senderMachine: stripped.senderMachine,
                 summary: stripped.summary,
                 body: stripped.body
             )
@@ -605,22 +634,23 @@ public enum ThreadInternalDeliveryClassifier {
         return nil
     }
 
-    public static func stripEnvelope(_ text: String) -> (summary: String, body: String, senderLabel: String?) {
+    public static func stripEnvelope(_ text: String) -> (summary: String, body: String, senderLabel: String?, senderThreadID: String?, senderMachine: String?) {
         var remaining = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var runtimeNoteInner: String?
         var senderLabel: String?
+        var senderThreadID: String?
+        var senderMachine: String?
 
         for _ in 0..<6 {
             if let regex = agentSenderRegex, let match = firstMatch(regex, in: remaining),
                let range = Range(match.range, in: remaining) {
+                let env = captureGroup(match, at: 2, in: remaining)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let thr = captureGroup(match, at: 1, in: remaining)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if senderThreadID == nil, let thr, !thr.isEmpty { senderThreadID = thr }
+                if senderMachine == nil, let env, !env.isEmpty { senderMachine = env }
                 if senderLabel == nil {
-                    let env = captureGroup(match, at: 2, in: remaining)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let thr = captureGroup(match, at: 1, in: remaining)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let env, !env.isEmpty {
-                        senderLabel = env
-                    } else if let thr, !thr.isEmpty {
-                        senderLabel = ThreadRemoteReportsParser.shortThreadIDLabel(thr)
-                    }
+                    if let env, !env.isEmpty { senderLabel = env }
+                    else if let thr, !thr.isEmpty { senderLabel = ThreadRemoteReportsParser.shortThreadIDLabel(thr) }
                 }
                 remaining = String(remaining[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
                 continue
@@ -660,7 +690,7 @@ public enum ThreadInternalDeliveryClassifier {
         if let botSender = extractBotRouteSender(from: effectiveBody) {
             senderLabel = botSender
         }
-        return (summary: firstNonEmptyLine(effectiveBody), body: effectiveBody, senderLabel: senderLabel)
+        return (summary: firstNonEmptyLine(effectiveBody), body: effectiveBody, senderLabel: senderLabel, senderThreadID: senderThreadID, senderMachine: senderMachine)
     }
 
     private static func extractBotRouteSender(from text: String) -> String? {
@@ -707,5 +737,50 @@ public enum ThreadInternalDeliveryClassifier {
         let nsRange = match.range(at: index)
         guard nsRange.location != NSNotFound, let range = Range(nsRange, in: text) else { return nil }
         return String(text[range])
+    }
+}
+
+public struct ThreadBoardWakePresentation: Sendable, Equatable {
+    public let boardID: String?
+    public let summary: String
+    public let detailBody: String
+}
+
+public enum ThreadBoardWakeParser {
+    private static let boardIDRegex = try? NSRegularExpression(pattern: #"^\[board wake\] (?:Board (\S+) has event |Your board\.wait on board (\S+) has )"#)
+    private static let leadingRuntimeNoteRegex = try? NSRegularExpression(pattern: #"^\[GOAT runtime note:\s*([\s\S]*?)\](?:\s|$)"#)
+
+    public static func isBoardWakeText(_ rawText: String) -> Bool { stripRuntimeNotes(rawText).hasPrefix("[board wake] ") }
+
+    public static func boardID(from rawText: String) -> String? {
+        let text = stripRuntimeNotes(rawText)
+        guard let regex = boardIDRegex, let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        for idx in [1, 2] where idx < match.numberOfRanges {
+            let r = match.range(at: idx)
+            if r.location != NSNotFound, let range = Range(r, in: text) { return String(text[range]) }
+        }
+        return nil
+    }
+
+    public static func parse(_ rawText: String, locale: Locale = GoatL10n.activeLocale) -> ThreadBoardWakePresentation? {
+        let text = stripRuntimeNotes(rawText)
+        guard text.hasPrefix("[board wake] ") else { return nil }
+        var cleaned = String(text.dropFirst("[board wake] ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in ["Read it with board.read.", "Inspect it with board.read.", "Call board.read to inspect it."] where cleaned.hasSuffix(suffix) {
+            cleaned = String(cleaned.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let title = GoatSupportedLocale.resolve(from: locale) == .ko ? "보드 업데이트" : "Board update"
+        return ThreadBoardWakePresentation(boardID: boardID(from: text), summary: title, detailBody: cleaned.isEmpty ? title : cleaned)
+    }
+
+    private static func stripRuntimeNotes(_ rawText: String) -> String {
+        var rest = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<6 {
+            guard let regex = leadingRuntimeNoteRegex,
+                  let match = regex.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)),
+                  let range = Range(match.range, in: rest) else { break }
+            rest = String(rest[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return rest
     }
 }

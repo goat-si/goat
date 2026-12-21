@@ -4,22 +4,46 @@ import SwiftUI
 /// and Save. The view model owns the draft, so it outlives the sheet closing.
 struct GoatBotCheckInFormView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
     /// RN pickingTime: the time wheel shows under the Time row after a tap.
     @State private var pickingTime = false
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     private var draft: GoatBotCheckInDraft { viewModel.routineEdit.checkIn }
 
     var body: some View {
         if viewModel.showsCheckInButton {
             Button(action: viewModel.openCheckIn) {
-                Text(GoatBotRoutineCrudCopy.checkInOnMe)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.foreground.color)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-                    .contentShape(Rectangle())
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(GoatBotHomeL10n.checkInTitle(locale: effectiveLocale))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                        Text(GoatBotHomeL10n.checkInSubtitle(locale: effectiveLocale))
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .overlay(alignment: .bottom) {
+                if !viewModel.routines.isEmpty {
+                    Rectangle()
+                        .fill(palette.hairlineColor)
+                        .frame(height: GoatTokens.Layout.hairlineWidth)
+                        .accessibilityHidden(true)
+                }
+            }
         } else if viewModel.showsCheckInFields {
             fields
         }
@@ -27,7 +51,7 @@ struct GoatBotCheckInFormView: View {
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(GoatBotRoutineCrudCopy.checkInHelp(botName: viewModel.bot?.name ?? "GOAT Bot", existing: viewModel.checkInExists))
+            Text(GoatBotHomeL10n.checkInHelp(botName: viewModel.bot?.name ?? "GOAT Bot", existing: viewModel.checkInExists, locale: effectiveLocale))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -35,7 +59,7 @@ struct GoatBotCheckInFormView: View {
                 pickingTime.toggle()
             } label: {
                 HStack {
-                    Text(GoatBotRoutineCrudCopy.time)
+                    Text(GoatBotHomeL10n.checkInTimeLabel(locale: effectiveLocale))
                         .foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 12)
                     Text(draft.timeOfDay)
@@ -67,7 +91,7 @@ struct GoatBotCheckInFormView: View {
             HStack(spacing: 16) {
                 Spacer(minLength: 0)
                 Button(action: viewModel.cancelCheckIn) {
-                    Text(GoatBotRoutineCrudCopy.cancel)
+                    Text(GoatBotHomeL10n.cancel(locale: effectiveLocale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foreground.color)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -76,7 +100,7 @@ struct GoatBotCheckInFormView: View {
                 Button {
                     Task { await viewModel.saveCheckIn() }
                 } label: {
-                    Text(GoatBotRoutineCrudCopy.save)
+                    Text(GoatBotHomeL10n.save(locale: effectiveLocale))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -101,7 +125,7 @@ struct GoatBotCheckInFormView: View {
         return Button {
             viewModel.toggleCheckInDay(day)
         } label: {
-            Text(GoatBotCheckIn.weekdayLabels[day])
+            Text(GoatBotHomeL10n.weekdayLabel(day, locale: effectiveLocale))
                 .font(.subheadline)
                 .foregroundStyle(palette.foreground.color)
                 .padding(.horizontal, 12)
