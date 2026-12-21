@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { page, userEvent } from "vitest/browser";
 import { afterEach, expect, it, vi } from "vitest";
+import { V1Boundary } from "../V1Boundary.tsx";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { ComposerTriggerMenu } from "./ComposerTriggerMenu.tsx";
 import { useComposerTriggers } from "./useComposerTriggers.ts";
@@ -37,12 +38,12 @@ it("finds an issue in the # picker and inserts its issue link", async () => {
     getIssue: vi.fn(async () => issue),
   };
   const host = document.createElement("div"); host.style.marginTop = "400px"; document.body.append(host);
-  const root = createRoot(host); cleanup = () => { root.unmount(); host.remove(); };
+  const root = createRoot(host); cleanup = () => { root.unmount(); host.remove(); document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove()); };
   function Screen() {
     const [value, setValue] = useState("");
     const editor = useRef<ComposerEditorHandle | null>(null);
     const triggers = useComposerTriggers({ cwd: "/repo", threadId: null, sideChatAvailable: false, canFork: false, editorRef: editor, pullRequestPort: port });
-    return <form data-chat-composer-form="true"><ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} /><ComposerPromptEditor ref={editor} value={value} placeholder="Message" sendShortcut="enter" onChange={setValue} onSubmit={() => {}} onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown} /><output data-testid="value">{value}</output></form>;
+    return <V1Boundary><form data-chat-composer-form="true"><ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} /><ComposerPromptEditor ref={editor} value={value} placeholder="Message" sendShortcut="enter" onChange={setValue} onSubmit={() => {}} onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown} /><output data-testid="value">{value}</output></form></V1Boundary>;
   }
   root.render(<Screen />);
   await page.getByRole("textbox").fill("#72");
