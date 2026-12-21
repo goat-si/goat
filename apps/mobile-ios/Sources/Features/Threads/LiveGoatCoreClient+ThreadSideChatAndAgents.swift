@@ -224,22 +224,28 @@ extension LiveGoatCoreClient {
             ? [AgentRun(id: resolvedRunID, status: runStatus, ordinal: 1, startedAt: parent?.updatedAt)]
             : []
 
+        let childRecords = runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID)
+        // First pass: collect displayHost -> distinct environmentIDs so duplicate peer display names
+        // are detected symmetrically before constructing any AgentSnapshot or hostEnvironments entry.
+        var hostLabelTargets: [String: Set<String>] = [hostName: [environmentID]]
+        for child in childRecords where child.childEnvironmentID != environmentID {
+            let displayHost = child.remoteHost ?? child.childEnvironmentID
+            hostLabelTargets[displayHost, default: []].insert(child.childEnvironmentID)
+        }
         var agents: [AgentSnapshot] = []
         var metadataByAgentID: [String: String] = [:]
-        // `hostEnvironments` maps host label/key -> canonical target environmentID (ThreadAgentsViewModel.swift:83).
-        // Track label collisions so duplicate display names across distinct machines fail closed instead of overwriting.
-        var hostEnvironments: [String: String] = [environmentID: environmentID, hostName: environmentID]
-        var hostLabelTargets: [String: Set<String>] = [hostName: [environmentID]]
-        for child in runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID) {
+        // `hostEnvironments` maps host key -> canonical target environmentID (ThreadAgentsViewModel.swift:83).
+        var hostEnvironments: [String: String] = [environmentID: environmentID]
+        if (hostLabelTargets[hostName]?.count ?? 0) <= 1 {
+            hostEnvironments[hostName] = environmentID
+        }
+        for child in childRecords {
             let isRemote = child.childEnvironmentID != environmentID
             let displayHost = child.remoteHost ?? child.childEnvironmentID
             let resolvedRemoteHost: String?
             if isRemote {
-                hostLabelTargets[displayHost, default: []].insert(child.childEnvironmentID)
                 hostEnvironments[child.childEnvironmentID] = child.childEnvironmentID
-                // Use unambiguous display label, or fall back to canonical childEnvironmentID when two peers share a name.
                 if (hostLabelTargets[displayHost]?.count ?? 0) > 1 {
-                    hostEnvironments.removeValue(forKey: displayHost)
                     resolvedRemoteHost = child.childEnvironmentID
                 } else {
                     hostEnvironments[displayHost] = child.childEnvironmentID

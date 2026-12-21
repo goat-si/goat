@@ -157,7 +157,7 @@ public enum ThreadFeedPresenter {
         }
         let terminalIDs = ThreadFeedRunFolds.terminalAssistantMessageIDs(sourceFeed)
         let artifactsByMessage = ThreadFeedRunFolds.turnArtifactsByTerminalMessage(sourceFeed)
-        let turnCards = TurnThreadCardsExtractor.cardsByTerminalMessage(sourceFeed)
+        let turnCards = TurnThreadCardsExtractor.cardsByTerminalMessage(sourceFeed, activeRunID: activeRunID)
         let turnThreadCardsByMessage = turnCards.byMessage
         let coveredThreadCardRunIDs = turnCards.coveredRunIDs
         var liveFold = LiveFold(

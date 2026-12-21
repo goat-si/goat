@@ -790,7 +790,7 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             launchedByKind: "thr_parent_legacy", launchedByVia: nil
         ), .subthread)
 
-        // P2-2: Live ThreadSummary enrichment populates live status, title, and excerpt
+        // P2-2: Live ThreadSummary enrichment populates live status, title, excerpt, and unique scoped open ID
         let liveThread = ThreadSummary(
             id: "node-s::t2", title: "Live Studio Lane", projectName: "goat", machineName: "studio",
             previewText: "Tests green", runState: .running, unreadCount: 0, isPinned: false,
@@ -801,6 +801,93 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         XCTAssertEqual(enriched.title, "Live Studio Lane")
         XCTAssertEqual(enriched.status, .working)
         XCTAssertEqual(enriched.excerpt, "Tests green")
+        XCTAssertEqual(enriched.resolvedOpenThreadID, "node-s::t2")
+
+        // R2 P2-1: host-only remote send without peerNodeId recovers host from kept output AND preserves live scoped ID
+        let keptSend = TurnThreadCardsExtractor.keptResultPlace(
+            threadID: "t_send",
+            keptOutputRaw: #"{"status":"ok","value":{"threadId":"t_send","host":"studio"}}"#,
+            via: .send
+        )
+        XCTAssertEqual(keptSend?.hostLabel, "studio")
+        XCTAssertNil(keptSend?.nodeID)
+        let hostOnlySendCard = ThreadFeedTurnThreadCard(threadID: "t_send", title: nil, childKind: .subthread, via: .send, hostLabel: "studio", nodeID: nil)
+        let liveSend = ThreadSummary(
+            id: "env-studio::t_send", title: "Remote Send Target", projectName: "goat", machineName: "studio",
+            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-studio", updatedAt: now
+        )
+        let enrichedHostOnly = hostOnlySendCard.enriched(with: TurnThreadCardsExtractor.matchLiveThread(for: hostOnlySendCard, in: [liveSend]))
+        XCTAssertEqual(enrichedHostOnly.resolvedOpenThreadID, "env-studio::t_send")
+
+        // R2 P1-1: During a live/streaming run, `thread_created` stays visible because `TurnThreadCards` are not yet rendered
+        let streamingTC = ThreadFeedActivity(
+            id: "act-tc-live", createdAt: now, runID: "run-live",
+            kind: .threadCreated, lifecycle: .completed, action: .threadCreate,
+            label: "Streaming Launch", isProminentItem: true, notifiedChildThreadID: "thr_live_child",
+            turnThreadCards: [ThreadFeedTurnThreadCard(threadID: "thr_live_child", title: "Streaming Launch", childKind: .subthread, via: .launch)]
+        )
+        let streamingReply = ThreadFeedMessage(
+            item: ThreadMessageItem(
+                id: "msg-live", role: .assistant, authorLabel: "GOAT", body: "Working...",
+                timestampLabel: "", isStreaming: true, createdAt: now.addingTimeInterval(1), updatedAt: now.addingTimeInterval(1)
+            ),
+            runID: "run-live",
+            createdAt: now.addingTimeInterval(1)
+        )
+        let liveSource = ThreadFeedSource(
+            entries: [.activity(streamingTC), .message(streamingReply)],
+            latestRun: ThreadFeedRun(runID: "run-live", status: .running, startedAt: now),
+            activeWorkStartedAt: now
+        )
+        let liveRows = ThreadFeedPresenter.rows(for: liveSource, disclosure: ThreadFeedDisclosure(), timingKnown: true)
+        let stillVisibleTC = liveRows.contains { row in
+            if case .workLog(let model) = row { return model.rows.contains { $0.activity.id == "act-tc-live" } }
+            return false
+        }
+        XCTAssertTrue(stillVisibleTC, "thread_created must stay visible while the run is still active/streaming")
+    }
+
+    func testCGateR2_DuplicateRemoteHostDisplayNamesRemainSymmetricallyOpenable() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
+        client.lock.withLock {
+            client.activeMachineID = "env-hub"
+            client.socketIDByEnv["env-hub"] = "sock-hub"
+        }
+        client.frames.botSettings.runtimeStore.handleFrame(
+            "card_changed",
+            root: [
+                "card": [
+                    "id": "thr_c1", "title": "Child On MBP 1", "status": "running",
+                    "machine": ["nodeId": "node-mbp-1", "name": "MacBook Pro"],
+                    "launchedBy": ["kind": "launch", "threadId": "thr_parent", "environmentId": "env-hub", "via": "delegate_task"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        client.frames.botSettings.runtimeStore.handleFrame(
+            "card_changed",
+            root: [
+                "card": [
+                    "id": "thr_c2", "title": "Child On MBP 2", "status": "running",
+                    "machine": ["nodeId": "node-mbp-2", "name": "MacBook Pro"],
+                    "launchedBy": ["kind": "launch", "threadId": "thr_parent", "environmentId": "env-hub", "via": "thread_launch"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        var roster: ThreadAgentRoster?
+        for try await value in client.subscribeThreadAgents(environmentID: "env-hub", threadID: "thr_parent") {
+            roster = value
+            break
+        }
+        let unwrapped = try XCTUnwrap(roster)
+        XCTAssertEqual(unwrapped.agents.count, 2)
+        for agent in unwrapped.agents {
+            let target = resolveAgentOpenTarget(agent, environmentID: "env-hub", resolveHost: { unwrapped.hostEnvironments[$0] })
+            XCTAssertNotNil(target, "Every colliding peer child (\(agent.id)) must remain openable via its canonical environmentID")
+        }
     }
 
     func testTurnThreadCardJSONExtractionParsesGoatCallDelegateTaskAndThreadLaunch() {

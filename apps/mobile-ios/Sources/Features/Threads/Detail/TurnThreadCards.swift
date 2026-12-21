@@ -26,11 +26,17 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
     /// Source tool item ID when `outputOmitted == true` so `get_turn_item` can recover remote placement.
     public let pendingSourceItemID: String?
 
+    /// Unique live scoped thread ID (`env::rawID`) resolved from `WorkspaceViewModel` for `host`-only cards.
+    public let resolvedScopedThreadID: String?
+
     public var id: String { "\(nodeID ?? hostLabel ?? ""):\(threadID)" }
 
-    /// Preserves remote machine scoping (`goat2-remote:<nodeId>:<threadId>`) when tapping a card
+    /// Preserves remote machine scoping (`live.id` or `goat2-remote:<nodeId>:<threadId>`) when tapping a card
     /// (parity with RN `turnThreadCards.logic.ts:154-193` and `WorkspaceThreadResolution.swift:230`).
     public var resolvedOpenThreadID: String {
+        if let resolvedScopedThreadID, !resolvedScopedThreadID.isEmpty {
+            return resolvedScopedThreadID
+        }
         if let nodeID, !nodeID.isEmpty,
            !threadID.hasPrefix("goat2-remote:"),
            HostScopedThreadID.parse(threadID) == nil {
@@ -50,7 +56,8 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
         status: ThreadListStatus? = nil,
         excerpt: String? = nil,
         placed: Bool = true,
-        pendingSourceItemID: String? = nil
+        pendingSourceItemID: String? = nil,
+        resolvedScopedThreadID: String? = nil
     ) {
         self.threadID = threadID
         self.title = title
@@ -63,6 +70,7 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
         self.excerpt = excerpt
         self.placed = placed
         self.pendingSourceItemID = pendingSourceItemID
+        self.resolvedScopedThreadID = resolvedScopedThreadID
     }
 
     public func withPlacement(hostLabel: String?, nodeID: String?) -> ThreadFeedTurnThreadCard {
@@ -77,11 +85,13 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
             status: status,
             excerpt: excerpt,
             placed: true,
-            pendingSourceItemID: nil
+            pendingSourceItemID: nil,
+            resolvedScopedThreadID: resolvedScopedThreadID
         )
     }
 
-    /// Enriches a static feed card with live `ThreadSummary` title, excerpt, status, and canonical kind.
+    /// Enriches a static feed card with live `ThreadSummary` title, excerpt, status, canonical kind,
+    /// and unique scoped thread ID so `host`-only cards never fall back to ambiguous bare IDs.
     public func enriched(with live: ThreadSummary?) -> ThreadFeedTurnThreadCard {
         guard let live else { return self }
         let liveTitle = live.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -99,7 +109,8 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
             status: live.status,
             excerpt: liveExcerpt.isEmpty ? excerpt : liveExcerpt,
             placed: placed,
-            pendingSourceItemID: pendingSourceItemID
+            pendingSourceItemID: pendingSourceItemID,
+            resolvedScopedThreadID: live.id
         )
     }
 }
@@ -281,10 +292,11 @@ public enum TurnThreadCardsExtractor {
     }
 
     /// Parses kept `get_turn_item` output to recover `(hostLabel, nodeID)` for an unplaced card
-    /// (`packages/shared/src/turnThreadTargets.ts:216-225` `keptResultPlace`).
+    /// (`packages/shared/src/turnThreadTargets.ts:99,216-225` `keptResultPlace`).
     public static func keptResultPlace(
         threadID: String,
-        keptOutputRaw: String
+        keptOutputRaw: String,
+        via: ThreadFeedTurnThreadCard.Via = .launch
     ) -> (hostLabel: String?, nodeID: String?)? {
         let records = extractResultRecords(outputRaw: keptOutputRaw, outputMeta: nil)
         for record in records {
@@ -295,7 +307,7 @@ public enum TurnThreadCardsExtractor {
             guard candidateID == threadID else { continue }
             let nodeID = nonEmptyString(record["peerNodeId"])
                 ?? nonEmptyString((record["targetMachine"] as? [String: Any])?["nodeId"])
-            let host = nodeID != nil
+            let host = (via == .send || nodeID != nil)
                 ? (nonEmptyString(record["host"]) ?? nonEmptyString((record["targetMachine"] as? [String: Any])?["name"]))
                 : nil
             return (host, nodeID)
@@ -410,13 +422,16 @@ public enum TurnThreadCardsExtractor {
         return placed.via == .launch || (placed.hostLabel == nil && placed.nodeID == nil)
     }
 
-    /// Collects turn thread cards per run and attaches them to each run's terminal assistant reply
+    /// Collects turn thread cards per run and attaches them to each run's settled terminal assistant reply
     /// (`apps/web/src/components/chat/turnThreadTargets.ts:127-169`, `apps/mobile/src/features/threads/turnThreadCards.logic.ts:30-42`).
+    /// Only marks a run in `coveredRunIDs` when its terminal assistant message will actually display
+    /// `turnThreadCards` (`!unsettled && !isStreaming`), so live/streaming turns never drop `thread_created`.
     static func cardsByTerminalMessage(
-        _ feed: [ThreadFeedGroupedEntry]
+        _ feed: [ThreadFeedGroupedEntry],
+        activeRunID: String? = nil
     ) -> (byMessage: [String: [ThreadFeedTurnThreadCard]], coveredRunIDs: Set<String>) {
         var byRun: [String: [ThreadFeedTurnThreadCard]] = [:]
-        var terminalByRun: [String: String] = [:]
+        var terminalByRun: [String: ThreadFeedMessage] = [:]
         var runlessKey: String?
         for entry in feed {
             if let user = entry.userMessage {
@@ -426,7 +441,9 @@ public enum TurnThreadCardsExtractor {
             guard let runID = ThreadFeedRunFolds.foldRunID(entry, runlessKey: runlessKey) else { continue }
             switch entry {
             case .message(let message):
-                terminalByRun[runID] = message.id
+                if message.item.role != .user {
+                    terminalByRun[runID] = message
+                }
             case .group(let group):
                 for activity in group.activities {
                     if !activity.turnThreadCards.isEmpty {
@@ -449,8 +466,10 @@ public enum TurnThreadCardsExtractor {
         var byMessage: [String: [ThreadFeedTurnThreadCard]] = [:]
         var coveredRunIDs = Set<String>()
         for (runID, rawCards) in byRun {
-            guard let messageID = terminalByRun[runID], !rawCards.isEmpty else { continue }
-            byMessage[messageID] = deduplicateAndMerge(rawCards)
+            guard let terminal = terminalByRun[runID], !rawCards.isEmpty else { continue }
+            let unsettled = activeRunID != nil && terminal.runID == activeRunID
+            guard !unsettled && !terminal.item.isStreaming else { continue }
+            byMessage[terminal.id] = deduplicateAndMerge(rawCards)
             coveredRunIDs.insert(runID)
         }
         return (byMessage, coveredRunIDs)
@@ -717,7 +736,11 @@ public struct TurnThreadCardView: View {
                   let sourceItemID = card.pendingSourceItemID,
                   let resolveKeptOutput,
                   let keptRaw = await resolveKeptOutput(sourceItemID),
-                  let found = TurnThreadCardsExtractor.keptResultPlace(threadID: card.threadID, keptOutputRaw: keptRaw) else {
+                  let found = TurnThreadCardsExtractor.keptResultPlace(
+                      threadID: card.threadID,
+                      keptOutputRaw: keptRaw,
+                      via: card.via
+                  ) else {
                 return
             }
             recoveredPlacement = found
