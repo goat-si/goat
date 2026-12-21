@@ -181,15 +181,52 @@ extension SettingsPageDestinations {
                     .settingsGoatBot,
                     .settingsConnectors,
                 ]
-                return AnyView(SettingsEnvironmentControlsPage(
-                    route: route,
-                    focusedEnvironmentID: request.params["environmentId"],
-                    machines: context.machines(),
-                    canOpen: { name in
-                        context.hostedByNavigator ? context.canOpenExternal(name) : localOpenable.contains(name)
-                    },
-                    onOpen: open
-                ))
+                let makeState = { () -> SettingsEnvironmentControlsPageState in
+                    let focusedID = request.params["environmentId"]
+                    let currentMachines = context.machines()
+                    let targetIDs: [String]
+                    if let focusedID, !focusedID.isEmpty {
+                        targetIDs = [focusedID]
+                    } else {
+                        let selection = context.scope.selection
+                        targetIDs = currentMachines
+                            .filter { $0.isOnline && selection.includes($0.id) }
+                            .map(\.id)
+                    }
+                    let page = ServerControlsPage(route: route) ?? .agentBehavior
+                    let serverModel = SettingsServerControlsModel(
+                        page: page,
+                        environmentIDs: targetIDs,
+                        service: LiveSettingsServerControlsService(client: context.client, machines: context.machines)
+                    )
+                    serverModel.projectSelected = context.scope.selection.selectedProjectKey != nil
+                    let primaryEnvID = targetIDs.first ?? currentMachines.first(where: \.isOnline)?.id
+                    let primaryLabel = currentMachines.first(where: { $0.id == primaryEnvID })?.label ?? "Computer"
+                    let skillsModel: SettingsSkillsModel? = (page == .agentBehavior && primaryEnvID != nil)
+                        ? SettingsSkillsModel(
+                            environmentID: primaryEnvID ?? "",
+                            environmentLabel: primaryLabel,
+                            service: LiveSettingsSkillsService(client: context.client)
+                        )
+                        : nil
+                    return SettingsEnvironmentControlsPageState(
+                        serverModel: serverModel,
+                        skillsModel: skillsModel
+                    )
+                }
+                return AnyView(SettingsStatefulPage(makeState()) { state in
+                    SettingsEnvironmentControlsPage(
+                        route: route,
+                        focusedEnvironmentID: request.params["environmentId"],
+                        machines: context.machines(),
+                        serverModel: state.serverModel,
+                        skillsModel: state.skillsModel,
+                        canOpen: { name in
+                            context.hostedByNavigator ? context.canOpenExternal(name) : localOpenable.contains(name)
+                        },
+                        onOpen: open
+                    )
+                })
             }
         }
         let usageService = ClientUsageService(client: context.client)
@@ -201,13 +238,26 @@ extension SettingsPageDestinations {
         }) }
         builders[.settingsOrganization] = builders[.settingsProjectGrouping]
         #if os(iOS)
-        builders[.settingsMicrophone] = { _, open in AnyView(SettingsStatefulPage(SettingsMicrophonePageModel(
-            preferences: preferences,
-            permissionSource: AVAudioSessionMicrophonePermission(),
-            voiceEnvironments: context.machines().filter(\.isOnline).map { SettingsVoiceEnvironmentOption(id: $0.id, label: $0.label) },
-            onOpenSystemSettings: { SystemNotificationSettingsOpener.open() },
-            onOpen: open
-        )) { SettingsMicrophonePage(model: $0, onOpen: open) }) }
+        builders[.settingsMicrophone] = { _, open in
+            let makeModel = { () -> SettingsMicrophonePageModel in
+                let onlineEnvs = context.machines()
+                    .filter(\.isOnline)
+                    .map { SettingsVoiceEnvironmentOption(id: $0.id, label: $0.label) }
+                let byokModel = SettingsLiveVoiceByokModel(
+                    environments: onlineEnvs,
+                    service: LiveSettingsLiveVoiceByokService(client: context.client)
+                )
+                return SettingsMicrophonePageModel(
+                    preferences: preferences,
+                    permissionSource: AVAudioSessionMicrophonePermission(),
+                    voiceEnvironments: onlineEnvs,
+                    liveVoiceByok: byokModel,
+                    onOpenSystemSettings: { SystemNotificationSettingsOpener.open() },
+                    onOpen: open
+                )
+            }
+            return AnyView(SettingsStatefulPage(makeModel()) { SettingsMicrophonePage(model: $0, onOpen: open) })
+        }
         builders[.settingsNotifications] = { _, _ in AnyView(SettingsStatefulPage(SettingsNotificationsViewModel(
             preferences: preferences, notifications: SystemLocalNotificationCenter(),
             hostSettings: ClientHostNotificationSettings(client: context.client, machines: context.machines, preferences: preferences),
@@ -265,7 +315,8 @@ extension SettingsPageDestinations {
             },
             memoryReachable: context.client.canLoadMemory,
             providerClient: context.client, scope: context.scope, scopeMachines: context.machines,
-            overridesStore: overrides
+            overridesStore: overrides,
+            skillsService: LiveSettingsSkillsService(client: context.client)
         )
     }
 
@@ -276,6 +327,17 @@ extension SettingsPageDestinations {
                 SettingsMachineDetailPage(model: $0)
             })
         }
+    }
+}
+
+/// Retains Server Controls + Skills models for the life of a pushed Server Controls destination.
+private final class SettingsEnvironmentControlsPageState {
+    let serverModel: SettingsServerControlsModel
+    let skillsModel: SettingsSkillsModel?
+
+    init(serverModel: SettingsServerControlsModel, skillsModel: SettingsSkillsModel?) {
+        self.serverModel = serverModel
+        self.skillsModel = skillsModel
     }
 }
 

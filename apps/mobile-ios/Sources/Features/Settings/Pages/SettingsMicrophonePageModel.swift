@@ -23,6 +23,7 @@ public final class SettingsMicrophonePageModel {
     public let voiceSectionTitle = "Voice transcription"
     public let voiceInputLabel = "Use existing voice input"
     public let voiceEnvironments: [SettingsVoiceEnvironmentOption]
+    public let liveVoiceByok: SettingsLiveVoiceByokModel?
 
     public var selectedVoiceEnvironmentID: String? {
         preferences.document.voiceTranscriptionEnvironmentId
@@ -51,6 +52,7 @@ public final class SettingsMicrophonePageModel {
         permission: SettingsMicrophonePermission = .checking,
         permissionSource: (any SettingsMicrophonePermissionReading)? = nil,
         voiceEnvironments: [SettingsVoiceEnvironmentOption] = [],
+        liveVoiceByok: SettingsLiveVoiceByokModel? = nil,
         onOpenSystemSettings: @escaping () -> Void = {},
         onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }
     ) {
@@ -58,6 +60,7 @@ public final class SettingsMicrophonePageModel {
         self.permission = permission
         self.permissionSource = permissionSource
         self.voiceEnvironments = voiceEnvironments
+        self.liveVoiceByok = liveVoiceByok
         self.onOpenSystemSettings = onOpenSystemSettings
         self.onOpen = onOpen
     }
