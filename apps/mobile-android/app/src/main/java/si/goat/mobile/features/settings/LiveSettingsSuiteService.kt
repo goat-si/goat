@@ -102,11 +102,11 @@ internal class LiveSettingsSuiteService(
     private val localTexts = LinkedHashMap<String, String>()
     internal val clearedCacheEnvs = ConcurrentHashMap.newKeySet<String>()
     internal val machineEnabledOverrides = ConcurrentHashMap<String, Boolean>()
-    init { registerLiveBeta17Service() }
 
     private val confirmedHostTogglesByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>()
     private val lastHostSettingsRawByEnv = ConcurrentHashMap<String, String>()
     internal val beta17 = LiveSettingsBeta17State()
+    init { registerLiveBeta17Service() }
     internal val cachedFallbacksByBot = ConcurrentHashMap<String, List<BotFallbackEntry>>()
     internal val cachedBotFastRoutingByKey = ConcurrentHashMap<String, Boolean>()
     internal val cachedBotExcludeSharedMemoryByKey = ConcurrentHashMap<String, Boolean>()
