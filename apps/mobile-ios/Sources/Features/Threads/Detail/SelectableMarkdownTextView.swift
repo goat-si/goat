@@ -127,8 +127,17 @@ final class GoatSelectableProseUITextView: UITextView {
         _ = textLayoutManager.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
             if fragment.rangeInElement.location.compare(end) != .orderedAscending { return false }
             let frame = fragment.layoutFragmentFrame
-            if frame.height > 0 {
-                unionRect = unionRect.isNull ? frame : unionRect.union(frame)
+            if fragment.textLineFragments.isEmpty {
+                if frame.height > 0 {
+                    unionRect = unionRect.isNull ? frame : unionRect.union(frame)
+                }
+            } else {
+                for line in fragment.textLineFragments {
+                    let lineRect = line.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
+                    if lineRect.height > 0 {
+                        unionRect = unionRect.isNull ? lineRect : unionRect.union(lineRect)
+                    }
+                }
             }
             return true
         }
@@ -156,6 +165,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.isSelectable = true
         view.isScrollEnabled = false
         view.backgroundColor = .clear
+        view.contentMode = .redraw
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.textContainer.maximumNumberOfLines = 0
@@ -198,6 +208,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         if context.coordinator.lastAppliedCacheKey != result.cacheKey {
             uiView.attributedText = result.attributedString
             context.coordinator.lastAppliedCacheKey = result.cacheKey
+            uiView.setNeedsDisplay()
         }
         let fallbackWidth = uiView.window?.windowScene?.screen.bounds.width ?? 390
         return SelectableMarkdownSizing.resolveSize(
