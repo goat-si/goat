@@ -205,6 +205,8 @@ public enum LiveVoiceV2PcmAudioCodec {
     ) -> Data? {
         let inputFrames = Int(inputBuffer.frameLength)
         guard inputFrames > 0,
+              targetRate.isFinite,
+              targetRate > 0,
               inputBuffer.format.sampleRate > 0,
               inputBuffer.format.channelCount > 0,
               inputBuffer.format.commonFormat == .pcmFormatFloat32,

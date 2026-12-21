@@ -201,13 +201,13 @@ public final class LiveVoiceV2SessionController {
         do {
             try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled, onEvent: audioSink)
             guard !Task.isCancelled, isCurrent(token) else {
-                stopAudioEventConsumer()
-                await audioManager.deactivateAndTeardown(reason: .userEnded)
+                if isCurrent(token) { stopAudioEventConsumer() }
+                if !phase.isActiveSession { await audioManager.deactivateAndTeardown(reason: .userEnded) }
                 return
             }
         } catch {
-            stopAudioEventConsumer()
             guard isCurrent(token) else { return }
+            stopAudioEventConsumer()
             transitionToError(.micBusy, detail: "Could not activate full-duplex audio.")
             return
         }
@@ -244,12 +244,13 @@ public final class LiveVoiceV2SessionController {
             do {
                 try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled, onEvent: audioSink)
                 guard isCurrent(token), phase.isActiveSession else {
-                    stopAudioEventConsumer()
-                    await audioManager.deactivateAndTeardown(reason: .userEnded)
+                    if isCurrent(token) { stopAudioEventConsumer() }
+                    if !phase.isActiveSession { await audioManager.deactivateAndTeardown(reason: .userEnded) }
                     return
                 }
                 isAudioPausedForInterruption = false
             } catch {
+                guard isCurrent(token) else { return }
                 stopAudioEventConsumer()
                 await failSession(cause: .micBusy, detail: "Could not resume audio after interruption.", token: token)
                 return
@@ -357,11 +358,12 @@ public final class LiveVoiceV2SessionController {
             do {
                 try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled, onEvent: audioSink)
             } catch {
+                guard isCurrent(token) else { return }
                 await failSession(cause: .micBusy, detail: "Audio could not resume after interruption.", token: token)
                 return
             }
             guard isCurrent(token), phase.isActiveSession else {
-                await audioManager.deactivateAndTeardown(reason: .userEnded)
+                if !phase.isActiveSession { await audioManager.deactivateAndTeardown(reason: .userEnded) }
                 return
             }
             isAudioPausedForInterruption = false
@@ -673,18 +675,19 @@ public final class LiveVoiceV2SessionController {
     }
 
     private func handleUnexpectedSocketDrop(token: UInt64) async {
-        guard isCurrent(token), phase.isActiveSession, activeSocket != nil else { return }
+        guard isCurrent(token), phase.isActiveSession, let droppedSocket = activeSocket else { return }
+        activeSocket = nil
         stopUplinkPump()
+        socketTask?.cancel(); socketTask = nil
         await audioManager.cutAssistantPlayback()
-        let droppedSocket = activeSocket
-        activeSocket = nil; socketTask?.cancel(); socketTask = nil
-        if let droppedSocket { await droppedSocket.close(reason: "transport_drop") }
+        await droppedSocket.close(reason: "transport_drop")
+        guard isCurrent(token), phase.isActiveSession else { return }
         guard !hasAttemptedReconnectForSession, let target = activeTarget, let targetRef = target.targetRef, let offer = activeOffer else {
             await failSession(cause: .disconnected, detail: nil, token: token); return
         }
         hasAttemptedReconnectForSession = true; phase = .reconnecting
         if reconnectDelayNanoseconds > 0 { try? await Task.sleep(nanoseconds: reconnectDelayNanoseconds) }
-        guard isCurrent(token) else { return }
+        guard isCurrent(token), phase.isActiveSession else { return }
         await establishSession(token: token, environmentID: target.environmentID, targetRef: targetRef, offer: offer, model: activeModel, voice: activeVoice, locale: activeLocale, isReconnect: true)
     }
 
@@ -727,13 +730,18 @@ public final class LiveVoiceV2SessionController {
 
     private func failSession(cause: LiveVoiceErrorCause, detail: String?, token: UInt64) async {
         guard isCurrent(token) else { return }
+        operationToken &+= 1
+        let failedToken = operationToken
         stopUplinkPump()
         stopAudioEventConsumer()
         socketTask?.cancel(); socketTask = nil; elapsedTimerTask?.cancel(); elapsedTimerTask = nil
-        if let socket = activeSocket { activeSocket = nil; await socket.close(reason: cause.rawValue) }
+        let currentSocket = activeSocket
+        activeSocket = nil
         binding = nil; activeSession = nil; audioLevel = 0; isAudioPausedForInterruption = false
-        await audioManager.deactivateAndTeardown(reason: .sessionFailed)
         transitionToError(cause, detail: detail)
+        if let currentSocket { await currentSocket.close(reason: cause.rawValue) }
+        guard isCurrent(failedToken) else { return }
+        await audioManager.deactivateAndTeardown(reason: .sessionFailed)
     }
 
     private func transitionToError(_ cause: LiveVoiceErrorCause, detail: String?) {
