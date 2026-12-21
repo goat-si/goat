@@ -33,6 +33,7 @@ class GoatBotFullViewModel(
     private val searchGeneration = AtomicLong(0L)
     private val peekGeneration = AtomicLong(0L)
     private var updatesJob: Job? = null
+    private var autoRecoveryReloads = 0
     private val discardedEntryIds = HashSet<String>()
     private var cachedEntriesRef: List<GoatBotEntry>? = null
     private var cachedDiscardedSize: Int = 0
@@ -74,9 +75,13 @@ class GoatBotFullViewModel(
                             state.copy(loadState = GoatBotLoadState.Failed(result.error.message))
                         }
                     }
+                    ensureLiveUpdatesStarted()
                 }
                 is M4CResult.Success -> {
                     if (generation != loadGeneration.get()) return@launch
+                    if (result.value.isOnline && result.value.availability == GoatBotAvailability.READY && !result.value.activeThreadId.isNullOrBlank()) {
+                        autoRecoveryReloads = 0
+                    }
                     snapshotEpoch.incrementAndGet()
                     edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
                     ensureLiveUpdatesStarted()
@@ -92,6 +97,18 @@ class GoatBotFullViewModel(
         updatesJob = viewModelScope.launch {
             service.observeUpdates().collect {
                 if (writeMutex.isLocked) return@collect
+                val current = _uiState.value
+                val snap = current.snapshot
+                val needsRecoveryReload = current.loadState is GoatBotLoadState.Failed ||
+                    snap == null ||
+                    !snap.isOnline ||
+                    snap.availability != GoatBotAvailability.READY ||
+                    snap.activeThreadId.isNullOrBlank()
+                if (needsRecoveryReload && autoRecoveryReloads < MAX_AUTO_RECOVERY_RELOADS) {
+                    autoRecoveryReloads += 1
+                    load()
+                    return@collect
+                }
                 // Observe without bumping loadGeneration so passive live ticks never discard
                 // in-flight load() or loadOlderHistory() RPCs.
                 val observedLoadGen = loadGeneration.get()
@@ -703,5 +720,9 @@ class GoatBotFullViewModel(
         cachedDayEpoch = day
         cachedRows = rendered.rows
         return rendered
+    }
+
+    private companion object {
+        const val MAX_AUTO_RECOVERY_RELOADS: Int = 4
     }
 }

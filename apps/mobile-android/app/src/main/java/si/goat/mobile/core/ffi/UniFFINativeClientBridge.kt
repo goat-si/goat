@@ -65,6 +65,24 @@ class UniFFINativeClientBridge private constructor(
     )
     private val wakeCallbackExecutor: Executor = UniFFIPenSocketProxy.PerKeySerializingExecutor(callbackPool)
     private val socketCallbackExecutors = ConcurrentHashMap<String, UniFFIPenSocketProxy.PerKeySerializingExecutor>()
+    private val attachmentEpochsBySocket = ConcurrentHashMap<Pair<String, String>, Long>()
+    private val latestAttachmentEpochByEnv = ConcurrentHashMap<String, Long>()
+
+    internal fun recordAttachmentEpoch(environmentId: String, socketId: String, epoch: Long) {
+        if (environmentId.isBlank() || socketId.isBlank() || epoch <= 0L) return
+        attachmentEpochsBySocket.merge(environmentId to socketId, epoch, ::maxOf)
+        latestAttachmentEpochByEnv.merge(environmentId, epoch, ::maxOf)
+    }
+
+    override fun recordedAttachmentEpoch(environmentId: String, socketId: String): Long? {
+        if (environmentId.isBlank() || socketId.isBlank()) return null
+        return attachmentEpochsBySocket[environmentId to socketId]
+    }
+
+    private fun resolveEffectiveEpoch(environmentId: String, socketId: String, incomingEpoch: Long): Long {
+        val recorded = recordedAttachmentEpoch(environmentId, socketId) ?: 0L
+        return maxOf(incomingEpoch, recorded)
+    }
 
     private fun socketCallbackExecutor(environmentId: String): Executor =
         socketCallbackExecutors.computeIfAbsent(environmentId) {
@@ -190,7 +208,9 @@ class UniFFINativeClientBridge private constructor(
 
     override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long {
         val outcome = invokeInstance(handle, "attachSocket", environmentId, socketId, nowMs) ?: return 0L
-        return readLong(outcome, "attachmentEpoch")
+        val epoch = readLong(outcome, "attachmentEpoch")
+        recordAttachmentEpoch(environmentId, socketId, epoch)
+        return epoch
     }
 
     override fun onSocketClosed(
@@ -201,7 +221,12 @@ class UniFFINativeClientBridge private constructor(
         reason: String,
         nowMs: Long,
     ) {
-        invokeInstance(handle, "onSocketClosed", environmentId, socketId, attachmentEpoch, closeCode?.toUShort(), reason, nowMs)
+        val effectiveEpoch = resolveEffectiveEpoch(environmentId, socketId, attachmentEpoch)
+        try {
+            invokeInstance(handle, "onSocketClosed", environmentId, socketId, effectiveEpoch, closeCode?.toUShort(), reason, nowMs)
+        } finally {
+            attachmentEpochsBySocket.remove(environmentId to socketId)
+        }
     }
 
     override fun closePenSocket(socketId: String, code: Int, reason: String) {
@@ -220,7 +245,8 @@ class UniFFINativeClientBridge private constructor(
         nowMs: Long,
     ): NativeRpcOutboundFrame {
         val spec = constructRecord(requireClass("$PKG.FfiRpcRequestSpec"), environmentId, method, paramsJson, timeoutMs?.toULong())
-        val raw = invokeInstance(handle, "sendRpcRequest", spec, socketId, attachmentEpoch, clientRequestId, sendViaPen, nowMs)
+        val effectiveEpoch = resolveEffectiveEpoch(environmentId, socketId, attachmentEpoch)
+        val raw = invokeInstance(handle, "sendRpcRequest", spec, socketId, effectiveEpoch, clientRequestId, sendViaPen, nowMs)
             ?: error("NativeClientHandle.sendRpcRequest returned null")
         return parseOutboundFrame(raw)
     }
@@ -238,8 +264,10 @@ class UniFFINativeClientBridge private constructor(
         cursor: String?,
         sendViaPen: Boolean,
     ): NativeRpcOutboundFrame {
+        val compactScopeId = RpcScopeIdCompactor.compact(scopeId)
+        val effectiveEpoch = resolveEffectiveEpoch(environmentId, socketId, attachmentEpoch)
         val ffiTopic = constructRecord(requireClass("$PKG.FfiStreamTopic"), environmentId, topic, cursor)
-        val raw = invokeInstance(rpc, "subscribe", scopeId, socketId, attachmentEpoch, ffiTopic, paramsJson)
+        val raw = invokeInstance(rpc, "subscribe", compactScopeId, socketId, effectiveEpoch, ffiTopic, paramsJson)
             ?: error("HostRpcClientHandle.subscribe returned null")
         val outbound = parseOutboundFrame(raw)
         if (sendViaPen) invokeInstance(penTransport, "sendText", socketId, outbound.payloadJson)
@@ -258,7 +286,8 @@ class UniFFINativeClientBridge private constructor(
     }
 
     override fun ingestRawFrame(environmentId: String, socketId: String, attachmentEpoch: Long, rawJson: String, nowMs: Long) {
-        invokeInstance(handle, "ingestRawFrame", environmentId, socketId, attachmentEpoch, rawJson, nowMs)
+        val effectiveEpoch = resolveEffectiveEpoch(environmentId, socketId, attachmentEpoch)
+        invokeInstance(handle, "ingestRawFrame", environmentId, socketId, effectiveEpoch, rawJson, nowMs)
     }
 
     // ---- Pairing, Auth, Push & Outbox Delegates ----

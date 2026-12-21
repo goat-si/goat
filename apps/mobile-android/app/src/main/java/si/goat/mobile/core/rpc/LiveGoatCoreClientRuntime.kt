@@ -14,6 +14,8 @@ import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.ffi.RpcScopeIdCompactor
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -507,6 +509,23 @@ internal class LiveGoatCoreClientRuntime(
         topic: String,
         params: JSONObject?,
         cursor: String? = null,
+    ): String? = dispatchSubscription(scopeId, environmentId, topic, params, cursor, fallbackToScopeIdOnBlankSubId = false)
+
+    fun subscribeOnHostWithSubId(
+        scopeId: String,
+        environmentId: String?,
+        topic: String,
+        params: JSONObject?,
+        cursor: String? = null,
+    ): String? = dispatchSubscription(scopeId, environmentId, topic, params, cursor, fallbackToScopeIdOnBlankSubId = true)
+
+    private fun dispatchSubscription(
+        scopeId: String,
+        environmentId: String?,
+        topic: String,
+        params: JSONObject?,
+        cursor: String?,
+        fallbackToScopeIdOnBlankSubId: Boolean,
     ): String? {
         val attached = resolveAttachedSocket(environmentId) ?: return null
         val sanitizedParams = if (topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && !cursor.isNullOrBlank()) {
@@ -526,12 +545,17 @@ internal class LiveGoatCoreClientRuntime(
             paramsJson = paramsStr,
             cursor = cursor,
         )
+        val wireScopeId = RpcScopeIdCompactor.compact(scopeId)
+        val effectiveEpoch = maxOf(
+            attached.attachmentEpoch,
+            bridge.recordedAttachmentEpoch(attached.environmentId, attached.socketId) ?: 0L,
+        )
         return runCatching {
             val outbound = bridge.subscribeStream(
-                scopeId = scopeId,
+                scopeId = wireScopeId,
                 environmentId = attached.environmentId,
                 socketId = attached.socketId,
-                attachmentEpoch = attached.attachmentEpoch,
+                attachmentEpoch = effectiveEpoch,
                 topic = topic,
                 paramsJson = paramsStr,
                 cursor = cursor,
@@ -540,19 +564,19 @@ internal class LiveGoatCoreClientRuntime(
             val assigned = outbound.subscriptionId?.takeIf { it.isNotBlank() } ?: registered?.subscriptionId
             if (!assigned.isNullOrBlank()) {
                 rpcCoordinator.bindSubscriptionId(attached.environmentId, scopeId, assigned)
+                assigned
+            } else if (fallbackToScopeIdOnBlankSubId) {
+                wireScopeId
+            } else {
+                null
             }
-            assigned
+        }.onFailure { err ->
+            GoatCoreLog.w(
+                "Subscription dispatch failed env=${attached.environmentId} topic=$topic scopeId=$wireScopeId epoch=$effectiveEpoch",
+                err,
+            )
         }.getOrNull()
     }
-
-    fun subscribeOnHostWithSubId(
-        scopeId: String,
-        environmentId: String?,
-        topic: String,
-        params: JSONObject?,
-        cursor: String? = null,
-    ): String? = subscribeOnHostWithId(scopeId, environmentId, topic, params, cursor)
-        ?: if (resolveAttachedSocket(environmentId) != null) scopeId else null
 
     fun unsubscribeOnHost(environmentId: String?, subId: String) {
         if (subId.isBlank()) return

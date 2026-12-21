@@ -207,6 +207,9 @@ interface NativeClientBridge {
 
     fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long
 
+    /** Returns the latest Rust `attachSocket` epoch recorded for `(environmentId, socketId)`, if known. */
+    fun recordedAttachmentEpoch(environmentId: String, socketId: String): Long? = null
+
     fun onSocketClosed(
         environmentId: String,
         socketId: String,

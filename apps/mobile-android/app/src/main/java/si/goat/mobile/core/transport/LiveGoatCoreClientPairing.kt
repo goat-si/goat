@@ -554,38 +554,41 @@ internal class LiveGoatCoreClientPairing(
                         return PenPairingOutcome.Failed(msg)
                     }
 
-                    val routeKind = when {
-                        qr.direct.any { it.startsWith("100.") } -> ConnectionRouteKind.TAILSCALE
-                        qr.direct.isNotEmpty() -> ConnectionRouteKind.DIRECT_LAN
-                        else -> ConnectionRouteKind.PEN_RELAY
-                    }
-                    val host = PersistedPairedHost(
-                        environmentId = environmentId,
-                        label = label,
-                        nodeId = qr.nodeId,
-                        remoteNoisePubB64 = qr.serverNoisePubB64,
-                        deviceId = deviceId,
-                        relays = relays,
-                        direct = qr.direct,
-                        routeKind = routeKind,
-                    )
-                    // Atomic security gate: never persist or connect a superseded/cancelled pairing.
-                    val committed = synchronized(lock) {
+                    val committedHost = synchronized(lock) {
                         if (!isAttemptCurrent(generation)) {
-                            false
+                            null
                         } else {
-                            persistHostsLocked((hostsByEnvId + (environmentId to host)).values)
-                            hostsByEnvId[environmentId] = host
+                            val prior = hostsByEnvId[environmentId] ?: hostsByEnvId.values.firstOrNull { it.nodeId == qr.nodeId }
+                            val mergedDirect = mergeDirectEndpoints(qr.direct, prior?.direct.orEmpty(), prior?.manualDirect.orEmpty())
+                            val host = PersistedPairedHost(
+                                environmentId = environmentId,
+                                label = label,
+                                nodeId = qr.nodeId,
+                                remoteNoisePubB64 = qr.serverNoisePubB64,
+                                deviceId = deviceId,
+                                relays = relays,
+                                direct = mergedDirect,
+                                routeKind = computeRouteKind(mergedDirect),
+                                isEnabled = prior?.isEnabled ?: true,
+                                manualDirect = prior?.manualDirect.orEmpty(),
+                            )
+                            val nextMap = LinkedHashMap<String, PersistedPairedHost>(hostsByEnvId.size + 1)
+                            for ((k, v) in hostsByEnvId) {
+                                if (k != environmentId && v.nodeId != qr.nodeId) nextMap[k] = v
+                            }
+                            nextMap[environmentId] = host
+                            persistHostsLocked(nextMap.values)
+                            hostsByEnvId.clear()
+                            hostsByEnvId.putAll(nextMap)
                             pairedInviteByNode[qr.nodeId] = qr.inviteSecretB64
                             lastPairedEnvironmentId = environmentId
-                            true
+                            host
                         }
-                    }
-                    if (!committed) return PenPairingOutcome.Finished(null)
-                    GoatCoreLog.i("Pen pairing accepted env=$environmentId label=$label deviceId=$deviceId route=$routeKind")
-                    onPairingState(PairingState.Paired(label, routeKind))
-                    onHostPaired(host)
-                    onOpenManagedSocket(host, identity)
+                    } ?: return PenPairingOutcome.Finished(null)
+                    GoatCoreLog.i("Pen pairing accepted env=$environmentId label=$label deviceId=$deviceId route=${committedHost.routeKind}")
+                    onPairingState(PairingState.Paired(label, committedHost.routeKind))
+                    onHostPaired(committedHost)
+                    onOpenManagedSocket(committedHost, identity)
                     val pairedView = PenPairingView.Paired(deviceId = deviceId, machineNodeId = qr.nodeId)
                     onView?.invoke(pairedView)
                     PenPairingOutcome.Finished(pairedView)
@@ -623,6 +626,87 @@ internal class LiveGoatCoreClientPairing(
             clearOpenedPairingId(generation, opened.pairingId)
             runCatching { bridge.pairClose(opened.pairingId) }
         }
+    }
+
+    fun mergeCloudMachineMetadata(
+        nodeId: String,
+        label: String?,
+        remoteNoisePubB64: String?,
+        relays: List<String>,
+        direct: List<String>,
+    ): PersistedPairedHost? = synchronized(lock) {
+        val cleanNode = nodeId.trim().ifEmpty { return null }
+        val existing = hostsByEnvId.values.firstOrNull { it.nodeId == cleanNode || it.environmentId == cleanNode } ?: return null
+        val mergedDirect = mergeDirectEndpoints(direct, existing.direct, existing.manualDirect)
+        val mergedRelays = relays.ifEmpty { existing.relays }
+        val updated = existing.copy(
+            label = label?.trim()?.takeIf { it.isNotEmpty() } ?: existing.label,
+            remoteNoisePubB64 = remoteNoisePubB64?.trim()?.takeIf { it.isNotEmpty() } ?: existing.remoteNoisePubB64,
+            relays = mergedRelays,
+            direct = mergedDirect,
+            routeKind = computeRouteKind(mergedDirect),
+        )
+        if (updated == existing) return existing
+        persistHostsLocked((hostsByEnvId + (existing.environmentId to updated)).values)
+        hostsByEnvId[existing.environmentId] = updated
+        updated
+    }
+
+    fun upsertCloudAdmittedHost(
+        environmentId: String,
+        nodeId: String,
+        label: String,
+        remoteNoisePubB64: String,
+        deviceId: String,
+        relays: List<String>,
+        direct: List<String>,
+    ): PersistedPairedHost {
+        val committed = synchronized(lock) {
+            val cleanNode = nodeId.trim()
+            val prior = hostsByEnvId[environmentId] ?: hostsByEnvId.values.firstOrNull { it.nodeId == cleanNode }
+            val effectiveEnv = environmentId.trim().ifEmpty { prior?.environmentId ?: cleanNode }
+            val mergedDirect = mergeDirectEndpoints(direct, prior?.direct.orEmpty(), prior?.manualDirect.orEmpty())
+            val effectiveRelays = relays.ifEmpty { prior?.relays.orEmpty().ifEmpty { compiledRelaysForParsing() } }
+            val host = PersistedPairedHost(
+                environmentId = effectiveEnv,
+                label = label.trim().ifEmpty { prior?.label ?: effectiveEnv },
+                nodeId = cleanNode.ifEmpty { prior?.nodeId ?: effectiveEnv },
+                remoteNoisePubB64 = remoteNoisePubB64.trim().ifEmpty { prior?.remoteNoisePubB64.orEmpty() },
+                deviceId = deviceId.trim().ifEmpty { prior?.deviceId.orEmpty() },
+                relays = effectiveRelays,
+                direct = mergedDirect,
+                routeKind = computeRouteKind(mergedDirect),
+                isEnabled = true,
+                manualDirect = prior?.manualDirect.orEmpty(),
+            )
+            val nextMap = LinkedHashMap<String, PersistedPairedHost>(hostsByEnvId.size + 1)
+            for ((k, v) in hostsByEnvId) {
+                if (k != effectiveEnv && v.nodeId != host.nodeId) nextMap[k] = v
+            }
+            nextMap[effectiveEnv] = host
+            persistHostsLocked(nextMap.values)
+            hostsByEnvId.clear()
+            hostsByEnvId.putAll(nextMap)
+            pairedInviteByNode.remove(host.nodeId)
+            lastPairedEnvironmentId = effectiveEnv
+            host
+        }
+        onHostPaired(committed)
+        return committed
+    }
+
+    private fun mergeDirectEndpoints(
+        incoming: List<String>,
+        existingDirect: List<String>,
+        existingManualDirect: List<String>,
+    ): List<String> {
+        val seen = HashSet<String>()
+        val out = ArrayList<String>(incoming.size + existingDirect.size + existingManualDirect.size)
+        for (raw in incoming + existingDirect + existingManualDirect) {
+            val clean = raw.trim()
+            if (clean.isNotEmpty() && seen.add(clean.lowercase())) out.add(clean)
+        }
+        return out
     }
 
     fun openManagedSocketForHost(host: PersistedPairedHost) {
@@ -699,56 +783,11 @@ internal class LiveGoatCoreClientPairing(
         // Must exceed the host's 25s GET /api/pen/pair/result long-poll hold.
         private const val PAIR_POLL_TIMEOUT_MS: Long = 35_000L
         private const val MAX_PAIR_POLLS: Int = 6
-        private val DIRECT_HOST_REGEX =
-            Regex("^([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::([0-9]{1,5}))?$")
-        private val DIRECT_IPV6_REGEX =
-            Regex("^\\[([0-9a-fA-F:]+)](?::([0-9]{1,5}))?$")
 
-        internal fun validateDirectAddress(rawAddress: String): String? {
-            val trimmed = rawAddress.trim()
-            if (trimmed.isEmpty()) return "Enter an IP address or hostname."
-            if (trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' } || trimmed.contains("://")) {
-                return "Enter an IP address or hostname without a scheme (for example 100.64.0.10 or studio.ts.net:47022)."
-            }
-            if (trimmed.any { it == '/' || it == '?' || it == '#' || it == '@' }) {
-                return "Enter only a host or IP address with an optional :port."
-            }
-            val ipv6 = DIRECT_IPV6_REGEX.matchEntire(trimmed)
-            if (ipv6 != null) {
-                val portStr = ipv6.groupValues[2]
-                if (portStr.isNotEmpty() && (portStr.toIntOrNull() ?: 0) !in 1..65535) {
-                    return "Port must be between 1 and 65535."
-                }
-                return null
-            }
-            val hostMatch = DIRECT_HOST_REGEX.matchEntire(trimmed)
-                ?: return "Enter a valid host or IP address with an optional :port."
-            val portStr = hostMatch.groupValues[2]
-            if (portStr.isNotEmpty() && (portStr.toIntOrNull() ?: 0) !in 1..65535) {
-                return "Port must be between 1 and 65535."
-            }
-            return null
-        }
+        internal fun validateDirectAddress(rawAddress: String): String? =
+            PairingAddressValidation.validateDirectAddress(rawAddress)
 
-        internal fun validateHostUrl(rawUrl: String, compiledRelays: List<String>): HostUrlValidation {
-            val clean = rawUrl.trim()
-            if (clean.isEmpty()) return HostUrlValidation.LabelOnly
-            if (clean.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) {
-                return HostUrlValidation.Invalid("Enter a valid address or URL without spaces.")
-            }
-            if (clean.contains("://")) {
-                val normalized = PairingLinkParser.normalizeRelayOrigin(clean)
-                    ?: return HostUrlValidation.Invalid(
-                        "Relay URL must be an allowlisted https:// or wss:// origin without credentials or path.",
-                    )
-                val allowed = compiledRelays.mapNotNull(PairingLinkParser::normalizeRelayOrigin).toSet()
-                if (normalized !in allowed) {
-                    return HostUrlValidation.Invalid("Relay '$normalized' is not on the allowlist.")
-                }
-                return HostUrlValidation.AllowlistedRelay(normalized)
-            }
-            validateDirectAddress(clean)?.let { return HostUrlValidation.Invalid(it) }
-            return HostUrlValidation.DirectAddress(clean)
-        }
+        internal fun validateHostUrl(rawUrl: String, compiledRelays: List<String>): HostUrlValidation =
+            PairingAddressValidation.validateHostUrl(rawUrl, compiledRelays)
     }
 }

@@ -34,6 +34,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         val paramsJson: String,
         val clientRequestId: String?,
         val requestId: String,
+        val timeoutMs: Long? = null,
     )
 
     data class SentSubscription(
@@ -42,6 +43,8 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         val topic: String,
         val paramsJson: String?,
         val cursor: String? = null,
+        val socketId: String = "",
+        val attachmentEpoch: Long = 0L,
     )
 
     val sentRpcs = CopyOnWriteArrayList<SentRpc>()
@@ -74,6 +77,8 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var pairOpenError: Throwable? = null
     var openManagedSocketError: Throwable? = null
     var identityFromNoiseKeyError: Throwable? = null
+    var subscribeError: Throwable? = null
+    val recordedEpochs = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
     var deviceLoginStartHandler: ((noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String) -> String)? = null
     var deviceTokenPollHandler: ((noiseKeyB64: String, loginUrl: String, deviceCode: String) -> String)? = null
     var accountPhoneAdmitHandler: ((dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String) -> String)? = null
@@ -143,7 +148,11 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         openManagedSocketError?.let { throw it }
     }
 
-    override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long = 1L
+    override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long =
+        recordedEpochs[environmentId to socketId] ?: 1L
+
+    override fun recordedAttachmentEpoch(environmentId: String, socketId: String): Long? =
+        recordedEpochs[environmentId to socketId]
 
     override fun onSocketClosed(
         environmentId: String,
@@ -170,7 +179,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         nowMs: Long,
     ): NativeRpcOutboundFrame {
         val reqId = "req-${reqSeq.getAndIncrement()}"
-        val sent = SentRpc(environmentId, method, paramsJson, clientRequestId, reqId)
+        val sent = SentRpc(environmentId, method, paramsJson, clientRequestId, reqId, timeoutMs)
         sentRpcs.add(sent)
         val responder = rpcResponder
         if (responder != null) {
@@ -215,7 +224,8 @@ internal class FakeNativeClientBridge : NativeClientBridge {
                 require(!obj.has(reserved)) { "subscribe params must not override reserved wire field '$reserved'" }
             }
         }
-        sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson, cursor))
+        subscribeError?.let { throw it }
+        sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson, cursor, socketId, attachmentEpoch))
         return NativeRpcOutboundFrame(
             environmentId = environmentId,
             socketId = socketId,

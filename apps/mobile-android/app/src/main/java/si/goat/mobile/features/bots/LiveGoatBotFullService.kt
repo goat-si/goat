@@ -109,7 +109,9 @@ internal class LiveGoatBotFullService(
     private fun cachedRemoteProfile(route: BotTargetRoute): LiveBotProfile? {
         val transport = route.transportEnvId ?: return null
         val target = route.targetNodeId ?: return null
-        return selectProfile(remoteProfilesByKey["$transport|$target"].orEmpty(), route)
+        val cached = remoteProfilesByKey["$transport|$target"]?.takeIf { it.isNotEmpty() }
+            ?: runtime.frames.botRoster.machines.value[target]?.profiles?.values?.toList().orEmpty()
+        return selectProfile(cached, route)
     }
 
     private suspend fun resolveProfile(route: BotTargetRoute, refreshRemote: Boolean): LiveBotProfile? {
@@ -117,22 +119,22 @@ internal class LiveGoatBotFullService(
         val transport = route.transportEnvId ?: return null
         val target = route.targetNodeId ?: return null
         val cacheKey = "$transport|$target"
-        val cached = remoteProfilesByKey[cacheKey]
+        val cached = remoteProfilesByKey[cacheKey]?.takeIf { it.isNotEmpty() }
+            ?: runtime.frames.botRoster.machines.value[target]?.profiles?.values?.toList()?.takeIf { it.isNotEmpty() }
         // Only issue `list_bots { machine }` when target is the Ready Pool Hub (`P1-16`).
         val isReadyHub = route.expectedPoolOwner?.isReady == true && route.expectedPoolOwner.nodeId == target
         val list = if (!refreshRemote && cached != null) {
             cached
         } else if (isReadyHub) {
             val params = JSONObject().put("machine", runtime.machineRefJson(target))
-            val res = runtime.performCanonicalRpc(transport, "list_bots", params, freshCid())
-            if (res is CoreValueResult.Success) {
-                LiveGoatBotFullSupport.parseRemoteBots(res.value).also { remoteProfilesByKey[cacheKey] = it }
-            } else {
-                cached.orEmpty()
+            when (val res = runtime.performCanonicalRpc(transport, "list_bots", params, freshCid(), timeoutMs = 15_000L)) {
+                is CoreValueResult.Success -> LiveGoatBotFullSupport.parseRemoteBots(res.value).also { remoteProfilesByKey[cacheKey] = it }
+                is CoreValueResult.Failure -> {
+                    si.goat.mobile.core.models.GoatCoreLog.w("Bot chat remote list_bots failed hub=$target via=$transport: ${res.message}")
+                    cached.orEmpty()
+                }
             }
-        } else {
-            cached.orEmpty()
-        }
+        } else cached.orEmpty()
         return selectProfile(list, route)
     }
 
@@ -367,7 +369,8 @@ internal class LiveGoatBotFullService(
                 ?: ws.bots.firstOrNull { it.isMain }
                 ?: ws.bots.firstOrNull()
         } else {
-            ws.bots.firstOrNull { it.id == botId }
+            ws.bots.firstOrNull { it.id == botId && (route.effectiveEnvId == null || it.rosterEnvironmentId == route.effectiveEnvId) }
+                ?: ws.bots.firstOrNull { it.id == botId }
         }
         val isMember = profile?.entry?.isMain == false || (!botId.isNullOrBlank() && botSummary?.isMain != true)
         val openTabs = buildOpenTabs(profile)
@@ -770,7 +773,12 @@ internal class LiveGoatBotFullService(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeUpdates(): Flow<Unit> = activeScopedThreadFlow.flatMapLatest { scopedKey ->
-        val base = mutableListOf<Flow<Unit>>(runtime.frames.botRoster.machines.drop(1).map { Unit }, runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit })
+        val base = mutableListOf<Flow<Unit>>(
+            runtime.frames.botRoster.machines.drop(1).map { Unit },
+            runtime.frames.botRoster.syncVersion.drop(1).map { Unit },
+            runtime.frames.fleetVersion.drop(1).map { Unit },
+            runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit },
+        )
         if (scopedKey != null) {
             base.add(runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }.drop(1).map { Unit })
             base.add(runtime.streamingDeltaFlows.getOrPut(scopedKey) { MutableStateFlow("") }.drop(1).map { Unit })

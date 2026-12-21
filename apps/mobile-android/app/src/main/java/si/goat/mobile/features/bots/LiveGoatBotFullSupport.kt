@@ -73,19 +73,33 @@ internal object LiveGoatBotFullSupport {
         rosterEnvironmentId: String?,
         runtime: LiveGoatCoreClientRuntime,
     ): BotTargetRoute {
-        val requested = rosterEnvironmentId?.takeIf { it.isNotBlank() } ?: runtime.activeEnvironmentId
         val cleanBotId = botId?.trim()?.takeIf { it.isNotEmpty() }
+        val explicit = rosterEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+        val requested = explicit ?: resolveCanonicalOwnerEnvId(cleanBotId, runtime) ?: runtime.activeEnvironmentId
         if (requested != null && runtime.isConnected(requested)) {
             val status = runtime.frames.fleetState.hostStatus(requested)
             val poolOwner = status?.poolOwner
             val poolMain = status?.poolMain
-            // P1-16: check `poolOwner.roster` even when `botId` is non-blank!
+            val ownerIsLocal = poolOwner != null && runtime.frames.isLocalEnvironmentNode(requested, poolOwner.nodeId)
             val rosterOwnsBot = cleanBotId != null && poolOwner != null && (
                 poolOwner.roster.containsKey(cleanBotId) ||
-                    (cleanBotId == "goat" && poolMain?.nodeId == poolOwner.nodeId) ||
+                    poolOwner.roster.containsValue(cleanBotId) ||
+                    (cleanBotId == "goat" && (poolMain == null || poolMain.nodeId == poolOwner.nodeId)) ||
                     (poolMain != null && poolMain.botId == cleanBotId && poolMain.nodeId == poolOwner.nodeId)
                 )
-            if (poolOwner != null && poolOwner.nodeId != requested && (cleanBotId == null || rosterOwnsBot)) {
+            if (poolOwner != null && !ownerIsLocal && (cleanBotId == null || rosterOwnsBot)) {
+                val directHubEnv = runtime.frames.localNodeIdToEnvironmentIdSnapshot()[poolOwner.nodeId]
+                    ?.takeIf { it != requested && runtime.isConnected(it) }
+                if (directHubEnv != null) {
+                    val hubStatus = runtime.frames.fleetState.hostStatus(directHubEnv) ?: status
+                    return BotTargetRoute(
+                        transportEnvId = directHubEnv,
+                        targetNodeId = directHubEnv,
+                        isRemoteHub = false,
+                        expectedPoolOwner = hubStatus.poolOwner?.takeIf { it.isReady } ?: poolOwner.takeIf { it.isReady },
+                        hostStatus = hubStatus,
+                    )
+                }
                 return BotTargetRoute(
                     transportEnvId = requested,
                     targetNodeId = poolOwner.nodeId,
@@ -94,7 +108,8 @@ internal object LiveGoatBotFullSupport {
                     hostStatus = status,
                 )
             }
-            if (poolMain != null && poolMain.nodeId != requested && (cleanBotId == null || cleanBotId == "goat" || cleanBotId == poolMain.botId)) {
+            val mainIsLocal = poolMain != null && runtime.frames.isLocalEnvironmentNode(requested, poolMain.nodeId)
+            if (poolMain != null && !mainIsLocal && (cleanBotId == null || cleanBotId == "goat" || cleanBotId == poolMain.botId)) {
                 return BotTargetRoute(
                     transportEnvId = requested,
                     targetNodeId = poolMain.nodeId,
@@ -107,7 +122,7 @@ internal object LiveGoatBotFullSupport {
                 transportEnvId = requested,
                 targetNodeId = requested,
                 isRemoteHub = false,
-                expectedPoolOwner = poolOwner?.takeIf { it.isReady && it.nodeId == requested },
+                expectedPoolOwner = poolOwner?.takeIf { it.isReady && ownerIsLocal },
                 hostStatus = status,
             )
         }
@@ -134,13 +149,33 @@ internal object LiveGoatBotFullSupport {
         }
         val fallbackEnv = runtime.resolveAttachedSocket(null)?.environmentId
         val status = fallbackEnv?.let { runtime.frames.fleetState.hostStatus(it) }
+        val fallbackLocalOwner = fallbackEnv != null && status?.poolOwner?.let {
+            it.isReady && runtime.frames.isLocalEnvironmentNode(fallbackEnv, it.nodeId)
+        } == true
         return BotTargetRoute(
             transportEnvId = fallbackEnv,
             targetNodeId = fallbackEnv,
             isRemoteHub = false,
-            expectedPoolOwner = status?.poolOwner?.takeIf { it.isReady && it.nodeId == fallbackEnv },
+            expectedPoolOwner = if (fallbackLocalOwner) status?.poolOwner else null,
             hostStatus = status,
         )
+    }
+
+    private fun resolveCanonicalOwnerEnvId(cleanBotId: String?, runtime: LiveGoatCoreClientRuntime): String? {
+        val machines = runtime.frames.botRoster.machines.value
+        val directMatch = machines.entries.firstOrNull { (envId, machine) ->
+            !runtime.frames.botRoster.isPoolSecondary(envId) &&
+                (runtime.isConnected(envId) || machine.ready) &&
+                if (cleanBotId == null) machine.profiles.values.any { it.entry.isMain }
+                else machine.profiles.containsKey(cleanBotId)
+        }?.key
+        if (directMatch != null) return directMatch
+        val wsBots = runtime.workspaceFlow.value.bots
+        return wsBots.firstOrNull { bot ->
+            !bot.rosterEnvironmentId.isNullOrBlank() &&
+                !runtime.frames.botRoster.isPoolSecondary(bot.rosterEnvironmentId) &&
+                if (cleanBotId == null) bot.isMain else bot.id == cleanBotId
+        }?.rosterEnvironmentId
     }
 
     /**
