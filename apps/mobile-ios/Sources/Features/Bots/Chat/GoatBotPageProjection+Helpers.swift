@@ -126,4 +126,153 @@ extension GoatBotPageProjection {
         let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
+
+    static func parseOpenApproval(
+        _ obj: [String: Any],
+        isCheckpoint: Bool,
+        canOperate: Bool
+    ) -> GoatBotApproval? {
+        let kind = ((obj["kind"] as? String) ?? "").lowercased()
+        if isCheckpoint {
+            guard kind != "question" && kind != "decision" && kind != "usage_limit" else { return nil }
+        } else {
+            guard kind == "approval" || kind == "signin" else { return nil }
+        }
+        guard let reqID = nonEmpty(obj["requestId"]) ?? nonEmpty(obj["id"]) else { return nil }
+        let itemObj = obj["item"] as? [String: Any]
+        let approvalObj = obj["approval"] as? [String: Any]
+        let rawKind = (
+            (itemObj?["requestKind"] as? String)
+                ?? (approvalObj?["kind"] as? String)
+                ?? (obj["requestKind"] as? String)
+                ?? kind
+        ).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if rawKind == "codex-hooks" || rawKind == "codex_hooks" { return nil }
+        let requestKind: GoatBotApprovalRequestKind = switch rawKind {
+        case "file", "file-change", "file_change", "edit": .fileChange
+        case "read", "file-read", "file_read": .fileRead
+        case "mcp-elicitation", "mcp_elicitation": .mcpElicitation
+        case "permission": .permission
+        default: .command
+        }
+        let detail = nonEmpty(itemObj?["prompt"])
+            ?? nonEmpty(approvalObj?["command"])
+            ?? nonEmpty(approvalObj?["prompt"])
+            ?? nonEmpty(obj["context"])
+            ?? nonEmpty(obj["summary"])
+            ?? nonEmpty(obj["text"])
+        let reason = nonEmpty(itemObj?["reason"]) ?? nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
+        let title = nonEmpty(obj["summary"])
+            ?? nonEmpty(obj["title"])
+            ?? nonEmpty(itemObj?["title"])
+            ?? nonEmpty(approvalObj?["title"])
+            ?? "Approval required"
+        return GoatBotApproval(
+            requestID: reqID, threadTitle: title, requestKind: requestKind,
+            detail: detail, reason: reason, canOperate: canOperate
+        )
+    }
+
+    static func updateActiveWork(
+        id: String,
+        title: String?,
+        threadID: String?,
+        machineID: String?,
+        defaultMachineID: String?,
+        status: String,
+        byID: inout [String: GoatBotActiveWorkItem],
+        order: inout [String]
+    ) {
+        let normalizedStatus = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isTerminal = [
+            "completed", "done", "succeeded", "failed", "error",
+            "cancelled", "canceled", "stopped", "idle", "ready", "closed",
+        ].contains(normalizedStatus)
+        if isTerminal {
+            byID.removeValue(forKey: id)
+            return
+        }
+        guard ["running", "working", "in_progress", "active"].contains(normalizedStatus) else { return }
+        let resolvedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let existing = byID[id]
+        let finalTitle = resolvedTitle.isEmpty ? (existing?.title ?? "") : resolvedTitle
+        let finalThreadID = threadID ?? existing?.threadID
+        let finalMachineID = machineID ?? existing?.machineID ?? defaultMachineID
+        if byID[id] == nil { order.append(id) }
+        byID[id] = GoatBotActiveWorkItem(id: id, title: finalTitle, threadID: finalThreadID, machineID: finalMachineID)
+    }
+
+    static func recordCheckpointActiveTasks(
+        _ tasks: [[String: Any]]?,
+        defaultMachineID: String?,
+        byID: inout [String: GoatBotActiveWorkItem],
+        order: inout [String]
+    ) {
+        for taskObj in tasks ?? [] {
+            guard let tid = nonEmpty(taskObj["taskId"]) ?? nonEmpty(taskObj["id"]) else { continue }
+            let workerObj = taskObj["worker"] as? [String: Any]
+            let wThread = nonEmpty(taskObj["workerThreadId"]) ?? nonEmpty(workerObj?["threadId"]) ?? nonEmpty(taskObj["threadId"])
+            let wEnv = nonEmpty(taskObj["environmentId"]) ?? nonEmpty(workerObj?["environmentId"])
+            let status = (taskObj["status"] as? String) ?? "running"
+            updateActiveWork(
+                id: tid, title: nonEmpty(taskObj["title"]), threadID: wThread, machineID: wEnv,
+                defaultMachineID: defaultMachineID, status: status, byID: &byID, order: &order
+            )
+        }
+    }
+
+    static func recordTaskLifecycleEntry(
+        tag: String,
+        entry: [String: Any],
+        defaultMachineID: String?,
+        byID: inout [String: GoatBotActiveWorkItem],
+        order: inout [String]
+    ) {
+        guard let tid = nonEmpty(entry["taskId"]) ?? nonEmpty(entry["id"]) else { return }
+        let workerObj = entry["worker"] as? [String: Any]
+        let wThread = nonEmpty(entry["workerThreadId"]) ?? nonEmpty(workerObj?["threadId"]) ?? nonEmpty(entry["threadId"])
+        let wEnv = nonEmpty(entry["environmentId"]) ?? nonEmpty(workerObj?["environmentId"])
+        let defaultStatus: String = switch tag {
+        case "task.completed": "completed"
+        case "task.failed": "failed"
+        case "task.cancelled", "task.stopped": "cancelled"
+        case "task.started", "task.progress": "running"
+        default: ""
+        }
+        let status = nonEmpty(entry["status"]) ?? defaultStatus
+        updateActiveWork(
+            id: tid, title: nonEmpty(entry["title"]) ?? nonEmpty(entry["summary"]),
+            threadID: wThread, machineID: wEnv, defaultMachineID: defaultMachineID,
+            status: status, byID: &byID, order: &order
+        )
+    }
+
+    static func correlateUserReadReceipts(
+        rows: inout [GoatBotChatRow],
+        rowRunIDByRowID: [String: String],
+        unacceptedUserRowIDs: Set<String>
+    ) {
+        var botAtByRunID: [String: Date] = [:]
+        var latestSubsequentNonProactiveBotAt: Date?
+        for idx in rows.indices.reversed() {
+            let row = rows[idx]
+            if row.kind == .bot {
+                if let rid = rowRunIDByRowID[row.id] {
+                    botAtByRunID[rid] = row.createdAt
+                }
+                if !row.isProactive {
+                    latestSubsequentNonProactiveBotAt = row.createdAt
+                }
+            } else if row.kind == .user, row.delivery == .sent, !unacceptedUserRowIDs.contains(row.id) {
+                let correlatedAt: Date? = if let rid = rowRunIDByRowID[row.id] {
+                    botAtByRunID[rid]
+                } else {
+                    latestSubsequentNonProactiveBotAt
+                }
+                if let correlatedAt {
+                    rows[idx].delivery = .read(at: correlatedAt)
+                }
+            }
+        }
+    }
 }

@@ -192,6 +192,7 @@ extension GoatBotFullViewModel {
         var next = rows
         next.append(row)
         replaceRows(next)
+        clearUnreadOnUserSend()
         dispatch(text: text, attachments: sent, key: key, botID: bot.id, chatID: chatID)
     }
 

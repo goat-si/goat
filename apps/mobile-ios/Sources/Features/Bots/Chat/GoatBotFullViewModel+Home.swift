@@ -1,24 +1,5 @@
 import Foundation
 
-final class GoatBotViewModelTaskBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var tasks: [String: Task<Void, Never>] = [:]
-
-    func set(_ key: String, _ task: Task<Void, Never>?) {
-        lock.withLock {
-            if let task { tasks[key] = task } else { tasks.removeValue(forKey: key) }
-        }
-    }
-
-    func cancelAll() {
-        let current = lock.withLock { () -> [Task<Void, Never>] in
-            defer { tasks.removeAll() }
-            return Array(tasks.values)
-        }
-        for task in current { task.cancel() }
-    }
-}
-
 extension GoatBotFullViewModel {
     // MARK: - Seeding & Lifecycle
 
@@ -83,12 +64,14 @@ extension GoatBotFullViewModel {
         homeTask?.cancel()
         syncObserverTask?.cancel()
         syncTimeoutTask?.cancel()
+        visitTask?.cancel()
         startTask = nil
         loadTask = nil
         streamTask = nil
         homeTask = nil
         syncObserverTask = nil
         syncTimeoutTask = nil
+        visitTask = nil
         if loadPhase == .loading && rows.isEmpty {
             awaitingSync = false
             loadPhase = .idle
@@ -470,6 +453,7 @@ extension GoatBotFullViewModel {
     public func syncWorkspaceContext(from snapshot: WorkspaceSnapshot?) {
         guard let snapshot else {
             if !homeWorkThreads.isEmpty { homeWorkThreads = [] }
+            if !homeWorkItems.isEmpty { homeWorkItems = [] }
             if !homeMachines.isEmpty { homeMachines = [] }
             if !workspaceActiveWork.isEmpty { workspaceActiveWork = [] }
             if !settledWorkspaceThreadIDs.isEmpty { settledWorkspaceThreadIDs = [] }
@@ -544,10 +528,31 @@ extension GoatBotFullViewModel {
             return true
         }
         workList.append(contentsOf: sameHost)
-        let cappedWork = Array(workList.prefix(5))
-        if homeWorkThreads != cappedWork {
-            homeWorkThreads = cappedWork
+        let childrenByParentID: [String: [ThreadSummary]] = Dictionary(grouping: nonArchived.filter {
+            $0.parentThreadID != nil || $0.launchOrigin?.threadID != nil
+        }) { thread in
+            HostScopedThreadID.rawThreadID(from: thread.parentThreadID ?? thread.launchOrigin?.threadID ?? "")
         }
+        let items: [GoatBotHomeWorkItem] = workList.map { thread in
+            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+            let children = (childrenByParentID[rawID] ?? []).filter { $0.id != thread.id }
+            let activity: [GoatBotHomeWorkItem.ActivityEntry] = children.map { child in
+                GoatBotHomeWorkItem.ActivityEntry(
+                    id: child.id,
+                    text: child.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? child.id : child.title,
+                    actorLabel: child.machineName.isEmpty ? "Bot" : child.machineName,
+                    at: child.updatedAt
+                )
+            }
+            return GoatBotHomeWorkItem(
+                thread: thread,
+                summary: thread.previewText,
+                isSnoozed: false,
+                childThreads: children,
+                activityEntries: activity
+            )
+        }
+        setHomeWorkItems(items)
     }
 
     // MARK: - Approvals

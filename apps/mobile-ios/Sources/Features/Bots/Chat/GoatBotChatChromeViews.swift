@@ -247,3 +247,69 @@ struct GoatBotBannerView: View {
         .padding(.horizontal, GoatBotFullMetrics.feedGutter)
     }
 }
+
+/// RN MobileBotChatSwitcher: chips for each open chat; long press closes any but the first.
+/// Uses `LazyHStack` inside `ScrollViewReader` so 64+ open chat tabs scroll smoothly without eager layout cost.
+struct GoatBotChatTabs: View {
+    @Environment(\.goatPalette) private var palette
+    let viewModel: GoatBotFullViewModel
+    let staticLayout: Bool
+
+    var body: some View {
+        Group {
+            if staticLayout {
+                HStack(spacing: 4) { chipItems }
+                    .padding(.horizontal, 12)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 4) { chipItems }
+                            .padding(.horizontal, 12)
+                    }
+                    .frame(height: GoatTokens.Layout.minTouchTarget)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onChange(of: viewModel.chatID) { _, selectedID in
+                        guard let selectedID else { return }
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(selectedID, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Chats")
+    }
+
+    @ViewBuilder
+    private var chipItems: some View {
+        ForEach(Array(viewModel.chats.enumerated()), id: \.element.id) { index, chat in
+            let selected = chat.id == viewModel.chatID
+            Button {
+                viewModel.selectChat(chat.id)
+            } label: {
+                Text(chat.title)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .frame(maxWidth: GoatBotFullMetrics.chatChipMaxWidth)
+                    .background {
+                        if selected {
+                            Capsule().fill(Color.clear).goatBotFloatingChrome(Capsule())
+                        }
+                    }
+            }
+            .id(chat.id)
+            .buttonStyle(.plain)
+            .simultaneousGesture(LongPressGesture().onEnded { _ in
+                if index > 0 { viewModel.requestCloseChat(chat.id) }
+            })
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
+            .accessibilityHint(index == 0 ? "" : "Long press to close this chat")
+        }
+    }
+}

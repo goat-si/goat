@@ -1,71 +1,6 @@
 import Foundation
 import Observation
 
-/// Navigation the GOAT Bot screens hand to their host (artifact viewer, thread, URL, bot Home, Settings › Channels).
-public struct GoatBotFullNavigation {
-    var fileOpener: @MainActor (GoatThreadRef) -> (@MainActor @Sendable (String, Int?) -> Void)? = { _ in nil }
-    public var openArtifact: @MainActor (GoatBotArtifactRef) -> Void
-    public var openThread: @MainActor (String) -> Void
-    public var openURL: @MainActor (URL) -> Void
-    public var openHome: @MainActor () -> Void
-    public var openChannels: @MainActor () -> Void
-    /// Whether Settings › Channels can open; the Home sheet's Channels action shows only then (P7T1a-05).
-    public var channelsAvailable: @MainActor () -> Bool
-    /// R16-15: closes Home and pushes Settings › Scheduled tasks over the chat, so Back returns to the bot
-    /// (GoatBotScreen.tsx:709-720,1042-1049).
-    public var openScheduledTasks: @MainActor () -> Void
-    /// Whether Settings › Scheduled tasks can open. A routine's Edit shows only then.
-    public var scheduledTasksAvailable: @MainActor () -> Bool
-    /// Opens Bot Settings (`SettingsGoatBot`) over the chat after dismissing Home.
-    public var openBotSettings: @MainActor () -> Void
-    public var botSettingsAvailable: @MainActor () -> Bool
-    /// Opens Memory (`SettingsMemory`) for this bot's machine over the chat after dismissing Home.
-    public var openMemory: @MainActor () -> Void
-    public var memoryAvailable: @MainActor () -> Bool
-    /// Opens Paired Hosts / Computers (`SettingsEnvironments`) over the chat after dismissing Home.
-    public var openMachines: @MainActor () -> Void
-    public var machinesAvailable: @MainActor () -> Bool
-    /// Opens Pair a computer (`SettingsEnvironmentNew`) over the chat after dismissing Home.
-    public var openPairMachine: @MainActor () -> Void
-    public var pairMachineAvailable: @MainActor () -> Bool
-
-    public init(
-        openArtifact: @escaping @MainActor (GoatBotArtifactRef) -> Void = { _ in },
-        openThread: @escaping @MainActor (String) -> Void = { _ in },
-        openURL: @escaping @MainActor (URL) -> Void = { _ in },
-        openHome: @escaping @MainActor () -> Void = {},
-        openChannels: @escaping @MainActor () -> Void = {},
-        channelsAvailable: @escaping @MainActor () -> Bool = { true },
-        openScheduledTasks: @escaping @MainActor () -> Void = {},
-        scheduledTasksAvailable: @escaping @MainActor () -> Bool = { false },
-        openBotSettings: @escaping @MainActor () -> Void = {},
-        botSettingsAvailable: @escaping @MainActor () -> Bool = { false },
-        openMemory: @escaping @MainActor () -> Void = {},
-        memoryAvailable: @escaping @MainActor () -> Bool = { false },
-        openMachines: @escaping @MainActor () -> Void = {},
-        machinesAvailable: @escaping @MainActor () -> Bool = { false },
-        openPairMachine: @escaping @MainActor () -> Void = {},
-        pairMachineAvailable: @escaping @MainActor () -> Bool = { false }
-    ) {
-        self.openArtifact = openArtifact
-        self.openThread = openThread
-        self.openURL = openURL
-        self.openHome = openHome
-        self.openChannels = openChannels
-        self.channelsAvailable = channelsAvailable
-        self.openScheduledTasks = openScheduledTasks
-        self.scheduledTasksAvailable = scheduledTasksAvailable
-        self.openBotSettings = openBotSettings
-        self.botSettingsAvailable = botSettingsAvailable
-        self.openMemory = openMemory
-        self.memoryAvailable = memoryAvailable
-        self.openMachines = openMachines
-        self.machinesAvailable = machinesAvailable
-        self.openPairMachine = openPairMachine
-        self.pairMachineAvailable = pairMachineAvailable
-    }
-}
-
 /// Owner of every GOAT Bot chat and bot Home state and guard. Views render it and call its intents.
 @Observable
 @MainActor
@@ -93,6 +28,8 @@ public final class GoatBotFullViewModel {
     public internal(set) var loadPhase: LoadPhase = .idle
     public internal(set) var rows: [GoatBotChatRow] = []
     public internal(set) var feedItems: [GoatBotFeedItem] = []
+    /// Full chat list items including the `"New"` unread divider item (RN `GoatBotChatItem`).
+    public internal(set) var chatListItems: [GoatBotChatListItem] = []
     /// Only replies containing cards need a segmented presentation during streaming.
     var cardReplies: [String: [GoatBotReplyPart]] = [:]
     /// Ordinary replies use the existing block cache once streaming finishes.
@@ -126,6 +63,36 @@ public final class GoatBotFullViewModel {
     public internal(set) var approvalsInFlight: Set<String> = []
     public internal(set) var closedApprovalIDs: Set<String> = []
     public internal(set) var approvalErrors: [String: String] = [:]
+
+    // MARK: Structured Questions (S1-03)
+
+    public internal(set) var questions: [GoatBotQuestionRequest] = []
+    public internal(set) var questionDrafts: [String: [String: ThreadUserInputDraftAnswer]] = [:]
+    public internal(set) var questionsInFlight: Set<String> = []
+    public internal(set) var closedQuestionIDs: Set<String> = []
+    public internal(set) var questionErrors: [String: String] = [:]
+    public internal(set) var composerFocusRequestRevision = 0
+
+    // MARK: Unread Divider, New-Below Pill & Visit Mark-Read (S1-02)
+
+    public internal(set) var unreadTracker = GoatBotUnreadTracker()
+    public internal(set) var newBelowTracker = GoatBotNewBelowTracker()
+
+    // MARK: Collapsible Steps & Bot Home Work Folding
+
+    public internal(set) var activityPlacement: GoatBotActivityPlacement = .empty
+    public internal(set) var activityMarksStore = GoatBotActivityMarksStore()
+    public internal(set) var homeWorkItems: [GoatBotHomeWorkItem] = []
+    public internal(set) var showAllFinishedWork = false
+    public internal(set) var showSnoozedWork = false
+    public internal(set) var expandedWorkThreadIDs: [String] = []
+    public internal(set) var expandedWorkActivityIDs: Set<String> = []
+
+    // MARK: Live Voice v2 (S1-04)
+
+    public internal(set) var liveVoicePresentation: GoatBotLiveVoicePresentation?
+    public var liveVoiceClient: (any GoatCoreLiveVoiceProviding)?
+    public var onPresentLiveVoice: (@MainActor (LiveVoiceV2Target) -> Void)?
 
     // MARK: Proactive briefing
 
@@ -190,12 +157,23 @@ public final class GoatBotFullViewModel {
     var heldUTF16: [String: Int] = [:]
     var rowIndexByID: [String: Int] = [:]
     var feedIndexByRowID: [String: Int] = [:]
+    var chatListIndexByRowID: [String: Int] = [:]
     var startTask: Task<Void, Never>? { didSet { taskBox.set("start", startTask) } }
     var loadTask: Task<Void, Never>? { didSet { taskBox.set("load", loadTask) } }
     var streamTask: Task<Void, Never>? { didSet { taskBox.set("stream", streamTask) } }
     var homeTask: Task<Void, Never>? { didSet { taskBox.set("home", homeTask) } }
     var syncObserverTask: Task<Void, Never>? { didSet { taskBox.set("syncObserver", syncObserverTask) } }
     var syncTimeoutTask: Task<Void, Never>? { didSet { taskBox.set("syncTimeout", syncTimeoutTask) } }
+    var visitTask: Task<Void, Never>? { didSet { taskBox.set("visit", visitTask) } }
+    var isScreenFocused = false
+    var isScreenReading = false
+    var serverLastVisitedAt: Date?
+    var serverReportedUnreadAtOpen = false
+    var lastPersistedVisitKey: String?
+    var isUnreadDividerCurrentlyVisible = false
+    var lastRenderedUnreadDividerRowID: String?
+    var lastRenderedUnreadCount = 0
+    var locallyResolvedQuestionIDs: Set<String> = []
     var awaitingSync = false
     var rosterSyncRetryInFlight = false
     var syncRetryTimeoutNanoseconds: UInt64 = 12_000_000_000
@@ -203,6 +181,7 @@ public final class GoatBotFullViewModel {
     var sentAttachmentsByKey: [String: [ComposerAttachmentItem]] = [:]
     var optimisticBaselineUserCountByKey: [String: Int] = [:]
     let attachmentStagingDirectory: URL
+    let localReadStore: GoatBotLocalReadStore
 
     deinit {
         taskBox.cancelAll()
@@ -219,9 +198,11 @@ public final class GoatBotFullViewModel {
         navigation: GoatBotFullNavigation = GoatBotFullNavigation(),
         now: @escaping @Sendable () -> Date = { Date() },
         attachmentStagingDirectory: URL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("goat-bot-attachments", isDirectory: true)
+            .appendingPathComponent("goat-bot-attachments", isDirectory: true),
+        localReadStore: GoatBotLocalReadStore = .shared
     ) {
         self.attachmentStagingDirectory = attachmentStagingDirectory
+        self.localReadStore = localReadStore
         self.service = service
         self.clock = clock
         self.navigation = navigation
@@ -351,60 +332,10 @@ public final class GoatBotFullViewModel {
         }
     }
 
-    func selectTargetBot(from listed: [GoatBotFullBot]) -> GoatBotFullBot? {
-        // A named bot never falls back to another one (GoatBotRouteScreen.tsx:266-274).
-        if let id = requestedBotID {
-            return listed.first { isRequested($0, id: id) }
-        }
-        if let machineID = requestedMachineID {
-            if let matched = listed.first(where: { $0.machineID == machineID && $0.isMain })
-                ?? listed.first(where: { $0.machineID == machineID }) {
-                return matched
-            }
-        }
-        return listed.first(where: \.isMain) ?? listed.first
-    }
-
-    func canonicalServiceBotID(for bot: GoatBotFullBot) -> String {
-        if HostScopedThreadID.parse(bot.id) != nil { return bot.id }
-        if service is ClientGoatBotFullService,
-           let machineID = bot.machineID?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !machineID.isEmpty {
-            return HostScopedThreadID.format(environmentID: machineID, threadID: bot.id)
-        }
-        return bot.id
-    }
-
-    private func matchesSeededBot(_ candidate: GoatBotFullBot, seededBotID: String, seededMachineID: String?) -> Bool {
-        if candidate.id == seededBotID { return true }
-        let candidateRaw = HostScopedThreadID.rawThreadID(from: candidate.id)
-        let seededRaw = HostScopedThreadID.rawThreadID(from: seededBotID)
-        guard candidateRaw == seededRaw else { return false }
-        let candidateEnv = HostScopedThreadID.parse(candidate.id)?.environmentID ?? candidate.machineID
-        let seededEnv = HostScopedThreadID.parse(seededBotID)?.environmentID ?? seededMachineID
-        return candidateEnv == seededEnv
-    }
-
     /// Opens a bot's main chat and its Home (the roster's entry point).
     public func open(botID: String) {
         guard let target = bots.first(where: { $0.id == botID }) else { return }
         open(bot: target)
-    }
-
-    /// The named bot on the named machine; a bot whose machine is unknown never stands in for a named machine.
-    func isRequested(_ candidate: GoatBotFullBot, id: String) -> Bool {
-        if let reqScoped = HostScopedThreadID.parse(id) {
-            if let machine = requestedMachineID, reqScoped.environmentID != machine { return false }
-            if candidate.id == id { return true }
-            let candidateEnv = HostScopedThreadID.parse(candidate.id)?.environmentID ?? candidate.machineID
-            return candidateEnv == reqScoped.environmentID
-                && HostScopedThreadID.rawThreadID(from: candidate.id) == reqScoped.threadID
-        }
-        guard requestedMachineID == nil || candidate.machineID == requestedMachineID else { return false }
-        if candidate.id == id { return true }
-        guard let machine = requestedMachineID,
-              let scoped = HostScopedThreadID.parse(candidate.id), scoped.environmentID == machine else { return false }
-        return scoped.threadID == id
     }
 
     /// Opens this bot (two machines can list the same id; the roster's machine picks between them).
@@ -427,6 +358,10 @@ public final class GoatBotFullViewModel {
         expandedRoutineIDs = []
         routinesShowAll = false
         routineEdit = GoatBotRoutineEditState()
+        showAllFinishedWork = false
+        showSnoozedWork = false
+        expandedWorkThreadIDs = []
+        expandedWorkActivityIDs = []
         switchChat(to: target.chats.first?.id, clearRows: true)
         if !deferHomeLoad {
             reloadHome()
@@ -458,6 +393,15 @@ public final class GoatBotFullViewModel {
         approvalsInFlight = []
         closedApprovalIDs = []
         approvalErrors = [:]
+        questions = []
+        questionDrafts = [:]
+        questionsInFlight = []
+        closedQuestionIDs = []
+        questionErrors = [:]
+        locallyResolvedQuestionIDs = []
+        activityPlacement = .empty
+        liveVoicePresentation = nil
+        resetUnreadStateForChatSwitch()
         liveStatus = nil
         turnRunning = false
         stopPending = false
@@ -533,6 +477,10 @@ public final class GoatBotFullViewModel {
             guard captured == generation, !Task.isCancelled else { return }
             apply(snapshot: snapshot)
             loadPhase = .loaded
+            syncUnreadStateAfterRowChange(
+                snapshotLastVisitedAt: snapshot.lastVisitedAt,
+                snapshotHasUnread: snapshot.hasUnreadAtOpen
+            )
             subscribe(generation: captured)
         } catch {
             guard captured == generation, !(error is CancellationError), !Task.isCancelled else { return }
@@ -582,12 +530,22 @@ public final class GoatBotFullViewModel {
         if closedApprovalIDs != nextClosed { closedApprovalIDs = nextClosed }
         let nextErrors = approvalErrors.filter { id, _ in snapshot.approvals.contains { $0.requestID == id } }
         if approvalErrors != nextErrors { approvalErrors = nextErrors }
+        applyQuestions(snapshot.questions)
+        if activityPlacement != snapshot.activityPlacement {
+            activityPlacement = snapshot.activityPlacement
+        }
         if liveStatus != snapshot.liveStatus { liveStatus = snapshot.liveStatus }
         if turnRunning != snapshot.turnRunning { turnRunning = snapshot.turnRunning }
         if !snapshot.turnRunning, stopPending { stopPending = false }
         if snapshotActiveWork != snapshot.activeWork { snapshotActiveWork = snapshot.activeWork }
         let nextBriefing = (bot?.isMain == true && chatID == chats.first?.id) ? snapshot.briefing : nil
         if briefing != nextBriefing { briefing = nextBriefing }
+        if loadPhase == .loaded {
+            syncUnreadStateAfterRowChange(
+                snapshotLastVisitedAt: snapshot.lastVisitedAt,
+                snapshotHasUnread: snapshot.hasUnreadAtOpen
+            )
+        }
     }
 }
 

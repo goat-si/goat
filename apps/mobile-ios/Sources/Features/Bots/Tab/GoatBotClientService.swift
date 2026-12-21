@@ -13,6 +13,9 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotResetSession(botID: String, chatID: String) async throws
     func goatBotResetMemory(botID: String) async throws
     func goatBotRespondToApproval(botID: String, chatID: String, requestID: String, decision: GoatBotApprovalDecision) async throws
+    func goatBotAnswerQuestion(botID: String, chatID: String, requestID: String, answers: [String: ThreadUserInputAnswer]) async throws
+    func goatBotDismissQuestion(botID: String, chatID: String, requestID: String) async throws
+    func goatBotMarkRead(botID: String, chatID: String, visitedAt: Date?) async throws
     func goatBotOpenChat(botID: String) async throws -> GoatBotChat
     func goatBotCloseChat(botID: String, chatID: String) async throws
     func goatBotDismissBriefing(botID: String, briefingID: String) async throws
@@ -48,6 +51,13 @@ public extension GoatBotClientCalls {
     func goatBotRespondToApproval(botID: String, chatID: String, requestID: String, decision: GoatBotApprovalDecision) async throws {
         throw unattached("respondToApproval")
     }
+    func goatBotAnswerQuestion(botID: String, chatID: String, requestID: String, answers: [String: ThreadUserInputAnswer]) async throws {
+        throw unattached("answerQuestion")
+    }
+    func goatBotDismissQuestion(botID: String, chatID: String, requestID: String) async throws {
+        throw unattached("dismissQuestion")
+    }
+    func goatBotMarkRead(botID: String, chatID: String, visitedAt: Date?) async throws {}
     func goatBotOpenChat(botID: String) async throws -> GoatBotChat { throw unattached("openChat") }
     func goatBotCloseChat(botID: String, chatID: String) async throws { throw unattached("closeChat") }
     func goatBotDismissBriefing(botID: String, briefingID: String) async throws { throw unattached("dismissBriefing") }
@@ -105,6 +115,15 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     public func resetBotMemory(botID: String) async throws { try await calls.goatBotResetMemory(botID: botID) }
     public func respondToApproval(botID: String, chatID: String, requestID: String, decision: GoatBotApprovalDecision) async throws {
         try await calls.goatBotRespondToApproval(botID: botID, chatID: chatID, requestID: requestID, decision: decision)
+    }
+    public func answerQuestion(botID: String, chatID: String, requestID: String, answers: [String: ThreadUserInputAnswer]) async throws {
+        try await calls.goatBotAnswerQuestion(botID: botID, chatID: chatID, requestID: requestID, answers: answers)
+    }
+    public func dismissQuestion(botID: String, chatID: String, requestID: String) async throws {
+        try await calls.goatBotDismissQuestion(botID: botID, chatID: chatID, requestID: requestID)
+    }
+    public func markChatRead(botID: String, chatID: String, visitedAt: Date?) async throws {
+        try await calls.goatBotMarkRead(botID: botID, chatID: chatID, visitedAt: visitedAt)
     }
     public func openChat(botID: String) async throws -> GoatBotChat { try await calls.goatBotOpenChat(botID: botID) }
     public func closeChat(botID: String, chatID: String) async throws { try await calls.goatBotCloseChat(botID: botID, chatID: chatID) }

@@ -60,6 +60,13 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         consecutiveUnsettledAnchors = 0
     }
 
+    /// Releases bottom-following before a programmatic jump up (such as tapping the `"N new messages"`
+    /// unread pill) so `handleGeometryChange` does not immediately pull the user back to the bottom (`R2 P1-1`).
+    mutating func releaseBottomFollowForJump() {
+        isFollowingBottom = false
+        consecutiveUnsettledAnchors = 0
+    }
+
     mutating func handleScrollPhase(interacting: Bool, decelerating: Bool) {
         userScrolling = interacting || decelerating
         if interacting {
@@ -111,6 +118,9 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
 final class GoatBotFeedScrollTracker {
     var anchor = GoatBotFeedAnchorState()
     var lastScrollWorkItem: Task<Void, Never>?
+    var viewportHeight: CGFloat = 0
+    var contentFits: Bool = true
+    var lastDividerFrame: CGRect?
 
     func cancelPendingScroll() {
         lastScrollWorkItem?.cancel()
