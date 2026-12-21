@@ -32,25 +32,14 @@ public struct ThreadFeedTurnThreadTarget: Identifiable, Sendable, Equatable, Has
     }
 
     public init(
-        threadID: String,
-        title: String? = nil,
-        via: Via = .launch,
-        machineNodeID: String? = nil,
-        machineName: String? = nil,
-        modelLabel: String? = nil,
-        placed: Bool = false,
-        pendingSourceItemID: String? = nil,
-        pendingSourceRunID: String? = nil
+        threadID: String, title: String? = nil, via: Via = .launch, machineNodeID: String? = nil,
+        machineName: String? = nil, modelLabel: String? = nil, placed: Bool = false,
+        pendingSourceItemID: String? = nil, pendingSourceRunID: String? = nil
     ) {
-        self.threadID = threadID
-        self.title = title
-        self.via = via
-        self.machineNodeID = machineNodeID
-        self.machineName = machineName
-        self.modelLabel = modelLabel
-        self.placed = placed
-        self.pendingSourceItemID = pendingSourceItemID
-        self.pendingSourceRunID = pendingSourceRunID
+        self.threadID = threadID; self.title = title; self.via = via
+        self.machineNodeID = machineNodeID; self.machineName = machineName
+        self.modelLabel = modelLabel; self.placed = placed
+        self.pendingSourceItemID = pendingSourceItemID; self.pendingSourceRunID = pendingSourceRunID
     }
 }
 
@@ -59,11 +48,14 @@ public struct ThreadFeedTurnThreadTarget: Identifiable, Sendable, Equatable, Has
 public enum TurnThreadCardsProjector {
     private static let launchToolSuffixes: Set<String> = [
         "thread.launch", "thread_launch", "goat_thread_launch",
-        "create_threads", "goat_ssh_thread_launch",
+        "create_threads", "goat_ssh_thread_launch", "ssh_thread_launch",
         "task.create", "task_create", "delegate_task",
     ]
     private static let sendToolSuffixes: Set<String> = [
         "thread.send", "thread_send", "goat_thread_send",
+    ]
+    private static let serverAliases: Set<String> = [
+        "goat", "goatdirect", "goat-direct", "goat_direct", "t3-code", "t3_code", "t3code",
     ]
 
     /// Extracts thread targets from a completed `dynamic_tool` item (`thread.launch`, `task.create`, `thread.send`, etc.).
@@ -103,10 +95,20 @@ public enum TurnThreadCardsProjector {
                 threadIDs.append(tid)
             }
         }
-        if threadIDs.isEmpty,
-           let metaTID = nonEmptyString(outputMeta?["threadId"])
-            ?? nonEmptyString((outputMeta?["thread"] as? [String: Any])?["threadId"]) {
-            threadIDs.append(metaTID)
+        if threadIDs.isEmpty {
+            if let metaThreads = outputMeta?["threads"] as? [Any] {
+                for entry in metaThreads {
+                    let tid = (entry as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        ?? nonEmptyString((entry as? [String: Any])?["threadId"])
+                        ?? nonEmptyString(((entry as? [String: Any])?["thread"] as? [String: Any])?["threadId"])
+                    if let tid, !tid.isEmpty, !threadIDs.contains(tid) { threadIDs.append(tid) }
+                }
+            }
+            if threadIDs.isEmpty,
+               let metaTID = nonEmptyString(outputMeta?["threadId"])
+                ?? nonEmptyString((outputMeta?["thread"] as? [String: Any])?["threadId"]) {
+                threadIDs.append(metaTID)
+            }
         }
         guard !threadIDs.isEmpty else { return [] }
 
@@ -181,6 +183,9 @@ public enum TurnThreadCardsProjector {
             ?? (unwrapped["item"] as? [String: Any])
             ?? unwrapped
         let bodyObj = (itemObj["body"] as? [String: Any]) ?? itemObj
+        if (bodyObj["outputOmitted"] as? Bool) == true || (bodyObj["output_omitted"] as? Bool) == true {
+            return nil
+        }
         let parsedResult = unwrapToolResult(bodyObj["output"] ?? itemObj["output"])
         var records: [[String: Any]] = []
         if let dict = parsedResult as? [String: Any] {
@@ -199,8 +204,11 @@ public enum TurnThreadCardsProjector {
         }
         let nodeID = nonEmptyString(matched["peerNodeId"])
             ?? nonEmptyString((matched["machine"] as? [String: Any])?["nodeId"])
-        let host = nonEmptyString(matched["host"])
-            ?? nonEmptyString((matched["machine"] as? [String: Any])?["name"])
+        // RN `turnThreadTargets.ts:102, 196-204`: a local launch's result names this machine in `host`, so only
+        // record `host` when the call is a `send` or carries a remote `peerNodeId`.
+        let host: String? = (target.via == .send || nodeID != nil)
+            ? (nonEmptyString(matched["host"]) ?? nonEmptyString((matched["machine"] as? [String: Any])?["name"]))
+            : nil
         let resolvedTitle = target.title ?? nonEmptyString(matched["title"])
         return ThreadFeedTurnThreadTarget(
             threadID: target.threadID,
@@ -293,18 +301,41 @@ public enum TurnThreadCardsProjector {
     }
 
     private static func canonicalToolName(_ rawName: String, input: Any?) -> String {
-        let lower = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower.hasSuffix("goat_call") || lower == "goat.call" {
-            if let rawDict = input as? [String: Any] {
-                if let path = nonEmptyString(rawDict["path"])?.lowercased() { return path }
-                if let argsDict = rawDict["arguments"] as? [String: Any],
-                   let path = nonEmptyString(argsDict["path"])?.lowercased() { return path }
+        var name = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for mcpPrefix in ["mcp__", "mcp_", "mcp-"] where name.hasPrefix(mcpPrefix) {
+            name = String(name.dropFirst(mcpPrefix.count))
+        }
+        for sep in ["__", ":", "/", " · ", " "] {
+            if let range = name.range(of: sep) {
+                let server = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                if serverAliases.contains(server) {
+                    name = String(name[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    break
+                }
             }
         }
-        for prefix in ["mcp__goat__goat_", "mcp__goat__", "mcp_goat_goat_", "mcp_goat_", "goat__"] {
-            if lower.hasPrefix(prefix) { return String(lower.dropFirst(prefix.count)) }
+        for alias in serverAliases {
+            for sep in ["_", "-", "."] where name.hasPrefix("\(alias)\(sep)") {
+                let rest = String(name.dropFirst(alias.count + 1))
+                if rest == "call" || rest == "goat_call" || launchToolSuffixes.contains(rest) || sendToolSuffixes.contains(rest)
+                    || launchToolSuffixes.contains("goat_\(rest)") || sendToolSuffixes.contains("goat_\(rest)") {
+                    name = rest
+                    break
+                }
+            }
         }
-        return lower
+        if name == "call" || name == "goat_call" || name == "goat.call" {
+            if let rawDict = input as? [String: Any] {
+                if let path = nonEmptyString(rawDict["path"])?.lowercased() ?? nonEmptyString(rawDict["tool"])?.lowercased() {
+                    return path
+                }
+                if let argsDict = rawDict["arguments"] as? [String: Any],
+                   let path = nonEmptyString(argsDict["path"])?.lowercased() ?? nonEmptyString(argsDict["tool"])?.lowercased() {
+                    return path
+                }
+            }
+        }
+        return name
     }
 
     private static func unwrapCallInput(_ raw: Any?) -> [String: Any]? {
@@ -360,16 +391,12 @@ public struct TurnThreadCardsView: View {
     @State private var showAll = false
 
     public init(
-        targets: [ThreadFeedTurnThreadTarget],
-        currentThreadID: String? = nil,
-        currentEnvironmentID: String? = nil,
+        targets: [ThreadFeedTurnThreadTarget], currentThreadID: String? = nil, currentEnvironmentID: String? = nil,
         onOpenThread: ((String) -> Void)? = nil,
         resolveKeptOutput: (@Sendable (_ itemID: String, _ runID: String?) async -> String?)? = nil
     ) {
-        self.targets = targets
-        self.currentThreadID = currentThreadID
-        self.currentEnvironmentID = currentEnvironmentID
-        self.onOpenThread = onOpenThread
+        self.targets = targets; self.currentThreadID = currentThreadID
+        self.currentEnvironmentID = currentEnvironmentID; self.onOpenThread = onOpenThread
         self.resolveKeptOutput = resolveKeptOutput
     }
 
@@ -555,30 +582,18 @@ public final class ThreadWorkItemDetailCache {
         states[key]
     }
 
-    public func clear() {
-        states.removeAll()
-        order.removeAll()
-        inFlight.removeAll()
-    }
+    public func clear() { states.removeAll(); order.removeAll(); inFlight.removeAll() }
 
     @discardableResult
     public func load(
-        key: String,
-        activity: ThreadFeedActivity,
-        forceRetry: Bool = false,
+        key: String, activity: ThreadFeedActivity, forceRetry: Bool = false,
         fetcher: @escaping @Sendable (_ itemID: String, _ runID: String?) async throws -> String
     ) async -> ThreadWorkItemDetailFetchState {
         if !forceRetry, let existing = states[key] {
-            switch existing {
-            case .loaded, .loading, .empty:
-                return existing
-            case .failed:
-                break
-            }
+            switch existing { case .loaded, .loading, .empty: return existing; case .failed: break }
         }
         guard !inFlight.contains(key) else { return states[key] ?? .loading }
-        inFlight.insert(key)
-        store(.loading, forKey: key)
+        inFlight.insert(key); store(.loading, forKey: key)
         do {
             let raw = try await fetcher(activity.id, activity.runID)
             inFlight.remove(key)
@@ -587,10 +602,8 @@ public final class ThreadWorkItemDetailCache {
                 return .empty(message: "Cancelled.")
             }
             let next: ThreadWorkItemDetailFetchState = ThreadWorkItemDetailParser.parse(rawJSON: raw, activity: activity)
-                .map { .loaded($0) }
-                ?? .empty(message: "Output is no longer available.")
-            store(next, forKey: key)
-            return next
+                .map { .loaded($0) } ?? .empty(message: "Output is no longer available.")
+            store(next, forKey: key); return next
         } catch {
             inFlight.remove(key)
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
@@ -598,11 +611,8 @@ public final class ThreadWorkItemDetailCache {
                 return .empty(message: "Cancelled.")
             }
             let reason = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            let failedState: ThreadWorkItemDetailFetchState = .failed(
-                message: reason.isEmpty ? "Couldn't load output." : "Couldn't load output: \(reason)"
-            )
-            store(failedState, forKey: key)
-            return failedState
+            let failedState: ThreadWorkItemDetailFetchState = .failed(message: reason.isEmpty ? "Couldn't load output." : "Couldn't load output: \(reason)")
+            store(failedState, forKey: key); return failedState
         }
     }
 

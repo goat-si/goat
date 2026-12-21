@@ -573,6 +573,146 @@ final class Build19OmittedOutputsTurnCardsTests: XCTestCase {
         )
     }
 
+    // MARK: - C-Gate R1 Regressions (P0-1, P0-2, P0-3, P1-1)
+
+    func testCGateR1_P01_PlainGoatScreenRunCodeCallIsNotMisclassifiedAsScreenCell() throws {
+        let pageJSON = #"""
+        {
+          "type": "page",
+          "threadId": "thr-1",
+          "lines": [
+            {
+              "seq": 1,
+              "type": "item.completed",
+              "runId": "run-1",
+              "item": {
+                "type": "dynamic_tool",
+                "id": "dt-screen-code",
+                "toolName": "goat_screen_run",
+                "input": { "code": "phone.open()" },
+                "output": "screenshot failed",
+                "exitCode": 2
+              }
+            }
+          ]
+        }
+        """#
+        let feed = try XCTUnwrap(projectFeed(pageJSON))
+        let act = try XCTUnwrap(activity(in: feed, id: "dt-screen-code"))
+        XCTAssertNil(act.screenCell, "Plain JS-code goat_screen_run without structured screen-cell fields must stay a normal dynamic_tool")
+        XCTAssertEqual(act.action, .other)
+        XCTAssertEqual(act.detail, "screenshot failed")
+        XCTAssertEqual(act.exitCode, 2)
+    }
+
+    func testCGateR1_P02_DetailParserPreservesZeroOneIntegersBooleansAndEmptyStrings() throws {
+        let rawJSON = #"""
+        {
+          "turnItem": {
+            "body": {
+              "type": "dynamic_tool",
+              "input": {
+                "offset": 0,
+                "limit": 1,
+                "dryRun": false,
+                "verbose": true,
+                "prefix": ""
+              },
+              "output": 0
+            }
+          }
+        }
+        """#
+        let activity = ThreadFeedActivity(
+            id: "dt-nums", createdAt: Date(), runID: "run-1",
+            kind: .dynamicTool, lifecycle: .completed, outputOmitted: true
+        )
+        let parsed = try XCTUnwrap(ThreadWorkItemDetailParser.parse(rawJSON: rawJSON, activity: activity))
+        XCTAssertEqual(parsed.callText, "dryRun false\nlimit 1\noffset 0\nprefix \"\"\nverbose true")
+        XCTAssertEqual(parsed.outputText, "0")
+    }
+
+    func testCGateR1_P03_ScreenCellSanitizerBlocksSecretsMetacopyTruncatedJSONStackFramesAndUnsafeURLs() {
+        XCTAssertTrue(ThreadScreenCellSanitizer.hasSecretValue("sk-proj1234567890"))
+        XCTAssertTrue(ThreadScreenCellSanitizer.hasSecretValue("ghp_1234567890abcdef"))
+        XCTAssertTrue(ThreadScreenCellSanitizer.hasSecretValue("xoxb-123456789012"))
+        XCTAssertTrue(ThreadScreenCellSanitizer.hasSecretValue("AKIAIOSFODNN7EXAMPLE"))
+        XCTAssertTrue(ThreadScreenCellSanitizer.hasSecretValue("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0"))
+        XCTAssertTrue(ThreadScreenCellSanitizer.hasSecretValue("passwd = mysecret"))
+        XCTAssertTrue(ThreadScreenCellSanitizer.hasSecretValue("api-key : abc123"))
+        XCTAssertTrue(ThreadScreenCellSanitizer.hasSecretValue("typed_text=hunter2"))
+
+        XCTAssertNil(ThreadScreenCellSanitizer.sanitizeText("tool_call failed", maxLen: 120))
+        XCTAssertNil(ThreadScreenCellSanitizer.sanitizeText("{\"error\":\"truncated without closing brace", maxLen: 120))
+        XCTAssertEqual(
+            ThreadScreenCellSanitizer.sanitizeText("Element detached at clickButton (page.js:42:9)", maxLen: 120, stripStackFrame: true),
+            "Element detached"
+        )
+
+        XCTAssertNil(ThreadScreenCellSanitizer.extractSafeHostname("file:///etc/passwd"))
+        XCTAssertNil(ThreadScreenCellSanitizer.extractSafeHostname("https://user:pass@example.com/path"))
+        XCTAssertEqual(ThreadScreenCellSanitizer.extractSafeHostname("https://docs.goat.si/guide"), "docs.goat.si")
+    }
+
+    func testCGateR1_P11_TurnThreadCardsSupportAliasesOmittedBatchesAndLocalLaunchHostGuard() throws {
+        let pageJSON = #"""
+        {
+          "type": "page",
+          "threadId": "thr-1",
+          "lines": [
+            {
+              "seq": 1,
+              "type": "item.completed",
+              "runId": "run-alias",
+              "item": {
+                "type": "dynamic_tool",
+                "id": "dt-batch",
+                "toolName": "t3-code:create_threads",
+                "status": "completed",
+                "input": {},
+                "outputOmitted": true,
+                "outputMeta": {
+                  "threads": [
+                    { "threadId": "batch-1" },
+                    { "threadId": "batch-2" }
+                  ]
+                }
+              }
+            },
+            {
+              "seq": 2,
+              "type": "item.completed",
+              "runId": "run-alias",
+              "item": {
+                "type": "dynamic_tool",
+                "id": "dt-local-launch",
+                "toolName": "goat-direct_goat_call",
+                "status": "completed",
+                "input": { "tool": "thread.launch", "args": { "title": "Local Helper" } },
+                "outputOmitted": true,
+                "outputMeta": { "threadId": "local-child-1" }
+              }
+            }
+          ]
+        }
+        """#
+        let feed = try XCTUnwrap(projectFeed(pageJSON))
+        let targets = TurnThreadCardsProjector.targets(in: feed.entries, forRunID: "run-alias")
+        XCTAssertEqual(targets.map(\.threadID), ["batch-1", "batch-2", "local-child-1"])
+
+        // Local launch result naming this machine in `host` without `peerNodeId` must NOT set machineName.
+        let localTarget = try XCTUnwrap(targets.first(where: { $0.threadID == "local-child-1" }))
+        let localKept = #"{"turnItem":{"body":{"type":"dynamic_tool","output":{"status":"ok","value":{"threadId":"local-child-1","host":"juns-macbook-pro"}}}}}"#
+        let resolvedLocal = try XCTUnwrap(TurnThreadCardsProjector.resolvePendingTarget(localTarget, fromRawJSON: localKept))
+        XCTAssertNil(resolvedLocal.machineNodeID)
+        XCTAssertNil(resolvedLocal.machineName, "Local launch without peerNodeId must not label this machine as a remote host")
+        XCTAssertTrue(resolvedLocal.placed)
+
+        // Kept payload that still has outputOmitted: true must fail closed (nil).
+        let stillOmitted = #"{"turnItem":{"body":{"type":"dynamic_tool","outputOmitted":true,"output":{"threadId":"local-child-1"}}}}"#
+        XCTAssertNil(TurnThreadCardsProjector.resolvePendingTarget(localTarget, fromRawJSON: stillOmitted))
+    }
+
     // MARK: - Helpers
 
     private func projectFeed(_ pageJSON: String) -> ThreadFeedSource? {
