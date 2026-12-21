@@ -395,20 +395,20 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
         bridge.rpcResponder = { method, paramsJSON in
             let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
             switch method {
-            case "notes_list":
+            case "notes.list":
                 let items = server.lock.withLock { Array(server.docs.values) }
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "notes": items,
                     "folders": ["work"],
                     "truncated": false,
                 ]), nil)
-            case "notes_read":
+            case "notes.read":
                 let path = params["path"] as? String ?? ""
                 if let doc = server.lock.withLock({ server.docs[path] }) {
                     return (true, LiveGoatCoreClientProjections.encodeJSON(doc), nil)
                 }
                 return (false, nil, "Note not found")
-            case "notes_write":
+            case "notes.write":
                 let path = params["path"] as? String ?? ""
                 let body = params["body"] as? String ?? ""
                 let status = params["status"] as? String ?? "idea"
@@ -442,7 +442,7 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
                     server.docs[path] = saved
                     return (true, LiveGoatCoreClientProjections.encodeJSON(saved), nil)
                 }
-            case "notes_delete":
+            case "notes.delete":
                 let path = params["path"] as? String ?? ""
                 let baseRev = params["baseRevision"] as? String ?? ""
                 if baseRev.isEmpty {
@@ -453,7 +453,7 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
                     server.deletedPaths.append(path)
                 }
                 return (true, LiveGoatCoreClientProjections.encodeJSON(["path": path]), nil)
-            case "notes_start_work":
+            case "notes.startWork":
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "_tag": "NoteError",
                     "reason": "launch_ambiguous",
@@ -536,11 +536,11 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
         }
         XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "start_thread" }))
 
-        // 6. P0-1: Verify ZERO emitted RPC methods collide with `wire_map.rs` Bot Notes aliases.
-        let aliasedBotNotesMethods = Set(["notes.list", "notes.write", "notes.update", "notes.create"])
+        // 6. Build 19 canonical Notes RPCs use dot-separated `notes.*` names (`notes.list/read/write/delete/startWork`).
+        let legacyUnderscoreNotesMethods = Set(["notes_list", "notes_read", "notes_write", "notes_delete", "notes_start_work"])
         XCTAssertTrue(
-            bridge.recordedRPCs.allSatisfy { !aliasedBotNotesMethods.contains($0.method) },
-            "Standalone Notes RPCs must never use wire_map.rs Bot Notes alias names"
+            bridge.recordedRPCs.allSatisfy { !legacyUnderscoreNotesMethods.contains($0.method) },
+            "Standalone Notes RPCs must use canonical dot-separated notes.* methods"
         )
 
         // 7. P2-2: PreviewGoatCoreClient.writeNote with baseRevision == nil refuses existing paths with `.conflict`.

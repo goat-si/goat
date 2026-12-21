@@ -74,77 +74,34 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             ?? frames.threadList.lifecycleRecord(forScopedID: threadID),
            let remoteNode = rec.remoteMachineNodeID
         {
-<<<<<<< HEAD
             let fallbackPeerLabel = frames.catalog.fleetPeer(nodeID: remoteNode, connectedTransports: connectedSet)?.label
             let name = Self.sanitizedReadPageMachineName(rec.remoteMachineName ?? fallbackPeerLabel ?? remoteNode, fallback: remoteNode)
-||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
-            let name = Self.sanitizedReadPageMachineName(rec.remoteMachineName ?? remoteNode, fallback: remoteNode)
-=======
-            let name = Self.sanitizedReadPageMachineName(rec.remoteMachineName ?? remoteNode, fallback: remoteNode)
             let canonicalOwner = frames.catalog.transportEnvironmentID(forLocalNodeID: remoteNode) ?? remoteNode
->>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
             return ReadPageTarget(
                 transportEnvironmentID: rec.transportEnvironmentID,
                 logicalEnvironmentID: remoteNode,
                 wireThreadID: rec.rawThreadID,
-<<<<<<< HEAD
-                cacheScopedID: HostScopedThreadID.format(environmentID: remoteNode, threadID: rec.rawThreadID),
+                cacheScopedID: HostScopedThreadID.format(environmentID: canonicalOwner, threadID: rec.rawThreadID),
                 remoteMachineNodeID: remoteNode,
                 remoteMachineName: name,
-||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
-                cacheScopedID: scoped,
-=======
-                cacheScopedID: HostScopedThreadID.format(environmentID: canonicalOwner, threadID: rec.rawThreadID),
->>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
                 remoteMachineWire: ["nodeId": remoteNode, "name": name]
             )
         }
 
-<<<<<<< HEAD
         let (isDirectlyPaired, isDirectlyConnected) = lock.withLock {
             (pairedMachines[envID] != nil, socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID))
-||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
-        if let remote = Self.parseRemoteThreadPrefix(rawThreadID) {
-            let knownName = lock.withLock {
-                pairedMachines.values.first(where: { $0.nodeID == remote.nodeID })?.displayName
-            } ?? frames.catalog.fleetPeer(nodeID: remote.nodeID)?.label
-            let name = Self.sanitizedReadPageMachineName(knownName ?? remote.nodeID, fallback: remote.nodeID)
-            return ReadPageTarget(
-                transportEnvironmentID: envID,
-                wireThreadID: remote.rawThreadID,
-                cacheScopedID: scoped,
-                remoteMachineWire: ["nodeId": remote.nodeID, "name": name]
-            )
-=======
-        if let remote = Self.parseRemoteThreadPrefix(rawThreadID) {
-            let knownName = lock.withLock {
-                pairedMachines.values.first(where: { $0.nodeID == remote.nodeID })?.displayName
-            } ?? frames.catalog.fleetPeer(nodeID: remote.nodeID)?.label
-            let name = Self.sanitizedReadPageMachineName(knownName ?? remote.nodeID, fallback: remote.nodeID)
-            let canonicalOwner = frames.catalog.transportEnvironmentID(forLocalNodeID: remote.nodeID) ?? remote.nodeID
-            return ReadPageTarget(
-                transportEnvironmentID: envID,
-                wireThreadID: remote.rawThreadID,
-                cacheScopedID: HostScopedThreadID.format(environmentID: canonicalOwner, threadID: remote.rawThreadID),
-                remoteMachineWire: ["nodeId": remote.nodeID, "name": name]
-            )
->>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
         }
         if let peer = frames.catalog.fleetPeer(nodeID: envID, connectedTransports: connectedSet),
            !isDirectlyPaired || (!isDirectlyConnected && peer.transportEnvironmentID != envID && connectedSet.contains(peer.transportEnvironmentID) && peer.isEnabled && peer.isOnline) {
             let name = Self.sanitizedReadPageMachineName(peer.label, fallback: peer.nodeID)
+            let canonicalOwner = frames.catalog.transportEnvironmentID(forLocalNodeID: peer.nodeID) ?? peer.nodeID
             return ReadPageTarget(
                 transportEnvironmentID: peer.transportEnvironmentID,
                 logicalEnvironmentID: peer.nodeID,
                 wireThreadID: rawThreadID,
-                cacheScopedID: HostScopedThreadID.format(environmentID: peer.nodeID, threadID: rawThreadID),
-<<<<<<< HEAD
+                cacheScopedID: HostScopedThreadID.format(environmentID: canonicalOwner, threadID: rawThreadID),
                 remoteMachineNodeID: peer.nodeID,
                 remoteMachineName: name,
-||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
-                cacheScopedID: scoped,
-=======
->>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
                 remoteMachineWire: ["nodeId": peer.nodeID, "name": name]
             )
         }
@@ -153,15 +110,9 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             transportEnvironmentID: envID,
             logicalEnvironmentID: envID,
             wireThreadID: rawThreadID,
-<<<<<<< HEAD
-            cacheScopedID: scoped,
+            cacheScopedID: HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID),
             remoteMachineNodeID: nil,
             remoteMachineName: nil,
-||||||| parent of bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
-            cacheScopedID: scoped,
-=======
-            cacheScopedID: HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID),
->>>>>>> bca389bfcfb (fix(mobile-ios): address all 12 C-Gate R1 findings for model switch & resend card)
             remoteMachineWire: nil
         )
     }

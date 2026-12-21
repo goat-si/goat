@@ -44,7 +44,6 @@ var coreExcludes: [String] = [
     "README.md",
     "Resources/Assets.xcassets",
     "Sources/AppEntry",
-    "Sources/Resources/Localizable.xcstrings",
     "SupportingFiles",
     "Tests",
     "project.yml",

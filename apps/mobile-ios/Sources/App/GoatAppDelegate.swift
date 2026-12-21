@@ -517,6 +517,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         GoatAppBootstrap.configureSharedURLCache()
         _ = bootstrap.crashCaptureManager.start()
+        LiveStreamDiagnosticsStore.install()
         let inBackground = application.applicationState == .background
         ForegroundPresenceStore.shared.setAppLifecycle(
             active: application.applicationState == .active,

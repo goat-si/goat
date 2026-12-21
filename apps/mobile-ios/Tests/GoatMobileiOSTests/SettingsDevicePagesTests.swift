@@ -494,7 +494,7 @@ struct SettingsDevicePagesTests {
         #expect(model.crashCopyTitle == "Copy crash report")
         #expect(model.showsThreadStreams == false)
         #expect(model.showsStreamCopy == false)
-        #expect(model.footer == "Paste the report into a GitHub issue. It contains the app version, the JavaScript error message, and the component stack. Error messages can quote values from the app, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it.")
+        #expect(model.footer == "Paste the report into a GitHub issue. It contains the app version, redacted crash summary, and native stack trace. Crash summaries can quote app context, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it.")
     }
 
     @Test func crashLogLoadingDisablesCopy() {
@@ -514,7 +514,7 @@ struct SettingsDevicePagesTests {
             streams: nil, copier: MemoryCopier()
         )
         await kept.load()
-        #expect(kept.crashSection == .empty(title: "No crashes recorded", detail: "No JavaScript error has closed the app in the last 7 days."))
+        #expect(kept.crashSection == .empty(title: "No crashes recorded", detail: "No app crash has been recorded in the last 7 days."))
         let disabled = SettingsDiagnosticsViewModel(
             crashes: FixedCrashes(CrashLogSnapshot(records: [], startupLog: .disabled, recordedLog: true)),
             streams: nil, copier: MemoryCopier()
@@ -522,7 +522,7 @@ struct SettingsDevicePagesTests {
         await disabled.load()
         #expect(disabled.crashSection == .empty(
             title: "No crashes recorded",
-            detail: "No JavaScript error has closed the app in the last 7 days. Errors during launch are kept only in store and TestFlight builds."
+            detail: "No app crash has been recorded in the last 7 days. Launch diagnostics are kept only in App Store and TestFlight builds."
         ))
         let unreadable = SettingsDiagnosticsViewModel(
             crashes: FixedCrashes(CrashLogSnapshot(records: [], startupLog: .unreadable, recordedLog: true)),
@@ -531,7 +531,7 @@ struct SettingsDevicePagesTests {
         await unreadable.load()
         #expect(unreadable.crashSection == .empty(
             title: "No crashes recorded",
-            detail: "No JavaScript error has closed the app in the last 7 days. The launch crash log could not be read."
+            detail: "No app crash has been recorded in the last 7 days. The local crash log could not be read."
         ))
         let unavailable = SettingsDiagnosticsViewModel(
             crashes: FixedCrashes(CrashLogSnapshot(records: [], startupLog: .kept, recordedLog: false)),

@@ -8,10 +8,10 @@ public protocol GoatCloudAccountProviding {
     func makeCloudAccountClient() -> any CloudAccountClient
 }
 
-/// Sign in with Apple needs the app's Sign in with Apple entitlement, an owner and release decision not taken yet.
-/// Until it is, no snapshot offers the Apple button and an Apple sign-in never reaches the client.
+/// Sign in with Apple follows the iOS `com.apple.developer.applesignin` entitlement and native
+/// `AppleSignInCoordinator.supportsNativeAppleSignIn` availability.
 public enum PairingAppleSignIn {
-    public static let entitled = false
+    public static let entitled = AppleSignInCoordinator.supportsNativeAppleSignIn
 }
 
 /// Applies `PairingAppleSignIn.entitled` to every snapshot the card sees.

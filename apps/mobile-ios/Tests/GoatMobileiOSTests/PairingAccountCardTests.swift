@@ -18,17 +18,21 @@ final class PairingAccountCardTests: XCTestCase {
     }
 
     func testTheCardOffersNoAppleSignInWithoutTheEntitlement() async throws {
-        XCTAssertFalse(PairingAppleSignIn.entitled)
-        let card = try XCTUnwrap(PairingAccountCard.model(for: PreviewCloudAccountClient(snapshot: .signedOut)))
+        XCTAssertEqual(PairingAppleSignIn.entitled, AppleSignInCoordinator.supportsNativeAppleSignIn)
+        let card = try XCTUnwrap(PairingAccountCard.model(for: PreviewCloudAccountClient(snapshot: .signedOut), appleEntitled: false))
         await card.refresh()
         XCTAssertFalse(card.account.supportsAppleSignIn, "no Apple button that cannot work")
         await card.startAppleSignIn()
         XCTAssertNotEqual(card.account.status, .signingIn, "an Apple sign-in never reaches the client")
 
-        let signedIn = try XCTUnwrap(PairingAccountCard.model(for: PreviewCloudAccountClient()))
+        let signedIn = try XCTUnwrap(PairingAccountCard.model(for: PreviewCloudAccountClient(), appleEntitled: false))
         await signedIn.refresh()
         await signedIn.signOut()
         XCTAssertFalse(signedIn.account.supportsAppleSignIn, "not after signing out either")
+
+        let entitledCard = try XCTUnwrap(PairingAccountCard.model(for: PreviewCloudAccountClient(snapshot: .signedOut), appleEntitled: true))
+        await entitledCard.refresh()
+        XCTAssertTrue(entitledCard.account.supportsAppleSignIn, "entitled builds expose Sign in with Apple")
     }
 
     func testTheCardIsDisabledWhileAPenAttemptRuns() async throws {

@@ -247,7 +247,7 @@ public struct ThreadWorkActivityRowView: View {
                 }
                 if let meta = effectiveScreenCell?.inlineMeta, !isCopied {
                     Text(meta)
-                        .font(.caption2)
+                        .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(tertiaryInk)
                         .lineLimit(1)
@@ -598,7 +598,7 @@ public struct ThreadWorkActivityRowView: View {
                             Spacer(minLength: 0)
                             if let status = receipt.status {
                                 Text(status)
-                                    .font(.caption2)
+                                    .font(.caption)
                                     .foregroundStyle(tertiaryInk)
                             }
                         }
@@ -619,7 +619,7 @@ public struct ThreadWorkActivityRowView: View {
                 )
             }
             if let engine = sc.engineLabel, let reason = sc.engineReason {
-                Text("\(engine) · \(reason)").font(.caption2).foregroundStyle(tertiaryInk)
+                Text("\(engine) · \(reason)").font(.caption).foregroundStyle(tertiaryInk)
             }
             if let call = fetchedDetail?.callText, !call.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(call).font(ThreadWorkLogMetrics.detailFont).foregroundStyle(palette.foreground.color).textSelection(.enabled)
