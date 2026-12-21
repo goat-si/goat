@@ -433,7 +433,9 @@ class Beta12FastSyncAndParityTest {
         val restoredSettledMeta = client2.threadsListMetadata.value["env-mbp::thr-existing-1"]
         assertTrue("Cold restart baseline must preserve settled metadata losslessly", restoredSettledMeta?.isSettled == true)
 
-        // Partial projectPage (`remaining > 0`) MUST suppress cursor persistence so remaining pages stay reachable.
+        // Partial projectPage (`remaining > 0`) MUST suppress cursor persistence and remain
+        // monotonically sticky even after the final browse page arrives (`remaining == 0`)
+        // until a full local `cards_reset`, so no truncated baseline can ever overwrite disk.
         bridge2.emitInboundFrame(
             "env-mbp",
             sock2,
@@ -446,6 +448,31 @@ class Beta12FastSyncAndParityTest {
         )
         runCurrent()
         assertNull("Partial page snapshot must clear resumable cursor", client2.runtime.frames.cardsCursorFor("env-mbp"))
+
+        bridge2.emitInboundFrame(
+            "env-mbp",
+            sock2,
+            """{"type":"card_page","subId":"sub-2","pages":[{"projectId":"p1","before":null,"totalCount":500,"remaining":0}]}""",
+        )
+        bridge2.emitInboundFrame(
+            "env-mbp",
+            sock2,
+            """{"type":"card_changed","subId":"sub-2","card":{"id":"thr-live-after-partial","title":"Live Only","status":"idle","updatedAt":"2026-12-21T00:04:00Z"}}""",
+        )
+        bridge2.emitInboundFrame(
+            "env-mbp",
+            sock2,
+            """{"type":"cards_caught_up","subId":"sub-2","cursor":{"local":{"seq":9650}}}""",
+        )
+        runCurrent()
+        assertNull(
+            "Partial boot must stay cursorless even after final card_page(remaining=0)",
+            client2.runtime.frames.cardsCursorFor("env-mbp"),
+        )
+        assertNull(
+            "Partial boot must never persist a truncated baseline",
+            client2.runtime.frames.persistableCardsBaselineJson("env-mbp"),
+        )
 
         // Restore non-partial cursor then verify local cards_reset clears persisted baseline cleanly.
         bridge2.emitInboundFrame("env-mbp", sock2, """{"type":"cards_reset","subId":"sub-3"}""")

@@ -294,12 +294,12 @@ internal class LiveGoatCoreClientCardsStore(
                 if (idx >= 0) existing[idx] = page else existing.add(page)
             }
             if (existing.any { it.remaining > 0 }) {
+                // Keep a partial boot monotonically cursorless until a full local `cards_reset`
+                // (RN `packages/client-runtime/src/goat2/searchMethods.ts:280-283`).
                 partialCardEnvs.add(environmentId)
                 rawCardsByEnv.remove(environmentId)
                 rawCardBytesByEnv.remove(environmentId)
                 becamePartial = true
-            } else {
-                partialCardEnvs.remove(environmentId)
             }
             paginationDirty = true
             cardsPublishJob?.isActive == true || environmentId in resettingCardEnvs
