@@ -100,6 +100,9 @@ export function cardsEqual(a: RustShellCardRecord, b: RustShellCardRecord): bool
     a.threadId === b.threadId &&
     a.projectId === b.projectId &&
     (a.parentThreadId ?? null) === (b.parentThreadId ?? null) &&
+    (a.launcherKey ?? null) === (b.launcherKey ?? null) &&
+    (a.isRoot ?? true) === (b.isRoot ?? true) &&
+    (a.priorityFlags ?? 0) === (b.priorityFlags ?? 0) &&
     a.title === b.title &&
     a.status === b.status &&
     a.running === b.running &&

@@ -5,8 +5,13 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternal
 
 import { machineTransportId, parseRemoteMachineKey } from "../../lib/fleetMachineKey";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import {
+  computeRustScopeTotalRoots,
+  countLoadedRustRootsInScope,
+  parseRustShellScopedMachineId,
+} from "../../state/rustShellQueries";
 import { PROJECT_THREAD_PAGE_COUNT, THREAD_LIST_V2_SETTLED_INITIAL_COUNT as PREVIEW } from "./threadListV2";
-import { THREAD_LIST_V2_LAUNCH_PAGE } from "./threadListV2LaunchFold";
+import { THREAD_LIST_V2_LAUNCH_PAGE, resolveLauncherChildCounts } from "./threadListV2LaunchFold";
 import {
   expandedGroupsNeedingInitialRead,
   launchHeldSources,
@@ -37,7 +42,13 @@ export function projectSearchScope(refs: Input["projectRefs"]) {
 function pageStore(key: string) {
   const ids: EnvironmentId[] = JSON.parse(key);
   const sources = ids.map(id => ({ id, pager: projectCardPagerFor(id) }));
-  const read = () => sources.map(source => ({ ...source, pages: source.pager.getSnapshot(), launches: source.pager.getLaunchSnapshot(), tail: source.pager.getSearchSnapshot() }));
+  const read = () => sources.map(source => ({
+    ...source,
+    pages: source.pager.getSnapshot(),
+    launches: source.pager.getLaunchSnapshot(),
+    tail: source.pager.getSearchSnapshot(),
+    list: source.pager.getListSnapshot?.() ?? null,
+  }));
   let last = read();
   return {
     subscribe(notify: () => void) {
@@ -45,7 +56,12 @@ function pageStore(key: string) {
       return () => releases.forEach(release => release());
     },
     snapshot() {
-      if (last.some(({ pager, pages, launches, tail }) => pager.getSnapshot() !== pages || pager.getLaunchSnapshot() !== launches || pager.getSearchSnapshot() !== tail)) last = read();
+      if (last.some(({ pager, pages, launches, tail, list }) =>
+        pager.getSnapshot() !== pages ||
+        pager.getLaunchSnapshot() !== launches ||
+        pager.getSearchSnapshot() !== tail ||
+        (pager.getListSnapshot?.() ?? null) !== list
+      )) last = read();
       return last;
     },
   };
@@ -96,8 +112,14 @@ export function usePagedThreadList(input: Input) {
     pageProjectThreads: true,
     settledLimit: limit,
     launchUnsent: launchPages.unsent,
+    launchHostTotal: launchPages.totals,
+    launchHostCrossMachine: launchPages.crossMachine,
   });
   const { layout, olderSettledShelf: legacy } = list;
+  const rustPaging = list.rustCardQuery;
+  const rustPage = rustPaging.usedRust ? rustPaging.page : null;
+  const rustSummary = rustPage?.summary ?? null;
+  const rustLauncherRollup = rustPage?.launcherRollup ?? null;
   const project = layout.projectWindow;
   const autoReadStateByGroup = useRef(
     new Map<string, { readonly pager: ProjectCardPager; failed: boolean }>(),
@@ -105,9 +127,20 @@ export function usePagedThreadList(input: Input) {
   const pendingInitialGroups = useMemo(
     () =>
       input.visible
-        ? expandedGroupsNeedingInitialRead(layout.launchMarkers, launchPages.targets)
+        ? expandedGroupsNeedingInitialRead(
+            layout.launchMarkers,
+            launchPages.targets,
+            rustLauncherRollup,
+            layout.unfoldedCountByLauncher,
+          )
         : [],
-    [input.visible, layout.launchMarkers, launchPages.targets],
+    [
+      input.visible,
+      layout.launchMarkers,
+      launchPages.targets,
+      rustLauncherRollup,
+      layout.unfoldedCountByLauncher,
+    ],
   );
   // oxlint-disable-next-line goat/react-effect-budget -- fills the initial 25-row page window once per expansion and pager lifecycle for launch groups already expanded via saved preferences or deep-linked route
   useEffect(() => {
@@ -135,17 +168,44 @@ export function usePagedThreadList(input: Input) {
     }
   }, [layout.launchMarkers, launchPages.targets, pendingInitialGroups]);
 
-  // "More" lists loaded threads first, and asks the host for the next page once those run short.
+  // "More" lists loaded / SQLite children first (25 at a time), and asks the host for the next page once those run short.
   const showMoreLaunched = (parentKey: string) => {
+    const currentLimit = list.launchGroups.limits?.get(parentKey) ?? THREAD_LIST_V2_LAUNCH_PAGE;
     list.launchGroups.showAll(parentKey);
     const target = launchPages.targets.get(parentKey);
     if (target === undefined) return;
+    const unfoldedCount = layout.unfoldedCountByLauncher?.get(parentKey) ?? 0;
+    const sqliteTotal = Math.max(
+      0,
+      (rustLauncherRollup?.get(parentKey)?.totalCards ?? 0) - unfoldedCount,
+    );
+    const groupMarker = layout.launchMarkers?.find(
+      ({ entry }) => entry.kind === "launch-group" && entry.parentKey === parentKey,
+    );
+    const loadedCount =
+      groupMarker?.entry.kind === "launch-group" ? (groupMarker.entry.loaded ?? 0) : 0;
+    if (sqliteTotal > 0) {
+      const localAvailable = Math.max(loadedCount, sqliteTotal);
+      if (localAvailable < currentLimit + THREAD_LIST_V2_LAUNCH_PAGE) {
+        void target.pager.nextChildren(target.threadId, target.nodeId);
+      }
+      return;
+    }
     const unsent = launchPages.unsent.get(parentKey) ?? 0;
+    const hostTotal = launchPages.totals.get(parentKey);
+    const { hostUnsent } = resolveLauncherChildCounts({
+      loadedCount,
+      sqliteTotal: 0,
+      unsent,
+      hostTotal,
+      hostCrossMachine: launchPages.crossMachine.get(parentKey),
+      unfoldedCount,
+    });
     const marker = layout.launchMarkers?.find(({ entry }) => entry.kind === "launch-more" && entry.parentKey === parentKey);
-    const loadedHidden = marker?.entry.kind === "launch-more" ? marker.entry.hidden - unsent : 0;
+    const loadedHidden = marker?.entry.kind === "launch-more" ? marker.entry.hidden - hostUnsent : 0;
     if (loadedHidden < THREAD_LIST_V2_LAUNCH_PAGE) void target.pager.nextChildren(target.threadId, target.nodeId);
   };
-  // Opening a group lists its first page: when the host holds back threads and fewer than a page are here, read more.
+  // Opening a group lists its first page: when the host holds back threads and fewer than a page are available locally (JS or SQLite), read more.
   const toggleLaunched = (parentKey: string, isExpanded: boolean) => {
     list.launchGroups.toggle(parentKey, isExpanded);
     if (isExpanded) {
@@ -157,7 +217,15 @@ export function usePagedThreadList(input: Input) {
       autoReadStateByGroup.current.set(parentKey, { pager: target.pager, failed: target.failed });
     }
     const group = layout.launchMarkers?.find(({ entry }) => entry.kind === "launch-group" && entry.parentKey === parentKey)?.entry;
-    if (target !== undefined && group?.kind === "launch-group" && opensWithLaunchRead(group.loaded)) {
+    const rawSqliteTotal = rustLauncherRollup?.get(parentKey)?.totalCards;
+    const unfoldedCount = layout.unfoldedCountByLauncher?.get(parentKey) ?? 0;
+    const sqliteTotal =
+      rawSqliteTotal !== undefined ? Math.max(0, rawSqliteTotal - unfoldedCount) : undefined;
+    if (
+      target !== undefined &&
+      group?.kind === "launch-group" &&
+      opensWithLaunchRead(group.loaded, sqliteTotal)
+    ) {
       void target.pager.nextChildren(target.threadId, target.nodeId);
     }
   };
@@ -168,7 +236,7 @@ export function usePagedThreadList(input: Input) {
     const projectId = page.nodeId ? encodeRemoteMachineThreadId(page.nodeId, page.projectId) : page.projectId;
     const member = `${id}:${projectId}`;
     if (keys && !keys.has(member)) return [];
-    return [{ id, pager, page, loaded: project?.loaded.get(member) ?? 0 }];
+    return [{ id, pager, page, member, loaded: project?.loaded.get(member) ?? 0 }];
   }));
 
   // Search warms the cache independently of the browse cursor. A missing selected
@@ -200,7 +268,6 @@ export function usePagedThreadList(input: Input) {
 
   const tails = sources.filter(source => source.tail?.request.query === query);
   const titleFailed = tails.some(source => source.tail?.failed);
-  const rustPaging = list.rustCardQuery;
   const moreTitles = () => {
     if (rustPaging.usedRust && rustPaging.hasMore) rustPaging.loadMore();
     for (const { pager, tail } of tails) if (!titleFailed || tail?.failed) void pager.moreSearchResults();
@@ -216,14 +283,74 @@ export function usePagedThreadList(input: Input) {
     (rustPaging.usedRust && rustPaging.isPending);
   const failed = (expanded && legacy.failed) ||
     (limit > PREVIEW && members.some(({ page }) => page.failed));
-  // A search hit can already be local without advancing coverage. Never count it twice.
-  const unloaded = members.reduce((count, { page, loaded }) =>
-    count + Math.max(0, Math.min(page.remaining, page.totalCount - loaded)), 0);
+
+  const sqliteProjectRootsByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    const projects = rustSummary?.projects;
+    if (!projects) return map;
+    for (const entry of projects) {
+      const parsed = parseRustShellScopedMachineId(entry.machineId);
+      if (parsed === null) continue;
+      const projectId =
+        parsed.environmentId === parsed.nodeId
+          ? entry.projectId
+          : encodeRemoteMachineThreadId(parsed.nodeId, entry.projectId);
+      const memberKey = `${parsed.environmentId}:${projectId}`;
+      map.set(memberKey, (map.get(memberKey) ?? 0) + entry.rootCards);
+    }
+    return map;
+  }, [rustSummary?.projects]);
+
+  const sqliteTotalRoots =
+    rustPaging.usedRust && !query
+      ? computeRustScopeTotalRoots(rustSummary, {
+          environmentId: input.environmentId,
+          projectRefs: refs,
+        })
+      : null;
+  const loadedRustRoots =
+    rustPaging.usedRust && !query && rustPage !== null
+      ? countLoadedRustRootsInScope(rustPage.cards, {
+          environmentId: input.environmentId,
+          projectRefs: refs,
+        })
+      : 0;
+  const sqliteRemainingRoots =
+    rustPaging.usedRust && rustPaging.hasMore
+      ? sqliteTotalRoots !== null
+        ? Math.max(1, sqliteTotalRoots - loadedRustRoots)
+        : 1
+      : 0;
+
+  // A search hit or SQLite cached root can already be local without advancing host coverage. Never count it twice.
+  const unloaded = members.reduce((count, { member, page, loaded }) => {
+    const sqliteProjectRoots = sqliteProjectRootsByKey.get(member) ?? 0;
+    const cachedOrLoaded = Math.max(loaded, sqliteProjectRoots);
+    return count + Math.max(0, Math.min(page.remaining, page.totalCount - cachedOrLoaded));
+  }, 0);
+  const memberOmitted = members.reduce((sum, { page }) => sum + Math.max(0, page.omittedCount ?? 0), 0);
+  const listOmitted = refs
+    ? 0
+    : sources.reduce((sum, { list: listWindow }) => {
+        if (listWindow === null) return sum;
+        if (transport !== null) {
+          if (node === undefined) {
+            if (listWindow.request.nodeId !== undefined || listWindow.request.localOnly !== true) {
+              return sum;
+            }
+          } else if (listWindow.request.nodeId !== node) {
+            return sum;
+          }
+        }
+        return sum + Math.max(0, listWindow.omittedCount ?? 0);
+      }, 0);
+  const omittedCount = memberOmitted + listOmitted;
   const hidden =
     (project?.hiddenIdle ?? 0) +
     (expanded ? layout.hiddenSettledCount : 0) +
+    sqliteRemainingRoots +
     unloaded +
-    (rustPaging.usedRust && rustPaging.hasMore ? 1 : 0);
+    omittedCount;
   const more = () => {
     if (loading || !canPage) return;
     if (rustPaging.usedRust && rustPaging.hasMore) rustPaging.loadMore();

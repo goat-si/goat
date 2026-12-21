@@ -1,0 +1,197 @@
+//! Per-subscription hidden-card tracking for project and launched-child paging.
+
+use super::*;
+
+/// Terminal reads on the same connection make previously hidden local rows live
+/// for same-sequence refreshes too. Each feed owns its own set, released on unsubscribe.
+#[derive(Clone, Default)]
+pub(in crate::ws) struct Hidden {
+    pub(super) local: Arc<Mutex<Coverage>>,
+    pub(super) remotes: Arc<Mutex<HashMap<String, Hidden>>>,
+    pub(super) cross_machine_launch: bool,
+    pub(super) cross_launched: Arc<Mutex<HashMap<LauncherKey, Vec<ChildKey>>>>,
+}
+
+#[derive(Default)]
+pub(super) struct Coverage {
+    pub(super) ids: HashSet<ThreadId>,
+    // The historical scanner may discover every old answer after boot.
+    // Bound unread-only promotions too, without ever hiding a new live turn.
+    pub(super) unread: HashMap<String, usize>,
+    /// Hidden launched threads by launcher, released when the launcher stops holding them (unfolds_launched).
+    pub(super) launched: HashMap<String, Vec<ThreadId>>,
+}
+
+impl Hidden {
+    pub(super) fn new(cross_machine_launch: bool) -> Self {
+        Self {
+            cross_machine_launch,
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::ws) fn cross_machine_launch(&self) -> bool {
+        self.cross_machine_launch
+    }
+
+    pub(super) fn coverage(&self) -> std::sync::MutexGuard<'_, Coverage> {
+        self.local
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(in crate::ws) fn reveal(&self, id: &ThreadId) {
+        self.coverage().ids.remove(id);
+    }
+
+    pub(super) fn remote_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Hidden>> {
+        self.remotes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn cross_launched_map(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<LauncherKey, Vec<ChildKey>>> {
+        self.cross_launched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn set_cross_launched(&self, map: HashMap<LauncherKey, Vec<ChildKey>>) {
+        *self.cross_launched_map() = map;
+    }
+
+    pub(super) fn is_hidden(&self, node: Option<&str>, id: &ThreadId) -> bool {
+        match node {
+            None => self.coverage().ids.contains(id),
+            Some(node) => self
+                .remote_map()
+                .get(node)
+                .is_some_and(|hidden| hidden.coverage().ids.contains(id)),
+        }
+    }
+
+    pub(super) fn take_hidden(&self, node: Option<&str>, id: &ThreadId) -> bool {
+        match node {
+            None => self.coverage().ids.remove(id),
+            Some(node) => self
+                .remote_map()
+                .get(node)
+                .is_some_and(|hidden| hidden.coverage().ids.remove(id)),
+        }
+    }
+
+    pub(in crate::ws) fn remote_refresh(&self, node: &str, card: &ThreadCard) -> bool {
+        self.remote_map()
+            .get(node)
+            .is_none_or(|hidden| hidden.refresh(card))
+    }
+
+    /// The hidden launched threads of `launcher` leave the hidden set; the caller sends them.
+    pub(in crate::ws) fn release(&self, launcher: &str) -> Vec<ThreadId> {
+        let mut coverage = self.coverage();
+        let Some(ids) = coverage.launched.remove(launcher) else {
+            return Vec::new();
+        };
+        ids.into_iter()
+            .filter(|id| coverage.ids.remove(id))
+            .collect()
+    }
+
+    pub(in crate::ws) fn remote_release(&self, node: &str, launcher: &str) -> Vec<ThreadId> {
+        self.remote_map()
+            .get(node)
+            .map(|hidden| hidden.release(launcher))
+            .unwrap_or_default()
+    }
+
+    /// Releases every hidden launched child of `(launcher_node, launcher)` across local and all
+    /// remote machines (or same-machine only when `cross_machine_launch` is false).
+    pub(in crate::ws) fn release_for_launcher(
+        &self,
+        launcher_node: Option<&str>,
+        launcher: &str,
+    ) -> Vec<ChildKey> {
+        if !self.cross_machine_launch {
+            return match launcher_node {
+                None => self
+                    .release(launcher)
+                    .into_iter()
+                    .map(|id| (None, id))
+                    .collect(),
+                Some(node) => self
+                    .remote_release(node, launcher)
+                    .into_iter()
+                    .map(|id| (Some(node.to_owned()), id))
+                    .collect(),
+            };
+        }
+        let Some(children) = self
+            .cross_launched_map()
+            .remove(&(launcher_node.map(str::to_owned), launcher.to_owned()))
+        else {
+            return Vec::new();
+        };
+        children
+            .into_iter()
+            .filter(|(child_node, id)| self.take_hidden(child_node.as_deref(), id))
+            .collect()
+    }
+
+    /// Releases every hidden child on local or other remote machines whose launcher lived on
+    /// `departed_node` so they are never stranded invisible after that machine leaves.
+    pub(in crate::ws) fn release_for_departed_node(&self, departed_node: &str) -> Vec<ChildKey> {
+        if !self.cross_machine_launch {
+            return Vec::new();
+        }
+        let children: Vec<ChildKey> = {
+            let mut map = self.cross_launched_map();
+            let keys: Vec<LauncherKey> = map
+                .keys()
+                .filter(|(node, _)| node.as_deref() == Some(departed_node))
+                .cloned()
+                .collect();
+            let mut out = Vec::new();
+            for key in keys {
+                if let Some(ids) = map.remove(&key) {
+                    out.extend(ids);
+                }
+            }
+            out
+        };
+        children
+            .into_iter()
+            .filter(|(child_node, id)| {
+                child_node.as_deref() != Some(departed_node)
+                    && self.take_hidden(child_node.as_deref(), id)
+            })
+            .collect()
+    }
+
+    pub(in crate::ws) fn remote_reveal(&self, node: &str, id: &ThreadId) {
+        if let Some(hidden) = self.remote_map().get(node) {
+            hidden.reveal(id);
+        }
+    }
+
+    pub(in crate::ws) fn refresh(&self, card: &ThreadCard) -> bool {
+        let mut coverage = self.coverage();
+        if !coverage.ids.contains(&card.id) {
+            return true;
+        }
+        // Any change to a hidden launched thread goes out: its row may now sort above the launch cursor.
+        if card.launched_by.is_none() && ordinary(card) {
+            let Some(project) = card.project_id.as_ref().filter(|_| card.unread) else {
+                return false;
+            };
+            let shown = coverage.unread.entry(project.to_string()).or_default();
+            if *shown >= INITIAL {
+                return false;
+            }
+            *shown += 1;
+        }
+        coverage.ids.remove(&card.id);
+        true
+    }
+}

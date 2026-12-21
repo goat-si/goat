@@ -32,6 +32,7 @@ const TELEGRAM_BINARY_FIELDS = [
 const TELEGRAM_ALLOWED_METHODS = new Set([
   "sendMessage",
   "editMessageText",
+  "deleteMessage",
   "sendChatAction",
   "answerCallbackQuery",
   "getManagedBotToken",

@@ -392,6 +392,13 @@ push?: boolean,
  */
 launchPages?: boolean,
 /**
+ * This host rolls up and pages quiet launched threads per launcher across local
+ * and linked remote machines (capability
+ * [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
+ * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
+ */
+crossMachineLaunchPages?: boolean,
+/**
  * This host serves cursor-paged all-threads / per-machine listing across the fleet
  * (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
  */

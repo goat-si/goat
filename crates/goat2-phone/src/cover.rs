@@ -150,6 +150,133 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
     }
 }
 
+/// Bounds rounding slack, in points.
+const EPS: f64 = 0.5;
+
+fn norm(role: &str) -> String {
+    role.strip_prefix("AX")
+        .unwrap_or(role)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn encloses(outer: &BoundingBox, inner: &BoundingBox) -> bool {
+    inner.x >= outer.x - EPS
+        && inner.y >= outer.y - EPS
+        && inner.x + inner.width <= outer.x + outer.width + EPS
+        && inner.y + inner.height <= outer.y + outer.height + EPS
+}
+
+fn is_secure_role(role: &str) -> bool {
+    role.contains("secure") || role.contains("password")
+}
+
+fn is_editable_text_role(role: &str) -> bool {
+    matches!(
+        role,
+        "textfield" | "textarea" | "searchfield" | "edittext" | "textbox" | "combobox" | "textview"
+    )
+}
+
+fn is_passive_or_wrapper(role: &str) -> bool {
+    matches!(
+        role,
+        "statictext"
+            | "text"
+            | "label"
+            | "group"
+            | "container"
+            | "other"
+            | "generic"
+            | "view"
+            | "viewgroup"
+            | "scrollarea"
+            | "scrollview"
+            | "pane"
+            | "frame"
+    ) || role.ends_with("layout")
+}
+
+/// Finds a safe text-area focus point inside `target_ref` that prefers avoiding interactive child
+/// controls (such as inline attachment chips inside a composer, #6590) while strictly refusing
+/// disabled/secure/non-editable targets and any point covered by a secure element.
+///
+/// Non-secure overlapping overlays (backdrops, chrome, modals, keyboards, etc.) never block
+/// focusing the editable field.
+pub(crate) fn find_safe_fill_focus_point(
+    elements: &[CoverElement],
+    target_ref: &str,
+) -> Option<(f64, f64)> {
+    let mut matches = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.ref_id == target_ref);
+    let (ti, target) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let t = &target.bounds;
+    if !positive(t) || !target.enabled || target.is_secure {
+        return None;
+    }
+    let target_role = norm(&target.role);
+    if is_secure_role(&target_role) || !is_editable_text_role(&target_role) {
+        return None;
+    }
+    let others: Vec<&CoverElement> = elements
+        .iter()
+        .enumerate()
+        .filter(|(j, e)| *j != ti && positive(&e.bounds))
+        .map(|(_, e)| e)
+        .collect();
+
+    let avoids_secure = |px: f64, py: f64| -> bool {
+        if !contains_point(t, px, py) {
+            return false;
+        }
+        others.iter().all(|o| {
+            !contains_point(&o.bounds, px, py) || (!o.is_secure && !is_secure_role(&norm(&o.role)))
+        })
+    };
+
+    let avoids_inner_interactive_child = |px: f64, py: f64| -> bool {
+        others.iter().all(|o| {
+            if !contains_point(&o.bounds, px, py) || !encloses(t, &o.bounds) {
+                return true;
+            }
+            is_passive_or_wrapper(&norm(&o.role))
+        })
+    };
+
+    let inset_x = (t.width * 0.1).clamp(4.0, 16.0).min(t.width * 0.45);
+    let inset_y = (t.height * 0.2).clamp(4.0, 14.0).min(t.height * 0.45);
+    let candidates = [
+        (t.x + t.width - inset_x, t.y + t.height - inset_y),
+        (t.x + inset_x, t.y + t.height - inset_y),
+        (t.x + t.width - inset_x, t.y + t.height * 0.5),
+        (t.x + inset_x, t.y + t.height * 0.5),
+        (t.x + t.width * 0.5, t.y + t.height - inset_y),
+        (t.x + t.width - inset_x, t.y + inset_y),
+        (t.x + inset_x, t.y + inset_y),
+        (t.x + t.width * 0.5, t.y + inset_y),
+        (t.x + t.width * 0.75, t.y + t.height * 0.5),
+        (t.x + t.width * 0.25, t.y + t.height * 0.5),
+    ];
+    // Prefer a point inside the editable target that avoids inline interactive children (e.g.
+    // attachment chips inside a composer); if every candidate hits an inner child, fall back to
+    // any candidate not covered by a secure element so non-secure UI never blocks typing.
+    candidates
+        .into_iter()
+        .find(|&(px, py)| avoids_secure(px, py) && avoids_inner_interactive_child(px, py))
+        .or_else(|| {
+            candidates
+                .into_iter()
+                .find(|&(px, py)| avoids_secure(px, py))
+        })
+}
+
 #[cfg(test)]
 #[path = "cover_tests.rs"]
 mod tests;

@@ -68,6 +68,26 @@ extension ThreadListPartition {
                     }
                     return resolveSameMachine(machineID: thread.machineID, rawID: origin.threadID, excluding: thread.id)
                 }
+            } else if let launchedBy = thread.launchedBy,
+                      let parentRaw = thread.lineageParentThreadID,
+                      !parentRaw.isEmpty,
+                      foldsUnderLauncherRow(
+                          launchedByKind: launchedBy,
+                          via: thread.launchedByVia,
+                          launcherEnvironmentID: thread.launchedByEnvironmentID,
+                          isSubagentLineage: thread.parentThreadID != nil || thread.lineageRelationship?.lowercased() == "subagent",
+                          pinned: thread.isPinned
+                      ) {
+                if let targetEnv = thread.launchedByEnvironmentID, !targetEnv.isEmpty {
+                    if let exact = resolveSameMachine(machineID: targetEnv, rawID: parentRaw, excluding: thread.id) {
+                        return exact
+                    }
+                    if let unique = uniqueIDByRaw[parentRaw] ?? nil, unique != thread.id {
+                        return unique
+                    }
+                    return nil
+                }
+                return resolveSameMachine(machineID: thread.machineID, rawID: parentRaw, excluding: thread.id)
             }
 
             // Local `parent.threadId` child threads (`task.create` / `thread.start`) collapse cleanly
@@ -219,9 +239,9 @@ extension ThreadListPartition {
                     let childState = state(child)
                     let isRemoteTask = child.organizedParent == .unspecified
                         && isRemoteDelegatedChild(
-                            launchedByKind: child.launchOrigin?.kind,
-                            via: child.launchOrigin?.via,
-                            launcherEnvironmentID: child.launchOrigin?.environmentID,
+                            launchedByKind: child.launchOrigin?.kind ?? child.launchedBy,
+                            via: child.launchOrigin?.via ?? child.launchedByVia,
+                            launcherEnvironmentID: child.launchOrigin?.environmentID ?? child.launchedByEnvironmentID,
                             isSubagentLineage: child.parentThreadID != nil
                         )
                     // C-Gate P1-3 + Build 12 Bug C.3: local `parent.threadId` subagents are never individually

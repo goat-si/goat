@@ -337,7 +337,7 @@ fn cache_shell_handle_contains_panics_and_validates_config() {
     assert!(matches!(err, CacheShellError::Internal { .. }));
     assert!(!err.to_string().contains(SENTINEL));
 
-    assert_eq!(CONVERSATION_SCHEMA_VERSION, 3);
+    assert_eq!(CONVERSATION_SCHEMA_VERSION, 4);
     assert!(matches!(
         CacheShellHandle::new(String::new(), default_cache_shell_config()),
         Err(CacheShellError::InvalidInput { .. })

@@ -517,19 +517,24 @@ async fn slow_policy_check_refuses_input_when_budget_is_burned_before_dispatch()
         hung: false,
         refresh_fails: false,
     });
-    let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     let policy = Arc::new(GatedPolicy {
-        gate: Mutex::new(Some(BgObserveGate {
-            reached: reached_tx,
-            release: release_rx,
-        })),
+        gate: Mutex::new(None),
     });
-    let engine = Goat2PhoneEngine::with_access_policy(Arc::clone(&fake.adapter), policy);
+    let engine = Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&fake.adapter),
+        Arc::clone(&policy) as Arc<dyn PhoneAccessPolicy>,
+    );
     engine
         .call(ctx(1, true, PLENTY), PhoneMethod::PhoneObserve, json!({}))
         .await
         .expect("observe identifies a physical iPhone");
+
+    let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    *policy.gate.lock().unwrap() = Some(BgObserveGate {
+        reached: reached_tx,
+        release: release_rx,
+    });
 
     let call_fut = engine.call(
         ctx(2, true, std::time::Duration::from_secs(12)),

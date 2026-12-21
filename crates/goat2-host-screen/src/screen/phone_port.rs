@@ -559,6 +559,10 @@ pub trait PhoneEngine: Send + Sync {
     /// owner's lease).
     async fn release_thread_control(&self, _device_id: &str, _thread_id: &str) {}
 
+    /// Clears only ephemeral transition pause state after an emulator/simulator session closes or
+    /// shuts down (#6793), never clearing operator pause, human takeover, or emergency stop.
+    async fn clear_ephemeral_pause(&self, _device_id: &str) {}
+
     /// A person touched or typed on `device_id` (live preview or its input socket). Agent
     /// mutations on that phone then yield (see [crate::screen::collab]). Returns true when the
     /// input opened a new yield episode. Default no-op for stub/test engines.
@@ -608,3 +612,7 @@ mod frontier_tests;
 #[cfg(test)]
 #[path = "phone_surface_security_tests.rs"]
 mod surface_security_tests;
+
+#[cfg(all(test, unix))]
+#[path = "phone_batch_regression_tests.rs"]
+mod batch_regression_tests;

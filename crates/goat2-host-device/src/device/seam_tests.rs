@@ -521,3 +521,125 @@ async fn a_stop_coalesced_with_a_reenable_still_revokes_earlier_tickets() {
     );
     assert_eq!(tickets.stream_holds(&ticket), None);
 }
+
+/// #6793: closing the last session on a non-physical emulator/simulator calls
+/// `PhoneEngineBridge::clear_ephemeral_pause` when NOT operator-paused, and skips it when
+/// operator-paused or for a physical device.
+#[tokio::test]
+async fn issue_6793_close_clears_ephemeral_pause_for_unpaused_emulator_only() {
+    use super::{DeviceSession, DeviceSummary, PhoneEngineBridge, StdMutex};
+    use std::sync::Arc;
+
+    struct RecordingBridge {
+        cleared: StdMutex<Vec<String>>,
+    }
+    #[async_trait::async_trait]
+    impl PhoneEngineBridge for RecordingBridge {
+        fn is_emergency_stopped(&self) -> bool {
+            false
+        }
+        fn is_device_stopped(&self, _device_id: &str) -> bool {
+            false
+        }
+        async fn resume_device(&self, _device_id: &str) {}
+        async fn resume_all(&self) {}
+        async fn clear_ephemeral_pause(&self, device_id: &str) {
+            self.cleared
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(device_id.to_owned());
+        }
+    }
+
+    let emu_unpaused = DeviceSummary {
+        host_id: LOCAL_DEVICE_HOST_ID.to_owned(),
+        id: "emulator-5554".to_owned(),
+        platform: DevicePlatform::Android,
+        name: "Pixel_8".to_owned(),
+        version: "15".to_owned(),
+        booted: true,
+        physical: false,
+        transport: None,
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
+    };
+    let emu_paused = DeviceSummary {
+        id: "emulator-5556".to_owned(),
+        ..emu_unpaused.clone()
+    };
+    let physical_android = DeviceSummary {
+        id: "R5CR123456".to_owned(),
+        physical: true,
+        ..emu_unpaused.clone()
+    };
+    let disconnected_physical_android = DeviceSummary {
+        id: "R5CR999999".to_owned(),
+        physical: true,
+        ..emu_unpaused.clone()
+    };
+
+    let fake = FakeDeviceHost::new(Vec::new());
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui".to_owned(), fake);
+    let bridge = Arc::new(RecordingBridge {
+        cleared: StdMutex::new(Vec::new()),
+    });
+    svc.attach_phone_bridge(bridge.clone());
+    enable_device_support(&svc, false).await;
+
+    // Seed devices (deliberately omitting disconnected_physical_android from `devices` to verify
+    // fail-closed physical exclusion when a USB phone unplugs before session close).
+    svc.publish(false, |cur, _| {
+        let mut next = cur.clone();
+        next.devices = vec![
+            emu_unpaused.clone(),
+            emu_paused.clone(),
+            physical_android.clone(),
+        ];
+        next
+    });
+    for dev in [
+        &emu_unpaused,
+        &emu_paused,
+        &physical_android,
+        &disconnected_physical_android,
+    ] {
+        svc.register_session(
+            LOCAL_DEVICE_HOST_ID,
+            DeviceSession {
+                thread_id: "thr-6793".to_owned(),
+                host_id: LOCAL_DEVICE_HOST_ID.to_owned(),
+                device_id: dev.id.clone(),
+                platform: dev.platform,
+                opened_at: "2026-12-20T00:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    // Operator explicitly pauses emulator-5556.
+    svc.pause_device(Some(LOCAL_DEVICE_HOST_ID), "emulator-5556")
+        .await
+        .unwrap();
+
+    // Closing all three sessions must clear ephemeral pause ONLY for unpaused emulator-5554.
+    svc.close(DeviceCloseInput {
+        host_id: Some(LOCAL_DEVICE_HOST_ID.to_owned()),
+        thread_id: "thr-6793".to_owned(),
+        device_id: None,
+        shutdown: Some(false),
+    })
+    .await
+    .unwrap();
+
+    let cleared = bridge.cleared.lock().unwrap().clone();
+    assert_eq!(
+        cleared,
+        vec!["emulator-5554".to_owned()],
+        "only unpaused non-physical emulator should trigger clear_ephemeral_pause"
+    );
+
+    svc.shutdown_all().await;
+}

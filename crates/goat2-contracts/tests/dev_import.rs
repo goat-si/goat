@@ -53,6 +53,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         decision_free_text: false,
         push: false,
         launch_pages: false,
+        cross_machine_launch_pages: false,
         fleet_thread_pages: false,
         remote_assets: false,
         remote_artifacts: false,

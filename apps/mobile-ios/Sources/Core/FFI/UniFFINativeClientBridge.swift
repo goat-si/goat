@@ -463,6 +463,100 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         return page.items.map(Self.mapShellCard)
     }
 
+    public func queryShellCardsPage(
+        environmentID: String?,
+        rootOnly: Bool,
+        limit: UInt32
+    ) throws -> NativeShellCardPageResult {
+        let target = max(1, Int(limit))
+        let summaryRoots: Int? = shellSummary().flatMap { summary in
+            if let environmentID, !environmentID.isEmpty {
+                return summary.machines.first(where: { $0.machineID == environmentID })?.rootCards.map { Int(clamping: $0) }
+            }
+            return summary.totalRoots.map { Int(clamping: $0) }
+        }
+        let shell = handle.shellCache()
+        let generation = shell.generation()
+        let batchSize: UInt32 = 256
+        let maxPages = 64
+        var cursor: FfiShellCardCursor?
+        var collected: [NativeShellCardRecord] = []
+        collected.reserveCapacity(min(target, 256))
+        var hasMore = false
+        var reachedCursorEnd = false
+
+        for _ in 0..<maxPages {
+            let pageLimit: UInt32 = rootOnly
+                ? batchSize
+                : UInt32(clamping: min(Int(batchSize), max(1, (target + 1) - collected.count)))
+            let query = FfiShellCardPageQuery(
+                environmentId: environmentID,
+                kind: nil,
+                status: nil,
+                ownedOnly: false,
+                cursor: cursor,
+                limit: pageLimit
+            )
+            let page = try shell.cardsQueryPage(generation: generation, class: .required, query: query)
+            if page.items.isEmpty {
+                reachedCursorEnd = true
+                break
+            }
+            for item in page.items {
+                let mapped = Self.mapShellCard(item)
+                if rootOnly {
+                    guard !mapped.archived, mapped.isVisibleBrowseRoot(inEnvironmentID: environmentID) else {
+                        continue
+                    }
+                }
+                if collected.count < target {
+                    collected.append(mapped)
+                } else {
+                    hasMore = true
+                    break
+                }
+            }
+            if hasMore {
+                break
+            }
+            guard page.hasMore, let nextCursor = page.nextCursor else {
+                reachedCursorEnd = true
+                break
+            }
+            cursor = nextCursor
+        }
+
+        if !hasMore && !reachedCursorEnd {
+            if let summaryRoots, rootOnly {
+                hasMore = summaryRoots > collected.count
+            } else {
+                hasMore = true
+            }
+        }
+        if !hasMore, rootOnly, let summaryRoots, summaryRoots > collected.count {
+            hasMore = true
+        }
+
+        let resolvedTotalRoots: Int?
+        if rootOnly, let summaryRoots {
+            if summaryRoots > collected.count {
+                resolvedTotalRoots = summaryRoots
+            } else if !hasMore {
+                resolvedTotalRoots = max(summaryRoots, collected.count)
+            } else {
+                resolvedTotalRoots = nil
+            }
+        } else {
+            resolvedTotalRoots = nil
+        }
+
+        return NativeShellCardPageResult(
+            cards: collected,
+            hasMore: hasMore,
+            totalRoots: resolvedTotalRoots
+        )
+    }
+
     public func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
         let filter = FfiActivityFilter(
             tab: .all, ownedAgentsOnly: false, includeSnoozed: true, includeSettled: false,

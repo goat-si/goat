@@ -127,6 +127,23 @@ extension LiveGoatCoreClient {
         try await pairMachineInternal(input: .pairingURI(link), externalIsCurrent: isCurrent, onVerificationCode: onVerificationCode)
     }
 
+    private func enqueueCancelAndClosePairingHandle(_ handleID: String) {
+        let bridgeRef = bridge
+        let group = pairingCancelGroup
+        group.enter()
+        pairingCancelQueue.async {
+            defer { group.leave() }
+            _ = try? bridgeRef.pairHttp(
+                handleID: handleID,
+                method: "POST",
+                path: "/api/pen/pair/cancel",
+                bodyText: nil,
+                timeoutMs: 5_000
+            )
+            bridgeRef.pairClose(handleID: handleID)
+        }
+    }
+
     public func cancelActivePenPairing() {
         let handleToClose = lock.withLock { () -> String? in
             activePairingGeneration &+= 1
@@ -136,7 +153,15 @@ extension LiveGoatCoreClient {
             return handle
         }
         if let handleToClose {
-            bridge.pairClose(handleID: handleToClose)
+            enqueueCancelAndClosePairingHandle(handleToClose)
+        }
+    }
+
+    public func waitForPendingPairingCancels() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            pairingCancelGroup.notify(queue: pairingCancelQueue) {
+                continuation.resume()
+            }
         }
     }
 
@@ -153,7 +178,7 @@ extension LiveGoatCoreClient {
             return (next, handle)
         }
         if let staleHandle {
-            bridge.pairClose(handleID: staleHandle)
+            enqueueCancelAndClosePairingHandle(staleHandle)
         }
         return attemptGen
     }
@@ -169,7 +194,7 @@ extension LiveGoatCoreClient {
             return handle
         }
         if let handleToClose {
-            bridge.pairClose(handleID: handleToClose)
+            enqueueCancelAndClosePairingHandle(handleToClose)
         }
     }
 
@@ -224,6 +249,11 @@ extension LiveGoatCoreClient {
         case .penQR(let qr):
             let bridgeRef = bridge
             let storeRef = machineStore
+            final class CommitEvictions: @unchecked Sendable {
+                var evictedEnvIDs: [String] = []
+                var evictedSockets: [String] = []
+            }
+            let evictions = CommitEvictions()
             let record = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PersistedPairedMachineRecord, any Error>) in
                     DispatchQueue.global(qos: .userInitiated).async {
@@ -246,6 +276,55 @@ extension LiveGoatCoreClient {
                                 },
                                 onHandleClosed: { handleID in
                                     self.clearOpenedPairingHandle(handleID, generation: attemptGen)
+                                },
+                                onCommitRecord: { record in
+                                    // Commit atomically under `lock` while the pairing Noise stream is still open:
+                                    // if cancelled/superseded right before commit, return `false` so `defer` sends
+                                    // `POST /api/pen/pair/cancel` before closing (#6752).
+                                    self.lock.withLock { () -> Bool in
+                                        guard self.activePairingGeneration == attemptGen,
+                                              externalIsCurrent?() ?? true else {
+                                            return false
+                                        }
+                                        if self.activePairingHandleGeneration == attemptGen {
+                                            self.activePairingHandleID = nil
+                                            self.activePairingHandleGeneration = 0
+                                        }
+                                        var closedSockets: [String] = []
+                                        let stale = self.pairedMachines.values
+                                            .filter { $0.nodeID == record.nodeID && $0.environmentID != record.environmentID }
+                                            .map(\.environmentID)
+                                        for oldEnv in stale {
+                                            self.pairedMachines.removeValue(forKey: oldEnv)
+                                            self.machineOrder.removeAll { $0 == oldEnv }
+                                            self.connectionStatusByEnv.removeValue(forKey: oldEnv)
+                                            self.subscribedThreadsByEnv.removeValue(forKey: oldEnv)
+                                            self.cachedBotsRawJSONByEnv.removeValue(forKey: oldEnv)
+                                            self.reconnectWorkItemByEnv.removeValue(forKey: oldEnv)?.cancel()
+                                            self.reconnectTokenByEnv.removeValue(forKey: oldEnv)
+                                            self.reconnectAttemptByEnv.removeValue(forKey: oldEnv)
+                                            self.revokedEnvIDs.remove(oldEnv)
+                                            if let oldActive = self.socketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldActive) }
+                                            if let oldPending = self.pendingSocketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldPending) }
+                                        }
+                                        if self.pairedMachines[record.environmentID] != nil {
+                                            if let oldActive = self.socketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldActive) }
+                                            if let oldPending = self.pendingSocketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldPending) }
+                                        }
+                                        self.pairedMachines[record.environmentID] = record
+                                        if !self.machineOrder.contains(record.environmentID) {
+                                            self.machineOrder.append(record.environmentID)
+                                        }
+                                        self.activeMachineID = record.environmentID
+                                        self.connectionStatusByEnv[record.environmentID] = .connecting
+                                        self.reconnectWorkItemByEnv.removeValue(forKey: record.environmentID)?.cancel()
+                                        self.reconnectTokenByEnv.removeValue(forKey: record.environmentID)
+                                        self.reconnectAttemptByEnv.removeValue(forKey: record.environmentID)
+                                        self.revokedEnvIDs.remove(record.environmentID)
+                                        evictions.evictedEnvIDs = stale
+                                        evictions.evictedSockets = closedSockets
+                                        return true
+                                    }
                                 }
                             )
                             continuation.resume(returning: paired)
@@ -261,45 +340,9 @@ extension LiveGoatCoreClient {
             } onCancel: {
                 self.cancelPairingAttemptIfCurrent(attemptGen)
             }
-            let (evictedEnvIDs, evictedSockets) = try lock.withLock { () -> ([String], [String]) in
-                guard activePairingGeneration == attemptGen,
-                      !Task.isCancelled,
-                      externalIsCurrent?() ?? true else {
-                    throw CancellationError()
-                }
-                var closedSockets: [String] = []
-                let stale = pairedMachines.values
-                    .filter { $0.nodeID == record.nodeID && $0.environmentID != record.environmentID }
-                    .map(\.environmentID)
-                for oldEnv in stale {
-                    pairedMachines.removeValue(forKey: oldEnv)
-                    machineOrder.removeAll { $0 == oldEnv }
-                    connectionStatusByEnv.removeValue(forKey: oldEnv)
-                    subscribedThreadsByEnv.removeValue(forKey: oldEnv)
-                    cachedBotsRawJSONByEnv.removeValue(forKey: oldEnv)
-                    reconnectWorkItemByEnv.removeValue(forKey: oldEnv)?.cancel()
-                    reconnectTokenByEnv.removeValue(forKey: oldEnv)
-                    reconnectAttemptByEnv.removeValue(forKey: oldEnv)
-                    revokedEnvIDs.remove(oldEnv)
-                    if let oldActive = socketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldActive) }
-                    if let oldPending = pendingSocketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldPending) }
-                }
-                if pairedMachines[record.environmentID] != nil {
-                    if let oldActive = socketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldActive) }
-                    if let oldPending = pendingSocketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldPending) }
-                }
-                pairedMachines[record.environmentID] = record
-                if !machineOrder.contains(record.environmentID) {
-                    machineOrder.append(record.environmentID)
-                }
-                activeMachineID = record.environmentID
-                connectionStatusByEnv[record.environmentID] = .connecting
-                reconnectWorkItemByEnv.removeValue(forKey: record.environmentID)?.cancel()
-                reconnectTokenByEnv.removeValue(forKey: record.environmentID)
-                reconnectAttemptByEnv.removeValue(forKey: record.environmentID)
-                revokedEnvIDs.remove(record.environmentID)
-                return (stale, closedSockets)
-            }
+            let evictedEnvIDs = evictions.evictedEnvIDs
+            let evictedSockets = evictions.evictedSockets
+            await waitForPendingPairingCancels()
             for oldSock in evictedSockets {
                 bridge.closeManagedSocket(socketID: oldSock, reason: "replaced")
             }

@@ -9,6 +9,12 @@ use ts_rs::TS;
 /// Advertised in `phone_hello.hello.capabilities` and as `host_status.launchPages`. A client
 /// sends none of these to a host that does not advertise it: an older host refuses the fields.
 pub const LAUNCH_PAGES_CAPABILITY: &str = "launch_pages/1";
+/// The host rolls up and pages quiet launched threads per launcher across local and linked remote
+/// machines ([ProjectCardRequest::Initial] `crossMachineLaunchChildren`,
+/// [ProjectCardRequest::Children]). Advertised in `phone_hello.hello.capabilities` and as
+/// `host_status.crossMachineLaunchPages`. A client sends `crossMachineLaunchChildren` only to a
+/// host that advertises it: an older host refuses the unknown field.
+pub const CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY: &str = "launch_pages/2";
 /// Quiet launched threads each launcher keeps in the first answer of a paged subscription.
 pub const LAUNCH_PAGE_INITIAL: usize = 10;
 /// Most launched threads one [ProjectCardRequest::Children] read answers.
@@ -50,6 +56,11 @@ pub enum ProjectCardRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         launch_children: bool,
+        /// Also fold and page quiet launched threads across local and linked remote machines
+        /// ([CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        cross_machine_launch_children: bool,
     },
     /// Up to twenty more roots from one machine and project.
     Next {

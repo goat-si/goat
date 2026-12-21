@@ -154,8 +154,17 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-it("uploads draft attachments to the paired transport host and starts the fleet thread without refusal", async () => {
+it("uploads draft attachments to the paired transport host, starts the fleet thread, and omits forwarded upload refs from local cleanup (#6592)", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const eagerDraftAttachments = [
+    {
+      ...mocks.draft.attachments[0]!,
+      uploadEnvironmentId: "studio",
+      uploadedAttachmentId: "att_uploaded_1",
+    },
+  ];
+  const originalAttachments = mocks.draft.attachments;
+  mocks.draft.attachments = eagerDraftAttachments;
   const uploaded = [{ type: "image", id: "att_uploaded_1", name: "shot.png", mimeType: "image/png", sizeBytes: 128 }];
   mocks.prepareFleetStartAttachments.mockResolvedValueOnce(uploaded);
   mocks.buildFleetThreadStart.mockImplementationOnce((_meta, atts) => ({
@@ -176,7 +185,7 @@ it("uploads draft attachments to the paired transport host and starts the fleet 
       expect.objectContaining({
         environmentId: "studio",
         draftKey: "draft",
-        attachments: mocks.draft.attachments,
+        attachments: eagerDraftAttachments,
       }),
     );
     expect(mocks.buildFleetThreadStart).toHaveBeenCalledWith(expect.anything(), uploaded, mocks.draft);
@@ -185,8 +194,11 @@ it("uploads draft attachments to the paired transport host and starts the fleet 
       input: { message: { messageId: "msg-1", attachments: uploaded } },
     });
     expect(mocks.clearDraft).toHaveBeenCalledWith("draft", expect.anything());
-    expect(mocks.cleanupUnused).toHaveBeenCalledWith(mocks.draft.attachments);
+    // Mobile hands the full draft snapshot (including eager upload ids) to cleanup, which now
+    // deletes the pending draft uploads on the paired host via WS_METHODS.attachmentsDelete (#6592).
+    expect(mocks.cleanupUnused).toHaveBeenCalledWith(eagerDraftAttachments);
   } finally {
+    mocks.draft.attachments = originalAttachments;
     await act(() => root.unmount());
   }
 });

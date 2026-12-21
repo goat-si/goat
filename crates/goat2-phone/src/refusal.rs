@@ -47,11 +47,11 @@ pub fn sensitive_surface_refusal_code(code: &str) -> Option<&'static str> {
     }
 }
 
-/// Allowlisted observation subcode that `agent-iphone` may embed inside a `policy_denied` receipt's
+/// Allowlisted structured subcode that `agent-iphone` may embed inside a `policy_denied` receipt's
 /// `detail.code` or `"policy denied (<code>): ..."` error prefix.
 ///
 /// Requires an explicit `detail.code` or the exact `"policy denied (<code>)"` prefix so untrusted
-/// UI text inside another error message can never spoof a transition refusal code.
+/// UI text inside another error message can never spoof a refusal code.
 pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'static str> {
     let allowlisted = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
         "window_offscreen_transition" => Some("window_offscreen_transition"),
@@ -63,24 +63,35 @@ pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'s
         "secure_element_blocked" => Some("secure_element_blocked"),
         "secure_screen_detected" => Some("secure_screen_detected"),
         "secure_screen_active" => Some("secure_screen_active"),
-        "blocked_bundle" => Some("blocked_bundle"),
-        "hard_denied_app" => Some("hard_denied_app"),
-        "control_disabled" => Some("control_disabled"),
-        "target_covered" => Some("target_covered"),
-        "target_disabled" => Some("target_disabled"),
-        "active_call_in_progress" => Some("active_call_in_progress"),
-        "incoming_call_active" => Some("incoming_call_active"),
-        "operator_only" => Some("operator_only"),
-        "foreground_app_unknown" => Some("foreground_app_unknown"),
-        "foreground_changed" => Some("foreground_changed"),
-        "app_unresponsive" => Some("app_unresponsive"),
+        "secure_overlay_detected" => Some("secure_overlay_detected"),
+        "privacy_curtain_active" => Some("privacy_curtain_active"),
         "device_locked" => Some("device_locked"),
+        "device_lock_state_unknown" => Some("device_lock_state_unknown"),
+        "hard_denied_app" => Some("hard_denied_app"),
+        "blocked_bundle" => Some("blocked_bundle"),
+        "control_disabled" => Some("control_disabled"),
+        "foreground_changed" => Some("foreground_changed"),
+        "foreground_app_unknown" => Some("foreground_app_unknown"),
+        "foreground_unknown" => Some("foreground_unknown"),
+        "app_unresponsive" => Some("app_unresponsive"),
         "sensitive_window_visible" => Some("sensitive_window_visible"),
         "recents_sensitive_preview" => Some("recents_sensitive_preview"),
         "sensitive_notification_shade" => Some("sensitive_notification_shade"),
-        "secure_overlay_detected" => Some("secure_overlay_detected"),
         "surface_metadata_invalid" => Some("surface_metadata_invalid"),
         "screen_not_readable" => Some("screen_not_readable"),
+        "operator_only" => Some("operator_only"),
+        "active_call_in_progress" => Some("active_call_in_progress"),
+        "incoming_call_active" => Some("incoming_call_active"),
+        "target_covered" => Some("target_covered"),
+        "target_disabled" => Some("target_disabled"),
+        "target_obscured_by_ime" => Some("target_obscured_by_ime"),
+        "stale_observation" => Some("stale_observation"),
+        "stale_snapshot" => Some("stale_snapshot"),
+        "element_not_found" => Some("element_not_found"),
+        "paste_permission_prompt_detected" => Some("paste_permission_prompt_detected"),
+        "protected_surface" => Some("protected_surface"),
+        "approval_prompt_blocked" => Some("approval_prompt_blocked"),
+        "input_injector_unavailable" => Some("input_injector_unavailable"),
         _ => None,
     };
     if let Some(code) = detail
@@ -238,6 +249,8 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "operator_only" => "operator_only",
         "ax_timeout" => "ax_timeout",
         "active_call_in_progress" => "active_call_in_progress",
+        "protected_surface" => "protected_surface",
+        "approval_prompt_blocked" => "approval_prompt_blocked",
         "target_obscured_by_ime" => "target_obscured_by_ime",
         "scroll_not_found" => "scroll_not_found",
         "scroll_max_swipes_reached" => "scroll_max_swipes_reached",
@@ -373,6 +386,12 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         ),
         "active_call_in_progress" | "incoming_call_active" => Some(
             "A phone call is active or ringing; nothing was sent. Wait until the call ends, then call phone.observe().",
+        ),
+        "protected_surface" => Some(
+            "Phone Use classified the current screen or preview as a protected surface; nothing was sent. Dismiss the protected preview/sheet or ask the person to handle it, then call phone.observe().",
+        ),
+        "approval_prompt_blocked" => Some(
+            "Phone Use policy blocked tapping this approval control; nothing was sent. Ask the person to review and confirm on the device, or navigate to the permitted screen and call phone.observe().",
         ),
         "target_obscured_by_ime" => Some(
             "The on-screen keyboard covers the target; nothing was sent. Dismiss the keyboard or scroll the target into view, then call phone.observe() and retry.",

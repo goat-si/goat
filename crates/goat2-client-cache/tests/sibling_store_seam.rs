@@ -187,13 +187,13 @@ fn sibling_store_keeps_conversations_db_pinned_to_v1_while_conversation_cache_qu
     assert_eq!(cache.open_connection_count(), 0);
     drop(sibling);
 
-    // Verify conversations.sqlite matches the expected schema version (v3 with conditional CJK bigram index).
+    // Verify conversations.sqlite matches the expected schema version (v4: CJK bigram index + root/priority/launcher counts).
     let conv_conn = Connection::open(layout.conversations_path()).expect("reopen conversations");
     let conv_version: i64 = conv_conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("user_version");
     assert_eq!(conv_version, CONVERSATION_SCHEMA_VERSION);
-    assert_eq!(conv_version, 3);
+    assert_eq!(conv_version, 4);
 
     // Verify M1-C contract records serialize cleanly.
     let kv = KvEntry {

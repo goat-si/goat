@@ -129,6 +129,18 @@ impl GrokCliLaunch {
         }
     }
 
+    /// The effective `GROK_HOME` for this launch: the pinned slot/CLI home, else inherited
+    /// `GROK_HOME`, else `~/.grok`.
+    pub(crate) fn effective_grok_home(&self) -> Option<PathBuf> {
+        self.grok_home.clone().or_else(cli_default_home)
+    }
+
+    /// The `sessions` subdirectory under this launch's effective `GROK_HOME` where `grok` CLI
+    /// (>= 1.0.116) may save generated media outputs.
+    pub(crate) fn sessions_dir(&self) -> Option<PathBuf> {
+        self.effective_grok_home().map(|home| home.join("sessions"))
+    }
+
     /// A bounded, non-interactive `grok` invocation with this launch's program and environment
     /// over the provider-wide proxy scrubbing. Like the Grok provider's launch, the child keeps no
     /// inherited host identity, MCP credentials or other providers' keys (only xAI / Grok keys).
@@ -239,6 +251,74 @@ async fn models_login_state(
         return None;
     }
     parse_grok_models_cli_output(&format!("{}\n{}", out.stdout, out.stderr)).authenticated
+}
+
+fn is_safe_grok_model_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && !slug.starts_with('-')
+        && !slug.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Discover a valid model slug from `grok models` instead of hardcoding `-m auto` (which `grok`
+/// 1.0.116+ rejects with `unknown model id`). Prefers `"auto"` only if the CLI explicitly lists
+/// it, else the `(default)` model, else the first listed model. Returns `None` if `grok models`
+/// fails or prints no models, in which case callers omit `-m` so `grok` uses its own default.
+pub(crate) async fn resolve_model(
+    runner: &dyn ByosCliRunner,
+    launch: &GrokCliLaunch,
+) -> Option<String> {
+    let mut spec = launch.command(vec!["models".to_owned()], None, GROK_PROBE_TIMEOUT);
+    spec.env_set
+        .insert(GROK_DISABLE_AUTOUPDATER_ENV.to_owned(), "1".to_owned());
+    let out = runner.run(spec).await.ok()?;
+    if !out.success() {
+        return None;
+    }
+    let parsed = parse_grok_models_cli_output(&format!("{}\n{}", out.stdout, out.stderr));
+    let candidates: Vec<_> = parsed
+        .models
+        .into_iter()
+        .filter(|m| is_safe_grok_model_slug(&m.slug))
+        .collect();
+    if let Some(auto) = candidates
+        .iter()
+        .find(|m| m.slug.eq_ignore_ascii_case("auto"))
+    {
+        return Some(auto.slug.clone());
+    }
+    if let Some(default) = candidates.iter().find(|m| m.is_default == Some(true)) {
+        return Some(default.slug.clone());
+    }
+    candidates.into_iter().next().map(|m| m.slug)
+}
+
+/// Extract the most actionable error snippet from CLI stderr/stdout after secret redaction.
+/// Prefers the last `Error:` / `Fatal:` line over leading `warning:` lines so truncation never
+/// hides the actual failure reason behind warnings.
+pub(crate) fn extract_primary_error_snippet(raw: &str, max_chars: usize) -> String {
+    let safe = goat2_secret_redaction::redact_text(raw);
+    let lines: Vec<&str> = safe
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let is_error_line = |line: &str| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("error:") || lower.starts_with("fatal:")
+    };
+    let is_warning_line = |line: &str| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("warning:") || lower.starts_with("warn:")
+    };
+    let chosen = lines
+        .iter()
+        .rev()
+        .find(|line| is_error_line(line))
+        .or_else(|| lines.iter().rev().find(|line| !is_warning_line(line)))
+        .copied()
+        .unwrap_or_else(|| safe.trim());
+    chosen.chars().take(max_chars).collect()
 }
 
 #[cfg(test)]

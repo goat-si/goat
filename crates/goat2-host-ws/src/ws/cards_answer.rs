@@ -73,6 +73,7 @@ pub(super) async fn cards_answer(
     // Unread, wake and fence overlays can promote an otherwise ordinary root.
     // Resolve unknown histories on the normal background scanner, hidden cards included.
     let bootstrap = client.pages.is_some() && (!resuming || read.reset.is_some());
+    let mut bootstrap_remote = None;
     if bootstrap && let Some(pages) = &mut client.pages {
         read.cards = read
             .cards
@@ -85,7 +86,17 @@ pub(super) async fn cards_answer(
                 card
             })
             .collect();
-        pages.local(&mut read.cards);
+        if pages.cross_machine() {
+            if let Some(r) = remote.as_deref_mut() {
+                let mut prepared = r.prepare_bootstrap();
+                pages.bootstrap_fleet(&mut read.cards, &mut prepared.ready);
+                bootstrap_remote = Some(prepared);
+            } else {
+                pages.bootstrap_fleet(&mut read.cards, &mut []);
+            }
+        } else {
+            pages.local(&mut read.cards);
+        }
     }
     for card in read.cards {
         if !known_local.is_empty() {
@@ -190,13 +201,17 @@ pub(super) async fn cards_answer(
         }
     }
     if let Some(r) = remote.as_deref_mut() {
-        // A full reset also evicts remote cards on the client.
-        let after = if bootstrap {
-            None
+        if let Some(prepared) = bootstrap_remote {
+            r.finish_bootstrap(tx, sub_id, prepared, known.as_ref());
         } else {
-            client.cursor.as_ref()
-        };
-        r.answer(tx, sub_id, after, known.as_ref(), client.pages.as_mut());
+            // A full reset also evicts remote cards on the client.
+            let after = if bootstrap {
+                None
+            } else {
+                client.cursor.as_ref()
+            };
+            r.answer(tx, sub_id, after, known.as_ref(), client.pages.as_mut());
+        }
     }
     // P4-B: the cards above go out at once; the bots are loaded by restart recovery, so they (and
     // the caught-up marker after this answer) wait for it.

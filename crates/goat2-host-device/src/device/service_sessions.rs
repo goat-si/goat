@@ -591,6 +591,7 @@ impl DeviceService {
     {
         let closing: Vec<DeviceSession>;
         let release_control_targets: Vec<String>;
+        let mut ephemeral_pause_clear_ids: Vec<String> = Vec::new();
         {
             let _close = self.close_lock.lock().await;
             if !still_applies() {
@@ -649,6 +650,12 @@ impl DeviceService {
                     next.sessions.retain(|s| !closing.contains(s));
                     next
                 });
+                let paused_snapshot = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .paused_devices
+                    .clone();
                 for session in &closing {
                     let still_open = next_state
                         .sessions
@@ -659,6 +666,46 @@ impl DeviceService {
                             &session.host_id,
                             &session.device_id,
                         );
+                        let is_physical = state
+                            .devices
+                            .iter()
+                            .chain(next_state.devices.iter())
+                            .any(|d| {
+                                d.host_id == session.host_id
+                                    && d.id.eq_ignore_ascii_case(&session.device_id)
+                                    && d.physical
+                            })
+                            || self.is_known_physical_ios(&session.host_id, &session.device_id);
+                        // Fail-closed virtual-device check (#6793): a disconnected physical
+                        // Android phone disappears from `devices`, so require positive virtual
+                        // identity (emulator serial or simulator UUID/virtual entry) on this host.
+                        let is_local_virtual =
+                            session.host_id == LOCAL_DEVICE_HOST_ID
+                                && !is_physical
+                                && match session.platform {
+                                    DevicePlatform::Android => {
+                                        operations::is_android_emulator_serial(&session.device_id)
+                                    }
+                                    DevicePlatform::Ios => {
+                                        state.devices.iter().chain(next_state.devices.iter()).any(
+                                            |d| {
+                                                d.host_id == session.host_id
+                                                    && d.id.eq_ignore_ascii_case(&session.device_id)
+                                                    && !d.physical
+                                            },
+                                        ) || operations::validate_simulator_uuid(&session.device_id)
+                                            .is_ok()
+                                    }
+                                };
+                        let operator_paused = paused_snapshot.iter().any(|(h, id)| {
+                            h == &session.host_id && id.eq_ignore_ascii_case(&session.device_id)
+                        });
+                        if is_local_virtual
+                            && !operator_paused
+                            && !ephemeral_pause_clear_ids.contains(&session.device_id)
+                        {
+                            ephemeral_pause_clear_ids.push(session.device_id.clone());
+                        }
                     }
                 }
             }
@@ -668,6 +715,9 @@ impl DeviceService {
                 bridge
                     .release_thread_control(device_id, &input.thread_id)
                     .await;
+            }
+            for device_id in ephemeral_pause_clear_ids {
+                bridge.clear_ephemeral_pause(&device_id).await;
             }
         }
         // Release any scoped physical-iOS credential files; simulators/emulators require no

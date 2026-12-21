@@ -83,5 +83,11 @@ export function registerDesktopSettingsIpc(input: {
   // Both answers are constant and touch no state, so any sender gets the same false (no trust check needed).
   ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false);
   ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, () => false);
+  ipcMain.handle(IPC_CHANNELS.LOGIN_ITEM_GET_STATE, (event) =>
+    getLazy().handleDesktopLoginItemGet(event, trustedInvoke, log),
+  );
+  ipcMain.handle(IPC_CHANNELS.LOGIN_ITEM_SET_ENABLED, (event, enabled: unknown) =>
+    getLazy().handleDesktopLoginItemSet(event, enabled, trustedInvoke, log),
+  );
 }
 

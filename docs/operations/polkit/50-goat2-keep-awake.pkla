@@ -1,0 +1,10 @@
+# Least-privilege legacy polkit localauthority rule for polkit 0.105
+# (Debian 11, Ubuntu 20.04/22.04).
+# Install to: /etc/polkit-1/localauthority/50-local.d/50-goat2-keep-awake.pkla (0644 root:root)
+# Replace unix-user:goat2 (or unix-group:goat2) with the dedicated Linux account running goat2-host.
+[Allow GOAT 2 host to acquire sleep and idle inhibit locks]
+Identity=unix-user:goat2;unix-group:goat2
+Action=org.freedesktop.login1.inhibit-block-sleep;org.freedesktop.login1.inhibit-block-idle
+ResultAny=yes
+ResultInactive=yes
+ResultActive=yes

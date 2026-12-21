@@ -20,6 +20,7 @@ pub(super) fn is_cache_evicting_refusal(code: Option<&str>) -> bool {
                 | "recents_sensitive_preview"
                 | "sensitive_notification_shade"
                 | "secure_overlay_detected"
+                | "protected_surface"
                 | "emergency_stopped"
                 | "control_paused"
                 | "device_paused"
@@ -37,9 +38,15 @@ impl Goat2PhoneEngine {
     /// Never triggers unsolicited sidecar provisioning or spawning when no sidecar is active.
     pub async fn sync_device_paused(&self, device_id: &str) {
         self.screenshot_cache.evict_device(device_id);
-        if !self.adapter.has_local_device(device_id).await
-            && !self.adapter.has_active_sidecar().await
-        {
+        let has_local = self.adapter.has_local_device(device_id).await;
+        let has_sidecar = self.adapter.has_active_sidecar().await;
+        // Upgrade any existing engine/sidecar pause provenance (e.g. SidecarTransition ->
+        // Operator) or record operator pause on an active local/sidecar engine without
+        // fabricating a phantom stop latch for an idle device managed externally.
+        if has_local || has_sidecar || self.adapter.is_device_stopped(device_id) {
+            self.adapter.record_operator_pause(device_id);
+        }
+        if !has_local && !has_sidecar {
             return;
         }
         let _ = self.adapter.revoke_control(device_id).await;
@@ -69,6 +76,13 @@ impl Goat2PhoneEngine {
     /// without starting an unsolicited sidecar when none is active.
     pub async fn sync_device_resumed(&self, device_id: &str) {
         let _ = self.adapter.resume_device_best_effort(device_id).await;
+    }
+
+    /// Clears only ephemeral transition pause state for an emulator/simulator after teardown
+    /// (#6793), never overriding operator pause, human takeover, or emergency stop.
+    pub async fn sync_clear_ephemeral_pause(&self, device_id: &str) {
+        self.screenshot_cache.evict_device(device_id);
+        let _ = self.adapter.clear_ephemeral_pause(device_id).await;
     }
 
     /// Propagates a host-side global emergency-stop resume across all managed phone devices.

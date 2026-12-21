@@ -113,13 +113,9 @@ extension LiveGoatCoreClient {
         let cards = (try? bridge.queryShellCards(environmentID: environmentID, limit: 200)) ?? []
         if let card = cards.first(where: { $0.threadID == rawThreadID }) {
             let base = LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
-            return ThreadSummary(
-                id: base.id, title: base.title, projectName: base.projectName, machineName: base.machineName,
-                previewText: base.previewText, runState: base.runState,
-                unreadCount: base.unreadCount, isPinned: fallbackPinned ?? base.isPinned,
-                isArchived: fallbackArchived ?? base.isArchived, isOwnedAgent: base.isOwnedAgent, machineID: base.machineID,
-                status: base.status, projectID: base.projectID, projectTitle: base.projectTitle,
-                projectWorkspaceRoot: base.projectWorkspaceRoot, updatedAt: base.updatedAt
+            return base.copying(
+                isPinned: fallbackPinned ?? base.isPinned,
+                isArchived: fallbackArchived ?? base.isArchived
             )
         }
         return ThreadSummary(

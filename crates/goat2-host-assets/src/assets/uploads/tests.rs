@@ -764,3 +764,103 @@ async fn poisoned_in_flight_bind_returns_storage_error() {
         Err(ResolveError::Storage)
     ));
 }
+
+#[tokio::test]
+async fn discard_forwarded_drafts_removes_only_unowned_unbound_draft_blobs() {
+    let (_dir, service, thread, caller) = fixture();
+    // 1. Unowned UI draft upload -> removed after forwarding (#6592).
+    let draft_url = service.create(None, "ui-draft", request()).unwrap();
+    let draft_tok = draft_url
+        .relative_url
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let draft_att = service
+        .clone()
+        .put(draft_tok, Some(3), axum::body::Body::from("abc"))
+        .await
+        .unwrap();
+    let draft_dir = service.thread_dir(&draft_thread_id()).unwrap();
+    let draft_blob = draft_dir.join(draft_att.blob.as_ref().unwrap().path.as_str());
+    assert!(draft_blob.exists());
+
+    // 2. Peer-staged draft upload -> must NEVER be removed by discard_forwarded_drafts.
+    let peer_url = service
+        .create_inner(None, None, Some("peer-node"), "peer-draft", request())
+        .unwrap();
+    let peer_tok = peer_url.relative_url.rsplit('/').next().unwrap().to_owned();
+    let peer_att = service
+        .clone()
+        .put(peer_tok, Some(3), axum::body::Body::from("xyz"))
+        .await
+        .unwrap();
+    let peer_blob = draft_dir.join(peer_att.blob.as_ref().unwrap().path.as_str());
+    assert!(peer_blob.exists());
+
+    // 3. Agent-owned draft upload -> must NEVER be removed.
+    let agent_url = service
+        .create_inner(None, Some(&caller), None, "agent-draft", request())
+        .unwrap();
+    let agent_tok = agent_url
+        .relative_url
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let agent_att = service
+        .clone()
+        .put(agent_tok, Some(3), axum::body::Body::from("123"))
+        .await
+        .unwrap();
+    let agent_blob = draft_dir.join(agent_att.blob.as_ref().unwrap().path.as_str());
+    assert!(agent_blob.exists());
+
+    // 4. Draft bound to a local thread -> must NEVER be removed.
+    let bound_url = service.create(None, "bound-draft", request()).unwrap();
+    let bound_tok = bound_url
+        .relative_url
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let bound_att = service
+        .clone()
+        .put(bound_tok, Some(3), axum::body::Body::from("456"))
+        .await
+        .unwrap();
+    let _ = service
+        .resolve_for_send(
+            Some(&thread),
+            std::slice::from_ref(&bound_att),
+            true,
+            Some("k-bind"),
+        )
+        .unwrap();
+
+    assert_eq!(service.discard_draft_upload(&draft_att.id), Ok(()));
+    assert!(!draft_blob.exists());
+    // Re-running is reported as already discarded (idempotent on the command layer).
+    assert_eq!(
+        service.discard_draft_upload(&draft_att.id),
+        Err(DiscardError::Discarded)
+    );
+    assert_eq!(
+        service.discard_draft_upload(&peer_att.id),
+        Err(DiscardError::NotOwner)
+    );
+    assert_eq!(
+        service.discard_draft_upload(&agent_att.id),
+        Err(DiscardError::NotOwner)
+    );
+    assert_eq!(
+        service.discard_draft_upload(&bound_att.id),
+        Err(DiscardError::Sent)
+    );
+    assert_eq!(
+        service.discard_draft_upload("missing-id"),
+        Err(DiscardError::NotFound)
+    );
+    assert!(peer_blob.exists());
+    assert!(agent_blob.exists());
+}

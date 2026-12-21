@@ -50,8 +50,10 @@ public enum ThreadListPartition {
         let query = input.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let lifecycle = input.lifecycle
         // RN drops hidden GOAT Bot threads & `> Bots · N running` coding threads while not searching
-        // (`threadListV2.ts:490-495`, `goatBotThreadVisibility.ts:17-57`) and always excludes archived
-        // threads and side chats.
+        // (`threadListV2.ts:490-495`, `goatBotThreadVisibility.ts:17-57`), always excludes archived
+        // threads and side chats, and hides non-coding subagents in browse mode while keeping foldable
+        // launched children so `foldChildren` collapses them under their launcher (and leaves
+        // orphaned/cross-machine launched children visible when their launcher isn't in scope).
         let runningBotThreads = query.isEmpty
             ? ThreadGoatBotVisibility.runningBotCodingThreads(
                 in: input.threads,
@@ -70,6 +72,7 @@ public enum ThreadListPartition {
         let live = input.threads.filter {
             !$0.isArchived
                 && $0.sideChatOfThreadID == nil
+                && !(query.isEmpty && $0.isHiddenLineageChild)
                 && !hiddenBotIDs.contains($0.id)
         }
         let scoped = live.filter { thread in

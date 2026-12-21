@@ -50,6 +50,9 @@ describe("desktop boot bundle", async () => {
       "app/restartAttachedHost.ts",
       // Reached only through Settings › Notifications' status row and its Open settings button (mainIpcHandlers.ts).
       "notifications/desktopNotificationStatus.ts",
+      // Reached only through Settings > General's Open at login row (mainSettingsBridge.ts -> mainSubsystems.ts).
+      "settings/loginItemSettings.ts",
+      "settings/loginItemIpc.ts",
       // Reached only through Help › Copy Diagnostics (app/startupDiagnostics.ts loads it with import()).
       "app/desktopDiagnostics.ts",
     ]) {

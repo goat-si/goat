@@ -12,6 +12,7 @@ import {
 } from "@goat2/contracts";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { AppText as Text } from "../../components/ui/AppText";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -666,16 +667,32 @@ function ServerSettingsDetail(props: {
                       disabled={disabledFor("enableCua")}
                       onValueChange={(value) => write({ enableCua: value })}
                     />
-                    <SettingsSwitchRow
-                      icon="desktopcomputer"
-                      label={gt("Strict input guards")}
-                      subtitle={gt(
-                        "Off by default. Turn on to stop agents from pasting into apps and to check chat sends, clicks outside the window and table-cell edits first.",
-                      )}
-                      value={uniform("cuaStrictInputGuards")}
-                      disabled={disabledFor("cuaStrictInputGuards")}
-                      onValueChange={(value) => write({ cuaStrictInputGuards: value })}
-                    />
+                    {(() => {
+                      const strictGuardsValue = uniform("cuaStrictInputGuards");
+                      const strictGuardsDetail =
+                        strictGuardsValue === null
+                          ? gt("Mixed")
+                          : strictGuardsValue
+                            ? gt("On")
+                            : gt("Off");
+                      return (
+                        <View
+                          testID="strict-input-guards-row"
+                          accessible
+                          accessibilityLabel={`${gt("Strict input guards")}, ${strictGuardsDetail}`}
+                          className="border-t border-border-subtle"
+                        >
+                          <ListRowLayout
+                            icon="desktopcomputer"
+                            label={gt("Strict input guards")}
+                            detail={strictGuardsDetail}
+                            description={gt(
+                              "Off by default. Turn on to stop agents from pasting into apps and to check chat sends, clicks outside the window and table-cell edits first. Changed on the host desktop app.",
+                            )}
+                          />
+                        </View>
+                      );
+                    })()}
                     {!projectSelected ? (
                       <AllowedApps
                         targets={displayTargets}

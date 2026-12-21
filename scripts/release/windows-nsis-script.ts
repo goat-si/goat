@@ -550,6 +550,8 @@ export function buildWindowsNsisScript(params: {
     `  Delete "$SMPROGRAMS\\${appName}.lnk"`,
     `  DeleteRegKey HKCU "${uninstallKey}"`,
     `  DeleteRegKey HKCU "${aumidKey}"`,
+    `  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${aumid}"`,
+    `  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run" "${aumid}"`,
     `  Delete "${protocolProof}"`,
     helperCommand(protocolProof, "protocol"),
     `  IfFileExists "${protocolProof}" 0 goat2_un_done`,

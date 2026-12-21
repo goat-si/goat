@@ -223,6 +223,18 @@ impl PhoneEngineBridge for DevicePhoneBridge {
             engine.release_thread_control(device_id, thread_id).await;
         }
     }
+
+    async fn pause_device(&self, device_id: &str) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine.pause_device(device_id).await;
+        }
+    }
+
+    async fn clear_ephemeral_pause(&self, device_id: &str) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine.clear_ephemeral_pause(device_id).await;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -322,6 +334,12 @@ async fn sync_state_to_engine(
     for device in &state.devices {
         if device.paused == Some(true) {
             next_paused.insert(device.id.clone());
+            // Skip calling `pause_device` when the engine already considers `device` stopped
+            // (e.g. a `SidecarTransition` latch overlaid onto `DeviceService` state by
+            // `with_phone_bridge_overlay`): otherwise the watcher would promote a transient
+            // `SidecarTransition` latch into `PauseSource::Operator` and block #6793 teardown
+            // recovery. Explicit operator pauses synchronously upgrade provenance via
+            // `DeviceService::pause_device` -> `PhoneEngineBridge::record_operator_pause`.
             if !prev.paused_ids.contains(&device.id) && !engine.is_device_stopped(&device.id) {
                 engine.pause_device(&device.id).await;
             }
@@ -344,3 +362,7 @@ async fn sync_state_to_engine(
 #[cfg(test)]
 #[path = "phone_policy_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "phone_policy_reentrancy_tests.rs"]
+mod reentrancy_tests;

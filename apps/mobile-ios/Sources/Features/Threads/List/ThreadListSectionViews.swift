@@ -140,8 +140,12 @@ struct ThreadListPagingRow: View {
         VStack(spacing: 8) {
             if let label = paging.label {
                 button(label, busy: paging.loading, action: onMore)
-                    .accessibilityHint(paging.loading || paging.failed ? ""
-                        : "Show \(min(paging.hidden, ThreadListPartition.pageCount)) more")
+                    .accessibilityHint(
+                        paging.loading || paging.failed ? ""
+                            : (paging.hidden > 0
+                                ? "Show \(min(paging.hidden, ThreadListPartition.pageCount)) more"
+                                : "Show more")
+                    )
             }
             if paging.canShowLess { button("Show less", busy: false, action: onLess) }
         }

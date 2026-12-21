@@ -248,6 +248,8 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "target_covered"
         | "target_disabled"
         | "screen_not_readable"
+        | "protected_surface"
+        | "approval_prompt_blocked"
         | "target_obscured_by_ime"
         | "driver_not_sent"
         | "input_gesture_cancelled"
@@ -474,6 +476,27 @@ pub(super) fn is_paused_denial_code(code: &str) -> bool {
         code,
         "device_paused" | "control_paused" | "computer_use_emergency_stopped"
     )
+}
+
+pub(super) fn summary_has_lock_for(summary: &Value, device_id: &str) -> bool {
+    if summary.get("lock").is_some_and(Value::is_object) {
+        return true;
+    }
+    match summary.get("locks") {
+        Some(Value::Array(items)) => items.iter().any(|item| {
+            item.get("deviceId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(device_id))
+        }),
+        Some(Value::Object(map)) => map.iter().any(|(key, entry)| {
+            key.eq_ignore_ascii_case(device_id)
+                || entry
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(device_id))
+        }),
+        _ => false,
+    }
 }
 
 pub(super) fn summary_lock_is_paused(summary: &Value, device_id: &str) -> bool {

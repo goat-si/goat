@@ -196,7 +196,8 @@ impl Goat2PhoneAdapter {
             )
             .await
         {
-            Ok(receipt) => {
+            Ok(mut receipt) => {
+                crate::refusal::normalize_policy_denied_receipt(&mut receipt);
                 if receipt.effect != ActionEffect::NotSent {
                     self.mark_mutated_since_observe(&target.device_id);
                 }
@@ -212,7 +213,8 @@ impl Goat2PhoneAdapter {
                 if matches!(err, PhoneError::Transport(_)) {
                     self.mark_adapter_tainted(&target.device_id);
                 }
-                let receipt = sidecar_error_receipt("phone.tapPoint", &err, true);
+                let mut receipt = sidecar_error_receipt("phone.tapPoint", &err, true);
+                crate::refusal::normalize_policy_denied_receipt(&mut receipt);
                 self.latch_sidecar_pause_receipt(&target.device_id, &receipt);
                 Some(receipt)
             }

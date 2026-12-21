@@ -35,6 +35,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     let lock = NSLock()
     let drainQueue = DispatchQueue(label: "si.goat.native.live-client.drain", qos: .userInitiated)
+    let pairingCancelQueue = DispatchQueue(label: "si.goat.native.live-client.pairing-cancel", qos: .userInitiated)
+    let pairingCancelGroup = DispatchGroup()
     let reconnectQueue = DispatchQueue(label: "si.goat.native.live-client.reconnect", qos: .utility)
     let workspaceNotifyQueue = DispatchQueue(label: "si.goat.native.live-client.workspace-notify", qos: .utility)
     var wakeToken: UInt64?
@@ -302,7 +304,17 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             sig.signal()
         }
         if let openPairingHandle {
-            bridge.pairClose(handleID: openPairingHandle)
+            let bridgeRef = bridge
+            pairingCancelQueue.async {
+                _ = try? bridgeRef.pairHttp(
+                    handleID: openPairingHandle,
+                    method: "POST",
+                    path: "/api/pen/pair/cancel",
+                    bodyText: nil,
+                    timeoutMs: 5_000
+                )
+                bridgeRef.pairClose(handleID: openPairingHandle)
+            }
         }
         bridge.setInboundFrameHandler(nil)
         if let token = wakeToken {
@@ -395,48 +407,167 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         case .unavailableFallback:
             break
         }
+        let pageLimit = max(1, query.limit)
+        let needle = query.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasStateFilter = (query.runStates.map { !$0.isEmpty } ?? false) || query.runState != nil
+        let machineFilter = query.machineID.flatMap { $0.isEmpty ? nil : $0 }
         // C-Gate P1-2: `cardsByEnv` is keyed by transport environment ID, while relayed fleet peer cards
         // carry their own `summary.machineID`. Filter by `summary.machineID` so fleet peer queries return
         // relayed cards instead of `[]`.
-        let liveThreads: [ThreadSummary]
-        if let machineID = query.machineID, !machineID.isEmpty {
-            liveThreads = frames.liveThreads().filter { $0.machineID == machineID }
-        } else {
-            liveThreads = frames.liveThreads()
-        }
+        let allLiveThreads = frames.liveThreads()
+        let liveThreads = machineFilter.map { filter in
+            allLiveThreads.filter { $0.machineID == filter }
+        } ?? allLiveThreads
         let caughtUpConnectedEnvs = frames.caughtUpCardEnvironments()
-        var threads: [ThreadSummary]
+
+        // Cold-start pure browse root query: walk SQLite cursor pages via `queryShellCardsPage(rootOnly: true)`
+        // so 240+ folded children never starve Page 1 or falsely report `hasMore: false`, while still
+        // preserving hot-shell cached roots for non-authoritative machines when SQLite lacks them.
+        if liveThreads.isEmpty,
+           query.rootOnly,
+           !hasStateFilter,
+           needle.isEmpty,
+           !query.includeArchived,
+           !query.ownedAgentsOnly {
+            let pageResult = (try? bridge.queryShellCardsPage(
+                environmentID: machineFilter,
+                rootOnly: true,
+                limit: UInt32(clamping: pageLimit)
+            )) ?? NativeShellCardPageResult(cards: [], hasMore: false, totalRoots: nil)
+            var projected = pageResult.cards
+                .map { LiveGoatCoreClientProjections.projectThreadSummary(from: $0, machineNameLookup: machineDisplayName(for:)) }
+                .filter { !$0.isArchived && $0.isVisibleBrowseRoot(inMachineID: machineFilter) }
+            let sqliteEnvIDs = Set(projected.map(\.machineID)).union(caughtUpConnectedEnvs)
+            let sqliteIDs = Set(projected.map(\.id))
+            let hotShellRemainder = hydratedHotShellThreads(machineIDFilter: machineFilter).filter {
+                !sqliteEnvIDs.contains($0.machineID)
+                    && !sqliteIDs.contains($0.id)
+                    && !$0.isArchived
+                    && $0.isVisibleBrowseRoot(inMachineID: machineFilter)
+            }
+            if !hotShellRemainder.isEmpty {
+                projected.append(contentsOf: hotShellRemainder)
+            }
+            let page = Array(projected.prefix(pageLimit))
+            let hasMore = pageResult.hasMore || projected.count > page.count
+            let totalCount: Int
+            if !hasMore {
+                totalCount = page.count
+            } else if let totalRoots = pageResult.totalRoots {
+                let adjustedTotal = totalRoots + hotShellRemainder.count
+                totalCount = adjustedTotal > page.count ? adjustedTotal : 0
+            } else if !pageResult.hasMore {
+                totalCount = projected.count
+            } else {
+                totalCount = 0
+            }
+            return ThreadPageResult(items: page, nextCursor: nil, hasMore: hasMore, totalCount: totalCount)
+        }
+
+        var candidates: [ThreadSummary]
+        var crossMachinePool: [ThreadSummary]
+        var bridgeHasMore = false
         if !liveThreads.isEmpty {
             // Preserve cached hot-shell cards for machines that have not yet delivered live cards
             // or `cards_caught_up` so partial 1/21 connects never wipe other machines' cards.
             let liveEnvIDs = Set(liveThreads.map(\.machineID))
             let authoritativeEnvs = liveEnvIDs.union(caughtUpConnectedEnvs)
             let liveIDs = Set(liveThreads.map(\.id))
-            let cachedRemainder = hydratedHotShellThreads(machineIDFilter: query.machineID).filter {
+            let cachedRemainder = hydratedHotShellThreads(machineIDFilter: machineFilter).filter {
                 !authoritativeEnvs.contains($0.machineID) && !liveIDs.contains($0.id)
             }
-            threads = liveThreads + cachedRemainder
+            candidates = liveThreads + cachedRemainder
+            if machineFilter != nil && query.rootOnly && hasStateFilter {
+                let allLiveEnvIDs = Set(allLiveThreads.map(\.machineID)).union(caughtUpConnectedEnvs)
+                let allLiveIDs = Set(allLiveThreads.map(\.id))
+                let allCachedRemainder = hydratedHotShellThreads(machineIDFilter: nil).filter {
+                    !allLiveEnvIDs.contains($0.machineID) && !allLiveIDs.contains($0.id)
+                }
+                crossMachinePool = allLiveThreads + allCachedRemainder
+            } else {
+                crossMachinePool = candidates
+            }
         } else {
-            let cards = (try? bridge.queryShellCards(environmentID: query.machineID, limit: UInt32(max(query.limit, 50)))) ?? []
-            var hydrated = cards.map { card in
+            let fetchLimit = (hasStateFilter || !needle.isEmpty) ? max(pageLimit, 512) : max(pageLimit, 50)
+            let pageResult = (try? bridge.queryShellCardsPage(
+                environmentID: machineFilter,
+                rootOnly: false,
+                limit: UInt32(clamping: fetchLimit)
+            )) ?? NativeShellCardPageResult(cards: [], hasMore: false, totalRoots: nil)
+            bridgeHasMore = pageResult.hasMore
+            var hydrated = pageResult.cards.map { card in
                 LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
             }
             let sqliteEnvIDs = Set(hydrated.map(\.machineID)).union(caughtUpConnectedEnvs)
             let sqliteIDs = Set(hydrated.map(\.id))
-            let hotShellRemainder = hydratedHotShellThreads(machineIDFilter: query.machineID).filter {
+            let hotShellRemainder = hydratedHotShellThreads(machineIDFilter: machineFilter).filter {
                 !sqliteEnvIDs.contains($0.machineID) && !sqliteIDs.contains($0.id)
             }
             hydrated.append(contentsOf: hotShellRemainder)
-            threads = hydrated
+            candidates = hydrated
+            if machineFilter != nil && query.rootOnly && hasStateFilter {
+                let allPage = (try? bridge.queryShellCardsPage(
+                    environmentID: nil,
+                    rootOnly: false,
+                    limit: UInt32(clamping: fetchLimit)
+                )) ?? NativeShellCardPageResult(cards: [], hasMore: false, totalRoots: nil)
+                var allHydrated = allPage.cards.map { card in
+                    LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
+                }
+                let allSqliteEnvIDs = Set(allHydrated.map(\.machineID)).union(caughtUpConnectedEnvs)
+                let allSqliteIDs = Set(allHydrated.map(\.id))
+                let allHotRemainder = hydratedHotShellThreads(machineIDFilter: nil).filter {
+                    !allSqliteEnvIDs.contains($0.machineID) && !allSqliteIDs.contains($0.id)
+                }
+                allHydrated.append(contentsOf: allHotRemainder)
+                crossMachinePool = allHydrated
+            } else {
+                crossMachinePool = candidates
+            }
         }
-        if !query.includeArchived { threads = threads.filter { !$0.isArchived } }
-        if query.ownedAgentsOnly { threads = threads.filter(\.isOwnedAgent) }
+
+        if !query.includeArchived {
+            candidates = candidates.filter { !$0.isArchived }
+            crossMachinePool = crossMachinePool.filter { !$0.isArchived }
+        }
+        if query.ownedAgentsOnly {
+            candidates = candidates.filter(\.isOwnedAgent)
+            crossMachinePool = crossMachinePool.filter(\.isOwnedAgent)
+        }
+
+        var threads: [ThreadSummary]
         if let states = query.runStates, !states.isEmpty {
-            threads = threads.filter { states.contains($0.runState) }
+            let matching = candidates.filter { states.contains($0.runState) }
+            let crossMatches = (machineFilter != nil && query.rootOnly)
+                ? crossMachinePool.filter { $0.machineID != machineFilter && !$0.isTopLevelRoot && states.contains($0.runState) }
+                : []
+            threads = query.rootOnly
+                ? Self.rootRowsWithActiveLaunchers(
+                    matching: matching + crossMatches,
+                    localCandidates: candidates,
+                    allCandidates: crossMachinePool,
+                    machineID: machineFilter
+                )
+                : matching
         } else if let state = query.runState {
-            threads = threads.filter { $0.runState == state }
+            let matching = candidates.filter { $0.runState == state }
+            let crossMatches = (machineFilter != nil && query.rootOnly)
+                ? crossMachinePool.filter { $0.machineID != machineFilter && !$0.isTopLevelRoot && $0.runState == state }
+                : []
+            threads = query.rootOnly
+                ? Self.rootRowsWithActiveLaunchers(
+                    matching: matching + crossMatches,
+                    localCandidates: candidates,
+                    allCandidates: crossMachinePool,
+                    machineID: machineFilter
+                )
+                : matching
+        } else {
+            threads = query.rootOnly
+                ? candidates.filter { $0.isVisibleBrowseRoot(inMachineID: machineFilter) }
+                : candidates
         }
-        let needle = query.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
         if !needle.isEmpty {
             threads = threads.filter {
                 $0.title.lowercased().contains(needle)
@@ -446,8 +577,57 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         } else {
             threads = sortBrowsePageThreads(threads)
         }
-        let page = Array(threads.prefix(max(1, query.limit)))
-        return ThreadPageResult(items: page, nextCursor: nil, hasMore: threads.count > page.count, totalCount: threads.count)
+        let page = Array(threads.prefix(pageLimit))
+        let hasMore = bridgeHasMore || threads.count > page.count
+        let totalCount = (bridgeHasMore && threads.count <= page.count) ? 0 : threads.count
+        return ThreadPageResult(items: page, nextCursor: nil, hasMore: hasMore, totalCount: totalCount)
+    }
+
+    private static func rootRowsWithActiveLaunchers(
+        matching: [ThreadSummary],
+        localCandidates: [ThreadSummary],
+        allCandidates: [ThreadSummary],
+        machineID: String?
+    ) -> [ThreadSummary] {
+        var localByID: [String: ThreadSummary] = [:]
+        var localByScopedKey: [String: ThreadSummary] = [:]
+        localByID.reserveCapacity(localCandidates.count)
+        localByScopedKey.reserveCapacity(localCandidates.count)
+        for thread in localCandidates {
+            localByID[thread.id] = thread
+            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+            localByScopedKey[HostScopedThreadID.format(environmentID: thread.machineID, threadID: rawID)] = thread
+        }
+        var allByID: [String: ThreadSummary] = [:]
+        var allByScopedKey: [String: ThreadSummary] = [:]
+        allByID.reserveCapacity(allCandidates.count)
+        allByScopedKey.reserveCapacity(allCandidates.count)
+        for thread in allCandidates {
+            allByID[thread.id] = thread
+            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+            allByScopedKey[HostScopedThreadID.format(environmentID: thread.machineID, threadID: rawID)] = thread
+        }
+
+        var result: [ThreadSummary] = []
+        var seen = Set<String>()
+        for thread in matching {
+            let inTargetMachine = machineID == nil || thread.machineID == machineID
+            if inTargetMachine && thread.isVisibleBrowseRoot(inMachineID: machineID) {
+                if seen.insert(thread.id).inserted {
+                    result.append(thread)
+                }
+            } else if let launcher = ThreadSummary.rootLauncher(
+                for: thread,
+                byID: inTargetMachine ? localByID : allByID,
+                byScopedKey: inTargetMachine ? localByScopedKey : allByScopedKey
+            ) {
+                if machineID == nil || launcher.machineID == machineID,
+                   seen.insert(launcher.id).inserted {
+                    result.append(launcher)
+                }
+            }
+        }
+        return result
     }
 
     /// Orders browse-mode candidates so Priority (needs-you / working / waiting / unread) + Pinned

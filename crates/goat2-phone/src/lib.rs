@@ -29,6 +29,8 @@ mod input_budget;
 pub mod ios_diagnostics;
 #[cfg(all(test, unix))]
 mod open_app_tests;
+#[cfg(all(test, unix))]
+mod phone_batch_regression_tests;
 pub mod pin;
 mod protocol;
 pub mod provision;
@@ -57,7 +59,7 @@ mod wait_stable_tests;
 mod wait_tests;
 
 pub use adapter::{
-    DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime,
+    DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime, PauseSource,
     PlatformDiscoveryError, SwipeRequest, command_payload_fingerprint, idempotency_key,
     select_preferred_device_id,
 };

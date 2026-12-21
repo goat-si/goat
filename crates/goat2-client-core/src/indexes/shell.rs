@@ -1,15 +1,56 @@
 //! Incremental in-memory indexed shell cards (`ShellCardIndex`) held inside [super::CardIndexes].
 //!
-//! Keeps secondary ordered B-trees (`updated_at_ms DESC, thread_id ASC, machine_id ASC`) for global order,
-//! per-machine, per-project, `needs_you`, `running`, and `parent_thread_id`, plus O(machines) materialized
+//! Keeps secondary ordered B-trees (`updated_at_ms DESC, thread_id ASC, machine_id ASC` and
+//! `child_sort_rank ASC, updated_at_ms DESC, thread_id ASC, machine_id ASC` for launcher children)
+//! for global order, roots, priority, per-machine, per-project, `needs_you`, `running`,
+//! `parent_thread_id`, and `launcher_key`, plus O(machines + launchers + projects) materialized
 //! counts for [ShellSummary]. Pure Rust, deterministic, no I/O or clocks.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 
 /// Most shell cards one `query_cards` call returns.
 pub const MAX_SHELL_CARDS_PAGE: u32 = 256;
+
+pub const PRIORITY_FLAG_NEEDS_YOU: u32 = 1 << 0;
+pub const PRIORITY_FLAG_RUNNING: u32 = 1 << 1;
+pub const PRIORITY_FLAG_UNREAD: u32 = 1 << 2;
+pub const PRIORITY_FLAG_PINNED: u32 = 1 << 3;
+pub const PRIORITY_FLAG_ACTIVE_OVERRIDE: u32 = 1 << 4;
+pub const PRIORITY_FLAG_PROVIDER_WAIT: u32 = 1 << 5;
+pub const PRIORITY_FLAG_WOKE: u32 = 1 << 6;
+pub const PRIORITY_FLAG_REMOTE_DELEGATED: u32 = 1 << 7;
+pub const PRIORITY_RESCUE_MASK: u32 = 0x7F;
+
+/// Computes effective priority flags by merging explicit `priority_flags` with `needs_you` and `running`.
+pub const fn effective_priority_flags(priority_flags: u32, needs_you: bool, running: bool) -> u32 {
+    priority_flags
+        | if needs_you {
+            PRIORITY_FLAG_NEEDS_YOU
+        } else {
+            0
+        }
+        | if running { PRIORITY_FLAG_RUNNING } else { 0 }
+}
+
+/// Returns whether a card belongs in the priority rescue slice (`!archived && (effective & PRIORITY_RESCUE_MASK) != 0`).
+pub const fn card_is_priority(archived: bool, effective_flags: u32) -> bool {
+    !archived && (effective_flags & PRIORITY_RESCUE_MASK) != 0
+}
+
+/// Computes deterministic active-first sort rank (`0..=3`) for folded launcher children.
+pub const fn card_child_sort_rank(effective_flags: u32) -> u8 {
+    if (effective_flags & PRIORITY_FLAG_NEEDS_YOU) != 0 {
+        0
+    } else if (effective_flags & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0 {
+        1
+    } else if (effective_flags & (PRIORITY_FLAG_UNREAD | PRIORITY_FLAG_WOKE)) != 0 {
+        2
+    } else {
+        3
+    }
+}
 
 /// Primary key of one shell card: `(machine_id, thread_id)`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -33,6 +74,9 @@ pub struct ShellCardRecord {
     pub updated_at_ms: i64,
     pub card_seq: u64,
     pub payload: Vec<u8>,
+    pub launcher_key: Option<String>,
+    pub is_root: bool,
+    pub priority_flags: u32,
 }
 
 /// Filter predicates for `CardIndexes::query_cards`.
@@ -45,14 +89,19 @@ pub struct CardQueryFilter {
     pub running: Option<bool>,
     pub search_query: Option<String>,
     pub archived: Option<bool>,
+    pub root_only: Option<bool>,
+    pub priority_only: Option<bool>,
+    pub launcher_key: Option<String>,
 }
 
-/// Deterministic keyset cursor for `query_cards` (`updated_at_ms DESC, thread_id ASC, machine_id ASC`).
+/// Deterministic keyset cursor for `query_cards` (`updated_at_ms DESC, thread_id ASC, machine_id ASC`,
+/// or `child_sort_rank ASC, updated_at_ms DESC, thread_id ASC, machine_id ASC` when `launcher_key` is set).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardQueryCursor {
     pub updated_at_ms: i64,
     pub thread_id: String,
     pub machine_id: String,
+    pub sort_rank: Option<u8>,
 }
 
 /// One cursor-paged slice of shell cards.
@@ -72,9 +121,30 @@ pub struct MachineCardSummary {
     pub running_cards: u64,
     pub needs_you_cards: u64,
     pub latest_updated_at_ms: i64,
+    pub root_cards: u64,
 }
 
-/// Global and per-machine shell card counts (`shell_summary`).
+/// Per-launcher folded child counts maintained incrementally in O(1) per delta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LauncherCardSummary {
+    pub launcher_key: String,
+    pub total_cards: u64,
+    pub running_cards: u64,
+    pub needs_you_cards: u64,
+    pub unread_cards: u64,
+    pub lift_running_cards: u64,
+    pub latest_updated_at_ms: i64,
+}
+
+/// Per-(machine, project) non-archived root counts maintained incrementally in O(1) per delta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRootSummary {
+    pub machine_id: String,
+    pub project_id: String,
+    pub root_cards: u64,
+}
+
+/// Global, per-machine, per-launcher, and per-project shell card counts (`shell_summary`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellSummary {
     pub total_cards: u64,
@@ -82,6 +152,9 @@ pub struct ShellSummary {
     pub total_running: u64,
     pub total_needs_you: u64,
     pub machines: Vec<MachineCardSummary>,
+    pub total_roots: u64,
+    pub launchers: Vec<LauncherCardSummary>,
+    pub projects: Vec<ProjectRootSummary>,
 }
 
 /// Deterministic sort key: `updated_at_ms DESC, thread_id ASC, machine_id ASC`.
@@ -110,11 +183,45 @@ impl OrderKey {
     }
 }
 
+/// Deterministic active-first sort key for launcher children:
+/// `child_sort_rank ASC, updated_at_ms DESC, thread_id ASC, machine_id ASC`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ChildOrderKey {
+    sort_rank: u8,
+    updated_at_desc: Reverse<i64>,
+    thread_id: String,
+    machine_id: String,
+}
+
+impl ChildOrderKey {
+    fn of(card: &ShellCardRecord, sort_rank: u8) -> Self {
+        Self {
+            sort_rank,
+            updated_at_desc: Reverse(card.updated_at_ms),
+            thread_id: card.thread_id.clone(),
+            machine_id: card.machine_id.clone(),
+        }
+    }
+
+    fn from_cursor(cursor: &CardQueryCursor) -> Self {
+        Self {
+            sort_rank: cursor.sort_rank.unwrap_or(0),
+            updated_at_desc: Reverse(cursor.updated_at_ms),
+            thread_id: cursor.thread_id.clone(),
+            machine_id: cursor.machine_id.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct StoredCard {
     card: ShellCardRecord,
     title_folded: String,
     order_key: OrderKey,
+    child_order_key: ChildOrderKey,
+    eff_flags: u32,
+    is_priority: bool,
+    child_sort_rank: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -123,18 +230,49 @@ struct MachineCounts {
     archived_cards: u64,
     running_cards: u64,
     needs_you_cards: u64,
+    root_cards: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct LauncherCounts {
+    total_cards: u64,
+    running_cards: u64,
+    needs_you_cards: u64,
+    unread_cards: u64,
+    lift_running_cards: u64,
+}
+
+fn launcher_counter_flags(eff_flags: u32) -> (bool, bool, bool, bool) {
+    let needs_you = (eff_flags & PRIORITY_FLAG_NEEDS_YOU) != 0;
+    let running =
+        !needs_you && (eff_flags & (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT)) != 0;
+    let remote_delegated = (eff_flags & PRIORITY_FLAG_REMOTE_DELEGATED) != 0;
+    let unread =
+        (eff_flags & (PRIORITY_FLAG_UNREAD | PRIORITY_FLAG_WOKE)) != 0 && !remote_delegated;
+    let lift_running = running && !remote_delegated;
+    (running, needs_you, unread, lift_running)
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ShellCardIndex {
     cards: BTreeMap<ShellCardKey, StoredCard>,
     by_order: BTreeSet<OrderKey>,
+    by_root: BTreeSet<OrderKey>,
+    by_priority: BTreeSet<OrderKey>,
+    by_root_priority: BTreeSet<OrderKey>,
     by_machine: BTreeMap<String, BTreeSet<OrderKey>>,
+    by_machine_root: BTreeMap<String, BTreeSet<OrderKey>>,
+    by_machine_priority: BTreeMap<String, BTreeSet<OrderKey>>,
+    by_machine_root_priority: BTreeMap<String, BTreeSet<OrderKey>>,
     by_project: BTreeMap<String, BTreeSet<OrderKey>>,
     by_needs_you: BTreeSet<OrderKey>,
     by_running: BTreeSet<OrderKey>,
     by_parent: BTreeMap<(String, String), BTreeSet<OrderKey>>,
+    by_launcher: BTreeMap<String, BTreeSet<ChildOrderKey>>,
+    by_launcher_active_ts: BTreeMap<String, BTreeSet<OrderKey>>,
     machine_counts: BTreeMap<String, MachineCounts>,
+    launcher_counts: BTreeMap<String, LauncherCounts>,
+    project_counts: BTreeMap<(String, String), u64>,
 }
 
 impl ShellCardIndex {
@@ -156,10 +294,19 @@ impl ShellCardIndex {
             }
             let title_folded = card.title.to_lowercase();
             let order_key = OrderKey::of(&card);
+            let eff_flags =
+                effective_priority_flags(card.priority_flags, card.needs_you, card.running);
+            let is_priority = card_is_priority(card.archived, eff_flags);
+            let child_sort_rank = card_child_sort_rank(eff_flags);
+            let child_order_key = ChildOrderKey::of(&card, child_sort_rank);
             let stored = StoredCard {
                 card,
                 title_folded,
                 order_key,
+                child_order_key,
+                eff_flags,
+                is_priority,
+                child_sort_rank,
             };
             self.index(&stored);
             self.cards.insert(key, stored);
@@ -180,16 +327,41 @@ impl ShellCardIndex {
         removed
     }
 
+    /// Batched primary-key lookup of held shell cards in O(K log N), preserving first-seen order.
+    pub(crate) fn get_cards(&self, keys: &[ShellCardKey]) -> Vec<ShellCardRecord> {
+        let mut out = Vec::with_capacity(keys.len());
+        let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(keys.len());
+        for key in keys {
+            if !seen.insert((key.machine_id.as_str(), key.thread_id.as_str())) {
+                continue;
+            }
+            if let Some(stored) = self.cards.get(key) {
+                out.push(stored.card.clone());
+            }
+        }
+        out
+    }
+
     /// Removes every shell card.
     pub(crate) fn clear(&mut self) {
         self.cards.clear();
         self.by_order.clear();
+        self.by_root.clear();
+        self.by_priority.clear();
+        self.by_root_priority.clear();
         self.by_machine.clear();
+        self.by_machine_root.clear();
+        self.by_machine_priority.clear();
+        self.by_machine_root_priority.clear();
         self.by_project.clear();
         self.by_needs_you.clear();
         self.by_running.clear();
         self.by_parent.clear();
+        self.by_launcher.clear();
+        self.by_launcher_active_ts.clear();
         self.machine_counts.clear();
+        self.launcher_counts.clear();
+        self.project_counts.clear();
     }
 
     /// Compacts owned string/payload buffers without changing any held card.
@@ -200,6 +372,9 @@ impl ShellCardIndex {
             stored.card.project_id.shrink_to_fit();
             if let Some(parent) = stored.card.parent_thread_id.as_mut() {
                 parent.shrink_to_fit();
+            }
+            if let Some(launcher) = stored.card.launcher_key.as_mut() {
+                launcher.shrink_to_fit();
             }
             stored.card.title.shrink_to_fit();
             stored.card.status.shrink_to_fit();
@@ -229,6 +404,53 @@ impl ShellCardIndex {
                     .collect()
             })
             .unwrap_or_default();
+
+        if let Some(launcher_key) = filter.launcher_key.as_deref() {
+            let Some(source) = self.by_launcher.get(launcher_key) else {
+                return ShellCardsPage::default();
+            };
+            let start = cursor.map(ChildOrderKey::from_cursor);
+            let range = match &start {
+                Some(cur) => source.range((Bound::Excluded(cur), Bound::Unbounded)),
+                None => source.range(..),
+            };
+            let mut cards = Vec::with_capacity(capped.min(source.len()));
+            let mut last_rank = 0u8;
+            let mut has_more = false;
+            for child_key in range {
+                let key = ShellCardKey {
+                    machine_id: child_key.machine_id.clone(),
+                    thread_id: child_key.thread_id.clone(),
+                };
+                let Some(stored) = self.cards.get(&key) else {
+                    continue;
+                };
+                if !matches_filter(stored, filter, &search_terms) {
+                    continue;
+                }
+                if cards.len() == capped {
+                    has_more = true;
+                    break;
+                }
+                last_rank = stored.child_sort_rank;
+                cards.push(stored.card.clone());
+            }
+            let next_cursor = if has_more {
+                cards.last().map(|last| CardQueryCursor {
+                    updated_at_ms: last.updated_at_ms,
+                    thread_id: last.thread_id.clone(),
+                    machine_id: last.machine_id.clone(),
+                    sort_rank: Some(last_rank),
+                })
+            } else {
+                None
+            };
+            return ShellCardsPage {
+                cards,
+                next_cursor,
+                has_more,
+            };
+        }
 
         let source = match self.pick_index(filter) {
             Some(set) => set,
@@ -266,6 +488,7 @@ impl ShellCardIndex {
                 updated_at_ms: last.updated_at_ms,
                 thread_id: last.thread_id.clone(),
                 machine_id: last.machine_id.clone(),
+                sort_rank: None,
             })
         } else {
             None
@@ -278,7 +501,8 @@ impl ShellCardIndex {
         }
     }
 
-    /// Global and per-machine counts in O(machines), independent of card count.
+    /// Global, per-machine, per-launcher, and per-project counts in O(machines + launchers + projects),
+    /// independent of card count.
     pub(crate) fn shell_summary(&self) -> ShellSummary {
         let mut summary = ShellSummary {
             total_cards: 0,
@@ -286,6 +510,9 @@ impl ShellCardIndex {
             total_running: 0,
             total_needs_you: 0,
             machines: Vec::with_capacity(self.machine_counts.len()),
+            total_roots: 0,
+            launchers: Vec::with_capacity(self.launcher_counts.len()),
+            projects: Vec::with_capacity(self.project_counts.len()),
         };
         for (machine_id, counts) in &self.machine_counts {
             let latest_updated_at_ms = self
@@ -297,6 +524,7 @@ impl ShellCardIndex {
             summary.archived_cards += counts.archived_cards;
             summary.total_running += counts.running_cards;
             summary.total_needs_you += counts.needs_you_cards;
+            summary.total_roots += counts.root_cards;
             summary.machines.push(MachineCardSummary {
                 machine_id: machine_id.clone(),
                 total_cards: counts.total_cards,
@@ -304,6 +532,30 @@ impl ShellCardIndex {
                 running_cards: counts.running_cards,
                 needs_you_cards: counts.needs_you_cards,
                 latest_updated_at_ms,
+                root_cards: counts.root_cards,
+            });
+        }
+        for (launcher_key, counts) in &self.launcher_counts {
+            let latest_updated_at_ms = self
+                .by_launcher_active_ts
+                .get(launcher_key)
+                .and_then(|set| set.first())
+                .map_or(0, |first| first.updated_at_desc.0);
+            summary.launchers.push(LauncherCardSummary {
+                launcher_key: launcher_key.clone(),
+                total_cards: counts.total_cards,
+                running_cards: counts.running_cards,
+                needs_you_cards: counts.needs_you_cards,
+                unread_cards: counts.unread_cards,
+                lift_running_cards: counts.lift_running_cards,
+                latest_updated_at_ms,
+            });
+        }
+        for ((machine_id, project_id), &root_cards) in &self.project_counts {
+            summary.projects.push(ProjectRootSummary {
+                machine_id: machine_id.clone(),
+                project_id: project_id.clone(),
+                root_cards,
             });
         }
         summary
@@ -328,12 +580,33 @@ impl ShellCardIndex {
             consider(set);
         }
         if let Some(machine_id) = filter.machine_id.as_deref() {
-            let set = self.by_machine.get(machine_id)?;
-            consider(set);
+            if filter.root_only == Some(true) && filter.priority_only == Some(true) {
+                let set = self.by_machine_root_priority.get(machine_id)?;
+                consider(set);
+            } else if filter.priority_only == Some(true) {
+                let set = self.by_machine_priority.get(machine_id)?;
+                consider(set);
+            } else if filter.root_only == Some(true) {
+                let set = self.by_machine_root.get(machine_id)?;
+                consider(set);
+            } else {
+                let set = self.by_machine.get(machine_id)?;
+                consider(set);
+            }
         }
         if let Some(project_id) = filter.project_id.as_deref() {
             let set = self.by_project.get(project_id)?;
             consider(set);
+        }
+        if filter.root_only == Some(true) && filter.priority_only == Some(true) {
+            consider(&self.by_root_priority);
+        } else {
+            if filter.root_only == Some(true) {
+                consider(&self.by_root);
+            }
+            if filter.priority_only == Some(true) {
+                consider(&self.by_priority);
+            }
         }
         if filter.needs_you == Some(true) {
             consider(&self.by_needs_you);
@@ -355,6 +628,27 @@ impl ShellCardIndex {
             .entry(card.project_id.clone())
             .or_default()
             .insert(stored.order_key.clone());
+        if card.is_root {
+            self.by_root.insert(stored.order_key.clone());
+            self.by_machine_root
+                .entry(card.machine_id.clone())
+                .or_default()
+                .insert(stored.order_key.clone());
+        }
+        if stored.is_priority {
+            self.by_priority.insert(stored.order_key.clone());
+            self.by_machine_priority
+                .entry(card.machine_id.clone())
+                .or_default()
+                .insert(stored.order_key.clone());
+            if card.is_root {
+                self.by_root_priority.insert(stored.order_key.clone());
+                self.by_machine_root_priority
+                    .entry(card.machine_id.clone())
+                    .or_default()
+                    .insert(stored.order_key.clone());
+            }
+        }
         if card.needs_you {
             self.by_needs_you.insert(stored.order_key.clone());
         }
@@ -367,6 +661,35 @@ impl ShellCardIndex {
                 .or_default()
                 .insert(stored.order_key.clone());
         }
+        if let Some(lk) = &card.launcher_key {
+            self.by_launcher
+                .entry(lk.clone())
+                .or_default()
+                .insert(stored.child_order_key.clone());
+            if !card.archived {
+                self.by_launcher_active_ts
+                    .entry(lk.clone())
+                    .or_default()
+                    .insert(stored.order_key.clone());
+                let lc = self.launcher_counts.entry(lk.clone()).or_default();
+                lc.total_cards += 1;
+                let (running, needs_you, unread, lift_running) =
+                    launcher_counter_flags(stored.eff_flags);
+                if running {
+                    lc.running_cards += 1;
+                }
+                if needs_you {
+                    lc.needs_you_cards += 1;
+                }
+                if unread {
+                    lc.unread_cards += 1;
+                }
+                if lift_running {
+                    lc.lift_running_cards += 1;
+                }
+            }
+        }
+
         let counts = self
             .machine_counts
             .entry(card.machine_id.clone())
@@ -381,22 +704,43 @@ impl ShellCardIndex {
             if card.needs_you {
                 counts.needs_you_cards += 1;
             }
+            if card.is_root {
+                counts.root_cards += 1;
+                *self
+                    .project_counts
+                    .entry((card.machine_id.clone(), card.project_id.clone()))
+                    .or_default() += 1;
+            }
         }
     }
 
     fn unindex(&mut self, stored: &StoredCard) {
         let card = &stored.card;
         self.by_order.remove(&stored.order_key);
-        if let Some(set) = self.by_machine.get_mut(&card.machine_id) {
-            set.remove(&stored.order_key);
-            if set.is_empty() {
-                self.by_machine.remove(&card.machine_id);
-            }
+        remove_from_set_map(&mut self.by_machine, &card.machine_id, &stored.order_key);
+        remove_from_set_map(&mut self.by_project, &card.project_id, &stored.order_key);
+        if card.is_root {
+            self.by_root.remove(&stored.order_key);
+            remove_from_set_map(
+                &mut self.by_machine_root,
+                &card.machine_id,
+                &stored.order_key,
+            );
         }
-        if let Some(set) = self.by_project.get_mut(&card.project_id) {
-            set.remove(&stored.order_key);
-            if set.is_empty() {
-                self.by_project.remove(&card.project_id);
+        if stored.is_priority {
+            self.by_priority.remove(&stored.order_key);
+            remove_from_set_map(
+                &mut self.by_machine_priority,
+                &card.machine_id,
+                &stored.order_key,
+            );
+            if card.is_root {
+                self.by_root_priority.remove(&stored.order_key);
+                remove_from_set_map(
+                    &mut self.by_machine_root_priority,
+                    &card.machine_id,
+                    &stored.order_key,
+                );
             }
         }
         if card.needs_you {
@@ -414,6 +758,37 @@ impl ShellCardIndex {
                 }
             }
         }
+        if let Some(lk) = &card.launcher_key {
+            if let Some(set) = self.by_launcher.get_mut(lk) {
+                set.remove(&stored.child_order_key);
+                if set.is_empty() {
+                    self.by_launcher.remove(lk);
+                }
+            }
+            if !card.archived {
+                remove_from_set_map(&mut self.by_launcher_active_ts, lk, &stored.order_key);
+                if let Some(lc) = self.launcher_counts.get_mut(lk) {
+                    lc.total_cards = lc.total_cards.saturating_sub(1);
+                    let (running, needs_you, unread, lift_running) =
+                        launcher_counter_flags(stored.eff_flags);
+                    if running {
+                        lc.running_cards = lc.running_cards.saturating_sub(1);
+                    }
+                    if needs_you {
+                        lc.needs_you_cards = lc.needs_you_cards.saturating_sub(1);
+                    }
+                    if unread {
+                        lc.unread_cards = lc.unread_cards.saturating_sub(1);
+                    }
+                    if lift_running {
+                        lc.lift_running_cards = lc.lift_running_cards.saturating_sub(1);
+                    }
+                    if lc.total_cards == 0 {
+                        self.launcher_counts.remove(lk);
+                    }
+                }
+            }
+        }
         if let Some(counts) = self.machine_counts.get_mut(&card.machine_id) {
             if card.archived {
                 counts.archived_cards = counts.archived_cards.saturating_sub(1);
@@ -425,10 +800,29 @@ impl ShellCardIndex {
                 if card.needs_you {
                     counts.needs_you_cards = counts.needs_you_cards.saturating_sub(1);
                 }
+                if card.is_root {
+                    counts.root_cards = counts.root_cards.saturating_sub(1);
+                    let pk = (card.machine_id.clone(), card.project_id.clone());
+                    if let Some(rc) = self.project_counts.get_mut(&pk) {
+                        *rc = rc.saturating_sub(1);
+                        if *rc == 0 {
+                            self.project_counts.remove(&pk);
+                        }
+                    }
+                }
             }
             if counts.total_cards == 0 && counts.archived_cards == 0 {
                 self.machine_counts.remove(&card.machine_id);
             }
+        }
+    }
+}
+
+fn remove_from_set_map<T: Ord>(map: &mut BTreeMap<String, BTreeSet<T>>, key: &str, value: &T) {
+    if let Some(set) = map.get_mut(key) {
+        set.remove(value);
+        if set.is_empty() {
+            map.remove(key);
         }
     }
 }
@@ -447,6 +841,21 @@ fn matches_filter(stored: &StoredCard, filter: &CardQueryFilter, search_terms: &
     }
     if let Some(parent_id) = filter.parent_thread_id.as_deref()
         && card.parent_thread_id.as_deref() != Some(parent_id)
+    {
+        return false;
+    }
+    if let Some(launcher_key) = filter.launcher_key.as_deref()
+        && card.launcher_key.as_deref() != Some(launcher_key)
+    {
+        return false;
+    }
+    if let Some(root_only) = filter.root_only
+        && card.is_root != root_only
+    {
+        return false;
+    }
+    if let Some(priority_only) = filter.priority_only
+        && stored.is_priority != priority_only
     {
         return false;
     }

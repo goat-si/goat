@@ -242,6 +242,11 @@ public final class GoatConversationCacheModule: Module {
       )
     }.runOnQueue(queue)
 
+    AsyncFunction("getShellCards") { (keys: [[String: Any]]) throws -> [[String: Any]] in
+      let decoded = try keys.map(Self.decodeCardKey)
+      return try self.startedHost().getShellCards(decoded)
+    }.runOnQueue(queue)
+
     AsyncFunction("shellSummary") { () throws -> [String: Any] in
       try self.startedHost().shellSummary()
     }.runOnQueue(queue)
@@ -254,6 +259,26 @@ public final class GoatConversationCacheModule: Module {
     case let .deferred(reason):
       return ["status": "deferred", "reason": reason]
     }
+  }
+
+  private static func optionalUInt32(_ raw: Any?) -> UInt32 {
+    if let intVal = raw as? Int, intVal >= 0, intVal <= Int(UInt32.max) {
+      return UInt32(intVal)
+    }
+    if let dblVal = raw as? Double, dblVal.isFinite, dblVal >= 0, dblVal <= Double(UInt32.max) {
+      return UInt32(dblVal)
+    }
+    return 0
+  }
+
+  private static func optionalUInt8(_ raw: Any?) -> UInt8? {
+    if let intVal = raw as? Int, intVal >= 0, intVal <= Int(UInt8.max) {
+      return UInt8(intVal)
+    }
+    if let dblVal = raw as? Double, dblVal.isFinite, dblVal >= 0, dblVal <= Double(UInt8.max) {
+      return UInt8(dblVal)
+    }
+    return nil
   }
 
   private static func decodeCard(_ raw: [String: Any]) throws -> FfiShellCardRecord {
@@ -280,7 +305,10 @@ public final class GoatConversationCacheModule: Module {
       archived: (raw["archived"] as? Bool) ?? false,
       updatedAtMs: updatedAtMs,
       cardSeq: cardSeq,
-      payload: Data(payloadStr.utf8)
+      payload: Data(payloadStr.utf8),
+      launcherKey: raw["launcherKey"] as? String,
+      isRoot: (raw["isRoot"] as? Bool) ?? true,
+      priorityFlags: Self.optionalUInt32(raw["priorityFlags"])
     )
   }
 
@@ -315,13 +343,21 @@ public final class GoatConversationCacheModule: Module {
       needsYou: raw["needsYou"] as? Bool,
       running: raw["running"] as? Bool,
       searchQuery: raw["searchQuery"] as? String,
-      archived: raw["archived"] as? Bool
+      archived: raw["archived"] as? Bool,
+      rootOnly: raw["rootOnly"] as? Bool,
+      priorityOnly: raw["priorityOnly"] as? Bool,
+      launcherKey: raw["launcherKey"] as? String
     )
   }
 
   private static func decodeCursor(_ raw: [String: Any]) throws -> FfiCardQueryCursor? {
     guard let threadId = raw["threadId"] as? String, let machineId = raw["machineId"] as? String else { return nil }
     let updatedAtMs = try Self.signedTimestamp((raw["updatedAtMs"] as? Double) ?? Double((raw["updatedAtMs"] as? Int) ?? 0))
-    return FfiCardQueryCursor(updatedAtMs: updatedAtMs, threadId: threadId, machineId: machineId)
+    return FfiCardQueryCursor(
+      updatedAtMs: updatedAtMs,
+      threadId: threadId,
+      machineId: machineId,
+      sortRank: Self.optionalUInt8(raw["sortRank"])
+    )
   }
 }
