@@ -95,7 +95,11 @@ public final class GitOverviewViewModel {
     }
 
     public var menuRows: [ThreadGitSheetMenuRow] {
-        ThreadGitActionsLogic.buildSheetMenuRows(status: status, isBusy: isBusy)
+        localizedMenuRows()
+    }
+
+    public func localizedMenuRows(locale: Locale = GoatL10n.activeLocale) -> [ThreadGitSheetMenuRow] {
+        ThreadGitActionsLogic.buildSheetMenuRows(status: status, isBusy: isBusy, locale: locale)
     }
 
     public var openPullRequestRoute: GoatRoute? {
@@ -119,8 +123,12 @@ public final class GitOverviewViewModel {
 
     /// Keeps `View PR` visible whenever the branch has an open PR (matching RN `GitOverviewSheet.tsx:151-167,
     /// 290-299`, `P15C-03`, `P10T1-04`), opening in-app when available and falling back to the browser otherwise.
-    public func visibleMenuRows(canOpenPullRequest: Bool) -> [ThreadGitSheetMenuRow] {
-        menuRows
+    public func visibleMenuRows(
+        canOpenPullRequest: Bool,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> [ThreadGitSheetMenuRow] {
+        _ = canOpenPullRequest
+        return localizedMenuRows(locale: locale)
     }
 
     public var pullLatestRow: ThreadGitPullLatestRow? {
@@ -230,7 +238,7 @@ public final class GitOverviewViewModel {
         defer { isRefreshing = false }
         let refreshToken = feedbackStore.isRunning(for: thread)
             ? nil
-            : feedbackStore.beginRunning(label: "Refreshing source control status", for: thread)
+            : feedbackStore.beginRunning(label: GitL10n.refreshingSourceControlStatus(), for: thread)
         do {
             status = try await client.loadThreadGitStatus(thread: thread)
             loadErrorMessage = nil

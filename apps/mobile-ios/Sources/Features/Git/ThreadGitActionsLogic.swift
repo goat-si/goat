@@ -247,7 +247,8 @@ public enum ThreadGitActionsLogic {
                     item: raw,
                     status: status,
                     isBusy: isBusy,
-                    hasOriginRemote: hasOriginRemote
+                    hasOriginRemote: hasOriginRemote,
+                    locale: locale
                 )
             let detail = rowStatusDetail(item: raw, status: status, terminology: terminology, locale: locale)
             return ThreadGitSheetMenuRow(item: item, disabledReason: reason, detail: detail)
@@ -268,7 +269,10 @@ public enum ThreadGitActionsLogic {
             return GitL10n.commitsAhead(status.aheadCount, locale: locale)
         }
         if item.kind == .openPR, let number = status.pr?.number {
-            return "\(terminology.shortLabel) #\(number) \(status.pr?.state ?? "open")"
+            let stateText = (status.pr?.state == nil || status.pr?.state == "open")
+                ? GitL10n.statusOpen(locale: locale)
+                : (status.pr?.state ?? GitL10n.statusOpen(locale: locale))
+            return "\(terminology.shortLabel) #\(number) \(stateText)"
         }
         return nil
     }
@@ -277,11 +281,12 @@ public enum ThreadGitActionsLogic {
         item: ThreadGitActionMenuItem,
         status: ThreadGitStatusSnapshot?,
         isBusy: Bool,
-        hasOriginRemote: Bool
+        hasOriginRemote: Bool,
+        locale: Locale = GoatL10n.activeLocale
     ) -> String? {
         guard item.disabled else { return nil }
-        if isBusy { return "Git action in progress." }
-        guard let status else { return "Git status is unavailable." }
+        if isBusy { return GitL10n.actionInProgress(locale: locale) }
+        guard let status else { return GitL10n.statusUnavailable(locale: locale) }
 
         let hasBranch = status.refName != nil
         let hasChanges = status.hasWorkingTreeChanges
@@ -293,45 +298,45 @@ public enum ThreadGitActionsLogic {
         switch item.id {
         case .commit:
             if !hasChanges {
-                return "Worktree is clean. Make changes before committing."
+                return GitL10n.worktreeCleanBeforeCommit(locale: locale)
             }
-            return "Commit is currently unavailable."
+            return GitL10n.commitUnavailable(locale: locale)
 
         case .push:
             if !hasBranch {
-                return "Detached HEAD: checkout a branch before pushing."
+                return GitL10n.detachedHeadBeforePush(locale: locale)
             }
             if hasChanges {
-                return "Commit or stash local changes before pushing."
+                return GitL10n.commitOrStashBeforePush(locale: locale)
             }
             if isBehind {
-                return "Branch is behind upstream. Pull/rebase before pushing."
+                return GitL10n.behindBeforePush(locale: locale)
             }
             if !status.hasUpstream && !hasOriginRemote {
-                return #"Add an "origin" remote before pushing."#
+                return GitL10n.addOriginBeforePush(locale: locale)
             }
             if !isAhead {
-                return "No local commits to push."
+                return GitL10n.noLocalCommitsToPush(locale: locale)
             }
-            return "Push is currently unavailable."
+            return GitL10n.pushUnavailable(locale: locale)
 
         case .pr:
             if hasOpenPR {
-                return "View \(terminology.shortLabel) is currently unavailable."
+                return GitL10n.viewPRUnavailable(terminology.shortLabel, locale: locale)
             }
             if !hasBranch {
-                return "Detached HEAD: checkout a branch before creating \(terminology.shortLabelWithArticle)."
+                return GitL10n.detachedHeadBeforePR(terminology.shortLabelWithArticle, locale: locale)
             }
             if !status.hasUpstream && !hasOriginRemote {
-                return #"Add an "origin" remote before creating \#(terminology.shortLabelWithArticle)."#
+                return GitL10n.addOriginBeforePR(terminology.shortLabelWithArticle, locale: locale)
             }
             if (status.aheadOfDefaultCount ?? status.aheadCount) <= 0 {
-                return "No local commits to include in \(terminology.shortLabelWithArticle)."
+                return GitL10n.noLocalCommitsForPR(terminology.shortLabelWithArticle, locale: locale)
             }
             if isBehind {
-                return "Branch is behind upstream. Pull/rebase before creating \(terminology.shortLabelWithArticle)."
+                return GitL10n.behindBeforePR(terminology.shortLabelWithArticle, locale: locale)
             }
-            return "Create \(terminology.shortLabel) is currently unavailable."
+            return GitL10n.createPRUnavailable(terminology.shortLabel, locale: locale)
         }
     }
 
@@ -504,7 +509,7 @@ public enum ThreadGitActionsLogic {
         }
         if status.pr?.state == "open", let number = status.pr?.number {
             let terminology = changeRequestTerminology(for: status)
-            parts.append("\(terminology.shortLabel) #\(number) open")
+            parts.append("\(terminology.shortLabel) #\(number) \(GitL10n.statusOpen(locale: locale))")
         }
         return parts.joined(separator: " · ")
     }

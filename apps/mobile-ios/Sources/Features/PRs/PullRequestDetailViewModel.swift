@@ -90,7 +90,9 @@ public final class PullRequestDetailViewModel {
     private var loadGeneration: UInt64 = 0
     private var checksGeneration: UInt64 = 0
     private var stackGeneration: UInt64 = 0
+    private var confirmedViewedPaths: Set<String>
     private var viewedMutationGeneration: UInt64 = 0
+    private var lastAppliedViewedGeneration: UInt64 = 0
     private var pendingViewedOverrides: [String: (desired: Bool, generation: UInt64)] = [:]
     private var hasAttemptedOnlineFallback = false
 
@@ -116,6 +118,7 @@ public final class PullRequestDetailViewModel {
         self.diffFiles = diffPage?.files ?? []
         self.nextDiffCursor = diffPage?.nextCursor
         self.viewedPaths = viewedPaths
+        self.confirmedViewedPaths = viewedPaths
         self.changeBreakdown = changeBreakdown
         self.stack = stack
         self.isStackLoaded = (detail != nil || stack != nil)
@@ -194,6 +197,7 @@ public final class PullRequestDetailViewModel {
         stackGeneration &+= 1
         let generation = loadGeneration
         let stackGen = stackGeneration
+        let viewedGenAtStart = viewedMutationGeneration
         if detail == nil { isLoading = true }
         loadErrorMessage = nil
         let client = coordinator.client
@@ -252,8 +256,9 @@ public final class PullRequestDetailViewModel {
             diffFiles = loaded.files
             nextDiffCursor = loaded.nextCursor
         }
-        if case .success(let loaded) = viewedResult {
-            viewedPaths = applyPendingViewedOverrides(to: loaded)
+        if case .success(let loaded) = viewedResult, viewedMutationGeneration == viewedGenAtStart {
+            confirmedViewedPaths = loaded
+            viewedPaths = applyPendingViewedOverrides(to: confirmedViewedPaths)
         }
         if case .success(let loaded) = breakdownResult { changeBreakdown = loaded }
         if stackGen == stackGeneration {
@@ -389,28 +394,29 @@ public final class PullRequestDetailViewModel {
 
     public func toggleFileViewed(path: String) async {
         guard detail?.capabilities.canToggleFilesViewed == true else { return }
-        let hadPreviously = viewedPaths.contains(path)
-        let nextViewed = !hadPreviously
+        let nextViewed = !viewedPaths.contains(path)
         viewedMutationGeneration &+= 1
         let generation = viewedMutationGeneration
         pendingViewedOverrides[path] = (desired: nextViewed, generation: generation)
-        if nextViewed { viewedPaths.insert(path) } else { viewedPaths.remove(path) }
+        viewedPaths = applyPendingViewedOverrides(to: confirmedViewedPaths)
         do {
             let serverPaths = try await coordinator.client.setPullRequestFilesViewed(target: target, updates: [path: nextViewed])
             if pendingViewedOverrides[path]?.generation == generation {
                 pendingViewedOverrides.removeValue(forKey: path)
             }
-            viewedPaths = applyPendingViewedOverrides(to: serverPaths)
+            // S1-P1-9: Ignore out-of-order older server snapshots so an earlier completion never
+            // overwrites a newer toggle on this or another file.
+            if generation >= lastAppliedViewedGeneration {
+                lastAppliedViewedGeneration = generation
+                confirmedViewedPaths = serverPaths
+            }
+            viewedPaths = applyPendingViewedOverrides(to: confirmedViewedPaths)
         } catch {
-            // S1-P1-9: Roll back ONLY `path` (if still the latest mutation for `path`) so concurrent
-            // toggles on other files are never rolled back or snapped back.
+            // S1-P1-9: Roll back ONLY `path` to server-confirmed state (never an optimistic intermediate
+            // value and never affecting concurrent toggles on other files).
             if pendingViewedOverrides[path]?.generation == generation {
                 pendingViewedOverrides.removeValue(forKey: path)
-                if hadPreviously {
-                    viewedPaths.insert(path)
-                } else {
-                    viewedPaths.remove(path)
-                }
+                viewedPaths = applyPendingViewedOverrides(to: confirmedViewedPaths)
             }
             showFeedback(Self.errorMessage(error, fallback: "Couldn't update viewed status."), isError: true)
         }

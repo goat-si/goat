@@ -136,7 +136,7 @@ public final class ThreadGitActionFeedbackStore {
                 activePhaseByThread[thread] = (label: currentLabel, startedAt: currentStartedAt)
             }
             progressByThread[thread] = .running(
-                label: "Running \(hookName)...",
+                label: GitL10n.runningHook(hookName),
                 startedAt: now,
                 lastOutputLine: nil
             )
@@ -242,7 +242,7 @@ public final class ThreadGitActionFeedbackStore {
         client: any GoatCoreClientProtocol,
         thread: GoatThreadRef,
         input: ThreadGitActionRequest,
-        fallbackSuccessTitle: String = "Source control updated"
+        fallbackSuccessTitle: String = GitL10n.sourceControlUpdated()
     ) async -> ThreadGitActionOutcome? {
         let token = beginRunning(label: Self.runningLabel(for: input.action), for: thread)
         do {
@@ -281,12 +281,12 @@ public final class ThreadGitActionFeedbackStore {
         client: any GoatCoreClientProtocol,
         thread: GoatThreadRef
     ) async -> ThreadGitActionOutcome? {
-        let token = beginRunning(label: "Pulling latest changes", for: thread)
+        let token = beginRunning(label: GitL10n.pullingLatestChanges(), for: thread)
         do {
             let outcome = try await client.pullThreadGitBranch(thread: thread)
             let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             recordSuccess(
-                title: title.isEmpty ? "Pulled latest" : title,
+                title: title.isEmpty ? GitL10n.pulledLatest() : title,
                 description: outcome.description,
                 prUrl: outcome.prURL,
                 for: thread,
@@ -316,10 +316,14 @@ public final class ThreadGitActionFeedbackStore {
 
     /// Matches RN `formatElapsedSeconds` (`use-vcs-action-state.ts:104-109`): returns `nil` under 2 s,
     /// then `"Running for Ns"`.
-    public static func formatElapsedDescription(startedAt: Date, now: Date = Date()) -> String? {
+    public static func formatElapsedDescription(
+        startedAt: Date,
+        now: Date = Date(),
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String? {
         let elapsed = max(0, Int(floor(now.timeIntervalSince(startedAt))))
         guard elapsed >= 2 else { return nil }
-        return "Running for \(elapsed)s"
+        return GitL10n.runningForSeconds(elapsed, locale: locale)
     }
 
     // MARK: - Private Helpers

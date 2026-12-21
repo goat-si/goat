@@ -147,10 +147,12 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
         var renameGate: AsyncGate?
         var updateGate: AsyncGate?
         var getGate: AsyncGate?
+        var pinGate: AsyncGate?
         var renameCallCount = 0
         var starCallCount = 0
         var updateCallCount = 0
         var getCallCount = 0
+        var pinCallCount = 0
 
         init() {
             let now = Date()
@@ -210,7 +212,9 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
         }
 
         func setArtifactPinned(machineID: String, artifactID: String, version: Int, pinned: Bool) async throws -> ArtifactDetail {
-            lock.withLock { ArtifactDetail(artifact: currentArtifact, versions: currentVersions) }
+            lock.withLock { pinCallCount += 1 }
+            if let pinGate { await pinGate.enterAndWait() }
+            return lock.withLock { ArtifactDetail(artifact: currentArtifact, versions: currentVersions) }
         }
 
         func renameArtifact(machineID: String, artifactID: String, title: String) async throws -> ArtifactDetail {
@@ -1007,5 +1011,180 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
         XCTAssertEqual(confirmKO.title, "기본 브랜치에 푸시할까요?")
         XCTAssertEqual(confirmKO.continueLabel, "main에 푸시")
         XCTAssertEqual(ThreadGitActionFeedbackStore.runningLabel(for: .commit, locale: ko), "변경 사항 커밋 중")
+        XCTAssertEqual(
+            ThreadGitActionsLogic.buildSheetMenuRows(status: cleanStatus, isBusy: false, locale: ko).first?.disabledReason,
+            "워크트리가 깨끗해요. 커밋하려면 먼저 변경 사항을 만드세요."
+        )
+    }
+
+    // MARK: - 9. C-Gate R1 Regressions (P1 #1 Delayed phone_hello, P1 #2 Out-of-order PR viewed, P1 #3 PinBusy wedge)
+
+    func testCGateR1P1DelayedPhoneHelloDoesNotPoisonNotesCapabilityAsReadOnly() async throws {
+        let fake = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([
+            PersistedPairedMachineRecord(
+                environmentID: Self.hubEnvID,
+                nodeID: Self.hubNodeID,
+                displayName: "jun's MacBook Pro",
+                remoteNoisePubB64: Self.samplePub,
+                relays: ["wss://relay.goat.si"],
+                direct: [],
+                hostAddress: "wss://relay.goat.si",
+                routeKindRaw: ConnectionRouteKind.penRelay.rawValue
+            ),
+        ])
+        let client = LiveGoatCoreClient(
+            bridge: fake,
+            identity: .preview,
+            machineStore: store,
+            enableNetworkMonitor: false
+        )
+        _ = try await client.loadWorkspaceSnapshot()
+        let hubSocket = fake.openedSockets.first(where: { $0.nodeID == Self.hubNodeID })?.socketID
+            ?? "sock-\(Self.hubEnvID)"
+        fake.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: Self.hubEnvID, socketID: hubSocket, state: "connected", detail: nil)],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        // Notice: `phone_hello` has NOT arrived yet!
+        fake.rpcResponder = { method, _ in
+            if method == "notes.list" {
+                return (true, LiveGoatCoreClientProjections.encodeJSON(["notes": [], "truncated": false]), nil)
+            }
+            return (false, nil, "unknown_method: \(method)")
+        }
+
+        let preHelloFeed = try await client.loadNotesFeed(environmentID: Self.hubEnvID)
+        XCTAssertEqual(preHelloFeed.accessState, .checking, "Delayed phone_hello must stay .checking, NEVER .connectionReadOnly")
+        XCTAssertFalse(preHelloFeed.canEdit)
+        XCTAssertEqual(client.notesAccessState(environmentID: Self.hubEnvID), .checking)
+
+        // Now `phone_hello` arrives with `orchestration:operate` -> immediately unlocks `.editable`!
+        fake.emitInboundFrame(
+            environmentID: Self.hubEnvID,
+            socketID: hubSocket,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "phone_hello",
+                "host": ["id": Self.hubNodeID, "name": "jun's MacBook Pro"],
+                "scopes": ["orchestration:read", "orchestration:operate", "settings:write"],
+            ])
+        )
+        await client.waitForDrainIdle()
+        XCTAssertEqual(client.notesAccessState(environmentID: Self.hubEnvID), .editable, "After phone_hello arrives, cached host support must immediately unlock .editable")
+        XCTAssertTrue(client.canEditNotes(environmentID: Self.hubEnvID))
+    }
+
+    func testCGateR1P2ToggleFileViewedOutOfOrderAndDoubleToggleFailureAndFastToggleDuringLoadAll() async {
+        let client = PRRaceMockClient()
+        let target = GoatPullRequestTarget(environmentId: "studio", projectId: "p1", repository: "goat-si/goat", number: 55)
+        let entry = PullRequestListEntry(
+            environmentId: "studio", environmentLabel: "Studio", projectId: "p1",
+            repository: "goat-si/goat", number: 55, title: "Out of order PR",
+            url: "https://github.com/goat-si/goat/pull/55", state: .open,
+            headBranch: "feat/r1", baseBranch: "goat2", headSha: "sha55", canWrite: true
+        )
+        let detail = PullRequestDetailRecord(
+            entry: entry, body: "", checks: [], reviewers: [],
+            capabilities: PullRequestCapabilities(canWrite: true, canToggleFilesViewed: true),
+            isConnected: true
+        )
+        let coordinator = PullRequestCoordinatorStore(client: client)
+        let vm = PullRequestDetailViewModel(target: target, coordinator: coordinator, detail: detail)
+
+        // 1. Out-of-order across two files (A gen 1, B gen 2): B finishes first with {A, B}, A finishes second with stale {A}.
+        let gateA = AsyncGate()
+        let gateB = AsyncGate()
+        client.setViewedHandler = { updates in
+            if updates["A.swift"] != nil {
+                await gateA.enterAndWait()
+                return Set(["A.swift"])
+            }
+            if updates["B.swift"] != nil {
+                await gateB.enterAndWait()
+                return Set(["A.swift", "B.swift"])
+            }
+            return []
+        }
+        let tA = Task { await vm.toggleFileViewed(path: "A.swift") }
+        await gateA.waitUntilEntered()
+        let tB = Task { await vm.toggleFileViewed(path: "B.swift") }
+        await gateB.waitUntilEntered()
+        gateB.release()
+        await tB.value
+        gateA.release()
+        await tA.value
+        XCTAssertEqual(vm.viewedPaths, Set(["A.swift", "B.swift"]), "Stale older response for A must NOT wipe newer response for B")
+
+        // 2. Rapid double-toggle on same file D where BOTH fail -> must revert to server-confirmed state (D unviewed), NOT optimistic intermediate!
+        let gateD1 = AsyncGate()
+        let gateD2 = AsyncGate()
+        client.setViewedHandler = { updates in
+            if updates["D.swift"] == true {
+                await gateD1.enterAndWait()
+                throw GoatCoreError.rpcFailure(message: "fail D1")
+            }
+            if updates["D.swift"] == false {
+                await gateD2.enterAndWait()
+                throw GoatCoreError.rpcFailure(message: "fail D2")
+            }
+            return []
+        }
+        let tD1 = Task { await vm.toggleFileViewed(path: "D.swift") }
+        await gateD1.waitUntilEntered()
+        let tD2 = Task { await vm.toggleFileViewed(path: "D.swift") }
+        await gateD2.waitUntilEntered()
+        gateD1.release()
+        await tD1.value
+        gateD2.release()
+        await tD2.value
+        XCTAssertFalse(vm.viewedPaths.contains("D.swift"), "Double-toggle failure must restore server-confirmed state, not optimistic intermediate")
+
+        // 3. Fast toggle completing while loadAll() is in flight -> stale loadAll() must NOT snap it back!
+        let loadGate = AsyncGate()
+        client.loadViewedHandler = {
+            await loadGate.enterAndWait()
+            return Set(["A.swift", "B.swift"])
+        }
+        client.setViewedHandler = { _ in Set(["A.swift", "B.swift", "E.swift"]) }
+        let loadTask = Task { await vm.loadAll() }
+        await loadGate.waitUntilEntered()
+        await vm.toggleFileViewed(path: "E.swift")
+        XCTAssertTrue(vm.viewedPaths.contains("E.swift"))
+        loadGate.release()
+        await loadTask.value
+        XCTAssertTrue(vm.viewedPaths.contains("E.swift"), "Stale loadAll() started before fast toggle E must NOT snap E back")
+    }
+
+    func testCGateR1P3TogglePinNeverWedgesPinBusyWhenLiveUpdateAdvancesOpenGeneration() async {
+        let client = RaceArtifactsClient()
+        let route = ArtifactViewerRoute(machineID: "mac-studio", machineLabel: "mac-studio", artifactID: "art_b20d")
+        let model = ArtifactViewerModel(route: route, client: client)
+        await model.start(connected: true, connecting: false)
+
+        let liveTask = Task { await model.observeLiveChanges(connected: true) }
+        await Task.yield()
+
+        let pinGate = AsyncGate()
+        client.pinGate = pinGate
+        let pinTask = Task { await model.togglePin(version: 1, pinned: true) }
+        await pinGate.waitUntilEntered()
+        XCTAssertTrue(model.pinBusy)
+
+        // While setArtifactPinned is in flight, a remote v2 update arrives and advances openGeneration via open(preserveCurrent: true).
+        let now = Date()
+        let v2Record = ArtifactRecord(
+            artifactId: "art_b20d", title: "Build 20 Plan", kind: "markdown",
+            latestVersion: 2, latestVersionId: "ver-2", updatedAt: now, createdAt: now,
+            starred: false, versionCount: 2, pinnedCount: 0
+        )
+        client.emitLiveChange(artifact: v2Record)
+        await Task.yield()
+
+        pinGate.release()
+        await pinTask.value
+        XCTAssertFalse(model.pinBusy, "C-Gate R1 P1 #3: pinBusy must NEVER remain wedged true after concurrent openGeneration increment")
+        liveTask.cancel()
     }
 }

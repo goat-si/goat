@@ -457,6 +457,94 @@ public enum GitL10n {
         pick("Source control updated", ko: "소스 제어가 업데이트되었어요", locale: locale)
     }
 
+    public static func committedChanges(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Committed changes", ko: "변경 사항이 커밋되었어요", locale: locale)
+    }
+
+    public static func refreshingSourceControlStatus(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Refreshing source control status", ko: "소스 제어 상태 새로고침 중", locale: locale)
+    }
+
+    public static func statusOpen(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("open", ko: "열림", locale: locale)
+    }
+
+    public static func linkFieldPlaceholder(singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("\(singular.capitalized) URL or #42", ko: "PR URL 또는 #42", locale: locale)
+    }
+
+    public static func actionInProgress(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Git action in progress.", ko: "Git 작업이 진행 중이에요.", locale: locale)
+    }
+
+    public static func statusUnavailable(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Git status is unavailable.", ko: "Git 상태를 사용할 수 없어요.", locale: locale)
+    }
+
+    public static func worktreeCleanBeforeCommit(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Worktree is clean. Make changes before committing.", ko: "워크트리가 깨끗해요. 커밋하려면 먼저 변경 사항을 만드세요.", locale: locale)
+    }
+
+    public static func commitUnavailable(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Commit is currently unavailable.", ko: "현재 커밋할 수 없어요.", locale: locale)
+    }
+
+    public static func detachedHeadBeforePush(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Detached HEAD: checkout a branch before pushing.", ko: "분리된 HEAD: 푸시하려면 먼저 브랜치를 체크아웃하세요.", locale: locale)
+    }
+
+    public static func commitOrStashBeforePush(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Commit or stash local changes before pushing.", ko: "푸시하려면 먼저 로컬 변경 사항을 커밋하거나 스태시하세요.", locale: locale)
+    }
+
+    public static func behindBeforePush(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Branch is behind upstream. Pull/rebase before pushing.", ko: "브랜치가 업스트림보다 뒤처져 있어요. 푸시 전에 pull/rebase하세요.", locale: locale)
+    }
+
+    public static func addOriginBeforePush(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(#"Add an "origin" remote before pushing."#, ko: #"푸시하려면 먼저 "origin" 원격 저장소를 추가하세요."#, locale: locale)
+    }
+
+    public static func noLocalCommitsToPush(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("No local commits to push.", ko: "푸시할 로컬 커밋이 없어요.", locale: locale)
+    }
+
+    public static func pushUnavailable(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Push is currently unavailable.", ko: "현재 푸시할 수 없어요.", locale: locale)
+    }
+
+    public static func viewPRUnavailable(_ shortLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("View \(shortLabel) is currently unavailable.", ko: "현재 \(shortLabel)을(를) 열 수 없어요.", locale: locale)
+    }
+
+    public static func detachedHeadBeforePR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Detached HEAD: checkout a branch before creating \(shortLabelWithArticle).", ko: "분리된 HEAD: PR을 만들려면 먼저 브랜치를 체크아웃하세요.", locale: locale)
+    }
+
+    public static func addOriginBeforePR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick(#"Add an "origin" remote before creating \#(shortLabelWithArticle)."#, ko: #"PR을 만들려면 먼저 "origin" 원격 저장소를 추가하세요."#, locale: locale)
+    }
+
+    public static func noLocalCommitsForPR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("No local commits to include in \(shortLabelWithArticle).", ko: "PR에 포함할 로컬 커밋이 없어요.", locale: locale)
+    }
+
+    public static func behindBeforePR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Branch is behind upstream. Pull/rebase before creating \(shortLabelWithArticle).", ko: "브랜치가 업스트림보다 뒤처져 있어요. PR 생성 전에 pull/rebase하세요.", locale: locale)
+    }
+
+    public static func createPRUnavailable(_ shortLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Create \(shortLabel) is currently unavailable.", ko: "현재 \(shortLabel)을(를) 만들 수 없어요.", locale: locale)
+    }
+
+    public static func runningHook(_ hookName: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Running \(hookName)...", ko: "\(hookName) 실행 중…", locale: locale)
+    }
+
+    public static func runningForSeconds(_ elapsed: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Running for \(elapsed)s", ko: "\(elapsed)초 동안 실행 중", locale: locale)
+    }
+
     public static func defaultBranchConfirmCopy(
         action: GoatGitConfirmAction,
         branchName: String,

@@ -72,6 +72,7 @@ public final class ArtifactViewerModel {
     private var startGeneration: UInt64 = 0
     private var selectedVersion: Int?
     private var lastSelfWrittenVersion: Int?
+    private var isWritingVersion = false
 
     public init(route: ArtifactViewerRoute, client: any GoatArtifactsClientProtocol) {
         self.route = route
@@ -169,6 +170,7 @@ public final class ArtifactViewerModel {
         case .denied:
             openGeneration &+= 1
             readGeneration &+= 1
+            lastSelfWrittenVersion = nil
             sheet = nil
             artifact = nil
             detail = nil
@@ -184,6 +186,7 @@ public final class ArtifactViewerModel {
         case .notFound:
             openGeneration &+= 1
             readGeneration &+= 1
+            lastSelfWrittenVersion = nil
             sheet = nil
             artifact = nil
             detail = nil
@@ -212,6 +215,7 @@ public final class ArtifactViewerModel {
         let reading = readGeneration
         let keepExisting = preserveCurrent && detail?.artifact.artifactId == record.artifactId
         if !keepExisting {
+            lastSelfWrittenVersion = nil
             detail = nil
             detailSource = .unavailable
             version = nil
@@ -324,11 +328,9 @@ public final class ArtifactViewerModel {
         pinBusy = true
         pinMessage = nil
         let generation = openGeneration
-        defer {
-            if generation == openGeneration {
-                pinBusy = false
-            }
-        }
+        // Unconditionally release `pinBusy` even if a concurrent live refresh increments `openGeneration`
+        // (C-Gate R1 P1 #3).
+        defer { pinBusy = false }
         do {
             let value = try await client.setArtifactPinned(
                 machineID: route.machineID, artifactID: artifact.artifactId, version: number, pinned: pinned
@@ -436,8 +438,12 @@ public final class ArtifactViewerModel {
     public func performRestore(version number: Int) async {
         guard let artifact, !actionBusy else { return }
         actionBusy = true
+        isWritingVersion = true
         actionError = nil
-        defer { actionBusy = false }
+        defer {
+            isWritingVersion = false
+            actionBusy = false
+        }
         do {
             let write = try await client.restoreArtifact(
                 machineID: route.machineID, artifactID: artifact.artifactId,
@@ -479,8 +485,9 @@ public final class ArtifactViewerModel {
                 closedMessage = ""
                 return
             }
-            // S1-P1-10: Suppress self-echo while a local mutation is active or for the version we just wrote.
-            if actionBusy {
+            // S1-P1-10: Suppress self-echo while a local version write is active or for the exact version
+            // we just wrote, without swallowing genuine remote version updates during rename/star/pin.
+            if isWritingVersion {
                 artifact = event.artifact
                 continue
             }
@@ -488,8 +495,12 @@ public final class ArtifactViewerModel {
                event.artifact.latestVersion == written,
                version == written,
                case .ready = text {
+                lastSelfWrittenVersion = nil
                 artifact = event.artifact
                 continue
+            }
+            if let written = lastSelfWrittenVersion, event.artifact.latestVersion != written {
+                lastSelfWrittenVersion = nil
             }
             let prevLatest = artifact?.latestVersion
             let viewingLatest = (version == nil || version == prevLatest)
@@ -506,8 +517,12 @@ public final class ArtifactViewerModel {
     public func performUpdate(text newText: String) async -> Bool {
         guard let artifact, !actionBusy else { return false }
         actionBusy = true
+        isWritingVersion = true
         actionError = nil
-        defer { actionBusy = false }
+        defer {
+            isWritingVersion = false
+            actionBusy = false
+        }
         do {
             let write = try await client.updateArtifact(
                 machineID: route.machineID,

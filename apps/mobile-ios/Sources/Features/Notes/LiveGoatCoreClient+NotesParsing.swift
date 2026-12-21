@@ -2,62 +2,60 @@ import Foundation
 
 // MARK: - Notes Hub Capability Cache & Wire Parsers (`B18-ILP-03`)
 
+/// Host-side standalone Notes RPC support (`notes.list` / `notes.read` / `notes.write`).
+/// Deliberately decoupled from transient `phone_hello` arrival and connection scopes so a
+/// delayed `phone_hello` never poisons the cache with `.connectionReadOnly` (C-Gate R1 P1 #1).
+enum NotesHubHostRPCSupport: Sendable, Equatable {
+    case supported
+    case unsupported
+}
+
 enum NotesHubCapabilityRegistry {
     private final class EnvMapBox: NSObject {
-        var values: [String: NotesHubAccessState] = [:]
+        var supportByEnv: [String: NotesHubHostRPCSupport] = [:]
     }
 
     private final class Store: @unchecked Sendable {
         private let lock = NSLock()
         private let stateByClient = NSMapTable<LiveGoatCoreClient, EnvMapBox>.weakToStrongObjects()
 
-        func setAccessState(_ state: NotesHubAccessState, client: LiveGoatCoreClient, environmentID: String) {
+        func setHostRPCSupport(_ support: NotesHubHostRPCSupport, client: LiveGoatCoreClient, environmentID: String) {
             lock.withLock {
                 let box = stateByClient.object(forKey: client) ?? {
                     let created = EnvMapBox()
                     stateByClient.setObject(created, forKey: client)
                     return created
                 }()
-                box.values[environmentID] = state
+                box.supportByEnv[environmentID] = support
             }
         }
 
-        func anyWritable(client: LiveGoatCoreClient) -> Bool {
+        func supportedEnvironmentIDs(client: LiveGoatCoreClient) -> [String] {
             lock.withLock {
-                stateByClient.object(forKey: client)?.values.values.contains(.editable) == true
+                guard let map = stateByClient.object(forKey: client)?.supportByEnv else { return [] }
+                return map.compactMap { $0.value == .supported ? $0.key : nil }
             }
         }
 
-        func accessState(client: LiveGoatCoreClient, environmentID: String) -> NotesHubAccessState? {
+        func hostRPCSupport(client: LiveGoatCoreClient, environmentID: String) -> NotesHubHostRPCSupport? {
             lock.withLock {
-                stateByClient.object(forKey: client)?.values[environmentID]
+                stateByClient.object(forKey: client)?.supportByEnv[environmentID]
             }
         }
     }
 
     private static let store = Store()
 
-    static func setAccessState(_ state: NotesHubAccessState, client: LiveGoatCoreClient, environmentID: String) {
-        store.setAccessState(state, client: client, environmentID: environmentID)
+    static func setHostRPCSupport(_ support: NotesHubHostRPCSupport, client: LiveGoatCoreClient, environmentID: String) {
+        store.setHostRPCSupport(support, client: client, environmentID: environmentID)
     }
 
-    static func setWritable(_ writable: Bool, client: LiveGoatCoreClient, environmentID: String) {
-        store.setAccessState(writable ? .editable : .hostUnsupported, client: client, environmentID: environmentID)
+    static func supportedEnvironmentIDs(client: LiveGoatCoreClient) -> [String] {
+        store.supportedEnvironmentIDs(client: client)
     }
 
-    static func anyWritable(client: LiveGoatCoreClient) -> Bool {
-        store.anyWritable(client: client)
-    }
-
-    static func accessState(client: LiveGoatCoreClient, environmentID: String) -> NotesHubAccessState? {
-        store.accessState(client: client, environmentID: environmentID)
-    }
-
-    static func isWritable(client: LiveGoatCoreClient, environmentID: String) -> Bool? {
-        guard let state = store.accessState(client: client, environmentID: environmentID) else {
-            return nil
-        }
-        return state == .editable
+    static func hostRPCSupport(client: LiveGoatCoreClient, environmentID: String) -> NotesHubHostRPCSupport? {
+        store.hostRPCSupport(client: client, environmentID: environmentID)
     }
 }
 

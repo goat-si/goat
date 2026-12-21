@@ -389,7 +389,9 @@ public struct NotesRouteScreen: View {
             // reload from the hub instead of merging stale `.synced` rows so created notes never
             // vanish and deleted notes never linger as zombies.
             if hasAppeared {
-                Task { await loadSelectedHubNotes() }
+                if !viewModel.isLoading {
+                    Task { await loadSelectedHubNotes() }
+                }
             } else {
                 hasAppeared = true
             }

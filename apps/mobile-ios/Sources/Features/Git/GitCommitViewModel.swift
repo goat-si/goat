@@ -203,7 +203,7 @@ public final class GitCommitViewModel {
             client: client,
             thread: thread,
             input: request,
-            fallbackSuccessTitle: "Committed changes"
+            fallbackSuccessTitle: GitL10n.committedChanges()
         ) else {
             return false
         }

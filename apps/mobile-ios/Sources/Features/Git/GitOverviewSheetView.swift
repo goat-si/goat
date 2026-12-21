@@ -142,7 +142,7 @@ public struct GitOverviewSheetView: View {
             isPresented: $isLinkPromptPresented
         ) {
             TextField(
-                "\(viewModel.terminology.singular.capitalized) URL or #42",
+                GitL10n.linkFieldPlaceholder(singular: viewModel.terminology.singular, locale: effectiveLocale),
                 text: $linkReferenceInput
             )
             Button(GitL10n.cancel(locale: effectiveLocale), role: .cancel) {
@@ -164,7 +164,7 @@ public struct GitOverviewSheetView: View {
 
     private var overviewMenuCard: some View {
         VStack(spacing: 0) {
-            ForEach(viewModel.visibleMenuRows(canOpenPullRequest: canOpenPullRequest)) { row in
+            ForEach(viewModel.visibleMenuRows(canOpenPullRequest: canOpenPullRequest, locale: effectiveLocale)) { row in
                 GitOverviewRow(
                     symbol: row.item.icon.sfSymbol,
                     label: row.item.label,
