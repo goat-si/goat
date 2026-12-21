@@ -19,6 +19,20 @@ extension UniFFINativeClientBridge {
         func onOpen(socketId: String, generation: UInt64, path: PenPathKind) throws {
             guard let bridge else { return }
             let now = UniFFINativeClientBridge.nowMs()
+            // Offer `client_ws.zstd/1` (+ pinned dictionary, RN parity) BEFORE `attachSocket` wakes
+            // `drainQueue` -> `subscribe_cards`, so `transport_negotiate` is deterministically frame #0
+            // in `slot.outbound` (Rust transitions `slot.phase` to `Active` prior to invoking `onOpen`).
+            let zstdOffered = UniFFINativeClientBridge.negotiateClientWsZstdOnOpen(
+                socketID: socketId,
+                epoch: generation,
+                wsPath: wsPath
+            ) { sockID, reqID, includeSchemaBinary in
+                try bridge.handle.penTransport().offerClientWsZstd(
+                    socketId: sockID,
+                    reqId: reqID,
+                    includeSchemaBinary: includeSchemaBinary
+                )
+            }
             do {
                 // Serialize `attachSocket` + `recordAttachmentEpoch` under `ffiLifecycleLock` so
                 // `drainQueue` / `subscribeTopic` can never observe the open event with stale epoch 1 (`P0-5`).
@@ -35,19 +49,6 @@ extension UniFFINativeClientBridge {
                         epoch: attached.attachmentEpoch
                     )
                     return attached
-                }
-                // Offer `client_ws.zstd/1` (+ pinned dictionary, RN parity) immediately on open
-                // for non-speech machine sockets BEFORE initial `subscribe_cards` sends.
-                let zstdOffered = UniFFINativeClientBridge.negotiateClientWsZstdOnOpen(
-                    socketID: socketId,
-                    epoch: outcome.attachmentEpoch,
-                    wsPath: wsPath
-                ) { sockID, reqID, includeSchemaBinary in
-                    try bridge.handle.penTransport().offerClientWsZstd(
-                        socketId: sockID,
-                        reqId: reqID,
-                        includeSchemaBinary: includeSchemaBinary
-                    )
                 }
                 GoatCoreLog.info("Pen socket opened env=\(environmentID) socketId=\(socketId) epoch=\(outcome.attachmentEpoch) path=\(path) zstdOffered=\(zstdOffered)")
             } catch {

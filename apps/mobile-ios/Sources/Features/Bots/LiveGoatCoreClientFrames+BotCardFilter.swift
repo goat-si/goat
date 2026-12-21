@@ -5,11 +5,25 @@ extension LiveGoatCoreClientBotSettingsStore {
     /// (`sessionStore.ingestHostFrameJSON`). Regular coding threads (~99.9% of a 9,597-card burst)
     /// are skipped completely, eliminating thousands of redundant FFI JSON re-parses.
     enum BotSessionCardFilter {
+        struct FilteredSessionFrame: Sendable {
+            let rawFrameJSON: String
+            let forwardedThreadIDs: [String]
+            let removedThreadID: String?
+        }
+
         private static let botThreadPrefixes = [
             "goat-bot-session:",
             "channel-bot:",
             "channel-member-bot:",
         ]
+
+        static func normalizedThreadID(from card: [String: Any]) -> String? {
+            let raw = (card["id"] as? String) ?? (card["threadId"] as? String)
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
 
         static func isBotRelevantThreadID(
             _ rawThreadID: String?,
@@ -29,8 +43,7 @@ extension LiveGoatCoreClientBotSettingsStore {
 
         static func isBotRelevantCard(
             _ card: [String: Any],
-            knownBotThreadIDs: Set<String>,
-            knownBotIDs: Set<String>
+            knownBotThreadIDs: Set<String>
         ) -> Bool {
             if let kind = (card["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                kind == "bot" {
@@ -41,13 +54,12 @@ extension LiveGoatCoreClientBotSettingsStore {
                !botID.isEmpty {
                 return true
             }
-            let threadID = (card["id"] as? String) ?? (card["threadId"] as? String)
-            if isBotRelevantThreadID(threadID, knownBotThreadIDs: knownBotThreadIDs) {
+            if let ownerBot = (card["ownerBotId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !ownerBot.isEmpty {
                 return true
             }
-            if let ownerBot = (card["ownerBotId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !ownerBot.isEmpty,
-               knownBotIDs.contains(ownerBot) {
+            let threadID = (card["id"] as? String) ?? (card["threadId"] as? String)
+            if isBotRelevantThreadID(threadID, knownBotThreadIDs: knownBotThreadIDs) {
                 return true
             }
             return false
@@ -75,55 +87,83 @@ extension LiveGoatCoreClientBotSettingsStore {
         }
 
         /// Filters `card_changed`, `cards_changed`, or `card_removed` down to ONLY bot-relevant
-        /// payloads for `RustBotSessionStoreBridge`. Returns `nil` when no card is bot-relevant.
-        static func filteredSessionFrameJSON(
+        /// payloads for `RustBotSessionStoreBridge`, returning the forwarded thread IDs so
+        /// subsequent `card_removed` frames for bot-owned worker/child cards are NEVER dropped.
+        static func filterSessionFrame(
             frameType: String,
             root: [String: Any],
             rawJSON: String?,
             knownBotThreadIDs: Set<String>,
-            knownBotIDs: Set<String>,
+            forwardedSessionCardThreadIDs: Set<String>,
             resolveFallbackJSON: () -> String
-        ) -> String? {
+        ) -> FilteredSessionFrame? {
+            let trackedIDs = knownBotThreadIDs.union(forwardedSessionCardThreadIDs)
             switch frameType {
             case "card_changed":
                 guard let card = root["card"] as? [String: Any],
-                      isBotRelevantCard(card, knownBotThreadIDs: knownBotThreadIDs, knownBotIDs: knownBotIDs) else {
+                      isBotRelevantCard(card, knownBotThreadIDs: trackedIDs) else {
                     return nil
                 }
-                return resolveFallbackJSON()
+                let tid = normalizedThreadID(from: card)
+                return FilteredSessionFrame(
+                    rawFrameJSON: resolveFallbackJSON(),
+                    forwardedThreadIDs: tid.map { [$0] } ?? [],
+                    removedThreadID: nil
+                )
 
             case "cards_changed":
                 guard let cards = root["cards"] as? [[String: Any]], !cards.isEmpty else {
                     return nil
                 }
                 var matched: [[String: Any]] = []
+                var matchedIDs: [String] = []
                 for card in cards {
-                    if isBotRelevantCard(card, knownBotThreadIDs: knownBotThreadIDs, knownBotIDs: knownBotIDs) {
+                    if isBotRelevantCard(card, knownBotThreadIDs: trackedIDs) {
                         matched.append(card)
+                        if let tid = normalizedThreadID(from: card) {
+                            matchedIDs.append(tid)
+                        }
                     }
                 }
                 guard !matched.isEmpty else { return nil }
+                let json: String
                 if matched.count == cards.count, let rawJSON, !rawJSON.isEmpty, (root["type"] as? String) == frameType {
-                    return rawJSON
+                    json = rawJSON
+                } else {
+                    var filteredRoot: [String: Any] = [
+                        "type": "cards_changed",
+                        "cards": matched,
+                    ]
+                    if let subID = root["subId"] as? String, !subID.isEmpty {
+                        filteredRoot["subId"] = subID
+                    }
+                    json = LiveGoatCoreClientProjections.encodeJSON(filteredRoot)
                 }
-                var filteredRoot: [String: Any] = [
-                    "type": "cards_changed",
-                    "cards": matched,
-                ]
-                if let subID = root["subId"] as? String, !subID.isEmpty {
-                    filteredRoot["subId"] = subID
-                }
-                return LiveGoatCoreClientProjections.encodeJSON(filteredRoot)
+                return FilteredSessionFrame(
+                    rawFrameJSON: json,
+                    forwardedThreadIDs: matchedIDs,
+                    removedThreadID: nil
+                )
 
             case "card_removed":
-                let tid = (root["threadId"] as? String) ?? (root["id"] as? String)
-                guard isBotRelevantThreadID(tid, knownBotThreadIDs: knownBotThreadIDs) else {
+                let rawTID = (root["threadId"] as? String) ?? (root["id"] as? String)
+                guard let trimmed = rawTID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !trimmed.isEmpty,
+                      isBotRelevantThreadID(trimmed, knownBotThreadIDs: trackedIDs) else {
                     return nil
                 }
-                return resolveFallbackJSON()
+                return FilteredSessionFrame(
+                    rawFrameJSON: resolveFallbackJSON(),
+                    forwardedThreadIDs: [],
+                    removedThreadID: trimmed
+                )
 
             default:
-                return resolveFallbackJSON()
+                return FilteredSessionFrame(
+                    rawFrameJSON: resolveFallbackJSON(),
+                    forwardedThreadIDs: [],
+                    removedThreadID: nil
+                )
             }
         }
     }

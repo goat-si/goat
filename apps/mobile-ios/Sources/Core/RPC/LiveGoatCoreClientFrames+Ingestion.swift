@@ -115,11 +115,14 @@ extension LiveGoatCoreClientFrames {
             let canonicalRemote = rawRemoteNode.isEmpty
                 ? ""
                 : (catalog.transportEnvironmentID(forLocalNodeID: rawRemoteNode) ?? rawRemoteNode)
-            let (removedKeys, surviving): ([String], [(scopedID: String, record: LiveThreadCardLifecycleRecord)]) = lock.withLock {
+            let (removedKeys, surviving, remainingRawCards): ([String], [(scopedID: String, record: LiveThreadCardLifecycleRecord)], [String]?) = lock.withLock {
                 var removed: [String] = []
                 if canonicalRemote.isEmpty {
                     removed = Array((cardsByEnv.removeValue(forKey: environmentID) ?? [:]).keys)
                     lifecyclesByTransportAndScoped.removeValue(forKey: environmentID)
+                    baselineRawCardJSONByEnv.removeValue(forKey: environmentID)
+                    baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
+                    baselineOverflowedEnvs.remove(environmentID)
                 } else {
                     if let current = cardsByEnv[environmentID] {
                         removed = current.compactMap { ($0.value.summary.machineID == canonicalRemote || $0.value.summary.machineID == rawRemoteNode) ? $0.key : nil }
@@ -131,11 +134,25 @@ extension LiveGoatCoreClientFrames {
                         for key in removed { transportLife.removeValue(forKey: key) }
                         lifecyclesByTransportAndScoped[environmentID] = transportLife
                     }
+                    if !baselineOverflowedEnvs.contains(environmentID),
+                       var rawMap = baselineRawCardJSONByEnv.removeValue(forKey: environmentID) {
+                        var byteCount = baselineRawCardBytesByEnv[environmentID] ?? 0
+                        for key in removed {
+                            if let dropped = rawMap.removeValue(forKey: key) {
+                                byteCount = max(0, byteCount - dropped.utf8.count)
+                            }
+                        }
+                        baselineRawCardJSONByEnv[environmentID] = rawMap
+                        baselineRawCardBytesByEnv[environmentID] = byteCount
+                    }
                 }
                 let survivors = removed.compactMap { scoped in
                     winningLifecycleLocked(forScopedID: scoped).map { (scoped, $0.record) }
                 }
-                return (removed, survivors)
+                let rawSnapshot: [String]? = (canonicalRemote.isEmpty || baselineOverflowedEnvs.contains(environmentID))
+                    ? nil
+                    : Array((baselineRawCardJSONByEnv[environmentID] ?? [:]).values)
+                return (removed, survivors, rawSnapshot)
             }
             if canonicalRemote.isEmpty {
                 cardCursorStore.clear(environmentID: environmentID)
@@ -147,7 +164,8 @@ extension LiveGoatCoreClientFrames {
             } else {
                 let updatedCursor = cardCursorStore.removeRemote(
                     environmentID: environmentID,
-                    remoteNodeID: rawRemoteNode
+                    remoteNodeID: rawRemoteNode,
+                    remainingRawCards: remainingRawCards
                 )
                 rpcSession.updateSubscriptionCursor(
                     environmentID: environmentID,
@@ -188,6 +206,21 @@ extension LiveGoatCoreClientFrames {
                 let survivingWinner: LiveThreadCardLifecycleRecord? = lock.withLock {
                     _ = cardsByEnv[environmentID]?.removeValue(forKey: scoped)
                     _ = lifecyclesByTransportAndScoped[environmentID]?.removeValue(forKey: scoped)
+                    if !baselineOverflowedEnvs.contains(environmentID),
+                       var rawMap = baselineRawCardJSONByEnv.removeValue(forKey: environmentID) {
+                        var byteCount = baselineRawCardBytesByEnv[environmentID] ?? 0
+                        if let dropped = rawMap.removeValue(forKey: scoped) {
+                            byteCount = max(0, byteCount - dropped.utf8.count)
+                        }
+                        if let rawTargetEnv, rawTargetEnv != canonicalEnv {
+                            let legacyScoped = HostScopedThreadID.format(environmentID: rawTargetEnv, threadID: threadID)
+                            if let droppedLegacy = rawMap.removeValue(forKey: legacyScoped) {
+                                byteCount = max(0, byteCount - droppedLegacy.utf8.count)
+                            }
+                        }
+                        baselineRawCardJSONByEnv[environmentID] = rawMap
+                        baselineRawCardBytesByEnv[environmentID] = byteCount
+                    }
                     if let rawTargetEnv, rawTargetEnv != canonicalEnv {
                         let legacyScoped = HostScopedThreadID.format(environmentID: rawTargetEnv, threadID: threadID)
                         _ = cardsByEnv[environmentID]?.removeValue(forKey: legacyScoped)
@@ -205,12 +238,21 @@ extension LiveGoatCoreClientFrames {
             }
 
         case "cards_caught_up":
+            let (count, rawBaselineCards): (Int, [String]?) = lock.withLock {
+                cardsCaughtUpEnvs.insert(environmentID)
+                let cardCount = cardsByEnv[environmentID]?.count ?? 0
+                let rawCards: [String]? = baselineOverflowedEnvs.contains(environmentID)
+                    ? nil
+                    : Array((baselineRawCardJSONByEnv[environmentID] ?? [:]).values)
+                return (cardCount, rawCards)
+            }
             if let cursorObj = root["cursor"] as? [String: Any] {
                 let isDelta = (root["delta"] as? Bool) == true
                 if let nextCursor = cardCursorStore.recordCaughtUp(
                     environmentID: environmentID,
                     cursorObject: cursorObj,
-                    isDelta: isDelta
+                    isDelta: isDelta,
+                    rawCardsForAtomicBaseline: rawBaselineCards
                 ) {
                     rpcSession.updateSubscriptionCursor(
                         environmentID: environmentID,
@@ -218,10 +260,6 @@ extension LiveGoatCoreClientFrames {
                         cursor: nextCursor
                     )
                 }
-            }
-            let count = lock.withLock { () -> Int in
-                cardsCaughtUpEnvs.insert(environmentID)
-                return cardsByEnv[environmentID]?.count ?? 0
             }
             GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
             onOfflineSummaryInvalidated?()
@@ -441,22 +479,38 @@ extension LiveGoatCoreClientFrames {
     }
 
     @discardableResult
-    private func upsertCards(
+    func upsertCards(
         _ cards: [[String: Any]],
         environmentID: String,
         machineNameLookup: (String) -> String
     ) -> [(environmentID: String, rawThreadID: String)] {
-        let (cachedLabel, projects) = lock.withLock {
-            (hostLabelsByEnv[environmentID], projectsByEnv[environmentID] ?? [:])
+        let (cachedLabel, projects, trackAtomicBaseline) = lock.withLock {
+            (hostLabelsByEnv[environmentID], projectsByEnv[environmentID] ?? [:], !baselineOverflowedEnvs.contains(environmentID))
         }
         let defaultName = cachedLabel ?? machineNameLookup(environmentID)
-        var parsed: [(key: String, entry: CardEntry, lifecycle: LiveThreadCardLifecycleRecord)] = []
+        var parsed: [(key: String, entry: CardEntry, lifecycle: LiveThreadCardLifecycleRecord, rawJSON: String?)] = []
         parsed.reserveCapacity(cards.count)
+        // Skip encoding raw card JSONs as soon as this batch alone exceeds the 512 KiB atomic baseline cap.
+        var batchStillWithinBaselineBudget = trackAtomicBaseline
+        var batchRawBytes = 0
         for obj in cards {
             if let item = parseThreadCard(
                 obj, environmentID: environmentID, defaultEnvName: defaultName, projects: projects
             ) {
-                parsed.append(item)
+                let rawJSON: String?
+                if batchStillWithinBaselineBudget {
+                    let encoded = LiveGoatCoreClientProjections.encodeJSON(obj)
+                    batchRawBytes += encoded.utf8.count
+                    if batchRawBytes > LiveCardCursorStore.maxBaselineBytes {
+                        batchStillWithinBaselineBudget = false
+                        rawJSON = nil
+                    } else {
+                        rawJSON = encoded
+                    }
+                } else {
+                    rawJSON = nil
+                }
+                parsed.append((item.key, item.entry, item.lifecycle, rawJSON))
             }
         }
         guard !parsed.isEmpty else { return [] }
@@ -465,6 +519,17 @@ extension LiveGoatCoreClientFrames {
             // Detach dictionaries before mutating so refcount == 1 (true O(1) in-place mutation, zero CoW copies).
             var envCards = cardsByEnv.removeValue(forKey: environmentID) ?? [:]
             var transportLifecycles = lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) ?? [:]
+            var activeRawMap: [String: String] = [:]
+            var rawBytes = baselineRawCardBytesByEnv[environmentID] ?? 0
+            var trackingBaseline = false
+            if !batchStillWithinBaselineBudget {
+                baselineOverflowedEnvs.insert(environmentID)
+                baselineRawCardJSONByEnv.removeValue(forKey: environmentID)
+                baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
+            } else if !baselineOverflowedEnvs.contains(environmentID) {
+                activeRawMap = baselineRawCardJSONByEnv.removeValue(forKey: environmentID) ?? [:]
+                trackingBaseline = true
+            }
             var changed: [(environmentID: String, rawThreadID: String)] = []
             var winners: [(scopedID: String, record: LiveThreadCardLifecycleRecord)] = []
             winners.reserveCapacity(parsed.count)
@@ -479,6 +544,20 @@ extension LiveGoatCoreClientFrames {
                     updatedMs: item.entry.updatedMs,
                     transportEnvironmentID: environmentID
                 )
+                if trackingBaseline, let rawJSON = item.rawJSON {
+                    if let old = activeRawMap[item.key] {
+                        rawBytes = max(0, rawBytes - old.utf8.count)
+                    }
+                    rawBytes += rawJSON.utf8.count
+                    if rawBytes > LiveCardCursorStore.maxBaselineBytes {
+                        baselineOverflowedEnvs.insert(environmentID)
+                        baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
+                        activeRawMap.removeAll()
+                        trackingBaseline = false
+                    } else {
+                        activeRawMap[item.key] = rawJSON
+                    }
+                }
                 if item.entry.isDirect {
                     // Direct paired transport uniquely and unconditionally beats every relayed copy.
                     winners.append((item.key, item.lifecycle))
@@ -499,6 +578,10 @@ extension LiveGoatCoreClientFrames {
             }
             cardsByEnv[environmentID] = envCards
             lifecyclesByTransportAndScoped[environmentID] = transportLifecycles
+            if trackingBaseline {
+                baselineRawCardJSONByEnv[environmentID] = activeRawMap
+                baselineRawCardBytesByEnv[environmentID] = rawBytes
+            }
             for key in relayedKeysToResolve {
                 if let winner = winningLifecycleLocked(forScopedID: key) {
                     winners.append((key, winner.record))

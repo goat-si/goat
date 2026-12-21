@@ -100,6 +100,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         didSet { invalidateLiveThreadsCacheLocked() }
     }
     var lifecyclesByTransportAndScoped: [String: [String: TransportLifecycleEntry]] = [:]
+    /// Bounded (`<= LiveCardCursorStore.maxBaselineBytes`, 512 KiB) raw `ThreadCard` JSON map per
+    /// transport for atomic cold-start cursor baselines (RN `shellMethod.ts:414` parity). Dropped
+    /// immediately and latched in `baselineOverflowedEnvs` for large hosts so RAM stays flat.
+    var baselineRawCardJSONByEnv: [String: [String: String]] = [:]
+    var baselineRawCardBytesByEnv: [String: Int] = [:]
+    var baselineOverflowedEnvs: Set<String> = []
     private var cardsRevision: UInt64 = 0
     private var cachedAllLiveThreads: (revision: UInt64, threads: [ThreadSummary])?
     private var cachedLiveThreadsByEnv: [String: (revision: UInt64, threads: [ThreadSummary])] = [:]
@@ -142,53 +148,32 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         lock.withLock { !(cardsByEnv[environmentID]?.isEmpty ?? true) }
     }
 
-    /// Seeds cached SQLite shell cards as an initial in-memory baseline when `cardsByEnv[environmentID]`
-    /// is empty so cold-start `subscribe_cards(after: <cursor>)` resumes with 0 deltas never blank out
-    /// the host's thread list (RN `shellMethod.ts:461-466` parity).
-    func seedBaselineCardsIfEmpty(
-        _ records: [NativeShellCardRecord],
+    /// Atomically restores a cold-start raw `ThreadCard` baseline (`<= 512 KiB`) through the exact
+    /// same `upsertCards` + `botSettings` / `runtimeStore` pipeline as live frames so lifecycles,
+    /// projects, fold lineage, pins, previews, and remote peer cards are 100% lossless.
+    /// Returns `false` (leaving state untouched) if any persisted card fails to parse.
+    @discardableResult
+    func restoreAtomicCardBaseline(
+        rawCardJSONs: [String],
         environmentID: String,
         machineNameLookup: (String) -> String
-    ) {
-        guard !records.isEmpty else { return }
-        let projected: [(scopedID: String, entry: CardEntry)] = records.map { card in
-            let summary = LiveGoatCoreClientProjections.projectThreadSummary(
-                from: card,
-                machineNameLookup: machineNameLookup
-            )
-            let isDirect = (card.environmentID == environmentID)
-            let meta = LiveThreadCardMetadata(
-                projectID: summary.projectID.isEmpty ? nil : summary.projectID,
-                workspaceRoot: nil,
-                currentBranch: nil,
-                sideChatOfThreadID: nil,
-                latestAnswerExcerpt: summary.previewText.isEmpty ? nil : summary.previewText,
-                activeRunStartedAt: nil,
-                engine: nil
-            )
-            return (
-                scopedID: summary.id,
-                entry: CardEntry(
-                    summary: summary,
-                    updatedMs: card.updatedAtMs,
-                    appliedSeq: 0,
-                    activeRunID: nil,
-                    metadata: meta,
-                    isDirect: isDirect,
-                    transportEnvironmentID: environmentID,
-                    pinOrderKey: nil
-                )
-            )
-        }
-        lock.withLock {
-            guard cardsByEnv[environmentID]?.isEmpty ?? true else { return }
-            var map: [String: CardEntry] = [:]
-            map.reserveCapacity(projected.count)
-            for item in projected {
-                map[item.scopedID] = item.entry
+    ) -> Bool {
+        guard !rawCardJSONs.isEmpty else { return false }
+        var cardObjects: [[String: Any]] = []
+        cardObjects.reserveCapacity(rawCardJSONs.count)
+        for raw in rawCardJSONs {
+            guard let obj = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
+                return false
             }
-            cardsByEnv[environmentID] = map
+            cardObjects.append(obj)
         }
+        let batchRoot: [String: Any] = [
+            "type": "cards_changed",
+            "cards": cardObjects,
+        ]
+        _ = botSettings.handleFrame("cards_changed", root: batchRoot, rawJSON: nil, environmentID: environmentID)
+        _ = upsertCards(cardObjects, environmentID: environmentID, machineNameLookup: machineNameLookup)
+        return hasLiveCards(environmentID: environmentID)
     }
 
     var perfFallbackJSONParseCount: Int {
@@ -623,6 +608,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         let survivingLifecycles: [(scopedID: String, record: LiveThreadCardLifecycleRecord)] = lock.withLock {
             let removedKeys = Array((lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) ?? [:]).keys)
             cardsByEnv.removeValue(forKey: environmentID)
+            baselineRawCardJSONByEnv.removeValue(forKey: environmentID)
+            baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
+            baselineOverflowedEnvs.remove(environmentID)
             projectsByEnv.removeValue(forKey: environmentID)
             inboxByEnv.removeValue(forKey: environmentID)
             pendingInboxParts.removeValue(forKey: environmentID)

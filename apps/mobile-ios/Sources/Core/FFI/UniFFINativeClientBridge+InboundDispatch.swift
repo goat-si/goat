@@ -199,8 +199,10 @@ extension UniFFINativeClientBridge {
                     }
                     // Escaped string (rare for keys/type/reqId): decode via JSONSerialization fragment fallback.
                     let slice = Data(bytes[quoteIndex...i])
-                    let decoded = (try? JSONSerialization.jsonObject(with: slice, options: .fragmentsAllowed)) as? String
-                    return (decoded ?? "", i + 1)
+                    guard let decoded = (try? JSONSerialization.jsonObject(with: slice, options: .fragmentsAllowed)) as? String else {
+                        return nil
+                    }
+                    return (decoded, i + 1)
                 }
                 i += 1
             }
@@ -335,13 +337,15 @@ extension UniFFINativeClientBridge {
 
         init(
             labelPrefix: String = "si.goat.native.bridge.inbound",
-            maxCoalescedCardBatchSize: Int = UniFFINativeClientBridge.maxCoalescedCardBatchSize
+            maxCoalescedCardBatchSize: Int = UniFFINativeClientBridge.maxCoalescedCardBatchSize,
+            maxCoalescedCardBatchBytes: Int = UniFFINativeClientBridge.maxCoalescedCardBatchBytes
         ) {
             self.urgentQueue = DispatchQueue(label: "\(labelPrefix).urgent", qos: .userInitiated)
             self.bulkQueue = DispatchQueue(label: "\(labelPrefix).bulk", qos: .utility)
             self.bulkCoalescer = BulkPriorityCoalescingQueue(
                 queue: self.bulkQueue,
-                maxBatchSize: maxCoalescedCardBatchSize
+                maxBatchSize: maxCoalescedCardBatchSize,
+                maxBatchBytes: maxCoalescedCardBatchBytes
             )
         }
 

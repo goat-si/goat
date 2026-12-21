@@ -364,6 +364,12 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                             return true
                         })
                     if let subID = frame.subscriptionId, let meta {
+                        desiredBySubID = desiredBySubID.filter { existingSubID, existingMeta in
+                            existingSubID == subID
+                                || !(existingMeta.environmentID == environmentID
+                                    && existingMeta.scopeID == meta.scopeID
+                                    && existingMeta.topic == meta.topic)
+                        }
                         desiredBySubID[subID] = meta
                     }
                     let topic = !wireTopic.isEmpty ? wireTopic : (meta?.topic ?? "")
@@ -382,6 +388,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                         paramsJSON: meta?.baseParamsJSON ?? meta?.paramsJSON,
                         cursor: effectiveCursor
                     )
+                    let effectivePayloadJSON = (effectiveCursor == wireAfterCursor) ? frame.payloadJson : nil
                     out.append(ReplayedHostSubscription(
                         subscriptionID: frame.subscriptionId,
                         scopeID: meta?.scopeID ?? "\(Self.initialHostScopePrefix)\(environmentID)",
@@ -389,7 +396,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                         topic: topic,
                         paramsJSON: replayedParams,
                         cursor: effectiveCursor,
-                        payloadJSON: frame.payloadJson
+                        payloadJSON: effectivePayloadJSON
                     ))
                 }
                 return out

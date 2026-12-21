@@ -4,7 +4,11 @@ extension UniFFINativeClientBridge {
     /// Maximum number of consecutive `card_changed` frames coalesced into a single `cards_changed`
     /// batch before crossing Rust FFI (`handle.ingestRawFrame`) and Swift projection (`notifyInboundFrame`).
     static let maxCoalescedCardBatchSize = 256
+    /// Cumulative UTF-8 byte cap per coalesced `cards_changed` batch (well under Rust's 8 MiB
+    /// `MAX_RPC_FRAME_BYTES`), preventing `PayloadTooLarge` rejections on bursts of huge cards.
+    static let maxCoalescedCardBatchBytes = 1 * 1024 * 1024
     static let clientWsZstdOfferReqIDPrefix = "transport-zstd-"
+    private static let maxTransportReqIDBytes = 128
 
     /// Matches Rust `pen_transport_ffi::codec::is_speech_route`: strips `?`/`#`, percent-decodes
     /// path octets, and returns `true` iff the decoded path starts with `"/ws/speech/"`.
@@ -43,8 +47,28 @@ extension UniFFINativeClientBridge {
         }
     }
 
+    /// Deterministic `transport-zstd-*` request ID strictly bounded to `<= 128` UTF-8 bytes
+    /// (matching Rust host `transport_negotiation.rs:94`).
     static func clientWsZstdOfferReqID(socketID: String, epoch: UInt64) -> String {
-        "\(clientWsZstdOfferReqIDPrefix)\(socketID)-\(epoch)"
+        let candidate = "\(clientWsZstdOfferReqIDPrefix)\(socketID)-\(epoch)"
+        if candidate.utf8.count <= maxTransportReqIDBytes {
+            return candidate
+        }
+        let digest = sha256HexPrefixForTransport("\(socketID)\u{0000}\(epoch)", bytes: 16)
+        return "\(clientWsZstdOfferReqIDPrefix)\(digest)-\(epoch)"
+    }
+
+    private static func sha256HexPrefixForTransport(_ text: String, bytes: Int) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        var hash2: UInt64 = 0x9e37_79b9_7f4a_7c15
+        for b in text.utf8 {
+            hash ^= UInt64(b)
+            hash &*= 1_099_511_628_211
+            hash2 = (hash2 &+ UInt64(b)) &* 0xbf58_476d_1ce4_e5b9
+            hash2 ^= hash2 >> 30
+        }
+        let combined = String(format: "%016llx%016llx", hash, hash2)
+        return String(combined.prefix(max(2, bytes * 2)))
     }
 
     /// Offers `client_ws.zstd/1` (+ pinned dictionary, without SchemaBinary so outbound `sendText`
@@ -278,6 +302,7 @@ extension UniFFINativeClientBridge {
 
         private let queue: DispatchQueue
         private let maxBatchSize: Int
+        private let maxBatchBytes: Int
         private let lock = NSLock()
         private var botFastQueue = HeadIndexDeque<Entry>()
         private var standardBulkQueue = HeadIndexDeque<Entry>()
@@ -286,9 +311,14 @@ extension UniFFINativeClientBridge {
         private var gatedBotQueuesByEnv: [String: [UInt64: [Entry]]] = [:]
         private var isDrainScheduled = false
 
-        init(queue: DispatchQueue, maxBatchSize: Int = UniFFINativeClientBridge.maxCoalescedCardBatchSize) {
+        init(
+            queue: DispatchQueue,
+            maxBatchSize: Int = UniFFINativeClientBridge.maxCoalescedCardBatchSize,
+            maxBatchBytes: Int = UniFFINativeClientBridge.maxCoalescedCardBatchBytes
+        ) {
             self.queue = queue
             self.maxBatchSize = max(1, maxBatchSize)
+            self.maxBatchBytes = max(1, maxBatchBytes)
         }
 
         func enqueue(
@@ -300,7 +330,9 @@ extension UniFFINativeClientBridge {
             isStale: @escaping StalePredicate,
             deliver: @escaping DeliveryHandler
         ) {
-            let shouldSchedule: Bool = lock.withLock {
+            // Submit `queue.async` INSIDE `lock` when `isDrainScheduled` flips `false -> true` so a
+            // concurrent caller invoking `waitUntilIdle()` can NEVER land on `bulkQueue` ahead of `drainLoop()`.
+            lock.withLock {
                 if frameType == "cards_reset" {
                     let nextSeq = (enqueuedResetSeqByEnv[environmentID] ?? 0) &+ 1
                     enqueuedResetSeqByEnv[environmentID] = nextSeq
@@ -344,13 +376,11 @@ extension UniFFINativeClientBridge {
                         deliver: deliver
                     ))
                 }
-                guard !isDrainScheduled else { return false }
-                isDrainScheduled = true
-                return true
-            }
-            if shouldSchedule {
-                queue.async { [weak self] in
-                    self?.drainLoop()
+                if !isDrainScheduled {
+                    isDrainScheduled = true
+                    queue.async { [weak self] in
+                        self?.drainLoop()
+                    }
                 }
             }
         }
@@ -441,6 +471,7 @@ extension UniFFINativeClientBridge {
                 var slices: [String] = []
                 slices.reserveCapacity(min(maxBatchSize, standardBulkQueue.count + 1))
                 slices.append(firstExtracted.cardJSONSlice)
+                var cumulativeBytes = firstExtracted.cardJSONSlice.utf8.count + (firstExtracted.subID?.utf8.count ?? 0) + 48
 
                 while slices.count < maxBatchSize,
                       let peek = standardBulkQueue.first,
@@ -450,8 +481,13 @@ extension UniFFINativeClientBridge {
                       peek.attachmentEpoch == first.attachmentEpoch,
                       let extracted = CardChangedPayloadExtractor.extract(from: peek.rawJSON),
                       extracted.subID == firstExtracted.subID {
+                    let addedBytes = extracted.cardJSONSlice.utf8.count + 1
+                    if cumulativeBytes + addedBytes > maxBatchBytes {
+                        break
+                    }
                     _ = standardBulkQueue.popFirst()
                     slices.append(extracted.cardJSONSlice)
+                    cumulativeBytes += addedBytes
                 }
 
                 if slices.count == 1 {

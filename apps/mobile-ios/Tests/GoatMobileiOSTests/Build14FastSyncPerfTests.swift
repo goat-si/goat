@@ -203,6 +203,12 @@ final class Build14FastSyncPerfTests: XCTestCase {
         }
         XCTAssertEqual(calls.count, 1, "No speech route may invoke offerClientWsZstd")
 
+        // Long socketID must still produce reqId <= 128 UTF-8 bytes (Rust transport_negotiation.rs:94).
+        let longSock = String(repeating: "s", count: 128)
+        let boundedReqID = UniFFINativeClientBridge.clientWsZstdOfferReqID(socketID: longSock, epoch: 99)
+        XCTAssertTrue(boundedReqID.hasPrefix("transport-zstd-"))
+        XCTAssertLessThanOrEqual(boundedReqID.utf8.count, 128)
+
         // Transport errors from offerClientWsZstd must be handled gracefully without throwing.
         enum MockTransportError: Error { case queueFull }
         let errored = UniFFINativeClientBridge.negotiateClientWsZstdOnOpen(
@@ -599,9 +605,99 @@ final class Build14FastSyncPerfTests: XCTestCase {
         store.handleFrame("cards_changed", root: ["type": "cards_changed", "subId": "s1", "cards": mixed], environmentID: envID)
         XCTAssertEqual(store.perfSessionStoreIngestCount, botCards.count + 1)
 
-        // 4. Bot card_removed forwards.
+        // 4. Bot card_removed forwards (including worker/child UUID cards forwarded via botId or ownerBotId!).
         store.handleFrame("card_removed", root: ["type": "card_removed", "threadId": "uuid-session-1234"], environmentID: envID)
         XCTAssertEqual(store.perfSessionStoreIngestCount, botCards.count + 2)
+
+        // C-Gate R1 P1-3: bot-owned worker UUID card & ownerBotId-before-bot_changed card + removal must NOT leak owned_asks.
+        store.resetPerfCounters()
+        store.handleFrame(
+            "card_changed",
+            root: ["type": "card_changed", "card": ["id": "thr-worker-uuid-99", "botId": "custom-bot", "status": "needs_you"]],
+            environmentID: envID
+        )
+        store.handleFrame(
+            "card_changed",
+            root: ["type": "card_changed", "card": ["id": "thr-ownerbot-uuid-88", "ownerBotId": "unseen-bot", "status": "needs_you"]],
+            environmentID: envID
+        )
+        store.handleFrame("card_removed", root: ["type": "card_removed", "threadId": "thr-worker-uuid-99"], environmentID: envID)
+        store.handleFrame("card_removed", root: ["type": "card_removed", "threadId": "thr-ownerbot-uuid-88"], environmentID: envID)
+        XCTAssertEqual(store.perfSessionStoreIngestCount, 4, "Worker/ownerBotId cards and their subsequent card_removed frames must forward")
+
+        // Second removal of the same worker ID after it was already removed is skipped cleanly.
+        store.handleFrame("card_removed", root: ["type": "card_removed", "threadId": "thr-worker-uuid-99"], environmentID: envID)
+        XCTAssertEqual(store.perfSessionStoreIngestCount, 4)
+    }
+
+    // MARK: - C-Gate R1 Regressions: Byte Ceiling, Atomic Disk Baseline & Persistence Ordering
+
+    func testCGateR1_P2_CoalescedBatchRespectsByteCeiling() async throws {
+        let dispatcher = UniFFINativeClientBridge.InboundFrameDispatcher(
+            labelPrefix: "si.goat.test.b14.bytes",
+            maxCoalescedCardBatchSize: 256,
+            maxCoalescedCardBatchBytes: 600
+        )
+        let log = RecordedDeliveryLog()
+        let gate = DispatchSemaphore(value: 0)
+        dispatcher.bulkQueue.async { gate.wait() }
+
+        let bigTitle = String(repeating: "A", count: 160)
+        for idx in 1...10 {
+            let raw = #"{"type":"card_changed","subId":"sub-b","card":{"id":"t-\#(idx)","title":"\#(bigTitle)","status":"idle"}}"#
+            dispatcher.enqueueBulk(
+                environmentID: "env-b",
+                socketID: "sock-b",
+                attachmentEpoch: 1,
+                frameType: "card_changed",
+                rawJSON: raw,
+                isStale: { _, _, _ in false },
+                deliver: { delivery in
+                    let dict = delivery.preParsed?.dict
+                    let count = (dict?["cards"] as? [[String: Any]])?.count ?? (dict?["card"] != nil ? 1 : 0)
+                    log.append(
+                        frameType: (dict?["type"] as? String) ?? "",
+                        coalescedCardCount: delivery.coalescedCardCount,
+                        subID: dict?["subId"] as? String,
+                        cardCountInParsed: count,
+                        rawJSON: delivery.rawJSON
+                    )
+                }
+            )
+        }
+        gate.signal()
+        await dispatcher.waitUntilIdle()
+
+        XCTAssertEqual(log.all.reduce(0) { $0 + $1.cardCountInParsed }, 10, "Zero card drops under byte ceiling")
+        XCTAssertGreaterThanOrEqual(log.all.count, 3, "Byte ceiling must split 10 ~220B cards into multiple bounded batches")
+        for entry in log.all {
+            XCTAssertLessThanOrEqual(entry.rawJSON.utf8.count, 650)
+        }
+    }
+
+    func testCGateR1_P1_CursorStoreRejectsInvalidCardSeqAndClearNeverResurrectsOnDisk() async throws {
+        XCTAssertNil(LiveCardCursorStore.applyCaughtUp(heldJSON: nil, incomingCursor: ["epoch": "e1", "cardSeq": NSNull()], isDelta: false))
+        XCTAssertNil(LiveCardCursorStore.applyCaughtUp(heldJSON: nil, incomingCursor: ["epoch": "e1", "cardSeq": "not-a-num"], isDelta: false))
+        XCTAssertNil(LiveCardCursorStore.applyCaughtUp(heldJSON: nil, incomingCursor: ["epoch": "e1", "cardSeq": true], isDelta: false))
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("b14-cursor-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let fileURL = tmpDir.appendingPathComponent("card-cursors-v2.json")
+
+        let writer = LiveCardCursorStore(fileURL: fileURL)
+        let cardRaw = #"{"id":"thr-1","title":"Keep","status":"idle"}"#
+        _ = writer.recordCaughtUp(
+            environmentID: "env-disk",
+            cursorObject: ["epoch": "ep-1", "cardSeq": 10],
+            isDelta: false,
+            rawCardsForAtomicBaseline: [cardRaw]
+        )
+        writer.clear(environmentID: "env-disk")
+        await writer.waitUntilPersistedForTesting()
+
+        let reloaded = LiveCardCursorStore(fileURL: fileURL)
+        XCTAssertNil(reloaded.cursor(for: "env-disk"), "Cleared cursor must never resurrect on disk reload")
+        XCTAssertNil(reloaded.coldStartBaseline(for: "env-disk"))
     }
 
     // MARK: - Item 6: Cursor `after` Persistence Across Reconnects, Cold Restarts, Delta Merges & `cards_reset`
@@ -624,11 +720,16 @@ final class Build14FastSyncPerfTests: XCTestCase {
         let firstParams = firstSub.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)
         XCTAssertNotNil(firstParams?["projectPage"], "First connect with cursor=nil must include projectPage")
 
-        // 2. Host streams card + whole cards_caught_up + delta cards_caught_up (adding peer-b while keeping peer-a).
+        // 2. Host streams local + relayed cards (with full lifecycle/project/pin/preview metadata) + whole + delta caught_up.
         spy.inner.emitInboundFrame(
             environmentID: envID,
             socketID: "sock-1",
-            rawJSON: #"{"type":"card_changed","subId":"s1","card":{"id":"thr-1","title":"Hello","status":"idle","updatedAt":"2026-12-21T00:00:00Z"}}"#
+            rawJSON: #"{"type":"card_changed","subId":"s1","card":{"id":"thr-1","title":"Hello","projectId":"proj-1","status":"idle","settledAt":"2026-12-21T00:00:00Z","pinOrderKey":"n","latestAnswerExcerpt":"Done preview","appliedSeq":42,"updatedAt":"2026-12-21T00:00:00Z"}}"#
+        )
+        spy.inner.emitInboundFrame(
+            environmentID: envID,
+            socketID: "sock-1",
+            rawJSON: #"{"type":"card_changed","subId":"s1","card":{"id":"thr-remote-1","title":"Peer Card","status":"running","machine":{"nodeId":"peer-a","name":"Peer A"},"appliedSeq":7,"updatedAt":"2026-12-21T00:01:00Z"}}"#
         )
         spy.inner.emitInboundFrame(
             environmentID: envID,
@@ -665,15 +766,9 @@ final class Build14FastSyncPerfTests: XCTestCase {
         let reconnectParams = reconnectSub.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)
         XCTAssertNil(reconnectParams?["projectPage"], "Reconnect with non-empty cursor MUST omit projectPage")
 
-        // 4. Cold restart WITH SQLite baseline -> resumes persisted cursor WITHOUT projectPage and seeds baseline!
+        // 4. Cold restart WITH atomic baseline (<= 512 KiB) -> resumes persisted cursor WITHOUT projectPage
+        //    and losslessly restores BOTH local + remote cards AND ThreadList lifecycle/project/pin/preview metadata!
         let coldSpyWithBaseline = CursorSpyBridge()
-        coldSpyWithBaseline.setShellCards([
-            NativeShellCardRecord(
-                environmentID: envID, threadID: "thr-1", title: "Hello", projectName: "Repo",
-                previewText: "", status: "idle", running: false, needsYou: false, archived: false,
-                pinned: false, ownedAgent: true, unreadCount: 0, updatedAtMs: 1_766_275_200_000
-            ),
-        ])
         let (coldClient, _) = makeSingleHostClient(envID: envID, bridge: coldSpyWithBaseline, cardCursorStore: sharedCursorStore)
         coldSpyWithBaseline.inner.triggerWake(with: NativeChangeBatch(
             changes: [.socketStateChanged(environmentID: envID, socketID: "sock-cold-1", state: "connected", detail: nil)],
@@ -681,21 +776,37 @@ final class Build14FastSyncPerfTests: XCTestCase {
         ))
         await coldClient.waitForDrainIdle()
         let coldSub = try XCTUnwrap(coldSpyWithBaseline.subscriptions.last(where: { $0.topic == "subscribe_cards" }))
-        XCTAssertEqual(coldSub.cursor, reconnectCursorJSON, "Cold restart with SQLite baseline must resume persisted cursor")
+        XCTAssertEqual(coldSub.cursor, reconnectCursorJSON, "Cold restart with atomic baseline must resume persisted cursor")
         let coldParams = coldSub.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)
         XCTAssertNil(coldParams?["projectPage"], "Cold restart cursor resume must omit projectPage")
-        XCTAssertEqual(coldClient.frames.liveThreads(environmentID: envID).count, 1, "Baseline cards must be seeded before 0-delta caught_up")
+        let restoredThreads = coldClient.frames.liveThreads(environmentID: envID)
+        XCTAssertEqual(restoredThreads.count, 2, "Both local and relayed remote peer cards must restore losslessly")
+        let restoredLocal = try XCTUnwrap(restoredThreads.first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == "thr-1" }))
+        XCTAssertEqual(restoredLocal.projectID, "proj-1")
+        XCTAssertEqual(restoredLocal.previewText, "Done preview")
+        XCTAssertTrue(restoredLocal.isPinned)
+        let restoredLifecycle = coldClient.frames.threadList.lifecycleRecord(forScopedID: restoredLocal.id)
+        XCTAssertEqual(restoredLifecycle?.settled, true, "ThreadList lifecycle settled flag must survive cold-start baseline restore")
+        XCTAssertEqual(restoredLifecycle?.appliedSeq, 42)
+        XCTAssertTrue(restoredThreads.contains(where: { $0.machineID == "peer-a" }), "Relayed remote peer card must survive cold-start restore")
 
-        // 5. Cold restart WITHOUT baseline (empty SQLite) -> safety parity: NEVER send cursor without baseline!
+        // 5. Cold restart when atomic baseline is absent (e.g. fresh store or >512 KiB overflow) -> NEVER sends cursor!
+        let overflowStore = LiveCardCursorStore.inMemory(maxBaselineBytes: 1024)
+        _ = overflowStore.recordCaughtUp(
+            environmentID: envID,
+            cursorObject: ["epoch": "ep-big", "cardSeq": 9597],
+            isDelta: false,
+            rawCardsForAtomicBaseline: nil
+        )
         let emptySpy = CursorSpyBridge()
-        let (emptyColdClient, _) = makeSingleHostClient(envID: envID, bridge: emptySpy, cardCursorStore: sharedCursorStore)
+        let (emptyColdClient, _) = makeSingleHostClient(envID: envID, bridge: emptySpy, cardCursorStore: overflowStore)
         emptySpy.inner.triggerWake(with: NativeChangeBatch(
             changes: [.socketStateChanged(environmentID: envID, socketID: "sock-empty-1", state: "connected", detail: nil)],
             hasMore: false
         ))
         await emptyColdClient.waitForDrainIdle()
         let emptySub = try XCTUnwrap(emptySpy.subscriptions.last(where: { $0.topic == "subscribe_cards" }))
-        XCTAssertNil(emptySub.cursor, "Cold restart without baseline cards must NOT send stale cursor")
+        XCTAssertNil(emptySub.cursor, "Cold restart without lossless atomic baseline must NOT send cursor")
         XCTAssertNotNil(emptySub.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)?["projectPage"])
 
         // 6. Machine-scoped cards_reset prunes only that remote; full cards_reset clears cursor & restores projectPage!

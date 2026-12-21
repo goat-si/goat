@@ -53,9 +53,21 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var fleetReceived = false
         /// Live `BotProfile` JSON objects streamed over `subscribe_cards` (`bot_changed` / `bot_removed`).
         var botsByID: [String: String] = [:]
-        /// Thread IDs owned by known bots (`sessionThreadId` + open `chatTabs`) for O(1) `sessionStore` card filtering.
+        /// Thread IDs owned by each known bot (`sessionThreadId` + open `chatTabs`) for O(1) `sessionStore` card filtering.
+        var knownBotThreadIDsByBotID: [String: Set<String>] = [:]
         var knownBotThreadIDs: Set<String> = []
+        /// Thread IDs of bot-owned cards (including worker/child threads) forwarded to `sessionStore`,
+        /// ensuring subsequent `card_removed` frames are always forwarded so `owned_asks` never leaks.
+        var forwardedSessionCardThreadIDs: Set<String> = []
         var botsSnapshotReady = false
+
+        mutating func rebuildKnownBotThreadIDs() {
+            var all: Set<String> = []
+            for ids in knownBotThreadIDsByBotID.values {
+                all.formUnion(ids)
+            }
+            knownBotThreadIDs = all
+        }
 
         var supportsBotModelPolicy: Bool {
             botModelPolicy || helloBotModelPolicy
@@ -348,7 +360,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
             mutateEnvLocked(environmentID) { entry in
                 entry.botsByID[botID] = json
-                entry.knownBotThreadIDs.formUnion(ownedThreads)
+                entry.knownBotThreadIDsByBotID[botID] = ownedThreads
+                entry.rebuildKnownBotThreadIDs()
             }
             return drainWaitersLocked(from: &botsSnapshotWaitersByEnv, environmentID: environmentID)
         }
@@ -609,7 +622,9 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             lock.withLock {
                 mutateEnvLocked(environmentID) { entry in
                     entry.botsByID.removeAll()
+                    entry.knownBotThreadIDsByBotID.removeAll()
                     entry.knownBotThreadIDs.removeAll()
+                    entry.forwardedSessionCardThreadIDs.removeAll()
                     entry.botsSnapshotReady = false
                 }
             }
@@ -619,23 +634,35 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
              "thread_reset", "thread_event", "thread_event_batch", "thread_pull_request":
             runtimeStore.handleFrame(frameType, root: root, environmentID: environmentID)
             if frameType == "card_changed" || frameType == "cards_changed" || frameType == "card_removed" {
-                let (knownThreads, knownBots): (Set<String>, Set<String>) = lock.withLock {
+                let (knownThreads, forwardedThreads): (Set<String>, Set<String>) = lock.withLock {
                     guard let entry = byEnv[environmentID] else { return ([], []) }
-                    return (entry.knownBotThreadIDs, Set(entry.botsByID.keys))
+                    return (entry.knownBotThreadIDs, entry.forwardedSessionCardThreadIDs)
                 }
-                if let filteredJSON = BotSessionCardFilter.filteredSessionFrameJSON(
+                if let filtered = BotSessionCardFilter.filterSessionFrame(
                     frameType: frameType,
                     root: root,
                     rawJSON: rawJSON,
                     knownBotThreadIDs: knownThreads,
-                    knownBotIDs: knownBots,
+                    forwardedSessionCardThreadIDs: forwardedThreads,
                     resolveFallbackJSON: {
                         resolvedFrameJSON(frameType: frameType, rawJSON: rawJSON, root: root)
                     }
                 ) {
+                    if !filtered.forwardedThreadIDs.isEmpty || filtered.removedThreadID != nil {
+                        lock.withLock {
+                            mutateEnvLocked(environmentID) { entry in
+                                if !filtered.forwardedThreadIDs.isEmpty {
+                                    entry.forwardedSessionCardThreadIDs.formUnion(filtered.forwardedThreadIDs)
+                                }
+                                if let removedID = filtered.removedThreadID {
+                                    entry.forwardedSessionCardThreadIDs.remove(removedID)
+                                }
+                            }
+                        }
+                    }
                     ingestIntoSessionStore(
                         environmentID: environmentID,
-                        rawFrameJSON: filteredJSON,
+                        rawFrameJSON: filtered.rawFrameJSON,
                         nowMs: nowMs
                     )
                 }
@@ -655,7 +682,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
                 mutateEnvLocked(environmentID) { entry in
                     entry.botsByID[botID] = encoded
-                    entry.knownBotThreadIDs.formUnion(ownedThreads)
+                    entry.knownBotThreadIDsByBotID[botID] = ownedThreads
+                    entry.rebuildKnownBotThreadIDs()
                 }
                 return drainWaitersLocked(from: &botsSnapshotWaitersByEnv, environmentID: environmentID)
             }
@@ -671,7 +699,11 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 nowMs: nowMs
             )
             lock.withLock {
-                mutateEnvLocked(environmentID) { _ = $0.botsByID.removeValue(forKey: botID) }
+                mutateEnvLocked(environmentID) { entry in
+                    _ = entry.botsByID.removeValue(forKey: botID)
+                    _ = entry.knownBotThreadIDsByBotID.removeValue(forKey: botID)
+                    entry.rebuildKnownBotThreadIDs()
+                }
             }
             return true
 
