@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.IBinder
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,9 +61,20 @@ object GoatPushMessageHandler {
     @Volatile
     internal var tokenProvider: FirebaseTokenProvider = PlatformFirebaseTokenProvider
 
+    @Volatile
+    internal var isAppInForeground: () -> Boolean = ::defaultIsAppInForeground
+
     internal fun resetTokenProviderForTests() {
         tokenProvider = PlatformFirebaseTokenProvider
     }
+
+    internal fun resetForegroundCheckForTests() {
+        isAppInForeground = ::defaultIsAppInForeground
+    }
+
+    private fun defaultIsAppInForeground(): Boolean = runCatching {
+        ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    }.getOrDefault(false)
 
     fun readPersistedToken(context: Context): String? =
         context.applicationContext
@@ -160,7 +173,7 @@ object GoatPushMessageHandler {
         val privacy = (context.applicationContext as? GoatNativeApplication)
             ?.coreClient?.preferences?.value?.notificationPrivacy
             ?: NotificationPrivacyMode.SAFE_GENERIC
-        PhoneAlertPoster(context = context.applicationContext, foreground = { false }, pushRegistered = { false })
+        PhoneAlertPoster(context = context.applicationContext, foreground = isAppInForeground, pushRegistered = { false })
             .onFrame(envId, frame.toString(), privacy)
     }
 

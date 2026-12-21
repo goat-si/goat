@@ -42,6 +42,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import si.goat.mobile.features.devtools.FileEntryKind
 import si.goat.mobile.features.devtools.FilePreviewResult
 import si.goat.mobile.features.devtools.FileTreeEntryItem
+import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
+import si.goat.mobile.features.richcontent.code.resolveHighlightLanguage
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.goatFloatingSurface
 import si.goat.mobile.designsystem.theme.GoatLayout
@@ -390,8 +393,11 @@ fun FilePreviewPanelCard(
     onLoadMore: (() -> Unit)?,
     modifier: Modifier = Modifier,
     highlightedLine: Int? = null,
+    richMediaState: WorkspaceRichMediaState = WorkspaceRichMediaState.Idle,
+    onRetryRichMedia: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val richKind = remember(preview.meta.path) { WorkspaceFileRichSupport.classify(preview.meta.path) }
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
@@ -414,8 +420,9 @@ fun FilePreviewPanelCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val metaSuffix = if (preview.meta.totalLines > 0) " · ${preview.meta.totalLines} lines" else ""
                     Text(
-                        text = "${preview.syntaxHint.uppercase()} · ${formatByteSize(preview.meta.totalBytes)} · ${preview.meta.totalLines} lines",
+                        text = "${preview.syntaxHint.uppercase()} · ${formatByteSize(preview.meta.totalBytes)}$metaSuffix",
                         style = GoatTokens.TabularNumericStyle,
                         color = colors.foregroundMuted,
                     )
@@ -427,6 +434,16 @@ fun FilePreviewPanelCard(
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
             when {
+                richMediaState is WorkspaceRichMediaState.Ready -> WorkspaceRichBinaryPreviewBody(
+                    kind = richMediaState.kind,
+                    payload = richMediaState.payload,
+                    onRetry = { onRetryRichMedia?.invoke() },
+                )
+                richMediaState is WorkspaceRichMediaState.Loading -> WorkspaceRichMediaLoadingNotice()
+                richMediaState is WorkspaceRichMediaState.Failed -> WorkspaceRichMediaErrorNotice(
+                    message = richMediaState.message,
+                    onRetry = { onRetryRichMedia?.invoke() },
+                )
                 preview.isBinaryBlocked -> FailClosedPreviewNotice(
                     title = "Binary file preview blocked",
                     detail = "Binary content (${formatByteSize(preview.meta.totalBytes)}) is withheld fail-closed to keep the viewer safe and responsive.",
@@ -437,104 +454,143 @@ fun FilePreviewPanelCard(
                 )
                 preview.slice != null -> {
                     val slice = preview.slice
-                    val showPagination = slice.startLine > 1 || slice.hasMore
-                    if (preview.meta.truncated || showPagination) {
-                        Row(
+                    val sourceBlock: @Composable () -> Unit = {
+                        val language = remember(preview.meta.path) { resolveHighlightLanguage(path = preview.meta.path) }
+                        val rawJoined = remember(slice.lines) { slice.lines.joinToString("\n") { it.text } }
+                        val highlighted = remember(rawJoined, language, colors.isDark) {
+                            SyntaxHighlighter.highlightLines(
+                                code = rawJoined,
+                                language = language,
+                                isDark = colors.isDark,
+                                enabled = language != null,
+                            )
+                        }
+                        val showPagination = slice.startLine > 1 || slice.hasMore
+                        if (preview.meta.truncated || showPagination) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.groupedCard)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Lines ${slice.startLine}–${slice.endLine} of ${slice.totalLines}",
+                                    style = GoatTokens.TabularNumericStyle,
+                                    color = colors.foregroundMuted,
+                                )
+                            }
+                            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                        }
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(colors.groupedCard)
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .horizontalScroll(rememberScrollState())
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(
-                                text = "Lines ${slice.startLine}–${slice.endLine} of ${slice.totalLines}",
-                                style = GoatTokens.TabularNumericStyle,
-                                color = colors.foregroundMuted,
-                            )
+                            slice.lines.forEachIndexed { idx, line ->
+                                val isHighlighted = highlightedLine != null && line.lineNumber == highlightedLine
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = if (isHighlighted) {
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .background(colors.navSelectedIndicator, RoundedCornerShape(4.dp))
+                                    } else {
+                                        Modifier
+                                    },
+                                ) {
+                                    Text(
+                                        text = line.lineNumber.toString(),
+                                        style = GoatTokens.MonoStyle,
+                                        color = if (isHighlighted) colors.foreground else colors.foregroundMuted,
+                                        fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Normal,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.width(38.dp),
+                                    )
+                                    val styledLine = highlighted.getOrNull(idx)
+                                    if (styledLine != null) {
+                                        Text(
+                                            text = styledLine,
+                                            style = GoatTokens.MonoStyle,
+                                            color = colors.foreground,
+                                            softWrap = false,
+                                        )
+                                    } else {
+                                        Text(
+                                            text = line.text,
+                                            style = GoatTokens.MonoStyle,
+                                            color = colors.foreground,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.groupedCard)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        for (line in slice.lines) {
-                            val isHighlighted = highlightedLine != null && line.lineNumber == highlightedLine
+                        if (showPagination) {
+                            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                            val canPrev = slice.startLine > 1 && onLoadPrevious != null
+                            val canNext = slice.hasMore && onLoadMore != null
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = if (isHighlighted) {
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .background(colors.navSelectedIndicator, RoundedCornerShape(4.dp))
-                                } else {
-                                    Modifier
-                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = line.lineNumber.toString(),
-                                    style = GoatTokens.MonoStyle,
-                                    color = if (isHighlighted) colors.foreground else colors.foregroundMuted,
-                                    fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Normal,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier.width(38.dp),
-                                )
-                                Text(
-                                    text = line.text,
-                                    style = GoatTokens.MonoStyle,
-                                    color = colors.foreground,
-                                    softWrap = false,
-                                )
+                                OutlinedButton(
+                                    onClick = { onLoadPrevious?.invoke() },
+                                    enabled = canPrev,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = GoatTokens.MinTouchTarget),
+                                ) {
+                                    Text(
+                                        text = "Previous ${FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES} lines",
+                                        color = if (canPrev) colors.foreground else colors.foregroundTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onLoadMore?.invoke() },
+                                    enabled = canNext,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = GoatTokens.MinTouchTarget),
+                                ) {
+                                    Text(
+                                        text = "Next ${FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES} lines",
+                                        color = if (canNext) colors.foreground else colors.foregroundTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
-                    if (showPagination) {
-                        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-                        val canPrev = slice.startLine > 1 && onLoadPrevious != null
-                        val canNext = slice.hasMore && onLoadMore != null
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = { onLoadPrevious?.invoke() },
-                                enabled = canPrev,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = GoatTokens.MinTouchTarget),
-                            ) {
-                                Text(
-                                    text = "Previous ${FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES} lines",
-                                    color = if (canPrev) colors.foreground else colors.foregroundTertiary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { onLoadMore?.invoke() },
-                                enabled = canNext,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = GoatTokens.MinTouchTarget),
-                            ) {
-                                Text(
-                                    text = "Next ${FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES} lines",
-                                    color = if (canNext) colors.foreground else colors.foregroundTertiary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                    if (WorkspaceFileRichSupport.supportsRichTextRender(richKind) && highlightedLine == null) {
+                        val fullText = remember(slice.lines) { slice.lines.joinToString("\n") { it.text } }
+                        val truncatedNotice = if (preview.meta.truncated || slice.hasMore) {
+                            "Showing lines ${slice.startLine}–${slice.endLine} of ${slice.totalLines}. Switch to Source for pagination."
+                        } else {
+                            null
                         }
+                        WorkspaceRichTextPreviewBody(
+                            kind = richKind,
+                            path = preview.meta.path,
+                            text = fullText,
+                            truncatedNotice = truncatedNotice,
+                            sourceContent = sourceBlock,
+                        )
+                    } else {
+                        sourceBlock()
                     }
                 }
             }

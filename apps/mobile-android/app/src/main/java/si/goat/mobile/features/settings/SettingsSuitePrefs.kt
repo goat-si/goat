@@ -356,7 +356,13 @@ data class SettingsArchivedThread(
     val isRemoteMachine: Boolean = false,
 )
 
-data class SettingsProviderAccount(val id: String, val providerName: String, val accountLabel: String, val signedIn: Boolean)
+data class SettingsProviderAccount(
+    val id: String,
+    val providerName: String,
+    val accountLabel: String,
+    val signedIn: Boolean,
+    val environmentId: String? = null,
+)
 
 enum class SettingsDefaultWorkspace(val label: String) {
     INHERIT("Inherit"),
@@ -601,6 +607,7 @@ data class SettingsSuiteSnapshot(
     val followUp: SettingsFollowUpBehavior = SettingsFollowUpBehavior.STEER,
     val archived: List<SettingsArchivedThread> = emptyList(),
     val memory: List<SettingsMemoryItem> = emptyList(),
+    val memoryConfigByEnvironment: Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryV2Config> = emptyMap(),
     val goatBot: SettingsGoatBotPrefs = SettingsGoatBotPrefs(),
     val channels: List<SettingsChannel> = emptyList(),
     val connectors: List<SettingsConnector> = emptyList(),
