@@ -67,10 +67,11 @@ data class ThreadFeedActions(
     val onOpenThread: ((threadId: String) -> Unit)?,
     val onOpenBoard: (() -> Unit)? = null,
     val onOpenAutomation: ((scheduledTaskId: String) -> Unit)? = null,
-    val onApprovePlan: ((itemId: String) -> Unit)? = null,
-    val onRevisePlan: ((itemId: String, feedback: String) -> Unit)? = null,
+    val onApprovePlan: (suspend (itemId: String) -> CoreActionResult)? = null,
+    val onRevisePlan: (suspend (itemId: String, feedback: String) -> CoreActionResult)? = null,
     val onSavePlanToWorkspace: (suspend (relativePath: String, markdown: String) -> CoreActionResult)? = null,
     val onRevertCheckpoint: ((runId: String, turnIndex: Int) -> Unit)? = null,
+    val checkpointTurnByRunId: Map<String, Int> = emptyMap(),
     val canOperateThread: Boolean = true,
     val workspaceRoot: String? = null,
     val boardFlow: StateFlow<Wave11FBoardBinding?>? = null,
@@ -143,11 +144,6 @@ internal fun ThreadFeedList(
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
     val keyedReversed = remember(rows) { deduplicateStableFeedRowKeys(rows.asReversed()) }
-    val runFoldTurnIndexByRunId = remember(rows) {
-        rows.filterIsInstance<ThreadFeedRow.RunFold>()
-            .mapIndexed { idx, foldRow -> foldRow.fold.runId to (idx + 1) }
-            .toMap()
-    }
     val firstServerQueuedId = remember(rows) {
         rows.asSequence()
             .filterIsInstance<ThreadFeedRow.PendingMessage>()
@@ -170,7 +166,6 @@ internal fun ThreadFeedList(
                 streamingState = streamingState,
                 copied = copiedKey == row.key,
                 firstServerQueuedId = firstServerQueuedId,
-                runFoldTurnIndexByRunId = runFoldTurnIndexByRunId,
                 actions = actions,
                 onToggle = onToggleHaptic,
                 onCopy = copy,
@@ -188,7 +183,6 @@ private fun ThreadFeedRowView(
     streamingState: State<String>,
     copied: Boolean,
     firstServerQueuedId: String?,
-    runFoldTurnIndexByRunId: Map<String, Int>,
     actions: ThreadFeedActions,
     onToggle: () -> Unit,
     onCopy: (String, String) -> Unit,
@@ -312,8 +306,15 @@ private fun ThreadFeedRowView(
                     canOperateThread = actions.canOperateThread,
                     workspaceRoot = actions.workspaceRoot,
                     isStreaming = item.isStreaming,
-                    onApprove = { actions.onApprovePlan?.invoke(item.id) },
-                    onRevise = { feedback -> actions.onRevisePlan?.invoke(item.id, feedback) },
+                    planKey = item.id,
+                    onApprove = {
+                        actions.onApprovePlan?.invoke(item.id)
+                            ?: CoreActionResult.Unavailable("Approving plans requires a connected host.")
+                    },
+                    onRevise = { feedback ->
+                        actions.onRevisePlan?.invoke(item.id, feedback)
+                            ?: CoreActionResult.Unavailable("Revising plans requires a connected host.")
+                    },
                     onSaveToWorkspace = { path ->
                         actions.onSavePlanToWorkspace?.invoke(path, item.body)
                             ?: CoreActionResult.Unavailable("Saving plans requires a connected host.")
@@ -382,18 +383,18 @@ private fun ThreadFeedRowView(
                 onOpenThreadLink = actions.onOpenThread,
             )
         }
-        is ThreadFeedRow.RunFold -> ThreadRunFoldRow(
-            label = row.fold.label,
-            expanded = row.expanded,
-            lineCounts = row.checkpoint?.let { si.goat.mobile.features.threads.ThreadFeedLineCounts(it.additions, it.deletions) },
-            onToggle = { actions.onToggleRunFold(row.fold.runId) },
-            onRevert = if (row.checkpoint != null && actions.onRevertCheckpoint != null) {
-                {
-                    val turnIdx = runFoldTurnIndexByRunId[row.fold.runId] ?: 1
-                    actions.onRevertCheckpoint.invoke(row.fold.runId, turnIdx)
-                }
-            } else null,
-        )
+        is ThreadFeedRow.RunFold -> {
+            val verifiedTurn = actions.checkpointTurnByRunId[row.fold.runId]
+            ThreadRunFoldRow(
+                label = row.fold.label,
+                expanded = row.expanded,
+                lineCounts = row.checkpoint?.let { si.goat.mobile.features.threads.ThreadFeedLineCounts(it.additions, it.deletions) },
+                onToggle = { actions.onToggleRunFold(row.fold.runId) },
+                onRevert = if (row.checkpoint != null && verifiedTurn != null && actions.onRevertCheckpoint != null) {
+                    { actions.onRevertCheckpoint.invoke(row.fold.runId, verifiedTurn) }
+                } else null,
+            )
+        }
         is ThreadFeedRow.Working -> ThreadWorkingRow(row.startedAt)
         is ThreadFeedRow.Thinking -> ThreadThinkingRow(row.label)
         is ThreadFeedRow.WorkGroup -> ThreadWorkGroupHeader(

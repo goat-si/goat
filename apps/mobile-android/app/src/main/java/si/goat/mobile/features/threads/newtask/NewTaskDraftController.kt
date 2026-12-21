@@ -241,13 +241,20 @@ class NewTaskDraftController(
         }
     }
 
-    /** Cancels an in-progress worktree setup for this draft and optionally calls `cancel_worktree_setup`. */
+    /**
+     * Cancels an in-progress worktree setup for this draft: cancels any active tracked `send` job
+     * in [NewTaskFlowStore], clears `submitting`, and dispatches `cancelWorktreeSetupRpc` when a
+     * thread id is known.
+     */
     fun cancelWorktreeSetup(requestId: String, threadId: String? = null) {
+        store.cancelTracked(sendKey(requestId))
         val draft = store.get(requestId)
+        val targetThreadId = threadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (draft.startResult as? NewTaskStartOutcome.Started)?.thread?.threadId
         store.update(requestId) { it.copy(submitting = false) }
         val envId = draft.project?.environmentId
-        if (!threadId.isNullOrBlank()) {
-            scope.launch { cancelWorktreeSetupRpc(coreClient, envId, threadId) }
+        if (!targetThreadId.isNullOrBlank()) {
+            scope.launch { cancelWorktreeSetupRpc(coreClient, envId, targetThreadId) }
         }
     }
 

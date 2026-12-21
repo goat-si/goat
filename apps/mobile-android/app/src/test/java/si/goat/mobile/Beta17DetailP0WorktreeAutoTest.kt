@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import android.view.View
+import android.view.ViewGroup
 import java.time.Duration
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
@@ -50,6 +54,12 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxHandoffAction
+import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.features.inbox.InboxQueueClient
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxQueueSnapshot
+import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -61,7 +71,9 @@ import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedRunStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.detail.ThreadAutomationMessageRow
@@ -84,6 +96,7 @@ import si.goat.mobile.features.threads.detail.WorktreeSetupStage
 import si.goat.mobile.features.threads.detail.WorktreeSetupStageId
 import si.goat.mobile.features.threads.detail.WorktreeSetupStageStatus
 import si.goat.mobile.features.threads.detail.cancelWorktreeSetupRpc
+import si.goat.mobile.features.threads.detail.deriveWorktreeSetupFromItems
 import si.goat.mobile.features.threads.detail.encodeSecretAnswerJson
 import si.goat.mobile.features.threads.detail.extractProposedPlanTitle
 import si.goat.mobile.features.threads.detail.isAutomationFeedItem
@@ -126,6 +139,9 @@ class Beta17DetailP0WorktreeAutoTest {
         val rpcCalls = mutableListOf<RpcCall>()
         val startNewTaskCalls = mutableListOf<NewTaskStartRequest>()
         val startFleetCalls = mutableListOf<NewTaskFleetStartRequest>()
+        val stoppedThreadRuns = mutableListOf<String>()
+        val sentOptions = mutableListOf<Triple<String, String, List<ComposerAttachment>>>()
+        var startNewTaskGate: CompletableDeferred<Unit>? = null
         var rpcHandler: (RpcCall) -> CoreValueResult<String> = { CoreValueResult.Success("{}") }
 
         override val newTaskCatalog: StateFlow<NewTaskCatalog>
@@ -147,8 +163,24 @@ class Beta17DetailP0WorktreeAutoTest {
 
         override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
 
+        override suspend fun stopThreadRun(threadId: String): CoreActionResult {
+            stoppedThreadRuns += threadId
+            return CoreActionResult.Accepted
+        }
+
+        override suspend fun sendMessageWithOptions(
+            threadId: String,
+            text: String,
+            selection: ComposerSelection,
+            attachments: List<ComposerAttachment>,
+        ): CoreActionResult {
+            sentOptions += Triple(threadId, text, attachments)
+            return CoreActionResult.Accepted
+        }
+
         override suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
             startNewTaskCalls += request
+            startNewTaskGate?.await()
             return CoreValueResult.Success(NewTaskStarted(request.environmentId, "thr-local-1"))
         }
 
@@ -158,12 +190,42 @@ class Beta17DetailP0WorktreeAutoTest {
         }
     }
 
+    private class RecordingInboxRpcClient(
+        private val rpcClient: RecordingRpcClient,
+        override val inboxQueue: MutableStateFlow<InboxQueueSnapshot> = MutableStateFlow(InboxQueueSnapshot()),
+    ) : GoatCoreClient by rpcClient, LiveViewHostRpc by rpcClient, InboxQueueClient {
+        val inboxHandoffCalls = mutableListOf<Pair<InboxRequestRef, InboxHandoffAction>>()
+
+        override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String) =
+            CoreActionResult.Accepted
+        override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>) =
+            CoreActionResult.Accepted
+        override suspend fun openInboxSecret(ref: InboxRequestRef) = CoreActionResult.Accepted
+        override suspend fun answerInboxSecret(ref: InboxRequestRef, answer: InboxSecretReply) = CoreActionResult.Accepted
+        override suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult {
+            inboxHandoffCalls += ref to action
+            return CoreActionResult.Accepted
+        }
+    }
+
     private class ComposeHarness(private val root: RootForTest) {
         fun idle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350))
 
+        private fun collectRoots(view: View?, out: MutableList<RootForTest>) {
+            if (view == null) return
+            if (view is RootForTest) out += view
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) collectRoots(view.getChildAt(i), out)
+            }
+        }
+
         private fun allNodes(): List<SemanticsNode> {
             fun collect(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::collect)
-            return collect(root.semanticsOwner.rootSemanticsNode)
+            val roots = mutableListOf(root)
+            ShadowDialog.getShownDialogs().forEach { dialog ->
+                if (dialog.isShowing) collectRoots(dialog.window?.decorView, roots)
+            }
+            return roots.distinct().flatMap { collect(it.semanticsOwner.rootSemanticsNode) }
         }
 
         fun findByText(text: String): SemanticsNode? = allNodes().firstOrNull { n ->
@@ -462,8 +524,15 @@ class Beta17DetailP0WorktreeAutoTest {
                 canOperateThread = true,
                 workspaceRoot = "/repo/goat",
                 isStreaming = false,
-                onApprove = { invoked += "approve" },
-                onRevise = { feedback -> invoked += "revise:$feedback" },
+                planKey = "plan-1",
+                onApprove = {
+                    invoked += "approve"
+                    CoreActionResult.Accepted
+                },
+                onRevise = { feedback ->
+                    invoked += "revise:$feedback"
+                    CoreActionResult.Accepted
+                },
                 onSaveToWorkspace = { path ->
                     invoked += "save:$path"
                     CoreActionResult.Accepted
@@ -473,7 +542,6 @@ class Beta17DetailP0WorktreeAutoTest {
         }) {
             assertNotNull(findByText("Ship Beta 17"))
             clickText("Approve & Proceed")
-            clickText("Revise / Reject")
             assertNotNull(findByText("Save to workspace"))
             assertTrue("approve" in invoked)
         }
@@ -805,6 +873,344 @@ class Beta17DetailP0WorktreeAutoTest {
             assertEquals("sched-daily-1", openedAutomation)
             clickDescription("Copy prompt")
             assertEquals(parsed.body, copiedText)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. C-Gate Review Round 1 Regression Proofs (Findings #1-#13)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun cgate_p0_1_and_2_noHistoricalResurrectionAndLiveHandoffTakeOverPreservesHumanDetails() =
+        runTest(UnconfinedTestDispatcher()) {
+            val secretJson = JSONObject()
+                .put("type", "request.opened")
+                .put("requestId", "req-old-sec")
+                .put("kind", "secret")
+                .put("secret", JSONObject().put("label", "Old Secret"))
+            val handoffJson = JSONObject()
+                .put("type", "request.opened")
+                .put("requestId", "req-old-ho")
+                .put("kind", "handoff")
+                .put("handoff", JSONObject().put("title", "Old Handoff"))
+            val usageJson = JSONObject()
+                .put("type", "request.opened")
+                .put("requestId", "req-old-ul")
+                .put("runId", "run-1")
+                .put("kind", "usage_limit")
+                .put("summary", "Old rate limit")
+            val oldSec = LiveGoatCoreClientItemParser.parseFlatFeedItem(secretJson, 0, "now", "run-1", 100L)!!
+            val oldHo = LiveGoatCoreClientItemParser.parseFlatFeedItem(handoffJson, 1, "now", "run-1", 101L)!!
+            val oldUl = LiveGoatCoreClientItemParser.parseFlatFeedItem(usageJson, 2, "now", "run-1", 102L)!!
+            val newerReply = ThreadFeedItem(
+                id = "asst-newer",
+                kind = ThreadMessageKind.ASSISTANT,
+                authorLabel = "GOAT",
+                body = "Done after previous requests resolved.",
+                timestampLabel = "now",
+                runId = "run-2",
+                isStreaming = false,
+            )
+
+            // Items are newest-first: newer settled assistant reply blocks historical resurrection!
+            val snap = MutableStateFlow<ThreadDetailSnapshot?>(
+                ThreadDetailSnapshot(
+                    threadId = "env-1::thr-hist",
+                    title = "History",
+                    environmentName = "Mac Studio",
+                    modelLabel = "Gemini",
+                    isStreaming = false,
+                    items = listOf(newerReply, oldUl, oldHo, oldSec),
+                ),
+            )
+            val rpcClient = RecordingRpcClient(threadOverride = snap)
+            val nonInboxController = ThreadFeedController("env-1::thr-hist", rpcClient, backgroundScope)
+            assertNull(nonInboxController.uiState.value.secretRequest)
+            assertNull(nonInboxController.uiState.value.handoffRequest)
+            assertNull(nonInboxController.uiState.value.usageLimitRecovery)
+
+            // Live InboxQueueClient + LiveViewHostRpc: never falls back to snapshot items AND
+            // reviewHandoff() preserves handoffTakeOver.human (while stripping plaintext http://).
+            val inboxItem = InboxQueueItem(
+                id = "ho-live-1",
+                requestId = "req-live-ho",
+                kind = InboxQueueKind.HANDOFF,
+                machineId = "env-1",
+                machineLabel = "Mac Studio",
+                environmentId = "env-1",
+                threadId = "thr-hist",
+                threadTitle = "History",
+                title = "Complete login",
+                handoffLocation = "Agent browser tab",
+            )
+            val inboxFlow = MutableStateFlow(InboxQueueSnapshot(items = listOf(inboxItem)))
+            rpcClient.rpcHandler = { call ->
+                if (call.method == "handoff_take_over") {
+                    CoreValueResult.Success(
+                        JSONObject().put(
+                            "handoffTakeOver",
+                            JSONObject().put(
+                                "human",
+                                JSONObject()
+                                    .put("location", "Agent browser tab")
+                                    .put("url", "https://auth.example.com/verify")
+                                    .put("userCode", "ABCD-1234")
+                                    .put("fingerprint", "SHA256:xyz")
+                                    .put("command", "ssh host"),
+                            ),
+                        ).toString(),
+                    )
+                } else {
+                    CoreValueResult.Success("{}")
+                }
+            }
+            val liveClient = RecordingInboxRpcClient(rpcClient, inboxFlow)
+            val liveController = ThreadFeedController("env-1::thr-hist", liveClient, backgroundScope)
+            assertNull(liveController.uiState.value.secretRequest)
+            assertEquals("req-live-ho", liveController.uiState.value.handoffRequest?.requestId)
+
+            liveController.reviewHandoff("req-live-ho")
+            val human = liveController.uiState.value.handoffRequest?.humanDetails
+            assertNotNull(human)
+            assertEquals("https://auth.example.com/verify", human!!.url)
+            assertEquals("ABCD-1234", human.userCode)
+            assertEquals("SHA256:xyz", human.fingerprint)
+            assertEquals("ssh host", human.command)
+
+            // Finding #13: plaintext http:// sign-in URLs must be rejected by parseHandoffTakeOverHuman.
+            val insecureParsed = ThreadRequestWireParser.parseHandoffTakeOverHuman(
+                JSONObject().put("human", JSONObject().put("url", "http://evil.example.com/phish").put("location", "tab")).toString(),
+                null,
+            )
+            assertNull(insecureParsed?.url)
+        }
+
+    @Test
+    fun cgate_p0_3_worktreeCancelFallsBackToStopThreadCancelsDraftJobAndSequentialsWorkLocally() =
+        runTest(UnconfinedTestDispatcher()) {
+            // 1. Unknown frame fallback -> stopThreadRun (canonical GOAT 2 stop_thread).
+            val fallbackClient = RecordingRpcClient().apply {
+                rpcHandler = { CoreValueResult.Failure("unknown frame type: cancel_worktree_setup") }
+            }
+            val fallbackRes = cancelWorktreeSetupRpc(fallbackClient, "env-1", "thr-wt-2")
+            assertEquals(CoreActionResult.Accepted, fallbackRes)
+            assertEquals(listOf("env-1::thr-wt-2"), fallbackClient.stoppedThreadRuns)
+
+            // 2. NewTaskDraftController.cancelWorktreeSetup cancels active tracked send job.
+            val gate = CompletableDeferred<Unit>()
+            val env = NewTaskEnvironment("env-1", "Mac", NewTaskConnectionPhase.CONNECTED, "Connected", canOperate = true)
+            val proj = NewTaskProject("p-1", "env-1", "goat", "/repo/goat", isGitRepo = true)
+            val draftClient = RecordingRpcClient(
+                catalogOverride = MutableStateFlow(
+                    NewTaskCatalog(
+                        attached = true,
+                        hasLoadedProjects = true,
+                        environments = listOf(env),
+                        projects = listOf(proj),
+                    ),
+                ),
+            ).apply { startNewTaskGate = gate }
+            val store = NewTaskFlowStore()
+            val draftController = NewTaskDraftController(draftClient, store, backgroundScope)
+            val model = ComposerModelOption("m-1", "Gemini", "antigravity", listOf("High"), listOf("Code"))
+            store.update("req-wt") {
+                it.copy(
+                    project = proj.ref,
+                    text = "Start worktree",
+                    modelsFor = proj.ref,
+                    models = NewTaskLoad.Loaded(listOf(model)),
+                    selection = ComposerSelection(modelId = "m-1", modelLabel = "Gemini", effort = "High", mode = "Code"),
+                )
+            }
+            draftController.send("req-wt", proj)
+            assertTrue(draftController.isSending("req-wt"))
+            draftController.cancelWorktreeSetup("req-wt")
+            assertFalse(draftController.isSending("req-wt"))
+            assertFalse(store.get("req-wt").submitting)
+
+            // 3. Sequential cancelWorktreeSetupAndWorkLocally: does NOT switch workspace if cancel fails.
+            val failingCancelClient = RecordingRpcClient().apply {
+                rpcHandler = { CoreValueResult.Failure("host refused cancel") }
+            }
+            val feedController = ThreadFeedController("env-1::thr-wt-3", failingCancelClient, backgroundScope)
+            val coordinator = ThreadControlCoordinator("env-1::thr-wt-3", "env-1", failingCancelClient, backgroundScope) {}
+            feedController.cancelWorktreeSetupAndWorkLocally(coordinator)
+            assertFalse(failingCancelClient.rpcCalls.any { it.method == "change_thread_workspace" })
+        }
+
+    @Test
+    fun cgate_p1_5_6_7_8_9_10_12_planDirectSendUsageFlagsHeldTurnCheckpointTurnsAndAttachments() =
+        runTest(UnconfinedTestDispatcher()) {
+            // Finding #5: sendPlanDecision sends directly with empty attachments and never touches draft.
+            val client = RecordingRpcClient()
+            val controller = ThreadFeedController("env-1::thr-plan", client, backgroundScope)
+            val planResult = controller.sendPlanDecision("Approved. Please proceed.", ComposerSelection(modelId = "m-1"))
+            assertEquals(CoreActionResult.Accepted, planResult)
+            assertEquals(1, client.sentOptions.size)
+            assertEquals("Approved. Please proceed.", client.sentOptions[0].second)
+            assertTrue(client.sentOptions[0].third.isEmpty())
+
+            // Finding #6: errorCode + resetAt preserved on usage-limit error, auto-resume & snooze wired.
+            val usageErr = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
+                item = JSONObject()
+                    .put("id", "err-ul-1")
+                    .put("type", "error")
+                    .put("errorClass", "usage_limit")
+                    .put("errorCode", "chatgpt_workspace_usage_limit")
+                    .put("resetAt", "2099-01-01T00:00:00Z")
+                    .put("message", "ChatGPT workspace limit reached."),
+                seq = 10L,
+                index = 0,
+                timestampLabel = "now",
+                runId = "run-cp-7",
+                tsMs = 1_700_000_000_000L,
+                hostRequestIdByItemId = emptyMap(),
+                runStartMsById = emptyMap(),
+            )!!
+            // Finding #8: explicit checkpointTurn preserved; truncated history without explicit turn is NOT fabricated.
+            val cpExplicit = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
+                item = JSONObject()
+                    .put("id", "cp-7")
+                    .put("type", "checkpoint")
+                    .put("turn", 7)
+                    .put("additions", 3)
+                    .put("deletions", 1),
+                seq = 11L,
+                index = 1,
+                timestampLabel = "now",
+                runId = "run-cp-7",
+                tsMs = 1_700_000_001_000L,
+                hostRequestIdByItemId = emptyMap(),
+                runStartMsById = emptyMap(),
+            )!!
+            val cpUnnumbered = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
+                item = JSONObject()
+                    .put("id", "cp-old")
+                    .put("type", "checkpoint")
+                    .put("additions", 1),
+                seq = 9L,
+                index = 2,
+                timestampLabel = "now",
+                runId = "run-cp-old",
+                tsMs = 1_700_000_000_500L,
+                hostRequestIdByItemId = emptyMap(),
+                runStartMsById = emptyMap(),
+            )!!
+            val heldItem = ThreadFeedItem(
+                id = "hold-1",
+                kind = ThreadMessageKind.SYSTEM,
+                authorLabel = "System",
+                body = "Turn held",
+                timestampLabel = "now",
+                revision = "heldTurn:native-turn-77",
+            )
+            val snapFlow = MutableStateFlow<ThreadDetailSnapshot?>(
+                ThreadDetailSnapshot(
+                    threadId = "env-1::thr-mix",
+                    title = "Mix",
+                    environmentName = "Mac",
+                    modelLabel = "Gemini",
+                    isStreaming = false,
+                    hasMoreHistory = true,
+                    items = listOf(heldItem, usageErr, cpExplicit, cpUnnumbered),
+                    runBoundaries = listOf(
+                        ThreadRunBoundary("run-cp-old", 1_700_000_000_000L),
+                        ThreadRunBoundary("run-cp-7", 1_700_000_001_000L),
+                    ),
+                ),
+            )
+            val mixClient = RecordingRpcClient(threadOverride = snapFlow)
+            val mixController = ThreadFeedController("env-1::thr-mix", mixClient, backgroundScope)
+            val ui = mixController.uiState.value
+            assertEquals("native-turn-77", ui.heldTurnId)
+            assertEquals(7, ui.checkpointTurnByRunId["run-cp-7"])
+            assertNull(ui.checkpointTurnByRunId["run-cp-old"])
+            assertEquals(7, ui.latestCheckpointTurn)
+            assertTrue(ui.usageLimitRecovery?.isChatGptLimit == true)
+            assertTrue(ui.usageLimitRecovery?.isWorkspaceLimit == true)
+            assertTrue(ui.usageLimitRecovery?.canSchedule == true)
+
+            mixController.toggleUsageLimitAutoResume()
+            mixController.toggleUsageLimitSnooze()
+            assertTrue(mixClient.rpcCalls.any { it.method == "update_settings" && it.params.optBoolean("autoResumeLimitedThreads") })
+            assertTrue(mixClient.rpcCalls.any { it.method == "snooze_thread" && it.params.optString("snoozedUntil") == "2099-01-01T00:00:00Z" })
+
+            // Finding #9: deriveWorktreeSetupFromItems parses canonical JSON in outputPreview.
+            val prepJson = JSONObject()
+                .put("threadId", "thr-wt-json")
+                .put("phase", "running")
+                .put("sequence", 5)
+                .put("stages", JSONArray().put(JSONObject().put("id", "fetch").put("status", "done")))
+            val derived = deriveWorktreeSetupFromItems(
+                threadId = "thr-wt-json",
+                items = listOf(
+                    ThreadFeedItem(
+                        id = "prep-1",
+                        kind = ThreadMessageKind.TOOL,
+                        authorLabel = "Worktree",
+                        body = "",
+                        timestampLabel = "now",
+                        toolCall = ToolCallPayload("workspace_preparation", "", "Running", prepJson.toString(), ToolCallStatus.RUNNING, "", itemType = "workspace_preparation"),
+                    ),
+                ),
+                latestRunStatus = ThreadFeedRunStatus.PREPARING,
+                preparingStartedAtMs = 42_000L,
+            )
+            assertEquals(5, derived?.sequence)
+
+            // Finding #10: non-human input.accepted preserves agentSenderLabel ("Agent").
+            val agentAccepted = LiveGoatCoreClientItemParser.parseFlatFeedItem(
+                obj = JSONObject()
+                    .put("type", "input.accepted")
+                    .put("id", "inp-agent-1")
+                    .put("createdBy", "agent")
+                    .put("text", "Automated handoff note"),
+                index = 0,
+                timestampLabel = "now",
+                runId = "run-a",
+                tsMs = 1_700_000_002_000L,
+            )!!
+            assertTrue(agentAccepted.isInternalDelivery)
+            assertEquals("Agent", agentAccepted.deliverySenderLabel)
+
+            // Finding #12: server-uploaded attachment id like "att-1" with uriString == null IS eligible,
+            // while local picker attachment with uriString != null is NOT.
+            assertTrue(
+                ThreadRequestWireParser.isServerUploadedAttachment(
+                    ComposerAttachment("att-1", "photo.png", AttachmentKind.IMAGE, "10 KB", uriString = null),
+                ),
+            )
+            assertFalse(
+                ThreadRequestWireParser.isServerUploadedAttachment(
+                    ComposerAttachment("att-1", "photo.png", AttachmentKind.IMAGE, "10 KB", uriString = "content://media/1"),
+                ),
+            )
+        }
+
+    @Test
+    fun cgate_p1_5_and_p2_11_proposedPlanRejectionKeepsButtonsEnabledAndShowsSaveErrorInDialog() {
+        mounted({
+            ThreadProposedPlanCard(
+                markdown = "# Plan A\n\n## Summary\n\nShip it",
+                canOperateThread = true,
+                workspaceRoot = "/repo/goat",
+                isStreaming = false,
+                planKey = "plan-fail",
+                onApprove = { CoreActionResult.Rejected("Host offline") },
+                onRevise = { CoreActionResult.Rejected("Host offline") },
+                onSaveToWorkspace = { CoreActionResult.Rejected("Permission denied") },
+                onCopy = {},
+            )
+        }) {
+            clickText("Approve & Proceed")
+            // Rejection must NOT mark the plan decided — buttons remain visible with error feedback.
+            assertNotNull(findByText("Approve & Proceed"))
+            assertNotNull(findByText("Host offline"))
+
+            // Save error must render inside the open Save dialog.
+            clickText("Save to workspace")
+            clickText("Save")
+            assertNotNull(findByText("Permission denied"))
         }
     }
 }

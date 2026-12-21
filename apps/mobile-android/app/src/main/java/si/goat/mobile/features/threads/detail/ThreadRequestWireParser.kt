@@ -12,103 +12,12 @@ import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.inbox.InboxSecretKind
-import si.goat.mobile.features.inbox.InboxSecretProvider
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
-
-/** Target kind for a pending in-thread human handoff (`crates/goat2-contracts/src/handoff_request.rs`). */
-enum class ThreadHandoffTargetKind {
-    BROWSER,
-    DESKTOP,
-    PHONE,
-    OTHER,
-}
-
-/** Human-only takeover details returned by `handoff_take_over` (never logged or persisted). */
-data class ThreadHandoffHumanDetails(
-    val location: String,
-    val fingerprint: String? = null,
-    val url: String? = null,
-    val userCode: String? = null,
-    val command: String? = null,
-)
-
-/** In-thread pending secret request (`B18-DTL-01` / `S2-13`, RN `SecretRequestCard.tsx`). */
-data class ThreadPendingSecretRequest(
-    val requestId: String,
-    val threadId: String,
-    val environmentId: String,
-    val label: String,
-    val reason: String = "",
-    val kind: InboxSecretKind = InboxSecretKind.SECRET,
-    val placeholder: String? = null,
-    val pendingHandoff: Boolean = false,
-    val providers: List<InboxSecretProvider> = emptyList(),
-    val privacyNote: String = DEFAULT_SECRET_PRIVACY_NOTE,
-    val responseCapability: RequestResponseCapability = RequestResponseCapability.LIVE,
-    val inboxItem: InboxQueueItem? = null,
-)
-
-/** In-thread pending human handoff request (`B18-DTL-01` / `S2-13`, RN `HumanHandoffCard.tsx`). */
-data class ThreadPendingHandoffRequest(
-    val requestId: String,
-    val threadId: String,
-    val environmentId: String,
-    val title: String,
-    val reason: String = "",
-    val targetKind: ThreadHandoffTargetKind = ThreadHandoffTargetKind.OTHER,
-    val location: String? = null,
-    val expiresAt: String? = null,
-    val opened: Boolean = false,
-    val humanDetails: ThreadHandoffHumanDetails? = null,
-    val isSignIn: Boolean = false,
-    val isAppRequest: Boolean = false,
-    val apps: List<String> = emptyList(),
-    val canCancel: Boolean = true,
-    val allowsDecline: Boolean = false,
-    val responseCapability: RequestResponseCapability = RequestResponseCapability.LIVE,
-    val inboxItem: InboxQueueItem? = null,
-)
-
-/** In-thread usage limit recovery model (`B18-DTL-01` / `S2-13`, RN `UsageLimitRecoveryCard.tsx`). */
-data class ThreadUsageLimitRecoveryModel(
-    val requestId: String?,
-    val runId: String?,
-    val threadId: String,
-    val environmentId: String,
-    val summary: String,
-    val resetAt: String? = null,
-    val resetUnknown: Boolean = false,
-    val errorCode: String? = null,
-    val isChatGptLimit: Boolean = false,
-    val isWorkspaceLimit: Boolean = false,
-    val canSchedule: Boolean = false,
-    val autoResume: Boolean = false,
-    val snoozed: Boolean = false,
-)
-
-/** Parsed attribution & automation metadata for a wire `user_message` or `input.accepted`. */
-internal data class ThreadUserAttribution(
-    val isAutomation: Boolean,
-    val isAgent: Boolean,
-    val scheduledTaskId: String?,
-    val taskTitle: String?,
-    val displayText: String,
-    val agentSenderLabel: String?,
-)
-
-internal const val DEFAULT_SECRET_PRIVACY_NOTE =
-    "Stored encrypted on your computer. Never sent to the model or logs."
-internal const val AUTOMATION_AUTHOR_LABEL = "Automation"
-internal const val SCHEDULED_TASK_REVISION_PREFIX = "scheduledTask:"
-internal const val SECRET_REQUEST_AUTHOR_LABEL = "Secret request"
-internal const val HANDOFF_REQUEST_AUTHOR_LABEL = "Handoff"
-internal const val CHATGPT_USAGE_LIMIT_CODE = "chatgpt_usage_limit"
-internal const val CHATGPT_WORKSPACE_USAGE_LIMIT_CODE = "chatgpt_workspace_usage_limit"
 
 /**
  * Pure canonical wire parsers for `RequestOpened` (`secret`, `handoff`, `usage_limit`),
@@ -122,7 +31,6 @@ object ThreadRequestWireParser {
         Regex("""^scheduled-task-message:(.+):\d+:(?:scheduled|manual)$""")
     private val SAFE_HTTPS_URL = Regex("""^https://[^\s"'<>]+$""", RegexOption.IGNORE_CASE)
     private val SAFE_HTTP_OR_HTTPS_URL = Regex("""^https?://[^\s"'<>]+$""", RegexOption.IGNORE_CASE)
-    private val LOCAL_PICKER_ID_REGEX = Regex("""^(?:att|local|picker|draft)-\d+$""")
 
     /**
      * Port of `packages/client-runtime/src/userMessage.ts` (`resolveUserMessagePresentation`):
@@ -443,14 +351,18 @@ object ThreadRequestWireParser {
         )
     }
 
-    /** Derives pending secret requests from [snapshot] items not already covered by [existingIds]. */
+    /**
+     * Derives fallback pending secret requests from [snapshot] items ONLY when no live
+     * [InboxQueueClient] is attached and ONLY from the latest unsettled segment (never resurrecting
+     * historical resolved/expired requests that preceded a subsequent user/assistant message).
+     */
     fun fallbackSecretsFromSnapshot(
         snapshot: ThreadDetailSnapshot,
         environmentId: String,
         rawThreadId: String,
         existingIds: Set<String>,
         dismissedIds: Set<String>,
-    ): List<ThreadPendingSecretRequest> = snapshot.items.mapNotNull { item ->
+    ): List<ThreadPendingSecretRequest> = latestOpenSegmentItems(snapshot.items).mapNotNull { item ->
         if (item.kind != ThreadMessageKind.SYSTEM || item.authorLabel != SECRET_REQUEST_AUTHOR_LABEL) return@mapNotNull null
         if (item.id in existingIds || item.id in dismissedIds) return@mapNotNull null
         val metaKind = when (item.revision?.removePrefix("secretKind:")) {
@@ -470,14 +382,17 @@ object ThreadRequestWireParser {
         )
     }
 
-    /** Derives pending handoff requests from [snapshot] items not already covered by [existingIds]. */
+    /**
+     * Derives fallback pending handoff requests from [snapshot] items ONLY when no live
+     * [InboxQueueClient] is attached and ONLY from the latest unsettled segment.
+     */
     fun fallbackHandoffsFromSnapshot(
         snapshot: ThreadDetailSnapshot,
         environmentId: String,
         rawThreadId: String,
         existingIds: Set<String>,
         dismissedIds: Set<String>,
-    ): List<ThreadPendingHandoffRequest> = snapshot.items.mapNotNull { item ->
+    ): List<ThreadPendingHandoffRequest> = latestOpenSegmentItems(snapshot.items).mapNotNull { item ->
         if (item.kind != ThreadMessageKind.SYSTEM || item.authorLabel != HANDOFF_REQUEST_AUTHOR_LABEL) return@mapNotNull null
         if (item.id in existingIds || item.id in dismissedIds) return@mapNotNull null
         val targetKind = when (item.revision?.removePrefix("handoffTarget:")) {
@@ -497,17 +412,22 @@ object ThreadRequestWireParser {
         )
     }
 
-    /** Derives an active [ThreadUsageLimitRecoveryModel] from the latest run's usage-limit error item. */
+    /**
+     * Derives an active [ThreadUsageLimitRecoveryModel] ONLY from the tail of the latest run when
+     * no newer user message or settled assistant reply followed it (never resurrecting old limits).
+     */
     fun extractUsageLimitRecovery(
         snapshot: ThreadDetailSnapshot,
         environmentId: String,
         rawThreadId: String,
         dismissedKeys: Set<String>,
+        autoResume: Boolean = false,
+        snoozed: Boolean = false,
     ): ThreadUsageLimitRecoveryModel? {
         if (snapshot.isStreaming) return null
         val latestRunId = snapshot.runBoundaries.lastOrNull()?.runId
             ?: snapshot.items.firstNotNullOfOrNull { it.runId }
-        val limitItem = snapshot.items.firstOrNull { item ->
+        val limitItem = latestOpenSegmentItems(snapshot.items).firstOrNull { item ->
             val call = item.toolCall ?: return@firstOrNull false
             call.isUsageLimit && (latestRunId == null || item.runId == null || item.runId == latestRunId)
         } ?: return null
@@ -518,7 +438,13 @@ object ThreadRequestWireParser {
         val summary = limitItem.toolCall?.outputPreview?.takeIf { it.isNotBlank() }
             ?: limitItem.toolCall?.summary?.takeIf { it.isNotBlank() }
             ?: "Usage limit reached."
-        val resetAt = limitItem.revision?.removePrefix("usageResetAt:")?.takeIf { it.isNotBlank() }
+        val (resetAt, errorCode) = decodeUsageLimitRevision(limitItem.revision)
+        val lowerSummary = summary.lowercase()
+        val isWorkspaceLimit = errorCode == CHATGPT_WORKSPACE_USAGE_LIMIT_CODE ||
+            (lowerSummary.contains("chatgpt") && lowerSummary.contains("workspace"))
+        val isChatGptLimit = isWorkspaceLimit ||
+            errorCode == CHATGPT_USAGE_LIMIT_CODE ||
+            lowerSummary.contains("chatgpt")
         return ThreadUsageLimitRecoveryModel(
             requestId = requestId,
             runId = runId,
@@ -527,18 +453,71 @@ object ThreadRequestWireParser {
             summary = summary,
             resetAt = resetAt,
             resetUnknown = resetAt == null,
+            errorCode = errorCode,
+            isChatGptLimit = isChatGptLimit,
+            isWorkspaceLimit = isWorkspaceLimit,
             canSchedule = resetAt != null,
+            autoResume = autoResume,
+            snoozed = snoozed,
         )
     }
 
-    /** True when [attachment] represents a server-uploaded attachment id eligible for `delete_attachment_upload`. */
-    fun isServerUploadedAttachment(attachment: ComposerAttachment): Boolean {
-        val id = attachment.id.trim()
-        if (id.isEmpty()) return false
-        if (attachment.uriString != null && LOCAL_PICKER_ID_REGEX.matches(id)) return false
-        if (LOCAL_PICKER_ID_REGEX.matches(id)) return false
-        return true
+    /** Encodes usage-limit `resetAt` and `errorCode` compactly into `ThreadFeedItem.revision`. */
+    internal fun encodeUsageLimitRevision(resetAt: String?, errorCode: String?): String? {
+        val cleanReset = resetAt?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanCode = errorCode?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanReset == null && cleanCode == null) return null
+        return buildString {
+            append("usageMeta:")
+            if (cleanReset != null) append("resetAt=").append(cleanReset)
+            if (cleanCode != null) {
+                if (cleanReset != null) append('|')
+                append("code=").append(cleanCode)
+            }
+        }
     }
+
+    private fun decodeUsageLimitRevision(revision: String?): Pair<String?, String?> {
+        if (revision.isNullOrBlank()) return null to null
+        if (revision.startsWith("usageResetAt:")) {
+            return revision.removePrefix("usageResetAt:").trim().ifEmpty { null } to null
+        }
+        if (!revision.startsWith("usageMeta:")) return null to null
+        var resetAt: String? = null
+        var errorCode: String? = null
+        revision.removePrefix("usageMeta:").split('|').forEach { part ->
+            when {
+                part.startsWith("resetAt=") -> resetAt = part.removePrefix("resetAt=").trim().ifEmpty { null }
+                part.startsWith("code=") -> errorCode = part.removePrefix("code=").trim().ifEmpty { null }
+            }
+        }
+        return resetAt to errorCode
+    }
+
+    /**
+     * Returns only the newest-first prefix of [itemsNewestFirst] before the first subsequent user
+     * turn or settled assistant response so historical resolved items are never resurrected.
+     */
+    private fun latestOpenSegmentItems(itemsNewestFirst: List<ThreadFeedItem>): List<ThreadFeedItem> {
+        val out = ArrayList<ThreadFeedItem>()
+        for (item in itemsNewestFirst) {
+            if (item.kind == ThreadMessageKind.USER ||
+                (item.kind == ThreadMessageKind.ASSISTANT && !item.isStreaming)
+            ) {
+                break
+            }
+            out.add(item)
+        }
+        return out
+    }
+
+    /**
+     * True when [attachment] represents a server-uploaded attachment id eligible for
+     * `delete_attachment_upload` (`uriString == null` with non-blank server id; local un-uploaded
+     * picker picks always carry `uriString != null`, matching `LiveGoatCoreClientActions.kt:213`).
+     */
+    fun isServerUploadedAttachment(attachment: ComposerAttachment): Boolean =
+        attachment.id.isNotBlank() && attachment.uriString == null
 
     /**
      * PR `#6872` (`#6592`): deletes a server-uploaded attachment via `delete_attachment_upload`,
@@ -600,6 +579,9 @@ object ThreadRequestWireParser {
     }
 
     internal fun isSafeExternalUrl(url: String): Boolean = SAFE_HTTP_OR_HTTPS_URL.matches(url.trim())
+
+    /** Strictly requires `https://` for sensitive sign-in handoff URLs (Finding #13). */
+    internal fun isSafeHttpsUrl(url: String): Boolean = SAFE_HTTPS_URL.matches(url.trim())
 
     internal fun matchesThread(item: InboxQueueItem, rawThreadId: String, environmentId: String): Boolean {
         val parsed = HostScopedThreadId.parse(item.threadId, item.environmentId.orEmpty())
@@ -686,7 +668,7 @@ object ThreadRequestWireParser {
                 runId = parsed.runId ?: runId,
                 createdAtEpochMs = tsMs,
                 seq = seq,
-                revision = parsed.resetAt?.let { "usageResetAt:$it" },
+                revision = encodeUsageLimitRevision(parsed.resetAt, parsed.errorCode),
             )
         }
         return null
@@ -744,20 +726,60 @@ object ThreadRequestWireParser {
     private fun sanitizeValueFreeHandoffText(raw: String): String =
         raw.replace('\r', ' ').replace('\n', ' ').trim().take(200)
 
+    /**
+     * Extracts an active held-turn `nativeTurnId` from the latest unsettled segment when the host
+     * emitted a held-turn marker (`heldTurn:<nativeTurnId>` revision or `start_hold`/`held_turn` item).
+     */
+    internal fun extractHeldTurnId(itemsNewestFirst: List<ThreadFeedItem>): String? =
+        latestOpenSegmentItems(itemsNewestFirst).firstNotNullOfOrNull { item ->
+            val fromRev = item.revision
+                ?.takeIf { it.startsWith(HELD_TURN_REVISION_PREFIX) }
+                ?.removePrefix(HELD_TURN_REVISION_PREFIX)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (fromRev != null) return@firstNotNullOfOrNull fromRev
+            val call = item.toolCall
+            if (call != null && (call.itemType == "start_hold" || call.itemType == "held_turn")) {
+                call.commandOrPath.trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+        }
+
+    /**
+     * Resolves verified checkpoint turn numbers by `runId`: explicit `checkpointTurn:<N>` wire
+     * tags always win; only when full untruncated history is loaded (`!hasMoreHistory && !atHistoryCap`)
+     * do we assign 1-based ordinals from `runBoundaries`. Never fabricates turn indices on truncated history.
+     */
+    internal fun resolveCheckpointTurnsByRunId(
+        snapshot: ThreadDetailSnapshot,
+        atHistoryCap: Boolean,
+    ): Map<String, Int> {
+        val result = LinkedHashMap<String, Int>()
+        snapshot.items.forEach { item ->
+            if (item.toolCall?.itemType != "checkpoint") return@forEach
+            val runId = item.runId?.takeIf { it.isNotBlank() } ?: return@forEach
+            val explicit = item.revision
+                ?.takeIf { it.startsWith(CHECKPOINT_TURN_REVISION_PREFIX) }
+                ?.removePrefix(CHECKPOINT_TURN_REVISION_PREFIX)
+                ?.trim()
+                ?.toIntOrNull()
+                ?.takeIf { it > 0 }
+            if (explicit != null) result[runId] = explicit
+        }
+        if (!snapshot.hasMoreHistory && !atHistoryCap) {
+            val checkpointRunIds = snapshot.items
+                .filter { it.toolCall?.itemType == "checkpoint" && !it.runId.isNullOrBlank() }
+                .mapNotNullTo(HashSet()) { it.runId }
+            snapshot.runBoundaries.forEachIndexed { idx, boundary ->
+                if (boundary.runId in checkpointRunIds && boundary.runId !in result) {
+                    result[boundary.runId] = idx + 1
+                }
+            }
+        }
+        return result
+    }
+
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
 }
-
-/** True when [item] is an automation-triggered prompt (`createdBy == "automation"` or `scheduledTaskId`). */
-fun isAutomationFeedItem(item: ThreadFeedItem): Boolean =
-    item.kind == ThreadMessageKind.USER &&
-        (item.authorLabel == AUTOMATION_AUTHOR_LABEL ||
-            item.revision?.startsWith(SCHEDULED_TASK_REVISION_PREFIX) == true)
-
-/** Extracts the `scheduledTaskId` carried by an automation [ThreadFeedItem], or null. */
-fun resolveAutomationScheduledTaskId(item: ThreadFeedItem): String? =
-    item.revision
-        ?.takeIf { it.startsWith(SCHEDULED_TASK_REVISION_PREFIX) }
-        ?.removePrefix(SCHEDULED_TASK_REVISION_PREFIX)
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }

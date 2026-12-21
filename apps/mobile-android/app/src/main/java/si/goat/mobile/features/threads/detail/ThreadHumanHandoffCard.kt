@@ -160,7 +160,7 @@ fun ThreadHumanHandoffCard(
                             )
                         }
                     }
-                    human.url?.takeIf { ThreadRequestWireParser.isSafeExternalUrl(it) }?.let { safeUrl ->
+                    human.url?.takeIf { ThreadRequestWireParser.isSafeHttpsUrl(it) }?.let { safeUrl ->
                         GoatPrimaryButton(
                             text = "Open sign-in page",
                             enabled = enabled,

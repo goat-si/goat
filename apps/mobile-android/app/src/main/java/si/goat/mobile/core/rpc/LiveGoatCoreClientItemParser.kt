@@ -389,11 +389,14 @@ internal object LiveGoatCoreClientItemParser {
         val artifacts = listOfNotNull(resultArtifact, metaArtifact).distinctBy { it.artifactId }
         val hasInlineApp = result?.matchesInlineApp(toolName) == true ||
             (isCompletedDynamic && outputMeta?.matchesInlineApp(toolName) == true)
+        val checkpointTurn = if (bodyType == "checkpoint") {
+            item.optInt("turn", -1).takeIf { it >= 0 } ?: item.optInt("turnCount", -1).takeIf { it >= 0 }
+        } else null
         return ThreadFeedItem(
             id = id,
             artifacts = artifacts,
             hasInlineApp = hasInlineApp,
-            revision = item.optNonNullString("revision").takeIf { it.isNotEmpty() },
+            revision = checkpointTurn?.let { "checkpointTurn:$it" } ?: item.optNonNullString("revision").takeIf { it.isNotEmpty() },
             kind = ThreadMessageKind.TOOL,
             authorLabel = toolName,
             body = "",
@@ -488,38 +491,32 @@ internal object LiveGoatCoreClientItemParser {
     ): ThreadFeedItem? {
         val failure = item.optJSONObject("failure")
         val failureClass = failure?.optNonNullString("class").orEmpty().lowercase()
+            .ifEmpty { item.optNonNullString("errorClass").trim().lowercase() }
         val message = failure?.optNonNullString("message").orEmpty().trim()
             .ifEmpty { item.optNonNullString("message").trim() }
             .ifEmpty { item.optNonNullString("text").trim() }
         val log = failure?.optNonNullString("log").orEmpty().trim().ifEmpty { null }
-        val isUsageLimit = failureClass == "usage_limit"
         val resetAt = item.optNonNullString("resetAt").trim()
             .ifEmpty { failure?.optNonNullString("resetAt")?.trim().orEmpty() }
             .ifEmpty { null }
+        val errorCode = item.optNonNullString("errorCode").trim()
+            .ifEmpty { failure?.optNonNullString("code")?.trim().orEmpty() }
+            .ifEmpty { null }
+        val isUsageLimit = failureClass == "usage_limit" ||
+            errorCode == "chatgpt_usage_limit" ||
+            errorCode == "chatgpt_workspace_usage_limit"
         val isFailed = item.optNonNullString("status").lowercase() in setOf("", "failed", "error")
         if (message.isEmpty() && log == null && !isUsageLimit) return null
         val summary = if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
         return ThreadFeedItem(
-            id = id,
-            kind = ThreadMessageKind.TOOL,
-            authorLabel = "Error",
-            body = "",
-            timestampLabel = timestampLabel,
+            id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Error", body = "", timestampLabel = timestampLabel,
             toolCall = ToolCallPayload(
-                toolName = "error",
-                commandOrPath = "",
-                summary = summary,
-                outputPreview = message,
-                status = ToolCallStatus.FAILED,
-                durationLabel = durationLabel,
-                itemType = "error",
-                isSevereError = isFailed,
-                isUsageLimit = isUsageLimit,
-                errorLog = log,
+                toolName = "error", commandOrPath = "", summary = summary, outputPreview = message,
+                status = ToolCallStatus.FAILED, durationLabel = durationLabel, itemType = "error",
+                isSevereError = isFailed, isUsageLimit = isUsageLimit, errorLog = log,
             ),
-            runId = runId,
-            createdAtEpochMs = tsMs,
-            revision = if (isUsageLimit) resetAt?.let { "usageResetAt:$it" } else null,
+            runId = runId, createdAtEpochMs = tsMs,
+            revision = if (isUsageLimit) ThreadRequestWireParser.encodeUsageLimitRevision(resetAt, errorCode) else null,
         )
     }
 
@@ -662,7 +659,8 @@ internal object LiveGoatCoreClientItemParser {
             readAtEpochMs = readAt,
             isInternalDelivery = nonHumanInput,
             deliverySenderLabel = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() }
-                ?.let(ThreadRemoteReportsParser::shortThreadIdLabel),
+                ?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
+                ?: if (nonHumanInput) flatAttribution?.agentSenderLabel else null,
             deliverySenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
         )
     }
