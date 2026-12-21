@@ -18,7 +18,7 @@ pub(super) async fn get_turn_item(
     }
     let (running, running_other_run, head) = {
         let order = host.publish_order(thread);
-        let _ordered = order.lock().expect("publish order");
+        let _ordered = crate::core::host_publish::wait_publish_order(&order);
         let head = store
             .last_seq(thread)
             .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;

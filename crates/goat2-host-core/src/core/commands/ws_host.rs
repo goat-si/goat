@@ -398,7 +398,7 @@ impl WsHost for Host {
 
     fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
         let order = self.publish_order(thread_id);
-        let _ordered = order.lock().expect("publish order");
+        let _ordered = crate::core::host_publish::wait_publish_order(&order);
         self.inner
             .live
             .lock()

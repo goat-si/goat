@@ -965,4 +965,6 @@ mod genui_validation_tests;
 #[cfg(test)]
 mod pen_shutdown_tests;
 #[cfg(test)]
+mod publish_off_worker_tests;
+#[cfg(test)]
 mod tool_output_seal_tests;

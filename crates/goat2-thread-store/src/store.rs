@@ -658,6 +658,29 @@ impl Drop for Store {
 pub mod testing {
     use super::*;
 
+    /// Hold every log sync of `store` at its barrier (after the lines are written, before they are
+    /// synced) until the returned guard drops.
+    pub fn hold_log_syncs(store: &Store) -> LogSyncHold<'_> {
+        store.sync_group.hold.set(true);
+        LogSyncHold(store)
+    }
+
+    /// [hold_log_syncs]: released on drop.
+    pub struct LogSyncHold<'a>(&'a Store);
+
+    impl LogSyncHold<'_> {
+        /// Whether `n` log syncs are waiting at the held barrier within `timeout`.
+        pub fn wait_for_waiters(&self, n: usize, timeout: std::time::Duration) -> bool {
+            self.0.sync_group.hold.wait_for_waiters(n, timeout)
+        }
+    }
+
+    impl Drop for LogSyncHold<'_> {
+        fn drop(&mut self) {
+            self.0.sync_group.hold.set(false);
+        }
+    }
+
     /// Make every `create_thread` wait on `reached` and then `release` right before it announces
     /// the new card (`None` turns the pause off).
     pub fn pause_creates_before_announce(

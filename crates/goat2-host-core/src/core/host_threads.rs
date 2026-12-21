@@ -299,7 +299,7 @@ impl Host {
             let _ = crate::bot::attention::serve(self, card);
         }
         let order = self.publish_order(id);
-        let _ordered = order.lock().expect("publish order");
+        let _ordered = host_publish::wait_publish_order(&order);
         let Some(card) = self.inner.store.card(id) else {
             return false;
         };
@@ -338,7 +338,7 @@ impl Host {
     /// channel ([card_forward]), in cardSeq order with every other card.
     pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         let order = self.publish_order(id);
-        let _ordered = order.lock().expect("publish order");
+        let _ordered = host_publish::wait_publish_order(&order);
         #[cfg(test)]
         if FAIL_PUBLISHED_DELETE
             .get_or_init(Default::default)

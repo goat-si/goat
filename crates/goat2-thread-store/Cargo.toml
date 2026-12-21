@@ -19,6 +19,8 @@ goat2-secret-redaction = { path = "../goat2-secret-redaction" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# off_async_workers: the store's blocking writes leave the async workers (tokio::task::block_in_place).
+tokio.workspace = true
 rusqlite = { version = "0.40", features = ["bundled"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 unicode-normalization.workspace = true

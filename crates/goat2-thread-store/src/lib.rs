@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod blob;
+mod blocking;
 pub mod contract;
 mod error;
 pub mod find;
@@ -41,6 +42,8 @@ pub use blob::{
     scrub_unified_patch_with, seal_command_text, seal_dynamic_copy, seal_file_change_patch,
     seal_file_change_patch_text, seal_tool_output, seal_tool_outputs,
 };
+/// Blocking store work from async code without parking a Tokio worker.
+pub use blocking::off_async_workers;
 pub use error::{Result, StoreError};
 pub use find::{FIND_MATCHES_MAX_BYTES, ThreadFindScan};
 /// The Windows device-name rule the store applies to new thread folders, for callers naming files.

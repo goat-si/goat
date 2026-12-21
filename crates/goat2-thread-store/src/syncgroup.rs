@@ -14,6 +14,7 @@
 
 use std::fs::File;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 
 #[derive(Default)]
@@ -30,6 +31,8 @@ struct State {
 pub(crate) struct SyncGroup {
     state: Mutex<State>,
     cv: Condvar,
+    /// Test hold on the barrier ([crate::testing::hold_log_syncs]).
+    pub(crate) hold: Hold,
 }
 
 impl SyncGroup {
@@ -78,9 +81,18 @@ impl SyncGroup {
         }
     }
 
-    /// Platform sync used by the store for log files.
-    #[cfg(target_vendor = "apple")]
+    /// Platform sync used by the store for log files, off the Tokio async workers
+    /// ([crate::off_async_workers]): the `fsync`, the shared flush and the wait for it park only
+    /// the calling task.
     pub(crate) fn sync(&self, file: &File) -> io::Result<()> {
+        crate::off_async_workers(|| {
+            self.hold.wait();
+            self.platform_sync(file)
+        })
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn platform_sync(&self, file: &File) -> io::Result<()> {
         use std::os::fd::AsRawFd;
         self.sync_with(
             file,
@@ -92,8 +104,59 @@ impl SyncGroup {
     }
 
     #[cfg(not(target_vendor = "apple"))]
-    pub(crate) fn sync(&self, file: &File) -> io::Result<()> {
+    fn platform_sync(&self, file: &File) -> io::Result<()> {
         file.sync_data()
+    }
+}
+
+/// While held, every log sync waits at the barrier, counted, before it syncs: crash and
+/// concurrency tests block the store's durable write with it ([crate::testing::hold_log_syncs]).
+#[derive(Default)]
+pub(crate) struct Hold {
+    held: AtomicBool,
+    waiting: Mutex<usize>,
+    cv: Condvar,
+}
+
+impl Hold {
+    fn lock(&self) -> MutexGuard<'_, usize> {
+        self.waiting.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn wait(&self) {
+        if !self.held.load(Ordering::Acquire) {
+            return;
+        }
+        let mut waiting = self.lock();
+        *waiting += 1;
+        self.cv.notify_all();
+        while self.held.load(Ordering::Acquire) {
+            waiting = self.cv.wait(waiting).unwrap_or_else(|p| p.into_inner());
+        }
+        *waiting -= 1;
+    }
+
+    pub(crate) fn set(&self, held: bool) {
+        let _waiting = self.lock();
+        self.held.store(held, Ordering::Release);
+        self.cv.notify_all();
+    }
+
+    /// Whether `n` syncs are waiting at the barrier within `timeout`.
+    pub(crate) fn wait_for_waiters(&self, n: usize, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut waiting = self.lock();
+        while *waiting < n {
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            waiting = self
+                .cv
+                .wait_timeout(waiting, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        true
     }
 }
 

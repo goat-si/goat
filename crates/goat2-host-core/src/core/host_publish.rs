@@ -28,6 +28,15 @@ pub(super) struct PublicationOrder {
     display_moves: Mutex<()>,
 }
 
+/// Waits for a thread's publish order off the async workers: appends hold it across the store's
+/// durable write ([Host::ordered]).
+pub(crate) fn wait_publish_order(order: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+    match order.try_lock() {
+        Ok(held) => held,
+        Err(_) => goat2_thread_store::off_async_workers(|| order.lock().expect("publish order")),
+    }
+}
+
 impl Host {
     /// Only moves take two publish locks. Always serialize moves first, then lock
     /// destination before source so a competing archive, mode change or delete
@@ -41,11 +50,8 @@ impl Host {
     ) -> Result<u64, crate::api::Refusal> {
         use crate::api::{Reason, Refusal, WsHost};
         use crate::thread_actions::display_parent;
-        let _moving = self
-            .inner
-            .publish_order
-            .display_moves
-            .lock()
+        let moves = &self.inner.publish_order.display_moves;
+        let _moving = goat2_thread_store::off_async_workers(|| moves.lock())
             .map_err(|_| Refusal::new(Reason::Internal, "Display order unavailable."))?;
         let store = &self.inner.store;
         if store.card(id).is_none() || parent.is_some_and(|p| store.card(p).is_none()) {
@@ -55,7 +61,7 @@ impl Host {
         let target = parent.filter(|p| *p != id).map(|p| self.publish_order(p));
         let _held = target
             .as_ref()
-            .map(|lock| lock.lock())
+            .map(|lock| goat2_thread_store::off_async_workers(|| lock.lock()))
             .transpose()
             .map_err(|_| Refusal::new(Reason::Internal, "Destination unavailable."))?;
         let mut outcome = Err(display_parent::missing());
@@ -338,11 +344,39 @@ impl Host {
         // Before sealing, so a long output moved to blobs/ is clean too.
         crate::secrets::redact_tool_outputs(&mut events);
         let sealed = self.seal_tool_outputs(&mut events);
-        let order = self.publish_order(id);
-        let _ordered = order.lock().expect("publish order");
+        self.ordered(id, || {
+            self.append_ordered(id, events, sealed, pause_selection, ring)
+        })
+    }
+
+    /// Runs `write` under the thread's publish order, off the async workers: the order is held
+    /// across the store's durable write (fsync, `F_FULLFSYNC`) and the publish, so a thread's
+    /// batches are written, synced and published in order, and no Tokio worker waits on either.
+    pub(super) fn ordered<R>(&self, id: &ThreadId, write: impl FnOnce() -> R) -> R {
+        goat2_thread_store::off_async_workers(|| {
+            let order = self.publish_order(id);
+            let _ordered = order.lock().expect("publish order");
+            write()
+        })
+    }
+
+    /// Redaction under the approval values' publication guard, released before the store's
+    /// durable write: a registration waits for a redaction, never for a disk sync.
+    fn redact_for_store(&self, events: &mut [LogEvent], sealed: SealedToolOutputs) {
         let _publication = self.inner.secrets.approval_values().publication();
-        self.reseal_tool_outputs(&mut events, sealed);
-        self.redact_approval_events(&mut events);
+        self.reseal_tool_outputs(events, sealed);
+        self.redact_approval_events(events);
+    }
+
+    fn append_ordered(
+        &self,
+        id: &ThreadId,
+        mut events: Vec<LogEvent>,
+        sealed: SealedToolOutputs,
+        pause_selection: Option<&goat2_contracts::ModelSelection>,
+        ring: bool,
+    ) -> StoreResult<Appended> {
+        self.redact_for_store(&mut events, sealed);
         let touches_queue = events.iter().any(|e| {
             matches!(
                 e,
@@ -394,11 +428,11 @@ impl Host {
         id: &ThreadId,
         created: goat2_contracts::ThreadCreated,
     ) -> StoreResult<Appended> {
-        let order = self.publish_order(id);
-        let _ordered = order.lock().expect("publish order");
-        let appended = self.inner.store.create(id, created)?;
-        self.publish(id, &appended);
-        Ok(appended)
+        self.ordered(id, || {
+            let appended = self.inner.store.create(id, created)?;
+            self.publish(id, &appended);
+            Ok(appended)
+        })
     }
 
     pub(super) fn publish_order(&self, id: &ThreadId) -> Arc<Mutex<()>> {
@@ -422,16 +456,14 @@ impl Host {
     ) -> StoreResult<Option<Appended>> {
         crate::secrets::redact_tool_outputs(&mut events);
         let sealed = self.seal_tool_outputs(&mut events);
-        let order = self.publish_order(id);
-        let _ordered = order.lock().expect("publish order");
-        let _publication = self.inner.secrets.approval_values().publication();
-        self.reseal_tool_outputs(&mut events, sealed);
-        self.redact_approval_events(&mut events);
-        let appended = self.inner.store.append_if(id, expected, events)?;
-        if let Some(appended) = &appended {
-            self.publish(id, appended);
-        }
-        Ok(appended)
+        self.ordered(id, || {
+            self.redact_for_store(&mut events, sealed);
+            let appended = self.inner.store.append_if(id, expected, events)?;
+            if let Some(appended) = &appended {
+                self.publish(id, appended);
+            }
+            Ok(appended)
+        })
     }
 
     /// Append and broadcast a snooze-timer wake conditionally on `expected`, recording the active
@@ -447,25 +479,42 @@ impl Host {
         let mut events = vec![event];
         crate::secrets::redact_tool_outputs(&mut events);
         let sealed = self.seal_tool_outputs(&mut events);
-        let order = self.publish_order(id);
-        let _ordered = order.lock().expect("publish order");
-        let _publication = self.inner.secrets.approval_values().publication();
-        self.reseal_tool_outputs(&mut events, sealed);
-        self.redact_approval_events(&mut events);
+        let (committed_wake, superseded_by_read, appended_out) = self.ordered(id, || {
+            self.timer_wake_ordered(id, expected, until, events, sealed)
+        });
+        if superseded_by_read {
+            self.note_read_refreshed(id);
+            self.publish_refreshed(id);
+        } else if committed_wake && let Err(err) = crate::bot::attention::flush(self) {
+            tracing::warn!(target: "goat2_host_core::core", thread = %id, %err, "ui-state.json not flushed after timer wake");
+        }
+        appended_out
+    }
+
+    /// [Self::append_timer_wake] under the publish order: (wake committed, superseded by a read,
+    /// the append).
+    fn timer_wake_ordered(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        until: &str,
+        mut events: Vec<LogEvent>,
+        sealed: SealedToolOutputs,
+    ) -> (bool, bool, StoreResult<Option<Appended>>) {
+        self.redact_for_store(&mut events, sealed);
         let Some(current) = self.inner.store.card(id) else {
-            return Ok(None);
+            return (false, false, Ok(None));
         };
         if current.applied_seq != expected.seq
             || current.epoch != expected.epoch
             || current.snoozed_until.as_deref() != Some(until)
         {
-            return Ok(None);
+            return (false, false, Ok(None));
         }
         let expected_seq = expected.seq.saturating_add(1);
         let (record_wake, previous_wake) =
             crate::bot::attention::begin_timer_wake(self, id, expected_seq, until);
-        let result = self.inner.store.append_if(id, expected, events);
-        let (committed_wake, superseded_by_read, appended_out) = match result {
+        match self.inner.store.append_if(id, expected, events) {
             Ok(Some(appended)) => {
                 let mut committed = false;
                 let mut superseded = false;
@@ -493,16 +542,7 @@ impl Host {
                 }
                 (false, false, Err(err))
             }
-        };
-        drop(_publication);
-        drop(_ordered);
-        if superseded_by_read {
-            self.note_read_refreshed(id);
-            self.publish_refreshed(id);
-        } else if committed_wake && let Err(err) = crate::bot::attention::flush(self) {
-            tracing::warn!(target: "goat2_host_core::core", thread = %id, %err, "ui-state.json not flushed after timer wake");
         }
-        appended_out
     }
 
     /// Append events built from the thread's current card, as one step with the read (no other
@@ -512,20 +552,23 @@ impl Host {
         id: &ThreadId,
         mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        let order = self.publish_order(id);
-        let _ordered = order.lock().expect("publish order");
-        let _publication = self.inner.secrets.approval_values().publication();
-        let mut safe_build = |card: &goat2_contracts::ThreadCard| {
-            let mut events = build(card);
-            crate::secrets::redact_tool_outputs(&mut events);
-            self.redact_approval_events(&mut events);
-            events
-        };
-        let appended = self.inner.store.append_decided(id, &mut safe_build)?;
-        if let Some(appended) = &appended {
-            self.publish(id, appended);
-        }
-        Ok(appended)
+        self.ordered(id, || {
+            // Taken before the store's locks, released once the batch is redacted (the store
+            // builds it once), before the store writes and syncs it.
+            let mut publication = Some(self.inner.secrets.approval_values().publication());
+            let mut safe_build = |card: &goat2_contracts::ThreadCard| {
+                let mut events = build(card);
+                crate::secrets::redact_tool_outputs(&mut events);
+                self.redact_approval_events(&mut events);
+                drop(publication.take());
+                events
+            };
+            let appended = self.inner.store.append_decided(id, &mut safe_build)?;
+            if let Some(appended) = &appended {
+                self.publish(id, appended);
+            }
+            Ok(appended)
+        })
     }
 
     /// Atomically read all authoritative persisted PR links + active watches + the thread's
@@ -542,36 +585,38 @@ impl Host {
         ) -> Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
         let _watch_guard = self.inner.forge.lock_pr_watch().await;
-        let order = self.publish_order(id);
-        let _ordered = order.lock().expect("publish order");
-        let _publication = self.inner.secrets.approval_values().publication();
-        let appended = self
-            .inner
-            .forge
-            .host()
-            .with_linked_thread_prs(id, |linked| {
-                let watches = self
-                    .inner
-                    .forge
-                    .lock_pr_watch_cache()
-                    .expect("pr watch cache")
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_default();
-                let has_active_watch = !watches.is_empty();
-                let prs = project_card_pull_requests(linked, &watches, None);
-                let mut safe_build = |card: &goat2_contracts::ThreadCard| {
-                    let mut events = build(card, &prs, has_active_watch);
-                    crate::secrets::redact_tool_outputs(&mut events);
-                    self.redact_approval_events(&mut events);
-                    events
-                };
-                self.inner.store.append_decided(id, &mut safe_build)
-            })?;
-        if let Some(appended) = &appended {
-            self.publish(id, appended);
-        }
-        Ok(appended)
+        self.ordered(id, || {
+            // As in [Self::append_decided]: the guard covers the redaction, not the durable write.
+            let mut publication = Some(self.inner.secrets.approval_values().publication());
+            let appended = self
+                .inner
+                .forge
+                .host()
+                .with_linked_thread_prs(id, |linked| {
+                    let watches = self
+                        .inner
+                        .forge
+                        .lock_pr_watch_cache()
+                        .expect("pr watch cache")
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let has_active_watch = !watches.is_empty();
+                    let prs = project_card_pull_requests(linked, &watches, None);
+                    let mut safe_build = |card: &goat2_contracts::ThreadCard| {
+                        let mut events = build(card, &prs, has_active_watch);
+                        crate::secrets::redact_tool_outputs(&mut events);
+                        self.redact_approval_events(&mut events);
+                        drop(publication.take());
+                        events
+                    };
+                    self.inner.store.append_decided(id, &mut safe_build)
+                })?;
+            if let Some(appended) = &appended {
+                self.publish(id, appended);
+            }
+            Ok(appended)
+        })
     }
 
     pub(crate) fn publish(&self, id: &ThreadId, appended: &Appended) {
