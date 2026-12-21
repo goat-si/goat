@@ -1,5 +1,5 @@
 // Opening the sign-in page from the cloud sign-in gate on phones and plain browsers (popup blockers) and in the desktop app.
-import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
+import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/safeExternalUrl.ts";
 import { closeReservedTab, hasDesktopOpener, openInDesktopBrowser, pointReservedTab, reserveBrowserTab } from "./browserTab.ts";
 import { beginCloudSignIn, CloudSignInUnavailableError, type CloudAuthProvider } from "./cloudAccountClient.ts";
 
