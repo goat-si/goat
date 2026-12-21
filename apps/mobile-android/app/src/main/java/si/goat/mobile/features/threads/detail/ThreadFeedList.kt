@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -60,6 +61,8 @@ data class ThreadFeedActions(
     val onMoveQueuedUp: ((outboxId: String) -> Unit)? = null,
     val onFork: ((messageId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
+    val onOpenBoard: (() -> Unit)? = null,
+    val resolveDeliverySource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
 )
 
 /** Optional test observer invoked on each [ThreadFeedList] composition; always null in production. */
@@ -178,10 +181,17 @@ private fun ThreadFeedRowView(
         }
         is ThreadFeedRow.Message -> {
             val item = row.message.item
+            val uriHandler = LocalUriHandler.current
             val remoteReports = if (item.kind == ThreadMessageKind.SYSTEM || item.kind == ThreadMessageKind.USER) {
                 remember(item.id, item.body) { ThreadRemoteReportsParser.parse(item.body) }
             } else null
-            val deliveryNotice = if (remoteReports == null && item.kind == ThreadMessageKind.SYSTEM) {
+            val prWatch = if (remoteReports == null && item.kind == ThreadMessageKind.SYSTEM) {
+                remember(item.id, item.body) { ThreadPrWatchParser.parse(item.body) }
+            } else null
+            val boardWake = if (remoteReports == null && prWatch == null && item.kind == ThreadMessageKind.SYSTEM) {
+                remember(item.id, item.body) { ThreadBoardWakeParser.parse(item.body) }
+            } else null
+            val deliveryNotice = if (remoteReports == null && prWatch == null && boardWake == null && item.kind == ThreadMessageKind.SYSTEM) {
                 remember(item.id, item.body) { ThreadInternalDeliveryClassifier.classify(item) }
             } else null
             when {
@@ -189,6 +199,29 @@ private fun ThreadFeedRowView(
                     parsed = remoteReports,
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
+                    resolveSource = actions.resolveDeliverySource,
+                    attachments = item.attachments,
+                )
+                prWatch != null -> ThreadPrWatchEventRow(
+                    id = item.id,
+                    wake = prWatch,
+                    timestampLabel = item.timestampLabel,
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenUrl = { url ->
+                        if (SAFE_EXTERNAL_URL_REGEX.matches(url)) {
+                            runCatching { uriHandler.openUri(url) }
+                        }
+                    },
+                    onOpenThreadLink = actions.onOpenThread,
+                    attachments = item.attachments,
+                )
+                boardWake != null -> ThreadBoardWakeEventRow(
+                    id = item.id,
+                    wake = boardWake,
+                    timestampLabel = item.timestampLabel,
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenThreadLink = actions.onOpenThread,
+                    onOpenBoard = actions.onOpenBoard,
                     attachments = item.attachments,
                 )
                 deliveryNotice != null -> ThreadInternalDeliveryCard(
@@ -198,6 +231,7 @@ private fun ThreadFeedRowView(
                     attachments = item.attachments,
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
+                    resolveSource = actions.resolveDeliverySource,
                 )
                 item.kind == ThreadMessageKind.USER -> ThreadUserMessageRow(
                     item = item,

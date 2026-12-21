@@ -197,7 +197,7 @@ private fun GoatBotRoutinesHeader(onBack: (() -> Unit)?) {
             }
         }
         Text(
-            text = "Routines",
+            text = stringResource(R.string.bot_home_routines_heading),
             style = MaterialTheme.typography.titleLarge,
             color = colors.foreground,
             modifier = Modifier
@@ -336,9 +336,15 @@ private fun GoatBotRoutineCardBlock(
             }
         }
         if (access?.goat2 == true && !access.canManage) {
-            Text(if (access.showCrud) "Settings write permission is required on this device."
-                else "Edit or delete routines on desktop.", color = colors.foregroundMuted,
-                style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = if (access.showCrud) {
+                    stringResource(R.string.bot_routine_permission_required)
+                } else {
+                    stringResource(R.string.bot_routine_manage_desktop)
+                },
+                color = colors.foregroundMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         if (total > GoatBotRoutineFormat.VISIBLE_LIMIT) {
             TextButton(

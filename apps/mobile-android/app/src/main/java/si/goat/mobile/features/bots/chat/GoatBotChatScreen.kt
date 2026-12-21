@@ -52,9 +52,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -91,6 +94,8 @@ fun GoatBotChatScreen(
     /** Opens Pair a computer from Home Suggested (`SettingsEnvironmentNew`); null when unregistered. */
     onRoutineEdit: (() -> Unit)? = null,
     onPairComputer: (() -> Unit)? = null,
+    /** Opens Connected computers / Machines settings over the chat; null when unregistered. */
+    onManageComputers: (() -> Unit)? = null,
     /** Whether a followed thread or task work thread can be drawn on the navigator. */
     canOpenThread: (environmentId: String, threadId: String) -> Boolean = { _, _ -> false },
     /** Opens a followed thread or task work thread; null when Thread is unregistered. */
@@ -110,6 +115,7 @@ fun GoatBotChatScreen(
             onCustomize = onCustomize,
             onRoutineEdit = onRoutineEdit,
             onPairComputer = onPairComputer,
+            onManageComputers = onManageComputers,
             canOpenThread = canOpenThread,
             onOpenThread = onOpenThread,
         )
@@ -141,6 +147,7 @@ private fun GoatBotChatScreenContent(
     onCustomize: (() -> Unit)?,
     onRoutineEdit: (() -> Unit)?,
     onPairComputer: (() -> Unit)?,
+    onManageComputers: (() -> Unit)?,
     canOpenThread: (environmentId: String, threadId: String) -> Boolean,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
 ) {
@@ -148,6 +155,20 @@ private fun GoatBotChatScreenContent(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val transcript by viewModel.transcriptState.collectAsStateWithLifecycle()
     val avatarLoader: suspend (String) -> ByteArray? = remember(viewModel) { { url -> viewModel.loadAvatarImage(url) } }
+    var pendingHomeNavigation by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val navigateAfterClosingHomeSheet: (() -> Unit) -> Unit = remember(viewModel) {
+        { action ->
+            pendingHomeNavigation = action
+            viewModel.closeHomeSheet()
+        }
+    }
+    LaunchedEffect(pendingHomeNavigation, state.homeSheetOpen) {
+        val action = pendingHomeNavigation
+        if (action != null && !state.homeSheetOpen) {
+            pendingHomeNavigation = null
+            action()
+        }
+    }
     LaunchedEffect(viewModel) {
         if (viewModel.uiState.value.loadState is GoatBotLoadState.Idle) {
             viewModel.load()
@@ -171,34 +192,32 @@ private fun GoatBotChatScreenContent(
             botName = botName,
             viewModel = viewModel,
             loadAvatarImage = avatarLoader,
-            onDismiss = viewModel::closeHomeSheet,
+            onDismiss = {
+                pendingHomeNavigation = null
+                viewModel.closeHomeSheet()
+            },
             onEditBot = if (headerVis.showEditBot) {
-                {
-                    viewModel.closeHomeSheet()
-                    onEditBot?.invoke()
-                }
+                { navigateAfterClosingHomeSheet { onEditBot?.invoke() } }
             } else {
                 null
             },
-            onRoutineEdit = onRoutineEdit,
+            onRoutineEdit = onRoutineEdit?.let { act ->
+                { navigateAfterClosingHomeSheet(act) }
+            },
             onNewRoutine = if (canDraftRoutine) viewModel::requestNewRoutineDraft else null,
             onCustomize = onCustomize?.let { act ->
-                {
-                    viewModel.closeHomeSheet()
-                    act()
-                }
+                { navigateAfterClosingHomeSheet(act) }
             },
             onPairComputer = onPairComputer?.let { act ->
-                {
-                    viewModel.closeHomeSheet()
-                    act()
-                }
+                { navigateAfterClosingHomeSheet(act) }
+            },
+            onManageComputers = onManageComputers?.let { act ->
+                { navigateAfterClosingHomeSheet(act) }
             },
             canOpenThread = canOpenThread,
             onOpenThread = onOpenThread?.let { open ->
                 { envId, threadId ->
-                    viewModel.closeHomeSheet()
-                    open(envId, threadId)
+                    navigateAfterClosingHomeSheet { open(envId, threadId) }
                 }
             },
         )
@@ -214,43 +233,52 @@ private fun GoatBotChatScreenContent(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        GoatBotChatHeader(
-            botId = snapshot?.botId,
-            botName = botName,
-            isMember = snapshot?.isMember == true,
-            avatar = snapshot?.avatar.orEmpty(),
-            avatarColor = snapshot?.avatarColor,
-            avatarImageUrl = snapshot?.avatarImageUrl,
-            avatarCrop = snapshot?.avatarCrop,
-            loadAvatarImage = avatarLoader,
-            visibility = headerVis,
-            switchingChat = state.isSwitchingChat,
-            onBack = onBack,
-            onOpenHome = viewModel::openHomeSheet,
-            onNewChat = viewModel::openNewChat,
-            onReopenChat = viewModel::reopenClosedChat,
-            onOpenFind = viewModel::openFind,
-        )
-        if (state.findOpen) {
-            GoatBotFindBar(
-                query = state.findQuery,
-                matchCount = state.findMatchEntryIds.size,
-                selectedIndex = state.findSelectedIndex,
-                onQueryChange = viewModel::updateFindQuery,
-                onStep = viewModel::stepFind,
-                onClose = viewModel::closeFind,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .zIndex(1f)
+                .background(colors.screen)
+                .testTag("goat-bot-header-backdrop"),
+        ) {
+            GoatBotChatHeader(
+                botId = snapshot?.botId,
+                botName = botName,
+                isMember = snapshot?.isMember == true,
+                avatar = snapshot?.avatar.orEmpty(),
+                avatarColor = snapshot?.avatarColor,
+                avatarImageUrl = snapshot?.avatarImageUrl,
+                avatarCrop = snapshot?.avatarCrop,
+                loadAvatarImage = avatarLoader,
+                visibility = headerVis,
+                switchingChat = state.isSwitchingChat,
+                onBack = onBack,
+                onOpenHome = viewModel::openHomeSheet,
+                onNewChat = viewModel::openNewChat,
+                onReopenChat = viewModel::reopenClosedChat,
+                onOpenFind = viewModel::openFind,
             )
-        }
-        val chatTabs = snapshot?.chatTabs.orEmpty()
-        if (chatTabs.size > 1) {
-            GoatBotChatTabStrip(
-                tabs = chatTabs,
-                activeTabId = snapshot?.activeChatTabId,
-                switching = state.isSwitchingChat,
-                canClose = snapshot?.chatTabsSupported == true,
-                onSelect = viewModel::selectChatTab,
-                onCloseTab = viewModel::closeChatTab,
-            )
+            if (state.findOpen) {
+                GoatBotFindBar(
+                    query = state.findQuery,
+                    matchCount = state.findMatchEntryIds.size,
+                    selectedIndex = state.findSelectedIndex,
+                    onQueryChange = viewModel::updateFindQuery,
+                    onStep = viewModel::stepFind,
+                    onClose = viewModel::closeFind,
+                )
+            }
+            val chatTabs = snapshot?.chatTabs.orEmpty()
+            if (chatTabs.size > 1) {
+                GoatBotChatTabStrip(
+                    tabs = chatTabs,
+                    activeTabId = snapshot?.activeChatTabId,
+                    switching = state.isSwitchingChat,
+                    canClose = snapshot?.chatTabsSupported == true,
+                    onSelect = viewModel::selectChatTab,
+                    onCloseTab = viewModel::closeChatTab,
+                )
+            }
+            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (!transcript.hasAnyRows) {
@@ -295,6 +323,16 @@ private fun GoatBotChatScreenContent(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
+        GoatBotLiveStatusFooter(
+            state = state,
+            botName = botName,
+            canOpenThread = canOpenThread,
+            onOpenThread = onOpenThread,
+            onOpenWorkSheet = {
+                viewModel.selectHomeTab(GoatBotHomeTab.HOME)
+                viewModel.openHomeSheet()
+            },
+        )
         GoatBotComposerBar(
             state = state,
             botName = botName,

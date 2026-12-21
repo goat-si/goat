@@ -43,11 +43,11 @@ private fun CheckInForm(edits: RoutineEdits, state: RoutineEditState) {
     var time by remember { mutableStateOf("09:00") }
     var days by remember { mutableStateOf(setOf(1, 2, 3, 4, 5)) }
     if (!open) {
-        TextButton(onClick = { open = true }, enabled = !state.busy) { Text("Check in on me") }
+        TextButton(onClick = { open = true }, enabled = !state.busy) { Text(stringResource(R.string.bot_routine_check_in)) }
         return
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Check in on me", style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.bot_routine_check_in), style = MaterialTheme.typography.titleMedium)
         ScheduledTaskTimeRow(time, null, !state.busy) { time = it }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             val names = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")

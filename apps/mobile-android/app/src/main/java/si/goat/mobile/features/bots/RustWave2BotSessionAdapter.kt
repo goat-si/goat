@@ -8,6 +8,8 @@ import org.json.JSONObject
 import si.goat.mobile.core.ffi.Wave2DirectRichAndMediaUniFfi
 import si.goat.mobile.features.bots.chat.GoatBotChatTab
 import si.goat.mobile.features.bots.chat.GoatBotRoutine
+import si.goat.mobile.features.bots.chat.GoatBotRoutineFormat
+import si.goat.mobile.features.bots.chat.GoatBotRoutineRecentRun
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 
 data class FfiBotSessionEnvelope(val schemaVersion: Int, val payloadJson: String)
@@ -115,13 +117,43 @@ interface RustWave2BotSessionAdapter {
                         ?: parseIsoTimestamp(lastRun?.string("requestedAt")) ?: r.optLong("lastRunAtMillis", -1L).takeIf { it > 0L }
                     val lastFailed = status == "failed" || lastRun?.optBoolean("dispatchFailed", false) == true || r.optBoolean("lastFailed", false)
                     val lastError = r.string("lastRunError") ?: lastRun?.string("error") ?: r.string("lastError")
+                    val unconfirmed = GoatBotRoutineFormat.isUnconfirmedMessage(lastError?.lowercase(Locale.ROOT).orEmpty()) ||
+                        status in setOf("unconfirmed", "interrupted", "rolled_back", "unknown")
+                    val effectiveLabel = if (unconfirmed) "Unconfirmed" else lastLabel
+                    val recentRuns = decodeRecentRuns(r.optJSONArray("recentRuns"))
                     add(
                         GoatBotRoutine(
                             id = id, title = r.optString("title"), prompt = r.optString("prompt"),
                             enabled = r.optBoolean("enabled", true), schedule = decodeRoutineSchedule(r.optJSONObject("schedule")),
-                            nextRunAtMillis = nextMs, lastRunAtMillis = lastMs, lastRunLabel = lastLabel,
-                            lastFailed = lastFailed, lastError = lastError,
+                            nextRunAtMillis = nextMs, lastRunAtMillis = lastMs, lastRunLabel = effectiveLabel,
+                            lastFailed = lastFailed && !unconfirmed, lastError = lastError,
                             workTrigger = r.optBoolean("isWorkTrigger", false) || r.string("routineMode") == "work_trigger",
+                            recentRuns = recentRuns,
+                        ),
+                    )
+                }
+            }
+        }
+
+        private fun decodeRecentRuns(arr: JSONArray?): List<GoatBotRoutineRecentRun> {
+            if (arr == null || arr.length() == 0) return emptyList()
+            return buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val run = arr.optJSONObject(i) ?: continue
+                    val firingId = run.string("firingId") ?: run.string("id") ?: "run-$i"
+                    val status = run.string("status") ?: "unknown"
+                    add(
+                        GoatBotRoutineRecentRun(
+                            firingId = firingId,
+                            status = status,
+                            quiet = run.optBoolean("quiet", false),
+                            dispatchFailed = run.optBoolean("dispatchFailed", false),
+                            requestedAtMillis = parseIsoTimestamp(run.string("requestedAt"))
+                                ?: run.optLong("requestedAtMillis", -1L).takeIf { it > 0L },
+                            completedAtMillis = parseIsoTimestamp(run.string("completedAt"))
+                                ?: run.optLong("completedAtMillis", -1L).takeIf { it > 0L },
+                            origin = run.string("origin"),
+                            error = run.string("error"),
                         ),
                     )
                 }
@@ -280,6 +312,7 @@ private class LocalWave2BotSessionAdapter : RustWave2BotSessionAdapter {
                             r.string("lastRunAt")?.let { put("lastRunAt", it) }
                             lastMs?.let { put("lastRunAtMillis", it) }
                             if (lastRun != null) put("lastRun", lastRun)
+                            r.optJSONArray("recentRuns")?.let { put("recentRuns", it) }
                             label?.let { put("lastRunLabel", it) }
                             (r.string("lastRunError") ?: lastRun?.string("error") ?: r.string("lastError"))?.let { put("lastRunError", it) }
                         },

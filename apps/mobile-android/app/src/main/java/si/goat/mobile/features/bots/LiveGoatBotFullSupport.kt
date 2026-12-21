@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.bots.chat.GoatBotActiveWorkItem
 import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
@@ -481,6 +482,49 @@ internal object LiveGoatBotFullSupport {
                 )
             }
         }
+    }
+
+    fun buildActiveWork(
+        workTasks: List<GoatBotWorkTask>,
+        workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>,
+        botKey: String,
+        activeRawThreadId: String?,
+        effectiveEnvId: String?,
+    ): List<GoatBotActiveWorkItem> {
+        val byKey = LinkedHashMap<String, GoatBotActiveWorkItem>()
+        for (task in workTasks) {
+            if (task.section != GoatBotWorkSection.RUNNING) continue
+            val worker = task.ownThread ?: task.threads.firstOrNull()
+            val key = worker?.threadId?.takeIf { it.isNotBlank() } ?: task.taskId
+            byKey[key] = GoatBotActiveWorkItem(
+                taskId = task.taskId,
+                title = task.title,
+                worker = worker,
+            )
+        }
+        for (thread in workspaceThreads) {
+            if (!thread.isRunning || thread.isArchived) continue
+            val rawId = stripRawThreadId(thread.id)
+            if (rawId.isBlank() || rawId == activeRawThreadId) continue
+            val rawParent = thread.parentThreadId?.let(::stripRawThreadId)
+            val envMatches = effectiveEnvId == null || thread.environmentId.isBlank() || thread.environmentId == effectiveEnvId
+            val belongsToBot = (activeRawThreadId != null && rawParent == activeRawThreadId) ||
+                (thread.botId == botKey && envMatches)
+            if (!belongsToBot) continue
+            if (rawId !in byKey) {
+                val env = thread.environmentId.ifBlank { effectiveEnvId.orEmpty() }
+                byKey[rawId] = GoatBotActiveWorkItem(
+                    taskId = rawId,
+                    title = thread.title.ifBlank { "Background task" },
+                    worker = GoatBotWorkThreadRef(
+                        environmentId = env,
+                        threadId = rawId,
+                        title = thread.title.takeIf { it.isNotBlank() },
+                    ),
+                )
+            }
+        }
+        return byKey.values.toList()
     }
 
     fun parseWorkTasks(rawJson: String, environmentId: String? = null): List<GoatBotWorkTask> {

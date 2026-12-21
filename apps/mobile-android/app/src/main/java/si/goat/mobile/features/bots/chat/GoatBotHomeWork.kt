@@ -77,7 +77,7 @@ internal fun GoatBotHomeWorkSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "Work",
+            text = stringResource(R.string.bot_home_work_heading),
             style = MaterialTheme.typography.titleMedium,
             color = colors.foreground,
             modifier = Modifier.semantics { heading() },
@@ -175,7 +175,7 @@ internal fun GoatBotHomeWorkSection(
                         if (snapshot?.workErrorMessage == null) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "No recent tasks",
+                                    text = stringResource(R.string.bot_home_no_recent_tasks),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = colors.foreground,
@@ -209,7 +209,7 @@ internal fun GoatBotHomeWorkSection(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = if (state.showAllFinishedTasks) stringResource(R.string.bot_roster_show_less) else "Show more",
+                                    text = if (state.showAllFinishedTasks) stringResource(R.string.bot_roster_show_less) else stringResource(R.string.bot_home_show_more),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.foreground,
                                 )
@@ -233,7 +233,7 @@ private fun GoatBotFollowedThreadsBlock(
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "Followed threads",
+            text = stringResource(R.string.bot_home_followed_threads),
             style = MaterialTheme.typography.labelMedium,
             color = colors.foregroundMuted,
             modifier = Modifier.semantics { heading() },
@@ -334,7 +334,7 @@ private fun GoatBotTaskSearchBlock(
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (search.query.isEmpty()) {
                     Text(
-                        text = "Search tasks",
+                        text = stringResource(R.string.bot_home_search_tasks),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
@@ -35,8 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,14 +52,16 @@ import si.goat.mobile.features.threads.ComposerAttachment
 private val DeliveryCardRadius = 18.dp
 
 /**
- * Neutral collapsible card list for `<remote_reports>` frames (RN `RemoteReportCard.tsx` & iOS
- * Build 15 `ThreadRemoteReportsCardView`, `$dev-design` light/dark tokens).
+ * Neutral collapsible card list for `<remote_reports>` frames (RN `RemoteReportCard.tsx` 1:1):
+ * resolves real source thread title across machines, makes source title tappable to open the
+ * source thread directly, and keeps body/chevron toggling expand/collapse cleanly.
  */
 @Composable
 internal fun ThreadRemoteReportsCard(
     parsed: ThreadRemoteReportsMessage,
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     attachments: List<ComposerAttachment> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
@@ -72,6 +77,7 @@ internal fun ThreadRemoteReportsCard(
                 report = report,
                 onCopy = onCopy,
                 onOpenThreadLink = onOpenThreadLink,
+                resolveSource = resolveSource,
             )
         }
         if (parsed.outside.isNotBlank()) {
@@ -93,11 +99,22 @@ private fun ThreadSingleRemoteReportCard(
     report: ThreadRemoteReport,
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)?,
 ) {
     val colors = GoatTheme.colors
     var expanded by rememberSaveable(report.id) { mutableStateOf(false) }
 
+    val resolved = resolveSource?.invoke(report.threadId, report.machine)
+    val openTarget = resolved?.targetThreadId
+        ?: report.threadId?.takeIf { it.isNotBlank() && report.machine.isNullOrBlank() }
+    val openAction: (() -> Unit)? = if (openTarget != null && onOpenThreadLink != null) {
+        { onOpenThreadLink(openTarget) }
+    } else {
+        null
+    }
+
     val title = when {
+        !resolved?.title.isNullOrBlank() -> resolved!!.title!!
         !report.threadId.isNullOrBlank() -> ThreadRemoteReportsParser.shortThreadIdLabel(report.threadId)
         !report.machine.isNullOrBlank() -> report.machine
         else -> stringResource(R.string.thread_delivery_report)
@@ -118,6 +135,7 @@ private fun ThreadSingleRemoteReportCard(
         ThreadRemoteReportStatus.FAILED -> colors.danger
         ThreadRemoteReportStatus.UNKNOWN -> colors.foregroundMuted
     }
+    val openThreadA11y = stringResource(R.string.action_open_named, title)
 
     Surface(
         shape = RoundedCornerShape(DeliveryCardRadius),
@@ -130,30 +148,55 @@ private fun ThreadSingleRemoteReportCard(
             .animateContentSize(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .clickable(role = Role.Button) { expanded = !expanded }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = if (!expanded && report.preview.isNotBlank()) 2.dp else 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(statusColor),
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
+                    if (openAction != null) {
+                        Row(
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(statusColor),
-                        )
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(6.dp))
+                                .testTag("remote-report-open-${report.id}")
+                                .clickable(role = Role.Button, onClick = openAction)
+                                .semantics { contentDescription = openThreadA11y }
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = colors.foregroundMuted,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    } else {
                         Text(
                             text = title,
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -162,11 +205,20 @@ private fun ThreadSingleRemoteReportCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (!report.machine.isNullOrBlank() && report.machine != title) {
-                            DeliveryCapsuleTag(text = report.machine, color = colors.foregroundMuted)
-                        }
-                        DeliveryCapsuleTag(text = statusLabel, color = statusColor)
                     }
+                    if (!report.machine.isNullOrBlank() && report.machine != title) {
+                        DeliveryCapsuleTag(text = report.machine, color = colors.foregroundMuted)
+                    }
+                    DeliveryCapsuleTag(text = statusLabel, color = statusColor)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .testTag("remote-report-toggle-${report.id}")
+                        .clickable(role = Role.Button) { expanded = !expanded },
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                         contentDescription = null,
@@ -174,15 +226,20 @@ private fun ThreadSingleRemoteReportCard(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                if (!expanded && report.preview.isNotBlank()) {
-                    Text(
-                        text = report.preview,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.foregroundMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            }
+
+            if (!expanded && report.preview.isNotBlank()) {
+                Text(
+                    text = report.preview,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) { expanded = true }
+                        .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 10.dp),
+                )
             }
 
             if (expanded) {
@@ -200,12 +257,41 @@ private fun ThreadSingleRemoteReportCard(
                             inCardContainer = true,
                         )
                     }
-                    if (report.observedByGoat) {
-                        Text(
-                            text = stringResource(R.string.thread_remote_report_observed_by_goat),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foregroundMuted,
-                        )
+                    if (report.observedByGoat || openAction != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (report.observedByGoat) {
+                                Text(
+                                    text = stringResource(R.string.thread_remote_report_observed_by_goat),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.foregroundMuted,
+                                )
+                            }
+                            if (openAction != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(role = Role.Button, onClick = openAction)
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.thread_delivery_open_thread),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.focus,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = null,
+                                        tint = colors.focus,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -215,7 +301,9 @@ private fun ThreadSingleRemoteReportCard(
 
 /**
  * Neutral collapsible card for cross-thread, bot-routed, watchdog, runtime-note, and decision
- * delivery notices (RN `InternalSystemMessageRow.tsx` & iOS Build 15 `ThreadInternalDeliveryCardView`).
+ * delivery notices (RN `InternalSystemMessageRow.tsx`): resolves source thread title when available,
+ * lets the person tap the source title or expanded footer link to open the source thread, while
+ * tapping the preview body or chevron toggles expand/collapse.
  */
 @Composable
 internal fun ThreadInternalDeliveryCard(
@@ -225,25 +313,41 @@ internal fun ThreadInternalDeliveryCard(
     attachments: List<ComposerAttachment>,
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
+
+    val resolved = if (presentation.kind == ThreadInternalDeliveryKind.CROSS_THREAD) {
+        resolveSource?.invoke(presentation.senderThreadId, presentation.senderMachine)
+    } else null
+    val openTarget = resolved?.targetThreadId
+        ?: presentation.senderThreadId?.takeIf { it.isNotBlank() && presentation.senderMachine.isNullOrBlank() }
+    val openAction: (() -> Unit)? = if (openTarget != null && onOpenThreadLink != null) {
+        { onOpenThreadLink(openTarget) }
+    } else {
+        null
+    }
 
     val icon = when (presentation.kind) {
         ThreadInternalDeliveryKind.CROSS_THREAD -> Icons.Outlined.Forum
         ThreadInternalDeliveryKind.WATCHDOG -> Icons.Outlined.WarningAmber
         ThreadInternalDeliveryKind.RUNTIME_NOTE -> Icons.Outlined.Refresh
         ThreadInternalDeliveryKind.REMOTE_REPORTS,
+        ThreadInternalDeliveryKind.PR_WATCH,
+        ThreadInternalDeliveryKind.BOARD_WAKE,
         ThreadInternalDeliveryKind.DECISION,
         ThreadInternalDeliveryKind.SYSTEM_NOTICE,
         -> Icons.Outlined.Info
     }
+    val resolvedSenderDisplay = resolved?.title?.takeIf { it.isNotBlank() }
+        ?: presentation.senderLabel?.takeIf { it.isNotBlank() }
+        ?: presentation.senderThreadId?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
     val title = when (presentation.kind) {
         ThreadInternalDeliveryKind.CROSS_THREAD -> {
-            val sender = presentation.senderLabel?.takeIf { it.isNotBlank() }
-            if (sender != null) {
-                stringResource(R.string.thread_delivery_sent_by, sender)
+            if (resolvedSenderDisplay != null) {
+                stringResource(R.string.thread_delivery_sent_by, resolvedSenderDisplay)
             } else {
                 stringResource(R.string.thread_delivery_cross_thread)
             }
@@ -251,10 +355,13 @@ internal fun ThreadInternalDeliveryCard(
         ThreadInternalDeliveryKind.WATCHDOG -> stringResource(R.string.thread_delivery_watchdog)
         ThreadInternalDeliveryKind.RUNTIME_NOTE -> stringResource(R.string.thread_delivery_runtime_note)
         ThreadInternalDeliveryKind.REMOTE_REPORTS -> stringResource(R.string.thread_delivery_report)
+        ThreadInternalDeliveryKind.PR_WATCH -> stringResource(R.string.thread_pr_watch_status_other)
+        ThreadInternalDeliveryKind.BOARD_WAKE -> stringResource(R.string.thread_board_wake_title)
         ThreadInternalDeliveryKind.DECISION -> stringResource(R.string.thread_delivery_decision)
         ThreadInternalDeliveryKind.SYSTEM_NOTICE -> stringResource(R.string.thread_delivery_system)
     }
     val badge = presentation.watchdogCode?.replace('_', ' ')?.takeIf { it.isNotBlank() }
+    val openSourceA11y = stringResource(R.string.action_open_named, resolvedSenderDisplay ?: title)
 
     Surface(
         shape = RoundedCornerShape(DeliveryCardRadius),
@@ -268,50 +375,84 @@ internal fun ThreadInternalDeliveryCard(
             .animateContentSize(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .clickable(role = Role.Button) { expanded = !expanded }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = if (!expanded && presentation.summary.isNotBlank()) 2.dp else 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(15.dp),
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = colors.foregroundMuted,
-                            modifier = Modifier.size(15.dp),
-                        )
+                    if (openAction != null) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(6.dp))
+                                .testTag("delivery-open-$id")
+                                .clickable(role = Role.Button, onClick = openAction)
+                                .semantics { contentDescription = openSourceA11y }
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = colors.foregroundMuted,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    } else {
                         Text(
                             text = title,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.foregroundMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (badge != null) {
-                            DeliveryCapsuleTag(text = badge, color = colors.foregroundMuted)
-                        }
-                    }
-                    if (timestampLabel.isNotBlank()) {
-                        Text(
-                            text = timestampLabel,
-                            style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
-                            color = colors.foregroundMuted,
-                            maxLines = 1,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable(role = Role.Button) { expanded = !expanded },
                         )
                     }
+                    if (badge != null) {
+                        DeliveryCapsuleTag(text = badge, color = colors.foregroundMuted)
+                    }
+                }
+                if (timestampLabel.isNotBlank()) {
+                    Text(
+                        text = timestampLabel,
+                        style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
+                        color = colors.foregroundMuted,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .testTag("delivery-toggle-$id")
+                        .clickable(role = Role.Button) { expanded = !expanded },
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                         contentDescription = null,
@@ -319,15 +460,20 @@ internal fun ThreadInternalDeliveryCard(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                if (!expanded && presentation.summary.isNotBlank()) {
-                    Text(
-                        text = presentation.summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.foregroundMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            }
+
+            if (!expanded && presentation.summary.isNotBlank()) {
+                Text(
+                    text = presentation.summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) { expanded = true }
+                        .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 10.dp),
+                )
             }
 
             if (expanded) {
@@ -347,6 +493,28 @@ internal fun ThreadInternalDeliveryCard(
                     }
                     if (attachments.isNotEmpty()) {
                         ThreadAttachmentStrip(attachments)
+                    }
+                    if (openAction != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(role = Role.Button, onClick = openAction)
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.thread_delivery_open_thread),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.focus,
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = colors.focus,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
                     }
                 }
             }

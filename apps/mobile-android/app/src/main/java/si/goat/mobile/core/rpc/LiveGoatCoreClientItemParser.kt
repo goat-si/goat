@@ -73,6 +73,7 @@ internal object LiveGoatCoreClientItemParser {
                         body = text, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
                         isInternalDelivery = true,
                         deliverySenderLabel = senderThr.takeIf { it.isNotEmpty() }?.let(ThreadRemoteReportsParser::shortThreadIdLabel),
+                        deliverySenderThreadId = senderThr.takeIf { it.isNotEmpty() },
                     )
                 } else if (text.isBlank() && files.isEmpty()) {
                     null
@@ -625,6 +626,7 @@ internal object LiveGoatCoreClientItemParser {
             isInternalDelivery = nonHumanInput,
             deliverySenderLabel = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() }
                 ?.let(ThreadRemoteReportsParser::shortThreadIdLabel),
+            deliverySenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
         )
     }
 
