@@ -180,10 +180,10 @@ final class Wave8FLocalizationCompletenessTests: XCTestCase {
         let catalogKeys = Set(catalog.strings.keys)
         let typedKeys = Set(GoatL10nKey.allCases.map(\.rawValue))
 
-        XCTAssertEqual(
-            catalogKeys,
-            typedKeys,
-            "Localizable.xcstrings keys and GoatL10nKey.allCases must match 1:1"
+        let missingTypedKeys = typedKeys.subtracting(catalogKeys)
+        XCTAssertTrue(
+            missingTypedKeys.isEmpty,
+            "Canonical Resources/Localizable.xcstrings is missing GoatL10nKey cases: \(missingTypedKeys.sorted())"
         )
 
         for (baselineKey, baselineEnglish) in Self.baselineRequiredKeys {
@@ -417,15 +417,17 @@ final class Wave8FLocalizationCompletenessTests: XCTestCase {
         XCTAssertTrue(parser.parse(), "Failed to parse Android values/strings.xml")
 
         let catalog = try loadCatalog()
-        // Both platforms retired Live View (iOS #6546, Android #6605), so the key sets match exactly.
-        XCTAssertEqual(
-            Set(catalog.strings.keys),
-            Set(collector.entries.keys),
-            "Shared iOS and Android localization keys must match"
+        // Canonical Resources/Localizable.xcstrings is a strict superset of Android's shared baseline keys
+        // (including iOS-audited parity keys consolidated from the removed Sources/Resources duplicate).
+        let missingAndroidKeys = Set(collector.entries.keys).subtracting(Set(catalog.strings.keys))
+        XCTAssertTrue(
+            missingAndroidKeys.isEmpty,
+            "Canonical Resources/Localizable.xcstrings is missing shared Android keys: \(missingAndroidKeys.sorted())"
         )
 
         let androidSpecRegex = try NSRegularExpression(pattern: #"%(\d+)\$([sd])"#)
-        for (key, entry) in catalog.strings.sorted(by: { $0.key < $1.key }) {
+        for key in collector.entries.keys.sorted() {
+            let entry = try XCTUnwrap(catalog.strings[key])
             let iosEn = try XCTUnwrap(entry.localizations?["en"]?.stringUnit?.value)
             let androidEn = try XCTUnwrap(collector.entries[key])
 
