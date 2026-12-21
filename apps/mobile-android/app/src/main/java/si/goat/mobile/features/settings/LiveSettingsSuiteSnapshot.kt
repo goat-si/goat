@@ -15,6 +15,7 @@ import si.goat.mobile.features.inbox.DecisionHistoryParser
 import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.bot.SettingsModelChoice
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Parsers
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
 import si.goat.mobile.features.settings.notifications.SettingsKeyboardPrefs
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
@@ -107,6 +108,7 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
         followUp = choices[SettingsControlIds.FOLLOW_UP_BEHAVIOR]?.let(SettingsFollowUpBehavior.entries::getOrNull) ?: SettingsFollowUpBehavior.STEER,
         archived = buildArchivedThreads(ws),
         memory = cachedMemoryByEnv.values.flatten(),
+        memoryConfigByEnvironment = buildMemoryConfigs(ws),
         goatBot = buildGoatBotPrefs(ws, targetEnvId, hostSettings, toggles, hostToggles),
         channels = targetEnvId?.let { cachedChannelsByEnv[it] } ?: cachedChannelsByEnv.values.flatten(),
         connectors = targetEnvId?.let { cachedConnectorsByEnv[it] } ?: cachedConnectorsByEnv.values.flatten(),
@@ -198,25 +200,40 @@ internal suspend fun LiveSettingsSuiteService.refreshDecisionHistoryFromHosts(in
         limit = 100,
     )
     for (envId in scopedIds) {
-        val res = performScopedRpc(envId, DecisionHistoryParser.METHOD_DECISION_LIST, params)
-        if (res is si.goat.mobile.features.devtools.CoreValueResult.Success) {
-            val root = runCatching { JSONObject(res.value) }.getOrNull()
-            val payload = root?.optJSONObject("decisionList")
-                ?: root?.optJSONObject("decisions")
-                ?: root?.optJSONObject("value")
-                ?: root
-            val hasCanonicalItems = payload?.optJSONArray("items") != null || root?.optJSONArray("items") != null
-            if (hasCanonicalItems) {
-                cachedDecisionHistoryByEnv[envId] = DecisionHistoryParser.parseSettingsItems(
-                    rawJson = res.value,
-                    fallbackEnvironmentId = envId,
-                    hostLabelFallback = hostLabels[envId],
-                )
-                hydratedDecisionHistoryEnvs.add(envId)
+        val currentSocketId = runtime.resolveAttachedSocket(envId)?.socketId.orEmpty()
+        if (currentSocketId.isNotEmpty() && decisionListUnsupportedSocketByEnv[envId] == currentSocketId) {
+            continue
+        }
+        when (val res = performScopedRpc(envId, DecisionHistoryParser.METHOD_DECISION_LIST, params)) {
+            is si.goat.mobile.features.devtools.CoreValueResult.Success -> {
+                if (DecisionHistoryParser.hasCanonicalItemsArray(res.value)) {
+                    cachedDecisionHistoryByEnv[envId] = DecisionHistoryParser.parseSettingsItems(
+                        rawJson = res.value,
+                        fallbackEnvironmentId = envId,
+                        hostLabelFallback = hostLabels[envId],
+                    )
+                    hydratedDecisionHistoryEnvs.add(envId)
+                }
+            }
+            is si.goat.mobile.features.devtools.CoreValueResult.Failure -> {
+                if (currentSocketId.isNotEmpty() && DecisionHistoryParser.isUnsupportedDecisionListFailure(res)) {
+                    decisionListUnsupportedSocketByEnv[envId] = currentSocketId
+                }
             }
         }
     }
 }
+
+private fun LiveSettingsSuiteService.buildMemoryConfigs(
+    ws: WorkspaceSnapshot,
+): Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryV2Config> =
+    ws.hosts.associate { host ->
+        val hostSettings = runtime.frames.hostSettingsFor(host.id)
+        val status = runtime.frames.memoryStatusFor(host.id)
+        val parsed = SettingsMemoryV2Parsers.parseConfigFromHostSettings(hostSettings, status)
+        val confirmedPatch = confirmedMemoryConfigPatchFor(host.id, hostSettings)
+        host.id to if (confirmedPatch != null) parsed.applyPatch(confirmedPatch) else parsed
+    }
 
 private fun LiveSettingsSuiteService.syncDecisionsFromWorkspace(ws: WorkspaceSnapshot): List<SettingsDecisionItem> {
     val hostLabels = ws.hosts.associate { it.id to it.name }

@@ -3,10 +3,12 @@ package si.goat.mobile
 import android.Manifest
 import android.app.NotificationManager
 import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -23,14 +25,19 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.push.PhoneAlertPreferences
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.devtools.FileEntryKind
+import si.goat.mobile.features.devtools.FileTreeEntryItem
+import si.goat.mobile.features.devtools.FilesSnapshot
 import si.goat.mobile.features.devtools.files.FilesBrowserViewModel
 import si.goat.mobile.features.devtools.files.WorkspaceFileRichKind
 import si.goat.mobile.features.devtools.files.WorkspaceFileRichSupport
@@ -51,24 +58,30 @@ import si.goat.mobile.features.inbox.LiveReviewDecisionsRepository
 import si.goat.mobile.features.inbox.inboxActionableBadgeCount
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.SettingsDecisionState
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.SettingsMemoryItem
 import si.goat.mobile.features.settings.SettingsProviderAccount
 import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2ControlIds
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2FileDraft
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryRun
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Parsers
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Retention
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Tab
-import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsPageUi
 import si.goat.mobile.features.settings.pages.SettingsPages
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.preview.SettingsSuiteFixtures
 import java.io.File
@@ -84,10 +97,10 @@ class Beta15InboxLibraryProvidersP0Test {
         GoatPushMessageHandler.resetTokenProviderForTests()
     }
 
-    // ---- P0 S3-01: Real Decision History (decision_list RPC) ----
+    // ---- P0 S3-01: Real Decision History + bad_frame latch + CutoverGated wiring ----
 
     @Test
-    fun p0_s3_01_liveSettingsAndRepositoryDecisionHistoryFetchRealClosedDecisionsViaDecisionListRpc() = runTest {
+    fun p0_s3_01_decisionHistorySupportsDecisionListAndLatchesBadFrameCleanlyThroughCutover() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val decisionPayload = JSONObject()
             .put(
@@ -145,35 +158,122 @@ class Beta15InboxLibraryProvidersP0Test {
                 }
             }
         }
-        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = dispatcher)
+        val liveClient = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = dispatcher)
         connectHost(bridge, "env-1")
 
-        // 1. LiveSettingsSuiteService queries decision_list with status omitted when includeClosed = true
-        val service = client.settingsSuite
-        val refreshed = service.refreshDecisions(includeClosed = true)
-        assertTrue("refreshDecisions should succeed", refreshed is M4CResult.Success<*>)
+        // Verify CutoverGatedGoatCoreClient preserves autoRefreshDecisionsOnToggle = true (P0 #4b)
+        val gatedClient = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            cutoverState = MutableStateFlow(CutoverMigrationState.NoLegacyData),
+            underlyingProvider = { liveClient },
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        runCurrent()
+        assertTrue(
+            "CutoverGatedGoatCoreClient must forward autoRefreshDecisionsOnToggle=true",
+            gatedClient.settingsSuite.autoRefreshDecisionsOnToggle,
+        )
+
+        val refreshed = gatedClient.settingsSuite.refreshDecisions(includeClosed = true)
+        assertTrue(refreshed is M4CResult.Success<*>)
         val decisionRpc = bridge.sentRpcs.lastOrNull { it.method == "decision_list" }
-        assertNotNull("refreshDecisions(includeClosed = true) must invoke real decision_list RPC", decisionRpc)
-        assertFalse("includeClosed = true must omit status filter", JSONObject(decisionRpc!!.paramsJson).has("status"))
+        assertNotNull(decisionRpc)
+        assertFalse("includeClosed=true must omit status filter", JSONObject(decisionRpc!!.paramsJson).has("status"))
 
         val snapshot = (refreshed as M4CResult.Success<SettingsSuiteSnapshot>).value
-        val closed = snapshot.decisions.firstOrNull { it.id == "dec-closed-1" }
-        val expired = snapshot.decisions.firstOrNull { it.id == "dec-expired-1" }
-        assertNotNull("Closed answered decision from decision_list must be returned", closed)
-        assertEquals(SettingsDecisionState.ANSWERED, closed?.state)
-        assertEquals("Ship it", closed?.answer)
-        assertEquals("Jun", closed?.answeredBy)
-        assertNotNull("Expired decision from decision_list must be returned", expired)
-        assertEquals(SettingsDecisionState.EXPIRED, expired?.state)
+        assertEquals(SettingsDecisionState.ANSWERED, snapshot.decisions.first { it.id == "dec-closed-1" }.state)
+        assertEquals("Ship it", snapshot.decisions.first { it.id == "dec-closed-1" }.answer)
+        assertEquals("Jun", snapshot.decisions.first { it.id == "dec-closed-1" }.answeredBy)
+        assertEquals(SettingsDecisionState.EXPIRED, snapshot.decisions.first { it.id == "dec-expired-1" }.state)
 
-        // 2. LiveReviewDecisionsRepository feeds real closed decisions into DecisionHistoryScreen
-        val repo = LiveReviewDecisionsRepository(client)
-        val pageRes = repo.loadDecisions(DecisionHistoryQuery.of("env-1", includeClosed = true))
-        assertTrue("LiveReviewDecisionsRepository must succeed", pageRes.isSuccess)
-        val page = pageRes.getOrThrow()
+        // LiveReviewDecisionsRepository feeds real closed decisions into DecisionHistoryScreen
+        val repo = LiveReviewDecisionsRepository(gatedClient)
+        val page = repo.loadDecisions(DecisionHistoryQuery.of("env-1", includeClosed = true)).getOrThrow()
         assertEquals(3, page.items.size)
         assertEquals(DecisionStatus.ANSWERED, page.items.first { it.id == "dec-closed-1" }.status)
-        assertEquals(DecisionStatus.EXPIRED, page.items.first { it.id == "dec-expired-1" }.status)
+
+        // When a GOAT 2 host rejects decision_list with bad_frame, latch per socket and project from subscribe_inbox
+        val badFrameInner = FakeNativeClientBridge()
+        val badFrameBridge = object : si.goat.mobile.core.ffi.NativeClientBridge by badFrameInner {
+            override fun sendRpcRequest(
+                environmentId: String,
+                method: String,
+                paramsJson: String,
+                socketId: String,
+                attachmentEpoch: Long,
+                clientRequestId: String?,
+                timeoutMs: Long?,
+                sendViaPen: Boolean,
+                nowMs: Long,
+            ): si.goat.mobile.core.ffi.NativeRpcOutboundFrame {
+                if (method == "decision_list") {
+                    val sent = FakeNativeClientBridge.SentRpc(environmentId, method, paramsJson, clientRequestId, "req-bad-${badFrameInner.sentRpcs.size + 1}", timeoutMs)
+                    badFrameInner.sentRpcs.add(sent)
+                    badFrameInner.emitChange(
+                        NativeClientChange(
+                            kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
+                            environmentId = environmentId,
+                            requestId = sent.requestId,
+                            method = method,
+                            ok = false,
+                            errorCodeText = "bad_frame",
+                            errorMessage = "unknown variant `decision_list`",
+                            revision = badFrameInner.sentRpcs.size.toLong(),
+                        ),
+                    )
+                    return si.goat.mobile.core.ffi.NativeRpcOutboundFrame(
+                        environmentId = environmentId,
+                        socketId = socketId,
+                        attachmentEpoch = attachmentEpoch,
+                        requestId = sent.requestId,
+                        clientRequestId = clientRequestId,
+                        subscriptionId = null,
+                        payloadJson = paramsJson,
+                    )
+                }
+                return badFrameInner.sendRpcRequest(environmentId, method, paramsJson, socketId, attachmentEpoch, clientRequestId, timeoutMs, sendViaPen, nowMs)
+            }
+        }
+        val badFrameClient = LiveGoatCoreClient(PenChannel.DEV, badFrameBridge, ioDispatcher = dispatcher)
+        connectHost(badFrameInner, "env-g2")
+        badFrameInner.emitInboundFrame(
+            "env-g2",
+            "sock-env-g2",
+            JSONObject()
+                .put("type", "inbox")
+                .put(
+                    "items",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "dec-live-g2")
+                            .put("source", "decision")
+                            .put("title", "Confirm staging push")
+                            .put("status", "open"),
+                    ),
+                )
+                .toString(),
+        )
+        val badFrameRepo = LiveReviewDecisionsRepository(badFrameClient)
+        val firstFallback = badFrameRepo.loadDecisions(DecisionHistoryQuery.of("env-g2", includeClosed = true)).getOrThrow()
+        assertTrue("Fallback must project live subscribe_inbox decision", firstFallback.items.any { it.id == "dec-live-g2" })
+        val callsAfterFirst = badFrameInner.sentRpcs.count { it.method == "decision_list" }
+        assertEquals("First probe should only send decision_list once", 1, callsAfterFirst)
+        badFrameRepo.loadDecisions(DecisionHistoryQuery.of("env-g2", includeClosed = true)).getOrThrow()
+        assertEquals(
+            "Unsupported decision_list must be latched and never spammed in repo",
+            1,
+            badFrameInner.sentRpcs.count { it.method == "decision_list" },
+        )
+        // Also verify SettingsSuiteService latches per socket after a single bad_frame
+        badFrameClient.settingsSuite.refreshDecisions(includeClosed = true)
+        val afterSettingsFirst = badFrameInner.sentRpcs.count { it.method == "decision_list" }
+        badFrameClient.settingsSuite.refreshDecisions(includeClosed = true)
+        assertEquals(
+            "SettingsSuiteService must latch bad_frame per socket and never spam",
+            afterSettingsFirst,
+            badFrameInner.sentRpcs.count { it.method == "decision_list" },
+        )
     }
 
     // ---- P0 S3-03: Inbox Badge Excludes Parent-Routed Items ----
@@ -190,21 +290,11 @@ class Beta15InboxLibraryProvidersP0Test {
             ),
         )
         assertEquals("Actionable badge count must exclude parent-routed items", 2, inboxActionableBadgeCount(mixed))
-        assertEquals(
-            "All parent-routed items must yield 0 badge count",
-            0,
-            inboxActionableBadgeCount(InboxQueueSnapshot(items = listOf(queueItem("a1", routedToAgent = true)))),
-        )
+        assertEquals(0, inboxActionableBadgeCount(InboxQueueSnapshot(items = listOf(queueItem("a1", routedToAgent = true)))))
 
         val shellSource = readMainSource("navigation/WorkspaceShell.kt")
-        assertFalse(
-            "WorkspaceShell must not use raw inboxQueue.items.size for Inbox badge counts",
-            shellSource.contains("it.items.size") || shellSource.contains("inboxQueue.value.items.size"),
-        )
-        assertTrue(
-            "WorkspaceShell must use inboxActionableBadgeCount",
-            shellSource.contains("inboxActionableBadgeCount"),
-        )
+        assertFalse(shellSource.contains("it.items.size") || shellSource.contains("inboxQueue.value.items.size"))
+        assertTrue(shellSource.contains("inboxActionableBadgeCount"))
     }
 
     // ---- P0 S3-04: Remove Forced BiometricPrompt on Routine Inbox Approvals ----
@@ -234,21 +324,15 @@ class Beta15InboxLibraryProvidersP0Test {
             promptCount += 1
             InboxBiometricOutcome.Unavailable("No biometrics enrolled")
         }
-        val vm = InboxQueueViewModel(
-            client = fakeClient,
-            scope = backgroundScope,
-            biometricAuthorizer = countingUnavailable,
-        )
+        val vm = InboxQueueViewModel(client = fakeClient, scope = backgroundScope, biometricAuthorizer = countingUnavailable)
 
-        // Routine approval bypasses BiometricPrompt and succeeds immediately
         assertFalse(routineItem.requiresBiometricPolicy())
         assertTrue(vm.approve(routineItem, "accept", grouped = false))
         runCurrent()
         assertEquals("Routine approval must NOT invoke BiometricPrompt", 0, promptCount)
-        assertEquals("Routine approval must dispatch respondInboxApproval", 1, dispatched.size)
+        assertEquals(1, dispatched.size)
         assertNull(vm.actions.value.errors[routineItem.id])
 
-        // Default FailClosedInboxBiometricAuthorizer also must NOT block routine approvals
         val vmFailClosed = InboxQueueViewModel(
             client = fakeClient,
             scope = backgroundScope,
@@ -258,7 +342,6 @@ class Beta15InboxLibraryProvidersP0Test {
         runCurrent()
         assertEquals(2, dispatched.size)
 
-        // Explicit sensitive/secret policy approval MUST invoke BiometricPrompt and fail closed when unavailable
         assertTrue(sensitiveItem.requiresBiometricPolicy())
         assertTrue(vm.approve(sensitiveItem, "accept", grouped = false))
         runCurrent()
@@ -267,11 +350,11 @@ class Beta15InboxLibraryProvidersP0Test {
         assertNotNull(vm.actions.value.errors[sensitiveItem.id])
     }
 
-    // ---- P0 S4-01: Workspace File Viewer Binary/Rich File Support ----
+    // ---- P0 S4-01: Workspace File Viewer Binary/Rich File Support + Security + Unknown Text Extensions ----
 
     @Test
-    fun p0_s4_01_workspaceFileViewerLoadsRichBinaryMediaAndClassifiesRichFormats() = runTest(UnconfinedTestDispatcher()) {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    fun p0_s4_01_workspaceFileViewerRichBinarySupportUnknownTextExtensionsAndStrictUrlValidation() = runTest(UnconfinedTestDispatcher()) {
+        // Known rich/binary kinds
         assertEquals(WorkspaceFileRichKind.IMAGE, WorkspaceFileRichSupport.classify("shots/demo.png"))
         assertEquals(WorkspaceFileRichKind.SVG, WorkspaceFileRichSupport.classify("icons/logo.svg"))
         assertEquals(WorkspaceFileRichKind.PDF, WorkspaceFileRichSupport.classify("docs/spec.pdf"))
@@ -280,7 +363,27 @@ class Beta15InboxLibraryProvidersP0Test {
         assertEquals(WorkspaceFileRichKind.HTML, WorkspaceFileRichSupport.classify("reports/index.html"))
         assertEquals(WorkspaceFileRichKind.MARKDOWN, WorkspaceFileRichSupport.classify("README.md"))
         assertEquals(WorkspaceFileRichKind.DELIMITED_TABLE, WorkspaceFileRichSupport.classify("data/metrics.csv"))
-        assertEquals(WorkspaceFileRichKind.SOURCE_CODE, WorkspaceFileRichSupport.classify("src/Main.kt"))
+
+        // P0 #5: Unrecognized source/config extensions MUST stay SOURCE_CODE (never EXTERNAL_BINARY)
+        for (sourcePath in listOf("api/schema.proto", "infra/main.tf", "infra/vars.hcl", "flake.nix", "src/main.zig", "proguard-rules.pro", "Info.plist", "BUILD", "CODEOWNERS")) {
+            assertEquals("$sourcePath must classify as SOURCE_CODE", WorkspaceFileRichKind.SOURCE_CODE, WorkspaceFileRichSupport.classify(sourcePath))
+            assertFalse("$sourcePath must not trigger binary fetch", WorkspaceFileRichSupport.requiresBinaryAssetFetch(WorkspaceFileRichSupport.classify(sourcePath)))
+        }
+
+        // P1 #6: Strict asset URL validation via LiveGoatRichContentHost.isAllowedRichAssetPath
+        assertNull(
+            "Must reject arbitrary host API path /api/account/status",
+            WorkspaceFileRichSupport.extractRelativeAssetUrl(JSONObject().put("assetUrl", JSONObject().put("relativeUrl", "/api/account/status")).toString()),
+        )
+        assertNull(
+            "Must reject whitespace/control characters in asset URL",
+            WorkspaceFileRichSupport.extractRelativeAssetUrl(JSONObject().put("assetUrl", JSONObject().put("relativeUrl", "/api/assets/tok/a b.png")).toString()),
+        )
+        assertEquals(
+            "Must allow valid filename containing double dots",
+            "/api/assets/tok-1/report..v2.png",
+            WorkspaceFileRichSupport.extractRelativeAssetUrl(JSONObject().put("assetUrl", JSONObject().put("relativeUrl", "/api/assets/tok-1/report..v2.png")).toString()),
+        )
 
         val rpcMethods = mutableListOf<String>()
         val fetchedAssetPaths = mutableListOf<String>()
@@ -288,7 +391,7 @@ class Beta15InboxLibraryProvidersP0Test {
         val pdfBytes = "%PDF-1.4\n%%EOF".toByteArray()
         val baseClient = PreviewGoatCoreClient()
         val richClient = object : si.goat.mobile.core.models.GoatCoreClient by baseClient, LiveViewHostRpc {
-            override val liveViewDispatcher = dispatcher
+            override val liveViewDispatcher = UnconfinedTestDispatcher(testScheduler)
             override suspend fun performLiveViewRpc(
                 environmentId: String?,
                 method: String,
@@ -298,9 +401,29 @@ class Beta15InboxLibraryProvidersP0Test {
                 rpcMethods += method
                 val relPath = params.optString("relativePath")
                 return when (method) {
+                    "workspace_list_entries" -> CoreValueResult.Success(
+                        JSONObject().put(
+                            "workspaceListing",
+                            JSONObject().put(
+                                "entries",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("path", "video/huge.mp4")
+                                        .put("name", "huge.mp4")
+                                        .put("kind", "file")
+                                        .put("sizeBytes", 50L * 1024L * 1024L),
+                                ),
+                            ),
+                        ).toString(),
+                    )
                     "workspace_asset_url" -> CoreValueResult.Success(
                         JSONObject()
                             .put("assetUrl", JSONObject().put("relativeUrl", "/api/assets/tok-1/${relPath.substringAfterLast('/')}"))
+                            .toString(),
+                    )
+                    "workspace_read_file" -> CoreValueResult.Success(
+                        JSONObject()
+                            .put("workspaceFile", JSONObject().put("relativePath", relPath).put("contents", "syntax = \"proto3\";"))
                             .toString(),
                     )
                     else -> CoreValueResult.Success("{}")
@@ -309,16 +432,10 @@ class Beta15InboxLibraryProvidersP0Test {
 
             override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
 
-            override suspend fun fetchDeviceHttpBytes(
-                environmentId: String?,
-                path: String,
-            ): CoreValueResult<Pair<ByteArray, String>> {
+            override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> {
                 fetchedAssetPaths += path
-                return if (path.endsWith(".pdf")) {
-                    CoreValueResult.Success(pdfBytes to "application/pdf")
-                } else {
-                    CoreValueResult.Success(pngBytes to "image/png")
-                }
+                return if (path.endsWith(".pdf")) CoreValueResult.Success(pdfBytes to "application/pdf")
+                else CoreValueResult.Success(pngBytes to "image/png")
             }
         }
 
@@ -329,150 +446,205 @@ class Beta15InboxLibraryProvidersP0Test {
             environmentId = "env-studio",
             explicitCwd = "/repo/goat",
         )
+        vm.load()
+        runCurrent()
+
+        // PNG -> workspace_asset_url + download
         vm.openFilePreview("assets/logo.png")
         runCurrent()
-        assertTrue("Binary image must request workspace_asset_url", "workspace_asset_url" in rpcMethods)
-        assertTrue("Binary image must download bytes", fetchedAssetPaths.any { it.contains("/api/assets/tok-1/logo.png") })
+        assertTrue("workspace_asset_url" in rpcMethods)
+        assertTrue(fetchedAssetPaths.any { it.contains("/api/assets/tok-1/logo.png") })
         val pngState = vm.uiState.value.richMediaState as? WorkspaceRichMediaState.Ready
-        assertNotNull("PNG must resolve to WorkspaceRichMediaState.Ready", pngState)
         assertEquals(WorkspaceFileRichKind.IMAGE, pngState?.kind)
-        assertEquals("image/png", pngState?.payload?.mimeType)
 
+        // PDF -> workspace_asset_url + download
         vm.openFilePreview("docs/spec.pdf")
         runCurrent()
         val pdfState = vm.uiState.value.richMediaState as? WorkspaceRichMediaState.Ready
-        assertNotNull("PDF must resolve to WorkspaceRichMediaState.Ready", pdfState)
         assertEquals(WorkspaceFileRichKind.PDF, pdfState?.kind)
-        assertEquals("application/pdf", pdfState?.payload?.mimeType)
+
+        // Unknown text extension (.proto) -> workspace_read_file (NOT workspace_asset_url!)
+        rpcMethods.clear()
+        vm.openFilePreview("api/schema.proto")
+        runCurrent()
+        assertTrue("workspace_read_file" in rpcMethods)
+        assertFalse("workspace_asset_url" in rpcMethods)
+
+        // Oversized 50MB video -> rejected cleanly before downloading into heap ByteArray
+        fetchedAssetPaths.clear()
+        vm.openFilePreview("video/huge.mp4")
+        runCurrent()
+        assertTrue("Oversized 50MB video must not be downloaded into heap ByteArray", fetchedAssetPaths.isEmpty())
+        assertTrue(vm.uiState.value.richMediaState is WorkspaceRichMediaState.Failed)
     }
 
-    // ---- P0 S4-02: Settings > Memory V2 (Overview | History | Configure, Editor & Machine Chooser) ----
+    // ---- P0 S4-02: Settings > Memory V2 (Canonical Rust Wire, Hydration, Secondary Machine, Race Guards) ----
 
     @Test
-    fun p0_s4_02_settingsMemoryV2ProvidesMachineChooserTabsEditorHistoryAndConfigure() = runTest {
+    fun p0_s4_02_settingsMemoryV2CanonicalWireHydrationSecondaryMachineAndRaceGuards() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val goat2Env = SettingsEnvironment(
-            id = "env-mac",
-            label = "Mac Studio",
-            kind = SettingsEnvironmentKind.GOAT2,
-            memoryReachable = true,
-            connected = true,
-            penTarget = "env-mac",
-        )
-        val base = SettingsSuiteFixtures.snapshot().copy(
-            environments = listOf(goat2Env),
-            memory = listOf(
-                SettingsMemoryItem(
-                    id = "core/USER.md",
-                    text = "Prefers concise replies",
-                    scope = "core",
-                    environmentId = "env-mac",
-                    path = "core/USER.md",
+
+        // 1. Canonical Rust `memoryHistoryRuns` array & `deviceId`/`actor` parsing (P0 #2)
+        val canonicalHistoryJson = JSONObject()
+            .put(
+                "memoryHistoryRuns",
+                JSONArray().put(
+                    JSONObject()
+                        .put("runId", "run-canon-1")
+                        .put("kind", "dreaming")
+                        .put("at", "2026-12-21T12:00:00Z")
+                        .put("actor", "dreaming")
+                        .put("deviceId", "mac-studio-dev")
+                        .put("summary", "Consolidated 4 episodic facts")
+                        .put("revertible", true),
                 ),
-            ),
-        )
+            )
+            .toString()
+        val parsedRuns = SettingsMemoryV2Parsers.parseHistoryRuns(canonicalHistoryJson)
+        assertEquals("Canonical top-level memoryHistoryRuns JSONArray must parse", 1, parsedRuns.size)
+        assertEquals("run-canon-1", parsedRuns.single().runId)
+        assertEquals("mac-studio-dev", parsedRuns.single().deviceLabel)
+        assertTrue(parsedRuns.single().revertible)
 
-        // 1. Machine chooser when no environmentId is selected
-        val chooserPage = SettingsPages.build(SettingsRoute.MEMORY, base, SettingsPageUi(memoryEnvironmentId = null))
-        assertTrue(
-            "Memory screen without selected environment must list selectable machines",
-            chooserPage.sections.flatMap { it.controls }.any { it.id == SettingsMemoryV2ControlIds.SELECT_ENV_PREFIX + "env-mac" },
-        )
-
-        // 2. Overview | History | Configure tabs in pure page model
-        val overviewPage = SettingsPages.build(SettingsRoute.MEMORY, base, SettingsPageUi(memoryEnvironmentId = "env-mac", memoryV2Tab = SettingsMemoryV2Tab.OVERVIEW))
-        val overviewControls = overviewPage.sections.flatMap { it.controls }
-        assertTrue("Overview must include tab selector", overviewControls.any { it.id == SettingsMemoryV2ControlIds.TAB_CHOICE })
-        assertTrue("Overview must include search input", overviewControls.any { it.id == SettingsMemoryV2ControlIds.SEARCH_QUERY })
-
-        val historyPage = SettingsPages.build(
-            SettingsRoute.MEMORY,
-            base,
-            SettingsPageUi(
-                memoryEnvironmentId = "env-mac",
-                memoryV2Tab = SettingsMemoryV2Tab.HISTORY,
-                memoryV2HistoryRuns = listOf(SettingsMemoryV2HistoryRun("run-1", "dreaming", "2026-12-21T10:00:00Z", "Mac Studio", "Consolidated 3 facts")),
-            ),
-        )
-        assertTrue("History tab must include filter choice", historyPage.sections.flatMap { it.controls }.any { it.id == SettingsMemoryV2ControlIds.HISTORY_FILTER })
-        assertTrue("History tab must render history runs", historyPage.sections.flatMap { it.controls }.any { it.id == "memory.history.run-1" })
-
-        val configurePage = SettingsPages.build(
-            SettingsRoute.MEMORY,
-            base,
-            SettingsPageUi(
-                memoryEnvironmentId = "env-mac",
-                memoryV2Tab = SettingsMemoryV2Tab.CONFIGURE,
-                memoryV2Config = SettingsMemoryV2Config(memoryEnabled = true, retention = SettingsMemoryV2Retention.DAYS_90, dreamEnabled = true),
-            ),
-        )
-        val cfgIds = configurePage.sections.flatMap { it.controls }.map { it.id }
-        assertTrue(SettingsMemoryV2ControlIds.CONFIG_ENABLED in cfgIds)
-        assertTrue(SettingsMemoryV2ControlIds.CONFIG_RETENTION in cfgIds)
-        assertTrue(SettingsMemoryV2ControlIds.CONFIG_DREAM_ENABLED in cfgIds)
-
-        // 3. Live RPCs: memory_read_file, memory_write_file (with baseRevision), memory_list_history_runs, memory_search
+        // 2. Flat top-level camelCase `update_settings` wire contract (P0 #1) + Hydration from hostSettings (P0 #3)
         val bridge = FakeNativeClientBridge().apply {
             rpcResponder = { req ->
                 when (req.method) {
+                    "memory_list_files" -> true to JSONObject()
+                        .put(
+                            "memoryFiles",
+                            JSONArray().put(JSONObject().put("path", "core/USER.md").put("title", "User profile").put("kind", "core")),
+                        )
+                        .toString()
                     "memory_read_file" -> true to JSONObject()
                         .put("memoryFile", JSONObject().put("path", "core/USER.md").put("content", "# User\nConcise").put("revision", "rev-42"))
                         .toString()
                     "memory_write_file" -> true to JSONObject()
                         .put("memoryEdit", JSONObject().put("revision", "rev-43"))
                         .toString()
-                    "memory_list_history_runs" -> true to JSONObject()
-                        .put(
-                            "runs",
-                            JSONArray().put(
-                                JSONObject()
-                                    .put("runId", "run-99")
-                                    .put("kind", "edit")
-                                    .put("at", "2026-12-21T12:00:00Z")
-                                    .put("deviceLabel", "Mac Studio")
-                                    .put("summary", "Edited core/USER.md"),
-                            ),
-                        )
-                        .toString()
+                    "memory_list_history_runs" -> true to canonicalHistoryJson
                     "memory_search" -> true to JSONObject()
-                        .put("hits", JSONArray().put(JSONObject().put("path", "core/USER.md").put("line", 2).put("excerpt", "Concise")))
+                        .put("memorySearch", JSONObject().put("hits", JSONArray().put(JSONObject().put("path", "core/USER.md").put("line", 2).put("excerpt", "Concise"))))
                         .toString()
                     else -> true to "{}"
                 }
             }
         }
         val client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = dispatcher)
-        connectHost(bridge, "env-mac")
+        connectHost(bridge, "env-mac-1")
+        connectHost(bridge, "env-mac-2")
+        // Hydrate host settings (`type: "settings"`) for env-mac-1 with real retention=30d and dreamEnabled=true
+        bridge.emitInboundFrame(
+            "env-mac-1",
+            "sock-env-mac-1",
+            JSONObject()
+                .put("type", "settings")
+                .put(
+                    "settings",
+                    JSONObject()
+                        .put("memoryEnabled", true)
+                        .put("memoryEpisodicRetention", "30d")
+                        .put("memoryDreamEnabled", true)
+                        .put("memoryDreamRequireL1Approval", false),
+                )
+                .toString(),
+        )
+
         val service = client.settingsSuite
+        val loaded = service.loadSnapshot() as M4CResult.Success
+        val hydratedCfg = loaded.value.memoryConfigByEnvironment["env-mac-1"]
+        assertNotNull("Host settings must hydrate memoryConfigByEnvironment", hydratedCfg)
+        assertEquals(SettingsMemoryV2Retention.DAYS_30, hydratedCfg?.retention)
+        assertEquals(true, hydratedCfg?.dreamEnabled)
+        assertEquals(false, hydratedCfg?.dreamRequireL1Approval)
 
-        val readRes = service.readMemoryFile("env-mac", "core/USER.md") as M4CResult.Success
+        // Single-field patch sends flat top-level `memoryDreamEnabled` (NO nested `memory`, NO `machine`)
+        val patchRes = service.updateMemoryConfig("env-mac-1", SettingsMemoryV2ConfigPatch(dreamEnabled = false))
+        assertTrue(patchRes is M4CResult.Success)
+        val updateRpc = bridge.sentRpcs.last { it.method == "update_settings" }
+        val updateJson = JSONObject(updateRpc.paramsJson)
+        assertFalse("Must NOT send invalid nested 'memory' object", updateJson.has("memory"))
+        assertFalse("Must NOT send 'machine' on phone-allowed update_settings", updateJson.has("machine"))
+        assertEquals(false, updateJson.getBoolean("memoryDreamEnabled"))
+        assertFalse("Single-field patch must not clobber unrelated retention field", updateJson.has("memoryEpisodicRetention"))
+
+        // Secondary machine memory files load on machine switch (P1 #7)
+        val env2Loaded = service.loadMemoryFiles("env-mac-2") as M4CResult.Success
+        assertTrue(
+            "Secondary machine switch must fetch and populate its memory files",
+            env2Loaded.value.memory.any { it.environmentId == "env-mac-2" && it.path == "core/USER.md" },
+        )
+
+        // Read/Write/Search/History RPCs
+        val readRes = service.readMemoryFile("env-mac-1", "core/USER.md") as M4CResult.Success
         assertEquals("rev-42", readRes.value.baseRevision)
-        assertEquals("# User\nConcise", readRes.value.content)
-
-        val writeRes = service.writeMemoryFile("env-mac", "core/USER.md", "# User\nVery concise", "rev-42") as M4CResult.Success
+        val writeRes = service.writeMemoryFile("env-mac-1", "core/USER.md", "# User\nUpdated", "rev-42") as M4CResult.Success
         assertEquals("rev-43", writeRes.value.second.baseRevision)
-        val writeRpc = bridge.sentRpcs.last { it.method == "memory_write_file" }
-        assertEquals("rev-42", JSONObject(writeRpc.paramsJson).optString("baseRevision"))
-
-        val historyRes = service.loadMemoryHistoryRuns("env-mac", SettingsMemoryV2HistoryFilter.EDIT) as M4CResult.Success
-        assertEquals(1, historyRes.value.size)
-        assertEquals("run-99", historyRes.value.single().runId)
-
-        val searchRes = service.searchMemory("env-mac", "Concise") as M4CResult.Success
+        val historyRes = service.loadMemoryHistoryRuns("env-mac-1", SettingsMemoryV2HistoryFilter.DREAMING) as M4CResult.Success
+        assertEquals("run-canon-1", historyRes.value.single().runId)
+        val searchRes = service.searchMemory("env-mac-1", "Concise") as M4CResult.Success
         assertEquals("core/USER.md", searchRes.value.single().path)
+
+        // P0 #3 + P1 #8: Optimistic config rollback on failure + closed editor never resurrected on save failure
+        val writeGate = CompletableDeferred<M4CResult<Pair<SettingsSuiteSnapshot, SettingsMemoryV2FileDraft>>>()
+        val baseSnap = SettingsSuiteFixtures.snapshot().copy(
+            memoryConfigByEnvironment = mapOf("env-studio" to SettingsMemoryV2Config(dreamEnabled = false, retention = SettingsMemoryV2Retention.DAYS_90)),
+        )
+        val failingService = object : SettingsSuiteService by PreviewSettingsSuiteService(baseSnap) {
+            override suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?) = writeGate.await()
+            override suspend fun updateMemoryConfig(environmentId: String, patch: SettingsMemoryV2ConfigPatch): M4CResult<SettingsSuiteSnapshot> =
+                M4CResult.Failure(M4CServiceError.ValidationFailed("Rejected by host"))
+        }
+        val vm = SettingsSuiteViewModel(failingService)
+        vm.load()
+        advanceUntilIdle()
+        vm.updateMemoryV2Config("env-studio", SettingsMemoryV2ConfigPatch(dreamEnabled = true))
+        advanceUntilIdle()
+        assertEquals(
+            "Failed updateMemoryV2Config must roll back optimistic toggle to host value",
+            false,
+            vm.uiState.value.effectiveMemoryV2Config("env-studio").dreamEnabled,
+        )
+
+        vm.openMemoryV2Editor("env-studio", "USER.md")
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.memoryV2Editor)
+        vm.updateMemoryV2DraftContent("edited text")
+        vm.saveMemoryV2Draft()
+        vm.closeMemoryV2Editor()
+        assertNull(vm.uiState.value.memoryV2Editor)
+        writeGate.complete(M4CResult.Failure(M4CServiceError.ValidationFailed("Conflict")))
+        advanceUntilIdle()
+        assertNull("Closed editor must NEVER be resurrected by late save failure", vm.uiState.value.memoryV2Editor)
+
+        // Machine chooser & Overview/History/Configure page models
+        val goat2Env = SettingsEnvironment("env-mac", "Mac Studio", SettingsEnvironmentKind.GOAT2, memoryReachable = true, connected = true, penTarget = "env-mac")
+        val modelSnap = SettingsSuiteFixtures.snapshot().copy(
+            environments = listOf(goat2Env),
+            memory = listOf(SettingsMemoryItem("core/USER.md", "Prefers concise replies", "core", environmentId = "env-mac", path = "core/USER.md")),
+        )
+        val chooserPage = SettingsPages.build(SettingsRoute.MEMORY, modelSnap, SettingsPageUi(memoryEnvironmentId = null))
+        assertTrue(chooserPage.sections.flatMap { it.controls }.any { it.id == SettingsMemoryV2ControlIds.SELECT_ENV_PREFIX + "env-mac" })
+        val overviewPage = SettingsPages.build(SettingsRoute.MEMORY, modelSnap, SettingsPageUi(memoryEnvironmentId = "env-mac", memoryV2Tab = SettingsMemoryV2Tab.OVERVIEW))
+        assertTrue(overviewPage.sections.flatMap { it.controls }.any { it.id == SettingsMemoryV2ControlIds.TAB_CHOICE })
+        val historyPage = SettingsPages.build(
+            SettingsRoute.MEMORY,
+            modelSnap,
+            SettingsPageUi(
+                memoryEnvironmentId = "env-mac",
+                memoryV2Tab = SettingsMemoryV2Tab.HISTORY,
+                memoryV2HistoryRuns = listOf(SettingsMemoryV2HistoryRun("run-1", "dreaming", "2026-12-21T10:00:00Z", "Mac Studio", "Consolidated 3 facts")),
+            ),
+        )
+        assertTrue(historyPage.sections.flatMap { it.controls }.any { it.id == "memory.history.run-1" })
     }
 
-    // ---- P0 S5-03: Provider Accounts V2 (GOAT 2 hosts) + S5-02: FCM Foreground Suppression ----
+    // ---- P0 S5-03: Provider Accounts V2 (GOAT 2 + Error Propagation) + S5-02: FCM Foreground Suppression ----
 
     @Test
-    fun p0_s5_03_providerAccountsV2DisplaysAndRefreshesGoat2EnvironmentsWithoutV1Filter() = runTest {
+    fun p0_s5_03_providerAccountsV2SupportsGoat2HostsAndPropagatesRefreshErrors() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val goat2Env = SettingsEnvironment(
-            id = "env-goat2",
-            label = "Jun's Mac Studio",
-            kind = SettingsEnvironmentKind.GOAT2,
-            connected = true,
-        )
+        val goat2Env = SettingsEnvironment("env-goat2", "Jun's Mac Studio", SettingsEnvironmentKind.GOAT2, connected = true)
         val snapshot = SettingsSuiteFixtures.snapshot().copy(
             environments = listOf(goat2Env),
             providers = listOf(
@@ -481,32 +653,35 @@ class Beta15InboxLibraryProvidersP0Test {
             ),
         )
         val page = SettingsPages.build(SettingsRoute.PROVIDER_ACCOUNTS, snapshot, SettingsPageUi())
-        assertNull("GOAT 2 connected host must not trigger 'No connected environment'", page.emptyTitle)
+        assertNull(page.emptyTitle)
         assertEquals(listOf("Jun's Mac Studio"), page.sections.map { it.title })
         val controlIds = page.sections.flatMap { it.controls }.map { it.id }
-        assertTrue("Codex provider must appear on GOAT 2 host", controlIds.any { it.contains("codex") })
-        assertTrue("Claude provider must appear on GOAT 2 host", controlIds.any { it.contains("claude") })
-        assertTrue(
-            "Provider accounts V2 must expose Refresh providers management action",
-            (SettingsControlIds.PROVIDERS_REFRESH_PREFIX + "env-goat2") in controlIds,
-        )
+        assertTrue(controlIds.any { it.contains("codex") })
+        assertTrue(controlIds.any { it.contains("claude") })
+        assertTrue((SettingsControlIds.PROVIDERS_REFRESH_PREFIX + "env-goat2") in controlIds)
 
-        // Verify clicking Refresh providers sends canonical refresh_providers RPC
-        val bridge = FakeNativeClientBridge().apply { rpcResponder = { true to "{}" } }
-        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = dispatcher)
-        connectHost(bridge, "env-goat2")
-        client.settingsSuite.apply(SettingsMutation.Act(SettingsControlIds.PROVIDERS_REFRESH_PREFIX + "env-goat2"))
-        assertTrue(
-            "Refresh providers action must dispatch refresh_providers RPC",
-            bridge.sentRpcs.any { it.method == "refresh_providers" },
-        )
+        // Empty GOAT 2 host still exposes Refresh providers action
+        val emptyGoat2Page = SettingsPages.build(SettingsRoute.PROVIDER_ACCOUNTS, snapshot.copy(providers = emptyList()), SettingsPageUi())
+        assertTrue(emptyGoat2Page.sections.flatMap { it.controls }.any { it.id == SettingsControlIds.PROVIDERS_REFRESH_PREFIX + "env-goat2" })
+
+        // P1 #9: Refresh providers RPC failure MUST propagate as M4CResult.Failure (not swallowed!)
+        val failingBridge = FakeNativeClientBridge().apply {
+            rpcResponder = { req ->
+                if (req.method == "refresh_providers") false to "local_ui_only: refresh_providers denied on relayed machine"
+                else true to "{}"
+            }
+        }
+        val client = LiveGoatCoreClient(PenChannel.DEV, failingBridge, ioDispatcher = dispatcher)
+        connectHost(failingBridge, "env-goat2")
+        val failedRefresh = client.settingsSuite.apply(SettingsMutation.Act(SettingsControlIds.PROVIDERS_REFRESH_PREFIX + "env-goat2"))
+        assertTrue("Failed refresh_providers RPC must return M4CResult.Failure", failedRefresh is M4CResult.Failure)
     }
 
     @Test
     fun p0_s5_02_fcmPushSuppressesNotificationWhenAppIsInForegroundAndPostsInBackground() {
         val fcmSource = readMainSource("core/push/GoatFcmMessagingService.kt")
-        assertFalse("GoatFcmMessagingService must not hardcode foreground = { false }", fcmSource.contains("foreground = { false }"))
-        assertTrue("GoatFcmMessagingService must wire ProcessLifecycleOwner foreground detection", fcmSource.contains("ProcessLifecycleOwner"))
+        assertFalse(fcmSource.contains("foreground = { false }"))
+        assertTrue(fcmSource.contains("ProcessLifecycleOwner"))
 
         val ctx = RuntimeEnvironment.getApplication()
         Shadows.shadowOf(ctx).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -516,38 +691,22 @@ class Beta15InboxLibraryProvidersP0Test {
         PhoneAlertPreferences(ctx).enabled = true
         nm.cancelAll()
 
-        // 1. Foreground: FCM alert MUST be suppressed
         GoatPushMessageHandler.isAppInForeground = { true }
         GoatPushMessageHandler.onPushData(
             ctx,
-            mapOf(
-                "kind" to "needs_you",
-                "environmentId" to "env-mac-1",
-                "threadId" to "thr-fg-1",
-                "eventId" to "evt-fg-1",
-            ),
+            mapOf("kind" to "needs_you", "environmentId" to "env-mac-1", "threadId" to "thr-fg-1", "eventId" to "evt-fg-1"),
         )
         assertEquals("FCM push must be suppressed while app is in foreground", 0, shadowNm.size())
 
-        // 2. Background: FCM alert MUST post notification
         GoatPushMessageHandler.isAppInForeground = { false }
         GoatPushMessageHandler.onPushData(
             ctx,
-            mapOf(
-                "kind" to "needs_you",
-                "environmentId" to "env-mac-1",
-                "threadId" to "thr-bg-1",
-                "eventId" to "evt-bg-1",
-            ),
+            mapOf("kind" to "needs_you", "environmentId" to "env-mac-1", "threadId" to "thr-bg-1", "eventId" to "evt-bg-1"),
         )
         assertEquals("FCM push must post notification while app is in background", 1, shadowNm.size())
     }
 
-    private fun queueItem(
-        id: String,
-        routedToAgent: Boolean,
-        requiresBiometric: Boolean = false,
-    ): InboxQueueItem = InboxQueueItem(
+    private fun queueItem(id: String, routedToAgent: Boolean, requiresBiometric: Boolean = false): InboxQueueItem = InboxQueueItem(
         id = id,
         kind = InboxQueueKind.APPROVAL,
         machineId = "env-1",

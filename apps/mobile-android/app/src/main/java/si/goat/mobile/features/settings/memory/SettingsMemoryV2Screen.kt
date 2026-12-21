@@ -92,8 +92,14 @@ internal fun SettingsMemoryV2Screen(
         ?: snapshot.environments.firstOrNull { it.connected }?.id
     val activeEnv = snapshot.environments.firstOrNull { it.id == activeEnvId }
 
+    LaunchedEffect(activeEnvId, activeEnv?.connected) {
+        if (activeEnvId != null && activeEnv?.connected == true) {
+            viewModel.loadMemoryFiles(activeEnvId)
+        }
+    }
+
     LaunchedEffect(activeEnvId, state.memoryV2Tab, state.memoryV2HistoryFilter) {
-        if (activeEnvId != null && state.memoryV2Tab == SettingsMemoryV2Tab.HISTORY) {
+        if (activeEnvId != null && activeEnv?.connected == true && state.memoryV2Tab == SettingsMemoryV2Tab.HISTORY) {
             viewModel.loadMemoryHistory(activeEnvId, state.memoryV2HistoryFilter)
         }
     }
@@ -228,7 +234,7 @@ internal fun SettingsMemoryV2Screen(
 
         when (state.memoryV2Tab) {
             SettingsMemoryV2Tab.OVERVIEW -> {
-                val envItems = snapshot.memory.filter { it.environmentId == activeEnvId || it.environmentId == null }
+                val envItems = snapshot.memory.filter { it.environmentId == activeEnvId }
                 item(key = "overview-search") {
                     MemoryV2OverviewSearchRow(
                         query = searchQuery,
@@ -236,7 +242,7 @@ internal fun SettingsMemoryV2Screen(
                         fileCount = envItems.size,
                         onQueryChange = { q -> searchQuery = q },
                         onSearch = { viewModel.searchMemoryV2(activeEnvId, searchQuery) },
-                        onRefresh = { viewModel.load(preserveStatus = true) },
+                        onRefresh = { viewModel.loadMemoryFiles(activeEnvId) },
                     )
                 }
                 if (state.memoryV2SearchHits.isNotEmpty() && searchQuery.isNotBlank()) {
@@ -303,7 +309,6 @@ internal fun SettingsMemoryV2Screen(
                                     .clip(CircleShape)
                                     .clickable {
                                         viewModel.selectMemoryV2HistoryFilter(filter)
-                                        viewModel.loadMemoryHistory(activeEnvId, filter)
                                     },
                             ) {
                                 Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
@@ -359,6 +364,14 @@ internal fun SettingsMemoryV2Screen(
                                         color = colors.foregroundMuted,
                                     )
                                 }
+                                if (run.revertible && run.revertedBy == null) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.revertMemoryHistoryRun(activeEnvId, run.runId) },
+                                        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                                    ) {
+                                        Text("Revert", color = colors.foreground)
+                                    }
+                                }
                             }
                         }
                     }
@@ -366,11 +379,12 @@ internal fun SettingsMemoryV2Screen(
             }
 
             SettingsMemoryV2Tab.CONFIGURE -> {
+                val resolvedConfig = state.effectiveMemoryV2Config(activeEnvId)
                 item(key = "configure-panel") {
                     MemoryV2ConfigureSection(
                         snapshot = snapshot,
-                        config = state.memoryV2Config,
-                        onUpdateConfig = { next -> viewModel.updateMemoryV2Config(activeEnvId, next) },
+                        config = resolvedConfig,
+                        onPatchConfig = { patch -> viewModel.updateMemoryV2Config(activeEnvId, patch) },
                         onToggleBotIsolation = { botId, excluded ->
                             viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX + botId, excluded))
                         },
@@ -630,7 +644,7 @@ private fun MemoryV2InlineEditor(
 private fun MemoryV2ConfigureSection(
     snapshot: SettingsSuiteSnapshot,
     config: SettingsMemoryV2Config,
-    onUpdateConfig: (SettingsMemoryV2Config) -> Unit,
+    onPatchConfig: (SettingsMemoryV2ConfigPatch) -> Unit,
     onToggleBotIsolation: (String, Boolean) -> Unit,
 ) {
     val colors = GoatTheme.colors
@@ -645,21 +659,21 @@ private fun MemoryV2ConfigureSection(
                     title = "Memory enabled",
                     subtitle = "Allow agents on this machine to read and update memory.",
                     checked = config.memoryEnabled,
-                    onCheckedChange = { onUpdateConfig(config.copy(memoryEnabled = it)) },
+                    onCheckedChange = { onPatchConfig(SettingsMemoryV2ConfigPatch(memoryEnabled = it)) },
                 )
                 HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                 ConfigureToggleRow(
                     title = "Dreaming",
                     subtitle = "Periodically consolidate recent episodic notes into durable facts.",
                     checked = config.dreamEnabled,
-                    onCheckedChange = { onUpdateConfig(config.copy(dreamEnabled = it)) },
+                    onCheckedChange = { onPatchConfig(SettingsMemoryV2ConfigPatch(dreamEnabled = it)) },
                 )
                 HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                 ConfigureToggleRow(
                     title = "Require approval for core changes",
                     subtitle = "Ask before Dreaming edits core memory files.",
                     checked = config.dreamRequireL1Approval,
-                    onCheckedChange = { onUpdateConfig(config.copy(dreamRequireL1Approval = it)) },
+                    onCheckedChange = { onPatchConfig(SettingsMemoryV2ConfigPatch(dreamRequireL1Approval = it)) },
                 )
             }
         }
@@ -670,7 +684,7 @@ private fun MemoryV2ConfigureSection(
                 SettingsMemoryV2Retention.entries.forEach { option ->
                     val selected = option == config.retention
                     OutlinedButton(
-                        onClick = { onUpdateConfig(config.copy(retention = option)) },
+                        onClick = { onPatchConfig(SettingsMemoryV2ConfigPatch(retention = option)) },
                         shape = CircleShape,
                         border = BorderStroke(GoatTokens.BorderWidth, if (selected) colors.foreground else colors.border),
                         modifier = Modifier

@@ -2,6 +2,7 @@ package si.goat.mobile.features.settings.memory
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.library.MemoryStatus
 import java.util.Locale
 
 /** RN MemoryV2Screen.tsx:249-253 (`Overview | History | Configure`). */
@@ -11,16 +12,17 @@ enum class SettingsMemoryV2Tab(val label: String) {
     CONFIGURE("Configure"),
 }
 
-/** RN MemoryV2Screen.tsx:242-248 history filter pills. */
+/** RN MemoryV2Screen.tsx:242-248 & Rust `MemoryHistoryRunKind` (`memory.rs:547`). */
 enum class SettingsMemoryV2HistoryFilter(val label: String, val wireKind: String?) {
     ALL("All", null),
     DREAMING("Dreaming", "dreaming"),
     EXTRACTION("Extraction", "extraction"),
     EDIT("Edits", "edit"),
+    REMOVE("Removals", "remove"),
     REVERT("Reverts", "revert"),
 }
 
-/** RN MemoryV2Screen.tsx:25 (`never | 30d | 90d`). */
+/** RN MemoryV2Screen.tsx:25 & Rust `MemoryEpisodicRetention` (`memory.rs:456`, default `90d`). */
 enum class SettingsMemoryV2Retention(val label: String, val wire: String) {
     NEVER("Never", "never"),
     DAYS_30("30 days", "30d"),
@@ -30,8 +32,8 @@ enum class SettingsMemoryV2Retention(val label: String, val wire: String) {
     companion object {
         fun fromWire(raw: String?): SettingsMemoryV2Retention = when (raw?.trim()?.lowercase(Locale.US)) {
             "never" -> NEVER
-            "90d" -> DAYS_90
-            else -> DAYS_30
+            "30d" -> DAYS_30
+            else -> DAYS_90
         }
     }
 }
@@ -75,13 +77,41 @@ data class SettingsMemoryV2FileDraft(
 
 data class SettingsMemoryV2Config(
     val memoryEnabled: Boolean = true,
-    val retention: SettingsMemoryV2Retention = SettingsMemoryV2Retention.DAYS_30,
+    val retention: SettingsMemoryV2Retention = SettingsMemoryV2Retention.DAYS_90,
     val dreamEnabled: Boolean = false,
     val dreamRequireL1Approval: Boolean = true,
     val syncEnabled: Boolean = false,
     val fileCount: Int = 0,
     val conflictCount: Int = 0,
-)
+) {
+    fun applyPatch(patch: SettingsMemoryV2ConfigPatch): SettingsMemoryV2Config = copy(
+        memoryEnabled = patch.memoryEnabled ?: memoryEnabled,
+        retention = patch.retention ?: retention,
+        dreamEnabled = patch.dreamEnabled ?: dreamEnabled,
+        dreamRequireL1Approval = patch.dreamRequireL1Approval ?: dreamRequireL1Approval,
+    )
+}
+
+/**
+ * Sparse patch matching flat top-level phone-allowed fields of `ClientFrame::UpdateSettings`
+ * (`client_frame_host_settings.rs:254-292`, `phone_policy.rs:640-651`).
+ */
+data class SettingsMemoryV2ConfigPatch(
+    val memoryEnabled: Boolean? = null,
+    val retention: SettingsMemoryV2Retention? = null,
+    val dreamEnabled: Boolean? = null,
+    val dreamRequireL1Approval: Boolean? = null,
+) {
+    fun isEmpty(): Boolean =
+        memoryEnabled == null && retention == null && dreamEnabled == null && dreamRequireL1Approval == null
+
+    fun toFlatUpdateSettingsJson(): JSONObject = JSONObject().apply {
+        memoryEnabled?.let { put("memoryEnabled", it) }
+        retention?.let { put("memoryEpisodicRetention", it.wire) }
+        dreamEnabled?.let { put("memoryDreamEnabled", it) }
+        dreamRequireL1Approval?.let { put("memoryDreamRequireL1Approval", it) }
+    }
+}
 
 object SettingsMemoryV2ControlIds {
     const val TAB_CHOICE = "memory.v2.tab"
@@ -98,6 +128,19 @@ object SettingsMemoryV2ControlIds {
 }
 
 internal object SettingsMemoryV2Parsers {
+    fun parseConfigFromHostSettings(hostSettings: JSONObject?, status: MemoryStatus?): SettingsMemoryV2Config {
+        val rawRetention = hostSettings?.optClean("memoryEpisodicRetention")?.ifEmpty { null }
+        return SettingsMemoryV2Config(
+            memoryEnabled = hostSettings?.optBoolean("memoryEnabled", true) ?: true,
+            retention = SettingsMemoryV2Retention.fromWire(rawRetention),
+            dreamEnabled = hostSettings?.optBoolean("memoryDreamEnabled", false) ?: false,
+            dreamRequireL1Approval = hostSettings?.optBoolean("memoryDreamRequireL1Approval", true) ?: true,
+            syncEnabled = status?.syncEnabled ?: hostSettings?.optBoolean("memorySyncEnabled", false) ?: false,
+            fileCount = status?.fileCount ?: 0,
+            conflictCount = status?.conflictCount ?: 0,
+        )
+    }
+
     fun parseReadFile(environmentId: String, path: String, rawJson: String): SettingsMemoryV2FileDraft {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: JSONObject()
         val doc = root.optJSONObject("memoryFile")
@@ -136,14 +179,19 @@ internal object SettingsMemoryV2Parsers {
         }
     }
 
+    /**
+     * Parses canonical GOAT 2 `CommandValue.memoryHistoryRuns` (`JSONArray` at root or under `value`,
+     * `command_value_ops.rs:91`, `memory.rs:569-581`) with legacy `runs`/`historyRuns` fallback.
+     */
     fun parseHistoryRuns(rawJson: String): List<SettingsMemoryV2HistoryRun> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val container = root.optJSONObject("memoryHistoryRuns")
-            ?: root.optJSONObject("value")?.optJSONObject("memoryHistoryRuns")
-            ?: root
-        val arr = container.optJSONArray("runs")
-            ?: container.optJSONArray("historyRuns")
+        val valueObj = root.optJSONObject("value")
+        val arr = root.optJSONArray("memoryHistoryRuns")
+            ?: valueObj?.optJSONArray("memoryHistoryRuns")
+            ?: root.optJSONObject("memoryHistoryRuns")?.let { it.optJSONArray("runs") ?: it.optJSONArray("historyRuns") }
+            ?: valueObj?.optJSONObject("memoryHistoryRuns")?.let { it.optJSONArray("runs") ?: it.optJSONArray("historyRuns") }
             ?: root.optJSONArray("runs")
+            ?: root.optJSONArray("historyRuns")
             ?: return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
@@ -167,12 +215,16 @@ internal object SettingsMemoryV2Parsers {
                         )
                     }
                 }
+                val deviceLabel = r.optClean("deviceLabel")
+                    .ifEmpty { r.optClean("deviceId") }
+                    .ifEmpty { r.optClean("actor") }
+                    .ifEmpty { r.optClean("device") }
                 add(
                     SettingsMemoryV2HistoryRun(
                         runId = runId,
                         kind = r.optClean("kind").ifEmpty { "edit" },
                         at = r.optClean("at").ifEmpty { r.optClean("createdAt") },
-                        deviceLabel = r.optClean("deviceLabel").ifEmpty { r.optClean("device") },
+                        deviceLabel = deviceLabel,
                         summary = r.optClean("summary").ifEmpty { "Memory updated" },
                         revertible = r.optBoolean("revertible", false),
                         revertedBy = r.optClean("revertedBy").ifEmpty { null },

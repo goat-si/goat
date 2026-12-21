@@ -494,7 +494,26 @@ class FilesBrowserViewModel(
         }
         activeScope.launch {
             val liveRpc = activeClient as? LiveViewHostRpc
+            val knownSizeBytes = _uiState.value.snapshot?.visibleEntries?.firstOrNull { it.path == path }?.sizeBytes
             if (wantsRichBinary && liveRpc != null) {
+                if (knownSizeBytes != null && knownSizeBytes > WorkspaceFileRichSupport.MAX_INLINE_BINARY_BYTES) {
+                    val oversizedMeta = FilePreviewResult(
+                        meta = FilePreviewMetaItem(path, knownSizeBytes, 0, isBinary = true, truncated = false, maxPreviewBytes = WorkspaceFileRichSupport.MAX_INLINE_BINARY_BYTES, exceedsSizeLimit = true),
+                        slice = null,
+                        syntaxHint = richKind.headerLabel,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            selectedFilePath = path,
+                            previewState = FilePreviewLoadState.Loaded(oversizedMeta),
+                            richMediaState = WorkspaceRichMediaState.Failed(
+                                richKind,
+                                "File (${formatByteSize(knownSizeBytes)}) exceeds the ${formatByteSize(WorkspaceFileRichSupport.MAX_INLINE_BINARY_BYTES)} inline mobile preview cap.",
+                            ),
+                        )
+                    }
+                    return@launch
+                }
                 val assetRes = fetchRichBinaryAssetLive(liveRpc, path)
                 if (gen != previewGeneration) return@launch
                 when (assetRes) {
@@ -511,7 +530,7 @@ class FilesBrowserViewModel(
                                 maxPreviewBytes = maxOf(262_144L, payload.bytes.size.toLong()),
                             ),
                             slice = null,
-                            syntaxHint = resolvedKind.name.lowercase(),
+                            syntaxHint = resolvedKind.headerLabel,
                         )
                         _uiState.update {
                             it.copy(
@@ -523,9 +542,9 @@ class FilesBrowserViewModel(
                     }
                     is CoreValueResult.Failure -> {
                         val failedMeta = FilePreviewResult(
-                            meta = FilePreviewMetaItem(path, 0L, 0, isBinary = true, truncated = false),
+                            meta = FilePreviewMetaItem(path, knownSizeBytes ?: 0L, 0, isBinary = true, truncated = false),
                             slice = null,
-                            syntaxHint = richKind.name.lowercase(),
+                            syntaxHint = richKind.headerLabel,
                         )
                         _uiState.update {
                             it.copy(
@@ -554,7 +573,17 @@ class FilesBrowserViewModel(
                 }
                 is CoreValueResult.Success -> {
                     val previewResult = res.value
-                    if (liveRpc != null && (previewResult.isBinaryBlocked || (previewResult.isOversizedBlocked && WorkspaceFileRichSupport.supportsRichTextRender(richKind)))) {
+                    val wantsFullRichText = WorkspaceFileRichSupport.supportsRichTextRender(richKind) &&
+                        (previewResult.isOversizedBlocked || previewResult.slice?.hasMore == true) &&
+                        previewResult.meta.totalBytes <= WorkspaceFileRichSupport.MAX_FULL_RICH_TEXT_BYTES
+                    val wantsBinaryFallback = previewResult.isBinaryBlocked &&
+                        previewResult.meta.totalBytes <= WorkspaceFileRichSupport.MAX_INLINE_BINARY_BYTES
+                    if (liveRpc != null && (wantsBinaryFallback || wantsFullRichText)) {
+                        val fallbackKind = if (previewResult.isBinaryBlocked && richKind == WorkspaceFileRichKind.SOURCE_CODE) {
+                            WorkspaceFileRichKind.EXTERNAL_BINARY
+                        } else {
+                            richKind
+                        }
                         _uiState.update {
                             it.copy(
                                 selectedFilePath = path,
@@ -566,11 +595,15 @@ class FilesBrowserViewModel(
                         if (gen != previewGeneration) return@launch
                         when (assetRes) {
                             is CoreValueResult.Success -> _uiState.update {
-                                val resolvedKind = WorkspaceFileRichSupport.classify(path, assetRes.value.mimeType)
+                                val resolvedKind = if (previewResult.isBinaryBlocked && richKind == WorkspaceFileRichKind.SOURCE_CODE) {
+                                    WorkspaceFileRichKind.EXTERNAL_BINARY
+                                } else {
+                                    WorkspaceFileRichSupport.classify(path, assetRes.value.mimeType)
+                                }
                                 it.copy(richMediaState = WorkspaceRichMediaState.Ready(resolvedKind, assetRes.value))
                             }
                             is CoreValueResult.Failure -> _uiState.update {
-                                it.copy(richMediaState = WorkspaceRichMediaState.Failed(richKind, assetRes.message))
+                                it.copy(richMediaState = WorkspaceRichMediaState.Failed(fallbackKind, assetRes.message))
                             }
                         }
                     } else {

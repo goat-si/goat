@@ -2,6 +2,9 @@ package si.goat.mobile.features.inbox
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.InboxItemKind
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.SettingsDecisionItem
@@ -11,6 +14,7 @@ import java.time.Instant
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Canonical parser for GOAT 2 `decision_list` / `decision.list` RPC payloads
@@ -22,6 +26,28 @@ internal object DecisionHistoryParser {
     fun buildListParams(status: String?, limit: Int = 100): JSONObject = JSONObject().apply {
         put("limit", limit.coerceIn(1, 200))
         status?.trim()?.takeIf { it.isNotEmpty() }?.let { put("status", it) }
+    }
+
+    fun isUnsupportedDecisionListFailure(failure: CoreValueResult.Failure): Boolean {
+        val code = failure.errorCode?.trim()?.lowercase(Locale.US).orEmpty()
+        if (code in setOf("bad_frame", "invalid_frame", "unsupported", "method_not_found", "-32601", "unknown_frame", "not_available")) {
+            return true
+        }
+        val msg = failure.message.lowercase(Locale.US)
+        return msg.contains("bad_frame") ||
+            msg.contains("unknown variant") ||
+            msg.contains("unsupported") ||
+            msg.contains("unknown frame") ||
+            msg.contains("method not found")
+    }
+
+    fun hasCanonicalItemsArray(rawJson: String): Boolean {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
+        val payload = root.optJSONObject("decisionList")
+            ?: root.optJSONObject("decisions")
+            ?: root.optJSONObject("value")
+            ?: root
+        return payload.optJSONArray("items") != null || root.optJSONArray("items") != null
     }
 
     fun parseHistoryPage(rawJson: String, fallbackEnvironmentId: String): DecisionHistoryPage {
@@ -173,26 +199,125 @@ internal object DecisionHistoryParser {
 }
 
 /**
- * Live [ReviewDecisionsRepository] backed by GOAT 2's canonical `decision_list` host RPC,
- * wiring real open and closed (answered / expired / withdrawn) decisions into [DecisionHistoryScreen].
+ * Live [ReviewDecisionsRepository] wired into [DecisionHistoryScreen].
+ *
+ * Queries canonical `decision_list` when supported by the host; on GOAT 2 hosts whose WS
+ * `ClientFrame` does not expose `decision_list` (`bad_frame` / `unsupported`), latches the
+ * unsupported state per environment and projects real open + closed decisions from the host's
+ * live `subscribe_inbox` / `settingsSuite` snapshot (matching RN `decisionMethod.ts:477-513`).
  */
 internal class LiveReviewDecisionsRepository(
-    private val rpc: LiveViewHostRpc,
+    private val coreClient: GoatCoreClient?,
+    private val rpc: LiveViewHostRpc? = coreClient as? LiveViewHostRpc,
 ) : ReviewDecisionsRepository {
+    private val unsupportedRpcEnvs = ConcurrentHashMap.newKeySet<String>()
+    private val seenDecisionsByEnv = ConcurrentHashMap<String, MutableMap<String, DecisionRecord>>()
+
     override suspend fun loadDecisions(query: DecisionHistoryQuery): Result<DecisionHistoryPage> {
-        val params = DecisionHistoryParser.buildListParams(status = query.status, limit = query.limit)
-        return when (
-            val res = rpc.performLiveViewRpc(
-                environmentId = query.environmentId,
-                method = DecisionHistoryParser.METHOD_DECISION_LIST,
-                params = params,
-                clientRequestId = "crq-${UUID.randomUUID()}",
-            )
-        ) {
-            is CoreValueResult.Failure -> Result.failure(IllegalStateException(res.message))
-            is CoreValueResult.Success -> Result.success(
-                DecisionHistoryParser.parseHistoryPage(res.value, query.environmentId),
+        val envId = query.environmentId
+        val liveRpc = rpc
+        if (liveRpc != null && envId !in unsupportedRpcEnvs) {
+            val params = DecisionHistoryParser.buildListParams(status = query.status, limit = query.limit)
+            when (
+                val res = liveRpc.performLiveViewRpc(
+                    environmentId = envId,
+                    method = DecisionHistoryParser.METHOD_DECISION_LIST,
+                    params = params,
+                    clientRequestId = "crq-${UUID.randomUUID()}",
+                )
+            ) {
+                is CoreValueResult.Success -> {
+                    if (DecisionHistoryParser.hasCanonicalItemsArray(res.value)) {
+                        return Result.success(DecisionHistoryParser.parseHistoryPage(res.value, envId))
+                    }
+                    unsupportedRpcEnvs.add(envId)
+                }
+                is CoreValueResult.Failure -> {
+                    if (DecisionHistoryParser.isUnsupportedDecisionListFailure(res)) {
+                        unsupportedRpcEnvs.add(envId)
+                    } else if (coreClient == null) {
+                        return Result.failure(IllegalStateException(res.message))
+                    }
+                }
+            }
+        }
+        return projectFromClientSnapshot(query)
+    }
+
+    private fun projectFromClientSnapshot(query: DecisionHistoryQuery): Result<DecisionHistoryPage> {
+        val client = coreClient ?: return Result.success(DecisionHistoryPage(emptyList()))
+        val ws = client.workspace.value
+        val hostLabel = ws.hosts.firstOrNull { it.id == query.environmentId }?.name
+        val activeOpen = LinkedHashMap<String, DecisionRecord>()
+        val queueItems = (client as? InboxQueueClient)?.inboxQueue?.value?.items.orEmpty()
+        for (q in queueItems) {
+            if (q.environmentId != null && q.environmentId != query.environmentId) continue
+            activeOpen[q.id] = DecisionRecord(
+                id = q.id,
+                environmentId = q.environmentId ?: query.environmentId,
+                host = q.machineLabel.ifBlank { hostLabel },
+                title = q.title,
+                context = q.detail,
+                options = q.decisionOptions.map { DecisionOption(it.id, it.label, it.consequence) },
+                recommended = q.decisionRecommended,
+                requiredProfile = "owner",
+                expiresAtMs = null,
+                status = DecisionStatus.OPEN,
+                answer = null,
+                answeredBy = null,
+                createdAtMs = 0L,
+                updatedAtMs = 0L,
+                humanRequired = !q.routedToAgent,
+                pendingQuestions = q.questions.map { pq ->
+                    DecisionPendingQuestion(pq.text, pq.options.map { DecisionQuestionOption(it.label, it.description) })
+                },
             )
         }
+        for (wsItem in ws.inboxItems) {
+            if (wsItem.kind != InboxItemKind.DECISION && wsItem.kind != InboxItemKind.APPROVAL && wsItem.kind != InboxItemKind.QUESTION) continue
+            val itemEnv = HostScopedThreadId.parse(wsItem.threadId).environmentId.ifBlank { query.environmentId }
+            if (itemEnv != query.environmentId) continue
+            activeOpen.putIfAbsent(
+                wsItem.id,
+                DecisionRecord(
+                    id = wsItem.id,
+                    environmentId = itemEnv,
+                    host = wsItem.environmentName.ifBlank { hostLabel },
+                    title = wsItem.title,
+                    context = wsItem.summary.takeIf { it.isNotBlank() },
+                    options = emptyList(),
+                    recommended = null,
+                    requiredProfile = "owner",
+                    expiresAtMs = null,
+                    status = DecisionStatus.OPEN,
+                    answer = null,
+                    answeredBy = null,
+                    createdAtMs = 0L,
+                    updatedAtMs = 0L,
+                    humanRequired = wsItem.requiresAction,
+                ),
+            )
+        }
+        val seen = seenDecisionsByEnv.computeIfAbsent(query.environmentId) { LinkedHashMap() }
+        val merged = synchronized(seen) {
+            for ((id, prev) in seen.entries.toList()) {
+                if (id !in activeOpen && prev.status == DecisionStatus.OPEN) {
+                    seen[id] = prev.copy(status = DecisionStatus.ANSWERED)
+                }
+            }
+            for ((id, openRec) in activeOpen) {
+                seen[id] = openRec
+            }
+            seen.values.toList()
+        }
+        val filtered = merged.filter { rec ->
+            query.status == null || query.status.equals(rec.status.name, ignoreCase = true)
+        }
+        return Result.success(
+            DecisionHistoryPage(
+                items = filtered.take(query.limit),
+                truncated = filtered.size > query.limit,
+            ),
+        )
     }
 }

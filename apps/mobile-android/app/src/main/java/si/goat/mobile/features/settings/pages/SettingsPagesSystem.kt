@@ -32,9 +32,21 @@ internal fun providers(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Set
         p.environmentId == null || p.environmentId in connectedIds
     }
     if (scopedProviders.isEmpty()) {
+        val goat2Connected = connectedEnvs.filter { it.kind == si.goat.mobile.features.settings.SettingsEnvironmentKind.GOAT2 }
+        val refreshSections = goat2Connected.map { env ->
+            section(
+                SettingsControl.Action(
+                    id = SettingsControlIds.PROVIDERS_REFRESH_PREFIX + env.id,
+                    label = "Refresh providers",
+                    subtitle = "Re-check signed-in provider accounts and available models",
+                    effect = SettingsActionEffect.Mutate,
+                ),
+                title = env.label,
+            )
+        }
         return page(
             SettingsRoute.PROVIDER_ACCOUNTS,
-            emptyList(),
+            refreshSections,
             emptyTitle = "Other providers can be configured in web or desktop Settings.",
         )
     }

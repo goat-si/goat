@@ -607,6 +607,7 @@ data class SettingsSuiteSnapshot(
     val followUp: SettingsFollowUpBehavior = SettingsFollowUpBehavior.STEER,
     val archived: List<SettingsArchivedThread> = emptyList(),
     val memory: List<SettingsMemoryItem> = emptyList(),
+    val memoryConfigByEnvironment: Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryV2Config> = emptyMap(),
     val goatBot: SettingsGoatBotPrefs = SettingsGoatBotPrefs(),
     val channels: List<SettingsChannel> = emptyList(),
     val connectors: List<SettingsConnector> = emptyList(),

@@ -577,10 +577,16 @@ fun FilePreviewPanelCard(
                     }
                     if (WorkspaceFileRichSupport.supportsRichTextRender(richKind) && highlightedLine == null) {
                         val fullText = remember(slice.lines) { slice.lines.joinToString("\n") { it.text } }
+                        val truncatedNotice = if (preview.meta.truncated || slice.hasMore) {
+                            "Showing lines ${slice.startLine}–${slice.endLine} of ${slice.totalLines}. Switch to Source for pagination."
+                        } else {
+                            null
+                        }
                         WorkspaceRichTextPreviewBody(
                             kind = richKind,
                             path = preview.meta.path,
                             text = fullText,
+                            truncatedNotice = truncatedNotice,
                             sourceContent = sourceBlock,
                         )
                     } else {
