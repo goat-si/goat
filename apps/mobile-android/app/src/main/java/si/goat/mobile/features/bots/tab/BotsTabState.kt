@@ -56,6 +56,7 @@ internal class BotsTabState(
     var creating by mutableStateOf(false)
     var refreshError by mutableStateOf<String?>(null)
     var showAll by mutableStateOf(false)
+    var hiddenOpen by mutableStateOf(false)
     var revision by mutableIntStateOf(0); private set
     private var onBotsTab = false
     private var navigationRevision = 0L
@@ -107,7 +108,7 @@ internal class BotsTabState(
             else -> Unit
         }
         synchronizedMachineId = id
-        fleet.select(id); fleetState = fleet.state; showAll = false; selectionRevision++
+        fleet.select(id); fleetState = fleet.state; showAll = false; hiddenOpen = false; selectionRevision++
     }
     fun toggleMachinePin(id: String) { fleet.togglePin(id); fleetState = fleet.state }
     fun sections(computer: String, entries: List<BotRosterEntry>): RosterSections =

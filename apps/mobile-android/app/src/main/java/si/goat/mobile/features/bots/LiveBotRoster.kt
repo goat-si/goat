@@ -24,6 +24,7 @@ import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.rpc.PoolOwnerRecord
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
 
 internal class LiveBotRoster(
     private val runtime: LiveGoatCoreClientRuntime,
@@ -192,6 +193,7 @@ internal class LiveBotRoster(
         val entries = profiles.sortedByDescending { it.entry.isMain }.map { profile ->
             val session = sessionByBotId.getValue(profile.entry.id)
             val card = bySessionId[session]
+            val suppressedOnScreen = GoatBotOnScreenTracker.shouldSuppressUnreadBadge(effectiveEnvId, profile.session)
             profile.entry.copy(
                 hasSession = true,
                 sessionArchived = card?.isArchived == true,
@@ -200,6 +202,7 @@ internal class LiveBotRoster(
                 startedAtMs = card?.activeRunStartedAtMs,
                 latestAnswer = card?.lastMessagePreview,
                 ownedAsks = ownedAsksByBotId[profile.entry.id] ?: 0,
+                unread = !suppressedOnScreen && (card?.unreadCount ?: 0) > 0,
             )
         }
         if (entries.isNotEmpty()) {

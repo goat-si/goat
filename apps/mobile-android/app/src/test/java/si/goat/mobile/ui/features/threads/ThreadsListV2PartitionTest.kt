@@ -326,7 +326,7 @@ class ThreadsListV2PartitionTest {
     @Test
     fun launchGroupsNestUnderParentLiftUrgencyAndPageChildren() {
         val parent = thread("parent-1", updated = 500)
-        val children = (1..7).map { idx -> thread("child-$idx", updated = 400L + idx) }
+        val children = (1..27).map { idx -> thread("child-$idx", updated = 400L + idx) }
         val meta = buildMap {
             put("parent-1", ThreadListItemMetadata("parent-1", "host-1"))
             children.forEachIndexed { idx, child ->
@@ -351,10 +351,10 @@ class ThreadsListV2PartitionTest {
             collapsed.entries.map { it.key },
         )
         val group = collapsed.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("7 launched · 1 needs you", group.label)
+        assertEquals("27 launched · 1 needs you", group.label)
         assertFalse(group.expanded)
 
-        // Expanded launch group: shows first 5 children at depth 1 + "+2 more" row.
+        // Expanded launch group: shows first 25 children at depth 1 + "+2 more" row (PR #6838 / #6404).
         val expanded = buildThreadListV2Partition(
             ThreadListV2Input(
                 threads = listOf(parent) + children,
@@ -363,7 +363,7 @@ class ThreadsListV2PartitionTest {
             ),
         )
         val childRows = expanded.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().filter { it.depth == 1 }
-        assertEquals(5, childRows.size)
+        assertEquals(25, childRows.size)
         val moreRow = expanded.entries.filterIsInstance<ThreadListV2Entry.LaunchMoreRow>().single()
         assertEquals(2, moreRow.hidden)
     }

@@ -193,11 +193,22 @@ internal fun GoatBotHomeWorkSection(
                             if (index > 0) {
                                 HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                             }
+                            val workExpanded = task.taskId in state.expandedWorkTaskIds
                             GoatBotWorkTaskRow(
                                 task = task,
                                 openable = workEnabled,
+                                workExpanded = workExpanded,
+                                onToggleWork = { viewModel.toggleWorkTaskExpanded(task.taskId) },
                                 onClick = { viewModel.openTaskPeek(task.taskId) },
                             )
+                            if (workExpanded) {
+                                GoatBotTaskChildWorkDetails(
+                                    task = task,
+                                    openable = workEnabled,
+                                    canOpenThread = canOpenThread,
+                                    onOpenThread = onOpenThread,
+                                )
+                            }
                         }
                         if (partition.hasHiddenFinished) {
                             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -214,6 +225,15 @@ internal fun GoatBotHomeWorkSection(
                                     color = colors.foreground,
                                 )
                             }
+                        }
+                        if (partition.snoozed.isNotEmpty()) {
+                            GoatBotSnoozedTasksSection(
+                                snoozed = partition.snoozed,
+                                expanded = state.showSnoozedTasks,
+                                openable = workEnabled,
+                                onToggle = viewModel::toggleShowSnoozedTasks,
+                                onOpenTask = { id -> viewModel.openTaskPeek(id) },
+                            )
                         }
                     }
                 }
@@ -424,21 +444,24 @@ private fun GoatBotTaskSearchBlock(
 private fun GoatBotWorkTaskRow(
     task: GoatBotWorkTask,
     openable: Boolean,
+    workExpanded: Boolean = false,
+    onToggleWork: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
     val label = GoatBotHomeWorkLogic.taskAccessibilityLabel(task)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .alpha(if (openable) 1f else 0.6f)
-            .clickable(enabled = openable, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label }
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .alpha(if (openable) 1f else 0.6f)
+                .clickable(enabled = openable, role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = label }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
         when (task.section) {
             GoatBotWorkSection.RUNNING -> Box(
                 modifier = Modifier
@@ -540,6 +563,26 @@ private fun GoatBotWorkTaskRow(
                     )
                 }
             }
+        }
+        if (onToggleWork != null && (task.threads.isNotEmpty() || task.activityPreview.isNotEmpty())) {
+            TextButton(
+                onClick = onToggleWork,
+                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+            ) {
+                Text(
+                    text = if (workExpanded) "Hide work" else "Show work",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.foregroundMuted,
+                )
+            }
+        }
+    }
+        if (!task.summary.isNullOrBlank()) {
+            GoatBotTaskSummaryFold(
+                workKey = task.taskId,
+                summary = task.summary,
+                modifier = Modifier.padding(start = 26.dp, bottom = 4.dp),
+            )
         }
     }
 }

@@ -500,6 +500,11 @@ fun ThreadsScreen(
                         listState = listState,
                         scopeKey = listScopeKey,
                     )
+                    val (visibleActiveTickKeys, visibleTickNowMs) = rememberVisibleActiveTickState(
+                        listState = listState,
+                        entries = displayedListItems,
+                        clockEpochMs = activeViewModel::currentClockEpochMs,
+                    )
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -633,6 +638,7 @@ fun ThreadsScreen(
                                         menuExpanded = state.rowActions.openMenuRowKey == entry.key,
                                         onMenuExpandedChange = onMenuChange,
                                         onRowAction = onThisRowAction,
+                                        liveTickNowMs = if (entry.key in visibleActiveTickKeys) visibleTickNowMs else null,
                                     )
                                 }
 
