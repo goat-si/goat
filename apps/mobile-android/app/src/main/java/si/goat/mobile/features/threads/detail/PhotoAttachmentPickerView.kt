@@ -67,16 +67,6 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaContract
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaInput
 
-/** Resolves the Android Photo Picker visual media filter for [PhotoAttachmentPickerSheet]. */
-internal fun resolveVisualMediaPickerType(
-    allowVideo: Boolean,
-): ActivityResultContracts.PickVisualMedia.VisualMediaType =
-    if (allowVideo) {
-        ActivityResultContracts.PickVisualMedia.ImageAndVideo
-    } else {
-        ActivityResultContracts.PickVisualMedia.ImageOnly
-    }
-
 /**
  * Native Android Photo Picker (`PickVisualMedia` / `PickMultipleVisualMedia`) + full-resolution
  * Camera Capture (`TakePicture` with saved owned `content://` URI) bottom sheet (`ModalBottomSheet`)
@@ -91,7 +81,6 @@ fun PhotoAttachmentPickerSheet(
     modifier: Modifier = Modifier,
     onAttachmentsRejected: ((List<AttachmentRejection>) -> Unit)? = null,
     onRequestCameraCapture: (() -> Unit)? = null,
-    allowVideo: Boolean = false,
     createCameraOutputUri: (Context) -> Uri? = CameraCaptureUriStore::createPendingCaptureUri,
 ) {
     val context = LocalContext.current
@@ -259,7 +248,7 @@ fun PhotoAttachmentPickerSheet(
                 },
                 enabled = canAttachMore,
                 onClick = {
-                    val request = PickVisualMediaRequest(resolveVisualMediaPickerType(allowVideo))
+                    val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     runCatching {
                         when (launchMode) {
                             PhotoPickerLaunchMode.Disabled -> Unit

@@ -5,6 +5,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -14,6 +15,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.media.HostCallError
+import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.LiveGoatRichContentHost
 import si.goat.mobile.designsystem.components.ComposerTextFieldSynchronizer
 import si.goat.mobile.features.bots.chat.GoatBotChatRow
@@ -51,7 +54,6 @@ import si.goat.mobile.features.threads.attach.validatePickedMediaCandidates
 import si.goat.mobile.features.threads.detail.ThreadComposerExternalRevisionTracker
 import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.threads.detail.buildThreadComposerRenderSlice
-import si.goat.mobile.features.threads.detail.resolveVisualMediaPickerType
 
 /**
  * Beta .17 P0/P1 red-first verification suite:
@@ -424,10 +426,6 @@ class Beta17ComposerBounceVideoTest {
         assertNull(oversizedBotVideo.attachment)
         assertNotNull(oversizedBotVideo.errorMessage)
 
-        // PhotoAttachmentPickerView helper supports allowVideo toggle.
-        assertEquals(ActivityResultContracts.PickVisualMedia.ImageAndVideo, resolveVisualMediaPickerType(allowVideo = true))
-        assertEquals(ActivityResultContracts.PickVisualMedia.ImageOnly, resolveVisualMediaPickerType(allowVideo = false))
-
         // LiveGoatRichContentHost infers video MIME types & expands ~/ relative to workspace CWD.
         assertEquals("video/mp4", LiveGoatRichContentHost.inferMediaMimeFromName("clip.mp4"))
         assertEquals("video/quicktime", LiveGoatRichContentHost.inferMediaMimeFromName("clip.mov"))
@@ -525,6 +523,64 @@ class Beta17ComposerBounceVideoTest {
         threadTracker.commit(isSending = false, hasVisiblePopover = false, draftText = "")
         threadTracker.commit(isSending = true, hasVisiblePopover = false, draftText = "hi")
         assertEquals(2L, threadTracker.previewRevision(isSending = false, hasVisiblePopover = false, draftText = ""))
+
+        // Multi-link paragraphs with trailing links must NOT be mistaken for standalone video links (C-Gate R2 P1 #1).
+        val multiAngle = splitMarkdownParagraphMedia("[demo](<clip.mp4>) and [docs](README.md)")
+        assertEquals(1, multiAngle.size)
+        assertEquals(MarkdownParagraphSegment.Text("[demo](<clip.mp4>) and [docs](README.md)"), multiAngle[0])
+
+        val multiSpaced = splitMarkdownParagraphMedia("[demo](clip.mp4 ) and [docs](README.md)")
+        assertEquals(1, multiSpaced.size)
+        assertEquals(MarkdownParagraphSegment.Text("[demo](clip.mp4 ) and [docs](README.md)"), multiSpaced[0])
+
+        // Standalone link with angle brackets and optional title DOES promote cleanly.
+        val standaloneAngle = splitMarkdownParagraphMedia("""[demo](<clips/demo.mp4> "Walkthrough")""")
+        assertEquals(1, standaloneAngle.size)
+        assertEquals("clips/demo.mp4", (standaloneAngle[0] as MarkdownParagraphSegment.Video).source)
+
+        // Thread clear tracker: closing popover with non-empty `@foo ` (Space + Hangul typing) must NOT bump revision (C-Gate R2 P1 #4).
+        val popoverTypingTracker = ThreadComposerExternalRevisionTracker(
+            initialSending = false,
+            initialPopoverVisible = true,
+            initialDraftText = "@foo",
+        )
+        assertEquals(
+            0L,
+            popoverTypingTracker.previewRevision(isSending = false, hasVisiblePopover = false, draftText = "@foo "),
+        )
+        popoverTypingTracker.commit(isSending = false, hasVisiblePopover = false, draftText = "@foo ")
+
+        // Direct-to-disk streaming in InlineVideoController publishes PLAYING and deletes temp file on release/error (C-Gate R2 P1 #3).
+        val diskCache = Files.createTempDirectory("b17-direct-disk-video").toFile()
+        val diskController = InlineVideoController(diskCache, aspectRatioProber = { 16f / 9f })
+        try {
+            runBlocking {
+                assertTrue(diskController.tryMarkLoading())
+                diskController.loadViaDirectDisk("walkthrough.mp4") { sink ->
+                    sink.writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70))
+                    HostCallResult.Success("walkthrough.mp4" to "video/mp4")
+                }
+            }
+            assertEquals(InlineVideoPhase.PLAYING, diskController.state.value.phase)
+            val streamedFile = diskController.state.value.videoFile
+            assertNotNull(streamedFile)
+            assertTrue(streamedFile!!.isFile)
+            diskController.release()
+            assertFalse("Streamed temp file must be deleted on release", streamedFile.exists())
+
+            val failController = InlineVideoController(diskCache)
+            runBlocking {
+                assertTrue(failController.tryMarkLoading())
+                failController.loadViaDirectDisk("broken.mp4") { sink ->
+                    sink.writeBytes(byteArrayOf(1, 2, 3))
+                    HostCallResult.Failure(HostCallError(code = "not_found"))
+                }
+            }
+            assertEquals(InlineVideoPhase.ERROR, failController.state.value.phase)
+            assertNull(failController.state.value.videoFile)
+        } finally {
+            diskCache.deleteRecursively()
+        }
 
         // Unreadable / 0-byte and oversized generic files rejected cleanly in Bot composer.
         val emptyBotVideo = resolveGoatBotDraftAttachmentCandidate(

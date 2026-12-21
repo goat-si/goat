@@ -248,16 +248,104 @@ private fun tryParseStandaloneVideoLink(trimmed: String): MarkdownParagraphSegme
     if (closeBracket < 0 || closeBracket + 1 >= trimmed.length || trimmed[closeBracket + 1] != '(') {
         return null
     }
-    if (!trimmed.endsWith(")")) return null
+    val parsedLink = parseLinkDestinationAt(trimmed, closeBracket + 1) ?: return null
+    if (parsedLink.closeParenIndex != trimmed.lastIndex) return null
     val label = trimmed.substring(1, closeBracket).trim()
-    val insideParens = trimmed.substring(closeBracket + 2, trimmed.length - 1).trim()
-    val href = extractLinkDestination(insideParens) ?: return null
+    val href = parsedLink.href
     if (!isMarkdownVideoSource(href)) return null
     return MarkdownParagraphSegment.Video(
         source = href,
         label = label.ifEmpty { videoFileNameFromSource(href) },
         mimeType = inferVideoMimeType(href, null),
     )
+}
+
+private data class ParsedLinkDestination(
+    val href: String,
+    val closeParenIndex: Int,
+)
+
+private fun parseLinkDestinationAt(text: String, openParenIndex: Int): ParsedLinkDestination? {
+    val len = text.length
+    var i = openParenIndex + 1
+    while (i < len && text[i].isWhitespace()) i++
+    if (i >= len) return null
+
+    val destBuilder = StringBuilder()
+    if (text[i] == '<') {
+        i++
+        var closedAngle = false
+        while (i < len) {
+            val c = text[i]
+            if (c == '\n' || c == '\r') return null
+            if (c == '\\' && i + 1 < len) {
+                destBuilder.append(text[i + 1])
+                i += 2
+                continue
+            }
+            if (c == '>') {
+                closedAngle = true
+                i++
+                break
+            }
+            destBuilder.append(c)
+            i++
+        }
+        if (!closedAngle) return null
+    } else {
+        var parenDepth = 0
+        while (i < len) {
+            val c = text[i]
+            if (c.isWhitespace() || c.code < 0x20) break
+            if (c == '\\' && i + 1 < len) {
+                destBuilder.append(text[i + 1])
+                i += 2
+                continue
+            }
+            if (c == '(') {
+                parenDepth++
+                destBuilder.append(c)
+            } else if (c == ')') {
+                if (parenDepth == 0) break
+                parenDepth--
+                destBuilder.append(c)
+            } else {
+                destBuilder.append(c)
+            }
+            i++
+        }
+    }
+
+    val href = destBuilder.toString().trim()
+    if (href.isEmpty()) return null
+
+    while (i < len && text[i].isWhitespace()) i++
+    if (i >= len) return null
+
+    // Optional link title: "title", 'title', or (title).
+    if (text[i] == '"' || text[i] == '\'' || text[i] == '(') {
+        val closeQuote = if (text[i] == '(') ')' else text[i]
+        i++
+        var closedTitle = false
+        while (i < len) {
+            val c = text[i]
+            if (c == '\\' && i + 1 < len) {
+                i += 2
+                continue
+            }
+            if (c == closeQuote) {
+                closedTitle = true
+                i++
+                break
+            }
+            i++
+        }
+        if (!closedTitle) return null
+        while (i < len && text[i].isWhitespace()) i++
+    }
+
+    if (i >= len || text[i] != ')') return null
+    return ParsedLinkDestination(href = href, closeParenIndex = i)
 }
 
 private fun findMatchingBracket(text: String, openIndex: Int): Int {
@@ -277,17 +365,6 @@ private fun findMatchingBracket(text: String, openIndex: Int): Int {
         i++
     }
     return -1
-}
-
-private fun extractLinkDestination(insideParens: String): String? {
-    if (insideParens.isEmpty()) return null
-    if (insideParens.startsWith("<")) {
-        val endAngle = insideParens.indexOf('>')
-        if (endAngle <= 1) return null
-        return insideParens.substring(1, endAngle).trim().takeIf { it.isNotEmpty() }
-    }
-    val dest = insideParens.takeWhile { !it.isWhitespace() }
-    return dest.takeIf { it.isNotEmpty() }
 }
 
 private fun scanHtmlVideoTags(text: String): List<ParagraphMediaMatch> {
@@ -476,7 +553,8 @@ internal fun InlineVideoFullscreenDialog(
     }
 
     fun dismissWithPosition() {
-        val pos = runCatching { videoViewRef?.currentPosition?.coerceAtLeast(0) }.getOrNull() ?: lastPositionMs
+        val livePos = runCatching { videoViewRef?.currentPosition?.takeIf { it > 0 } }.getOrNull()
+        val pos = livePos ?: lastPositionMs
         runCatching { videoViewRef?.stopPlayback() }
         onDismiss(pos)
     }
@@ -501,7 +579,7 @@ internal fun InlineVideoFullscreenDialog(
                         setMediaController(mediaController)
                         setOnPreparedListener { mp ->
                             mp.isLooping = false
-                            if (initialPositionMs > 0) seekTo(initialPositionMs)
+                            if (lastPositionMs > 0) seekTo(lastPositionMs)
                             start()
                         }
                         setOnErrorListener { _, _, _ ->

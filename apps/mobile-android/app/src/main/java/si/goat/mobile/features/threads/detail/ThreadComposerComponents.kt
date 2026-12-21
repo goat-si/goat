@@ -266,7 +266,6 @@ internal class ThreadComposerExternalRevisionTracker(
 ) {
     private var lastSending: Boolean = initialSending
     private var lastPopoverVisible: Boolean = initialPopoverVisible
-    private var lastDraftText: String = initialDraftText
     private var revision: Long = 0L
 
     fun previewRevision(
@@ -275,8 +274,11 @@ internal class ThreadComposerExternalRevisionTracker(
         draftText: String,
     ): Long {
         val sendCleared = lastSending && !isSending && draftText.isEmpty()
-        val popoverReplaced = lastPopoverVisible && !hasVisiblePopover && draftText != lastDraftText
-        return if (sendCleared || popoverReplaced) revision + 1L else revision
+        // Restrict popover revision bumps to full clears (`/clear`); non-empty popover exits
+        // include typing Space after `@foo` while typing ahead (must never roll back Hangul IME),
+        // while genuine non-empty popover replacements (`@file:... `) already apply via Rule 5.
+        val popoverCleared = lastPopoverVisible && !hasVisiblePopover && draftText.isEmpty()
+        return if (sendCleared || popoverCleared) revision + 1L else revision
     }
 
     fun commit(
@@ -287,7 +289,6 @@ internal class ThreadComposerExternalRevisionTracker(
         revision = previewRevision(isSending, hasVisiblePopover, draftText)
         lastSending = isSending
         lastPopoverVisible = hasVisiblePopover
-        lastDraftText = draftText
     }
 }
 
