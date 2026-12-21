@@ -786,14 +786,12 @@ final class B18I18nConsolidationAndSettingsKoTests: XCTestCase {
         XCTAssertEqual(active.sourceLanguage, "en")
         XCTAssertEqual(active.version, "1.0")
 
-        let legacyData = try Data(contentsOf: legacySplitURL)
-        let legacy = try JSONDecoder().decode(Catalog.self, from: legacyData)
-        let missingFromActive = Set(legacy.strings.keys).subtracting(Set(active.strings.keys))
-        XCTAssertTrue(
-            missingFromActive.isEmpty,
-            "Active Resources/Localizable.xcstrings is missing \(missingFromActive.count) keys from Sources/Resources: \(missingFromActive.sorted().prefix(10))"
+        // Build 19 P2-C11 removed the orphan Sources/Resources/Localizable.xcstrings duplicate after B18 consolidated it into Resources/.
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: legacySplitURL.path),
+            "Orphan Sources/Resources/Localizable.xcstrings must remain deleted"
         )
-        XCTAssertGreaterThanOrEqual(active.strings.count, 811)
+        XCTAssertGreaterThanOrEqual(active.strings.count, 847)
 
         for (key, entry) in active.strings {
             let locs = try XCTUnwrap(entry.localizations, "Missing localizations for \(key)")

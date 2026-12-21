@@ -214,11 +214,11 @@ public enum GoatDeepLink: Equatable, Sendable {
 
         let isPRKind = ["pr", "pull_request", "pull_requests", "pr_update", "pr_review", "pr_comment", "pr_checks", "pr_merged"].contains(kind)
         let repository = safeNotificationID(in: payload, keys: ["repository", "repo", "prRepository", "pr_repository"])
-        let prNumberKeys = (isPRKind || repository != nil)
+        let prNumberKeys = isPRKind
             ? ["prNumber", "pr_number", "pullRequestNumber", "pull_request_number", "number"]
             : ["prNumber", "pr_number", "pullRequestNumber", "pull_request_number"]
         let prNumber = firstPositiveInt(in: payload, keys: prNumberKeys)
-        if isPRKind || prNumber != nil || repository != nil {
+        if isPRKind || prNumber != nil {
             if !envID.isEmpty,
                let projectID = safeNotificationID(in: payload, keys: ["projectId", "project_id"]),
                let repository,
@@ -285,12 +285,29 @@ public enum GoatDeepLink: Equatable, Sendable {
         }
     }
 
+    private static let maxNotificationIDBytes = 256
+
+    private static func containsPathTraversal(_ text: String) -> Bool {
+        var candidates = [text]
+        if let decoded = text.removingPercentEncoding, decoded != text {
+            candidates.append(decoded)
+        }
+        for candidate in candidates {
+            for component in candidate.components(separatedBy: "::") {
+                let segments = component.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+                if segments.contains("..") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private static func safeNotificationID(in dict: [String: Any], keys: [String]) -> String? {
         guard let raw = firstNonEmptyString(in: dict, keys: keys),
-              !containsControlChar(raw) else { return nil }
-        let slashSegments = raw.split(separator: "/")
-        let backslashSegments = raw.split(separator: "\\")
-        guard !slashSegments.contains(".."), !backslashSegments.contains("..") else { return nil }
+              raw.utf8.count <= maxNotificationIDBytes,
+              !containsControlChar(raw),
+              !containsPathTraversal(raw) else { return nil }
         return raw
     }
 

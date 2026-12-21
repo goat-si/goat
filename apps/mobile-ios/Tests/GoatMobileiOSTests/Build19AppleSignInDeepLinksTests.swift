@@ -320,6 +320,14 @@ final class Build19AppleSignInDeepLinksTests: XCTestCase {
         XCTAssertTrue(liveClientSrc.contains("supportsAppleSignIn: AppleSignInCoordinator.supportsNativeAppleSignIn"))
         XCTAssertTrue(liveClientSrc.contains("AppleSignInCoordinator.signIn("))
         XCTAssertTrue(liveClientSrc.contains("PenPairingAppleTokenExchanger("))
+
+        let coordinatorSrc = try String(
+            contentsOf: Self.mobileIOSRoot.appendingPathComponent("Sources/Core/Auth/AppleSignInCoordinator.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(coordinatorSrc.contains("activeController?.cancel()"), "cancel() must dismiss the active ASAuthorizationController sheet")
+        XCTAssertTrue(coordinatorSrc.contains("guard activeControllerID == sourceControllerID else { return }"), "late callbacks from canceled controllers must be ignored")
+        XCTAssertTrue(coordinatorSrc.contains("guard pending == nil, controller == nil else"), "reentrant authorize calls must fail closed")
     }
 
     // MARK: - P1-C2: Push Deep-Link Routes Without URL
@@ -420,15 +428,24 @@ final class Build19AppleSignInDeepLinksTests: XCTestCase {
             .route(.pullRequests)
         )
 
-        // Generic "number" on a non-PR payload must NOT misroute to pull requests.
+        // Generic "number" or "repository"/"repo" on a non-PR payload must NOT misroute to pull requests.
         XCTAssertEqual(
             GoatDeepLink.fromNotificationUserInfo([
                 "kind": "turn_completed",
                 "machineId": "mac-studio",
                 "threadId": "thr-5",
+                "repository": "goat-si/goat",
                 "number": 3,
             ]),
             .detail(.thread(.existing(GoatThreadRef(environmentId: "mac-studio", threadId: "mac-studio::thr-5"))))
+        )
+        XCTAssertEqual(
+            GoatDeepLink.fromNotificationUserInfo([
+                "kind": "needs_you",
+                "requestId": "req-7",
+                "repo": "goat-si/goat",
+            ]),
+            .tab(.inbox)
         )
     }
 
@@ -505,8 +522,12 @@ final class Build19AppleSignInDeepLinksTests: XCTestCase {
             "kind": SettingsTestNotification.kind,
             "machineId": "mac-1",
         ]))
-        // Path traversal or control chars in machine/node/thread/artifact IDs fail closed.
+        // Path traversal (single, mixed-separator, host-scoped, percent-encoded), control chars, and overlong IDs fail closed.
         XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["machineId": "../etc/passwd"]))
+        XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["machineId": #"foo/..\bar"#]))
+        XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["threadId": "mac-1::../etc/passwd"]))
+        XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["machineId": "%2e%2e/etc/passwd"]))
+        XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["machineId": String(repeating: "m", count: 257)]))
         XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["nodeId": "node\n1"]))
         XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["threadId": "thr\u{0000}1", "machineId": "mac\r1"]))
     }
