@@ -32,6 +32,7 @@ import si.goat.mobile.features.liveview.devicepreview.DevicePreview
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewClient
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewHostState
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKey
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKind
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewLiveInput
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
@@ -39,8 +40,10 @@ import si.goat.mobile.features.liveview.devicepreview.DeviceToolVersion
 import si.goat.mobile.features.liveview.devicepreview.DeviceToolVersions
 import si.goat.mobile.features.liveview.devicepreview.DeviceTouchGestureSynthesizer
 import si.goat.mobile.features.liveview.devicepreview.HUB_STREAM_POLL_INTERVAL_MS
+import si.goat.mobile.features.liveview.devicepreview.NormalizedDevicePoint
 import si.goat.mobile.features.liveview.devicepreview.PHYSICAL_IOS_POLL_INTERVAL_MS
 import si.goat.mobile.features.liveview.devicepreview.physicalIosRetryDelayMs
+import si.goat.mobile.features.liveview.devicepreview.unmapIosTouch
 import java.util.concurrent.ConcurrentHashMap
 
 internal fun parsePreviewImageDimensions(bytes: ByteArray): Pair<Int, Int>? =
@@ -189,7 +192,8 @@ internal class LiveDevicePreviewSource(
                     input is DeviceInput.Swipe ||
                     input is DeviceInput.Button -> {
                     val effective = if (input is DeviceInput.Touch) {
-                        touchSynthesizer.ingest(key, input.phase, input.x, input.y, clockMs()) ?: return
+                        val picturePoint = normalizeTouchToPictureSpace(key, selected, input)
+                        touchSynthesizer.ingest(key, input.phase, picturePoint.x, picturePoint.y, clockMs()) ?: return
                     } else {
                         input
                     }
@@ -203,8 +207,8 @@ internal class LiveDevicePreviewSource(
             val res = liveRpc?.performDeviceHttpPost(envId, path, body)
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
             if (res is CoreValueResult.Failure) {
-                if (rotatedPrevious != null) {
-                    orientationByDeviceKey[key] = rotatedPrevious
+                if (rotatedPrevious != null && rotatedNext != null) {
+                    orientationByDeviceKey.replace(key, rotatedNext, rotatedPrevious)
                 }
                 error(res.message)
             }
@@ -394,7 +398,8 @@ internal class LiveDevicePreviewSource(
                             }
                         }
                         if (resolvedRes is CoreValueResult.Success) {
-                            withTimeoutOrNull(nextDelayMs) { conn.refreshSignal.receive() }
+                            val wakeup = withTimeoutOrNull(nextDelayMs) { conn.refreshSignal.receiveCatching() }
+                            if (wakeup != null && wakeup.isClosed) break
                         } else {
                             delay(nextDelayMs)
                         }
@@ -446,6 +451,20 @@ internal class LiveDevicePreviewSource(
             viewModel.uiState.value.selectedKey?.let { touchSynthesizer.clear(it) }
             connScope.cancel()
         }
+    }
+
+    private fun normalizeTouchToPictureSpace(
+        key: DevicePreviewKey,
+        selected: DevicePreview?,
+        touch: DeviceInput.Touch,
+    ): NormalizedDevicePoint {
+        val raw = NormalizedDevicePoint(touch.x, touch.y)
+        if (selected?.kind != DevicePreviewKind.IOS_SIMULATOR) return raw
+        val vmState = matchingViewModels(key).firstOrNull()?.uiState?.value ?: return raw
+        val portraitFramebuffer = vmState.screenWidth > 0 &&
+            vmState.screenHeight > 0 &&
+            vmState.screenWidth <= vmState.screenHeight
+        return unmapIosTouch(raw, vmState.orientation, portraitFramebuffer)
     }
 
     private suspend fun fetchPhoneRelayFrame(

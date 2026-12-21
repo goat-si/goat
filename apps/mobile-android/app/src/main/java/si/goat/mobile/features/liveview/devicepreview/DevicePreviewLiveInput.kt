@@ -284,6 +284,10 @@ internal object DevicePreviewLiveInput {
                 continue
             }
             val marker = bytes[offset + 1].toInt() and 0xFF
+            if (marker == 0xFF) {
+                offset += 1
+                continue
+            }
             if (marker == 0xD9 || marker == 0xDA) break
             if (marker == 0x00 || marker == 0x01 || marker in 0xD0..0xD8) {
                 offset += 2

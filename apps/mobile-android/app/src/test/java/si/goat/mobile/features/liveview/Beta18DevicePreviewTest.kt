@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -44,8 +45,10 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.devicepreview.DEVICE_PREVIEW_COLLAPSED_BAR_TAG
 import si.goat.mobile.features.liveview.devicepreview.DEVICE_PREVIEW_EXPANDED_BAR_TAG
+import si.goat.mobile.features.liveview.devicepreview.DEVICE_PREVIEW_FRAME_TAG
 import si.goat.mobile.features.liveview.devicepreview.DeviceHardwareButton
 import si.goat.mobile.features.liveview.devicepreview.DeviceInput
+import si.goat.mobile.features.liveview.devicepreview.DeviceOrientation
 import si.goat.mobile.features.liveview.devicepreview.DevicePlatform
 import si.goat.mobile.features.liveview.devicepreview.DevicePreview
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewClient
@@ -55,6 +58,10 @@ import si.goat.mobile.features.liveview.devicepreview.DevicePreviewScreen
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
 import si.goat.mobile.features.liveview.devicepreview.DeviceTouchGestureSynthesizer
 import si.goat.mobile.features.liveview.devicepreview.DeviceTouchPhase
+import si.goat.mobile.features.liveview.devicepreview.HUB_STREAM_POLL_INTERVAL_MS
+import si.goat.mobile.features.liveview.devicepreview.NormalizedDevicePoint
+import si.goat.mobile.features.liveview.devicepreview.remapIosTouch
+import si.goat.mobile.features.liveview.devicepreview.unmapIosTouch
 import si.goat.mobile.features.liveview.overlay.LiveDevicePreviewSource
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.preview.PreviewGoatCoreClient
@@ -625,5 +632,180 @@ class Beta18DevicePreviewTest {
         } finally {
             handle.close()
         }
+    }
+
+    // ---- C-Gate R1 P1/P2/P3 Regression Tests ----
+
+    @Test
+    fun deviceFrame_requestsFocusAndDispatchesHardwareKeyEventsToClient() {
+        val client = RecordingDeviceClient()
+        val emu = DevicePreview(
+            hostId = "local",
+            deviceId = "emulator-5554",
+            threadId = "thr-kbd",
+            platform = DevicePlatform.ANDROID,
+            physical = false,
+            name = "Pixel 9",
+        )
+        val vm = DevicePreviewViewModel(client, "thr-kbd")
+        vm.setDevices(listOf(emu))
+        vm.onFrame(emu.key, vm.uiState.value.streamGeneration, minimalPng(), 390, 844)
+        vm.toggleControls()
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            activity.setContent {
+                GoatNativeTheme {
+                    DevicePreviewScreen(viewModel = vm, onClose = {})
+                }
+            }
+            pumpAndLayout(activity)
+            val frameNode = requireNotNull(findByTag(activity, DEVICE_PREVIEW_FRAME_TAG))
+            assertEquals(true, frameNode.config.getOrNull(SemanticsProperties.Focused))
+
+            val rootView = rootsOf(activity).first() as View
+            rootView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            pump()
+            assertEquals(listOf(Triple(emu.key, "Enter", true)), client.keys)
+        } finally {
+            controller.pause().stop().destroy()
+            pump()
+        }
+    }
+
+    @Test
+    fun actionNotice_persistsAcrossSubsequentPolledFramesUntilInputSucceeds() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var allowRelay = false
+        var frameFetches = 0
+        val client = FakeDeviceRpcClient(
+            liveViewDispatcher = dispatcher,
+            httpGetHandler = { _, _ ->
+                CoreValueResult.Success(
+                    """{"devices":[{"hostId":"local","id":"sim-1","platform":"ios","name":"iPhone 17","physical":false}],
+                        "sessions":[{"threadId":"thr-notice","hostId":"local","deviceId":"sim-1","platform":"ios"}]}""",
+                )
+            },
+            httpBytesHandler = { _, _ ->
+                frameFetches++
+                CoreValueResult.Success(minimalPng() to "image/png")
+            },
+            rpcHandler = { _, _, _ ->
+                if (allowRelay) CoreValueResult.Success("""{"accepted":true}""")
+                else CoreValueResult.Failure("local_ui_only: desktop-only")
+            },
+        )
+        val source = LiveDevicePreviewSource(coreClient = client)
+        val vm = DevicePreviewViewModel(client = source.client, threadId = "env-1::thr-notice")
+        val handle = source.connect("env-1::thr-notice", vm)
+        try {
+            runCurrent()
+            assertEquals(1, frameFetches)
+            val key = DevicePreviewKey("local", "sim-1")
+            source.client.sendInput(key, DeviceInput.Tap(0.5, 0.5))
+            assertTrue(
+                "Action notice must be surfaced immediately",
+                (vm.uiState.value.errorMessage as? Wave11FText.Raw)?.text?.contains("device-hub", ignoreCase = true) == true,
+            )
+
+            // Advance past multiple 200ms poll cycles -> onFrame() MUST NOT wipe out the action notice.
+            advanceTimeBy(HUB_STREAM_POLL_INTERVAL_MS * 3 + 50L)
+            runCurrent()
+            assertTrue("Multiple frames must have polled ($frameFetches)", frameFetches >= 3)
+            assertTrue(
+                "Action notice must persist across healthy polled frames",
+                (vm.uiState.value.errorMessage as? Wave11FText.Raw)?.text?.contains("device-hub", ignoreCase = true) == true,
+            )
+
+            // Successful input clears the notice and immediately wakes the poll loop for a fresh frame.
+            val fetchesBeforeSuccess = frameFetches
+            allowRelay = true
+            source.client.sendInput(key, DeviceInput.Tap(0.5, 0.5))
+            runCurrent()
+            assertNull("Successful input must clear action notice", vm.uiState.value.errorMessage)
+            assertTrue("Successful input must wake frame poll immediately", frameFetches > fetchesBeforeSuccess)
+        } finally {
+            // Closing while poll loop is active must not throw ClosedReceiveChannelException.
+            handle.close()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun rotatedIosSimulatorTouch_emitsCanonicalPictureCoordinatesWithoutDoubleRemap() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val client = FakeDeviceRpcClient(
+            liveViewDispatcher = dispatcher,
+            httpGetHandler = { _, _ ->
+                CoreValueResult.Success(
+                    """{"devices":[{"hostId":"local","id":"sim-rot","platform":"ios","name":"iPhone 17","physical":false}],
+                        "sessions":[{"threadId":"thr-rot","hostId":"local","deviceId":"sim-rot","platform":"ios"}]}""",
+                )
+            },
+            httpBytesHandler = { _, _ -> CoreValueResult.Success(minimalPng(390, 844) to "image/png") },
+        )
+        val source = LiveDevicePreviewSource(coreClient = client)
+        val vm = DevicePreviewViewModel(client = source.client, threadId = "env-1::thr-rot")
+        val handle = source.connect("env-1::thr-rot", vm)
+        try {
+            runCurrent()
+            // Verify mathematical inverse across all 4 orientations first.
+            val sample = NormalizedDevicePoint(0.25, 0.75)
+            for (orientation in DeviceOrientation.entries) {
+                val remapped = remapIosTouch(sample, orientation, portraitFramebuffer = true)
+                val restored = unmapIosTouch(remapped, orientation, portraitFramebuffer = true)
+                assertEquals(sample.x, restored.x, 1e-9)
+                assertEquals(sample.y, restored.y, 1e-9)
+            }
+
+            // Drive ViewModel.touch() -> LiveDevicePreviewSource -> PhoneRelayInput in all 3 rotated modes.
+            for (orientation in listOf(
+                DeviceOrientation.LANDSCAPE_LEFT,
+                DeviceOrientation.LANDSCAPE_RIGHT,
+                DeviceOrientation.PORTRAIT_UPSIDE_DOWN,
+            )) {
+                client.rpcCalls.clear()
+                vm.onOrientation(orientation)
+                vm.touch(DeviceTouchPhase.BEGIN, 0.0, 0.0, 100.0, 100.0, 25.0, 75.0)
+                vm.touch(DeviceTouchPhase.END, 0.0, 0.0, 100.0, 100.0, 25.0, 75.0)
+                runCurrent()
+                val req = client.rpcCalls.single().third.getJSONObject("request").getJSONObject("input")
+                assertEquals("tap", req.getString("type"))
+                assertEquals("Picture x must not be double-remapped in $orientation", 2500, req.getInt("x"))
+                assertEquals("Picture y must not be double-remapped in $orientation", 7500, req.getInt("y"))
+            }
+        } finally {
+            handle.close()
+        }
+    }
+
+    @Test
+    fun deviceSwitchReleasesPreviousKeyAndJpegFillBytesParseDimensions() = runTest {
+        val client = RecordingDeviceClient()
+        val first = DevicePreview("local", "sim-1", "thr-sw", DevicePlatform.IOS, physical = false, name = "Sim 1")
+        val second = DevicePreview("local", "emu-2", "thr-sw", DevicePlatform.ANDROID, physical = false, name = "Emu 2")
+        val vm = DevicePreviewViewModel(client, "thr-sw")
+        vm.setDevices(listOf(first, second))
+        vm.onFrame(first.key, vm.uiState.value.streamGeneration, minimalPng(), 100, 200)
+
+        // Switching devices mid-gesture releases the starting key (first.key), not the newly selected key.
+        vm.selectDevice(second.key)
+        vm.cancelTouch(first.key)
+        runCurrent()
+        assertTrue(client.releases.isNotEmpty())
+        assertTrue("Releases must target starting key first.key", client.releases.all { it == first.key })
+
+        // Spec-legal JPEG 0xFF 0xFF fill bytes before SOF0 marker must parse exact dimensions (480x800).
+        val jpegWithFill = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(), // SOI
+            0xFF.toByte(), 0xFF.toByte(), 0xC0.toByte(), // 0xFF fill byte + SOF0
+            0x00, 0x0B, // length = 11
+            0x08, // precision
+            0x03, 0x20, // height = 800
+            0x01, 0xE0.toByte(), // width = 480
+            0x01, 0x01, 0x11, 0x00,
+        )
+        assertEquals(480 to 800, DevicePreviewLiveInput.parsePreviewImageDimensions(jpegWithFill))
     }
 }

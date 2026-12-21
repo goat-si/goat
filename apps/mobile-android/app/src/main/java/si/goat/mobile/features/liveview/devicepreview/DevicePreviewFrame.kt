@@ -2,6 +2,7 @@ package si.goat.mobile.features.liveview.devicepreview
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,6 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -27,12 +30,15 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.withContext
 import si.goat.mobile.features.media.studio.defaultMediaDecodeDispatcher
+
+internal const val DEVICE_PREVIEW_FRAME_TAG: String = "device_preview_stream_frame"
 
 @Composable
 internal fun DeviceFrame(
@@ -43,6 +49,13 @@ internal fun DeviceFrame(
 ) {
     val bytes = state.frame
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
+    val focusRequester = remember { FocusRequester() }
+    val acceptsHubKeyboard = state.canControl && !physical
+    LaunchedEffect(acceptsHubKeyboard, state.controlsVisible) {
+        if (acceptsHubKeyboard) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
     LaunchedEffect(bytes) {
         if (bytes == null) {
             image = null
@@ -63,8 +76,17 @@ internal fun DeviceFrame(
         Box(
             modifier = frameModifier
                 .clipToBounds()
+                .testTag(DEVICE_PREVIEW_FRAME_TAG)
+                .focusRequester(focusRequester)
+                .focusable(enabled = acceptsHubKeyboard)
                 .then(if (image == null) Modifier.semantics { contentDescription = label } else Modifier)
-                .devicePointerInput(canControl = state.canControl, physical = physical, viewModel = viewModel)
+                .devicePointerInput(
+                    canControl = state.canControl,
+                    physical = physical,
+                    selectedKey = state.selectedKey,
+                    onRequestFocus = { if (acceptsHubKeyboard) runCatching { focusRequester.requestFocus() } },
+                    viewModel = viewModel,
+                )
                 .deviceKeyboardInput(canControl = state.canControl, physical = physical, viewModel = viewModel),
             contentAlignment = Alignment.Center,
         ) {
@@ -90,8 +112,10 @@ internal fun DeviceFrame(
 private fun Modifier.devicePointerInput(
     canControl: Boolean,
     physical: Boolean,
+    selectedKey: DevicePreviewKey?,
+    onRequestFocus: () -> Unit,
     viewModel: DevicePreviewViewModel,
-): Modifier = pointerInput(canControl, physical) {
+): Modifier = pointerInput(canControl, physical, selectedKey) {
     if (!canControl) return@pointerInput
     if (physical) {
         detectTapGestures { offset ->
@@ -100,6 +124,8 @@ private fun Modifier.devicePointerInput(
     } else {
         awaitEachGesture {
             val down = awaitFirstDown()
+            onRequestFocus()
+            val touchKey = selectedKey
             val width = size.width.toDouble()
             val height = size.height.toDouble()
             var ended = false
@@ -119,7 +145,7 @@ private fun Modifier.devicePointerInput(
                     send(DeviceTouchPhase.MOVE, change.position.x, change.position.y)
                 }
             } finally {
-                if (!ended) viewModel.cancelTouch()
+                if (!ended) viewModel.cancelTouch(touchKey)
             }
         }
     }

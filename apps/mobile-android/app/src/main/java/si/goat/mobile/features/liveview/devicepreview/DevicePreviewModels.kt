@@ -263,6 +263,21 @@ fun remapIosTouch(
     }
 }
 
+/** Inverse of [remapIosTouch]: restores canonical picture-space coordinates for Rust `PhoneRelayInput`. */
+fun unmapIosTouch(
+    point: NormalizedDevicePoint,
+    orientation: DeviceOrientation,
+    portraitFramebuffer: Boolean,
+): NormalizedDevicePoint {
+    if (!portraitFramebuffer) return point
+    return when (orientation) {
+        DeviceOrientation.LANDSCAPE_LEFT -> NormalizedDevicePoint(1.0 - point.y, point.x)
+        DeviceOrientation.LANDSCAPE_RIGHT -> NormalizedDevicePoint(point.y, 1.0 - point.x)
+        DeviceOrientation.PORTRAIT_UPSIDE_DOWN -> NormalizedDevicePoint(1.0 - point.x, 1.0 - point.y)
+        DeviceOrientation.PORTRAIT -> point
+    }
+}
+
 enum class DeviceTouchPhase {
     BEGIN,
     MOVE,
