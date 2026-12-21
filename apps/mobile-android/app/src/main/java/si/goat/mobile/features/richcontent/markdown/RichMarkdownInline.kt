@@ -89,11 +89,12 @@ const val THREAD_CHIP_ID_PREFIX = "rich-thread-chip:"
 /** Annotation over an inline formula's placeholder; its item is the TeX ([MarkdownText] sizes and draws it). */
 const val INLINE_MATH_TAG = "rich-inline-math"
 
-private class LinkRules(
+private data class LinkRules(
     val allowFileLinks: Boolean,
     val canOpenAppLink: (GoatDeepLink) -> Boolean,
     val canOpenThreadLink: (String) -> Boolean,
     val mathEnabled: Boolean,
+    val insideLink: Boolean = false,
 )
 
 /**
@@ -145,9 +146,15 @@ private fun appendInline(
             if (close >= 0) {
                 flush()
                 val code = text.substring(i + ticks, close).let { if (it.startsWith(' ') && it.endsWith(' ') && it.isNotBlank()) it.substring(1, it.length - 1) else it }
-                builder.pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = colors.code, background = colors.codeBackground))
-                builder.append(code)
-                builder.pop()
+                val fileCandidate = if (!rules.insideLink && rules.allowFileLinks) inlineCodeFilePathCandidate(code) else null
+                val parsedFile = fileCandidate?.let(::parseMarkdownFileLink)?.takeIf { resolveFileLinkPath(it.path) != null }
+                if (fileCandidate != null && parsedFile != null) {
+                    appendFileLinkChip(builder, fileCandidate, parsedFile, code)
+                } else {
+                    builder.pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = colors.code, background = colors.codeBackground))
+                    builder.append(code)
+                    builder.pop()
+                }
                 i = close + ticks
                 continue
             }
@@ -155,14 +162,19 @@ private fun appendInline(
             i += ticks
             continue
         }
-        if (c == '[') {
+        if (c == '[' && !rules.insideLink) {
             val link = matchLink(text, i)
             if (link != null) {
                 flush()
                 val threadId = parseThreadLinkHref(link.href)
+                val parsedFile = if (threadId == null && rules.allowFileLinks) {
+                    parseMarkdownFileLink(link.href)?.takeIf { resolveFileLinkPath(it.path) != null }
+                } else {
+                    null
+                }
                 if (threadId != null && rules.canOpenThreadLink(threadId)) {
                     val label = AnnotatedString.Builder()
-                        .apply { appendInline(this, link.label, colors, rules, depth + 1) }
+                        .apply { appendInline(this, link.label, colors, rules.copy(allowFileLinks = false, insideLink = true), depth + 1) }
                         .toAnnotatedString()
                         .text
                         .ifBlank { threadId }
@@ -171,10 +183,17 @@ private fun appendInline(
                     builder.appendInlineContent(THREAD_CHIP_ID_PREFIX + label, label)
                     builder.pop()
                     builder.pop()
+                } else if (parsedFile != null) {
+                    val label = AnnotatedString.Builder()
+                        .apply { appendInline(this, link.label, colors, rules.copy(allowFileLinks = false, insideLink = true), depth + 1) }
+                        .toAnnotatedString()
+                        .text
+                    appendFileLinkChip(builder, link.href, parsedFile, label)
                 } else if (isOpenableMarkdownHref(link.href, rules.allowFileLinks, rules.canOpenAppLink, rules.canOpenThreadLink)) {
                     builder.pushStringAnnotation(LINK_TAG, link.href)
                     builder.pushStyle(SpanStyle(color = colors.link))
-                    appendInline(builder, link.label, colors, rules, depth + 1)
+                    appendSourceControlLinkIcon(builder, link.href)
+                    appendInline(builder, link.label, colors, rules.copy(insideLink = true), depth + 1)
                     builder.pop()
                     builder.pop()
                 } else {
@@ -185,13 +204,14 @@ private fun appendInline(
                 continue
             }
         }
-        if (c == '<') {
+        if (c == '<' && !rules.insideLink) {
             val angle = ANGLE_AUTOLINK.matchAt(text, i)
             if (angle != null) {
                 flush()
                 val href = angle.groupValues[1]
                 builder.pushStringAnnotation(LINK_TAG, href)
                 builder.pushStyle(SpanStyle(color = colors.link))
+                appendSourceControlLinkIcon(builder, href)
                 builder.append(href)
                 builder.pop()
                 builder.pop()
@@ -199,13 +219,14 @@ private fun appendInline(
                 continue
             }
         }
-        if (c == 'h' || c == 'H') {
+        if ((c == 'h' || c == 'H') && !rules.insideLink) {
             val bareEnd = matchBareHttpUrlEnd(text, i)
             if (bareEnd > i) {
                 flush()
                 val href = text.substring(i, bareEnd)
                 builder.pushStringAnnotation(LINK_TAG, href)
                 builder.pushStyle(SpanStyle(color = colors.link))
+                appendSourceControlLinkIcon(builder, href)
                 builder.append(href)
                 builder.pop()
                 builder.pop()
@@ -213,7 +234,7 @@ private fun appendInline(
                 continue
             }
         }
-        if (c == 'g' || c == 't') {
+        if ((c == 'g' || c == 't') && !rules.insideLink) {
             val bare = BARE_THREAD_LINK.matchAt(text, i)
             val threadId = bare?.value?.let(::parseThreadLinkHref)
             if (bare != null && threadId != null && rules.canOpenThreadLink(threadId)) {

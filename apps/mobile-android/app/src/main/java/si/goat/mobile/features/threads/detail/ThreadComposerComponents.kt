@@ -34,6 +34,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -204,6 +207,91 @@ internal fun composerPlaceholderText(
     else -> "Ask anything"
 }
 
+/**
+ * Immutable composer-only projection of [ThreadUiState] that excludes feed `items`, `runBoundaries`,
+ * `presentationRows`, `subagentPill`, `outbox`, and expansion sets so rapid incoming tool calls
+ * during an active run do not recompose [ThreadComposerBarContent] or disturb IME focus.
+ */
+@Immutable
+internal data class ThreadComposerRenderSlice(
+    val threadId: String,
+    val draftText: String,
+    val attachments: List<ComposerAttachment>,
+    val hasSnapshot: Boolean,
+    val isSending: Boolean,
+    val isStreaming: Boolean,
+    val isOffline: Boolean,
+    val canSend: Boolean,
+    val composerSelection: ComposerSelection,
+    val availableModels: List<ComposerModelOption>,
+    val placeholder: String,
+    val sendBlockedReason: String?,
+    val dictationActive: Boolean,
+    val hasVisiblePopover: Boolean = false,
+)
+
+internal fun buildThreadComposerRenderSlice(
+    state: ThreadUiState,
+    sendAllowed: Boolean,
+    sendBlockedReason: String?,
+    placeholderOverride: String?,
+    hasPendingApproval: Boolean,
+    dictationActive: Boolean,
+): ThreadComposerRenderSlice = ThreadComposerRenderSlice(
+    threadId = state.threadId,
+    draftText = state.draftText,
+    attachments = state.attachments,
+    hasSnapshot = state.hasSnapshot,
+    isSending = state.isSending,
+    isStreaming = state.isStreaming,
+    isOffline = state.isOffline,
+    canSend = state.canSend && sendAllowed && sendBlockedReason == null,
+    composerSelection = state.composerSelection,
+    availableModels = state.availableModels,
+    placeholder = placeholderOverride ?: composerPlaceholderText(state, hasPendingApproval = hasPendingApproval),
+    sendBlockedReason = sendBlockedReason,
+    dictationActive = dictationActive,
+    hasVisiblePopover = state.popoverState?.isVisible == true,
+)
+
+/**
+ * Pure non-snapshot external-revision tracker for [ThreadComposerBarContent]: detects external
+ * draft clears/replacements (Send completion clearing the draft, or popover `/clear` / trigger
+ * replacement) without triggering extra Compose invalidations or corrupting state on aborted frames.
+ */
+internal class ThreadComposerExternalRevisionTracker(
+    initialSending: Boolean,
+    initialPopoverVisible: Boolean,
+    initialDraftText: String,
+) {
+    private var lastSending: Boolean = initialSending
+    private var lastPopoverVisible: Boolean = initialPopoverVisible
+    private var revision: Long = 0L
+
+    fun previewRevision(
+        isSending: Boolean,
+        hasVisiblePopover: Boolean,
+        draftText: String,
+    ): Long {
+        val sendCleared = lastSending && !isSending && draftText.isEmpty()
+        // Restrict popover revision bumps to full clears (`/clear`); non-empty popover exits
+        // include typing Space after `@foo` while typing ahead (must never roll back Hangul IME),
+        // while genuine non-empty popover replacements (`@file:... `) already apply via Rule 5.
+        val popoverCleared = lastPopoverVisible && !hasVisiblePopover && draftText.isEmpty()
+        return if (sendCleared || popoverCleared) revision + 1L else revision
+    }
+
+    fun commit(
+        isSending: Boolean,
+        hasVisiblePopover: Boolean,
+        draftText: String,
+    ) {
+        revision = previewRevision(isSending, hasVisiblePopover, draftText)
+        lastSending = isSending
+        lastPopoverVisible = hasVisiblePopover
+    }
+}
+
 @Composable
 internal fun ThreadComposerBar(
     state: ThreadUiState,
@@ -227,16 +315,70 @@ internal fun ThreadComposerBar(
     placeholder: String? = null,
     hasPendingApproval: Boolean = false,
 ) {
-    val colors = GoatTheme.colors
-    val canSend = state.canSend && sendAllowed && sendBlockedReason == null
-    val expanded = state.attachments.isNotEmpty() || state.draftText.contains('\n')
-    val fieldPlaceholder = placeholder ?: composerPlaceholderText(state, hasPendingApproval = hasPendingApproval)
-    val selectedModel = ComposerModelOption.resolve(
-        models = state.availableModels,
-        modelId = state.composerSelection.modelId,
-        providerInstanceId = state.composerSelection.providerInstanceId,
+    val slice = buildThreadComposerRenderSlice(
+        state = state,
+        sendAllowed = sendAllowed,
+        sendBlockedReason = sendBlockedReason,
+        placeholderOverride = placeholder,
+        hasPendingApproval = hasPendingApproval,
+        dictationActive = dictationActive,
     )
-    val showModelTrigger = state.hasSnapshot && state.availableModels.isNotEmpty()
+    ThreadComposerBarContent(
+        slice = slice,
+        onDraftChange = onDraftChange,
+        onSend = onSend,
+        onStop = onStop,
+        onOpenModelPicker = onOpenModelPicker,
+        onOpenAttachPicker = onOpenAttachPicker,
+        onRemoveAttachment = onRemoveAttachment,
+        attachButton = attachButton,
+        attachmentsStrip = attachmentsStrip,
+        dictation = dictation,
+    )
+}
+
+@Composable
+private fun ThreadComposerBarContent(
+    slice: ThreadComposerRenderSlice,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    onOpenModelPicker: () -> Unit,
+    onOpenAttachPicker: (() -> Unit)?,
+    onRemoveAttachment: (String) -> Unit,
+    attachButton: (@Composable () -> Unit)?,
+    attachmentsStrip: (@Composable () -> Unit)?,
+    dictation: (@Composable (Modifier) -> Unit)?,
+) {
+    val colors = GoatTheme.colors
+    val revisionTracker = remember(slice.threadId) {
+        ThreadComposerExternalRevisionTracker(
+            initialSending = slice.isSending,
+            initialPopoverVisible = slice.hasVisiblePopover,
+            initialDraftText = slice.draftText,
+        )
+    }
+    val effectiveRevision = revisionTracker.previewRevision(
+        isSending = slice.isSending,
+        hasVisiblePopover = slice.hasVisiblePopover,
+        draftText = slice.draftText,
+    )
+    SideEffect {
+        revisionTracker.commit(
+            isSending = slice.isSending,
+            hasVisiblePopover = slice.hasVisiblePopover,
+            draftText = slice.draftText,
+        )
+    }
+    val expanded = slice.attachments.isNotEmpty() || slice.draftText.contains('\n')
+    val selectedModel = remember(slice.availableModels, slice.composerSelection) {
+        ComposerModelOption.resolve(
+            models = slice.availableModels,
+            modelId = slice.composerSelection.modelId,
+            providerInstanceId = slice.composerSelection.providerInstanceId,
+        )
+    }
+    val showModelTrigger = slice.hasSnapshot && slice.availableModels.isNotEmpty()
 
     Box(
         modifier = Modifier
@@ -244,7 +386,7 @@ internal fun ThreadComposerBar(
             .padding(horizontal = GoatLayout.ComposerScreenInset)
             .padding(top = 4.dp, bottom = 10.dp),
     ) {
-        if (dictation != null && dictationActive) {
+        if (dictation != null && slice.dictationActive) {
             val shape = RoundedCornerShape(GoatRadius.ComposerCompact)
             val surface = GoatComposerStyle.surface(colors)
             val borderAlpha = if (colors.isDark) GoatComposerStyle.BorderAlphaDark else GoatComposerStyle.BorderAlphaLight
@@ -279,12 +421,12 @@ internal fun ThreadComposerBar(
                         attachButton != null -> attachButton()
                         onOpenAttachPicker != null -> GoatComposerAttachButton(
                             onClick = onOpenAttachPicker,
-                            enabled = state.hasSnapshot && !state.isSending,
+                            enabled = slice.hasSnapshot && !slice.isSending,
                         )
                         else -> Spacer(Modifier.width(14.dp))
                     }
                 },
-                accessory = if (state.attachments.isEmpty()) {
+                accessory = if (slice.attachments.isEmpty()) {
                     null
                 } else {
                     {
@@ -295,8 +437,8 @@ internal fun ThreadComposerBar(
                         } else {
                             Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
                                 ComposerAttachmentStrip(
-                                    attachments = state.attachments,
-                                    onRemove = { id -> if (!state.isSending) onRemoveAttachment(id) },
+                                    attachments = slice.attachments,
+                                    onRemove = { id -> if (!slice.isSending) onRemoveAttachment(id) },
                                 )
                             }
                         }
@@ -304,10 +446,12 @@ internal fun ThreadComposerBar(
                 },
                 field = {
                     GoatComposerFieldText(
-                        value = state.draftText,
+                        value = slice.draftText,
                         onValueChange = onDraftChange,
-                        placeholder = fieldPlaceholder,
-                        enabled = state.hasSnapshot && !state.isSending,
+                        placeholder = slice.placeholder,
+                        enabled = slice.hasSnapshot && !slice.isSending,
+                        externalRevision = effectiveRevision,
+                        resetKey = slice.threadId,
                         // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
                         modifier = Modifier.adaptiveComposerInput(),
                     )
@@ -319,15 +463,15 @@ internal fun ThreadComposerBar(
                         if (showModelTrigger) {
                             if (expanded) {
                                 ComposerModelChip(
-                                    selection = state.composerSelection,
+                                    selection = slice.composerSelection,
                                     model = selectedModel,
                                     onClick = onOpenModelPicker,
                                 )
                             } else {
                                 ComposerCompactModelTrigger(
-                                    selection = state.composerSelection,
+                                    selection = slice.composerSelection,
                                     model = selectedModel,
-                                    enabled = state.hasSnapshot && !state.isSending,
+                                    enabled = slice.hasSnapshot && !slice.isSending,
                                     onClick = onOpenModelPicker,
                                 )
                             }
@@ -339,13 +483,13 @@ internal fun ThreadComposerBar(
                 },
                 action = {
                     GoatComposerSendButton(
-                        canSend = canSend,
-                        isRunning = state.isStreaming,
+                        canSend = slice.canSend,
+                        isRunning = slice.isStreaming,
                         onSend = onSend,
                         onStop = onStop,
-                        sendContentDescription = sendBlockedReason ?: if (state.isOffline) "Queue message" else "Send message",
+                        sendContentDescription = slice.sendBlockedReason ?: if (slice.isOffline) "Queue message" else "Send message",
                         stopContentDescription = "Stop run",
-                        sendIcon = if (state.isOffline) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
+                        sendIcon = if (slice.isOffline) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
                     )
                 },
             )

@@ -24,7 +24,22 @@ private val POSITION_ONLY = Regex("""^\d+(?::\d+|-\d+)?$""")
 private val POSITION_SUFFIX = Regex(""":(\d+)(?::(\d+)|-(\d+))?$""")
 private val POSITION_HASH = Regex("""^#L(\d+)(?:C(\d+)|-L?(\d+))?$""", RegexOption.IGNORE_CASE)
 private val FILE_EXTENSION = Regex("""\.[A-Za-z0-9_-]+$""")
+private val ANY_FILE_EXTENSION = Regex("""\.[^./\\]+$""")
+private val VERSION_SUFFIX = Regex("""\d\.\d[^.]*$""")
+private val NUMERIC_DOTTED = Regex("""^\d+(?:\.\d+)+$""")
 private val ELIDED_PATH_SEGMENT = Regex("""(?:^|[\\/])(?:\.{3,}|\u2026)(?:[\\/]|$)""")
+
+private val SINGLE_LABEL_HOSTNAMES = setOf("localhost")
+private val GENERIC_HOSTNAME_TLDS = setOf(
+    "com", "net", "org", "io", "dev", "app", "ai", "co", "edu", "gov", "mil",
+    "info", "biz", "xyz", "me", "tv", "gg", "chat", "cloud", "site", "online",
+    "tech", "store", "link",
+)
+private val COUNTRY_HOSTNAME_TLDS = setOf(
+    "uk", "de", "fr", "nl", "se", "no", "fi", "dk", "pl", "ch", "at", "be",
+    "es", "it", "pt", "eu", "us", "ca", "au", "nz", "jp", "kr", "cn", "br",
+    "ru", "mx", "ie", "cz", "tr", "sg", "hk", "cc",
+)
 
 private val POSIX_FILE_ROOT_PREFIXES = listOf(
     "/Users/", "/home/", "/tmp/", "/var/", "/etc/", "/opt/", "/mnt/",
@@ -202,4 +217,129 @@ private fun looksLikeFilePath(path: String, authoredPath: String): Boolean {
     if (path.startsWith('/')) return looksLikePosixFilesystemPath(authoredPath)
     if (path in EXTENSIONLESS_FILE_NAMES) return true
     return looksLikeRelativeFilePath(authoredPath) || looksLikeRelativeFileName(path)
+}
+
+/**
+ * Identifies inline code spans that name a workspace or filesystem file path (e.g.
+ * `apps/mobile/src/index.ts:10`, `./README.md`, `/Users/me/notes.md`), rejecting commands,
+ * identifiers, hostnames, and elided paths.
+ * Linear-time port of RN `inlineCodeFilePathCandidate` (`packages/goat2-client/src/shared/markdownLinks.ts:203-244`).
+ */
+internal fun inlineCodeFilePathCandidate(codeText: String): String? {
+    val trimmed = codeText.trim()
+    if (trimmed.isEmpty() || trimmed.contains('`') || trimmed.contains('<') || trimmed.contains('>')) return null
+    val hasWhitespace = trimmed.any { it.isWhitespace() }
+    if (hasWhitespace && !isSpacedAbsoluteFilePath(trimmed)) return null
+
+    val isWinAbs = WINDOWS_ABSOLUTE_PATH.containsMatchIn(trimmed)
+    val candidate = if (isWinAbs) trimmed else trimmed.replace('\\', '/')
+    val hasPosition = POSITION_SUFFIX.containsMatchIn(candidate)
+    if (!hasPosition && !candidate.contains('/') && !candidate.contains('\\')) return null
+    val withoutPosition = candidate.replace(POSITION_SUFFIX, "")
+    if (ELIDED_PATH_SEGMENT.containsMatchIn(withoutPosition)) return null
+
+    val hasExplicitPathShape = RELATIVE_PATH_PREFIX.containsMatchIn(candidate) ||
+        candidate.startsWith('/') ||
+        isWinAbs
+    if (!hasExplicitPathShape) {
+        if (withoutPosition.endsWith('/')) return null
+        val firstSegment = withoutPosition.substringBefore('/')
+        if (looksLikeHostname(firstSegment, hasPosition)) return null
+        val basename = markdownFileBasename(withoutPosition)
+        if (VERSION_SUFFIX.containsMatchIn(basename)) return null
+        if (!FILE_EXTENSION.containsMatchIn(basename)) {
+            if (!hasPosition) return null
+            if (withoutPosition.contains('/') &&
+                !ANY_FILE_EXTENSION.containsMatchIn(basename) &&
+                basename !in EXTENSIONLESS_FILE_NAMES
+            ) {
+                return null
+            }
+        }
+    }
+    return candidate
+}
+
+private fun looksLikeHostname(segment: String, hasPosition: Boolean): Boolean {
+    if (segment.startsWith('.')) return false
+    val lowered = segment.lowercase(java.util.Locale.ROOT)
+    if (lowered in SINGLE_LABEL_HOSTNAMES) return true
+    if (NUMERIC_DOTTED.matches(segment)) return true
+    val labels = lowered.split('.')
+    if (labels.size < 2) return false
+    val lastLabel = labels.last()
+    if (lastLabel in GENERIC_HOSTNAME_TLDS) return true
+    return !hasPosition && lastLabel in COUNTRY_HOSTNAME_TLDS
+}
+
+private fun isSpacedAbsoluteFilePath(text: String): Boolean {
+    val rootLen = when {
+        text.startsWith("\\\\") -> 2
+        text.startsWith("~/") -> 2
+        text.startsWith("/") -> 1
+        text.length >= 3 && text[0].isLetter() && text[1] == ':' && (text[2] == '/' || text[2] == '\\') -> 3
+        else -> return false
+    }
+    val root = text.substring(0, rootLen)
+    val body = text.substring(rootLen).replace(POSITION_SUFFIX, "")
+    if (body.isEmpty() || !isLinearSpacedPathBody(body)) return false
+    val firstSpace = body.indexOf(' ')
+    if (firstSpace < 0) return false
+    val foldersBeforeSpace = body.substring(0, firstSpace).split('/', '\\').dropLast(1)
+    if (foldersBeforeSpace.any { it == "bin" || it == "sbin" }) return false
+    val spaceInFolder = body.indexOf('/', firstSpace) >= 0 || body.indexOf('\\', firstSpace) >= 0
+    if (root == "\\\\" && foldersBeforeSpace.size < (if (spaceInFolder) 1 else 2)) return false
+    if (!spaceInFolder && root == "/" &&
+        !body.startsWith("Users/") && !body.startsWith("Users\\") &&
+        !body.startsWith("home/") && !body.startsWith("home\\")
+    ) {
+        return false
+    }
+    if (body.last() == '/' || body.last() == '\\') return true
+    val basename = markdownFileBasename(body)
+    return FILE_EXTENSION.containsMatchIn(basename) || basename in EXTENSIONLESS_FILE_NAMES
+}
+
+/** Linear-time validator matching RN `SPACED_PATH_BODY_PATTERN` without nested quantifiers. */
+private fun isLinearSpacedPathBody(body: String): Boolean {
+    var i = 0
+    val n = body.length
+    var segmentStart = true
+    while (i < n) {
+        val cp = body.codePointAt(i)
+        val step = Character.charCount(cp)
+        when {
+            cp == '/'.code || cp == '\\'.code -> {
+                if (segmentStart) return false
+                segmentStart = true
+            }
+            cp == ' '.code -> {
+                if (segmentStart || i + step >= n) return false
+                val next = body.codePointAt(i + step)
+                if (next == ' '.code || next == '/'.code || next == '\\'.code) return false
+                // Reject CLI flags like ` -m` or ` --flag`
+                if (next == '-'.code) {
+                    var j = i + step
+                    while (j < n && body[j] == '-') j++
+                    if (j < n && Character.isLetter(body.codePointAt(j))) return false
+                }
+            }
+            isAllowedSpacedPathCodePoint(cp) -> segmentStart = false
+            else -> return false
+        }
+        i += step
+    }
+    return true
+}
+
+private fun isAllowedSpacedPathCodePoint(cp: Int): Boolean {
+    if (Character.isLetterOrDigit(cp)) return true
+    val type = Character.getType(cp)
+    if (type == Character.NON_SPACING_MARK.toInt() ||
+        type == Character.COMBINING_SPACING_MARK.toInt() ||
+        type == Character.ENCLOSING_MARK.toInt()
+    ) {
+        return true
+    }
+    return cp < 128 && cp.toChar() in "._\$+@()[]-"
 }

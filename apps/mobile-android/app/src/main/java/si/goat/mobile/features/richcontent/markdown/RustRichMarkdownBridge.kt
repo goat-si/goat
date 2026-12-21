@@ -380,7 +380,56 @@ internal object RustRichMarkdownBridge {
     ): Boolean = when (link.blockedReason) {
         null -> isOpenableMarkdownHref(link.href, allowFileLinks, canOpenAppLink, canOpenThreadLink)
         "UNSUPPORTED_SCHEME" -> GoatDeepLink.parse(link.href)?.let(canOpenAppLink) == true
+        // Rust `markdown_ffi::security::classify_link_strict` blocks `file:` as `DANGEROUS_SCHEME`
+        // for generic web/image safety; permit clean `file:` workspace links only when `allowFileLinks`
+        // is active and zero raw/percent-encoded control or invisible obfuscation chars are present.
+        "DANGEROUS_SCHEME" -> allowFileLinks && isSafeWorkspaceFileUrlFromRust(link.href)
         else -> false
+    }
+
+    private fun isSafeWorkspaceFileUrlFromRust(href: String): Boolean {
+        val trimmed = href.trim().let {
+            if (it.startsWith('<') && it.endsWith('>') && it.length >= 2) it.substring(1, it.length - 1) else it
+        }
+        if (!trimmed.startsWith("file:", ignoreCase = true)) return false
+        if (containsControlOrInvisibleChar(trimmed)) return false
+        val decoded = percentDecodeWithoutControls(trimmed) ?: return false
+        if (containsControlOrInvisibleChar(decoded)) return false
+        return parseMarkdownFileLink(trimmed)?.let { resolveFileLinkPath(it.path) } != null
+    }
+
+    private fun containsControlOrInvisibleChar(value: String): Boolean = value.any { ch ->
+        ch.isISOControl() || isInvisibleFormatChar(ch)
+    }
+
+    private fun isInvisibleFormatChar(ch: Char): Boolean = when (ch) {
+        '\u00AD', '\u034F', '\u061C', '\u180E', '\uFEFF' -> true
+        in '\u200B'..'\u200F', in '\u202A'..'\u202E', in '\u2060'..'\u206F' -> true
+        else -> false
+    }
+
+    /** Percent-decodes UTF-8 bytes, returning null immediately if any `%XX` decodes to a control byte (`<0x20` or `0x7F`). */
+    private fun percentDecodeWithoutControls(raw: String): String? {
+        if (!raw.contains('%')) return raw
+        val bytes = raw.toByteArray(Charsets.UTF_8)
+        val out = java.io.ByteArrayOutputStream(bytes.size)
+        var i = 0
+        while (i < bytes.size) {
+            if (bytes[i] == '%'.code.toByte() && i + 2 < bytes.size) {
+                val hi = Character.digit(bytes[i + 1].toInt() and 0xFF, 16)
+                val lo = Character.digit(bytes[i + 2].toInt() and 0xFF, 16)
+                if (hi >= 0 && lo >= 0) {
+                    val value = (hi shl 4) or lo
+                    if (value < 0x20 || value == 0x7F) return null
+                    out.write(value)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(bytes[i].toInt() and 0xFF)
+            i++
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     private fun appendRustRichText(
@@ -447,8 +496,31 @@ internal object RustRichMarkdownBridge {
 
             if (openableLink) {
                 val targetLinkIndex = run.linkIndex
+                val parsedFile = if (allowFileLinks) {
+                    parseMarkdownFileLink(link.href)?.takeIf { resolveFileLinkPath(it.path) != null }
+                } else {
+                    null
+                }
+                if (parsedFile != null) {
+                    val labelBuilder = StringBuilder()
+                    var next = idx
+                    while (next < runs.size && runs[next].linkIndex == targetLinkIndex) {
+                        val r = runs[next]
+                        if (r.kind == RustRichMarkdownRunKind.SOFT_BREAK || r.kind == RustRichMarkdownRunKind.HARD_BREAK) {
+                            labelBuilder.append(' ')
+                        } else {
+                            val s = r.displayUtf16Start.coerceIn(0, textLen)
+                            labelBuilder.append(richText.text, s, r.displayUtf16End.coerceIn(s, textLen))
+                        }
+                        next++
+                    }
+                    appendFileLinkChip(builder, link.href, parsedFile, labelBuilder.toString().trim())
+                    idx = next
+                    continue
+                }
                 builder.pushStringAnnotation(LINK_TAG, link.href)
                 builder.pushStyle(SpanStyle(color = colors.link))
+                appendSourceControlLinkIcon(builder, link.href)
                 var next = idx
                 while (next < runs.size && runs[next].linkIndex == targetLinkIndex) {
                     appendSingleStyledRun(builder, richText.text, textLen, runs[next], colors)
@@ -458,6 +530,20 @@ internal object RustRichMarkdownBridge {
                 builder.pop()
                 idx = next
                 continue
+            }
+
+            if (allowFileLinks && run.linkIndex == null &&
+                (run.kind == RustRichMarkdownRunKind.CODE || (run.styleMask and STYLE_CODE) != 0)
+            ) {
+                val start = run.displayUtf16Start.coerceIn(0, textLen)
+                val segment = richText.text.substring(start, run.displayUtf16End.coerceIn(start, textLen))
+                val candidate = inlineCodeFilePathCandidate(segment)
+                val parsedFile = candidate?.let(::parseMarkdownFileLink)?.takeIf { resolveFileLinkPath(it.path) != null }
+                if (candidate != null && parsedFile != null) {
+                    appendFileLinkChip(builder, candidate, parsedFile, segment)
+                    idx++
+                    continue
+                }
             }
 
             appendSingleStyledRun(builder, richText.text, textLen, run, colors)

@@ -18,15 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,27 +43,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.Placeholder
-import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.size
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
-import si.goat.mobile.features.richcontent.math.rememberInlineMathContent
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
+import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
+import si.goat.mobile.features.richcontent.media.ThreadInlineMarkdownVideoCard
+import si.goat.mobile.features.richcontent.media.isMarkdownVideoSource
+import si.goat.mobile.features.richcontent.media.splitMarkdownParagraphMedia
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
@@ -163,9 +156,9 @@ private val LocalDocumentMathRendering = staticCompositionLocalOf<Boolean?> { nu
 internal fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageRef> = buildList {
     for (block in blocks) {
         when (block) {
-            is RichBlock.Paragraph -> findInlineImages(block.text).forEach {
-                add(MarkdownImageRef(it.source, it.alt, it.title))
-            }
+            is RichBlock.Paragraph -> findInlineImages(block.text)
+                .filterNot { isMarkdownVideoSource(it.source) }
+                .forEach { add(MarkdownImageRef(it.source, it.alt, it.title)) }
             is RichBlock.Details -> addAll(collectMarkdownImages(block.children))
             else -> Unit
         }
@@ -254,21 +247,25 @@ private val HEADING_SIZES = listOf(24.sp, 20.sp, 17.sp, 16.sp, 15.sp, 15.sp)
 
 @Composable
 private fun ParagraphView(text: String, style: TextStyle, gallery: List<MarkdownImageRef>) {
-    val images = remember(text) { findInlineImages(text) }
-    if (images.isEmpty()) {
+    val scope = LocalRichContentScope.current
+    val segments = remember(text) { splitMarkdownParagraphMedia(text) }
+    if (segments.size == 1 && segments[0] is MarkdownParagraphSegment.Text) {
         MarkdownText(text, style)
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        var cursor = 0
-        images.forEach { image ->
-            val before = text.substring(cursor, image.range.first).trim()
-            if (before.isNotEmpty()) MarkdownText(before, style)
-            RichMarkdownImage(MarkdownImageRef(image.source, image.alt, image.title), gallery = gallery)
-            cursor = image.range.last + 1
+        segments.forEach { segment ->
+            when (segment) {
+                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style)
+                is MarkdownParagraphSegment.Image -> RichMarkdownImage(segment.ref, gallery = gallery)
+                is MarkdownParagraphSegment.Video -> ThreadInlineMarkdownVideoCard(
+                    source = segment.source,
+                    label = segment.label,
+                    mimeType = segment.mimeType,
+                    scope = scope,
+                )
+            }
         }
-        val after = text.substring(cursor).trim()
-        if (after.isNotEmpty()) MarkdownText(after, style)
     }
 }
 
@@ -417,57 +414,7 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
             openMarkdownLink(context, navigator, scope, href) { target -> unavailableThread = target }
         }
     }
-    val formulas = remember(annotated) {
-        annotated.getStringAnnotations(INLINE_MATH_TAG, 0, annotated.length).map { it.item }
-    }
-    val inlineMath = rememberInlineMathContent(formulas, style.fontSize, colors.foreground)
-    val threadChipLabels = remember(annotated) {
-        annotated.getStringAnnotations(THREAD_CHIP_TAG, 0, annotated.length).map { it.item }.distinct()
-    }
-    val inlineContent = remember(inlineMath, threadChipLabels, colors) {
-        if (threadChipLabels.isEmpty()) {
-            inlineMath
-        } else {
-            inlineMath + threadChipLabels.associate { label ->
-                val clipped = if (label.length > 28) label.take(27) + "…" else label
-                val weightedEm = clipped.sumOf { ch -> if (isCjkOrHangulChar(ch)) 1.05 else 0.62 }.toFloat()
-                val widthEm = (weightedEm + 2.6f).coerceIn(4.2f, 22.0f).em
-                (THREAD_CHIP_ID_PREFIX + label) to InlineTextContent(
-                    placeholder = Placeholder(
-                        width = widthEm,
-                        height = 1.45.em,
-                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
-                    ),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = colors.groupedCard,
-                        border = androidx.compose.foundation.BorderStroke(GoatTokens.BorderWidth, colors.border),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Forum,
-                                contentDescription = null,
-                                tint = colors.foregroundMuted,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = clipped,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
+    val inlineContent = rememberRichMarkdownInlineContent(annotated, style, colors)
     if (LocalInsideSelectionContainer.current) {
         Text(annotated, style = style, inlineContent = inlineContent, modifier = modifier)
     } else {
@@ -504,6 +451,7 @@ private fun withClickableLinks(text: AnnotatedString, onClick: (String) -> Unit)
     return AnnotatedString.Builder().apply {
         var cursor = 0
         links.forEach { link ->
+            if (link.start < cursor) return@forEach
             append(text.subSequence(cursor, link.start))
             withLink(LinkAnnotation.Clickable(link.item) { onClick(link.item) }) {
                 append(text.subSequence(link.start, link.end))
