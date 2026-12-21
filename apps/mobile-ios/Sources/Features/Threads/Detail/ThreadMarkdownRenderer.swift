@@ -126,7 +126,9 @@ public struct ThreadMarkdownRendererView: View {
         let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks) ? nil
             : GenUiBlockPlan(blocks: blocks, lastBlockOpen: precomputedBlocks != nil && trailingFenceOpen)
         let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = rustDoc?.tableAlignmentsByBlockID ?? [:]
-        let segments = ThreadMarkdownProseGroupBuilder.group(blocks: blocks)
+        let segments = ThreadMarkdownRendererSegments.splittingStandaloneVideos(
+            ThreadMarkdownProseGroupBuilder.group(blocks: blocks)
+        )
 
         VStack(alignment: .leading, spacing: 8) {
             ForEach(segments) { segment in
@@ -221,6 +223,42 @@ public struct ThreadMarkdownRendererView: View {
                 }
             }
         }
+    }
+}
+
+/// Splits standalone video-link paragraphs (`[label](clip.mp4)`, bare `https://.../clip.mp4`) out of
+/// contiguous prose groups so `ThreadMarkdownRendererView` renders them inline with `ThreadMarkdownVideoView`.
+enum ThreadMarkdownRendererSegments {
+    static func splittingStandaloneVideos(_ segments: [ThreadMarkdownRenderSegment]) -> [ThreadMarkdownRenderSegment] {
+        var result: [ThreadMarkdownRenderSegment] = []
+        result.reserveCapacity(segments.count)
+        for segment in segments {
+            guard case .proseGroup(let groupID, let entries) = segment else {
+                result.append(segment)
+                continue
+            }
+            var buffer: [ThreadMarkdownProseEntry] = []
+            var splitIndex = 0
+            func flushBuffer() {
+                guard !buffer.isEmpty else { return }
+                let id = splitIndex == 0 ? groupID : "\(groupID)-v\(splitIndex)"
+                result.append(.proseGroup(id: id, entries: buffer))
+                buffer.removeAll(keepingCapacity: true)
+                splitIndex += 1
+            }
+            for entry in entries {
+                if case .block(.paragraph(let blockID, let text)) = entry,
+                   let video = ThreadMarkdownStandaloneVideoParser.video(in: text)
+                {
+                    flushBuffer()
+                    result.append(.images(id: "video-\(blockID)", images: [video]))
+                } else {
+                    buffer.append(entry)
+                }
+            }
+            flushBuffer()
+        }
+        return result
     }
 }
 

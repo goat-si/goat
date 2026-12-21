@@ -1,5 +1,22 @@
+import AVFoundation
 import AVKit
+import CoreGraphics
 import SwiftUI
+
+/// Classifies sent attachments consistently with RN (`video/*` MIME or `.mp4`/`.mov`/`.webm`/`.m4v` extension).
+enum SentAttachmentMediaClassifier {
+    @MainActor
+    static func isVideo(_ item: ThreadMessageAttachment) -> Bool {
+        if SentMediaPresentation.kind(item) == .video { return true }
+        guard item.kind == .file else { return false }
+        return DraftAttachmentMediaMIME.isVideo(mimeType: item.mimeType, fileName: item.name)
+    }
+
+    @MainActor
+    static func isAudio(_ item: ThreadMessageAttachment) -> Bool {
+        SentMediaPresentation.kind(item) == .audio
+    }
+}
 
 /// A private directory per operation avoids filename collisions between hosts.
 /// Keep the file until the player or system share sheet releases it.
@@ -34,25 +51,61 @@ struct SentAttachmentActions<Label: View>: View {
     @State private var operation: Operation?
     @State private var player: AVPlayer?
     @State private var playingFile: SentAttachmentFile?
+    @State private var poster: ThreadVideoPosterCache.Entry?
+    @State private var isFullscreenPresented = false
+    @State private var isRowVisible = true
     @State private var shareFile: SentAttachmentFile?
     @State private var failed = false
-    private enum Operation { case play, share }
+    @StateObject private var viewerLoader = ThreadMediaLoader(loadWorkspace: nil)
+    private enum Operation { case play, fullscreen, share }
+
+    private var isVideo: Bool { SentAttachmentMediaClassifier.isVideo(item) }
+    private var isAudio: Bool { SentAttachmentMediaClassifier.isAudio(item) }
+    private var aspectRatio: CGFloat {
+        poster?.aspectRatio ?? ThreadMarkdownVideoLayout.defaultAspectRatio
+    }
 
     var body: some View {
-        let kind = SentMediaPresentation.kind(item)
-        let playable = kind == .audio || kind == .video
+        let playable = isAudio || isVideo
         Group {
             if let player {
-                VideoPlayer(player: player)
-                    .frame(maxWidth: 300)
-                    .frame(height: kind == .audio ? 72 : 180)
-                    .accessibilityLabel(item.name)
+                if isVideo {
+                    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    VideoPlayer(player: player)
+                        .frame(maxWidth: min(300, ThreadMarkdownVideoLayout.resolveInlineMaxWidth(aspectRatio: aspectRatio)))
+                        .aspectRatio(aspectRatio, contentMode: .fit)
+                        .clipShape(shape)
+                        .overlay(alignment: .topTrailing) {
+                            fullscreenExpandButton
+                        }
+                        .accessibilityLabel(item.name)
+                } else {
+                    VideoPlayer(player: player)
+                        .frame(maxWidth: 300)
+                        .frame(height: 72)
+                        .accessibilityLabel(item.name)
+                }
+            } else if isVideo {
+                SentVideoPosterCard(
+                    name: item.name,
+                    sizeLabel: ThreadMessageAttachmentsView.formatSize(item.sizeBytes),
+                    poster: poster,
+                    isLoading: operation == .play || operation == .fullscreen,
+                    onPlay: { operation = .play },
+                    onFullscreen: {
+                        if playingFile != nil {
+                            isFullscreenPresented = true
+                        } else {
+                            operation = .fullscreen
+                        }
+                    }
+                )
             } else {
                 Button {
                     if playable { operation = .play } else { open() }
                 } label: {
-                    if playable {
-                        LabelView(name: item.name, video: kind == .video)
+                    if isAudio {
+                        LabelView(name: item.name, video: false)
                     } else {
                         label()
                     }
@@ -61,8 +114,22 @@ struct SentAttachmentActions<Label: View>: View {
                 .accessibilityLabel((playable ? "Play " : "Open ") + item.name)
             }
         }
-        .overlay { if operation != nil { ProgressView("Opening attachment") } }
+        .overlay {
+            if operation != nil && !isVideo {
+                ProgressView("Opening attachment")
+            }
+        }
         .contextMenu {
+            if isVideo {
+                Button("Open fullscreen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    if playingFile != nil {
+                        player?.pause()
+                        isFullscreenPresented = true
+                    } else {
+                        operation = .fullscreen
+                    }
+                }
+            }
             Button("Share", systemImage: "square.and.arrow.up") { operation = .share }
         }
         .disabled(operation != nil)
@@ -70,34 +137,70 @@ struct SentAttachmentActions<Label: View>: View {
             guard let operation else { return }
             defer { if !Task.isCancelled { self.operation = nil } }
             do {
-                let data = try await loader.loadSentAttachment(thread: thread, attachment: item)
-                try Task.checkCancellation()
-                let name = item.name
-                let file = try await Task.detached(priority: .userInitiated) {
-                    try SentAttachmentFile(data: data, name: name)
-                }.value
+                let file: SentAttachmentFile
+                if let existing = playingFile, operation != .share {
+                    file = existing
+                } else {
+                    let data = try await loader.loadSentAttachment(thread: thread, attachment: item)
+                    try Task.checkCancellation()
+                    let name = item.name
+                    file = try await Task.detached(priority: .userInitiated) {
+                        try SentAttachmentFile(data: data, name: name)
+                    }.value
+                }
                 try Task.checkCancellation()
                 switch operation {
-                case .share: shareFile = file
+                case .share:
+                    shareFile = file
+                case .fullscreen:
+                    let asset = AVURLAsset(url: file.url)
+                    guard try await asset.load(.isPlayable) else { throw CocoaError(.fileReadCorruptFile) }
+                    try Task.checkCancellation()
+                    playingFile = file
+                    if poster == nil {
+                        poster = await ThreadVideoPosterCache.shared.loadPoster(for: file.url, maxPixelDimension: 640)
+                    }
+                    player?.pause()
+                    isFullscreenPresented = true
                 case .play:
                     let asset = AVURLAsset(url: file.url)
                     guard try await asset.load(.isPlayable) else { throw CocoaError(.fileReadCorruptFile) }
                     try Task.checkCancellation()
                     playingFile = file
-                    let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-                    self.player = player
-                    player.play()
+                    if isVideo, poster == nil {
+                        poster = await ThreadVideoPosterCache.shared.loadPoster(for: file.url, maxPixelDimension: 640)
+                    }
+                    let newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                    self.player = newPlayer
+                    newPlayer.play()
                 }
             } catch {
                 if !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled { failed = true }
             }
         }
+        .onAppear {
+            isRowVisible = true
+        }
         .onDisappear {
+            isRowVisible = false
             operation = nil
             player?.pause()
             player = nil
-            playingFile = nil
+            if !isFullscreenPresented {
+                playingFile = nil
+            }
         }
+        .onChange(of: isFullscreenPresented) { _, presented in
+            if !presented && !isRowVisible {
+                playingFile = nil
+            }
+        }
+        .threadMediaViewer(
+            isPresented: $isFullscreenPresented,
+            items: playingFile.map { [ThreadMediaItem(id: 0, title: item.name, source: .localExport($0.url), kind: .video)] } ?? [],
+            index: 0,
+            loader: viewerLoader
+        )
         .alert("Could not open attachment", isPresented: $failed) {
             Button("OK", role: .cancel) {}
         } message: { Text("The attachment could not be opened.") }
@@ -107,6 +210,105 @@ struct SentAttachmentActions<Label: View>: View {
             #else
             ShareLink(item: file.url).padding()
             #endif
+        }
+    }
+
+    private var fullscreenExpandButton: some View {
+        Button {
+            player?.pause()
+            isFullscreenPresented = true
+        } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(Color.black.opacity(0.6), in: Circle())
+                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open \(item.name) fullscreen")
+    }
+
+    private struct SentVideoPosterCard: View {
+        @Environment(\.goatPalette) private var palette
+        let name: String
+        let sizeLabel: String
+        let poster: ThreadVideoPosterCache.Entry?
+        let isLoading: Bool
+        let onPlay: () -> Void
+        let onFullscreen: () -> Void
+
+        private var aspectRatio: CGFloat {
+            poster?.aspectRatio ?? ThreadMarkdownVideoLayout.defaultAspectRatio
+        }
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            ZStack {
+                Button(action: onPlay) {
+                    ZStack {
+                        Color.black
+                        if let cgImage = poster?.image {
+                            Image(decorative: cgImage, scale: 1.0)
+                                .resizable()
+                                .scaledToFill()
+                        }
+                        if isLoading {
+                            ProgressView()
+                                .tint(.white)
+                                .accessibilityLabel("Opening video")
+                        } else {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.black.opacity(0.6))
+                                    .frame(width: 48, height: 48)
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 1.5)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Play \(name)")
+            }
+            .frame(maxWidth: min(300, ThreadMarkdownVideoLayout.resolveInlineMaxWidth(aspectRatio: aspectRatio)))
+            .aspectRatio(aspectRatio, contentMode: .fit)
+            .overlay(alignment: .topTrailing) {
+                Button(action: onFullscreen) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Color.black.opacity(0.6), in: Circle())
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(name) fullscreen")
+            }
+            .overlay(alignment: .bottomTrailing) {
+                HStack(spacing: 4) {
+                    Text(name)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("· \(sizeLabel)")
+                        .goatTabularDigits()
+                }
+                .font(.caption)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(8)
+                .allowsHitTesting(false)
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(palette.hairlineColor, lineWidth: GoatTokens.Layout.hairlineWidth))
         }
     }
 
