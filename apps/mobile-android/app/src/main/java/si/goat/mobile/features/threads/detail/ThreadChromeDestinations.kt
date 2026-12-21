@@ -76,6 +76,9 @@ data class ThreadChromeDestinations(
             followThread: (() -> Unit)? = null,
             stopFollowing: (() -> Unit)? = null,
             restoreWorkspace: (() -> Unit)? = null,
+            pauseGoal: (() -> Unit)? = null,
+            resumeGoal: (() -> Unit)? = null,
+            clearGoal: (() -> Unit)? = null,
             resumeQueue: (() -> Unit)? = null,
         ): ThreadChromeDestinations {
             val hasEnv = ref.environmentId.isNotBlank()
@@ -136,6 +139,9 @@ data class ThreadChromeDestinations(
                 followThread = followThread,
                 stopFollowing = stopFollowing,
                 restoreWorkspace = restoreWorkspace,
+                pauseGoal = pauseGoal,
+                resumeGoal = resumeGoal,
+                clearGoal = clearGoal,
                 resumeQueue = resumeQueue,
             )
         }

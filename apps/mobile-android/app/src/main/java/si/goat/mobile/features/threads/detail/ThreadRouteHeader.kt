@@ -3,9 +3,13 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -23,8 +27,10 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.designsystem.components.LocalGoatHaptics
 import si.goat.mobile.features.adaptive.resolveThreadCopyTarget
 import si.goat.mobile.features.adaptive.writeThreadCopyTarget
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.resolve
+import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.ThreadControlOperationsClient
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -222,6 +228,8 @@ internal fun headerProjection(
     loading: Boolean = false,
     metadata: Map<String, ThreadListItemMetadata> = emptyMap(),
     board: ThreadBoardEntrySummary? = null,
+    projectScripts: List<ThreadProjectScript> = emptyList(),
+    liveTerminalCount: Int = 0,
 ): ThreadChromeSnapshot {
     val summary = workspace.summaryFor(ref)
     val host = workspace.hosts.firstOrNull { it.id == ref.environmentId }
@@ -271,6 +279,8 @@ internal fun headerProjection(
         hasWorkspaceRoot = !summary?.workspaceRoot.isNullOrBlank(),
         canOpenTerminal = summary?.canOpenTerminal == true,
         canOperateTerminal = meta?.canOperate ?: true,
+        liveTerminalCount = liveTerminalCount.coerceAtLeast(0),
+        projectScripts = projectScripts,
         mergeTarget = resolveMergeBackTarget(ref, state, summary, meta),
         board = board,
         sideChat = sideChatRole,
@@ -293,6 +303,8 @@ internal fun resolveThreadRouteHeaderModel(
     loading: Boolean,
     metadata: Map<String, ThreadListItemMetadata> = emptyMap(),
     boardSummary: ThreadBoardEntrySummary? = null,
+    projectScripts: List<ThreadProjectScript> = emptyList(),
+    liveTerminalCount: Int = 0,
     routes: ThreadChromeDestinations = ThreadChromeDestinations.None,
     copyThread: (() -> Unit)? = null,
     onOpenBoard: (() -> Unit)? = null,
@@ -306,13 +318,16 @@ internal fun resolveThreadRouteHeaderModel(
     onFollowThread: (() -> Unit)? = null,
     onStopFollowing: (() -> Unit)? = null,
     onRestoreWorkspace: (() -> Unit)? = null,
+    onPauseGoal: (() -> Unit)? = null,
+    onResumeGoal: (() -> Unit)? = null,
+    onClearGoal: (() -> Unit)? = null,
     onResumeQueue: (() -> Unit)? = null,
     onRevertCheckpoint: (() -> Unit)? = null,
 ): ThreadRouteHeaderPresentation {
     val summary = workspace.summaryFor(ref)
     val meta = resolveThreadChromeMetadata(ref, metadata)
     val isBotSession = meta?.isBotSession == true || !summary?.botId.isNullOrBlank()
-    val baseChrome = headerProjection(ref, state, workspace, loading, metadata, boardSummary)
+    val baseChrome = headerProjection(ref, state, workspace, loading, metadata, boardSummary, projectScripts, liveTerminalCount)
 
     val resolvedCopy = routes.copyThread ?: copyThread
     val resolvedBoard = routes.openBoard ?: onOpenBoard
@@ -326,6 +341,9 @@ internal fun resolveThreadRouteHeaderModel(
     val resolvedFollow = if (isBotSession) null else (routes.followThread ?: onFollowThread)
     val resolvedStopFollowing = if (isBotSession) null else (routes.stopFollowing ?: onStopFollowing)
     val resolvedRestoreWorkspace = routes.restoreWorkspace ?: onRestoreWorkspace
+    val resolvedPauseGoal = if (isBotSession) null else (routes.pauseGoal ?: onPauseGoal)
+    val resolvedResumeGoal = if (isBotSession) null else (routes.resumeGoal ?: onResumeGoal)
+    val resolvedClearGoal = if (isBotSession) null else (routes.clearGoal ?: onClearGoal)
     val resolvedResumeQueue = routes.resumeQueue ?: onResumeQueue
     val resolvedRevertCheckpoint = routes.revertCheckpoint ?: onRevertCheckpoint
 
@@ -348,6 +366,9 @@ internal fun resolveThreadRouteHeaderModel(
         followThread = resolvedFollow,
         stopFollowing = resolvedStopFollowing,
         restoreWorkspace = resolvedRestoreWorkspace,
+        pauseGoal = resolvedPauseGoal,
+        resumeGoal = resolvedResumeGoal,
+        clearGoal = resolvedClearGoal,
         resumeQueue = resolvedResumeQueue,
         revertCheckpoint = resolvedRevertCheckpoint,
     )
@@ -530,7 +551,22 @@ internal fun ThreadRouteHeader(
     val meta = resolveThreadChromeMetadata(ref, threadMetadata)
     val parentRef = resolveSideChatParentRef(ref, meta, workspace)
     val loading = presentation == ThreadContentPresentation.Loading
-    val baseChrome = headerProjection(ref, state, workspace, loading, threadMetadata, boardSummary)
+    val summary = workspace.summaryFor(ref)
+    val isBotSession = meta?.isBotSession == true || !summary?.botId.isNullOrBlank()
+    var projectScripts by remember(effectiveThreadKey, summary?.workspaceRoot) { mutableStateOf<List<ThreadProjectScript>>(emptyList()) }
+    var liveTerminalCount by remember(effectiveThreadKey) { mutableIntStateOf(0) }
+    var botFollowPickerMode by remember(effectiveThreadKey) { mutableStateOf<ThreadBotFollowMode?>(null) }
+    LaunchedEffect(coreClient, effectiveThreadKey, ref.environmentId, summary?.workspaceRoot) {
+        val client = coreClient ?: return@LaunchedEffect
+        projectScripts = loadThreadProjectScriptsCached(client, effectiveThreadKey, ref.environmentId, summary?.workspaceRoot)
+    }
+    LaunchedEffect(coreClient, effectiveThreadKey, summary?.canOpenTerminal) {
+        val client = coreClient ?: return@LaunchedEffect
+        if (summary?.canOpenTerminal == true) {
+            liveTerminalCount = loadThreadLiveTerminalCount(client, effectiveThreadKey)
+        }
+    }
+    val baseChrome = headerProjection(ref, state, workspace, loading, threadMetadata, boardSummary, projectScripts, liveTerminalCount)
     val routes = destinations ?: ThreadChromeDestinations.routed(
         navigator = navigator,
         ref = ref,
@@ -649,6 +685,24 @@ internal fun ThreadRouteHeader(
             null
         }
 
+    val eligibleFollowBots = remember(workspace.bots, ref.threadId) {
+        workspace.bots.filter { it.sessionThreadId != ref.threadId }
+    }
+    val resolvedDefaultFollow: (() -> Unit)? = when {
+        onFollowThread != null -> onFollowThread
+        !isBotSession && coreClient != null && eligibleFollowBots.isNotEmpty() -> ({ botFollowPickerMode = ThreadBotFollowMode.FOLLOW })
+        else -> null
+    }
+    val resolvedDefaultStopFollowing: (() -> Unit)? = when {
+        onStopFollowing != null -> onStopFollowing
+        !isBotSession && coreClient != null && eligibleFollowBots.isNotEmpty() -> ({ botFollowPickerMode = ThreadBotFollowMode.STOP })
+        else -> null
+    }
+    val canControlGoal = controlCoordinator?.isAvailable == true && !isBotSession && meta?.canOperate != false
+    val defaultPauseGoal: (() -> Unit)? = if (canControlGoal) ({ controlCoordinator!!.goalControl(GoalControlAction.PAUSE) }) else null
+    val defaultResumeGoal: (() -> Unit)? = if (canControlGoal) ({ controlCoordinator!!.goalControl(GoalControlAction.RESUME) }) else null
+    val defaultClearGoal: (() -> Unit)? = if (canControlGoal) ({ controlCoordinator!!.goalControl(GoalControlAction.CLEAR) }) else null
+
     val model = resolveThreadRouteHeaderModel(
         ref = ref,
         state = state,
@@ -656,6 +710,8 @@ internal fun ThreadRouteHeader(
         loading = loading,
         metadata = threadMetadata,
         boardSummary = boardSummary,
+        projectScripts = projectScripts,
+        liveTerminalCount = liveTerminalCount,
         routes = routes,
         copyThread = copy,
         onOpenBoard = binding?.let { { surfaces.openBoard() } },
@@ -666,9 +722,12 @@ internal fun ThreadRouteHeader(
         onArchiveSideChat = defaultArchiveSideChat,
         onOpenComputerUseHistory = onOpenComputerUseHistory,
         onMergeBack = defaultMergeBack,
-        onFollowThread = onFollowThread,
-        onStopFollowing = onStopFollowing,
+        onFollowThread = resolvedDefaultFollow,
+        onStopFollowing = resolvedDefaultStopFollowing,
         onRestoreWorkspace = defaultRestoreWorkspace,
+        onPauseGoal = defaultPauseGoal,
+        onResumeGoal = defaultResumeGoal,
+        onClearGoal = defaultClearGoal,
         onResumeQueue = defaultResumeQueue,
         onRevertCheckpoint = defaultRevertCheckpoint,
     )
@@ -701,4 +760,28 @@ internal fun ThreadRouteHeader(
         menuItems = localizedMenu,
         compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
     )
+    botFollowPickerMode?.let { mode ->
+        val client = coreClient
+        if (client != null && eligibleFollowBots.isNotEmpty()) {
+            ThreadBotFollowPickerSheet(
+                mode = mode,
+                bots = eligibleFollowBots,
+                onPick = { chosenBot ->
+                    headerScope.launch {
+                        when (val res = dispatchThreadBotFollowRpc(client, ref, chosenBot, mode)) {
+                            is CoreValueResult.Failure -> feedbackSink?.invoke(res.message)
+                            is CoreValueResult.Success -> feedbackSink?.invoke(
+                                if (mode == ThreadBotFollowMode.FOLLOW) {
+                                    "${chosenBot.name} is now following this thread."
+                                } else {
+                                    "${chosenBot.name} stopped following this thread."
+                                },
+                            )
+                        }
+                    }
+                },
+                onDismiss = { botFollowPickerMode = null },
+            )
+        }
+    }
 }

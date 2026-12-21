@@ -5,11 +5,15 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Immutable
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.attach.COMPOSER_MAX_FILE_BYTES
@@ -154,6 +158,7 @@ internal data class GoatBotComposerRenderSlice(
     val conversationKey: String,
     val environmentId: String?,
     val activeThreadId: String?,
+    val botId: String?,
     val botName: String,
     val composerText: String,
     val sendGeneration: Int,
@@ -169,6 +174,7 @@ internal data class GoatBotComposerRenderSlice(
     val isSending: Boolean,
     val showsStopAction: Boolean,
     val isStoppingRun: Boolean,
+    val canResetSession: Boolean = false,
 )
 
 internal fun buildGoatBotComposerRenderSlice(
@@ -181,6 +187,7 @@ internal fun buildGoatBotComposerRenderSlice(
         conversationKey = conversationKey,
         environmentId = snapshot?.environmentId,
         activeThreadId = snapshot?.activeThreadId,
+        botId = snapshot?.botId,
         botName = botName,
         composerText = state.composerText,
         sendGeneration = state.sendGeneration,
@@ -196,7 +203,32 @@ internal fun buildGoatBotComposerRenderSlice(
         isSending = state.isSending,
         showsStopAction = state.showsStopAction,
         isStoppingRun = state.isStoppingRun,
+        canResetSession = snapshot?.canResetSession == true,
     )
+}
+
+private data class CachedBotSkills(val loadedAtMs: Long, val skills: List<GoatBotTriggerSkill>)
+private val botSkillCache = ConcurrentHashMap<String, CachedBotSkills>()
+private const val BOT_SKILL_CACHE_TTL_MS = 30_000L
+
+internal suspend fun loadBotSkillsCached(
+    coreClient: GoatCoreClient,
+    environmentId: String,
+    nowMs: Long = System.currentTimeMillis(),
+): List<GoatBotTriggerSkill> {
+    val key = environmentId.trim()
+    botSkillCache[key]?.takeIf { nowMs - it.loadedAtMs < BOT_SKILL_CACHE_TTL_MS }?.let { return it.skills }
+    val res = runCatching {
+        coreClient.settingsSuite.rescanGlobalSkills(environmentId = key, includeBuiltIn = true)
+    }.getOrNull()
+    val loaded = when (res) {
+        is M4CResult.Success -> res.value.skills
+            .distinctBy { it.name.lowercase(Locale.ROOT) }
+            .map { GoatBotTriggerSkill(name = it.name, description = it.description.orEmpty()) }
+        else -> emptyList()
+    }
+    if (loaded.isNotEmpty()) botSkillCache[key] = CachedBotSkills(nowMs, loaded)
+    return loaded
 }
 
 private fun measureStreamBytesBounded(context: Context, uri: Uri, maxAllowedBytes: Long): Long? = try {

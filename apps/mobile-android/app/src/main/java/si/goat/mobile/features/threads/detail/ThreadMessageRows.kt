@@ -1,6 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.TurnArtifactChips
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -101,12 +104,14 @@ data class ThreadUserMessageFooter(
  * User message: the bubble, then a right-aligned row with the intent badge, the time (or "Pending"), the pending edit
  * button and copy; a waiting message adds its reason and Retry below (RN `renderMessageEntry.tsx:527-585`).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ThreadUserMessageRow(
     item: ThreadFeedItem,
     footer: ThreadUserMessageFooter,
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    onOpenActions: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val splitInstructions = remember(item.body) { StandingInstructionsParser.split(item.body) }
@@ -121,6 +126,16 @@ internal fun ThreadUserMessageRow(
                 modifier = Modifier
                     .maxWidthFraction(UserBubbleMaxWidthFraction)
                     .background(colors.groupedCard, RoundedCornerShape(UserBubbleRadius))
+                    .then(
+                        if (onOpenActions != null) {
+                            Modifier.combinedClickable(
+                                onClick = {},
+                                onLongClick = onOpenActions,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -196,6 +211,9 @@ internal fun ThreadUserMessageRow(
                     }
                 }
             }
+            if (onOpenActions != null) {
+                ReplyActionButton(Icons.Rounded.MoreHoriz, "Message actions", onOpenActions)
+            }
         }
         footer.waitReason?.let { reason ->
             Text(
@@ -221,6 +239,7 @@ data class ThreadAssistantFooter(
  * (RN `renderMessageEntry.tsx:85-93,600-683`). Streaming text is read in a leaf so the row does not recompose
  * per token.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ThreadAssistantMessageRow(
     item: ThreadFeedItem,
@@ -233,11 +252,22 @@ internal fun ThreadAssistantMessageRow(
     currentEnvironmentId: String? = null,
     workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
     onOpenThread: ((String) -> Unit)? = null,
+    onOpenActions: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (onOpenActions != null) {
+                    Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = onOpenActions,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 4.dp)
             .padding(bottom = if (footer != null) 20.dp else 4.dp),
     ) {
@@ -259,6 +289,9 @@ internal fun ThreadAssistantMessageRow(
                 ReplyActionButton(Icons.Outlined.ContentCopy, "Copy response", footer.onCopy)
                 footer.onFork?.let { ReplyActionButton(Icons.Outlined.CallSplit, "Fork", it) }
                 footer.onRead?.let { ReplyActionButton(Icons.AutoMirrored.Outlined.MenuBook, "Read", it) }
+                if (onOpenActions != null) {
+                    ReplyActionButton(Icons.Rounded.MoreHoriz, "Message actions", onOpenActions)
+                }
                 Text(item.timestampLabel, style = FooterStyle, color = colors.foregroundMuted)
             }
             if (threadTargets.isNotEmpty()) {
