@@ -8,32 +8,106 @@ import Observation
 ///   and delayed resolutions from crossing thread/board boundaries or erasing newer drafts.
 /// - Per-recipient typed idempotency keys (`ThreadBoardPostAttemptKey`, including `replyToSeq`)
 ///   preserve the same `clientRequestId` across unchanged retries without colliding on edits.
-/// - Supports live subscription updates and read receipts (`markReadUpToHighWater`).
+/// - Maintains O(1) post indexes (`postIndexByID`, `postBySeq`, `filteredIndexByID`) and cached
+///   derived projections with member/post windowing so 300-member / 1,000-post boards load and
+///   process live updates without O(N^2) scans, repeated sorts, or eager layout bursts.
 @Observable
 @MainActor
 public final class ThreadBoardViewModel {
+    public static let defaultVisibleOutcomeLimit = 3
+    public static let defaultVisibleMemberLimit = 8
+    public static let memberPageSize = 32
+    public static let defaultVisiblePostLimit = 50
+    public static let postPageSize = 50
+    public static let defaultComposerRecipientLimit = 24
+    public static let composerRecipientPageSize = 24
+
     private let service: any ThreadBoardServiceProtocol
     private let idGenerator: @Sendable () -> String
 
     public private(set) var threadID: String
-    public private(set) var loadState: ThreadBoardLoadState = .idle
-    public var selectedFilter: ThreadBoardFilter = .all
-    public var selectedChannel: String = "all"
-    public var draft: ThreadBoardPostDraft = ThreadBoardPostDraft()
+    public internal(set) var loadState: ThreadBoardLoadState = .idle
+
+    public var selectedFilter: ThreadBoardFilter = .all {
+        didSet {
+            guard !isRebuildingProjections, selectedFilter != oldValue else { return }
+            visiblePostLimit = Self.defaultVisiblePostLimit
+            rebuildFilteredPostsProjection()
+        }
+    }
+
+    public var selectedChannel: String = "all" {
+        didSet {
+            guard !isRebuildingProjections, selectedChannel != oldValue else { return }
+            visiblePostLimit = Self.defaultVisiblePostLimit
+            rebuildChannelAndFilterProjections()
+        }
+    }
+
+    public var draft: ThreadBoardPostDraft = ThreadBoardPostDraft() {
+        didSet {
+            if draft.targetMemberID != oldValue.targetMemberID {
+                rebuildComposerRecipientsProjection()
+            }
+        }
+    }
+
     public private(set) var isPosting: Bool = false
     public private(set) var resolvingPostIDs: Set<String> = []
     public private(set) var actionErrorMessage: String?
     public private(set) var highlightedSeq: Int?
+    public private(set) var jumpNonce: UInt64 = 0
     public private(set) var lastMarkedReadSeq: Int = 0
-    public var isOutcomesExpanded: Bool = false
 
-    private var loadGeneration: UInt64 = 0
-    private var scopeGeneration: UInt64 = 0
-    private var activeBoardID: String?
-    private var activeLoadTask: Task<Void, Never>?
-    private var liveUpdatesTask: Task<Void, Never>?
-    private var lastLoadedSnapshot: ThreadBoardSnapshot?
-    private var pendingAttemptsByRecipient: [String: (key: ThreadBoardPostAttemptKey, clientRequestID: String)] = [:]
+    public var isOutcomesExpanded: Bool = false {
+        didSet {
+            guard isOutcomesExpanded != oldValue else { return }
+            rebuildOutcomeProjection()
+        }
+    }
+
+    public private(set) var visibleMemberLimit: Int = ThreadBoardViewModel.defaultVisibleMemberLimit
+    public private(set) var visiblePostLimit: Int = ThreadBoardViewModel.defaultVisiblePostLimit
+    public private(set) var composerRecipientLimit: Int = ThreadBoardViewModel.defaultComposerRecipientLimit
+
+    // MARK: - Cached Derived Projections
+
+    /// Active members prioritized by operational urgency (`needsYou`, `working`, then remaining active).
+    public internal(set) var activeMembers: [ThreadBoardMember] = []
+    /// Windowed subset of `activeMembers` rendered in the overview card.
+    public internal(set) var visibleMembers: [ThreadBoardMember] = []
+    /// Windowed subset of `activeMembers` rendered in the composer recipient strip (always includes active selection).
+    public internal(set) var visibleComposerRecipients: [ThreadBoardMember] = []
+    /// Outcomes currently visible in the overview card.
+    public internal(set) var visibleOutcomes: [ThreadBoardOutcome] = []
+    /// Channel filter tabs (`all`, `main`, plus extra channels when present).
+    public internal(set) var channelTabs: [String] = []
+    /// Unresolved urgent escalations, ordered newest-first so critical blockers stay prominent.
+    public internal(set) var urgentEscalations: [ThreadBoardPost] = []
+    /// Actionable attention items (excluding stale departed/finished non-urgent asks).
+    public internal(set) var actionableAttentionCount: Int = 0
+    /// Board posts matching the active channel and filter chip, ordered by ascending sequence.
+    public internal(set) var filteredPosts: [ThreadBoardPost] = []
+    /// Latest paginated window of `filteredPosts` rendered inside the activity `LazyVStack`.
+    public internal(set) var visiblePosts: [ThreadBoardPost] = []
+
+    @ObservationIgnored var sortedPosts: [ThreadBoardPost] = []
+    @ObservationIgnored var postIndexByID: [String: Int] = [:]
+    @ObservationIgnored var postBySeq: [Int: ThreadBoardPost] = [:]
+    @ObservationIgnored var filteredIndexByID: [String: Int] = [:]
+    @ObservationIgnored var activeMemberByID: [String: ThreadBoardMember] = [:]
+    @ObservationIgnored var cachedFilterCounts: [ThreadBoardFilter: Int] = [
+        .all: 0, .urgent: 0, .unresolved: 0, .resolved: 0,
+    ]
+    @ObservationIgnored var isRebuildingProjections: Bool = false
+    @ObservationIgnored var lastLoadedSnapshot: ThreadBoardSnapshot?
+
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+    @ObservationIgnored private var scopeGeneration: UInt64 = 0
+    @ObservationIgnored private var activeBoardID: String?
+    @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var liveUpdatesTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingAttemptsByRecipient: [String: (key: ThreadBoardPostAttemptKey, clientRequestID: String)] = [:]
 
     public init(
         threadID: String,
@@ -50,7 +124,7 @@ public final class ThreadBoardViewModel {
         liveUpdatesTask?.cancel()
     }
 
-    // MARK: - Derived Projections
+    // MARK: - Derived Convenience Properties
 
     public var snapshot: ThreadBoardSnapshot? {
         if case .loaded(let snapshot) = loadState {
@@ -59,51 +133,71 @@ public final class ThreadBoardViewModel {
         return nil
     }
 
-    public var activeMembers: [ThreadBoardMember] {
-        (snapshot?.members ?? []).filter(\.isActive)
+    public var hiddenMemberCount: Int {
+        max(0, activeMembers.count - visibleMembers.count)
     }
 
-    public var visibleOutcomes: [ThreadBoardOutcome] {
-        let outcomes = snapshot?.outcomes ?? []
-        return isOutcomesExpanded ? outcomes : Array(outcomes.prefix(3))
+    public var hasMoreMembers: Bool {
+        hiddenMemberCount > 0
     }
 
-    public var channelTabs: [String] {
-        guard let snapshot else { return [] }
-        let extra = snapshot.channels.filter { $0 != "main" }
-        guard !extra.isEmpty else { return [] }
-        return ["all", "main"] + extra
+    public var isMembersExpanded: Bool {
+        visibleMemberLimit > Self.defaultVisibleMemberLimit
     }
 
-    /// Unresolved urgent escalations, ordered newest-first so critical blockers stay prominent.
-    public var urgentEscalations: [ThreadBoardPost] {
-        (snapshot?.posts ?? [])
-            .filter { !$0.isResolved && ($0.isUrgent || $0.kind == .urgent) }
-            .sorted { $0.seq > $1.seq }
+    public var hiddenComposerRecipientCount: Int {
+        max(0, activeMembers.count - visibleComposerRecipients.count)
     }
 
-    /// Actionable attention items (excluding stale departed/finished non-urgent asks).
-    public var actionableAttentionCount: Int {
-        (snapshot?.posts ?? [])
-            .filter { $0.needsAttention && !$0.isStaleAttention }
-            .count
+    public var hiddenEarlierPostCount: Int {
+        max(0, filteredPosts.count - visiblePosts.count)
     }
 
-    /// Board posts matching the active channel and filter chip, ordered by ascending sequence.
-    public var filteredPosts: [ThreadBoardPost] {
-        let posts = channelFilteredPosts
-        return posts
-            .filter { matches($0, filter: selectedFilter) }
-            .sorted { $0.seq < $1.seq }
+    public var hasEarlierPosts: Bool {
+        hiddenEarlierPostCount > 0
     }
 
+    /// O(1) lookup of post count per filter chip for the active `selectedChannel`.
     public func count(for filter: ThreadBoardFilter) -> Int {
-        channelFilteredPosts.filter { matches($0, filter: filter) }.count
+        cachedFilterCounts[filter] ?? 0
     }
 
     public var canSubmitDraft: Bool {
         guard let snapshot, !snapshot.isReadOnly, !isPosting else { return false }
         return !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    // MARK: - Pagination & Disclosure Controls
+
+    public func loadMoreMembers() {
+        guard hasMoreMembers else { return }
+        visibleMemberLimit = min(activeMembers.count, visibleMemberLimit + Self.memberPageSize)
+        rebuildVisibleMembersProjection()
+    }
+
+    public func showAllMembers() {
+        let target = max(Self.defaultVisibleMemberLimit, activeMembers.count)
+        guard visibleMemberLimit != target else { return }
+        visibleMemberLimit = target
+        rebuildVisibleMembersProjection()
+    }
+
+    public func collapseMembers() {
+        guard visibleMemberLimit != Self.defaultVisibleMemberLimit else { return }
+        visibleMemberLimit = Self.defaultVisibleMemberLimit
+        rebuildVisibleMembersProjection()
+    }
+
+    public func loadMoreComposerRecipients() {
+        guard hiddenComposerRecipientCount > 0 else { return }
+        composerRecipientLimit = min(activeMembers.count, composerRecipientLimit + Self.composerRecipientPageSize)
+        rebuildComposerRecipientsProjection()
+    }
+
+    public func loadEarlierPosts() {
+        guard hasEarlierPosts else { return }
+        visiblePostLimit = min(filteredPosts.count, visiblePostLimit + Self.postPageSize)
+        rebuildVisiblePostsSlice()
     }
 
     // MARK: - Loading & Stale-Load Cancellation
@@ -146,16 +240,12 @@ public final class ThreadBoardViewModel {
                       self.threadID == targetThreadID
                 else {
                     if self.loadGeneration == generation && self.scopeGeneration == targetScope {
-                        self.loadState = previousSnapshot.map { .loaded($0) } ?? .idle
+                        self.restorePreviousOrIdle(previousSnapshot)
                     }
                     return
                 }
                 self.activeBoardID = loaded.boardID
-                self.lastLoadedSnapshot = loaded
-                self.loadState = .loaded(loaded)
-                if self.selectedChannel != "all", !loaded.channels.contains(self.selectedChannel) {
-                    self.selectedChannel = "all"
-                }
+                self.commitFullSnapshot(loaded)
                 self.startLiveUpdates(for: loaded.boardID, scope: targetScope)
                 guard !Task.isCancelled,
                       self.loadGeneration == generation,
@@ -165,7 +255,7 @@ public final class ThreadBoardViewModel {
             } catch is CancellationError {
                 guard let self else { return }
                 if self.loadGeneration == generation && self.scopeGeneration == targetScope {
-                    self.loadState = previousSnapshot.map { .loaded($0) } ?? .idle
+                    self.restorePreviousOrIdle(previousSnapshot)
                 }
             } catch {
                 guard let self else { return }
@@ -175,10 +265,11 @@ public final class ThreadBoardViewModel {
                       self.threadID == targetThreadID
                 else {
                     if self.loadGeneration == generation && self.scopeGeneration == targetScope {
-                        self.loadState = previousSnapshot.map { .loaded($0) } ?? .idle
+                        self.restorePreviousOrIdle(previousSnapshot)
                     }
                     return
                 }
+                self.clearProjections()
                 self.loadState = .failed(error.localizedDescription)
             }
         }
@@ -190,7 +281,7 @@ public final class ThreadBoardViewModel {
         }
         if Task.isCancelled && self.loadGeneration == generation && self.scopeGeneration == targetScope {
             if case .loading = self.loadState {
-                self.loadState = previousSnapshot.map { .loaded($0) } ?? .idle
+                self.restorePreviousOrIdle(previousSnapshot)
             }
         }
     }
@@ -203,8 +294,9 @@ public final class ThreadBoardViewModel {
         activeLoadTask = nil
         if case .loading = loadState {
             if let last = lastLoadedSnapshot, last.threadID == threadID {
-                loadState = .loaded(last)
+                commitFullSnapshot(last)
             } else {
+                clearProjections()
                 loadState = .idle
             }
         }
@@ -236,8 +328,14 @@ public final class ThreadBoardViewModel {
         resolvingPostIDs.removeAll()
         actionErrorMessage = nil
         highlightedSeq = nil
+        jumpNonce = 0
         lastMarkedReadSeq = 0
+        isOutcomesExpanded = false
+        visibleMemberLimit = Self.defaultVisibleMemberLimit
+        visiblePostLimit = Self.defaultVisiblePostLimit
+        composerRecipientLimit = Self.defaultComposerRecipientLimit
         pendingAttemptsByRecipient.removeAll()
+        clearProjections()
 
         await load()
     }
@@ -265,8 +363,10 @@ public final class ThreadBoardViewModel {
             upsertPost(post)
         case .snapshotReplaced(let replacement):
             guard replacement.threadID == threadID else { return }
-            lastLoadedSnapshot = replacement
-            loadState = .loaded(replacement)
+            if snapshot == replacement {
+                return
+            }
+            commitFullSnapshot(replacement)
         case .readReceipt(let seq):
             lastMarkedReadSeq = max(lastMarkedReadSeq, seq)
         }
@@ -423,17 +523,28 @@ public final class ThreadBoardViewModel {
         return resolvedCount
     }
 
-    /// Jumps to a specific sequence number, revealing hidden channels or filters so the row is visible.
+    /// Jumps to a specific sequence number, revealing hidden channels, filters, or earlier
+    /// paginated posts so the target row is guaranteed to exist in `visiblePosts`.
     public func jumpToPost(seq: Int) {
-        if let post = snapshot?.posts.first(where: { $0.seq == seq }) {
+        if let post = postBySeq[seq] {
             if selectedChannel != "all", post.channel != selectedChannel {
                 selectedChannel = "all"
             }
             if !matches(post, filter: selectedFilter) {
                 selectedFilter = .all
             }
+            if let index = lowerBoundIndex(in: filteredPosts, forSeq: seq),
+               index < filteredPosts.count,
+               filteredPosts[index].seq == seq {
+                let requiredLimit = filteredPosts.count - index
+                if requiredLimit > visiblePostLimit {
+                    visiblePostLimit = requiredLimit
+                    rebuildVisiblePostsSlice()
+                }
+            }
         }
         highlightedSeq = seq
+        jumpNonce &+= 1
     }
 
     public func clearHighlight() {
@@ -449,7 +560,7 @@ public final class ThreadBoardViewModel {
         actionErrorMessage = nil
     }
 
-    // MARK: - Helpers
+    // MARK: - Live Subscription Helper
 
     private func startLiveUpdates(for boardID: String, scope: UInt64) {
         stopLiveUpdates()
@@ -462,40 +573,6 @@ public final class ThreadBoardViewModel {
                 guard self.scopeGeneration == scope, self.snapshot?.boardID == boardID else { return }
                 self.applyLiveUpdate(update)
             }
-        }
-    }
-
-    private var channelFilteredPosts: [ThreadBoardPost] {
-        let posts = snapshot?.posts ?? []
-        guard selectedChannel != "all" else { return posts }
-        return posts.filter { $0.channel == selectedChannel }
-    }
-
-    private func matches(_ post: ThreadBoardPost, filter: ThreadBoardFilter) -> Bool {
-        switch filter {
-        case .all:
-            return true
-        case .urgent:
-            return post.isUrgent || post.kind == .urgent
-        case .unresolved:
-            return post.needsAttention && !post.isStaleAttention
-        case .resolved:
-            return post.isResolved
-        }
-    }
-
-    private func upsertPost(_ post: ThreadBoardPost) {
-        guard let current = snapshot ?? lastLoadedSnapshot, current.threadID == threadID else { return }
-        var posts = current.posts
-        if let index = posts.firstIndex(where: { $0.id == post.id }) {
-            posts[index] = post
-        } else {
-            posts.append(post)
-        }
-        let updated = current.with(posts: posts, highWaterSeq: max(current.highWaterSeq, post.seq))
-        lastLoadedSnapshot = updated
-        if case .loaded = loadState {
-            loadState = .loaded(updated)
         }
     }
 }
