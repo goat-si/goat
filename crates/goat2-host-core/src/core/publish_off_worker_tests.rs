@@ -102,15 +102,19 @@ fn a_registration_does_not_wait_for_an_append_held_in_its_disk_sync() {
         hold.wait_for_waiters(1, Duration::from_secs(10)),
         "the append never reached its sync"
     );
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (tx, rx) = std::sync::mpsc::channel();
     let registering = {
         let host = host.clone();
         std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
             let registration = host.register_approval_value("L3_REGISTRATION_CANARY");
             tx.send(()).unwrap();
             registration.is_some()
         })
     };
+    // The deadline starts once the registering thread runs.
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     let registered = rx.recv_timeout(Duration::from_secs(5));
     assert!(
         !appending.is_finished(),

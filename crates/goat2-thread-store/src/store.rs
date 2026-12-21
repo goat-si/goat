@@ -462,8 +462,10 @@ fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.0
 }
 
+/// A contended lock is waited for off the Tokio async workers ([crate::lock_off_async_workers]):
+/// a thread's slot is held across its log's sync, and every reader of the thread waits for it.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    crate::lock_off_async_workers(m).unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// True when an item is done: a terminal status and no body still marked `streaming`.

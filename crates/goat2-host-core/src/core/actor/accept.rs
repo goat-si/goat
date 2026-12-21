@@ -755,11 +755,10 @@ impl Actor {
                 goat2_thread_store::lock_off_async_workers(&order).expect("publish order");
             let mut archived = false;
             let mut caller_ended = false;
-            let appended = self
-                .host
-                .inner
-                .store
-                .append_recovery_decided(&self.id, boundary, &mut |card| {
+            // The checked write runs off the async workers like every append (Host::ordered).
+            let store = &self.host.inner.store;
+            let appended = goat2_thread_store::off_async_workers(|| {
+                store.append_recovery_decided(&self.id, boundary, &mut |card| {
                     if resume
                         .as_ref()
                         .is_some_and(|guard| !self.can_resume(card, guard, boundary))
@@ -784,18 +783,18 @@ impl Actor {
                         build(card)
                     }
                 })
-                .or_else(|err| {
-                    if resume.is_some() && matches!(err, crate::store::StoreError::InvalidCursor(_))
-                    {
-                        return Ok(None);
-                    }
-                    tracing::error!(thread = %self.id, %err, "checked admission failed");
-                    self.trip_fence();
-                    Err(Refusal::new(
-                        Reason::UnknownOutcome,
-                        "checked input admission has an unknown outcome",
-                    ))
-                })?;
+            })
+            .or_else(|err| {
+                if resume.is_some() && matches!(err, crate::store::StoreError::InvalidCursor(_)) {
+                    return Ok(None);
+                }
+                tracing::error!(thread = %self.id, %err, "checked admission failed");
+                self.trip_fence();
+                Err(Refusal::new(
+                    Reason::UnknownOutcome,
+                    "checked input admission has an unknown outcome",
+                ))
+            })?;
             if resume.is_some() && appended.is_none() {
                 drop(_ordered);
                 if wrote_before && let Some(parent) = &card.parent {
