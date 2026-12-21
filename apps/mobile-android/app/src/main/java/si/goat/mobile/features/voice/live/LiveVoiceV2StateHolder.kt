@@ -4,8 +4,11 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -13,8 +16,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
@@ -68,10 +73,14 @@ data class LiveVoiceV2UiSnapshot(
  * All capture & playback resources MUST be released on [releaseAll].
  */
 interface LiveVoiceAudioBridge {
+    suspend fun requestCapturePermission(): Boolean = true
     fun startCapture(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean
+    suspend fun startCaptureSuspended(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean =
+        startCapture(sampleRateHz, onPcmChunk)
     fun setCaptureMuted(muted: Boolean)
     fun stopCapture()
     fun configurePlayback(sampleRateHz: Int) = Unit
+    suspend fun configurePlaybackSuspended(sampleRateHz: Int) = configurePlayback(sampleRateHz)
     fun playAudioChunk(pcm16Bytes: ByteArray)
     fun cutPlayback()
     fun releaseAll()
@@ -234,7 +243,12 @@ class LiveVoiceV2StateHolder(
     }
 
     fun dispose() {
-        teardownSession(targetState = LiveVoiceV2SessionState.IDLE, error = null, notifyHostStop = true)
+        teardownSession(
+            targetState = LiveVoiceV2SessionState.IDLE,
+            error = null,
+            notifyHostStop = true,
+            useDetachedTeardownScope = true,
+        )
         byokObserverJob.cancel()
     }
 
@@ -284,6 +298,12 @@ class LiveVoiceV2StateHolder(
     }
 
     private suspend fun connectAndRun(params: StartParams, reconnectAttempt: Int) {
+        val initialNeedsCapture = params.offer !is LiveV2Offer.CodexWebrtc && params.offer !is LiveV2Offer.OpenaiWebrtc
+        if (initialNeedsCapture && !audioBridge.requestCapturePermission()) {
+            failSession(LiveVoiceV2Error(LiveV2ErrorCode.MIC_DENIED, recoverable = false))
+            return
+        }
+
         val capabilities = _state.value.capabilities ?: wireClient.fetchCapabilities().getOrElse { err ->
             handleConnectionFailure(params, reconnectAttempt, toVoiceError(err))
             return
@@ -295,10 +315,21 @@ class LiveVoiceV2StateHolder(
         }
         _state.update { it.copy(capabilities = capabilities) }
 
+        val negotiatedOffer = negotiateLiveVoiceV2Offer(params.offer, capabilities) ?: run {
+            failSession(LiveVoiceV2Error(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, recoverable = false))
+            return
+        }
+        val captureSampleRateHz: Int? = when (negotiatedOffer) {
+            is LiveV2Offer.GeminiPcm -> GEMINI_UPLINK_SAMPLE_RATE_HZ
+            is LiveV2Offer.XaiPcm -> negotiatedOffer.sampleRateHz
+            is LiveV2Offer.LocalStt -> negotiatedOffer.sampleRateHz
+            is LiveV2Offer.CodexWebrtc, is LiveV2Offer.OpenaiWebrtc -> null
+        }
+
         val started = wireClient.startSession(
             LiveV2StartRequest(
                 targetRef = params.targetRef,
-                media = params.offer,
+                media = negotiatedOffer,
                 model = params.model,
                 voice = params.voice,
                 locale = params.locale,
@@ -308,16 +339,9 @@ class LiveVoiceV2StateHolder(
             return
         }
 
-        // Uplink capture rate comes from the offer (Gemini PCM requires 16 kHz uplink while
-        // returning 24 kHz downlink playback in started.media). WebRTC transports carry audio over
-        // RTC, never over the v2 WebSocket binary channel.
-        val captureSampleRateHz: Int? = when (val offer = params.offer) {
-            is LiveV2Offer.GeminiPcm -> GEMINI_UPLINK_SAMPLE_RATE_HZ
-            is LiveV2Offer.LocalStt -> offer.sampleRateHz
-            is LiveV2Offer.CodexWebrtc, is LiveV2Offer.OpenaiWebrtc -> null
-        }
         val playbackSampleRateHz: Int? = when (val media = started.media) {
             is LiveV2Media.GeminiPcm -> media.sampleRateHz
+            is LiveV2Media.XaiPcm -> media.sampleRateHz
             is LiveV2Media.LocalStt -> media.sampleRateHz
             is LiveV2Media.CodexWebrtc, is LiveV2Media.OpenaiWebrtc -> null
         }
@@ -345,7 +369,7 @@ class LiveVoiceV2StateHolder(
             }
 
             if (playbackSampleRateHz != null) {
-                audioBridge.configurePlayback(playbackSampleRateHz)
+                audioBridge.configurePlaybackSuspended(playbackSampleRateHz)
             }
 
             if (captureSampleRateHz != null) {
@@ -360,7 +384,7 @@ class LiveVoiceV2StateHolder(
                         wireClient.sendAudioChunk(socket, chunk)
                     }
                 }
-                val captureOk = audioBridge.startCapture(captureSampleRateHz) { pcmChunk, level ->
+                val captureOk = audioBridge.startCaptureSuspended(captureSampleRateHz) { pcmChunk, level ->
                     if (!_state.value.isMuted && activeSocket === socket) {
                         _state.update { it.copy(inputLevel = level.coerceIn(0f, 1f)) }
                         channel.trySend(pcmChunk)
@@ -378,6 +402,7 @@ class LiveVoiceV2StateHolder(
                     is LiveV2Media.CodexWebrtc -> JSONObject().put("kind", "codex_webrtc").put("answer", m.answer)
                     is LiveV2Media.OpenaiWebrtc -> JSONObject().put("kind", "openai_webrtc").put("answer", m.answer)
                     is LiveV2Media.GeminiPcm -> JSONObject().put("kind", "gemini_pcm").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
+                    is LiveV2Media.XaiPcm -> JSONObject().put("kind", "xai_pcm").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
                     is LiveV2Media.LocalStt -> JSONObject().put("kind", "local_stt").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
                 }
                 val acceptedJson = JSONObject()
@@ -666,6 +691,7 @@ class LiveVoiceV2StateHolder(
         targetState: LiveVoiceV2SessionState,
         error: LiveVoiceV2Error?,
         notifyHostStop: Boolean,
+        useDetachedTeardownScope: Boolean = false,
     ) {
         val cleanup = synchronized(stateLock) {
             val jobToCancel = sessionJob
@@ -696,11 +722,27 @@ class LiveVoiceV2StateHolder(
 
         val (socket, binding) = cleanup
         if (socket != null) {
-            scope.launch {
-                if (notifyHostStop && binding != null) {
-                    wireClient.sendControl(socket, binding, LiveV2ClientControl.Stop)
+            val closeAction: suspend () -> Unit = {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(SOCKET_TEARDOWN_TIMEOUT_MS) {
+                        if (notifyHostStop && binding != null) {
+                            wireClient.sendControl(socket, binding, LiveV2ClientControl.Stop)
+                        }
+                        socket.close(1000, "client_stop")
+                    }
                 }
-                socket.close(1000, "client_stop")
+            }
+            if (useDetachedTeardownScope || !scope.isActive) {
+                val detached = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                detached.launch {
+                    try {
+                        closeAction()
+                    } finally {
+                        detached.cancel()
+                    }
+                }
+            } else {
+                scope.launch { closeAction() }
             }
         }
     }
@@ -741,5 +783,6 @@ class LiveVoiceV2StateHolder(
         private const val MAX_RETAINED_CAPTIONS = 100
         private const val PCM_UPLINK_CHANNEL_CAPACITY = 32
         private const val GEMINI_UPLINK_SAMPLE_RATE_HZ = 16_000
+        private const val SOCKET_TEARDOWN_TIMEOUT_MS = 2_000L
     }
 }

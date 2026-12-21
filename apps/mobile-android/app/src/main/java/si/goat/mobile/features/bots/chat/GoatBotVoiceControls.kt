@@ -29,10 +29,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.voice.LocalGlobalVoiceInputRegistry
 import si.goat.mobile.features.voice.VoiceDraftBinding
@@ -40,20 +38,18 @@ import si.goat.mobile.features.voice.VoiceDraftSnapshot
 import si.goat.mobile.features.voice.VoiceInputBar
 import si.goat.mobile.features.voice.VoicePhase
 import si.goat.mobile.features.voice.VoiceTranscriber
-import si.goat.mobile.features.voice.live.LiveV2AudioFormat
-import si.goat.mobile.features.voice.live.LiveV2Offer
-import si.goat.mobile.features.voice.live.LiveVoiceAudioBridge
+import si.goat.mobile.features.voice.live.AndroidLiveVoiceAudioEngine
+import si.goat.mobile.features.voice.live.HostLiveVoiceHttpTransport
+import si.goat.mobile.features.voice.live.HostVoiceWsTransport
+import si.goat.mobile.features.voice.live.InMemoryLiveVoiceSecretStore
 import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
-import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
-import si.goat.mobile.features.voice.live.LiveVoiceHttpTransport
+import si.goat.mobile.features.voice.live.LiveVoiceSessionController
 import si.goat.mobile.features.voice.live.LiveVoiceV2ByokStore
 import si.goat.mobile.features.voice.live.LiveVoiceV2Overlay
 import si.goat.mobile.features.voice.live.LiveVoiceV2StateHolder
-import si.goat.mobile.features.voice.live.LiveVoiceV2UiSnapshot
 import si.goat.mobile.features.voice.live.LiveVoiceV2WireClient
-import si.goat.mobile.features.voice.live.LiveVoiceWebSocketConnection
-import si.goat.mobile.features.voice.live.LiveVoiceWebSocketTransport
 import si.goat.mobile.features.voice.live.buildLiveV2TargetRef
+import si.goat.mobile.features.voice.live.resolveLiveVoiceV2Offer
 
 /**
  * Remembered [VoiceDraftBinding] connecting the GOAT Bot composer's draft text to
@@ -185,22 +181,12 @@ internal fun GoatBotLiveVoiceTriggerButton(
 }
 
 /** Optional LiveVoiceV2 session controller attached by the host screen or tests (`S1-04`). */
-interface GoatBotLiveVoiceController {
-    val snapshot: kotlinx.coroutines.flow.StateFlow<LiveVoiceV2UiSnapshot>
-    fun start()
-    fun stop()
-    fun toggleMute()
-    fun bargeIn()
-    fun retry()
-    fun selectByokProvider(provider: LiveVoiceByokProvider)
-    fun saveByokKey(provider: LiveVoiceByokProvider, key: String)
-    fun removeByokKey(provider: LiveVoiceByokProvider)
-    fun dispose() = Unit
-}
+interface GoatBotLiveVoiceController : LiveVoiceSessionController
 
 /**
  * Production [GoatBotLiveVoiceController] backed by [LiveVoiceV2StateHolder], [LiveVoiceV2WireClient],
- * and [LiveVoiceV2ByokStore] bound to `(environmentId, threadId, botId)` (`S1-04`).
+ * [HostVoiceWsTransport], [AndroidLiveVoiceAudioEngine], and [LiveVoiceV2ByokStore] bound to
+ * `(environmentId, threadId, botId)` (`S1-04`, `P0-C9`).
  */
 internal class HostBackedGoatBotLiveVoiceController(
     private val targetRef: String,
@@ -212,17 +198,10 @@ internal class HostBackedGoatBotLiveVoiceController(
     override val snapshot = stateHolder.state
 
     override fun start() {
-        val offer = when (byokStore.state.value.selectedProvider) {
-            LiveVoiceByokProvider.GEMINI -> LiveV2Offer.GeminiPcm(
-                format = LiveV2AudioFormat.PCM16,
-                sampleRateHz = 16_000,
-            )
-            else -> LiveV2Offer.LocalStt(
-                format = LiveV2AudioFormat.PCM16,
-                sampleRateHz = 16_000,
-            )
-        }
-        stateHolder.start(targetRef = targetRef, offer = offer)
+        stateHolder.start(
+            targetRef = targetRef,
+            offer = resolveLiveVoiceV2Offer(byokStore.state.value.selectedProvider),
+        )
     }
 
     override fun stop() = stateHolder.stop()
@@ -246,61 +225,10 @@ internal class HostBackedGoatBotLiveVoiceController(
     override fun dispose() = stateHolder.dispose()
 }
 
-private class InMemoryBotLiveVoiceSecretStore : SecureSecretStore {
-    private val values = mutableMapOf<String, String>()
-    override fun contains(key: String): Boolean = synchronized(values) { values.containsKey(key) }
-    override fun getString(key: String): String? = synchronized(values) { values[key] }
-    override fun putString(key: String, value: String): Boolean = synchronized(values) {
-        values[key] = value
-        true
-    }
-    override fun remove(key: String): Boolean = synchronized(values) {
-        values.remove(key) != null
-    }
-}
-
-private class BotLiveVoiceHostHttpTransport(
-    private val hostRpc: LiveViewHostRpc?,
-    private val environmentId: String,
-) : LiveVoiceHttpTransport {
-    override suspend fun request(
-        method: String,
-        path: String,
-        contentType: String?,
-        body: ByteArray?,
-    ): LiveVoiceHttpResponse {
-        val rpc = hostRpc ?: return LiveVoiceHttpResponse(503, """{"error":"offline"}""".toByteArray())
-        val result = when (method.uppercase()) {
-            "GET" -> rpc.performDeviceHttpGet(environmentId, path)
-            else -> rpc.performDeviceHttpPost(environmentId, path, body?.toString(Charsets.UTF_8).orEmpty())
-        }
-        return when (result) {
-            is CoreValueResult.Success -> LiveVoiceHttpResponse(200, result.value.toByteArray(), "application/json")
-            is CoreValueResult.Failure -> LiveVoiceHttpResponse(
-                status = if (result.isUnavailable) 503 else 400,
-                body = result.message.toByteArray(),
-            )
-        }
-    }
-}
-
-private object BotLiveVoiceWsUnavailableTransport : LiveVoiceWebSocketTransport {
-    override suspend fun connect(path: String): LiveVoiceWebSocketConnection =
-        throw IllegalStateException("Live voice WebSocket transport is unavailable for $path.")
-}
-
-private class BotLiveVoiceAudioBridge : LiveVoiceAudioBridge {
-    override fun startCapture(sampleRateHz: Int, onPcmChunk: (ByteArray, Float) -> Unit): Boolean = false
-    override fun setCaptureMuted(muted: Boolean) = Unit
-    override fun stopCapture() = Unit
-    override fun playAudioChunk(pcm16Bytes: ByteArray) = Unit
-    override fun cutPlayback() = Unit
-    override fun releaseAll() = Unit
-}
-
 /**
  * Creates a remembered production [GoatBotLiveVoiceController] for `(environmentId, threadId, botId)`,
- * automatically observing lifecycle (`ON_STOP` audio teardown) and disposing on leave (`S1-04`).
+ * wired to real [HostVoiceWsTransport] binary/text WebSockets and [AndroidLiveVoiceAudioEngine],
+ * automatically observing lifecycle (`ON_STOP` audio teardown) and disposing on leave (`S1-04`, `P0-C9`).
  */
 @Composable
 internal fun rememberGoatBotLiveVoiceController(
@@ -320,15 +248,15 @@ internal fun rememberGoatBotLiveVoiceController(
     }
     val controller = remember(coreClient, env, targetRef, appContext, scope) {
         val byokStore = runCatching { LiveVoiceV2ByokStore.open(appContext) }
-            .getOrElse { LiveVoiceV2ByokStore(InMemoryBotLiveVoiceSecretStore()) }
+            .getOrElse { LiveVoiceV2ByokStore(InMemoryLiveVoiceSecretStore()) }
         val wireClient = LiveVoiceV2WireClient(
-            http = BotLiveVoiceHostHttpTransport(coreClient as? LiveViewHostRpc, env),
-            webSocket = BotLiveVoiceWsUnavailableTransport,
+            http = HostLiveVoiceHttpTransport(coreClient as? LiveViewHostRpc, env, coreClient),
+            webSocket = HostVoiceWsTransport(coreClient = coreClient, environmentId = env),
         )
         val holder = LiveVoiceV2StateHolder(
             wireClient = wireClient,
             byokStore = byokStore,
-            audioBridge = BotLiveVoiceAudioBridge(),
+            audioBridge = AndroidLiveVoiceAudioEngine(appContext),
             scope = scope,
         )
         HostBackedGoatBotLiveVoiceController(targetRef, wireClient, byokStore, scope, holder)
@@ -350,20 +278,22 @@ internal fun GoatBotLiveVoiceOverlayCard(
     modifier: Modifier = Modifier,
 ) {
     val snap by controller.snapshot.collectAsStateWithLifecycle()
+    val closeAndDismiss: () -> Unit = {
+        controller.stop()
+        onDismiss()
+    }
     Box(modifier = modifier.padding(horizontal = GoatLayout.ComposerScreenInset, vertical = 6.dp)) {
         LiveVoiceV2Overlay(
             snapshot = snap,
             onStart = controller::start,
-            onStop = {
-                controller.stop()
-                onDismiss()
-            },
+            onStop = closeAndDismiss,
             onToggleMute = controller::toggleMute,
             onBargeIn = controller::bargeIn,
             onRetry = controller::retry,
             onSelectByokProvider = controller::selectByokProvider,
             onSaveByokKey = controller::saveByokKey,
             onRemoveByokKey = controller::removeByokKey,
+            onDismiss = closeAndDismiss,
         )
     }
 }

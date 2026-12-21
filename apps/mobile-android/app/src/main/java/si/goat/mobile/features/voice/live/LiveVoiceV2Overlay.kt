@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Mic
@@ -219,6 +220,7 @@ fun LiveVoiceV2Overlay(
     onRemoveByokKey: (LiveVoiceByokProvider) -> Unit,
     modifier: Modifier = Modifier,
     initialShowByokSettings: Boolean = false,
+    onDismiss: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val statusPalette = resolveLiveVoiceStatusPalette(snapshot.sessionState, colors)
@@ -232,9 +234,7 @@ fun LiveVoiceV2Overlay(
         shadowElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(GoatLayout.CardPadding),
+            modifier = Modifier.fillMaxWidth().padding(GoatLayout.CardPadding),
             verticalArrangement = Arrangement.spacedBy(GoatLayout.SectionSpacing),
         ) {
             LiveVoiceHeaderRow(
@@ -242,6 +242,7 @@ fun LiveVoiceV2Overlay(
                 statusPalette = statusPalette,
                 showByokSettings = showByokSettings,
                 onToggleByokSettings = { showByokSettings = !showByokSettings },
+                onDismiss = onDismiss,
             )
 
             LiveVoiceSignalStrip(snapshot = snapshot)
@@ -287,6 +288,7 @@ private fun LiveVoiceHeaderRow(
     statusPalette: LiveVoiceStatusPalette,
     showByokSettings: Boolean,
     onToggleByokSettings: () -> Unit,
+    onDismiss: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -350,23 +352,21 @@ private fun LiveVoiceHeaderRow(
             )
         }
 
-        IconButton(
-            onClick = onToggleByokSettings,
-            modifier = Modifier.size(GoatTokens.MinTouchTarget),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(if (showByokSettings) colors.primary else colors.groupedCard),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Key,
-                    contentDescription = "Voice provider keys",
-                    tint = if (showByokSettings) colors.onPrimary else colors.foreground,
-                    modifier = Modifier.size(18.dp),
-                )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onToggleByokSettings, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+                Box(
+                    modifier = Modifier.size(36.dp).clip(CircleShape).background(if (showByokSettings) colors.primary else colors.groupedCard),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Key, "Voice provider keys", tint = if (showByokSettings) colors.onPrimary else colors.foreground, modifier = Modifier.size(18.dp))
+                }
+            }
+            if (onDismiss != null) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+                    Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(colors.groupedCard), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Close, "Close live voice", tint = colors.foreground, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
     }
