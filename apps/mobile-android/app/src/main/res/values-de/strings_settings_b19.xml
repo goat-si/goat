@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings > Archived threads (S2-P1-13 / S2-P2-6) -->
+    <string name="settings_archive_options_a11y">Optionen für archivierte Threads</string>
+    <string name="settings_archive_sort_by_date">Nach Archivierungsdatum sortieren</string>
+    <string name="settings_archive_refresh">Archivierte Threads aktualisieren</string>
+    <string name="settings_archive_empty_detail">Archivierte Threads erscheinen hier.</string>
+    <string name="settings_archive_no_match_title">Keine passenden Threads</string>
+    <string name="settings_archive_no_match_detail">Versuche eine andere Suche oder Umgebung.</string>
+    <string name="settings_archive_remote_manage">Verwalte diesen Thread auf %1$s.</string>
+    <string name="settings_archive_remote_fallback">dem entfernten Mac</string>
+    <string name="settings_archive_unarchive_a11y">%1$s aus dem Archiv holen</string>
+    <string name="settings_archive_delete_a11y">%1$s löschen</string>
+
+    <!-- Settings > Machines (S2-P1-14) -->
+    <string name="settings_machines_empty_detail">Kopple dieses Telefon mit einem Computer, auf dem GOAT läuft, um Bots, Threads und Freigaben hier zu erreichen.</string>
+    <string name="settings_machines_no_hub_selected">Kein Hub ausgewählt</string>
+    <string name="settings_machines_hub_summary">Ständig eingeschaltete Hauptmaschine, die Flotte, mobile Synchronisierung und Bots koordiniert.</string>
+    <string name="settings_machines_fleet_online_count">Flotte %1$d/%2$d online</string>
+    <string name="settings_machines_saved_environment">Gespeicherte Umgebung</string>
+    <string name="settings_machines_pr_routing_a11y">Pull-Request-Routing für %1$s</string>
+    <string name="settings_machines_pr_routing_off_label">Aus</string>
+    <string name="settings_machines_pr_routing_off_desc">Quellcode-Anfragen in dieser Umgebung belassen.</string>
+    <string name="settings_machines_pr_routing_read_label">PRs lesen</string>
+    <string name="settings_machines_pr_routing_read_desc">PR-Daten mit anderen aktivierten Umgebungen teilen.</string>
+    <string name="settings_machines_pr_routing_read_write_label">Lesen und ausführen</string>
+    <string name="settings_machines_pr_routing_read_write_desc">Aktionen können breitere Quellcode-Berechtigungen nutzen als die ursprüngliche Umgebung.</string>
+    <string name="settings_machines_pr_routing_footer">Wähle vertrauenswürdige Umgebungen, um PR-Daten und Quellcode-Zugriffe zu teilen. Aktiviere beide Umgebungen. Dies gilt nur für diesen Client.</string>
+</resources>

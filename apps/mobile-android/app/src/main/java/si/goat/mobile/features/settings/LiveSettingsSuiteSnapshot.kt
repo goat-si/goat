@@ -121,14 +121,9 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
         server = run {
             val confirmed = targetEnvId?.let { confirmedServerControlsByEnv[it] }
             val fallback = confirmed ?: SettingsServerControls(
-                defaultWorkspace = choices[SettingsControlIds.SERVER_WORKSPACE]?.let(SettingsDefaultWorkspace.entries::getOrNull) ?: SettingsDefaultWorkspace.INHERIT,
-                defaultPermissions = choices[SettingsControlIds.SERVER_PERMISSIONS]?.let(SettingsDefaultPermissions.entries::getOrNull) ?: SettingsDefaultPermissions.FULL_ACCESS,
-                automaticallyPull = toggles[SettingsControlIds.SERVER_PULL] ?: false,
-                removeAgentCredits = toggles[SettingsControlIds.SERVER_CREDITS] ?: false,
-                responseStreaming = choices[SettingsControlIds.SERVER_STREAMING]?.let(SettingsResponseStreaming.entries::getOrNull) ?: SettingsResponseStreaming.AFTER_THE_TURN,
                 keepAwake = hostToggles[SettingsControlIds.SERVER_AWAKE] ?: hostSettings?.optBoolean("keepAwakeWhileAgentsWork", false) ?: false,
                 automaticServerUpdates = hostToggles[SettingsControlIds.SERVER_UPDATES] ?: hostSettings?.optBoolean("automaticServerUpdates", false) ?: false,
-                shareUsageData = toggles[SettingsControlIds.SERVER_USAGE] ?: false,
+                shareUsageData = hostSettings?.optBoolean("shareUsageData", false) ?: false,
             )
             si.goat.mobile.features.settings.pages.ServerControlsWireCodec.decodeFromHostSettings(hostSettings, fallback = fallback)
         },
@@ -390,6 +385,7 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
         backupLimit = 3, members = members, mainBotId = mainBotId,
         mainBotName = mainProfile?.entry?.name ?: mainSummary?.name ?: "GOAT Bot",
         mainBotPurpose = mainProfile?.entry?.purpose ?: mainSummary?.roleSummary.orEmpty(),
+        mainBotInstructions = cachedBotInstructionsByKey[botCacheKey(homeEnvId, mainBotId)].orEmpty(),
         homeEnvironmentId = homeEnvId,
         modelProvider = parsedModel?.instanceId ?: mainSummary?.defaultProviderInstanceId.orEmpty(),
         modelChoices = models.map {

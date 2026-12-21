@@ -331,7 +331,7 @@ class SettingsBeta16Controller(
             if (envGen != serverEnvGen || loadGen != serverLoadGen) return@launch
             when (loaded) {
                 is M4CResult.Success -> {
-                    val liveSkills = (service as? LiveSettingsSuiteService)?.cachedSkillsByEnv?.get(environmentId)
+                    val liveSkills = svc.cachedGlobalAndBuiltInSkills(environmentId)
                     _state.update { current ->
                         val syncedSkills = when {
                             liveSkills != null && includeSkills -> liveSkills.skills

@@ -75,10 +75,12 @@ class SettingsSuiteViewModel(
             ?.let { si.goat.mobile.features.settings.provideraccounts.ProviderAuthController(it, viewModelScope) }
             ?.also { cachedProviderAuthController = it }
     private var loadGeneration = 0
+    private var archiveRefreshGeneration = 0
     private var memoryFilesGeneration = 0
     private var memoryEditorGeneration = 0
     private var memorySearchGeneration = 0
     private var memoryHistoryGeneration = 0
+    private val pendingMemoryConfigs = PendingMemoryConfigQueue()
     private val writeMutex = Mutex()
     private val notificationPrivacy =
         SettingsNotificationPrivacyController(state, service, lockScreenStore, viewModelScope, writeMutex) { ++loadGeneration }
@@ -149,6 +151,18 @@ class SettingsSuiteViewModel(
 
     fun setArchivedEnvironmentId(environmentId: String?) =
         state.update { it.copy(archivedEnvironmentId = environmentId) }
+
+    /** Pull-to-Refresh for Archived threads (`S2-P1-13`): refreshes snapshot with honest `isRefreshing` state. */
+    fun refreshArchivedThreads() = launchRefreshArchivedThreadsOp(
+        viewModelScope,
+        state,
+        service,
+        { ++archiveRefreshGeneration },
+        { archiveRefreshGeneration },
+        { ++loadGeneration },
+        { loadGeneration },
+        { it.withReconciledScope() },
+    )
 
     fun dismissBanners() = state.update { it.copy(actionErrorMessage = null, statusBannerMessage = null) }
 
@@ -259,7 +273,7 @@ class SettingsSuiteViewModel(
         if (state.value.pendingConfirmation != confirmation) return
         state.update { it.copy(pendingConfirmation = null) }
         if (confirmation is SettingsConfirmation.ForgetMemory) {
-            runMemoryUndoOp { current -> MemoryUndoRunner.forgetWithUndo(service, current, confirmation.memoryId) }
+            runMemoryUndoOp { start -> MemoryUndoRunner.forgetWithUndoTransform(service, start, confirmation.memoryId) }
             return
         }
         if (confirmation is SettingsConfirmation.DeleteArchivedThread) {
@@ -402,10 +416,12 @@ class SettingsSuiteViewModel(
             else -> null
         }
         val revokingDevice = ((mutation as? SettingsMutation.RunConfirmed)?.confirmation as? SettingsConfirmation.RevokeDevice)
+        val confirmedResetBanner = confirmedBotResetBannerFor(mutation)
         state.update {
             it.copy(
                 activeMutations = it.activeMutations + 1,
                 actionErrorMessage = null,
+                statusBannerMessage = if (confirmedResetBanner != null) null else it.statusBannerMessage,
                 accountBusyAction = busyAction ?: it.accountBusyAction,
                 revokingDeviceId = revokingDevice?.deviceId ?: it.revokingDeviceId,
             )
@@ -419,6 +435,7 @@ class SettingsSuiteViewModel(
                             state.update {
                                 it.copy(
                                     loadState = SettingsSuiteLoadState.Loaded(result.value),
+                                    statusBannerMessage = confirmedResetBanner ?: it.statusBannerMessage,
                                     deviceRevokeNotice = if (revokingDevice != null) "Revoked ${revokingDevice.name}." else it.deviceRevokeNotice,
                                 ).withReconciledScope()
                             }
@@ -429,7 +446,7 @@ class SettingsSuiteViewModel(
             } finally {
                 state.update {
                     it.copy(
-                        activeMutations = it.activeMutations - 1,
+                        activeMutations = (it.activeMutations - 1).coerceAtLeast(0),
                         accountBusyAction = if (busyAction != null) null else it.accountBusyAction,
                         revokingDeviceId = if (revokingDevice != null) null else it.revokingDeviceId,
                     )
@@ -586,7 +603,8 @@ class SettingsSuiteViewModel(
             { current, snapshot -> current.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot)) },
         onFailure: (SettingsSuiteUiState, String) -> SettingsSuiteUiState =
             { current, message -> current.copy(actionErrorMessage = message) },
-    ) = launchSettingsSnapshotOp(viewModelScope, writeMutex, state, { ++loadGeneration }, { it.withReconciledScope() }, before, after, call, onSuccess, onFailure)
+        afterSuccess: (() -> Unit)? = null,
+    ) = launchSettingsSnapshotOp(viewModelScope, writeMutex, state, { ++loadGeneration }, { it.withReconciledScope() }, before, after, call, onSuccess, onFailure, afterSuccess)
 
     fun selectMemoryV2Environment(environmentId: String?) {
         ++memoryFilesGeneration
@@ -659,36 +677,17 @@ class SettingsSuiteViewModel(
         val draft = state.value.memoryV2Editor ?: return
         if (draft.saving) return
         val gen = ++memoryEditorGeneration
-        state.update { it.copy(memoryV2Editor = draft.copy(saving = true, error = null)) }
-        viewModelScope.launch {
-            writeMutex.withLock {
-                when (val res = service.writeMemoryFile(draft.environmentId, draft.path, draft.content, draft.baseRevision)) {
-                    is M4CResult.Success -> {
-                        ++loadGeneration
-                        state.update { current ->
-                            val stillSameEditor = current.memoryV2Editor?.environmentId == draft.environmentId &&
-                                current.memoryV2Editor.path == draft.path
-                            current.copy(
-                                loadState = SettingsSuiteLoadState.Loaded(res.value.first),
-                                memoryV2Editor = if (gen == memoryEditorGeneration && stillSameEditor) res.value.second else current.memoryV2Editor,
-                                statusBannerMessage = "Saved ${draft.path.substringAfterLast('/')}",
-                                actionErrorMessage = null,
-                            ).withReconciledScope()
-                        }
-                    }
-                    is M4CResult.Failure -> state.update { current ->
-                        val stillSameEditor = gen == memoryEditorGeneration &&
-                            current.memoryV2Editor?.environmentId == draft.environmentId &&
-                            current.memoryV2Editor.path == draft.path
-                        if (stillSameEditor) {
-                            current.copy(memoryV2Editor = current.memoryV2Editor!!.copy(saving = false, error = res.error.message))
-                        } else {
-                            current.copy(actionErrorMessage = res.error.message)
-                        }
-                    }
-                }
-            }
-        }
+        launchSaveMemoryV2DraftOp(
+            scope = viewModelScope,
+            writeMutex = writeMutex,
+            state = state,
+            service = service,
+            draft = draft,
+            gen = gen,
+            currentEditorGen = { memoryEditorGeneration },
+            bumpLoadGeneration = { ++loadGeneration },
+            reconcile = { it.withReconciledScope() },
+        )
     }
 
     fun searchMemoryV2(environmentId: String, query: String) {
@@ -740,39 +739,21 @@ class SettingsSuiteViewModel(
                     actionErrorMessage = null,
                 )
             },
-        )
-        loadMemoryHistory(environmentId, state.value.memoryV2HistoryFilter)
-    }
-
-    fun updateMemoryV2Config(environmentId: String, patch: SettingsMemoryV2ConfigPatch) {
-        if (patch.isEmpty()) return
-        val previous = state.value.effectiveMemoryV2Config(environmentId)
-        val optimistic = previous.applyPatch(patch)
-        state.update {
-            it.copy(
-                memoryV2ConfigOverrides = it.memoryV2ConfigOverrides + (environmentId to optimistic),
-                actionErrorMessage = null,
-            )
-        }
-        runSnapshotOp(
-            call = { service.updateMemoryConfig(environmentId, patch) },
-            onSuccess = { current, snapshot ->
-                current.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    memoryV2ConfigOverrides = current.memoryV2ConfigOverrides - environmentId,
-                    actionErrorMessage = null,
-                )
-            },
-            onFailure = { current, message ->
-                current.copy(
-                    memoryV2ConfigOverrides = current.memoryV2ConfigOverrides - environmentId,
-                    actionErrorMessage = message,
-                )
+            afterSuccess = {
+                val selectedEnv = state.value.memoryV2EnvironmentId
+                if (selectedEnv == null || selectedEnv == environmentId) {
+                    loadMemoryHistory(environmentId, state.value.memoryV2HistoryFilter)
+                }
             },
         )
     }
 
-    fun undoMemoryRemove() = runMemoryUndoOp { current -> MemoryUndoRunner.runUndoOrQueue(service, memoryUndoStore, current) }
+    fun updateMemoryV2Config(environmentId: String, patch: SettingsMemoryV2ConfigPatch) =
+        launchUpdateMemoryV2ConfigOp(
+            viewModelScope, writeMutex, state, service, pendingMemoryConfigs, environmentId, patch, { ++loadGeneration }, { it.withReconciledScope() },
+        )
+
+    fun undoMemoryRemove() = runMemoryUndoOp { start -> MemoryUndoRunner.runUndoOrQueueTransform(service, memoryUndoStore, start) }
     fun cancelQueuedMemoryUndo() { memoryUndoStore.clear(); state.update { it.copy(memoryUndo = null) } }
     private fun reconcileQueuedMemoryUndo(snapshot: SettingsSuiteSnapshot) {
         when (MemoryUndoController.reconnectAction(state.value.memoryUndo, snapshot)) {
@@ -781,7 +762,7 @@ class SettingsSuiteViewModel(
             MemoryReconnectAction.NONE -> Unit
         }
     }
-    private fun runMemoryUndoOp(op: suspend (SettingsSuiteUiState) -> SettingsSuiteUiState) =
+    private fun runMemoryUndoOp(op: suspend (SettingsSuiteUiState) -> ((SettingsSuiteUiState) -> SettingsSuiteUiState)) =
         launchSettingsMemoryUndoOp(viewModelScope, writeMutex, state, { ++loadGeneration }, op)
 
     override fun onCleared() { cachedProviderAuthController?.clearAllDrafts(); super.onCleared() }

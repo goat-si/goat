@@ -35,6 +35,7 @@ data class SettingsSuiteUiState(
     val licenseQuery: String = "",
     val scope: SettingsScope = SettingsScope(),
     val activeMutations: Int = 0,
+    val isRefreshing: Boolean = false,
     val actionErrorMessage: String? = null,
     val statusBannerMessage: String? = null,
     /** Counts completed account deletions; the delete page leaves when it changes (RN goBack after completion). */

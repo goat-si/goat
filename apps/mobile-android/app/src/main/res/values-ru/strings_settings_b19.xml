@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings > Archived threads (S2-P1-13 / S2-P2-6) -->
+    <string name="settings_archive_options_a11y">Параметры архивных тредов</string>
+    <string name="settings_archive_sort_by_date">Сортировать по дате архивации</string>
+    <string name="settings_archive_refresh">Обновить архивные треды</string>
+    <string name="settings_archive_empty_detail">Архивированные треды появятся здесь.</string>
+    <string name="settings_archive_no_match_title">Совпадающих тредов нет</string>
+    <string name="settings_archive_no_match_detail">Попробуйте другой запрос или окружение.</string>
+    <string name="settings_archive_remote_manage">Управляйте этим тредом на %1$s.</string>
+    <string name="settings_archive_remote_fallback">удалённом Mac</string>
+    <string name="settings_archive_unarchive_a11y">Разархивировать %1$s</string>
+    <string name="settings_archive_delete_a11y">Удалить %1$s</string>
+
+    <!-- Settings > Machines (S2-P1-14) -->
+    <string name="settings_machines_empty_detail">Свяжите этот телефон с компьютером, на котором запущен GOAT, чтобы работать с его ботами, тредами и подтверждениями здесь.</string>
+    <string name="settings_machines_no_hub_selected">Хаб не выбран</string>
+    <string name="settings_machines_hub_summary">Постоянно включённая основная машина, координирующая флот, мобильную синхронизацию и ботов.</string>
+    <string name="settings_machines_fleet_online_count">Флот %1$d/%2$d в сети</string>
+    <string name="settings_machines_saved_environment">Сохранённое окружение</string>
+    <string name="settings_machines_pr_routing_a11y">Маршрутизация pull request для %1$s</string>
+    <string name="settings_machines_pr_routing_off_label">Выкл.</string>
+    <string name="settings_machines_pr_routing_off_desc">Оставлять запросы к системе контроля версий в этом окружении.</string>
+    <string name="settings_machines_pr_routing_read_label">Чтение PR</string>
+    <string name="settings_machines_pr_routing_read_desc">Делиться данными PR с другими включёнными окружениями.</string>
+    <string name="settings_machines_pr_routing_read_write_label">Чтение и действия</string>
+    <string name="settings_machines_pr_routing_read_write_desc">Действия могут использовать более широкие права доступа к репозиторию, чем в исходном окружении.</string>
+    <string name="settings_machines_pr_routing_footer">Выберите доверенные окружения для обмена данными PR и доступа к системе контроля версий. Включите оба окружения. Настройка действует только на этом клиенте.</string>
+</resources>

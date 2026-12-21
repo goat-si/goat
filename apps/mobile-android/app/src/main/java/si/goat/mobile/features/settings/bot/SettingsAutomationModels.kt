@@ -283,6 +283,7 @@ internal fun applyAutomationAndProjectPreviewMutation(
             goatBot = snapshot.goatBot.copy(
                 mainBotName = mutation.name.trim().ifEmpty { snapshot.goatBot.mainBotName },
                 mainBotPurpose = mutation.purpose.trim(),
+                mainBotInstructions = mutation.instructions?.trim() ?: snapshot.goatBot.mainBotInstructions,
             ),
         ),
     )

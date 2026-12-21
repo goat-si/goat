@@ -124,43 +124,14 @@ internal suspend fun LiveSettingsSuiteService.ensureLiveHostSettings(
 }
 
 /**
- * Read-before-write `hidePreviews` toggle (`B18-SET-01`, `#6886`):
- * Rust `update_settings` replaces the entire `HostNotificationSettings` object, so we MUST have
- * hydrated live host `settings` before writing so `agentScope` and `quietHours` are never clobbered.
- * Fails closed if the computer does not return its settings frame.
+ * Read-before-write `hidePreviews` toggle (`B18-SET-01`, `#6886`), delegated to the shared
+ * [applyHostNotificationsPatchImpl] read-before-write helper (`S1-P0-13`).
  */
 internal suspend fun LiveSettingsSuiteService.applyHidePreviewsToggleImpl(
     envId: String?,
     value: Boolean,
-): M4CResult<SettingsSuiteSnapshot> {
-    val targetEnv = envId?.trim().orEmpty()
-    if (targetEnv.isEmpty() || !runtime.isConnected(targetEnv)) {
-        return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
-    }
-    val hostSettings = ensureLiveHostSettings(targetEnv)
-        ?: return M4CResult.Failure(M4CServiceError.Offline("The computer did not return notification settings."))
-    val merged = RustWave2SettingsAdapter.previewMergedNotificationsJson(
-        currentHostNotificationsJson(targetEnv),
-        JSONObject().put("hidePreviews", value),
-    )
-    return rpcOrFail(targetEnv, "update_settings", JSONObject().put("notifications", merged)) { raw ->
-        val root = runCatching { JSONObject(raw) }.getOrNull()
-        val settingsObj = root?.optJSONObject("settings") ?: root
-        val confirmedNotif = settingsObj?.optJSONObject("notifications")
-        val normalized = confirmedNotif?.let(::normalizeHostNotificationsJsonForHydration)
-        if (normalized != null) {
-            runCatching { settingsStore.mergeNotificationPreferencesJson(targetEnv, normalized.toString()) }
-            SettingsPreviewSuppression.record(targetEnv, normalized.optBoolean("hidePreviews", false))
-        } else {
-            // Real Rust host returns `{}` (`CommandValue::default()`); persist the confirmed merged payload.
-            runCatching { settingsStore.mergeNotificationPreferencesJson(targetEnv, merged.toString()) }
-            SettingsPreviewSuppression.record(targetEnv, value)
-        }
-        // Keep the pre-update frame identity recorded so loadSnapshot() won't overwrite with stale cache.
-        hostSettings.optJSONObject("notifications")?.let { beta17.lastHostNotifsObjByEnv[targetEnv] = it }
-        loadSnapshot()
-    }
-}
+): M4CResult<SettingsSuiteSnapshot> =
+    applyHostNotificationsPatchImpl(envId, JSONObject().put("hidePreviews", value))
 
 internal fun LiveSettingsSuiteService.syncHostModelFavoritesFromFrameIfFresh(
     envId: String?,

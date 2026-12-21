@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings > Archived threads (S2-P1-13 / S2-P2-6) -->
+    <string name="settings_archive_options_a11y">Archived thread options</string>
+    <string name="settings_archive_sort_by_date">Sort by archived date</string>
+    <string name="settings_archive_refresh">Refresh archived threads</string>
+    <string name="settings_archive_empty_detail">Threads you archive will appear here.</string>
+    <string name="settings_archive_no_match_title">No matching threads</string>
+    <string name="settings_archive_no_match_detail">Try another search or environment.</string>
+    <string name="settings_archive_remote_manage">Manage this thread on %1$s.</string>
+    <string name="settings_archive_remote_fallback">the remote Mac</string>
+    <string name="settings_archive_unarchive_a11y">Unarchive %1$s</string>
+    <string name="settings_archive_delete_a11y">Delete %1$s</string>
+
+    <!-- Settings > Machines (S2-P1-14) -->
+    <string name="settings_machines_empty_detail">Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here.</string>
+    <string name="settings_machines_no_hub_selected">No Hub selected</string>
+    <string name="settings_machines_hub_summary">Always-on primary machine that coordinates your fleet, mobile sync, and bots.</string>
+    <string name="settings_machines_fleet_online_count">Fleet %1$d/%2$d online</string>
+    <string name="settings_machines_saved_environment">Saved environment</string>
+    <string name="settings_machines_pr_routing_a11y">%1$s pull request routing</string>
+    <string name="settings_machines_pr_routing_off_label">Off</string>
+    <string name="settings_machines_pr_routing_off_desc">Keep source control requests on this environment.</string>
+    <string name="settings_machines_pr_routing_read_label">Read PRs</string>
+    <string name="settings_machines_pr_routing_read_desc">Share PR data with other enabled environments.</string>
+    <string name="settings_machines_pr_routing_read_write_label">Read and act</string>
+    <string name="settings_machines_pr_routing_read_write_desc">Actions may use broader source control permissions than the original environment.</string>
+    <string name="settings_machines_pr_routing_footer">Choose environments you trust to share PR data and use each other\'s source control access. Enable both environments. This applies only to this client.</string>
+</resources>
