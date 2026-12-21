@@ -179,7 +179,8 @@ struct SettingsProviderAccountsPage: View {
                 if environment.canManageProviders && provider.driver == "claudeAgent" {
                     SettingsClaudeAccountControls(environment: environment, provider: provider, client: client, onChange: { await model.load() })
                 }
-                if SettingsProviderAccountInclusion.supportsHome(driver: provider.driver) {
+                if (environment.canManageProviders || provider.modelRoute == "opencodex")
+                    && SettingsProviderAccountInclusion.supportsHome(driver: provider.driver) {
                     SettingsProviderHomeControls(environment: environment, provider: provider, client: client,
                                                  canOpen: canOpen, onOpen: onOpen, onChange: { await model.load() })
                 }

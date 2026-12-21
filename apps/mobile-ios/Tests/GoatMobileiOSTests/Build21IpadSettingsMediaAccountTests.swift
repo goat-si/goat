@@ -100,6 +100,19 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         restoredStore.remove(sceneID: "scene-B")
         XCTAssertNil(persistence.load(sceneID: "scene-B"))
         XCTAssertNotNil(persistence.load(sceneID: "scene-A"))
+
+        // Explicit snapshot save persists caller-owned state snapshots accurately.
+        let externalSnap = AdaptiveSceneSnapshot(
+            sceneID: "scene-external",
+            selectedTab: .inbox,
+            isSettingsOpen: false,
+            selectedThreadID: "env-3::thr-ext",
+            selectedEnvironmentID: "env-3",
+            sidebarPreferredVisible: false
+        )
+        restoredStore.save(snapshot: externalSnap)
+        XCTAssertEqual(persistence.load(sceneID: "scene-external"), externalSnap)
+        XCTAssertEqual(restoredStore.selectedEnvironmentID(for: "scene-external"), "env-3")
     }
 
     func testPadSceneRestorationCoordinatorRestoresUntouchedRootPreservesDeepLinkAndAppliesHandoff() {
@@ -237,7 +250,21 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         let remaining = try await previewSvc.removeComputerUseAllowedApp(environmentID: "studio", app: "Safari")
         XCTAssertEqual(remaining, ["Xcode"])
 
-        // Unconfigured live client must fail closed.
+        // LiveGoatCoreClient directly enforces the LocalUiOnly desktop-only refusal without spamming RPCs.
+        let bridge = FakeNativeClientBridge()
+        let liveClient = LiveGoatCoreClient(bridge: bridge, identity: .dev)
+        let liveSvc = LiveSettingsServerControlsService(
+            client: liveClient,
+            machines: { [SettingsMachineRecord(id: "m1", label: "Studio", status: .online)] }
+        )
+        do {
+            _ = try await liveSvc.removeComputerUseAllowedApp(environmentID: "m1", app: "Safari")
+            XCTFail("Expected live LocalUiOnly refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.lowercased().contains("desktop"))
+        }
+
+        // Unconfigured client also fails closed.
         let unconfiguredSvc = LiveSettingsServerControlsService(
             client: UnconfiguredGoatCoreClient(),
             machines: { [SettingsMachineRecord(id: "m1", label: "Studio", status: .online)] }
@@ -255,36 +282,37 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         XCTAssertFalse(model.hasPaintedMask)
         XCTAssertFalse(model.canUndo)
 
-        // Brush across center (0.5, 0.5).
+        // Brush asymmetric top region (y = 0.15) on a non-square 160x90 image to prove Y-orientation
+        // matches SwiftUI top-left coordinates (no vertical flip) and non-square aspect aligns cleanly.
         model.tool = .brush
         model.brushSize = .large
-        model.beginStroke(at: CGPoint(x: 0.45, y: 0.5))
-        model.appendPoint(CGPoint(x: 0.55, y: 0.5))
+        model.beginStroke(at: CGPoint(x: 0.25, y: 0.15))
+        model.appendPoint(CGPoint(x: 0.75, y: 0.15))
         model.endStroke()
 
         XCTAssertTrue(model.hasPaintedMask)
         XCTAssertTrue(model.canUndo)
 
-        let brushedPNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 128, height: 128)))
+        let brushedPNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 160, height: 90)))
         XCTAssertEqual(Array(brushedPNG.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
-        // Center pixel (64, 64) was brushed -> alpha == 0 (editable); corner (2, 2) untouched -> alpha == 255 (preserved)
-        XCTAssertEqual(try alphaAtPixel(pngData: brushedPNG, x: 64, y: 64), 0)
-        XCTAssertEqual(try alphaAtPixel(pngData: brushedPNG, x: 2, y: 2), 255)
+        // Top brushed pixel (x = 80, y = 14) -> alpha == 0 (editable); symmetric bottom (x = 80, y = 76) untouched -> alpha == 255!
+        XCTAssertEqual(try alphaAtPixel(pngData: brushedPNG, x: 80, y: 14), 0)
+        XCTAssertEqual(try alphaAtPixel(pngData: brushedPNG, x: 80, y: 76), 255)
 
-        // Erase center (0.5, 0.5) -> alpha restored to 255.
+        // Erase top region (y = 0.15) -> alpha restored to 255.
         model.tool = .eraser
         model.brushSize = .large
-        model.beginStroke(at: CGPoint(x: 0.45, y: 0.5))
-        model.appendPoint(CGPoint(x: 0.55, y: 0.5))
+        model.beginStroke(at: CGPoint(x: 0.25, y: 0.15))
+        model.appendPoint(CGPoint(x: 0.75, y: 0.15))
         model.endStroke()
 
-        let erasedPNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 128, height: 128)))
-        XCTAssertEqual(try alphaAtPixel(pngData: erasedPNG, x: 64, y: 64), 255)
+        let erasedPNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 160, height: 90)))
+        XCTAssertEqual(try alphaAtPixel(pngData: erasedPNG, x: 80, y: 14), 255)
 
-        // Undo eraser -> center is transparent again; Redo -> opaque again; Clear -> empty.
+        // Undo eraser -> top pixel is transparent again; Redo -> opaque again; Clear -> empty.
         model.undo()
-        let undonePNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 128, height: 128)))
-        XCTAssertEqual(try alphaAtPixel(pngData: undonePNG, x: 64, y: 64), 0)
+        let undonePNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 160, height: 90)))
+        XCTAssertEqual(try alphaAtPixel(pngData: undonePNG, x: 80, y: 14), 0)
 
         model.redo()
         XCTAssertTrue(model.canUndo)
@@ -453,6 +481,18 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         XCTAssertEqual(signedInVM.subscriptionBillingStatus, "Active")
         XCTAssertTrue(signedInVM.isMeshBound)
         XCTAssertEqual(signedInVM.activeRunsCount, 2)
+
+        // Non-tier billing plan names (e.g. "Team", "Enterprise") are preserved verbatim instead of "Waitlist".
+        var teamStatus = parsedSignedIn
+        teamStatus.billingPlanName = "Team"
+        let teamVM = SettingsAccountViewModel(
+            machine: SettingsMachineRecord(id: "m1", label: "Studio", status: .online),
+            service: MutableStubAccountService(status: teamStatus),
+            copier: StubCopier(),
+            onOpen: { _ in }
+        )
+        await teamVM.load()
+        XCTAssertEqual(teamVM.subscriptionPlanLabel, "Team")
     }
 
     // MARK: - U-P2-1: Dynamic Type Audit Across All Owned Views

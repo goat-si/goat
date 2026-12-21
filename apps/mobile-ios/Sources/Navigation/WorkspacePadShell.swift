@@ -88,7 +88,8 @@ struct WorkspacePadShell: View {
                                     }
                                     .accessibilityLabel("Toggle sidebar")
                                 }
-                                if canOpenNewWindow, !viewModel.navigator.path.isEmpty {
+                                if canOpenNewWindow,
+                                   (sceneSyncSnapshot.selectedThreadID != nil || sceneSyncSnapshot.settingsRouteRawValue != nil) {
                                     ToolbarItem(placement: .primaryAction) {
                                         Button {
                                             openCurrentInNewWindow()

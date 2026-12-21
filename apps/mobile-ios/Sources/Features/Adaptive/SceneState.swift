@@ -237,6 +237,21 @@ public final class AdaptiveSceneStateStore {
         }
     }
 
+    /// Persists an explicit `snapshot` (for caller-owned `AdaptiveWorkspaceState` instances)
+    /// without clobbering other scenes.
+    public func save(snapshot: AdaptiveSceneSnapshot) {
+        let key = Self.normalizedSceneID(snapshot.sceneID)
+        var normalized = snapshot
+        normalized.sceneID = key
+        if let envID = normalized.selectedEnvironmentID, !envID.isEmpty {
+            environmentBySceneID[key] = envID
+        }
+        if let existing = statesBySceneID[key] {
+            normalized.apply(to: existing)
+        }
+        persistence.save(normalized)
+    }
+
     /// Persists the current state of `sceneID` without affecting any other scene.
     @discardableResult
     public func save(sceneID: String, selectedEnvironmentID: String? = nil) -> AdaptiveSceneSnapshot {

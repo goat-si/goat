@@ -270,8 +270,13 @@ public final class SettingsAccountViewModel {
         showsProfile && (tierLabel != nil || status?.billingPlanName != nil || status?.billingStatus != nil)
     }
     public var subscriptionPlanLabel: String {
-        if let billing = status?.billingPlanName, !billing.isEmpty {
-            return SettingsAccountLabels.tier(billing)
+        if let billing = status?.billingPlanName?.trimmingCharacters(in: .whitespacesAndNewlines), !billing.isEmpty {
+            switch billing.lowercased() {
+            case "ultra", "pro", "free", "waitlist":
+                return SettingsAccountLabels.tier(billing)
+            default:
+                return billing
+            }
         }
         if let tier = tierLabel { return tier }
         return "Free"

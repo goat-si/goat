@@ -201,6 +201,18 @@ public struct SettingsAccountPendingDeletionCard: View {
         )
     }
 
+    private func localizedStepStatus(_ raw: String) -> String {
+        guard isKorean else { return raw }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "done", "completed", "ok": return "완료"
+        case "failed", "error": return "실패"
+        case "running", "in_progress", "in-progress": return "진행 중"
+        case "pending", "waiting": return "대기 중"
+        case "skipped": return "건너뜀"
+        default: return raw
+        }
+    }
+
     private func stepRow(_ step: SettingsAccountStep) -> some View {
         let lower = step.status.lowercased()
         let isFailed = lower == "failed" || lower == "error"
@@ -209,7 +221,8 @@ public struct SettingsAccountPendingDeletionCard: View {
         let statusColor: Color = isFailed
             ? palette.danger.color
             : (isDone ? palette.statusOnline.color : palette.foregroundMuted.color)
-        let summary = step.detail.map { "\(step.status) · \($0)" } ?? step.status
+        let localizedStatus = localizedStepStatus(step.status)
+        let summary = step.detail.map { "\(localizedStatus) · \($0)" } ?? localizedStatus
         return HStack(alignment: .top, spacing: 8) {
             Image(systemName: symbolName)
                 .font(.caption)

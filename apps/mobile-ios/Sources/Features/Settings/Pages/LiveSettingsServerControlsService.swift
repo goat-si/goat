@@ -86,7 +86,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             var readiness = machine.computerUse
             var emergencyStopped = cache.emergencyStopped(machine.id) ?? false
 
-            var resolvedCapabilities: ServerControlsCapabilities = isPreviewClient ? .allEnabled : .goat2Host
+            let resolvedCapabilities: ServerControlsCapabilities = isPreviewClient ? .allEnabled : .goat2Host
             if let live {
                 if !live.frames.botSettings.snapshot(for: machine.id).settingsReceived {
                     _ = await live.frames.botSettings.waitForSettings(
@@ -97,8 +97,6 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                 }
                 let botSnap = live.frames.botSettings.snapshot(for: machine.id)
                 canWrite = botSnap.canWriteSettings(connected: machine.isOnline)
-                let canOperate = botSnap.canOperate(connected: machine.isOnline)
-                resolvedCapabilities.projectSettingsOverrides = canOperate
 
                 // Bounded one-shot `subscribe_settings` hydration (`S1-P0-4`) so `blockedBrowserHosts`,
                 // `cuaStrictInputGuards`, `finalConfirm`, `agentToolListing`, and host booleans are
@@ -138,9 +136,11 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                     readiness = Self.parseReadiness(perms)
                 }
 
-                // Discover built-in skills supported by this host via `rescan_global_skills` (and only
-                // populate `disabledBuiltInSkills` from it when `HostSettings` did not hydrate).
-                if let sec = client as? any GoatSecondarySettingsClientProtocol,
+                // Only fall back to `rescan_global_skills` when `HostSettings` did not hydrate and the
+                // session holds `settings:write` (`phone_policy.rs:479`).
+                if !hydratedFromHost,
+                   canWrite,
+                   let sec = client as? any GoatSecondarySettingsClientProtocol,
                    let skillsInv = try? await sec.rescanGlobalSkills(
                        environmentID: machine.id,
                        threadID: nil,
@@ -149,15 +149,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                    ) {
                     let builtIns = skillsInv.skills.filter { SettingsSkillsModel.isBuiltInScope($0.scope) }
                     if !builtIns.isEmpty {
-                        let knownNames = Set(builtIns.map(\.name))
-                        var advertised = resolvedCapabilities.builtInSkills
-                        for candidate in ServerBuiltInSkillName.allCases where knownNames.contains(candidate.rawValue) && !advertised.contains(candidate) {
-                            advertised.append(candidate)
-                        }
-                        resolvedCapabilities.builtInSkills = advertised
-                        if !hydratedFromHost {
-                            settings.disabledBuiltInSkills = builtIns.filter { !$0.enabled }.map(\.name)
-                        }
+                        settings.disabledBuiltInSkills = builtIns.filter { !$0.enabled }.map(\.name)
                     }
                 }
             }

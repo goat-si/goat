@@ -191,7 +191,7 @@ public struct IPadAdaptiveWorkspaceView<
         guard !hasRestoredSceneState else { return }
         hasRestoredSceneState = true
         ensurePerSceneID()
-        guard state.selectedThreadID == nil, !state.isSettingsOpen else {
+        guard state.selectedThreadID == nil, !state.isSettingsOpen, state.selectedTab == .threads else {
             persistSceneState()
             return
         }
@@ -213,9 +213,7 @@ public struct IPadAdaptiveWorkspaceView<
         if let json = snapshot.encodedJSON() {
             persistedSceneJSON = json
         }
-        if let sceneStore {
-            _ = sceneStore.save(sceneID: effectiveSceneID, selectedEnvironmentID: snapshot.selectedEnvironmentID)
-        }
+        sceneStore?.save(snapshot: snapshot)
     }
 
     private func persistSceneState() {
@@ -224,9 +222,7 @@ public struct IPadAdaptiveWorkspaceView<
         if let json = snapshot.encodedJSON() {
             persistedSceneJSON = json
         }
-        if let sceneStore {
-            _ = sceneStore.save(sceneID: effectiveSceneID)
-        }
+        sceneStore?.save(snapshot: snapshot)
     }
 
     private func openInNewWindow() {

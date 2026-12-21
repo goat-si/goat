@@ -366,6 +366,12 @@ public struct MediaStudioMaskCanvasSheet: View {
                   let h = props[kCGImagePropertyPixelHeight] as? CGFloat,
                   w > 0, h > 0
             else { return nil }
+            let orientation = (props[kCGImagePropertyOrientation] as? UInt32)
+                ?? (props[kCGImagePropertyOrientation] as? Int).map(UInt32.init)
+                ?? 1
+            if (5...8).contains(orientation) {
+                return CGSize(width: h, height: w)
+            }
             return CGSize(width: w, height: h)
         }.value
         guard !Task.isCancelled, let measured else { return }
