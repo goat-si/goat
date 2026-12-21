@@ -28,7 +28,7 @@ public enum WorkspaceLoadPhase: Sendable, Equatable {
 @Observable
 @MainActor
 public final class WorkspaceViewModel {
-    private struct ThreadDetailKey: Hashable {
+    struct ThreadDetailKey: Hashable {
         let machineID: String?
         let threadID: String
     }
@@ -124,20 +124,22 @@ public final class WorkspaceViewModel {
     public var librarySegment: LibrarySegment = .memory
 
     // MARK: - Domain-Sliced @Observable State (iOS-Perf-C)
-    public private(set) var loadPhase: WorkspaceLoadPhase = .idle
-    public private(set) var machines: [MachineSummary] = []
-    public private(set) var activeMachine: MachineSummary?
-    public private(set) var bots: [BotRosterItem] = []
-    public private(set) var threads: [ThreadSummary] = []
-    public private(set) var inboxItems: [InboxDecisionItem] = []
-    public private(set) var needsYouCount: Int = 0
-    public private(set) var librarySections: [LibrarySectionSummary] = []
+    public internal(set) var loadPhase: WorkspaceLoadPhase = .idle
+    public internal(set) var machines: [MachineSummary] = []
+    public internal(set) var activeMachine: MachineSummary?
+    public internal(set) var bots: [BotRosterItem] = []
+    public internal(set) var threads: [ThreadSummary] = []
+    public internal(set) var inboxItems: [InboxDecisionItem] = []
+    public internal(set) var needsYouCount: Int = 0
+    public internal(set) var librarySections: [LibrarySectionSummary] = []
     /// Non-streaming thread title lookup updated ONLY when a thread's title changes (prevents Inbox re-renders on streaming ticks).
-    public private(set) var threadTitlesByID: [String: String] = [:]
-    private var snapshotRevision: UInt64 = 0
-    @ObservationIgnored private var _latestSnapshot: WorkspaceSnapshot?
+    public internal(set) var threadTitlesByID: [String: String] = [:]
+    internal var snapshotRevision: UInt64 = 0
+    @ObservationIgnored internal var _latestSnapshot: WorkspaceSnapshot?
     /// True when `init` pre-hydrated cached hot-shell data from disk before the first `refresh()` dialed sockets.
     @ObservationIgnored internal var didHydrateFromHotShell: Bool = false
+    /// Cold-start critical-path deferral gate (`B18-PERF-07`).
+    @ObservationIgnored public let coldStartGate = ColdStartCriticalPathGate()
 
     public var loadState: WorkspaceLoadState {
         _ = snapshotRevision
@@ -169,17 +171,22 @@ public final class WorkspaceViewModel {
         logger.error("\(operation, privacy: .public) failed: \(error.localizedDescription)")
     }
 
-    @ObservationIgnored private var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
-    @ObservationIgnored private var detailAccessOrder: [ThreadDetailKey] = []
+    @ObservationIgnored internal var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
+    @ObservationIgnored internal var detailAccessOrder: [ThreadDetailKey] = []
     @ObservationIgnored private var workspaceGeneration: UInt64 = 0
+    @ObservationIgnored internal var snapshotCommitGeneration: UInt64 = 0
+    @ObservationIgnored internal var lastAppliedLiveRevisionToken: LiveWorkspaceRevisionToken?
     @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
     @ObservationIgnored private var liveWorkspaceObserver: LiveNotificationToken?
     @ObservationIgnored private var memoryWarningObserver: LiveNotificationToken?
     @ObservationIgnored private var backgroundObserver: LiveNotificationToken?
-    @ObservationIgnored private let coldStartHotShellStore: NativeHotShellSnapshotStore?
-    @ObservationIgnored private var hotShellHydrationTask: Task<Void, Never>?
+    @ObservationIgnored internal let coldStartHotShellStore: NativeHotShellSnapshotStore?
+    @ObservationIgnored internal var hotShellHydrationTask: Task<Void, Never>?
     @ObservationIgnored internal var perfSnapshotApplyCount: Int = 0
     @ObservationIgnored internal var perfSnapshotSkippedIdenticalCount: Int = 0
+    @ObservationIgnored internal var perfMainActorThreadEqualityChecks: Int = 0
+    @ObservationIgnored internal var perfTitleIndexFullRebuilds: Int = 0
+    @ObservationIgnored internal var perfTitleIndexIncrementalUpdates: Int = 0
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -217,6 +224,7 @@ public final class WorkspaceViewModel {
         self.qrApprovalClient = (self.client as? any GoatQrApprovalProviding)?.makeQrApprovalClient()
         self.identity = identity
         self.coldStartHotShellStore = hotShellStore
+            ?? self.cutoverGate?.hotShellStore
             ?? (Bundle.main.bundleURL.pathExtension == "app"
                 ? NativeHotShellSnapshotStore.liveDefault(bundleIdentifier: identity.bundleIdentifier)
                 : nil)
@@ -280,8 +288,18 @@ public final class WorkspaceViewModel {
             client: client,
             coldStartHotShellStore: coldStartHotShellStore
         ) {
-            applySnapshot(cachedHotShell, previousMachineID: nil)
+            let prepared = Self.prepareSnapshotUpdate(
+                previous: nil,
+                previousTitles: [:],
+                previousLiveToken: nil,
+                wasHotShell: false,
+                isCurrentlyLoaded: false,
+                next: cachedHotShell,
+                nextLiveToken: nil
+            )
+            applyPreparedSnapshotUpdate(prepared, previousMachineID: nil)
             didHydrateFromHotShell = true
+            tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: coldStartGate.isFirstFrameReady)
         }
     }
 
@@ -289,21 +307,36 @@ public final class WorkspaceViewModel {
         guard !isBlockedByCutover, _latestSnapshot == nil else { return }
         let client = self.client
         let store = self.coldStartHotShellStore
+        let startCommitGen = snapshotCommitGeneration
         hotShellHydrationTask?.cancel()
         hotShellHydrationTask = Task { @MainActor [weak self] in
-            let cachedHotShell = try? await Self.loadOffMainActor {
-                Self.readHotShellSnapshot(client: client, coldStartHotShellStore: store)
+            let prepared = try? await Self.loadOffMainActor { () -> PreparedWorkspaceSnapshotUpdate? in
+                guard let cachedHotShell = Self.readHotShellSnapshot(
+                    client: client,
+                    coldStartHotShellStore: store
+                ) else { return nil }
+                return Self.prepareSnapshotUpdate(
+                    previous: nil,
+                    previousTitles: [:],
+                    previousLiveToken: nil,
+                    wasHotShell: false,
+                    isCurrentlyLoaded: false,
+                    next: cachedHotShell,
+                    nextLiveToken: nil
+                )
             }
             guard let self,
                   !Task.isCancelled,
-                  self.workspaceGeneration == expectedGeneration,
+                  self.snapshotCommitGeneration == startCommitGen,
                   !self.isBlockedByCutover,
                   self._latestSnapshot == nil,
-                  let cachedHotShell else {
+                  let prepared else {
                 return
             }
-            self.applySnapshot(cachedHotShell, previousMachineID: nil)
+            _ = expectedGeneration
+            self.applyPreparedSnapshotUpdate(prepared, previousMachineID: nil)
             self.didHydrateFromHotShell = true
+            self.tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: self.coldStartGate.isFirstFrameReady)
         }
     }
 
@@ -336,7 +369,7 @@ public final class WorkspaceViewModel {
         }
     }
 
-    private nonisolated static func unwrapReadyLiveClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
+    internal nonisolated static func unwrapReadyLiveClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
         if let live = client as? LiveGoatCoreClient {
             return live
         }
@@ -583,24 +616,83 @@ public final class WorkspaceViewModel {
                 }
             }
             // If cutover just completed and we have no snapshot yet, hydrate off MainActor from
-            // `hot-shell-v1.json` before `loadWorkspaceSnapshot()` begins socket connects/bot grace.
+            // the canonical hot-shell file before `loadWorkspaceSnapshot()` begins socket connects/bot grace.
             if _latestSnapshot == nil, !isBlockedByCutover {
                 let clientRef = self.client
                 let storeRef = self.coldStartHotShellStore
-                if let cachedHotShell = try? await Self.loadOffMainActor({
-                    Self.readHotShellSnapshot(client: clientRef, coldStartHotShellStore: storeRef)
+                if let preparedHotShell = try? await Self.loadOffMainActor({ () -> PreparedWorkspaceSnapshotUpdate? in
+                    guard let cachedHotShell = Self.readHotShellSnapshot(
+                        client: clientRef,
+                        coldStartHotShellStore: storeRef
+                    ) else { return nil }
+                    return Self.prepareSnapshotUpdate(
+                        previous: nil,
+                        previousTitles: [:],
+                        previousLiveToken: nil,
+                        wasHotShell: false,
+                        isCurrentlyLoaded: false,
+                        next: cachedHotShell,
+                        nextLiveToken: nil
+                    )
                 }), requestGen == workspaceGeneration, _latestSnapshot == nil {
-                    applySnapshot(cachedHotShell, previousMachineID: nil)
+                    applyPreparedSnapshotUpdate(preparedHotShell, previousMachineID: nil)
                     didHydrateFromHotShell = true
+                    tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: coldStartGate.isFirstFrameReady)
                 }
             }
             let clientRef = self.client
-            let next = try await Self.loadOffMainActor {
-                try await clientRef.loadWorkspaceSnapshot()
+            let previousSnapshot = _latestSnapshot
+            let previousTitles = threadTitlesByID
+            let previousLiveToken = lastAppliedLiveRevisionToken
+            let wasHotShell = didHydrateFromHotShell
+            let isCurrentlyLoaded = (loadPhase == .loaded)
+            let startCommitGen = snapshotCommitGeneration
+            let firstFrameReady = coldStartGate.isFirstFrameReady
+            let prepared = try await Self.loadOffMainActor { () async throws -> PreparedWorkspaceSnapshotUpdate in
+                if let live = Self.unwrapReadyLiveClient(clientRef), (wasHotShell || firstFrameReady) {
+                    live.applyColdStartBotHydrationTuning(
+                        hasCachedState: wasHotShell || previousSnapshot != nil,
+                        firstFrameReady: firstFrameReady
+                    )
+                }
+                let next = try await clientRef.loadWorkspaceSnapshot()
+                let nextToken = Self.currentLiveRevisionToken(for: clientRef)
+                return Self.prepareSnapshotUpdate(
+                    previous: previousSnapshot,
+                    previousTitles: previousTitles,
+                    previousLiveToken: previousLiveToken,
+                    wasHotShell: wasHotShell,
+                    isCurrentlyLoaded: isCurrentlyLoaded,
+                    next: next,
+                    nextLiveToken: nextToken
+                )
             }
             guard requestGen == workspaceGeneration else { return }
             let previousMachineID = _latestSnapshot?.activeMachine?.id
-            applySnapshot(next, previousMachineID: previousMachineID)
+            if snapshotCommitGeneration == startCommitGen {
+                applyPreparedSnapshotUpdate(prepared, previousMachineID: previousMachineID)
+            } else {
+                // Hot-shell hydrated concurrently while `loadWorkspaceSnapshot()` was in flight:
+                // recompute the diff off MainActor against the latest committed snapshot.
+                let latestSnap = _latestSnapshot
+                let latestTitles = threadTitlesByID
+                let latestToken = lastAppliedLiveRevisionToken
+                let latestHotShell = didHydrateFromHotShell
+                let latestLoaded = (loadPhase == .loaded)
+                let rebased = try await Self.loadOffMainActor {
+                    Self.prepareSnapshotUpdate(
+                        previous: latestSnap,
+                        previousTitles: latestTitles,
+                        previousLiveToken: latestToken,
+                        wasHotShell: latestHotShell,
+                        isCurrentlyLoaded: latestLoaded,
+                        next: prepared.snapshot,
+                        nextLiveToken: prepared.liveToken
+                    )
+                }
+                guard requestGen == workspaceGeneration else { return }
+                applyPreparedSnapshotUpdate(rebased, previousMachineID: _latestSnapshot?.activeMachine?.id)
+            }
             didHydrateFromHotShell = false
         } catch is CancellationError {
             if requestGen == workspaceGeneration, loadPhase == .loading {
@@ -641,13 +733,29 @@ public final class WorkspaceViewModel {
         workspaceGeneration &+= 1
         let requestGen = workspaceGeneration
         let previousMachineID = snapshot?.activeMachine?.id
+        let previousSnapshot = _latestSnapshot
+        let previousTitles = threadTitlesByID
+        let previousLiveToken = lastAppliedLiveRevisionToken
+        let wasHotShell = didHydrateFromHotShell
+        let isCurrentlyLoaded = (loadPhase == .loaded)
         do {
             let clientRef = self.client
-            let next = try await Self.loadOffMainActor {
-                try await clientRef.selectMachine(id: id)
+            let prepared = try await Self.loadOffMainActor { () async throws -> PreparedWorkspaceSnapshotUpdate in
+                let next = try await clientRef.selectMachine(id: id)
+                let nextToken = Self.currentLiveRevisionToken(for: clientRef)
+                return Self.prepareSnapshotUpdate(
+                    previous: previousSnapshot,
+                    previousTitles: previousTitles,
+                    previousLiveToken: previousLiveToken,
+                    wasHotShell: wasHotShell,
+                    isCurrentlyLoaded: isCurrentlyLoaded,
+                    next: next,
+                    nextLiveToken: nextToken
+                )
             }
             guard requestGen == workspaceGeneration else { return }
-            applySnapshot(next, previousMachineID: previousMachineID)
+            applyPreparedSnapshotUpdate(prepared, previousMachineID: previousMachineID)
+            didHydrateFromHotShell = false
             isMachinePickerPresented = false
         } catch {
             guard requestGen == workspaceGeneration else { return }
@@ -659,48 +767,6 @@ public final class WorkspaceViewModel {
                 setFailedPhase(error.localizedDescription)
             }
         }
-    }
-
-    private func applySnapshot(_ next: WorkspaceSnapshot, previousMachineID: String?) {
-        if loadPhase == .loaded, let existing = _latestSnapshot, existing == next {
-            perfSnapshotSkippedIdenticalCount &+= 1
-            return
-        }
-        perfSnapshotApplyCount &+= 1
-        _latestSnapshot = next
-        if loadPhase != .loaded { loadPhase = .loaded }
-        if machines != next.machines { machines = next.machines }
-        if activeMachine != next.activeMachine { activeMachine = next.activeMachine }
-        if bots != next.bots { bots = next.bots }
-        if threads != next.threads {
-            threads = next.threads
-            var nextTitles: [String: String] = [:]
-            nextTitles.reserveCapacity(next.threads.count)
-            for t in next.threads { nextTitles[t.id] = t.title }
-            if threadTitlesByID != nextTitles {
-                threadTitlesByID = nextTitles
-            }
-        }
-        if inboxItems != next.inboxItems { inboxItems = next.inboxItems }
-        let nextNeedsYou = next.needsYouCount
-        if needsYouCount != nextNeedsYou { needsYouCount = nextNeedsYou }
-        if librarySections != next.librarySections { librarySections = next.librarySections }
-        snapshotRevision &+= 1
-
-        let validMachineIDs = Set(next.machines.map(\.id))
-        let nextMachineID = next.activeMachine?.id
-        if let previousMachineID, previousMachineID != nextMachineID {
-            selectedThreadID = nil
-            selectedThreadMachineID = nil
-        } else if let selectedMachine = selectedThreadMachineID, !validMachineIDs.contains(selectedMachine) {
-            selectedThreadID = nil
-            selectedThreadMachineID = nil
-        }
-        detailViewModels = detailViewModels.filter { key, _ in
-            guard let machineID = key.machineID else { return true }
-            return validMachineIDs.contains(machineID)
-        }
-        detailAccessOrder.removeAll { detailViewModels[$0] == nil }
     }
 }
 

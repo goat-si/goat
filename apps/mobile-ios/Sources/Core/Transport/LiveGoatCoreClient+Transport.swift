@@ -14,17 +14,24 @@ extension LiveGoatCoreClient {
     /// - Home Hub (Socket #1): `includeRemote: true` to relay all 20–100 fleet machines over 1 socket.
     /// - Direct Peer (Socket #2): `includeRemote: false` to prevent O(M²) duplicate remote card floods.
     /// - Drops redundant `subscribe_fleet` (`+Catalog.swift` already uses `fleet_summary` exclusively).
-    static func initialHostSubscriptionTopics(includeRemote: Bool) -> [(topic: String, paramsJSON: String?)] {
-        [
+    static func initialHostSubscriptionTopics(
+        includeRemote: Bool,
+        crossMachineLaunchPages: Bool = false
+    ) -> [(topic: String, paramsJSON: String?)] {
+        var projectPage: [String: Any] = [
+            "kind": "initial",
+            "sort": "settled",
+            "launchChildren": true,
+        ]
+        if crossMachineLaunchPages {
+            projectPage["crossMachineLaunchChildren"] = true
+        }
+        return [
             (
                 "subscribe_cards",
                 LiveGoatCoreClientProjections.encodeJSON([
                     "includeRemote": includeRemote,
-                    "projectPage": [
-                        "kind": "initial",
-                        "sort": "settled",
-                        "launchChildren": true,
-                    ],
+                    "projectPage": projectPage,
                 ])
             ),
             ("subscribe_projects", nil),
@@ -65,6 +72,7 @@ extension LiveGoatCoreClient {
         let homeEnvID = socketGovernor.currentHomeEnvironmentID
             ?? lock.withLock { activeMachineID ?? machineOrder.first }
         let includeRemote = (homeEnvID == nil || homeEnvID == environmentID)
+        let crossMachineLaunch = frames.fleetPages.supportsCrossMachineLaunchPages(for: environmentID)
         let toDispatch: [(topic: String, paramsJSON: String?, cursor: String?)]
         if frames.rpcSession.hasRetainedSubscriptions(for: environmentID),
            let replayed = try? frames.rpcSession.replaySubscriptionsForEnvironment(
@@ -78,13 +86,15 @@ extension LiveGoatCoreClient {
                         ?? (frames.hasLiveCards(environmentID: environmentID)
                             ? frames.cardCursorStore.cursor(for: environmentID)
                             : nil)
+                    var projectPage: [String: Any] = [
+                        "kind": "initial",
+                        "sort": "settled",
+                        "launchChildren": true,
+                    ]
+                    if crossMachineLaunch { projectPage["crossMachineLaunchChildren"] = true }
                     let params = LiveGoatCoreClientProjections.encodeJSON([
                         "includeRemote": includeRemote,
-                        "projectPage": [
-                            "kind": "initial",
-                            "sort": "settled",
-                            "launchChildren": true,
-                        ],
+                        "projectPage": projectPage,
                     ])
                     return (entry.topic, params, resolvedCursor)
                 }
@@ -93,7 +103,10 @@ extension LiveGoatCoreClient {
         } else {
             let scopeID = "\(LiveHostRpcSessionCoordinator.initialHostScopePrefix)\(environmentID)"
             let coldStartCardsCursor = resolvedColdStartCardsCursor(for: environmentID)
-            toDispatch = Self.initialHostSubscriptionTopics(includeRemote: includeRemote).map { entry in
+            toDispatch = Self.initialHostSubscriptionTopics(
+                includeRemote: includeRemote,
+                crossMachineLaunchPages: crossMachineLaunch
+            ).map { entry in
                 let initialCursor = (entry.topic == "subscribe_cards") ? coldStartCardsCursor : nil
                 _ = try? frames.rpcSession.registerSubscription(
                     scopeID: scopeID,
@@ -663,6 +676,7 @@ extension LiveGoatCoreClient {
         }
         guard wasActive else { return }
         presenceAndPush.clearSocket(socketID)
+        frames.fleetPages.disconnect(environmentID: environmentID)
         frames.memory.clear(environmentID, socketID: socketID)
         frames.livePreview.handleDisconnected(environmentID: environmentID)
         frames.botSettings.cancelHostStatusWaiters(for: environmentID)

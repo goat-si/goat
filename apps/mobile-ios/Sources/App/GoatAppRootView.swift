@@ -83,21 +83,156 @@ private final class GoatAppRootContainer: ObservableObject {
         protectedDataGate: ProtectedDataGate?,
         cutoverGate: BootstrapCutoverGate?,
         migrator: LegacyExpoSecureStoreMigrator?,
-        draftStore: ComposerDraftStore
+        draftStore: ComposerDraftStore,
+        hotShellStore: NativeHotShellSnapshotStore?
     ) {
         GoatAppRootView.rootContainerCreationCountForTesting &+= 1
-        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
-        let workspace = WorkspaceViewModel(
+        self.workspaceViewModel = GoatAppRootView.makeWorkspaceViewModel(
             client: client,
             identity: identity,
             protectedDataGate: protectedDataGate,
-            cutoverGate: resolvedGate
+            cutoverGate: cutoverGate,
+            migrator: migrator,
+            hotShellStore: hotShellStore
         )
-        GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
-        self.workspaceViewModel = workspace
         self.draftLifecycleObserver = ComposerDraftLifecycleObserver(store: draftStore)
     }
 }
+
+/// `#6373` status-bar `scrollsToTop` policy (`B18-UX-01`): bottom-anchored chat feeds (Thread and
+/// GoatBot) must disable UIKit's status-bar scroll-to-top so accidental taps near the transparent
+/// header never yank a long chat back to its oldest row, while top-level list tabs keep it enabled.
+public enum GoatStatusBarScrollPolicy {
+    public static func shouldAllowStatusBarScrollToTop(activeRouteName: GoatRouteName?) -> Bool {
+        switch activeRouteName {
+        case .thread, .goatBot:
+            return false
+        default:
+            return true
+        }
+    }
+
+    @MainActor
+    public static func activeRouteName(in navigator: GoatNavigator) -> GoatRouteName? {
+        if let topPresentation = navigator.presentations.last {
+            return topPresentation.path.last?.name ?? topPresentation.root.name
+        }
+        return navigator.path.last?.name
+    }
+
+    @MainActor
+    public static func shouldAllowStatusBarScrollToTop(navigator: GoatNavigator) -> Bool {
+        shouldAllowStatusBarScrollToTop(activeRouteName: activeRouteName(in: navigator))
+    }
+}
+
+/// Reusable SwiftUI modifier setting `UIScrollView.scrollsToTop` on the nearest enclosing scroll view
+/// (for bottom-anchored chat feeds on iOS, `#6373`).
+public struct GoatScrollsToTopModifier: ViewModifier {
+    public let enabled: Bool
+
+    public init(enabled: Bool) {
+        self.enabled = enabled
+    }
+
+    public func body(content: Content) -> some View {
+        #if canImport(UIKit) && !os(watchOS)
+        content.background(
+            GoatScrollsToTopBridgeView(enabled: enabled, scope: .enclosingScrollView)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        )
+        #else
+        content
+        #endif
+    }
+}
+
+public extension View {
+    /// Controls iOS status-bar scroll-to-top on the enclosing `UIScrollView` (`#6373`).
+    func goatScrollsToTop(_ enabled: Bool) -> some View {
+        modifier(GoatScrollsToTopModifier(enabled: enabled))
+    }
+}
+
+#if canImport(UIKit) && !os(watchOS)
+private struct GoatScrollsToTopBridgeView: UIViewRepresentable {
+    enum Scope {
+        case enclosingScrollView
+        case windowScrollViews
+    }
+
+    final class Coordinator {
+        private let disabledScrollViews = NSHashTable<UIScrollView>.weakObjects()
+
+        @MainActor
+        func apply(enabled: Bool, scope: Scope, from anchorView: UIView) {
+            switch scope {
+            case .enclosingScrollView:
+                var cursor: UIView? = anchorView.superview
+                while let view = cursor {
+                    if let scrollView = view as? UIScrollView {
+                        scrollView.scrollsToTop = enabled
+                        return
+                    }
+                    cursor = view.superview
+                }
+            case .windowScrollViews:
+                guard let window = anchorView.window else { return }
+                if !enabled {
+                    disableScrollViewsRecursively(in: window)
+                } else {
+                    restoreDisabledScrollViews()
+                }
+            }
+        }
+
+        @MainActor
+        private func disableScrollViewsRecursively(in root: UIView) {
+            if let scrollView = root as? UIScrollView, scrollView.scrollsToTop {
+                scrollView.scrollsToTop = false
+                disabledScrollViews.add(scrollView)
+            }
+            for child in root.subviews {
+                disableScrollViewsRecursively(in: child)
+            }
+        }
+
+        @MainActor
+        func restoreDisabledScrollViews() {
+            for scrollView in disabledScrollViews.allObjects {
+                scrollView.scrollsToTop = true
+            }
+            disabledScrollViews.removeAllObjects()
+        }
+    }
+
+    let enabled: Bool
+    let scope: Scope
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        let coordinator = context.coordinator
+        let enabled = self.enabled
+        let scope = self.scope
+        DispatchQueue.main.async {
+            coordinator.apply(enabled: enabled, scope: scope, from: uiView)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.restoreDisabledScrollViews()
+    }
+}
+#endif
 
 /// Root SwiftUI container connecting `GoatAppIdentity`, `ProtectedDataGate`, shared `BootstrapCutoverGate`,
 /// `GoatCoreClientProtocol`, and `WorkspaceShellView`.
@@ -115,6 +250,28 @@ public struct GoatAppRootView: View {
         container.workspaceViewModel
     }
 
+    @MainActor
+    internal static func makeWorkspaceViewModel(
+        client: any GoatCoreClientProtocol,
+        identity: GoatAppIdentity = .current(),
+        protectedDataGate: ProtectedDataGate? = nil,
+        cutoverGate: BootstrapCutoverGate? = nil,
+        migrator: LegacyExpoSecureStoreMigrator? = nil,
+        hotShellStore: NativeHotShellSnapshotStore? = nil
+    ) -> WorkspaceViewModel {
+        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
+        let resolvedHotShellStore = hotShellStore ?? resolvedGate?.hotShellStore
+        let workspace = WorkspaceViewModel(
+            client: client,
+            identity: identity,
+            protectedDataGate: protectedDataGate,
+            cutoverGate: resolvedGate,
+            hotShellStore: resolvedHotShellStore
+        )
+        GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
+        return workspace
+    }
+
     public init(
         client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient(),
         identity: GoatAppIdentity = .current(),
@@ -122,7 +279,8 @@ public struct GoatAppRootView: View {
         cutoverGate: BootstrapCutoverGate? = nil,
         migrator: LegacyExpoSecureStoreMigrator? = nil,
         draftStore: ComposerDraftStore = .live,
-        memoryPressureHandler: GoatMemoryPressureHandler? = nil
+        memoryPressureHandler: GoatMemoryPressureHandler? = nil,
+        hotShellStore: NativeHotShellSnapshotStore? = nil
     ) {
         self.draftStore = draftStore
         self.memoryPressureHandler = memoryPressureHandler
@@ -132,7 +290,8 @@ public struct GoatAppRootView: View {
             protectedDataGate: protectedDataGate,
             cutoverGate: cutoverGate,
             migrator: migrator,
-            draftStore: draftStore
+            draftStore: draftStore,
+            hotShellStore: hotShellStore
         ))
     }
 
@@ -170,13 +329,32 @@ public struct GoatAppRootView: View {
             }
             #endif
             .onChange(of: workspaceViewModel.selectedTab) { _, _ in
+                workspaceViewModel.markColdStartUserInteraction()
                 reportPresence(for: scenePhase)
             }
             .onChange(of: workspaceViewModel.selectedThreadID) { _, _ in
+                workspaceViewModel.markColdStartUserInteraction()
                 reportPresence(for: scenePhase)
             }
+            .task {
+                await Task.yield()
+                workspaceViewModel.markColdStartFirstFrameRendered()
+            }
+            #if canImport(UIKit) && !os(watchOS)
+            .background(
+                GoatScrollsToTopBridgeView(
+                    enabled: GoatStatusBarScrollPolicy.shouldAllowStatusBarScrollToTop(
+                        navigator: workspaceViewModel.navigator
+                    ),
+                    scope: .windowScrollViews
+                )
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            )
+            #endif
             .onAppear {
                 if let pending = PendingNotificationDeepLinkStore.shared.takePending() {
+                    workspaceViewModel.markColdStartUserInteraction()
                     _ = workspaceViewModel.navigator.open(pending)
                 }
                 reportPresence(for: scenePhase)
@@ -187,12 +365,14 @@ public struct GoatAppRootView: View {
             ) { notification in
                 if let link = PendingNotificationDeepLinkStore.shared.takePending()
                     ?? (notification.userInfo?["link"] as? GoatDeepLink) {
+                    workspaceViewModel.markColdStartUserInteraction()
                     _ = workspaceViewModel.navigator.open(link)
                 }
             }
             // RN app links (`App.tsx:231-257`): goat2://inbox, goat2://threads/<machine>/<thread>, settings/...,
             // plus Pen pairing links routed via `#6695` + `#6705` (`navigator.open(url:)`).
             .onOpenURL { url in
+                workspaceViewModel.markColdStartUserInteraction()
                 _ = workspaceViewModel.navigator.open(url: url)
             }
             .onReceive(

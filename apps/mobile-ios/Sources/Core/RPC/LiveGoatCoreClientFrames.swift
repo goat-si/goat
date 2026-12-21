@@ -138,6 +138,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     static let maxAlertDedupEntries = 256
     let rpcSession = LiveHostRpcSessionCoordinator()
     let cardCursorStore: LiveCardCursorStore
+    let fleetPages = LiveFleetCardPagesStore()
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -197,6 +198,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
     var workspaceDataRevision: UInt64 {
         lock.withLock { _workspaceDataRevision }
+    }
+
+    var cardsRevisionSnapshot: UInt64 {
+        lock.withLock { cardsRevision }
     }
 
     func bumpWorkspaceDataRevision() {
@@ -758,6 +763,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
         rpcSession.clearEnvironment(environmentID)
         cardCursorStore.clear(environmentID: environmentID)
+        fleetPages.clearEnvironment(environmentID)
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)

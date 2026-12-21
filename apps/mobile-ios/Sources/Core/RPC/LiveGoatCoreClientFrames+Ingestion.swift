@@ -50,6 +50,7 @@ extension LiveGoatCoreClientFrames {
                 phoneAlertsSupportedByEnv[environmentID] = capabilities.contains("phone_alerts/1")
                 pushCoalesceSupportedByEnv[environmentID] = supportsPush
             }
+            fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID)
             _ = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
             if let pushObj = root["push"] as? [String: Any],
                let baseURL = (pushObj["baseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
@@ -124,6 +125,7 @@ extension LiveGoatCoreClientFrames {
             let capsChanged = threadList.updateHostStatus(from: root, environmentID: environmentID)
             let poolChanged = catalog.updatePoolOwner(from: root, environmentID: environmentID)
             let tabsChanged = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            let fleetPagesChanged = fleetPages.updateCapabilitiesFromHostStatus(root, environmentID: environmentID)
             if (root["push"] as? Bool) == true {
                 lock.withLock { pushCoalesceSupportedByEnv[environmentID] = true }
                 onPushCapabilityAdvertised?(environmentID, socketID)
@@ -131,7 +133,7 @@ extension LiveGoatCoreClientFrames {
             if poolChanged {
                 onHostStatusPoolOwnerUpdated?(environmentID, catalog.poolOwner(for: environmentID))
             }
-            if capsChanged || poolChanged || tabsChanged {
+            if capsChanged || poolChanged || tabsChanged || fleetPagesChanged {
                 workspaceChanged = true
             }
 
@@ -183,12 +185,14 @@ extension LiveGoatCoreClientFrames {
             }
             if canonicalRemote.isEmpty {
                 cardCursorStore.clear(environmentID: environmentID)
+                fleetPages.reset(environmentID: environmentID, nodeID: nil)
                 rpcSession.updateSubscriptionCursor(
                     environmentID: environmentID,
                     topic: "subscribe_cards",
                     cursor: nil
                 )
             } else {
+                fleetPages.reset(environmentID: environmentID, nodeID: rawRemoteNode)
                 let updatedCursor = cardCursorStore.removeRemote(
                     environmentID: environmentID,
                     remoteNodeID: rawRemoteNode,
@@ -263,6 +267,20 @@ extension LiveGoatCoreClientFrames {
                     threadList.removeLifecycle(forScopedID: scoped)
                     catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
                 }
+                workspaceChanged = true
+            }
+
+        case "card_page":
+            let outcome = fleetPages.receiveCardPageFrame(root: root, environmentID: environmentID)
+            if outcome.becamePartial {
+                cardCursorStore.clear(environmentID: environmentID)
+                rpcSession.updateSubscriptionCursor(
+                    environmentID: environmentID,
+                    topic: "subscribe_cards",
+                    cursor: nil
+                )
+            }
+            if outcome.changed {
                 workspaceChanged = true
             }
 
