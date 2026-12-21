@@ -199,6 +199,7 @@ public struct BotsRosterProjection: Sendable, Equatable {
 @MainActor
 public final class BotsViewModel {
     public let pinStore: any BotPinStore
+    public let hiddenStore: any BotHiddenStore
     public let rosterCache: BotRosterDiskCache
     public var computerID: String {
         didSet {
@@ -208,10 +209,14 @@ public final class BotsViewModel {
                 cachedOfflineFallback = nil
                 offlinePreloadKey = nil
                 preloadedOfflineBots = []
+                hiddenOpen = false
             }
         }
     }
     public private(set) var showAllUnpinned = false
+    /// Collapsible `"Hidden bots (N)"` fold state (RN `MobileBotRosterView.tsx:132`, default `false`).
+    public private(set) var hiddenOpen = false
+    public private(set) var hiddenRevision = 0
     public private(set) var recoveryVisible = false
     /// True while an in-place `Try again` refresh is running from `BotsPendingSkeleton` / `BotsConnectionCard`.
     public private(set) var isRetryingSync = false
@@ -226,6 +231,7 @@ public final class BotsViewModel {
         bots: [BotRosterItem],
         computerID: String,
         pinRevision: Int,
+        hiddenRevision: Int,
         showAll: Bool,
         projection: BotsRosterProjection
     )?
@@ -237,10 +243,12 @@ public final class BotsViewModel {
 
     public init(
         pinStore: any BotPinStore = UserDefaultsBotPinStore(),
+        hiddenStore: any BotHiddenStore = UserDefaultsBotHiddenStore(),
         rosterCache: BotRosterDiskCache = BotRosterDiskCache(),
         computerID: String = ""
     ) {
         self.pinStore = pinStore
+        self.hiddenStore = hiddenStore
         self.rosterCache = rosterCache
         self.computerID = computerID
     }
@@ -340,11 +348,13 @@ public final class BotsViewModel {
 
     public func rosterProjection(for bots: [BotRosterItem]) -> BotsRosterProjection {
         let rev = pinRevision
+        let hidRev = hiddenRevision
         let showAll = showAllUnpinned
         let currentComputerID = computerID
         if let cachedProjection,
            cachedProjection.computerID == currentComputerID,
            cachedProjection.pinRevision == rev,
+           cachedProjection.hiddenRevision == hidRev,
            cachedProjection.showAll == showAll,
            cachedProjection.bots == bots {
             return cachedProjection.projection
@@ -375,7 +385,8 @@ public final class BotsViewModel {
         let sections = BotRosterSections.resolve(
             entries: entries,
             customPinnedIds: resolvedPinnedIDs(),
-            showAll: showAll
+            showAll: showAll,
+            hiddenIDs: Set(hiddenStore.hiddenIDs(for: currentComputerID))
         )
         let projection = BotsRosterProjection(
             botsByID: botsByID,
@@ -386,6 +397,7 @@ public final class BotsViewModel {
             bots: bots,
             computerID: currentComputerID,
             pinRevision: rev,
+            hiddenRevision: hidRev,
             showAll: showAll,
             projection: projection
         )
@@ -425,6 +437,31 @@ public final class BotsViewModel {
 
     public func toggleShowAll() {
         showAllUnpinned.toggle()
+    }
+
+    public func toggleHiddenBots() {
+        hiddenOpen.toggle()
+    }
+
+    public func hide(botID: String, in bots: [BotRosterItem]) {
+        let entries = BotRosterEntry.entries(from: bots)
+        guard entries.contains(where: { $0.id == botID && $0.kind == .member }) else { return }
+        var ids = hiddenStore.hiddenIDs(for: computerID)
+        guard !ids.contains(botID) else { return }
+        ids.append(botID)
+        hiddenStore.setHiddenIDs(ids, for: computerID)
+        hiddenRevision += 1
+        cachedProjection = nil
+    }
+
+    public func unhide(botID: String) {
+        var ids = hiddenStore.hiddenIDs(for: computerID)
+        let before = ids.count
+        ids.removeAll { $0 == botID }
+        guard ids.count != before else { return }
+        hiddenStore.setHiddenIDs(ids, for: computerID)
+        hiddenRevision += 1
+        cachedProjection = nil
     }
 
     public func armRecovery(delaySeconds: Int?, using scheduler: any BotsRecoveryScheduling) {

@@ -8,14 +8,17 @@ struct GoatBotChatFeedRows: View {
     let viewModel: GoatBotFullViewModel
     let width: CGFloat
     var splitEagerTrailingWindow: Bool = true
+    var isFollowingBottom: Bool = true
+    var scrollViewportSpace: String = "goat-bot-scroll-viewport"
+    var onDividerFrameChange: ((CGRect?) -> Void)? = nil
 
     private var splitIndex: Int {
-        guard splitEagerTrailingWindow else { return viewModel.feedItems.count }
-        return max(0, viewModel.feedItems.count - GoatBotFullMetrics.eagerTrailingItemCount)
+        guard splitEagerTrailingWindow else { return viewModel.chatListItems.count }
+        return max(0, viewModel.chatListItems.count - GoatBotFullMetrics.eagerTrailingItemCount)
     }
 
     var body: some View {
-        let items = viewModel.feedItems
+        let items = viewModel.chatListItems
         let cut = splitIndex
         let older = items[..<cut]
         let trailing = items[cut...]
@@ -33,18 +36,42 @@ struct GoatBotChatFeedRows: View {
     }
 
     @ViewBuilder
-    private func feedItemView(_ item: GoatBotFeedItem) -> some View {
+    private func feedItemView(_ item: GoatBotChatListItem) -> some View {
         switch item {
         case .dayStamp(_, let at):
             GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
                 .id(item.id)
+        case .unreadDivider(_, let count):
+            GoatBotUnreadDividerView(count: count)
+                .id(item.id)
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named(scrollViewportSpace))
+                } action: { frame in
+                    onDividerFrameChange?(frame)
+                }
+                .onDisappear {
+                    onDividerFrameChange?(nil)
+                }
         case .row(let row, let position):
             let gap = row.kind == .bot && (position == .middle || position == .last)
                 ? max(position.rowGap, 8)
                 : position.rowGap
-            rowView(row, position)
-                .padding(.top, gap)
-                .id(item.id)
+            VStack(alignment: .leading, spacing: 4) {
+                if row.kind == .bot, let mark = viewModel.activityPlacement.beforeRow[row.id] {
+                    let key: String = {
+                        if case .steps(let line) = mark { return line.key }
+                        return ""
+                    }()
+                    GoatBotStepsMarkView(
+                        mark: mark,
+                        isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
+                        onToggle: { viewModel.toggleActivityLine($0) }
+                    )
+                }
+                rowView(row, position)
+            }
+            .padding(.top, gap)
+            .id(item.id)
         }
     }
 
@@ -230,13 +257,31 @@ struct GoatBotBotReplyView: View {
                 .id(viewModel.generation)
             }
         } else {
+            let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
             GoatBotAssistantBubbleCard(
                 position: position,
                 isFailure: row.isFailure,
                 isWide: prefersFullWidth,
                 containerWidth: maxWidth
             ) {
-                prose(ink: ink)
+                VStack(alignment: .leading, spacing: 0) {
+                    GoatBotCollapsibleBubbleContainer(
+                        rowID: row.id,
+                        text: row.text,
+                        isStreaming: row.isStreaming,
+                        surfaceFill: colors.fill
+                    ) {
+                        prose(ink: ink)
+                    }
+                    if !row.options.isEmpty {
+                        GoatBotInlineQuestionOptionsView(
+                            options: row.options,
+                            canAnswer: viewModel.chatCanSend,
+                            onPick: { viewModel.pickInlineQuestionOption($0) },
+                            onSomethingElse: { viewModel.requestComposerFocusForCustomAnswer() }
+                        )
+                    }
+                }
             }
             .goatBotMessageActions(row.text)
             .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)

@@ -107,8 +107,10 @@ struct GoatBotHomeIdentityHeroCard: View {
     }
 }
 
-/// Recent & active work threads section inside Bot Home (RN `MobileBotWork.tsx` Work section parity).
-/// Tapping any thread cleanly dismisses the Home sheet first and pushes `.thread(...)` above `.goatBot`.
+/// Recent & active work threads section inside Bot Home (RN `MobileBotWork.tsx` + `MobileBotTaskList.tsx`
+/// + `mobileBotWorkDetails.tsx` parity): collapses finished rows past `MOBILE_COLLAPSED_FINISHED = 2`,
+/// supports per-task `"Show work"` / `"Hide work"` expandable details (with long-summary fold & collapsible
+/// `"Activity"`), and a collapsible `"Snoozed"` section.
 struct GoatBotHomeWorkSectionView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -117,6 +119,10 @@ struct GoatBotHomeWorkSectionView: View {
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
+        let partition = viewModel.homeWorkPartition
+        let visibleFinished = partition.visibleFinished(showAllFinished: viewModel.showAllFinishedWork)
+        let primaryItems = partition.running + partition.waiting + visibleFinished
+
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom, spacing: 8) {
                 Text(GoatBotHomeL10n.workTitle(locale: effectiveLocale))
@@ -139,20 +145,37 @@ struct GoatBotHomeWorkSectionView: View {
             .padding(.horizontal, 4)
 
             VStack(alignment: .leading, spacing: 0) {
-                if viewModel.homeWorkThreads.isEmpty {
+                if partition.isEmpty {
                     Text(GoatBotHomeL10n.workEmpty(botName: viewModel.bot?.name ?? "GOAT Bot", locale: effectiveLocale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
                 } else {
-                    ForEach(Array(viewModel.homeWorkThreads.enumerated()), id: \.element.id) { index, thread in
-                        if index > 0 {
-                            Rectangle()
-                                .fill(palette.hairlineColor)
-                                .frame(height: GoatTokens.Layout.hairlineWidth)
-                                .accessibilityHidden(true)
+                    ForEach(Array(primaryItems.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { hairline }
+                        workItemRow(item)
+                    }
+                    if partition.hasCollapsedFinished {
+                        if !primaryItems.isEmpty { hairline }
+                        Button {
+                            withAnimation(.snappy(duration: 0.18)) {
+                                viewModel.toggleFinishedWork()
+                            }
+                        } label: {
+                            Text(viewModel.showAllFinishedWork
+                                ? GoatBotHomeL10n.showLess(locale: effectiveLocale)
+                                : GoatBotHomeL10n.showMore(locale: effectiveLocale))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(palette.foreground.color)
+                                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .center)
+                                .contentShape(Rectangle())
                         }
-                        workThreadRow(thread)
+                        .buttonStyle(.plain)
+                        .accessibilityValue(viewModel.showAllFinishedWork ? "Expanded" : "Collapsed")
+                    }
+                    if !partition.snoozed.isEmpty {
+                        if !primaryItems.isEmpty || partition.hasCollapsedFinished { hairline }
+                        snoozedSection(partition.snoozed)
                     }
                 }
             }
@@ -164,7 +187,83 @@ struct GoatBotHomeWorkSectionView: View {
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
     }
 
-    private func workThreadRow(_ thread: ThreadSummary) -> some View {
+    private var hairline: some View {
+        Rectangle()
+            .fill(palette.hairlineColor)
+            .frame(height: GoatTokens.Layout.hairlineWidth)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func workItemRow(_ item: GoatBotHomeWorkItem) -> some View {
+        let expanded = viewModel.isWorkDetailsExpanded(item.id)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                workThreadButton(item.thread)
+                if item.hasExpandableDetails {
+                    Button {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            viewModel.toggleWorkDetails(item.id)
+                        }
+                    } label: {
+                        Text(expanded
+                            ? GoatBotHomeL10n.hideWork(locale: effectiveLocale)
+                            : GoatBotHomeL10n.showWork(locale: effectiveLocale))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(palette.recessedTray.color, in: Capsule())
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                }
+            }
+            if expanded {
+                GoatBotHomeWorkDetailsView(
+                    item: item,
+                    isActivityExpanded: viewModel.isWorkActivityExpanded(item.id),
+                    onToggleActivity: { viewModel.toggleWorkActivity(item.id) },
+                    onOpenThread: { openThread($0) }
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func snoozedSection(_ snoozed: [GoatBotHomeWorkItem]) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.18)) {
+                viewModel.toggleSnoozedWork()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(GoatBotHomeL10n.snoozedTitle(count: snoozed.count, locale: effectiveLocale))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                Spacer(minLength: 0)
+                Image(systemName: viewModel.showSnoozedWork ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(viewModel.showSnoozedWork ? "Expanded" : "Collapsed")
+
+        if viewModel.showSnoozedWork {
+            ForEach(snoozed) { item in
+                workThreadButton(item.thread)
+                    .padding(.leading, 10)
+            }
+        }
+    }
+
+    private func workThreadButton(_ thread: ThreadSummary) -> some View {
         let isRunning = thread.status == .working || thread.runState == .running
         let dotColor: Color = isRunning
             ? palette.foreground.color
@@ -172,13 +271,8 @@ struct GoatBotHomeWorkSectionView: View {
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
             : thread.title
-        let scopedTargetID: String = if HostScopedThreadID.parse(thread.id) == nil, !thread.machineID.isEmpty {
-            HostScopedThreadID.format(environmentID: thread.machineID, threadID: thread.id)
-        } else {
-            thread.id
-        }
         return Button {
-            viewModel.navigation.openThread(scopedTargetID)
+            openThread(thread)
         } label: {
             HStack(spacing: 10) {
                 Circle()
@@ -207,6 +301,15 @@ struct GoatBotHomeWorkSectionView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func openThread(_ thread: ThreadSummary) {
+        let scopedTargetID: String = if HostScopedThreadID.parse(thread.id) == nil, !thread.machineID.isEmpty {
+            HostScopedThreadID.format(environmentID: thread.machineID, threadID: thread.id)
+        } else {
+            thread.id
+        }
+        viewModel.navigation.openThread(scopedTargetID)
     }
 }
 

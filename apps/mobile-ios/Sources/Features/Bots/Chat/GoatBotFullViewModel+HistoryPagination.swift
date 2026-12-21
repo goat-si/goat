@@ -257,6 +257,8 @@ extension GoatBotFullViewModel {
             approvalsInFlight = approvalsInFlight.intersection(open)
             closedApprovalIDs = closedApprovalIDs.intersection(open)
             approvalErrors = approvalErrors.filter { open.contains($0.key) }
+        case .questions(let list):
+            applyQuestions(list)
         case .liveStatus(let phase):
             liveStatus = phase
         case .turnRunning(let running):
@@ -302,27 +304,53 @@ extension GoatBotFullViewModel {
             if let old = previousIndices[row.id], previous[old] == row { continue }
             parseMarkdown(row)
         }
+        if loadPhase == .loaded {
+            if let scope = conversationKey {
+                newBelowTracker.sync(rows: capped, scope: scope)
+            }
+            unreadTracker.recomputeMark(rows: capped)
+        }
+        lastRenderedUnreadDividerRowID = unreadTracker.dividerRowID
+        lastRenderedUnreadCount = unreadTracker.unreadCount
         rebuildFeed()
+        if loadPhase == .loaded {
+            syncUnreadStateAfterRowChange()
+        }
     }
 
     func rebuildFeed() {
         feedItems = goatBotFeedItems(rows, calendar: clock.calendar)
+        chatListItems = goatBotChatListItems(
+            rows,
+            calendar: clock.calendar,
+            unreadFirstRowID: unreadTracker.dividerRowID,
+            unreadCount: unreadTracker.unreadCount
+        )
         var index: [String: Int] = [:]
         for (position, item) in feedItems.enumerated() {
             if case .row(let row, _) = item { index[row.id] = position }
         }
         feedIndexByRowID = index
+        var listIndex: [String: Int] = [:]
+        for (position, item) in chatListItems.enumerated() {
+            if case .row(let row, _) = item { listIndex[row.id] = position }
+        }
+        chatListIndexByRowID = listIndex
     }
 
     /// Text and delivery changes keep the feed's structure, so only the one item is rewritten (no regrouping per delta).
     func refreshFeedRow(at rowIndex: Int) {
         let row = rows[rowIndex]
         rowsRevision &+= 1
-        guard let position = feedIndexByRowID[row.id], case .row(_, let group) = feedItems[position] else {
+        guard let position = feedIndexByRowID[row.id],
+              case .row(_, let group) = feedItems[position],
+              let listPosition = chatListIndexByRowID[row.id],
+              case .row(_, let listGroup) = chatListItems[listPosition] else {
             rebuildFeed()
             return
         }
         feedItems[position] = .row(row, group)
+        chatListItems[listPosition] = .row(row, listGroup)
     }
 
     func parseMarkdown(_ row: GoatBotChatRow) {

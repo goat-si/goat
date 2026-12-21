@@ -57,6 +57,19 @@ public enum GoatBotHomeL10n {
     public static func routinesLoadFailed(locale: Locale) -> String { isKorean(locale) ? "루틴을 불러오지 못했습니다. 다시 시도" : "Couldn't load routines. Try again" }
     public static func showMore(locale: Locale) -> String { isKorean(locale) ? "더 보기" : "Show more" }
     public static func showLess(locale: Locale) -> String { isKorean(locale) ? "접기" : "Show less" }
+    public static func showWork(locale: Locale) -> String { isKorean(locale) ? "작업 보기" : "Show work" }
+    public static func hideWork(locale: Locale) -> String { isKorean(locale) ? "작업 숨기기" : "Hide work" }
+    public static func snoozedTitle(count: Int, locale: Locale) -> String {
+        isKorean(locale) ? "다시 알림 (\(count))" : "Snoozed (\(count))"
+    }
+    public static func activityTitle(locale: Locale) -> String { isKorean(locale) ? "활동" : "Activity" }
+    public static func noOtherWork(locale: Locale) -> String { isKorean(locale) ? "추가 작업이 없습니다." : "No other work." }
+    public static func hiddenBotsTitle(count: Int, locale: Locale) -> String {
+        isKorean(locale) ? "숨긴 봇 (\(count))" : "Hidden bots (\(count))"
+    }
+    public static func hideBotAction(locale: Locale) -> String { isKorean(locale) ? "봇 숨기기" : "Hide bot" }
+    public static func unhideBotAction(locale: Locale) -> String { isKorean(locale) ? "봇 표시" : "Show bot" }
+    public static func hiddenBadge(locale: Locale) -> String { isKorean(locale) ? "숨김" : "hidden" }
     public static func runNow(locale: Locale) -> String { isKorean(locale) ? "지금 실행" : "Run now" }
     public static func edit(locale: Locale) -> String { GoatL10n.string(.actionEdit, locale: locale) }
     public static func delete(locale: Locale) -> String { GoatL10n.string(.actionDelete, locale: locale) }

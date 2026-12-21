@@ -92,6 +92,7 @@ public struct GoatBotRouteScreen: View {
         model.onRetryWorkspaceRefresh = { [weak workspace] in
             await workspace?.refresh()
         }
+        model.liveVoiceClient = workspace.client as? any GoatCoreLiveVoiceProviding
         _viewModel = State(initialValue: model)
     }
 
@@ -297,7 +298,7 @@ public struct GoatBotRouteScreen: View {
 
     private var chat: some View {
         @Bindable var state = state
-        return GoatBotChatView(viewModel: viewModel)
+        return GoatBotChatView(viewModel: viewModel, isCoveredBySheet: state.isHomePresented)
             .onChange(of: workspace.snapshot?.threads) { _, _ in
                 viewModel.triggerSources = Self.triggerSources(workspace.snapshot)
                 viewModel.syncWorkspaceContext(from: workspace.snapshot)
