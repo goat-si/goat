@@ -550,7 +550,8 @@ struct B18ModelFavoritesTests {
         ])
 
         // Simulate a stale in-flight load() that started before toggleFavorite() and resolves after it finishes (C-Gate R2 P2-1).
-        let staleSnapshot = initial
+        let staleSnapshot = service.snapshot
+        #expect(staleSnapshot.favorites.contains(HostModelFavorite(provider: "claudeAgent", model: "claude-sonnet-4-6")))
         var loadGate: CheckedContinuation<HostModelFavoritesSnapshot?, Never>?
         service.onBeforeLoad = {
             await withCheckedContinuation { cont in
