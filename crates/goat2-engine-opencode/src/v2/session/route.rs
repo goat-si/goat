@@ -687,8 +687,8 @@ impl Inner {
             .unwrap_or_else(|| data(event));
         let (category, text) = Self::classify_v2_error(payload);
         if category == Some(FailureCategory::UsageLimit) {
-            let parsed_reset = extract_reset_at_from_value(payload)
-                .or_else(|| extract_reset_at_from_text(&text));
+            let parsed_reset =
+                extract_reset_at_from_value(payload).or_else(|| extract_reset_at_from_text(&text));
             if let Some(reset_at) = parsed_reset {
                 turn.usage_limit_reset_at = Some(reset_at);
             }

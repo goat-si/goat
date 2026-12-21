@@ -667,8 +667,8 @@ impl Inner {
             .or_else(|| text(status, "errorType"))
             .or_else(|| status.get("error").and_then(|err| text(err, "type")))
             .or_else(|| status.get("error").and_then(|err| text(err, "code")));
-        let name = text(status, "name")
-            .or_else(|| status.get("error").and_then(|err| text(err, "name")));
+        let name =
+            text(status, "name").or_else(|| status.get("error").and_then(|err| text(err, "name")));
         let combined = [
             text(status, "message"),
             status.get("error").and_then(|err| text(err, "message")),

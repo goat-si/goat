@@ -161,7 +161,10 @@ async fn pi_factory_rejects_turn_level_foreign_and_empty_forks_before_spawn() {
         ))
         .await
         .unwrap_err();
-    assert!(matches!(turn_err, EngineError::Unsupported(_)), "{turn_err:?}");
+    assert!(
+        matches!(turn_err, EngineError::Unsupported(_)),
+        "{turn_err:?}"
+    );
 
     // 2. Foreign driver is Unsupported.
     let foreign_err = factory

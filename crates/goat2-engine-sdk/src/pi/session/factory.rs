@@ -138,10 +138,7 @@ impl EngineFactory for PiFactory {
     /// sending any prompt. Any refusal before spawning (foreign driver, turn-level fork request,
     /// invalid args, preflight/spawn failure) or a response pointing back at the source session
     /// returns `EngineError::Unsupported` so portable fork fallback remains safe.
-    async fn fork(
-        &self,
-        spec: goat2_engine_api::NativeForkSpec,
-    ) -> Result<EngineRef, EngineError> {
+    async fn fork(&self, spec: goat2_engine_api::NativeForkSpec) -> Result<EngineRef, EngineError> {
         if spec.source.driver != self.profile.driver() || spec.source.id.trim().is_empty() {
             return Err(EngineError::Unsupported(
                 "fork: the source is not a session of this Pi profile".into(),
@@ -221,7 +218,8 @@ impl EngineFactory for PiFactory {
         process.shutdown().await;
         drop(inbound);
 
-        let state = state.map_err(|e| EngineError::Transport(format!("fork: {}", call_reason(&e))))?;
+        let state =
+            state.map_err(|e| EngineError::Transport(format!("fork: {}", call_reason(&e))))?;
         let forked_file = state
             .get("sessionFile")
             .and_then(Value::as_str)

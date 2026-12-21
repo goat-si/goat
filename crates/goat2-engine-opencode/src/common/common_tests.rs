@@ -192,13 +192,12 @@ fn explicit_reset_at_requires_utc_or_numeric_offset_and_rejects_naive_local_time
         "usage_limit",
         Some("2026-12-21T15:30:00.000Z"),
     );
-    assert_eq!(
-        with_reset["failure"]["resetAt"],
-        "2026-12-21T15:30:00.000Z"
+    assert_eq!(with_reset["failure"]["resetAt"], "2026-12-21T15:30:00.000Z");
+    assert!(
+        error_item(&base, "OpenCode usage limit reached.", "usage_limit")["failure"]
+            .get("resetAt")
+            .is_none()
     );
-    assert!(error_item(&base, "OpenCode usage limit reached.", "usage_limit")["failure"]
-        .get("resetAt")
-        .is_none());
 }
 
 #[test]

@@ -49,8 +49,10 @@ fn structured_usage_limit_code_pattern() -> &'static Option<Regex> {
 fn explicit_reset_at_exact_pattern() -> &'static Option<Regex> {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     PATTERN.get_or_init(|| {
-        Regex::new(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:[Zz]|[+-]\d{2}:\d{2})$")
-            .ok()
+        Regex::new(
+            r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:[Zz]|[+-]\d{2}:\d{2})$",
+        )
+        .ok()
     })
 }
 

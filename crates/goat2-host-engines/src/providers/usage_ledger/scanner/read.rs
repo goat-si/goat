@@ -522,8 +522,8 @@ where
     let added = replace_cursor_events_deduped(cursor, parsed);
     stats.events_added = stats.events_added.saturating_add(added);
 
-    let (head_len, head_hash) = compute_sqlite_identity_hash(path, file_len, &wal_stamp)
-        .unwrap_or((0, wal_stamp));
+    let (head_len, head_hash) =
+        compute_sqlite_identity_hash(path, file_len, &wal_stamp).unwrap_or((0, wal_stamp));
 
     cursor.offset = file_len;
     cursor.file_len = file_len;

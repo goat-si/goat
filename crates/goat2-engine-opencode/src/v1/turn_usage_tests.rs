@@ -31,8 +31,7 @@ fn accepts_json_numbers_with_integral_fractional_notation() {
 
 #[test]
 fn drops_empty_zero_token_zero_cost_noise_but_keeps_paid_or_reasoning_snapshots() {
-    let empty =
-        json!({"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}});
+    let empty = json!({"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}});
     assert_eq!(context_usage(&empty), None);
 
     let zero_cost = json!({"cost":0.0,"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}});
