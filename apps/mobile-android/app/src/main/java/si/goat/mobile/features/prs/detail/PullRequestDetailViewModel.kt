@@ -63,6 +63,7 @@ class PullRequestDetailViewModel(
     // never replaces a newer one (initial load, pull to refresh and post-write reloads can overlap).
     private val detailReads = AtomicLong(0)
     private val activityReads = AtomicLong(0)
+    private val reactionTracker = PullRequestReactionTracker()
 
     init {
         loadAll(isRefresh = false)
@@ -163,47 +164,16 @@ class PullRequestDetailViewModel(
     fun buildHeaderActions(canDrawReview: Boolean, canDrawEdit: Boolean): List<PullRequestHeaderActionSpec> =
         _state.value.buildHeaderActions(canDrawReview = canDrawReview, canDrawEdit = canDrawEdit)
 
-    fun selectMergeMethod(method: PullRequestMergeMethod) {
-        _state.update { it.copy(selectedMergeMethod = method) }
-    }
-
-    fun requestConfirmClose() {
-        val pr = _state.value.detail ?: return
-        _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.close(pr)) }
-    }
-
-    fun requestConfirmReopen() {
-        val pr = _state.value.detail ?: return
-        _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.reopen(pr)) }
-    }
-
-    fun requestConfirmRevert() {
-        val pr = _state.value.detail ?: return
-        _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.revert(pr)) }
-    }
-
-    fun requestConfirmDeleteBranch() {
-        val pr = _state.value.detail ?: return
-        _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.deleteBranch(pr)) }
-    }
-
-    fun requestConfirmApproveWorkflows() {
-        val pr = _state.value.detail ?: return
-        _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.approveWorkflows(pr)) }
-    }
-
-    fun requestConfirmMerge(action: PullRequestAction, method: PullRequestMergeMethod?) {
-        val confirm = PullRequestConfirmations.merge(_state.value, action, method) ?: return
-        _state.update { it.copy(pendingConfirmation = confirm) }
-    }
-
-    fun dismissConfirmation() {
-        _state.update { it.copy(pendingConfirmation = null) }
-    }
-
-    fun dismissAlert() {
-        _state.update { it.copy(alert = null) }
-    }
+    fun selectMergeMethod(method: PullRequestMergeMethod) = _state.update { it.copy(selectedMergeMethod = method) }
+    fun requestConfirmClose() = _state.value.detail?.let { pr -> _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.close(pr)) } }
+    fun requestConfirmReopen() = _state.value.detail?.let { pr -> _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.reopen(pr)) } }
+    fun requestConfirmRevert() = _state.value.detail?.let { pr -> _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.revert(pr)) } }
+    fun requestConfirmDeleteBranch() = _state.value.detail?.let { pr -> _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.deleteBranch(pr)) } }
+    fun requestConfirmApproveWorkflows() = _state.value.detail?.let { pr -> _state.update { it.copy(pendingConfirmation = PullRequestConfirmations.approveWorkflows(pr)) } }
+    fun requestConfirmMerge(action: PullRequestAction, method: PullRequestMergeMethod?) =
+        PullRequestConfirmations.merge(_state.value, action, method)?.let { c -> _state.update { it.copy(pendingConfirmation = c) } }
+    fun dismissConfirmation() = _state.update { it.copy(pendingConfirmation = null) }
+    fun dismissAlert() = _state.update { it.copy(alert = null) }
 
     fun confirmPendingAction() {
         val pending = _state.value.pendingConfirmation ?: return
@@ -240,8 +210,10 @@ class PullRequestDetailViewModel(
                         val title = if (isMr) "Couldn't update this merge request" else "Couldn't update this pull request"
                         _state.update { it.copy(alert = PullRequestAlert(title, result.message.ifBlank { "Try again." })) }
                     }
-                    // The detail re-reads through its own signal collector; the list re-reads too.
-                    is CoreValueResult.Success -> PullRequestRefreshSignals.changed(curTarget)
+                    is CoreValueResult.Success -> {
+                        coreClient.invalidatePullRequests(curTarget.environmentId, curTarget.ref)
+                        PullRequestRefreshSignals.changed(curTarget)
+                    }
                 }
             } finally {
                 _state.update { it.copy(actionBusy = false) }
@@ -266,14 +238,12 @@ class PullRequestDetailViewModel(
                     ),
                 )
                 _state.update { it.copy(mergeBusy = false) }
+                coreClient.invalidatePullRequests(curTarget.environmentId, curTarget.ref)
                 PullRequestRefreshSignals.changed(curTarget)
                 if (result is CoreValueResult.Failure) {
                     _state.update {
                         it.copy(
-                            alert = PullRequestAlert(
-                                "Couldn't complete the merge action",
-                                result.message.ifBlank { "Try again." },
-                            ),
+                            alert = PullRequestAlert("Couldn't complete the merge action", result.message.ifBlank { "Try again." }),
                         )
                     }
                 }
@@ -299,8 +269,9 @@ class PullRequestDetailViewModel(
         scope.launch(dispatcher) {
             var settled = false
             try {
+                val curTarget = activeTarget
                 val result = coreClient.updatePullRequest(
-                    PullRequestUpdateInput(ref = activeTarget.ref, maintainerCanModify = next),
+                    PullRequestUpdateInput(ref = curTarget.ref, maintainerCanModify = next),
                 )
                 settled = true
                 when (result) {
@@ -308,22 +279,19 @@ class PullRequestDetailViewModel(
                         it.copy(
                             maintainerEditsSaving = false,
                             maintainerEditsChoice = previousChoice,
-                            alert = PullRequestAlert(
-                                "Could not save maintainer access",
-                                result.message.ifBlank { "Try again." },
-                            ),
+                            alert = PullRequestAlert("Could not save maintainer access", result.message.ifBlank { "Try again." }),
                         )
                     }
                     is CoreValueResult.Success -> {
                         _state.update { it.copy(maintainerEditsSaving = false) }
+                        coreClient.invalidatePullRequests(curTarget.environmentId, curTarget.ref)
                         fetchAll(isRefresh = true)
                     }
                 }
             } finally {
-                if (!settled) {
-                    _state.update { it.copy(maintainerEditsSaving = false, maintainerEditsChoice = previousChoice) }
-                } else {
-                    _state.update { it.copy(maintainerEditsSaving = false) }
+                _state.update {
+                    if (!settled) it.copy(maintainerEditsSaving = false, maintainerEditsChoice = previousChoice)
+                    else it.copy(maintainerEditsSaving = false)
                 }
             }
         }
@@ -339,18 +307,14 @@ class PullRequestDetailViewModel(
         if (nextBody == body) return false
         _state.update {
             it.copy(
-                descriptionDraft = PullRequestEditingLogic.startDescriptionSave(
-                    it.descriptionDraft,
-                    pr.url,
-                    it.detailReadVersion,
-                    nextBody,
-                ),
+                descriptionDraft = PullRequestEditingLogic.startDescriptionSave(it.descriptionDraft, pr.url, it.detailReadVersion, nextBody),
             )
         }
         scope.launch(dispatcher) {
             var settled = false
             try {
-                val result = coreClient.updatePullRequest(PullRequestUpdateInput(ref = activeTarget.ref, body = nextBody))
+                val curTarget = activeTarget
+                val result = coreClient.updatePullRequest(PullRequestUpdateInput(ref = curTarget.ref, body = nextBody))
                 val saved = result is CoreValueResult.Success
                 settled = true
                 _state.update {
@@ -364,9 +328,8 @@ class PullRequestDetailViewModel(
                         },
                     )
                 }
-                if ((_state.value.descriptionDraft?.saves ?: 0) == 0) {
-                    fetchAll(isRefresh = true)
-                }
+                if (saved) coreClient.invalidatePullRequests(curTarget.environmentId, curTarget.ref)
+                if ((_state.value.descriptionDraft?.saves ?: 0) == 0) fetchAll(isRefresh = true)
             } finally {
                 if (!settled) {
                     _state.update {
@@ -378,36 +341,52 @@ class PullRequestDetailViewModel(
         return true
     }
 
-    /** PullRequestReactions.tsx:47-70. */
+    /** PullRequestReactions.tsx:47-70 with per-content sequence fence & host cache invalidation (S1-P1-18). */
     fun toggleReaction(content: PullRequestReactionContent, reacted: Boolean) {
         val current = _state.value
         if (!current.permissions.canReact) return
         val sig = PullRequestReactionsLogic.signature(current.activity?.reactions.orEmpty())
-        val basePending = if (current.pendingReactionsSignature == sig) current.pendingReactions else emptyMap()
+        val seq = reactionTracker.begin(content)
         _state.update {
             it.copy(
                 pendingReactionsSignature = sig,
-                pendingReactions = basePending + (content to reacted),
+                pendingReactions = it.pendingReactions + (content to reacted),
             )
         }
         scope.launch(dispatcher) {
-            var settled = false
+            var trackerFinished = false
             try {
+                val curTarget = activeTarget
                 val result = coreClient.setPullRequestReaction(
-                    PullRequestReactionInput(ref = activeTarget.ref, content = content, reacted = reacted, subjectId = null),
+                    PullRequestReactionInput(ref = curTarget.ref, content = content, reacted = reacted, subjectId = null),
                 )
-                settled = true
                 when (result) {
-                    is CoreValueResult.Failure -> _state.update {
-                        it.copy(
-                            pendingReactions = it.pendingReactions - content,
-                            alert = PullRequestAlert("Couldn't save the reaction", "Try again in a moment."),
-                        )
+                    is CoreValueResult.Failure -> {
+                        val owned = reactionTracker.finish(content, seq)
+                        trackerFinished = true
+                        if (owned) {
+                            _state.update {
+                                it.copy(
+                                    pendingReactions = it.pendingReactions - content,
+                                    alert = PullRequestAlert("Couldn't save the reaction", "Try again in a moment."),
+                                )
+                            }
+                        }
                     }
-                    is CoreValueResult.Success -> reloadActivityOnly()
+                    is CoreValueResult.Success -> {
+                        if (reactionTracker.isLatest(content, seq)) {
+                            coreClient.invalidatePullRequests(curTarget.environmentId, curTarget.ref)
+                            reactionTracker.finish(content, seq)
+                            trackerFinished = true
+                            reloadActivityOnly()
+                        } else {
+                            reactionTracker.finish(content, seq)
+                            trackerFinished = true
+                        }
+                    }
                 }
             } finally {
-                if (!settled) {
+                if (!trackerFinished && reactionTracker.finish(content, seq)) {
                     _state.update { it.copy(pendingReactions = it.pendingReactions - content) }
                 }
             }
@@ -569,11 +548,10 @@ class PullRequestDetailViewModel(
         when (act) {
             is CoreValueResult.Success -> _state.update { cur ->
                 val sig = PullRequestReactionsLogic.signature(act.value.reactions)
-                val keepPending = cur.pendingReactionsSignature == sig
                 cur.copy(
                     activity = act.value,
-                    pendingReactionsSignature = if (keepPending) cur.pendingReactionsSignature else sig,
-                    pendingReactions = if (keepPending) cur.pendingReactions else emptyMap(),
+                    pendingReactionsSignature = sig,
+                    pendingReactions = reactionTracker.retainInFlight(cur.pendingReactions),
                 )
             }
             is CoreValueResult.Failure -> Unit

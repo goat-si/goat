@@ -155,9 +155,22 @@ fun buildDiffVirtualItems(
     detail: DiffFileDetail,
     collapsedHunkIds: Set<String>,
     commentsForHunk: (DiffHunkItem) -> List<PrReviewCommentItem>,
+): List<DiffVirtualItem> = buildDiffVirtualItems(
+    detail = detail,
+    collapsedHunkIds = collapsedHunkIds,
+    wordWrap = false,
+    commentsForHunk = commentsForHunk,
+)
+
+fun buildDiffVirtualItems(
+    detail: DiffFileDetail,
+    collapsedHunkIds: Set<String>,
+    wordWrap: Boolean,
+    commentsForHunk: (DiffHunkItem) -> List<PrReviewCommentItem>,
 ): List<DiffVirtualItem> {
     if (detail.summary.isBinary || detail.hunks.isEmpty()) return emptyList()
     val items = mutableListOf<DiffVirtualItem>()
+    val chunkBudget = if (wordWrap) 4096 else MAX_DIFF_LINE_DISPLAY_COLUMNS
     for (hunk in detail.hunks) {
         val collapsed = hunk.id in collapsedHunkIds
         val comments = if (collapsed) emptyList() else commentsForHunk(hunk)
@@ -166,7 +179,7 @@ fun buildDiffVirtualItems(
         if (!collapsed) {
             hunk.lines.forEachIndexed { lineIdx, line ->
                 val normalized = normalizeDiffLineText(line.content)
-                val chunks = chunkNormalizedDiffText(normalized)
+                val chunks = chunkNormalizedDiffText(normalized, maxDisplayColumns = chunkBudget)
                 chunks.forEachIndexed { chunkIdx, segment ->
                     val isLastSegmentOfLastLine = lineIdx == hunk.lines.lastIndex &&
                         chunkIdx == chunks.lastIndex &&
@@ -262,6 +275,8 @@ data class DiffViewerUiState(
     val snapshotState: DiffViewerLoadState = DiffViewerLoadState.Idle,
     val fileState: DiffFileLoadState = DiffFileLoadState.Idle,
     val reviewComments: List<PrReviewCommentItem> = emptyList(),
+    val isRefreshing: Boolean = false,
+    val wordWrap: Boolean = false,
     val isSubmittingComment: Boolean = false,
     val actionBannerMessage: String? = null,
     val lastCopiedText: String? = null,

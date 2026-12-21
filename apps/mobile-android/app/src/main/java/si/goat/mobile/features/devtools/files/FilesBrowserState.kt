@@ -47,6 +47,7 @@ data class FilesBrowserUiState(
     val richMediaState: WorkspaceRichMediaState = WorkspaceRichMediaState.Idle,
     val searchResults: List<FileSearchMatchItem> = emptyList(),
     val isSearching: Boolean = false,
+    val isRefreshing: Boolean = false,
     val isCreatingFolder: Boolean = false,
     val pendingScrollToPreview: Boolean = false,
     val actionErrorMessage: String? = null,

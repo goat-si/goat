@@ -23,6 +23,7 @@ data class ReviewDecisionsUiState(
     val target: ReviewCommentTarget? = null,
     val composerOpen: Boolean = false,
     val commentDraft: String = "",
+    val isRefreshing: Boolean = false,
     val composer: ComposerInsertion = ComposerInsertion(),
     val cursor: Int = 0,
     val alert: ReviewAlert? = null,
@@ -55,6 +56,23 @@ class ReviewAndDecisionsViewModel(
         ReviewDecisionsUiState(history = DecisionHistoryUiState().withTargets(environments)),
     )
     val uiState: StateFlow<ReviewDecisionsUiState> = _uiState.asStateFlow()
+    private var reviewRefresher: (suspend () -> Unit)? = null
+
+    fun setReviewRefresher(refresher: (suspend () -> Unit)?) {
+        reviewRefresher = refresher
+    }
+
+    fun refreshReview() {
+        if (_uiState.value.isRefreshing) return
+        _uiState.value = _uiState.value.copy(isRefreshing = true)
+        viewModelScope.launch {
+            try {
+                reviewRefresher?.invoke()
+            } finally {
+                _uiState.value = _uiState.value.copy(isRefreshing = false)
+            }
+        }
+    }
 
     fun loadReview(sectionId: String, sectionTitle: String, files: List<ReviewFile>) {
         _uiState.value = _uiState.value.copy(

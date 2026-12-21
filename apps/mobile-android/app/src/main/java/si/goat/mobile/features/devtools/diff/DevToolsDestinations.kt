@@ -15,10 +15,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.devtools.files.FilesBrowserScreen
 import si.goat.mobile.features.devtools.files.ProjectFilesScreen
 import si.goat.mobile.features.devtools.terminal.TerminalScreen
@@ -190,9 +196,12 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
     register(GoatRouteName.ThreadReviewComment) { route ->
         val commentRoute = route as GoatRoute.ThreadReviewComment
         val navigator = LocalGoatNavigator.current
+        val context = LocalContext.current
         val scope = rememberCoroutineScope()
         val activeSelection = remember { ReviewCommentSelectionStore.get() }
         var draft by remember { mutableStateOf("") }
+        var attachments by remember { mutableStateOf<List<ReviewCommentImageAttachment>>(emptyList()) }
+        var attachmentError by remember { mutableStateOf<String?>(null) }
         var submitting by remember { mutableStateOf(false) }
         var errorMessage by remember { mutableStateOf<String?>(null) }
         Column(
@@ -221,28 +230,69 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                     draft = it
                     if (errorMessage != null) errorMessage = null
                 },
+                attachments = attachments,
+                attachmentError = attachmentError,
+                onPasteImageFromClipboard = {
+                    val snapshot = attachments
+                    scope.launch {
+                        val pasted = withContext(Dispatchers.IO) {
+                            val payloads = ReviewCommentPasteLogic.readClipboardImagePayloads(context)
+                            ReviewCommentPasteLogic.pasteImages(snapshot, payloads) { name, bytes ->
+                                ReviewCommentPasteLogic.persistTempImage(context, name, bytes)
+                            }
+                        }
+                        attachments = pasted.attachments
+                        attachmentError = pasted.errorMessage
+                    }
+                },
+                onRemoveAttachment = { id ->
+                    attachments = attachments.filterNot { it.id == id }
+                    attachmentError = null
+                },
                 onDismiss = {
                     ReviewCommentSelectionStore.clear()
                     navigator.goBack()
                 },
                 onSubmit = {
                     val trimmed = draft.trim()
-                    if (trimmed.isEmpty()) {
+                    val activeAttachments = attachments
+                    if (trimmed.isEmpty() && activeAttachments.isEmpty()) {
                         navigator.goBack()
                     } else if (!submitting) {
                         submitting = true
                         errorMessage = null
                         val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
+                        val bodyText = trimmed.ifEmpty { "Attached ${activeAttachments.size} image(s)." }
                         val formatted = ReviewCommentFormatter.format(
                             scopeId = activeSelection?.scopeId ?: "uncommitted",
                             scopeTitle = activeSelection?.scopeTitle ?: "Review",
                             filePath = activeSelection?.filePath,
                             target = activeSelection?.target,
-                            commentBody = trimmed,
+                            commentBody = bodyText,
                         )
                         scope.launch {
                             try {
-                                when (val res = coreClient.sendMessage(key, formatted)) {
+                                val res = if (activeAttachments.isEmpty()) {
+                                    coreClient.sendMessage(key, formatted)
+                                } else {
+                                    coreClient.sendMessageWithOptions(
+                                        key,
+                                        formatted,
+                                        ComposerSelection(),
+                                        activeAttachments.map { att ->
+                                            ComposerAttachment(
+                                                id = att.id,
+                                                name = att.filename,
+                                                kind = AttachmentKind.IMAGE,
+                                                sizeLabel = att.sizeLabel,
+                                                uriString = att.uriString,
+                                                mimeType = att.mimeType,
+                                                sizeBytes = att.bytes.size.toLong(),
+                                            )
+                                        },
+                                    )
+                                }
+                                when (res) {
                                     is CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> {
                                         ReviewCommentSelectionStore.clear()
                                         navigator.goBack()

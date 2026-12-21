@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -85,6 +86,7 @@ import si.goat.mobile.designsystem.theme.sheet
 fun PRInlineReviewScreen(
     viewModel: ReviewAndDecisionsViewModel,
     modifier: Modifier = Modifier,
+    onRefresh: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     PRInlineReviewContent(
@@ -97,6 +99,7 @@ fun PRInlineReviewScreen(
         onCommentChange = viewModel::updateComment,
         onSubmit = viewModel::submitComment,
         onDismissAlert = viewModel::dismissAlert,
+        onRefresh = onRefresh ?: viewModel::refreshReview,
         modifier = modifier,
     )
 }
@@ -114,41 +117,48 @@ fun PRInlineReviewContent(
     onSubmit: () -> Unit,
     onDismissAlert: () -> Unit,
     modifier: Modifier = Modifier,
+    onRefresh: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
-    Column(
-        modifier = modifier.fillMaxSize().background(colors.screen).verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshing,
+        onRefresh = { onRefresh?.invoke() },
+        modifier = modifier.fillMaxSize().background(colors.screen),
     ) {
-        state.files.forEach { file ->
-            Text(file.path, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-            when (val preview = ReviewPreviewPolicy.previewState(file, revealed = file.id in state.revealedFileIds)) {
-                ReviewFilePreview.Render -> Column {
-                    var lineIndex = 0
-                    file.rows.forEachIndexed { rowIndex, row ->
-                        when (row) {
-                            is ReviewRow.Hunk -> {
-                                if (rowIndex > 0) Spacer(Modifier.height(12.dp))
-                                HunkHeader(row)
-                            }
-                            is ReviewRow.Line -> {
-                                val index = lineIndex++
-                                ReviewLineRow(
-                                    file = file,
-                                    line = row.line,
-                                    lineIndex = index,
-                                    selected = isLineSelected(state, file.path, index),
-                                    onClick = { onTapLine(file.path, index) },
-                                    onLongClick = { onLongPressLine(file.path, index) },
-                                )
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            state.files.forEach { file ->
+                Text(file.path, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                when (val preview = ReviewPreviewPolicy.previewState(file, revealed = file.id in state.revealedFileIds)) {
+                    ReviewFilePreview.Render -> Column {
+                        var lineIndex = 0
+                        file.rows.forEachIndexed { rowIndex, row ->
+                            when (row) {
+                                is ReviewRow.Hunk -> {
+                                    if (rowIndex > 0) Spacer(Modifier.height(12.dp))
+                                    HunkHeader(row)
+                                }
+                                is ReviewRow.Line -> {
+                                    val index = lineIndex++
+                                    ReviewLineRow(
+                                        file = file,
+                                        line = row.line,
+                                        lineIndex = index,
+                                        selected = isLineSelected(state, file.path, index),
+                                        onClick = { onTapLine(file.path, index) },
+                                        onLongClick = { onLongPressLine(file.path, index) },
+                                    )
+                                }
                             }
                         }
                     }
+                    is ReviewFilePreview.Suppressed -> SuppressedNotice(preview, onLoad = { onRevealFile(file.id) })
                 }
-                is ReviewFilePreview.Suppressed -> SuppressedNotice(preview, onLoad = { onRevealFile(file.id) })
             }
+            RangeAction(state, onOpenComposer)
         }
-        RangeAction(state, onOpenComposer)
     }
     if (state.composerOpen) {
         CommentSheet(state, onDismissComposer, onCommentChange, onSubmit)
