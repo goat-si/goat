@@ -17,11 +17,6 @@ public struct NotesRouteView: View {
         self.onOpenNote = onOpenNote
     }
 
-    private struct SelectedHubLoadKey: Equatable {
-        let id: String?
-        let isConnected: Bool?
-    }
-
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
