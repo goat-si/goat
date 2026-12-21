@@ -12,7 +12,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.app.GoatNativeApplication
-import java.lang.reflect.Proxy
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
@@ -57,6 +56,13 @@ object GoatPushMessageHandler {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    internal var tokenProvider: FirebaseTokenProvider = PlatformFirebaseTokenProvider
+
+    internal fun resetTokenProviderForTests() {
+        tokenProvider = PlatformFirebaseTokenProvider
+    }
+
     fun readPersistedToken(context: Context): String? =
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -91,9 +97,8 @@ object GoatPushMessageHandler {
     }
 
     /**
-     * Fetches the current FCM token at boot/host-connect time (reflectively querying
-     * `FirebaseMessaging.getInstance().token` when the Firebase SDK is present, falling back to
-     * the last token persisted by [onNewToken]) and registers it with [client].
+     * Fetches the current FCM token at boot/host-connect time via compile-time [tokenProvider]
+     * (falling back to the last token persisted by [onNewToken]) and registers it with [client].
      */
     fun syncTokenForClient(
         context: Context,
@@ -106,7 +111,7 @@ object GoatPushMessageHandler {
                 runCatching { client.registerFcmPushToken(persisted, environmentId) }
             }
         }
-        fetchFirebaseTokenReflectively { liveToken ->
+        tokenProvider.fetchToken { liveToken ->
             if (!liveToken.isNullOrBlank()) {
                 savePersistedToken(context, liveToken)
                 scope.launch {
@@ -187,30 +192,5 @@ object GoatPushMessageHandler {
                 .toString()
         }
         return null
-    }
-
-    private fun fetchFirebaseTokenReflectively(onResult: (String?) -> Unit) {
-        runCatching {
-            val fmClass = Class.forName("com.google.firebase.messaging.FirebaseMessaging")
-            val instance = fmClass.getMethod("getInstance").invoke(null) ?: return
-            val task = fmClass.getMethod("getToken").invoke(instance) ?: return
-            val listenerClass = Class.forName("com.google.android.gms.tasks.OnCompleteListener")
-            val proxy = Proxy.newProxyInstance(listenerClass.classLoader, arrayOf(listenerClass)) { _, method, args ->
-                if (method.name == "onComplete" && args != null && args.isNotEmpty()) {
-                    val completed = args[0]
-                    val ok = runCatching {
-                        completed.javaClass.getMethod("isSuccessful").invoke(completed) as? Boolean == true
-                    }.getOrDefault(false)
-                    if (ok) {
-                        val token = runCatching {
-                            completed.javaClass.getMethod("getResult").invoke(completed) as? String
-                        }.getOrNull()
-                        onResult(token)
-                    }
-                }
-                null
-            }
-            task.javaClass.getMethod("addOnCompleteListener", listenerClass).invoke(task, proxy)
-        }
     }
 }

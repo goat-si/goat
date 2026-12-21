@@ -119,8 +119,9 @@ import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ThreadsTerminalClient
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
+import si.goat.mobile.core.ffi.RustComposerDraftsBackend
+import si.goat.mobile.core.ffi.RustConversationCacheBackend
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.core.auth.Wave12GCloudCoreCalls
 import si.goat.mobile.features.threads.WorkspaceRestoreMode
 
@@ -160,46 +161,30 @@ internal class LiveGoatCoreClientSurfaces :
     lateinit var libraryAndMemory: LiveLibraryAndMemoryClients
 
     // LANE-RS-2: Rust ComposerOutboxHandle v2 drafts/sticky model & ConversationCache baseline LRU
-    @Volatile private var rustComposerOverride: Any? = null
-    @Volatile private var rustComposerDraftKeyFactory: ((String, String) -> Any)? = null
-    @Volatile private var rustComposerModelSelectionFactory: ((String, String, String?, String) -> Any)? = null
-    @Volatile private var rustConversationCacheOverride: Any? = null
-    @Volatile private var rustCacheReadClassFactory: ((Boolean) -> Any)? = null
-    @Volatile private var rustCacheWriteClassFactory: ((Boolean) -> Any)? = null
+    @Volatile private var rustComposerOverride: RustComposerDraftsBackend? = null
+    @Volatile private var rustConversationCacheOverride: RustConversationCacheBackend? = null
     @Volatile private var hasRustDraftSnapshot = false
     private val _rustPendingDrafts = MutableStateFlow<List<PendingThreadDraft>>(emptyList())
     private val rustPendingDrafts: StateFlow<List<PendingThreadDraft>> = _rustPendingDrafts.asStateFlow()
 
-    internal fun attachRustComposerDraftsForTest(
-        rawHandle: Any,
-        modelSelectionFactory: ((provider: String, model: String, effort: String?, mode: String) -> Any)? = null,
-        draftKeyFactory: ((environmentId: String, scopeId: String) -> Any)? = null,
-    ) {
-        rustComposerOverride = rawHandle
-        rustComposerModelSelectionFactory = modelSelectionFactory
-        rustComposerDraftKeyFactory = draftKeyFactory
+    internal fun attachRustComposerDraftsForTest(backend: RustComposerDraftsBackend?) {
+        rustComposerOverride = backend
     }
 
-    internal fun attachRustConversationCacheForTest(
-        rawHandle: Any,
-        readClassFactory: ((required: Boolean) -> Any)? = null,
-        writeClassFactory: ((essential: Boolean) -> Any)? = null,
-    ) {
-        rustConversationCacheOverride = rawHandle
-        rustCacheReadClassFactory = readClassFactory
-        rustCacheWriteClassFactory = writeClassFactory
+    internal fun attachRustConversationCacheForTest(backend: RustConversationCacheBackend?) {
+        rustConversationCacheOverride = backend
     }
 
-    private fun resolveRustComposerOutboxHandle(): Any? {
+    private fun resolveRustComposerDraftsBackend(): RustComposerDraftsBackend? {
         rustComposerOverride?.let { return it }
         if (!::notes.isInitialized) return null
-        return LiveGoatCoreClientProjections.resolveRustSubHandle(notes.runtime.bridge, "composerOutbox")
+        return (notes.runtime.bridge as? UniFFINativeClientBridge)?.composerDraftsBackend
     }
 
-    private fun resolveRustConversationCacheHandle(): Any? {
+    private fun resolveRustConversationCacheBackend(): RustConversationCacheBackend? {
         rustConversationCacheOverride?.let { return it }
         if (!::notes.isInitialized) return null
-        return LiveGoatCoreClientProjections.resolveRustSubHandle(notes.runtime.bridge, "conversationCache")
+        return (notes.runtime.bridge as? UniFFINativeClientBridge)?.conversationCacheBackend
     }
 
     private fun currentHostsById(): Map<String, HostConnectionSummary> =
@@ -210,12 +195,8 @@ internal class LiveGoatCoreClientSurfaces :
         }
 
     internal fun listComposerDrafts(): List<NativeComposerDraftRecord> {
-        val handle = resolveRustComposerOutboxHandle() ?: return emptyList()
-        return runCatching {
-            val raw = UniFFIReflectionSupport.invokeInstance(handle, "listDrafts") as? List<*>
-                ?: return emptyList()
-            LiveGoatCoreClientProjections.projectComposerDrafts(raw)
-        }.getOrDefault(emptyList())
+        val backend = resolveRustComposerDraftsBackend() ?: return emptyList()
+        return runCatching { backend.listDrafts() }.getOrDefault(emptyList())
     }
 
     internal fun refreshComposerDrafts(
@@ -231,31 +212,15 @@ internal class LiveGoatCoreClientSurfaces :
     }
 
     internal fun getStickyModelSelection(): ComposerSelection? {
-        val handle = resolveRustComposerOutboxHandle() ?: return null
-        return runCatching {
-            val raw = UniFFIReflectionSupport.invokeInstance(handle, "getStickyModelSelection")
-            LiveGoatCoreClientProjections.projectStickyModelSelection(raw)
-        }.getOrNull()
+        val backend = resolveRustComposerDraftsBackend() ?: return null
+        return runCatching { backend.getStickyModelSelection() }.getOrNull()
     }
 
     internal fun setStickyModelSelection(selection: ComposerSelection?): CoreActionResult {
-        val handle = resolveRustComposerOutboxHandle()
+        val backend = resolveRustComposerDraftsBackend()
             ?: return CoreActionResult.Unavailable("Rust ComposerOutboxHandle is unavailable.")
         return runCatching {
-            val ffiSelection = selection?.let { sel ->
-                val factory = rustComposerModelSelectionFactory
-                if (factory != null) {
-                    factory(
-                        sel.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() } ?: "default",
-                        sel.modelId.trim(),
-                        LiveGoatCoreClientProjections.normalizeReasoningEffortEnumName(sel.effort),
-                        LiveGoatCoreClientProjections.normalizeInteractionModeEnumName(sel.mode),
-                    )
-                } else {
-                    LiveGoatCoreClientProjections.buildFfiComposerModelSelection(sel)
-                }
-            }
-            UniFFIReflectionSupport.invokeInstance(handle, "setStickyModelSelection", ffiSelection)
+            backend.setStickyModelSelection(selection)
             CoreActionResult.Accepted
         }.getOrElse { err ->
             CoreActionResult.Rejected(err.message ?: "Failed to update sticky model selection.")
@@ -263,10 +228,10 @@ internal class LiveGoatCoreClientSurfaces :
     }
 
     internal fun flushComposerDrafts(): CoreActionResult {
-        val handle = resolveRustComposerOutboxHandle()
+        val backend = resolveRustComposerDraftsBackend()
             ?: return CoreActionResult.Unavailable("Rust ComposerOutboxHandle is unavailable.")
         return runCatching {
-            UniFFIReflectionSupport.invokeInstance(handle, "flushDrafts")
+            backend.flushDrafts()
             CoreActionResult.Accepted
         }.getOrElse { err ->
             CoreActionResult.Rejected(err.message ?: "Failed to flush composer drafts.")
@@ -278,29 +243,11 @@ internal class LiveGoatCoreClientSurfaces :
         threadId: String,
         required: Boolean = true,
     ): NativeThreadBaselineRecord? {
-        val cache = resolveRustConversationCacheHandle() ?: return null
+        val backend = resolveRustConversationCacheBackend() ?: return null
         val env = environmentId.trim()
         val tid = threadId.trim()
         if (env.isEmpty() || tid.isEmpty()) return null
-        return runCatching {
-            val generation = UniFFIReflectionSupport.toLongOrNull(
-                UniFFIReflectionSupport.invokeInstance(cache, "generation"),
-            ) ?: return null
-            val readClass = rustCacheReadClassFactory?.invoke(required)
-                ?: UniFFIReflectionSupport.enumConstant(
-                    "${UniFFINativeClientBridge.PKG}.CacheReadClass",
-                    if (required) "REQUIRED" else "SPECULATIVE",
-                )
-            val raw = UniFFIReflectionSupport.invokeInstance(
-                cache,
-                "loadThreadBaseline",
-                generation,
-                readClass,
-                env,
-                tid,
-            )
-            LiveGoatCoreClientProjections.projectThreadBaseline(raw)
-        }.getOrNull()
+        return runCatching { backend.loadThreadBaseline(env, tid, required) }.getOrNull()
     }
 
     internal fun saveThreadBaseline(
@@ -311,31 +258,11 @@ internal class LiveGoatCoreClientSurfaces :
         essential: Boolean = false,
     ): Long? {
         if (seq < 0L) return null
-        val cache = resolveRustConversationCacheHandle() ?: return null
+        val backend = resolveRustConversationCacheBackend() ?: return null
         val env = environmentId.trim()
         val tid = threadId.trim()
         if (env.isEmpty() || tid.isEmpty()) return null
-        return runCatching {
-            val generation = UniFFIReflectionSupport.toLongOrNull(
-                UniFFIReflectionSupport.invokeInstance(cache, "generation"),
-            ) ?: return null
-            val writeClass = rustCacheWriteClassFactory?.invoke(essential)
-                ?: UniFFIReflectionSupport.enumConstant(
-                    "${UniFFINativeClientBridge.PKG}.CacheWriteClass",
-                    if (essential) "ESSENTIAL" else "OPTIONAL",
-                )
-            val receipt = UniFFIReflectionSupport.invokeInstance(
-                cache,
-                "saveThreadBaseline",
-                generation,
-                writeClass,
-                env,
-                tid,
-                seq,
-                payload,
-            ) ?: return null
-            UniFFIReflectionSupport.readLong(receipt, "generation", generation)
-        }.getOrNull()
+        return runCatching { backend.saveThreadBaseline(env, tid, seq, payload, essential) }.getOrNull()
     }
 
     internal fun loadThreadBaselinePage(
@@ -578,21 +505,13 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun regenerateThreadTitle(threadId: String) = inboxAndThreads.regenerateThreadTitle(threadId)
     override suspend fun forkThread(threadId: String, newWorktree: Boolean) = inboxAndThreads.forkThread(threadId, newWorktree)
     override suspend fun discardPendingDraft(draftKey: String): CoreActionResult {
-        val handle = resolveRustComposerOutboxHandle()
-        if (handle != null) {
+        val backend = resolveRustComposerDraftsBackend()
+        if (backend != null) {
             val parsed = HostScopedThreadId.parse(draftKey)
             if (parsed.environmentId.isNotBlank() && parsed.threadId.isNotBlank()) {
                 val cleared = runCatching {
-                    val ffiKey = rustComposerDraftKeyFactory?.invoke(parsed.environmentId, parsed.threadId)
-                        ?: UniFFIReflectionSupport.constructRecord(
-                            UniFFIReflectionSupport.requireClass(
-                                "${UniFFINativeClientBridge.PKG}.FfiComposerDraftKey",
-                            ),
-                            parsed.environmentId,
-                            parsed.threadId,
-                        )
                     val nowMs = if (::notes.isInitialized) notes.runtime.clockMs() else System.currentTimeMillis()
-                    UniFFIReflectionSupport.invokeInstance(handle, "clearDraft", ffiKey, false, nowMs)
+                    backend.clearDraft(parsed.environmentId, parsed.threadId, false, nowMs)
                 }
                 if (cleared.isFailure) {
                     return CoreActionResult.Rejected(
@@ -640,7 +559,7 @@ internal class LiveGoatCoreClientSurfaces :
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> get() = threadsAndFleet.threadsListMetadata
     override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>>
         get() {
-            if (!hasRustDraftSnapshot && resolveRustComposerOutboxHandle() != null) {
+            if (!hasRustDraftSnapshot && resolveRustComposerDraftsBackend() != null) {
                 refreshComposerDrafts()
             }
             return rustPendingDrafts

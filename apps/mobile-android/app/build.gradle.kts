@@ -145,6 +145,12 @@ android {
         hasWave2StandaloneUniFfiBindings
     }
 
+    val useDirectFirebaseMessaging = providers
+        .gradleProperty("goatEnableFirebaseMessaging")
+        .map(String::toBoolean)
+        .orElse(false)
+        .get()
+
     sourceSets {
         getByName("main") {
             // Gate standalone UniFFI sources on `:goat-pen-core` absence so `:app` and
@@ -163,6 +169,8 @@ android {
             // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
             // Rust trees prior to PR #6888).
             java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
+            // Compile-time Firebase token provider seam (zero reflection, 100% R8-safe).
+            java.srcDir(if (useDirectFirebaseMessaging) "src/firebaseDirect/java" else "src/firebaseStub/java")
         }
     }
 

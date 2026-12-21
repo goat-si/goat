@@ -7,8 +7,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
+import si.goat.mobile.core.ffi.DirectRichMarkdownUniFfi
 import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
 import si.goat.mobile.features.richcontent.math.isRenderableInlineMath
 import si.goat.mobile.navigation.GoatDeepLink
@@ -27,10 +26,6 @@ private val DETAILS_CLOSE_SUFFIX = Regex("""</details\s*>\s*$""", RegexOption.IG
  * `null` cleanly in pure-JVM / Robolectric unit tests where `libgoat2_client_ffi.so` is absent.
  */
 internal object RustRichMarkdownBridge {
-    private const val TOP_LEVEL_CLASS: String = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
-    private const val OPTIONS_CLASS: String = "${UniFFINativeClientBridge.PKG}.FfiRichMarkdownOptions"
-    private const val SESSION_CLASS: String = "${UniFFINativeClientBridge.PKG}.StreamingMarkdownSession"
-
     internal const val STYLE_STRONG: Int = 1
     internal const val STYLE_EMPHASIS: Int = 2
     internal const val STYLE_STRIKETHROUGH: Int = 4
@@ -64,26 +59,12 @@ internal object RustRichMarkdownBridge {
         options: RustRichMarkdownOptions = RustRichMarkdownOptions(),
     ): RustRichMarkdownDocument? {
         runtimeParserOverride?.let { return it(markdown, options) }
-        if (!UniFFINativeClientBridge.isAvailable()) return null
-        val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS) ?: return null
-        if (UniFFIReflectionSupport.findMethod(topLevel, "parseRichMarkdownWithOptions", 2) == null) return null
-        return runCatching {
-            val ffiOptions = buildFfiOptions(topLevel, options) ?: return@runCatching null
-            val ffiDoc = UniFFIReflectionSupport.invokeStatic(topLevel, "parseRichMarkdownWithOptions", markdown, ffiOptions)
-                ?: return@runCatching null
-            readFfiDocument(ffiDoc)
-        }.getOrNull()
+        return DirectRichMarkdownUniFfi.parseRichMarkdownOrNull(markdown, options)
     }
 
     fun openStreamingSessionOrNull(): RustStreamingMarkdownSession? {
         streamingSessionFactoryOverride?.let { return it() }
-        if (!UniFFINativeClientBridge.isAvailable()) return null
-        val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS) ?: return null
-        val sessionClass = UniFFIReflectionSupport.loadClassOrNull(SESSION_CLASS) ?: return null
-        if (UniFFIReflectionSupport.findMethod(sessionClass, "richSnapshot", 1) == null) return null
-        return runCatching {
-            UniFFIStreamingMarkdownSession(UniFFIReflectionSupport.constructRecord(sessionClass), topLevel)
-        }.getOrNull()
+        return DirectRichMarkdownUniFfi.openStreamingSessionOrNull()
     }
 
     fun parseRichBlocksOrNull(
@@ -509,197 +490,5 @@ internal object RustRichMarkdownBridge {
         }
         builder.append(segment)
         repeat(pushed) { builder.pop() }
-    }
-
-    internal fun buildFfiOptions(topLevel: Class<*>, options: RustRichMarkdownOptions): Any? {
-        val base = runCatching { UniFFIReflectionSupport.invokeStatic(topLevel, "defaultRichMarkdownOptions") }.getOrNull()
-        if (base != null &&
-            UniFFIReflectionSupport.hasWritableProperty(base, "maskFrontmatter") &&
-            UniFFIReflectionSupport.hasWritableProperty(base, "enableDetails") &&
-            UniFFIReflectionSupport.hasWritableProperty(base, "enableMath") &&
-            UniFFIReflectionSupport.hasWritableProperty(base, "enableGithubAlerts")
-        ) {
-            UniFFIReflectionSupport.writeProperty(base, "maskFrontmatter", options.maskFrontmatter)
-            UniFFIReflectionSupport.writeProperty(base, "enableDetails", options.enableDetails)
-            UniFFIReflectionSupport.writeProperty(base, "enableMath", options.enableMath)
-            UniFFIReflectionSupport.writeProperty(base, "enableGithubAlerts", options.enableGithubAlerts)
-            return base
-        }
-        val optClass = UniFFIReflectionSupport.loadClassOrNull(OPTIONS_CLASS) ?: return base
-        return UniFFIReflectionSupport.constructRecord(
-            optClass,
-            options.maskFrontmatter,
-            options.enableDetails,
-            options.enableMath,
-            options.enableGithubAlerts,
-        )
-    }
-
-    internal fun readFfiDocument(raw: Any): RustRichMarkdownDocument = RustRichMarkdownDocument(
-        blocks = ((UniFFIReflectionSupport.readProperty(raw, "blocks") as? List<*>).orEmpty()).mapNotNull { it?.let(::readFfiBlock) },
-    )
-
-    private fun readFfiBlock(raw: Any): RustRichMarkdownBlock = RustRichMarkdownBlock(
-        id = UniFFIReflectionSupport.readLong(raw, "id", 0L),
-        span = readFfiSpan(UniFFIReflectionSupport.readProperty(raw, "span")),
-        nodes = ((UniFFIReflectionSupport.readProperty(raw, "nodes") as? List<*>).orEmpty()).mapNotNull { it?.let(::readFfiNode) },
-    )
-
-    private fun readFfiNode(raw: Any): RustRichMarkdownBlockNode? {
-        val kind = UniFFIReflectionSupport.readProperty(raw, "kind")?.let(::readFfiNodeKind) ?: return null
-        return RustRichMarkdownBlockNode(
-            parent = UniFFIReflectionSupport.readNullableInt(raw, "parent"),
-            depth = UniFFIReflectionSupport.readInt(raw, "depth", 0),
-            span = readFfiSpan(UniFFIReflectionSupport.readProperty(raw, "span")),
-            kind = kind,
-        )
-    }
-
-    private fun readFfiNodeKind(raw: Any): RustRichMarkdownNodeKind? = when (raw.javaClass.simpleName) {
-        "Paragraph" -> RustRichMarkdownNodeKind.Paragraph(readFfiRichText(UniFFIReflectionSupport.readProperty(raw, "text")))
-        "Heading" -> RustRichMarkdownNodeKind.Heading(
-            level = UniFFIReflectionSupport.readInt(raw, "level", 1) and 0xFF,
-            setext = UniFFIReflectionSupport.readBoolean(raw, "setext", false),
-            text = readFfiRichText(UniFFIReflectionSupport.readProperty(raw, "text")),
-        )
-        "CodeBlock" -> RustRichMarkdownNodeKind.CodeBlock(
-            fenced = UniFFIReflectionSupport.readBoolean(raw, "fenced", true),
-            fenceClosed = UniFFIReflectionSupport.readBoolean(raw, "fenceClosed", true),
-            info = UniFFIReflectionSupport.readString(raw, "info"),
-            language = UniFFIReflectionSupport.readNullableString(raw, "language"),
-            code = UniFFIReflectionSupport.readString(raw, "code"),
-        )
-        "BlockQuote" -> RustRichMarkdownNodeKind.BlockQuote(UniFFIReflectionSupport.readNullableString(raw, "alert"))
-        "ListBlock" -> RustRichMarkdownNodeKind.ListBlock(
-            ordered = UniFFIReflectionSupport.readBoolean(raw, "ordered", false),
-            start = UniFFIReflectionSupport.readLong(raw, "start", 1L).toInt(),
-            tight = UniFFIReflectionSupport.readBoolean(raw, "tight", true),
-            marker = UniFFIReflectionSupport.readString(raw, "marker", "-"),
-        )
-        "ListItem" -> RustRichMarkdownNodeKind.ListItem(
-            checked = UniFFIReflectionSupport.readProperty(raw, "task")?.let { UniFFIReflectionSupport.readBoolean(it, "checked", false) },
-        )
-        "Table" -> RustRichMarkdownNodeKind.Table(
-            alignments = ((UniFFIReflectionSupport.readProperty(raw, "alignments") as? List<*>).orEmpty()).map { a ->
-                when (a?.toString()?.uppercase()) {
-                    "CENTER" -> TableColumnAlignment.CENTER
-                    "RIGHT" -> TableColumnAlignment.END
-                    else -> TableColumnAlignment.START
-                }
-            },
-            header = ((UniFFIReflectionSupport.readProperty(raw, "header") as? List<*>).orEmpty()).mapNotNull { it?.let(::readFfiTableCell) },
-            rows = ((UniFFIReflectionSupport.readProperty(raw, "rows") as? List<*>).orEmpty()).map { rowObj ->
-                ((rowObj?.let { UniFFIReflectionSupport.readProperty(it, "cells") as? List<*> }).orEmpty()).mapNotNull { it?.let(::readFfiTableCell) }
-            },
-        )
-        "ThematicBreak" -> RustRichMarkdownNodeKind.ThematicBreak
-        "MathBlock" -> RustRichMarkdownNodeKind.MathBlock(
-            tex = UniFFIReflectionSupport.readString(raw, "tex"),
-            raw = UniFFIReflectionSupport.readString(raw, "raw"),
-            closed = UniFFIReflectionSupport.readBoolean(raw, "closed", true),
-        )
-        "Details" -> RustRichMarkdownNodeKind.Details(
-            summary = UniFFIReflectionSupport.readNullableString(raw, "summary"),
-            summaryText = UniFFIReflectionSupport.readProperty(raw, "summaryText")?.let(::readFfiRichText),
-            open = UniFFIReflectionSupport.readBoolean(raw, "open", false),
-            closed = UniFFIReflectionSupport.readBoolean(raw, "closed", true),
-        )
-        else -> null
-    }
-
-    private fun readFfiTableCell(raw: Any): RustRichMarkdownTableCell = RustRichMarkdownTableCell(
-        text = readFfiRichText(UniFFIReflectionSupport.readProperty(raw, "text")),
-        span = readFfiSpan(UniFFIReflectionSupport.readProperty(raw, "span")),
-    )
-
-    private fun readFfiRichText(raw: Any?): RustRichMarkdownText {
-        if (raw == null) return RustRichMarkdownText("")
-        return RustRichMarkdownText(
-            text = UniFFIReflectionSupport.readString(raw, "text"),
-            runs = ((UniFFIReflectionSupport.readProperty(raw, "runs") as? List<*>).orEmpty()).mapNotNull { it?.let(::readFfiRun) },
-            links = ((UniFFIReflectionSupport.readProperty(raw, "links") as? List<*>).orEmpty()).mapNotNull { it?.let(::readFfiLink) },
-            mathRanges = ((UniFFIReflectionSupport.readProperty(raw, "mathRanges") as? List<*>).orEmpty()).mapNotNull { it?.let(::readFfiMathRange) },
-        )
-    }
-
-    private fun readFfiRun(raw: Any): RustRichMarkdownInlineRun {
-        val kind = when (UniFFIReflectionSupport.readProperty(raw, "kind")?.toString()?.uppercase()) {
-            "CODE" -> RustRichMarkdownRunKind.CODE
-            "SOFT_BREAK" -> RustRichMarkdownRunKind.SOFT_BREAK
-            "HARD_BREAK" -> RustRichMarkdownRunKind.HARD_BREAK
-            "IMAGE" -> RustRichMarkdownRunKind.IMAGE
-            "INLINE_MATH" -> RustRichMarkdownRunKind.INLINE_MATH
-            "DISPLAY_MATH" -> RustRichMarkdownRunKind.DISPLAY_MATH
-            else -> RustRichMarkdownRunKind.TEXT
-        }
-        val display = readFfiSpan(UniFFIReflectionSupport.readProperty(raw, "display"))
-        return RustRichMarkdownInlineRun(
-            kind = kind,
-            styleMask = UniFFIReflectionSupport.readInt(raw, "style", 0) and 0xFF,
-            linkIndex = UniFFIReflectionSupport.readNullableInt(raw, "linkIndex"),
-            imageIndex = UniFFIReflectionSupport.readNullableInt(raw, "imageIndex"),
-            mathIndex = UniFFIReflectionSupport.readNullableInt(raw, "mathIndex"),
-            displayUtf16Start = display.utf16Start.toInt(),
-            displayUtf16End = display.utf16End.toInt(),
-        )
-    }
-
-    private fun readFfiLink(raw: Any): RustMarkdownLink {
-        val kind = when (UniFFIReflectionSupport.readProperty(raw, "kind")?.toString()?.uppercase()) {
-            "AUTOLINK" -> RustMarkdownLinkKind.AUTOLINK
-            "IMAGE" -> RustMarkdownLinkKind.IMAGE
-            else -> RustMarkdownLinkKind.INLINE
-        }
-        val target = UniFFIReflectionSupport.readProperty(raw, "target")
-        val blockedReason = if (target?.javaClass?.simpleName == "Blocked") {
-            UniFFIReflectionSupport.readProperty(target, "reason")?.toString()?.uppercase() ?: "DANGEROUS_SCHEME"
-        } else null
-        return RustMarkdownLink(
-            kind = kind,
-            href = UniFFIReflectionSupport.readString(raw, "href"),
-            title = UniFFIReflectionSupport.readNullableString(raw, "title"),
-            blockedReason = blockedReason,
-        )
-    }
-
-    private fun readFfiMathRange(raw: Any): RustRichMarkdownMathRange = RustRichMarkdownMathRange(
-        displayMode = UniFFIReflectionSupport.readBoolean(raw, "displayMode", false),
-        tex = UniFFIReflectionSupport.readString(raw, "tex"),
-    )
-
-    private fun readFfiSpan(raw: Any?): RustMarkdownSpan = if (raw == null) RustMarkdownSpan() else RustMarkdownSpan(
-        byteStart = UniFFIReflectionSupport.readLong(raw, "byteStart", 0L),
-        byteEnd = UniFFIReflectionSupport.readLong(raw, "byteEnd", 0L),
-        utf16Start = UniFFIReflectionSupport.readLong(raw, "utf16Start", 0L),
-        utf16End = UniFFIReflectionSupport.readLong(raw, "utf16End", 0L),
-    )
-
-    private class UniFFIStreamingMarkdownSession(
-        private val handle: Any,
-        private val topLevel: Class<*>,
-    ) : RustStreamingMarkdownSession {
-        private var revision: Long = 0L
-
-        override fun appendDelta(chunk: String) {
-            if (chunk.isEmpty()) return
-            val delta = UniFFIReflectionSupport.invokeInstance(handle, "appendDelta", revision, chunk)
-            if (delta != null) revision = UniFFIReflectionSupport.readLong(delta, "revision", revision + 1L)
-        }
-
-        override fun reset(fullText: String) {
-            val snap = UniFFIReflectionSupport.invokeInstance(handle, "reset", fullText)
-            if (snap != null) revision = UniFFIReflectionSupport.readLong(snap, "revision", revision + 1L)
-        }
-
-        override fun richSnapshot(options: RustRichMarkdownOptions): RustRichMarkdownDocument {
-            val ffiOptions = buildFfiOptions(topLevel, options) ?: error("Unable to construct FfiRichMarkdownOptions")
-            val doc = UniFFIReflectionSupport.invokeInstance(handle, "richSnapshot", ffiOptions)
-                ?: return RustRichMarkdownDocument(emptyList())
-            return readFfiDocument(doc)
-        }
-
-        override fun close() {
-            runCatching { UniFFIReflectionSupport.invokeInstance(handle, "close") }
-        }
     }
 }

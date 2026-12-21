@@ -6,8 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import org.json.JSONException
 import org.json.JSONObject
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
+import si.goat.mobile.core.ffi.DirectNativeClientUniFfi
+import si.goat.mobile.core.ffi.RustShellCacheBackend
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -49,7 +49,6 @@ class SQLiteCatalogMetadataProvider(
     private val shellStoreDbFile: File? = null,
     private val legacyHotShellDbFile: File? = null,
     private val rustShellCacheHandle: Any? = null,
-    private val ffiPackage: String = UniFFINativeClientBridge.PKG,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) : LocalCatalogMetadataProvider {
 
@@ -82,20 +81,19 @@ class SQLiteCatalogMetadataProvider(
 
     override fun readCatalogMetadataEnvelopeJson(): String? {
         val now = nowMs()
-        rustShellCacheHandle?.let { shellHandle ->
-            return readViaRustLegacyImport(shellHandle, now)
+        DirectNativeClientUniFfi.wrapShellCache(rustShellCacheHandle)?.let { shellBackend ->
+            return readViaRustLegacyImport(shellBackend, now)
         }
         return readPreCutoverFallback(now)
     }
 
-    private fun readViaRustLegacyImport(shellHandle: Any, now: Long): String? {
+    private fun readViaRustLegacyImport(shellBackend: RustShellCacheBackend, now: Long): String? {
         val descriptor = legacyImportDescriptor()
         val imported = try {
             runLegacyImportOnShellCache(
-                shellCacheHandle = shellHandle,
+                shellCacheBackend = shellBackend,
                 descriptor = descriptor,
                 nowMs = now,
-                ffiPackage = ffiPackage,
             )
         } catch (err: Throwable) {
             throw CatalogMetadataReadException("Rust legacy_import_run failed.", err)
@@ -104,24 +102,7 @@ class SQLiteCatalogMetadataProvider(
             throw CatalogMetadataReadException("Rust legacy_import_run did not reach a completed phase.")
         }
         return try {
-            val generation = UniFFIReflectionSupport.toLongOrNull(
-                UniFFIReflectionSupport.invokeInstance(shellHandle, "generation"),
-            ) ?: 0L
-            val readClass = UniFFIReflectionSupport.enumConstant(
-                UniFFINativeClientBridge.resolveFfiClassName(ffiPackage, "CacheReadClass"),
-                "REQUIRED",
-            )
-            val entry = UniFFIReflectionSupport.invokeInstance(
-                shellHandle,
-                "kvGet",
-                generation,
-                readClass,
-                SHELL_STORE_CATALOG_NAMESPACE,
-                CATALOG_METADATA_KEY,
-                now,
-            )
-            entry?.let { UniFFIReflectionSupport.readNullableString(it, "value") }
-                ?.takeIf { it.trim().isNotEmpty() }
+            shellBackend.readCatalogMetadataKv(now)?.takeIf { it.trim().isNotEmpty() }
         } catch (err: Throwable) {
             throw CatalogMetadataReadException("Rust shellCache.kvGet failed.", err)
         }
@@ -292,72 +273,14 @@ class SQLiteCatalogMetadataProvider(
         const val SHARDED_DPOP_KEY_PREFIX = "goat.secret.dpop."
 
         /**
-         * Builds UniFFI `FfiLegacyImportSources` passing `conversationsDbPath` (`RS-1`).
-         */
-        fun buildFfiLegacyImportSources(
-            descriptor: LegacyImportDescriptor,
-            appGroupEntries: List<Any> = emptyList(),
-            ffiPackage: String = UniFFINativeClientBridge.PKG,
-        ): Any = UniFFIReflectionSupport.constructRecord(
-            UniFFIReflectionSupport.requireClass(
-                UniFFINativeClientBridge.resolveFfiClassName(ffiPackage, "FfiLegacyImportSources"),
-            ),
-            descriptor.hotShellDbPath,
-            descriptor.clientDbPath,
-            descriptor.conversationsDbPath,
-            descriptor.threadOutboxDir,
-            appGroupEntries,
-        )
-
-        /**
          * Executes Rust's idempotent `CacheShellHandle::legacy_import_run` with `conversationsDbPath`
          * when `legacy_import_status` has not yet reached `COMPLETE` or `IMPORTED_PENDING_CLEANUP`.
          */
         fun runLegacyImportOnShellCache(
-            shellCacheHandle: Any,
+            shellCacheBackend: RustShellCacheBackend,
             descriptor: LegacyImportDescriptor,
             nowMs: Long = System.currentTimeMillis(),
-            ffiPackage: String = UniFFINativeClientBridge.PKG,
-        ): Boolean {
-            val readClass = UniFFIReflectionSupport.enumConstant(
-                UniFFINativeClientBridge.resolveFfiClassName(ffiPackage, "CacheReadClass"),
-                "REQUIRED",
-            )
-            val statusGen = UniFFIReflectionSupport.toLongOrNull(
-                UniFFIReflectionSupport.invokeInstance(shellCacheHandle, "generation"),
-            ) ?: 0L
-            val status = UniFFIReflectionSupport.invokeInstance(
-                shellCacheHandle,
-                "legacyImportStatus",
-                statusGen,
-                readClass,
-                nowMs,
-            )
-            if (isCompletedMigrationPhase(status)) return true
-
-            val ffiSources = buildFfiLegacyImportSources(
-                descriptor = descriptor,
-                ffiPackage = ffiPackage,
-            )
-            val runGen = UniFFIReflectionSupport.toLongOrNull(
-                UniFFIReflectionSupport.invokeInstance(shellCacheHandle, "generation"),
-            ) ?: 0L
-            val report = UniFFIReflectionSupport.invokeInstance(
-                shellCacheHandle,
-                "legacyImportRun",
-                runGen,
-                ffiSources,
-                nowMs,
-            )
-            return isCompletedMigrationPhase(report)
-        }
-
-        private fun isCompletedMigrationPhase(report: Any?): Boolean {
-            val phaseName = report?.let { UniFFIReflectionSupport.readProperty(it, "phase") }
-                ?.toString()
-                ?.uppercase()
-            return phaseName == "COMPLETE" || phaseName == "IMPORTED_PENDING_CLEANUP"
-        }
+        ): Boolean = shellCacheBackend.runLegacyImportIfNeeded(descriptor, nowMs)
 
         fun forContext(
             context: Context,
