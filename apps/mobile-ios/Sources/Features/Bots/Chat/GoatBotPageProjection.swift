@@ -27,6 +27,7 @@ enum GoatBotPageProjection {
 
         // Pass 1: track run lifecycle, person vs non-person inputs, and result watermarks in log order.
         var nonPersonInputIDs: Set<String> = []
+        var queuedInputIDs: Set<String> = []
         var readAtByInputID: [String: Date] = [:]
         var knownRunIDs: Set<String> = []
         var runWatermarks: [String: RunWatermarks] = [:]
@@ -64,6 +65,11 @@ enum GoatBotPageProjection {
                             if !isPerson { nonPersonInputIDs.insert(qid) }
                         }
                     }
+                    for q in queued {
+                        if let qid = nonEmpty(q["inputId"]), !nonPersonInputIDs.contains(qid) {
+                            queuedInputIDs.insert(qid)
+                        }
+                    }
                     if let rid = nonEmpty(fold["activeRunId"]) {
                         knownRunIDs.insert(rid)
                         activeRunID = rid
@@ -88,9 +94,15 @@ enum GoatBotPageProjection {
                     activeRunID = rid
                     knownRunIDs.insert(rid)
                     for id in (entry["inputIds"] as? [String]) ?? [] {
+                        queuedInputIDs.remove(id)
                         bindInput(id, to: rid)
                         if readAtByInputID[id] == nil { readAtByInputID[id] = resolvedDates[index] }
                     }
+                }
+            case "input.changed":
+                if let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"]),
+                   (entry["cancelled"] as? Bool) == true {
+                    queuedInputIDs.remove(inputID)
                 }
             case "run.finished":
                 sawRunLifecycle = true
@@ -105,6 +117,7 @@ enum GoatBotPageProjection {
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"])
                 let outcome = ((entry["outcome"] as? String) ?? "").lowercased()
                 if let rid, let inputID {
+                    queuedInputIDs.remove(inputID)
                     if outcome == "accepted" {
                         bindInput(inputID, to: rid)
                         if readAtByInputID[inputID] == nil { readAtByInputID[inputID] = resolvedDates[index] }
@@ -349,7 +362,8 @@ enum GoatBotPageProjection {
                 let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
                 let baseID = inputID ?? seq.map { "seq-\($0)" } ?? "in-\(index)"
                 let rowID = uniqueRowID(baseID, seq: seq, index: index)
-                let delivery: GoatBotDelivery = (inputID.flatMap { readAtByInputID[$0] }).map { .read(at: $0) } ?? .sent
+                let delivery: GoatBotDelivery = inputID.flatMap({ readAtByInputID[$0] }).map { .read(at: $0) }
+                    ?? ((inputID.map { queuedInputIDs.contains($0) } == true) ? .queued : .sent)
                 if let rid = nonEmpty(entry["runId"]) ?? pass3RunID { rowRunIDByRowID[rowID] = rid }
                 rows.append(GoatBotChatRow(
                     id: rowID, kind: .user,
@@ -411,13 +425,8 @@ enum GoatBotPageProjection {
                         || inputIntent == "queued_turn"
                         || (inputIntent == "steer" && nested["completedAt"] == nil)
                     if isUnaccepted { unacceptedUserRowIDs.insert(rowID) }
-                    let delivery: GoatBotDelivery = if let at = explicitReadAt
-                        ?? readAtByInputID[msgID]
-                        ?? readAtByInputID[itemID] {
-                        .read(at: at)
-                    } else {
-                        .sent
-                    }
+                    let delivery: GoatBotDelivery = (explicitReadAt ?? readAtByInputID[msgID] ?? readAtByInputID[itemID]).map { .read(at: $0) }
+                        ?? ((isUnaccepted || queuedInputIDs.contains(msgID) || queuedInputIDs.contains(itemID)) ? .queued : .sent)
                     if let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? pass3RunID {
                         rowRunIDByRowID[rowID] = rid
                     }

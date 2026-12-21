@@ -283,7 +283,7 @@ final class SettingsBotChannelsModel {
             return true
         } catch {
             guard actionRevision == revision else { return false }
-            actionError = "The action could not be completed. Try again."
+            actionError = SettingsBotErrorFormatter.message(error, fallback: "The action could not be completed. Try again.")
             errorsByAction[key] = actionError
             return false
         }
@@ -360,12 +360,12 @@ final class SettingsBotHomeModel {
         do {
             snapshot = try await load(); error = nil
             if snapshot?.supported == true { await alerts?.refresh() }
-        } catch { self.error = "The action could not be completed. Try again." }
+        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "The action could not be completed. Try again.") }
     }
     func selectHome(_ id: String) async {
         guard canSelectHome(id) else { return }
-        busy = true
-        do { try await changeHome(id); await refresh() } catch { self.error = "The action could not be completed. Try again." }
+        busy = true; error = nil
+        do { try await changeHome(id); await refresh() } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "The action could not be completed. Try again.") }
         busy = false
     }
 }
@@ -508,6 +508,18 @@ struct SettingsChannelConnectFailure: Error {
     let message: String
 }
 
+/// Extracts and redacts host RPC rejection messages for Settings Bot models (`S1-P1-5`),
+/// falling back to a concise caller-supplied message only when the error carries no host detail.
+enum SettingsBotErrorFormatter {
+    static func message(_ error: any Error, fallback: String) -> String {
+        if case let .rpcFailure(raw) = error as? GoatCoreError {
+            let redacted = SettingsChannelPresentation.redact(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !redacted.isEmpty { return redacted }
+        }
+        return fallback
+    }
+}
+
 extension SettingsBotChannelsModel {
     static let browserFallback = "Couldn't open system browser."
     /// RN host_error: the computer's message with secrets redacted; a call that got no answer reads as unreachable
@@ -516,10 +528,6 @@ extension SettingsBotChannelsModel {
         message(error, fallback: "Couldn't reach the computer. Try again.")
     }
     static func message(_ error: any Error, fallback: String) -> String {
-        if case let .rpcFailure(message) = error as? GoatCoreError {
-            let redacted = SettingsChannelPresentation.redact(message).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !redacted.isEmpty { return redacted }
-        }
-        return fallback
+        SettingsBotErrorFormatter.message(error, fallback: fallback)
     }
 }

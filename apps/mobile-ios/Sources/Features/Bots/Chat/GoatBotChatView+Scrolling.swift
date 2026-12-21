@@ -17,6 +17,21 @@ extension GoatBotChatView {
         }
     }
 
+    /// Scrolls the bot transcript to the matched row when Find reveals a hit (`S2-P1-5`).
+    func revealFindTarget(proxy: ScrollViewProxy) {
+        guard let targetID = GoatBotFindRevealCoordinator.resolveRowID(
+            requestedID: findRevealTargetID,
+            rows: viewModel.rows
+        ) else { return }
+        scrollTracker.cancelPendingScroll()
+        scrollTracker.anchor.releaseBottomFollowForJump()
+        if isFollowingBottom { isFollowingBottom = false }
+        viewModel.handleFeedScrollPosition(atEnd: false)
+        withAnimation(.easeOut(duration: 0.22)) {
+            proxy.scrollTo(targetID, anchor: .center)
+        }
+    }
+
     /// Stabilizes `LazyVStack` across an inline disclosure expand/collapse (Build 17 real-iPhone
     /// blank-white viewport culling fix): suspends automatic geometry re-anchors across at least one
     /// committed CoreAnimation frame (~50ms, cancellable on subsequent toggle/chat switch) so

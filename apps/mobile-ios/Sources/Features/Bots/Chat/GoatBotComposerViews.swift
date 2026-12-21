@@ -62,6 +62,15 @@ struct GoatBotComposerBar: View {
         VStack(spacing: 6) {
             suggestionMenu
             if !staticLayout {
+                if let deferred = viewModel.deferredProviderSwitch {
+                    GoatBotDeferredSwitchBanner(
+                        info: deferred,
+                        mayStop: viewModel.chatCanSend,
+                        isStopping: viewModel.stopPending,
+                        onSwitchNow: { Task { await viewModel.switchNowFromDeferredSwitch() } }
+                    )
+                    .padding(.horizontal, 12)
+                }
                 GoatBotTargetChipView(
                     target: viewModel.addressedBotTarget,
                     unknownHandle: viewModel.unknownBotHandle,
@@ -462,19 +471,22 @@ struct GoatBotComposerBar: View {
         )
         switch resolvedAction {
         case .stop:
+            let stopStyle = ComposerCapsuleStyle.resolved(for: palette)
             Button {
                 Task { await viewModel.stop() }
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(GoatHexColor(hex: 0xFFFFFF).color)
+                    .foregroundStyle(stopStyle.stopForeground.color)
                     .frame(width: 34, height: 34)
-                    .background(palette.danger.color, in: Circle())
+                    .background(
+                        (viewModel.stopPending ? stopStyle.stopPendingBackground : stopStyle.stopBackground).color,
+                        in: Circle()
+                    )
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
             .buttonStyle(.plain)
             .disabled(viewModel.stopPending)
-            .opacity(viewModel.stopPending ? 0.5 : 1)
             .accessibilityLabel(viewModel.stopPending ? GoatBotChatCopy.stopping(title) : GoatBotChatCopy.stop(title))
         case .stopAndSendDictation:
             Button {
@@ -535,136 +547,4 @@ struct GoatBotComposerBar: View {
         }
     }
 }
-
-/// RN ComposerAttachmentStrip: 72pt tiles with a remove button on each.
-struct GoatBotAttachmentStrip: View {
-    @Environment(\.goatPalette) private var palette
-    let attachments: [ComposerAttachmentItem]
-    let staticLayout: Bool
-    let onRemove: (String) -> Void
-
-    var body: some View {
-        Group {
-            if staticLayout {
-                tiles
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) { tiles }
-                    .frame(height: GoatBotFullMetrics.attachmentTile)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var tiles: some View {
-        HStack(spacing: 10) {
-            ForEach(attachments) { item in
-                ZStack(alignment: .topTrailing) {
-                    tile(item)
-                    Button {
-                        onRemove(item.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(GoatHexColor(hex: 0xFFFFFF).color)
-                            .frame(width: GoatBotFullMetrics.attachmentRemove, height: GoatBotFullMetrics.attachmentRemove)
-                            .background(Color.black.opacity(0.55), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(4)
-                    .accessibilityLabel(GoatBotChatCopy.removeAttachment(item.fileName))
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func tile(_ item: ComposerAttachmentItem) -> some View {
-        let shape = RoundedRectangle(cornerRadius: GoatBotFullMetrics.attachmentRadius, style: .continuous)
-        if item.mimeType.hasPrefix("image/"), let image = GoatBotLocalImage.load(item.localURI) {
-            image
-                .resizable()
-                .scaledToFill()
-                .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
-                .clipShape(shape)
-                .accessibilityLabel("Open \(item.fileName)")
-        } else if DraftAttachmentMediaMIME.isVideo(mimeType: item.mimeType, fileName: item.fileName, localURI: item.localURI) {
-            VStack(spacing: 4) {
-                Image(systemName: "play.rectangle.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(palette.iconMuted.color)
-                Text(item.fileName)
-                    .font(.caption)
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
-                    .padding(.horizontal, 4)
-            }
-            .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
-            .background(palette.groupedCard.color, in: shape)
-            .accessibilityLabel("Open \(item.fileName)")
-        } else {
-            VStack(spacing: 4) {
-                Image(systemName: "doc")
-                    .font(.system(size: 22))
-                    .foregroundStyle(palette.iconMuted.color)
-                Text(item.fileName)
-                    .font(.caption)
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
-                    .padding(.horizontal, 4)
-            }
-            .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
-            .background(palette.groupedCard.color, in: shape)
-            .accessibilityLabel("Open \(item.fileName)")
-        }
-    }
-}
-
-enum GoatBotLocalImage {
-    static func load(_ uri: String) -> Image? {
-        guard let url = URL(string: uri), let data = try? Data(contentsOf: url) else { return nil }
-        #if canImport(UIKit)
-        return UIImage(data: data).map { Image(uiImage: $0) }
-        #elseif canImport(AppKit)
-        return NSImage(data: data).map { Image(nsImage: $0) }
-        #else
-        return nil
-        #endif
-    }
-}
-
-#if os(iOS)
-/// The system camera for Take Photo; returns a JPEG or nil when cancelled.
-struct GoatBotCameraPicker: UIViewControllerRepresentable {
-    let onFinish: (Data?) -> Void
-
-    func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController()
-        picker.sourceType = .camera
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
-
-    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let onFinish: (Data?) -> Void
-
-        init(onFinish: @escaping (Data?) -> Void) { self.onFinish = onFinish }
-
-        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            let image = info[.originalImage] as? UIImage
-            onFinish(image?.jpegData(compressionQuality: 0.9))
-            picker.dismiss(animated: true)
-        }
-
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-            onFinish(nil)
-            picker.dismiss(animated: true)
-        }
-    }
-}
-#endif
 

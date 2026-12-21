@@ -24,38 +24,36 @@ extension LiveGoatCoreClient {
         let existingInstanceID = (existingSelection?["instanceId"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .nonEmptyValue
-        let preferredInstanceID = configuration.providerInstanceID ?? existingInstanceID
+        let instanceID = Self.resolveBotModelInstanceID(
+            requestedModelID: configuration.modelID,
+            requestedProviderInstanceID: configuration.providerInstanceID,
+            existingInstanceID: existingInstanceID,
+            catalogModels: catalogModels,
+            modelChoices: envSnap.modelChoices
+        )
         let matchedModel = ComposerModelOption.resolve(
             in: catalogModels,
             modelID: configuration.modelID,
-            providerInstanceID: preferredInstanceID
+            providerInstanceID: instanceID
         )
-        let instanceID = frames.catalog.providerInstanceID(
-            forModelID: configuration.modelID,
-            preferredInstanceID: preferredInstanceID,
-            environmentID: transportEnv
-        )
-            ?? envSnap.modelChoices.first(where: {
-                $0.model == configuration.modelID
-                    && (preferredInstanceID == nil || $0.instanceID.caseInsensitiveCompare(preferredInstanceID!) == .orderedSame)
-            })?.instanceID
-            ?? envSnap.modelChoices.first(where: { $0.model == configuration.modelID })?.instanceID
-            ?? preferredInstanceID
-            ?? matchedModel?.providerLabel.lowercased()
-            ?? "default"
 
-        let enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: catalogModels)
+        var enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: catalogModels)
+        enriched.providerInstanceID = instanceID
         var selection: [String: Any] = ["instanceId": instanceID, "model": enriched.modelID]
         let wireOpts = LiveThreadEngineConfig.wireOptions(for: enriched, matchedModel: matchedModel)
         if !wireOpts.isEmpty { selection["options"] = wireOpts }
 
-        if target.remoteMachine == nil && chatID != target.sessionThreadID {
-            let params: [String: Any] = [
+        if chatID != target.sessionThreadID {
+            var params: [String: Any] = [
                 "threadId": chatID,
-                "runtimeMode": enriched.runtimeMode.rawValue,
                 "interactionMode": enriched.interactionMode.rawValue,
                 "modelSelection": selection,
             ]
+            if let machine = target.remoteMachine?.wireObject {
+                params["machine"] = machine
+            } else {
+                params["runtimeMode"] = enriched.runtimeMode.rawValue
+            }
             _ = try await performCanonicalRPC(
                 environmentID: transportEnv,
                 method: "change_thread",
@@ -221,11 +219,185 @@ extension LiveGoatCoreClient {
         }
     }
 
+    /// Resolves the target provider `instanceId` for a bot model update without falling back to a
+    /// mismatched previous provider's `existingInstanceID` on cross-provider switches (`S1-P0-2`).
+    static func resolveBotModelInstanceID(
+        requestedModelID: String,
+        requestedProviderInstanceID: String?,
+        existingInstanceID: String?,
+        catalogModels: [ComposerModelOption],
+        modelChoices: [SettingsBotModelChoice]
+    ) -> String {
+        let explicit = requestedProviderInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+        let existing = existingInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+
+        let matchingCatalog = catalogModels.filter { $0.id == requestedModelID }
+        let matchingChoices = modelChoices.filter { $0.model == requestedModelID }
+
+        if let explicit {
+            if let exactCatalog = matchingCatalog.first(where: {
+                $0.providerInstanceID?.caseInsensitiveCompare(explicit) == .orderedSame
+            })?.providerInstanceID?.nonEmptyValue {
+                return exactCatalog
+            }
+            if let exactChoice = matchingChoices.first(where: {
+                $0.instanceID.caseInsensitiveCompare(explicit) == .orderedSame
+            })?.instanceID.nonEmptyValue {
+                return exactChoice
+            }
+            // Only honor an explicit instanceId if the catalog/choices do not assign this model
+            // exclusively to a different provider instance.
+            if matchingCatalog.allSatisfy({ $0.providerInstanceID?.nonEmptyValue == nil }),
+               matchingChoices.isEmpty {
+                return explicit
+            }
+        }
+
+        if let existing {
+            if let sameCatalog = matchingCatalog.first(where: {
+                $0.providerInstanceID?.caseInsensitiveCompare(existing) == .orderedSame
+            })?.providerInstanceID?.nonEmptyValue {
+                return sameCatalog
+            }
+            if let sameChoice = matchingChoices.first(where: {
+                $0.instanceID.caseInsensitiveCompare(existing) == .orderedSame
+            })?.instanceID.nonEmptyValue {
+                return sameChoice
+            }
+        }
+
+        if let catalogInstance = matchingCatalog.compactMap({
+            $0.providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+        }).first {
+            return catalogInstance
+        }
+        if let choiceInstance = matchingChoices.compactMap({
+            $0.instanceID.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+        }).first {
+            return choiceInstance
+        }
+
+        if let explicit { return explicit }
+
+        if let inferred = Self.resolveProviderID(
+            modelID: requestedModelID,
+            instanceID: nil,
+            matchedModel: matchingCatalog.first,
+            modelChoices: modelChoices
+        )?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue {
+            let kind = GoatProviderKind.resolve(inferred)
+            if kind != .generic { return kind.rawValue }
+            return inferred.lowercased()
+        }
+        return existing ?? "default"
+    }
+
+    public func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws {
+        let trimmedInput = inputID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedInput.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Missing queued message ID.")
+        }
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        _ = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to cancel a queued message."
+        )
+        var params: [String: Any] = [
+            "threadId": chatID,
+            "inputId": trimmedInput,
+        ]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "cancel_queued",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        notifyThreadChanged(environmentID: target.transportEnvironmentID, rawThreadID: chatID)
+    }
+
+    func activeTurnProviderInstanceID(
+        for confirmed: ConfirmedBotTarget,
+        chatID: String,
+        pageJSON: String?,
+        turnRunning: Bool
+    ) -> String? {
+        guard turnRunning else { return nil }
+        if let cardProvider = frames.threadCardMetadata(
+            environmentID: confirmed.transportEnvironmentID,
+            rawThreadID: chatID
+        )?.engine?.providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue {
+            return cardProvider
+        }
+        if let root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON),
+           let lines = root["lines"] as? [[String: Any]],
+           let extracted = LiveThreadEngineConfig.extractFromLogLines(lines)?
+            .providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue {
+            return extracted
+        }
+        return nil
+    }
+
     func resolvedBotModels(for transportEnvironmentID: String) -> [ComposerModelOption] {
-        var models = frames.catalog.liveModelsByEnvironment()[transportEnvironmentID]?.models ?? []
-        var seen = Set(models.map(\.id))
-        for choice in frames.botSettings.snapshot(for: transportEnvironmentID).modelChoices where seen.insert(choice.model).inserted {
-            models.append(ComposerModelOption(id: choice.model, displayName: choice.label, providerLabel: choice.providerLabel))
+        let catalog = frames.catalog.liveModelsByEnvironment()[transportEnvironmentID]?.models ?? []
+        let choices = frames.botSettings.snapshot(for: transportEnvironmentID).modelChoices
+        return Self.mergeBotModels(catalogModels: catalog, modelChoices: choices)
+    }
+
+    static func mergeBotModels(
+        catalogModels: [ComposerModelOption],
+        modelChoices: [SettingsBotModelChoice]
+    ) -> [ComposerModelOption] {
+        var models: [ComposerModelOption] = []
+        models.reserveCapacity(catalogModels.count + modelChoices.count)
+        var seen: Set<String> = []
+
+        for option in catalogModels {
+            let resolvedInstance = option.providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+                ?? modelChoices.first(where: {
+                    $0.model == option.id && $0.providerLabel.caseInsensitiveCompare(option.providerLabel) == .orderedSame
+                })?.instanceID.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+                ?? modelChoices.first(where: { $0.model == option.id })?.instanceID
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+            let enrichedOption: ComposerModelOption
+            if option.providerInstanceID == nil, let resolvedInstance {
+                enrichedOption = ComposerModelOption(
+                    id: option.id,
+                    displayName: option.displayName,
+                    providerLabel: option.providerLabel,
+                    providerInstanceID: resolvedInstance,
+                    supportsReasoningEffort: option.supportsReasoningEffort,
+                    optionDescriptors: option.optionDescriptors,
+                    supportedRuntimeModes: option.supportedRuntimeModes,
+                    showsInteractionModeToggle: option.showsInteractionModeToggle,
+                    isDefault: option.isDefault,
+                    subtitle: option.subtitle,
+                    isLegacy: option.isLegacy,
+                    isHidden: option.isHidden,
+                    canHide: option.canHide,
+                    isUnavailable: option.isUnavailable
+                )
+            } else {
+                enrichedOption = option
+            }
+            let key = "\(enrichedOption.providerInstanceID?.lowercased() ?? "")\u{0}\(enrichedOption.id)"
+            if seen.insert(key).inserted {
+                models.append(enrichedOption)
+            }
+        }
+
+        for choice in modelChoices {
+            let trimmedInstance = choice.instanceID.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+            let key = "\(trimmedInstance?.lowercased() ?? "")\u{0}\(choice.model)"
+            guard seen.insert(key).inserted else { continue }
+            models.append(ComposerModelOption(
+                id: choice.model,
+                displayName: choice.label,
+                providerLabel: choice.providerLabel,
+                providerInstanceID: trimmedInstance
+            ))
         }
         return models
     }
@@ -245,18 +417,24 @@ extension LiveGoatCoreClient {
 
         if chatThreadID != sessionThreadID {
             if let stored = lock.withLock({ composerConfigByScopedThread[scoped] }) {
-                let enriched = LiveThreadEngineConfig.enrichLabel(for: stored, availableModels: catalogModels)
+                var enriched = LiveThreadEngineConfig.enrichLabel(for: stored, availableModels: catalogModels)
+                let resolvedInstance = enriched.providerInstanceID
+                    ?? cardEngine?.providerInstanceID
+                    ?? ComposerModelOption.resolve(in: catalogModels, modelID: enriched.modelID, providerInstanceID: nil)?.providerInstanceID
+                enriched.providerInstanceID = resolvedInstance
                 let providerID = Self.resolveProviderID(
-                    modelID: enriched.modelID, instanceID: cardEngine?.providerInstanceID,
-                    matchedModel: catalogModels.first(where: { $0.id == enriched.modelID }), modelChoices: modelChoices
+                    modelID: enriched.modelID, instanceID: resolvedInstance,
+                    matchedModel: ComposerModelOption.resolve(in: catalogModels, modelID: enriched.modelID, providerInstanceID: resolvedInstance),
+                    modelChoices: modelChoices
                 )
                 return GoatBotModelState(providerID: providerID, configuration: enriched, availableModels: Self.ensuringSelectedModel(enriched, providerID: providerID, in: catalogModels), canChange: canChange, canUpdateRuntime: canUpdateRuntime)
             }
             if let cardEngine {
                 let cfg = cardEngine.toComposerConfiguration(availableModels: catalogModels)
                 let providerID = Self.resolveProviderID(
-                    modelID: cfg.modelID, instanceID: cardEngine.providerInstanceID,
-                    matchedModel: catalogModels.first(where: { $0.id == cfg.modelID }), modelChoices: modelChoices
+                    modelID: cfg.modelID, instanceID: cfg.providerInstanceID ?? cardEngine.providerInstanceID,
+                    matchedModel: ComposerModelOption.resolve(in: catalogModels, modelID: cfg.modelID, providerInstanceID: cfg.providerInstanceID),
+                    modelChoices: modelChoices
                 )
                 return GoatBotModelState(providerID: providerID, configuration: cfg, availableModels: Self.ensuringSelectedModel(cfg, providerID: providerID, in: catalogModels), canChange: canChange, canUpdateRuntime: canUpdateRuntime)
             }
@@ -268,8 +446,9 @@ extension LiveGoatCoreClient {
         let runtimeModeRaw = (profile["runtimeMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let runtimeMode = runtimeModeRaw.flatMap(ComposerRuntimeMode.init(rawValue:)) ?? .fullAccess
         let modelID = rawModelID ?? cardEngine?.modelID ?? catalogModels.first?.id ?? "default"
-        let matchedModel = catalogModels.first(where: { $0.id == modelID })
-        let providerID = Self.resolveProviderID(modelID: modelID, instanceID: instanceID ?? cardEngine?.providerInstanceID, matchedModel: matchedModel, modelChoices: modelChoices)
+        let matchedModel = ComposerModelOption.resolve(in: catalogModels, modelID: modelID, providerInstanceID: instanceID)
+        let resolvedInstanceID = instanceID ?? matchedModel?.providerInstanceID ?? cardEngine?.providerInstanceID
+        let providerID = Self.resolveProviderID(modelID: modelID, instanceID: resolvedInstanceID, matchedModel: matchedModel, modelChoices: modelChoices)
 
         var optionSelections: [ProviderOptionSelection] = []
         for entry in (sel?["options"] as? [[String: Any]]) ?? [] {
@@ -283,10 +462,12 @@ extension LiveGoatCoreClient {
         }
         let baseConfig = ComposerConfiguration(
             modelID: modelID, modelLabel: matchedModel?.displayName ?? modelID,
+            providerInstanceID: resolvedInstanceID,
             effort: LiveThreadEngineConfig.resolveEffort(from: optionSelections) ?? .high,
             runtimeMode: runtimeMode, interactionMode: .build, optionSelections: optionSelections
         )
-        let enriched = LiveThreadEngineConfig.enrichLabel(for: baseConfig, availableModels: catalogModels)
+        var enriched = LiveThreadEngineConfig.enrichLabel(for: baseConfig, availableModels: catalogModels)
+        if enriched.providerInstanceID == nil { enriched.providerInstanceID = resolvedInstanceID }
         return GoatBotModelState(
             providerID: providerID, configuration: enriched,
             availableModels: Self.ensuringSelectedModel(enriched, providerID: providerID, in: catalogModels),
@@ -315,9 +496,23 @@ extension LiveGoatCoreClient {
     }
 
     static func ensuringSelectedModel(_ config: ComposerConfiguration, providerID: String?, in models: [ComposerModelOption]) -> [ComposerModelOption] {
-        guard !config.modelID.isEmpty, config.modelID != "default", !models.contains(where: { $0.id == config.modelID }) else { return models }
+        guard !config.modelID.isEmpty, config.modelID != "default" else { return models }
+        let alreadyPresent = models.contains { option in
+            guard option.id == config.modelID else { return false }
+            if let wanted = config.providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue,
+               let actual = option.providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue {
+                return actual.caseInsensitiveCompare(wanted) == .orderedSame
+            }
+            return true
+        }
+        guard !alreadyPresent else { return models }
         let fallbackProvider = providerID.map { GoatProviderKind.resolve($0).displayName } ?? "Provider"
-        return [ComposerModelOption(id: config.modelID, displayName: config.modelLabel, providerLabel: fallbackProvider)] + models
+        return [ComposerModelOption(
+            id: config.modelID,
+            displayName: config.modelLabel,
+            providerLabel: fallbackProvider,
+            providerInstanceID: config.providerInstanceID
+        )] + models
     }
 
     func botSettingsMachineLabel(

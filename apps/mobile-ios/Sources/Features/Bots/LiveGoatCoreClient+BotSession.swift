@@ -492,6 +492,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             turnRunning: projected.turnRunning,
             briefing: briefing,
             modelState: chatModelState,
+            activeTurnProviderInstanceID: activeTurnProviderInstanceID(for: confirmed, chatID: chatID, pageJSON: pageJSON, turnRunning: projected.turnRunning),
             hasMoreHistory: projected.hasMoreHistory,
             oldestSeq: projected.oldestSeq,
             activeWork: projected.activeWork,

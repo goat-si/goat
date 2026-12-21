@@ -30,15 +30,15 @@ final class SettingsBotModelsModel {
                     sessionRouting: previous.sessionRouting, autoPlacement: previous.autoPlacement,
                     settingsWritable: previous.settingsWritable)
             } else { snapshot = nil }
-            self.error = "Couldn't load bot model settings. Try again."
+            self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't load bot model settings. Try again.")
         }
     }
     func select(_ choice: SettingsBotModelChoice) async {
         guard let snapshot, snapshot.connected, snapshot.writable, !busy,
               snapshot.choices.contains(choice), !choice.sameSelection(as: snapshot.selected) else { return }
-        busy = true
+        busy = true; error = nil
         do { try await selectModel(snapshot.environmentID, snapshot.botID, choice); await refresh() }
-        catch { self.error = "Couldn't save bot model. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save bot model. Try again.") }
         busy = false
     }
     func setSessionRouting(_ enabled: Bool) async {
@@ -51,9 +51,9 @@ final class SettingsBotModelsModel {
     }
     private func changeRouting(_ update: SettingsBotRoutingUpdate) async {
         guard let snapshot, snapshot.connected, snapshot.settingsWritable, !busy else { return }
-        busy = true
+        busy = true; error = nil
         do { try await saveRouting(snapshot.environmentID, update); await refresh() }
-        catch { self.error = "Couldn't save bot settings. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save bot settings. Try again.") }
         busy = false
     }
     func addBackup(_ choice: SettingsBotModelChoice, consented: Bool, consentFrom: SettingsBotModelChoice? = nil) async {
@@ -89,9 +89,9 @@ final class SettingsBotModelsModel {
                 }
             }
         }
-        busy = true
+        busy = true; error = nil
         do { try await saveFallbacks(snapshot.environmentID, snapshot.botID, fallbacks); await refresh() }
-        catch { self.error = "Couldn't save backup models. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save backup models. Try again.") }
         busy = false
     }
 }

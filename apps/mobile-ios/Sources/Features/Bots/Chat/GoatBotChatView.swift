@@ -19,8 +19,10 @@ public struct GoatBotChatView: View {
     @State private var proposalsHeight: CGFloat = 0
     @State private var isFindOpen = false
     @State private var findViewModel = ConversationFindViewModel()
+    @State var findRevealTargetID: String?
+    @State private var findRevealRevision = 0
     @State var scrollTracker = GoatBotFeedScrollTracker()
-    @State private var isFollowingBottom = true
+    @State var isFollowingBottom = true
     @State private var topFadeBucket: UInt8 = 0
     @State private var isViewAppeared = false
 
@@ -256,7 +258,15 @@ public struct GoatBotChatView: View {
             ConversationFindBarView(
                 viewModel: findViewModel,
                 placeholder: "Find in conversation",
-                onClose: { isFindOpen = false; findViewModel.close() }
+                onReveal: { match in
+                    findRevealTargetID = match.entryId
+                    findRevealRevision &+= 1
+                },
+                onClose: {
+                    isFindOpen = false
+                    findRevealTargetID = nil
+                    findViewModel.close()
+                }
             )
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -525,7 +535,11 @@ public struct GoatBotChatView: View {
                     contentFits: scrollTracker.contentFits
                 )
             }
+            .onChange(of: findRevealRevision) { _, _ in
+                revealFindTarget(proxy: proxy)
+            }
             .onChange(of: viewModel.chatID) { _, _ in
+                findRevealTargetID = nil
                 scrollTracker.lastDividerFrame = nil
                 scrollTracker.cancelPendingScroll()
                 scrollTracker.cancelDisclosureSettle()

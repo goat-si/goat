@@ -127,47 +127,6 @@ struct GoatBotChatFeedContent: View {
     }
 }
 
-/// RN GoatBotDayStamp: centered timestamp flanked by subtle horizontal hairlines.
-struct GoatBotDayStampView: View {
-    @Environment(\.goatPalette) private var palette
-    let date: Date
-    let now: Date
-    let clock: GoatBotClock
-
-    var body: some View {
-        let lead = clock.dayLabel(date, now: now)
-        HStack(spacing: 12) {
-            Rectangle()
-                .fill(palette.hairlineColor)
-                .frame(height: GoatTokens.Layout.hairlineWidth)
-            (Text(lead).fontWeight(.semibold) + Text(lead.isEmpty ? "" : " ") + Text(clock.time(date)))
-                .font(.footnote)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .fixedSize(horizontal: true, vertical: false)
-            Rectangle()
-                .fill(palette.hairlineColor)
-                .frame(height: GoatTokens.Layout.hairlineWidth)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
-    }
-}
-
-/// Clock time under the last message of a bot group; spoken as "Sent at {time}" (GoatBotMessageParts.tsx:208-224).
-struct GoatBotTimeCaption: View {
-    @Environment(\.goatPalette) private var palette
-    let date: Date
-    let clock: GoatBotClock
-
-    var body: some View {
-        let formatted = clock.time(date)
-        Text(formatted)
-            .font(.caption)
-            .foregroundStyle(palette.foregroundMuted.color)
-            .accessibilityLabel("Sent at \(formatted)")
-    }
-}
-
 /// The bot's words wrapped in a quiet rounded assistant bubble/card surface
 /// (RN `GoatBotReplyCards.tsx` + `GoatBotCard`, `GoatBotMessageParts.tsx:96-125`), so consecutive
 /// bot replies read as distinct messages in both Light and Dark modes instead of merging on the canvas.
@@ -251,6 +210,12 @@ struct GoatBotBotReplyView: View {
         let ink = row.isFailure ? palette.danger.color : palette.foreground.color
         if let parts = viewModel.cardReplies[row.id] {
             // Keep inner card controls independently tappable while long-press exposes Copy / Select text / Share.
+            let actionText = Self.visualReplyActionText(rowText: row.text)
+            let botActions = GoatBotMessageActionsResolver.actionsForBotMessage(
+                text: actionText,
+                isStreaming: row.isStreaming,
+                canQuote: viewModel.chatCanSend
+            )
             GoatBotAssistantBubbleCard(
                 position: position,
                 isFailure: row.isFailure,
@@ -266,9 +231,16 @@ struct GoatBotBotReplyView: View {
                 )
                 .id(viewModel.generation)
             }
-            .goatBotMessageActions(Self.visualReplyActionText(rowText: row.text))
+            .goatBotMessageActions(actionText, actions: botActions) { action in
+                if action == .quoteReply { viewModel.quoteReply(text: actionText) }
+            }
         } else {
             let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
+            let botActions = GoatBotMessageActionsResolver.actionsForBotMessage(
+                text: row.text,
+                isStreaming: row.isStreaming,
+                canQuote: viewModel.chatCanSend
+            )
             GoatBotAssistantBubbleCard(
                 position: position,
                 isFailure: row.isFailure,
@@ -295,7 +267,9 @@ struct GoatBotBotReplyView: View {
                     }
                 }
             }
-            .goatBotMessageActions(row.text)
+            .goatBotMessageActions(row.text, actions: botActions) { action in
+                if action == .quoteReply { viewModel.quoteReply(text: row.text) }
+            }
             .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
         }
     }
@@ -473,6 +447,14 @@ struct GoatBotUserBubbleView: View {
 
     var body: some View {
         let colors = GoatBotPersonMessageColors(palette: palette)
+        let userActions = GoatBotMessageActionsResolver.actionsForUserMessage(
+            row: row,
+            canRetry: viewModel.chatCanSend,
+            canEdit: viewModel.canEditMessageAction(rowID: row.id),
+            canQuote: viewModel.chatCanSend,
+            canCancelQueued: viewModel.chatCanSend || row.id.hasPrefix("local-"),
+            canDelete: true
+        )
         VStack(alignment: .trailing, spacing: 4) {
             Text(row.text)
                 .font(.callout)
@@ -482,7 +464,16 @@ struct GoatBotUserBubbleView: View {
                 .background(colors.fill, in: RoundedRectangle(cornerRadius: GoatBotFullMetrics.userBubbleRadius, style: .continuous))
                 .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
                 .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
-                .goatBotMessageActions(row.text)
+                .goatBotMessageActions(row.text, actions: userActions) { action in
+                    switch action {
+                    case .quoteReply: viewModel.quoteReply(text: row.text)
+                    case .retry: viewModel.retryTriggerAware(rowID: row.id)
+                    case .edit: Task { await viewModel.editMessageAction(rowID: row.id) }
+                    case .cancelQueued: Task { await viewModel.cancelQueued(rowID: row.id) }
+                    case .delete: viewModel.discardTriggerAware(rowID: row.id)
+                    case .copy, .selectText, .share: break
+                    }
+                }
                 .accessibilityLabel("You, \(viewModel.clock.time(row.createdAt)): \(row.text)")
             caption
         }
@@ -551,32 +542,6 @@ struct GoatBotUserBubbleView: View {
             .buttonStyle(.plain)
             .disabled(disabled)
             .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
-    }
-}
-
-/// RN TurnArtifactChip: the artifact's title in a hairline card; tap opens the viewer at that version.
-struct GoatBotArtifactRowView: View {
-    @Environment(\.goatPalette) private var palette
-    let artifact: GoatBotArtifactRef
-    let onOpen: () -> Void
-
-    var body: some View {
-        Button(action: onOpen) {
-            Text(artifact.title)
-                .font(.callout)
-                .foregroundStyle(palette.foreground.color)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .background(palette.card.color)
-                .clipShape(RoundedRectangle(cornerRadius: GoatBotFullMetrics.artifactRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: GoatBotFullMetrics.artifactRadius, style: .continuous)
-                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(artifact.accessibilityLabel)
     }
 }
 
