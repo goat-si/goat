@@ -247,3 +247,31 @@ fn set_value_and_right_click_always_forward_window_id_with_element_token() {
         prepared.forwarded
     );
 }
+
+#[test]
+fn supports_foreground_delivery_mode_matches_driver_schema_per_os() {
+    for supported in [
+        "click",
+        "right_click",
+        "drag",
+        "scroll",
+        "type_text",
+        "press_key",
+    ] {
+        assert!(
+            supports_foreground_delivery_mode(supported),
+            "{supported} must support delivery_mode escalation"
+        );
+    }
+    for unsupported in ["move_cursor", "bring_to_front", "launch_app", "invoke_menu"] {
+        assert!(
+            !supports_foreground_delivery_mode(unsupported),
+            "{unsupported} must never carry delivery_mode"
+        );
+    }
+    assert_eq!(
+        supports_foreground_delivery_mode("set_value"),
+        !cfg!(target_os = "macos"),
+        "macOS set_value schema rejects delivery_mode; Windows/Linux accept it"
+    );
+}

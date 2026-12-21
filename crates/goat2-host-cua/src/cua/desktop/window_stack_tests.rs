@@ -678,3 +678,50 @@ fn keyboard_mode_blocks_frontmost_layer0_excluded_or_private_even_below_macos_me
         DesktopTargetSafetyOutcome::Unsafe(ref r) if r.code == "private_surface"
     ));
 }
+
+#[test]
+fn delivery_mode_foreground_resolves_to_coordinate_or_foreground_delivery_mode() {
+    let bounds = Some(Rect {
+        x: 100.0,
+        y: 50.0,
+        w: 400.0,
+        h: 300.0,
+    });
+    for tool in [
+        "click",
+        "right_click",
+        "drag",
+        "scroll",
+        "type_text",
+        "press_key",
+    ] {
+        let fg_args = json!({ "element_token": "tok-1", "delivery_mode": "foreground" });
+        let (mode, pts) =
+            resolve_screen_points_for_input(tool, fg_args.as_object().unwrap(), None, bounds, None);
+        assert_eq!(
+            mode,
+            DeliveryMode::CoordinateOrForeground,
+            "{tool} with delivery_mode=foreground must enforce CoordinateOrForeground occlusion checks"
+        );
+        if tool != "drag" {
+            assert_eq!(
+                pts,
+                vec![(300.0, 200.0)],
+                "{tool} should verify window center"
+            );
+        }
+
+        let bg_args = json!({ "element_token": "tok-1", "delivery_mode": "background" });
+        let (bg_mode, _) =
+            resolve_screen_points_for_input(tool, bg_args.as_object().unwrap(), None, bounds, None);
+        let expected_bg = if matches!(tool, "type_text" | "press_key") {
+            DeliveryMode::Keyboard
+        } else {
+            DeliveryMode::BackgroundElement
+        };
+        assert_eq!(
+            bg_mode, expected_bg,
+            "{tool} with delivery_mode=background must preserve non-foreground mode"
+        );
+    }
+}

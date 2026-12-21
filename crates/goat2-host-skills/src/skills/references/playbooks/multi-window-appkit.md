@@ -19,7 +19,7 @@ Use this playbook for multi-window macOS AppKit applications such as KakaoTalk, 
 ## 3. Window menu & switching
 - When a target window is behind other windows or on another Space, call `screen.discover()` and bind it by `{ bundleId, windowId }` before asking the person to unhide/move it.
 - `window_not_key` means the bound window is not the app's key window. The app's menus and keys need the key window too, so a background `app.menu(...)` on that window refuses with the same code: do not retry the menu or the keys there. Call `await app.bringToFront()`, retry the step, then `await app.endForeground()` (never `click(t, { foreground: true })`). Without foreground approval, bind a window listed in the refusal's `candidateWindows` (or from `screen.discover()`) and act there, or use an element number or `setValue`.
-- If a background click or key returns another Tier 2 refusal (`driver_refused`, `background_unavailable`), do not stop: re-observe and switch route (element number, `setValue`, a menu invocation), or call `await app.bringToFront()` and release with `await app.endForeground()` when permitted.
+- If a background click or key returns another Tier 2 refusal (`driver_refused`, `background_unavailable`), do not stop: re-observe and switch route (element number, `setValue`, a menu invocation), or call `await app.bringToFront()` (which holds a foreground lease that automatically escalates pre-dispatch `background_unavailable` inputs once per call to foreground delivery until `await app.endForeground()`, never with `send: true`) when permitted.
 
 ## 4. Cleanup
 - Close auxiliary windows you opened (`cmd+w`) and leave the person's existing windows untouched.

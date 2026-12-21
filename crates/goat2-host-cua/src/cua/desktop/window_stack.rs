@@ -663,7 +663,8 @@ pub fn resolve_screen_points_for_input(
     screenshot_pixels: Option<(f64, f64)>,
 ) -> (DeliveryMode, Vec<(f64, f64)>) {
     let explicit_foreground = forwarded
-        .get("delivery")
+        .get("delivery_mode")
+        .or_else(|| forwarded.get("delivery"))
         .and_then(Value::as_str)
         .is_some_and(|d| d.eq_ignore_ascii_case("foreground"))
         || forwarded.get("foreground") == Some(&Value::Bool(true));

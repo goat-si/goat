@@ -54,7 +54,7 @@
         }
       }
     ],
-    "guide": "Request approval before controlling desktop applications. Pass apps for per-app access, or pass foreground: true (without apps) to request whole-desktop foreground control when background input does not land and strict input guards require foreground approval. Optionally pass minutes (1 to 1440) or timeoutMs to bound how long the approval request stays open. Returns ok immediately when already approved for this thread and run; otherwise opens a person-only approval card and returns needs_human. Excluded apps (such as System Settings, credential managers, and GOAT itself) are refused.",
+    "guide": "Request approval before controlling desktop applications. Pass apps for per-app access, or pass foreground: true (without apps) to request whole-desktop foreground control when background input does not land or returns background_unavailable and strict input guards require foreground approval. Once approved, call await app.bringToFront() to acquire a foreground lease on the bound window (auto-escalating pre-dispatch background_unavailable inputs once per call to foreground delivery until await app.endForeground(), never with send: true), and yield on user_interacting / foreground_user_active until physical input is idle. Optionally pass minutes (1 to 1440) or timeoutMs to bound how long the approval request stays open. Returns ok immediately when already approved for this thread and run; otherwise opens a person-only approval card and returns needs_human. Excluded apps (such as System Settings, credential managers, and GOAT itself) are refused.",
     "annotations": {
       "title": "Request computer use approval",
       "idempotentHint": false,

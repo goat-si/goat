@@ -492,6 +492,17 @@ pub fn is_modifier_click(method: &str, args: &Map<String, Value>) -> bool {
             .is_some_and(|m| !m.is_empty())
 }
 
+/// Whether `method` accepts `delivery_mode` in the pinned driver schema on this OS.
+///
+/// Excludes `move_cursor`, `bring_to_front`, `launch_app`, and macOS `set_value` (whose driver
+/// schema declares `additionalProperties: false` without `delivery_mode`).
+pub fn supports_foreground_delivery_mode(method: &str) -> bool {
+    matches!(
+        method,
+        "click" | "right_click" | "drag" | "scroll" | "type_text" | "press_key"
+    ) || (method == "set_value" && !cfg!(target_os = "macos"))
+}
+
 /// Apply foreground delivery only after host authorization.
 pub fn apply_foreground_delivery(
     method: &str,
@@ -500,13 +511,10 @@ pub fn apply_foreground_delivery(
     foreground_granted: bool,
     active_foreground_lease: bool,
 ) {
-    let set_value_supports_delivery = !cfg!(target_os = "macos");
     let promote_modifier_click = active_foreground_lease && is_modifier_click(method, args);
     if foreground_granted
-        && INPUT_METHODS.contains(&method)
-        && method != "move_cursor"
-        && (forwarded.contains_key("delivery_mode")
-            || (method == "set_value" && set_value_supports_delivery))
+        && supports_foreground_delivery_mode(method)
+        && (forwarded.contains_key("delivery_mode") || method == "set_value")
         && args.get("send") != Some(&Value::Bool(true))
         && (requests_foreground_delivery(args) || promote_modifier_click)
     {

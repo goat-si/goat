@@ -767,9 +767,16 @@ impl CuaAppEngine {
         Ok((forwarded, ptr.window_point))
     }
 
-    /// Sends an input and performs at most ONE deterministic stale-element recovery when the
-    /// driver returns a pre-dispatch `NotSent` stale refusal, re-running full input guards on the
-    /// recovered element before dispatching the single retry.
+    /// Sends an input and performs at most ONE deterministic recovery on a pre-dispatch `NotSent`
+    /// `PassThroughRefusal`:
+    /// - Under an active `bringToFront()` foreground lease (`active_foreground_lease` +
+    ///   `foreground_granted`, never with `send: true`), escalates a pre-dispatch
+    ///   `background_unavailable` refusal ONCE to `delivery_mode: "foreground"` for methods that
+    ///   accept `delivery_mode` on this OS.
+    /// - On a pre-dispatch stale-element refusal, performs at most ONE deterministic stale-element
+    ///   recovery, re-running full input guards on the recovered element before dispatching the
+    ///   single retry (and allowing at most one foreground escalation if that retry hits
+    ///   `background_unavailable`).
     #[allow(
         clippy::too_many_arguments,
         clippy::type_complexity,
@@ -800,7 +807,7 @@ impl CuaAppEngine {
                 ctx,
                 key,
                 tool,
-                Value::Object(forwarded),
+                Value::Object(forwarded.clone()),
                 app,
                 window_point,
             )
@@ -808,6 +815,32 @@ impl CuaAppEngine {
         let InputDispatch::PassThroughRefusal(refused) = first else {
             return Ok((first, None, None));
         };
+        if !self.is_emergency_stopped()
+            && !self.pause().is_paused()
+            && should_escalate_background_unavailable_to_foreground(
+                tool,
+                &forwarded,
+                args_map,
+                foreground_granted,
+                active_foreground_lease,
+                &refused,
+            )
+        {
+            let mut fg_forwarded = forwarded;
+            fg_forwarded.insert("delivery_mode".into(), json!("foreground"));
+            let escalated = self
+                .send_input(
+                    inner,
+                    ctx,
+                    key,
+                    tool,
+                    Value::Object(fg_forwarded),
+                    app,
+                    window_point,
+                )
+                .await?;
+            return Ok((escalated, None, None));
+        }
         let Some(fp) = stale_fingerprint else {
             return Ok((InputDispatch::PassThroughRefusal(refused), None, None));
         };
@@ -844,11 +877,87 @@ impl CuaAppEngine {
                 ctx,
                 key,
                 tool,
-                Value::Object(retry_fwd),
+                Value::Object(retry_fwd.clone()),
                 app,
                 retry_pt,
             )
             .await?;
+        if let InputDispatch::PassThroughRefusal(refused_after_stale) = second {
+            if !self.is_emergency_stopped()
+                && !self.pause().is_paused()
+                && should_escalate_background_unavailable_to_foreground(
+                    tool,
+                    &retry_fwd,
+                    args_map,
+                    foreground_granted,
+                    active_foreground_lease,
+                    &refused_after_stale,
+                )
+            {
+                let mut fg_retry = retry_fwd;
+                fg_retry.insert("delivery_mode".into(), json!("foreground"));
+                let escalated = self
+                    .send_input(
+                        inner,
+                        ctx,
+                        key,
+                        tool,
+                        Value::Object(fg_retry),
+                        app,
+                        retry_pt,
+                    )
+                    .await?;
+                return Ok((escalated, Some(tag), Some(new_token)));
+            }
+            return Ok((
+                InputDispatch::PassThroughRefusal(refused_after_stale),
+                Some(tag),
+                Some(new_token),
+            ));
+        }
         Ok((second, Some(tag), Some(new_token)))
     }
+}
+
+/// Returns `true` when a pre-dispatch `PassThroughRefusal` for `background_unavailable` may be
+/// retried ONCE with `delivery_mode: "foreground"` under an active `bringToFront()` foreground
+/// lease.
+///
+/// Strictly requires:
+/// - Active window foreground lease AND current foreground authorization (`foreground_granted`).
+/// - Caller did NOT set `send: true`.
+/// - `tool` accepts `delivery_mode` on this OS (`supports_foreground_delivery_mode(tool)`).
+/// - The initial request was NOT already sent with `delivery_mode: "foreground"`.
+/// - The refusal is strictly pre-dispatch (`Effect::NotSent`, `nothingSent == true`,
+///   `effectStarted == false`, `possibleCommit != true`) with raw/refusal code
+///   `background_unavailable`.
+pub(crate) fn should_escalate_background_unavailable_to_foreground(
+    tool: &str,
+    forwarded: &Map<String, Value>,
+    args_map: &Map<String, Value>,
+    foreground_granted: bool,
+    active_foreground_lease: bool,
+    refused: &AppReply,
+) -> bool {
+    if !active_foreground_lease
+        || !foreground_granted
+        || args_map.get("send") == Some(&Value::Bool(true))
+        || !supports_foreground_delivery_mode(tool)
+        || forwarded.get("delivery_mode").and_then(Value::as_str) == Some("foreground")
+        || refused.effect != Effect::NotSent
+    {
+        return false;
+    }
+    let Some(refusal) = refused.value.get("refusal") else {
+        return false;
+    };
+    if refusal.get("nothingSent") != Some(&Value::Bool(true))
+        || refusal.get("effectStarted") != Some(&Value::Bool(false))
+        || refusal.get("possibleCommit") == Some(&Value::Bool(true))
+    {
+        return false;
+    }
+    let refusal_code = refusal.get("refusalCode").and_then(Value::as_str);
+    let code = refusal.get("code").and_then(Value::as_str);
+    refusal_code == Some("background_unavailable") || code == Some("background_unavailable")
 }

@@ -273,8 +273,7 @@ impl CuaAppEngine {
                 ctx.run_id.clone(),
                 target_window_id,
             ));
-        let promote_modifier_click = active_foreground_lease && is_modifier_click(tool, args_map);
-        let foreground_granted = if wants_foreground || promote_modifier_click {
+        let foreground_granted = if wants_foreground || active_foreground_lease {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             // Explicit (non-full-access) foreground approval is relinquished for the rest of the
             // run when `end_foreground` is called. In a person-started FullAccess turn,

@@ -58,8 +58,9 @@ use super::desktop::evidence::{
 use super::desktop::guards::{GuardInput, preflight_desktop_batch};
 use super::desktop::host::{ListKey, needs_app_listing, with_holders};
 use super::desktop::input_plan::{
-    apply_foreground_delivery, inspect_batch_member, is_modifier_click, pointer_state_for,
-    prepare_desktop_input, requests_foreground_delivery, validate_menu_input, without_window_watch,
+    apply_foreground_delivery, inspect_batch_member, pointer_state_for, prepare_desktop_input,
+    requests_foreground_delivery, supports_foreground_delivery_mode, validate_menu_input,
+    without_window_watch,
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, forget_reads, run_observe};

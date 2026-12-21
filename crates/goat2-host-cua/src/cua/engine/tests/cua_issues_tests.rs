@@ -1067,3 +1067,468 @@ async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_le
         "only affirmatively confirmed + activated:true bring_to_front may hold the foreground lease, and pass-through/error outcomes must clear any prior lease"
     );
 }
+
+#[test]
+fn foreground_lease_escalation_predicate_enforces_safety_invariants() {
+    use crate::cua::engine::reliability::should_escalate_background_unavailable_to_foreground;
+
+    let bg_refused = AppReply {
+        value: json!({
+            "category": "refused",
+            "refusal": {
+                "recoverable": true,
+                "effectStarted": false,
+                "nothingSent": true,
+                "code": "unsupported",
+                "refusalCode": "background_unavailable"
+            }
+        }),
+        effect: Effect::NotSent,
+        image: None,
+    };
+    let bg_forwarded: serde_json::Map<String, Value> =
+        serde_json::from_value(json!({"delivery_mode": "background"})).unwrap();
+    let empty_args = serde_json::Map::new();
+
+    // Eligible under active lease + foreground grant.
+    for tool in ["click", "right_click", "drag", "scroll", "type_text", "press_key"] {
+        assert!(
+            should_escalate_background_unavailable_to_foreground(
+                tool,
+                &bg_forwarded,
+                &empty_args,
+                true,
+                true,
+                &bg_refused,
+            ),
+            "{tool} should escalate on pre-dispatch background_unavailable under active lease"
+        );
+    }
+
+    // Never escalates without lease or without foreground grant.
+    assert!(!should_escalate_background_unavailable_to_foreground(
+        "click",
+        &bg_forwarded,
+        &empty_args,
+        true,
+        false,
+        &bg_refused,
+    ));
+    assert!(!should_escalate_background_unavailable_to_foreground(
+        "click",
+        &bg_forwarded,
+        &empty_args,
+        false,
+        true,
+        &bg_refused,
+    ));
+
+    // Never escalates when `send: true` is set.
+    let send_args: serde_json::Map<String, Value> =
+        serde_json::from_value(json!({"send": true})).unwrap();
+    assert!(!should_escalate_background_unavailable_to_foreground(
+        "click",
+        &bg_forwarded,
+        &send_args,
+        true,
+        true,
+        &bg_refused,
+    ));
+
+    // Never escalates when already foreground.
+    let fg_forwarded: serde_json::Map<String, Value> =
+        serde_json::from_value(json!({"delivery_mode": "foreground"})).unwrap();
+    assert!(!should_escalate_background_unavailable_to_foreground(
+        "click",
+        &fg_forwarded,
+        &empty_args,
+        true,
+        true,
+        &bg_refused,
+    ));
+
+    // Never escalates on unsupported methods (`move_cursor`, macOS `set_value`).
+    assert!(!should_escalate_background_unavailable_to_foreground(
+        "move_cursor",
+        &bg_forwarded,
+        &empty_args,
+        true,
+        true,
+        &bg_refused,
+    ));
+    assert_eq!(
+        should_escalate_background_unavailable_to_foreground(
+            "set_value",
+            &serde_json::Map::new(),
+            &empty_args,
+            true,
+            true,
+            &bg_refused,
+        ),
+        !cfg!(target_os = "macos")
+    );
+
+    // Never escalates when effect_started == true or nothingSent != true or Effect != NotSent.
+    let started_reply = AppReply {
+        value: json!({
+            "category": "refused",
+            "refusal": {
+                "recoverable": true,
+                "effectStarted": true,
+                "nothingSent": false,
+                "code": "unsupported",
+                "refusalCode": "background_unavailable"
+            }
+        }),
+        effect: Effect::NotSent,
+        image: None,
+    };
+    assert!(!should_escalate_background_unavailable_to_foreground(
+        "click",
+        &bg_forwarded,
+        &empty_args,
+        true,
+        true,
+        &started_reply,
+    ));
+    let effect_started_reply = AppReply {
+        effect: Effect::Started,
+        ..bg_refused.clone()
+    };
+    assert!(!should_escalate_background_unavailable_to_foreground(
+        "click",
+        &bg_forwarded,
+        &empty_args,
+        true,
+        true,
+        &effect_started_reply,
+    ));
+
+    // Never escalates for other refusal codes (e.g. `window_not_key`, `not_editable`).
+    let other_code = AppReply {
+        value: json!({
+            "category": "refused",
+            "refusal": {
+                "recoverable": true,
+                "effectStarted": false,
+                "nothingSent": true,
+                "code": "driver_refused",
+                "refusalCode": "window_not_key"
+            }
+        }),
+        effect: Effect::NotSent,
+        image: None,
+    };
+    assert!(!should_escalate_background_unavailable_to_foreground(
+        "click",
+        &bg_forwarded,
+        &empty_args,
+        true,
+        true,
+        &other_code,
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bring_to_front_lease_escalates_background_unavailable_once_and_respects_all_guards() {
+    let dir = tempfile::Builder::new()
+        .prefix("cua-bg-escalate-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = format!(
+        "{D017_PROVEN_SCREENSHOT}{}",
+        r#"
+        if name == "get_window_state" and not args.get("include_screenshot"):
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "pid":42,"window_id":7,"window_title":"Doc",
+                "window_bounds":{"x":0,"y":0,"width":64,"height":64},
+                "tree_markdown":"- [0] AXWindow \"Doc\"\n  - [1] AXButton \"Go\"\n  - [2] AXTextArea \"Editor\"",
+                "elements_complete":True,"snapshot_id":"snap-bg-escalate",
+                "elements":[
+                    {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":64,"h":64}},
+                    {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXButton","label":"Go","actions":["AXPress"],"frame":{"x":10,"y":10,"w":20,"h":20}},
+                    {"element_index":2,"element_token":"t2","parent_index":0,"role":"AXTextArea","label":"Editor","value":"","editable":True,"actions":["AXPress"],"frame":{"x":10,"y":35,"w":40,"h":20}}
+                ]
+            })})
+            handled = True
+        elif name == "bring_to_front":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            handled = True
+        elif name in ("click", "right_click", "drag", "scroll", "type_text", "press_key"):
+            if name == "type_text" and args.get("text") == "partial-effect":
+                # Simulated post-dispatch / effect-started refusal: must NEVER retry in foreground.
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
+                    "effect":"partial",
+                    "code":"background_unavailable",
+                    "request_accepted":True,
+                    "possible_commit":True
+                },"input started before background failure")})
+            elif args.get("delivery_mode") == "background":
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
+                    "effect":"refused",
+                    "code":"background_unavailable",
+                    "request_accepted":False
+                },"window refuses background input")})
+            elif name == "press_key" and args.get("key") == "Escape":
+                # Even if foreground also refuses, engine must NOT retry a second time.
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
+                    "effect":"refused",
+                    "code":"background_unavailable",
+                    "request_accepted":False
+                },"still unavailable")})
+            else:
+                res_obj = {"effect":"confirmed","delivery_mode":args.get("delivery_mode")}
+                if name == "type_text":
+                    res_obj["verified"] = True
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result(res_obj)})
+            handled = True
+"#
+    );
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+    let exe = write_fake_mcp_executable(dir.path(), "bg-escalate-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+    d017_prove_pixel_basis_off_mac(&engine).await;
+
+    let obs = engine
+        .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+        .await
+        .expect("observe");
+    let btn_ref = obs.value["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["index"] == 1)
+        .unwrap()["ref"]
+        .clone();
+    let editor_ref = obs.value["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["index"] == 2)
+        .unwrap()["ref"]
+        .clone();
+
+    let mut ctx = bound_ctx();
+
+    // 1. Without bringToFront() lease, background_unavailable returns Tier 2 RefusedResult
+    //    without retrying in foreground.
+    ctx.call_id = 1;
+    let pre_lease = engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"elementRef": btn_ref}),
+        )
+        .await
+        .expect("Tier 2 RefusedResult without lease");
+    assert_eq!(pre_lease.effect, Effect::NotSent);
+    assert_eq!(pre_lease.value["category"], "refused");
+    assert_eq!(
+        pre_lease.value["refusal"]["refusalCode"],
+        "background_unavailable"
+    );
+
+    // 2. Acquire foreground lease via bringToFront().
+    ctx.call_id = 2;
+    engine
+        .call(ctx.clone(), AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect("bringToFront");
+
+    // 3. Under active lease + foreground_granted, click, double-click (count: 2), right_click,
+    //    drag, scroll, and type_text all retry ONCE with delivery_mode: "foreground" and succeed.
+    ctx.call_id = 3;
+    let click_ok = engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"elementRef": btn_ref}),
+        )
+        .await
+        .expect("click escalated to foreground");
+    assert_eq!(click_ok.value["category"], "confirmed");
+
+    ctx.call_id = 4;
+    let dbl_ok = engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"elementRef": btn_ref, "count": 2}),
+        )
+        .await
+        .expect("double-click escalated to foreground");
+    assert_eq!(dbl_ok.value["category"], "confirmed");
+
+    ctx.call_id = 5;
+    let rc_ok = engine
+        .call(
+            ctx.clone(),
+            AppMethod::RightClick,
+            json!({"elementRef": btn_ref}),
+        )
+        .await
+        .expect("right_click escalated to foreground");
+    assert_eq!(rc_ok.value["category"], "confirmed");
+
+    ctx.call_id = 6;
+    let drag_ok = engine
+        .call(
+            ctx.clone(),
+            AppMethod::Drag,
+            json!({"fromElementRef": btn_ref, "toElementRef": editor_ref}),
+        )
+        .await
+        .expect("drag escalated to foreground");
+    assert_eq!(drag_ok.value["category"], "confirmed");
+
+    ctx.call_id = 7;
+    let scroll_ok = engine
+        .call(
+            ctx.clone(),
+            AppMethod::Scroll,
+            json!({"elementRef": editor_ref, "direction": "down", "amount": 3}),
+        )
+        .await
+        .expect("scroll escalated to foreground");
+    assert_eq!(scroll_ok.value["category"], "confirmed");
+
+    ctx.call_id = 8;
+    let type_ok = engine
+        .call(
+            ctx.clone(),
+            AppMethod::TypeText,
+            json!({"text": "hello", "elementRef": editor_ref}),
+        )
+        .await
+        .expect("type_text escalated to foreground");
+    assert_eq!(type_ok.value["category"], "confirmed");
+
+    // 3b. Bounded single retry: if foreground retry also refuses, returns RefusedResult with at
+    //     most 2 driver calls (1 background + 1 foreground), never looping.
+    ctx.call_id = 9;
+    let bounded = engine
+        .call(
+            ctx.clone(),
+            AppMethod::PressKey,
+            json!({"key": "Escape"}),
+        )
+        .await
+        .expect("bounded single retry returns refusal");
+    assert_eq!(bounded.effect, Effect::NotSent);
+    assert_eq!(bounded.value["category"], "refused");
+
+    // 4. With `send: true`, NEVER auto-escalates to foreground even under active lease.
+    ctx.call_id = 10;
+    let send_refused = engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"elementRef": btn_ref, "send": true}),
+        )
+        .await
+        .expect("send: true stays Tier 2 refusal without foreground retry");
+    assert_eq!(send_refused.effect, Effect::NotSent);
+    assert_eq!(send_refused.value["category"], "refused");
+
+    // 5. With `effect_started == true` (`!nothing_sent`), NEVER auto-retries in foreground.
+    ctx.call_id = 11;
+    let partial_err = engine
+        .call(
+            ctx.clone(),
+            AppMethod::TypeText,
+            json!({"text": "partial-effect", "elementRef": editor_ref}),
+        )
+        .await
+        .expect_err("effect_started/possible_commit refusal must fail closed without retry");
+    assert_eq!(partial_err.effect(), Effect::Unknown);
+
+    // 6. After endForeground(), the lease is gone and background_unavailable does not escalate.
+    ctx.call_id = 12;
+    engine
+        .call(ctx.clone(), AppMethod::EndForeground, json!({}))
+        .await
+        .expect("endForeground");
+    ctx.call_id = 13;
+    let post_end = engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"elementRef": btn_ref}),
+        )
+        .await
+        .expect("post-endForeground stays Tier 2 refusal");
+    assert_eq!(post_end.effect, Effect::NotSent);
+    assert_eq!(post_end.value["category"], "refused");
+
+    let logged: Vec<(String, String)> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            matches!(
+                entry.get("tool").and_then(Value::as_str),
+                Some("click" | "right_click" | "drag" | "scroll" | "type_text" | "press_key")
+            )
+        })
+        .map(|entry| {
+            (
+                entry["tool"].as_str().unwrap().to_owned(),
+                entry["args"]["delivery_mode"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        logged,
+        vec![
+            // 1. Pre-lease click: background only (no retry).
+            ("click".into(), "background".into()),
+            // 3. Under active lease: each method retries ONCE with foreground.
+            ("click".into(), "background".into()),
+            ("click".into(), "foreground".into()),
+            ("click".into(), "background".into()),
+            ("click".into(), "foreground".into()),
+            ("right_click".into(), "background".into()),
+            ("right_click".into(), "foreground".into()),
+            ("drag".into(), "background".into()),
+            ("drag".into(), "foreground".into()),
+            ("scroll".into(), "background".into()),
+            ("scroll".into(), "foreground".into()),
+            ("type_text".into(), "background".into()),
+            ("type_text".into(), "foreground".into()),
+            // 3b. Bounded single retry on persistent refusal (1 bg + 1 fg, never more).
+            ("press_key".into(), "background".into()),
+            ("press_key".into(), "foreground".into()),
+            // 4. send: true: background only (no foreground escalation).
+            ("click".into(), "background".into()),
+            // 5. effect_started / possible_commit: background only (no foreground retry).
+            ("type_text".into(), "background".into()),
+            // 6. Post-endForeground: background only (lease cleared).
+            ("click".into(), "background".into()),
+        ],
+        "unexpected driver call sequence: {logged:?}"
+    );
+}
