@@ -56,4 +56,32 @@ it("Back from a coding thread opened in a member bot's work returns to that bot"
 
   const back = apply(thread, { type: "GO_BACK" });
   expect(back.routes.at(-1)?.params).toEqual({ taskId: "turn", botId: "echo" });
+
+  const backToBot = apply(back, { type: "GO_BACK" });
+  expect(backToBot.routes.map((route) => route.name)).toEqual(["Home", "GoatBot"]);
+  expect(backToBot.routes.at(-1)?.params).toEqual({ botId: "echo" });
+});
+
+it("Back from active bot work (worker thread or task screen) returns strictly to the originating Bot Chat", () => {
+  const shuffle = apply(
+    base.getInitialState(options),
+    selectWorkspaceDetail({ name: "GoatBot", params: { botId: "shuffle" } }),
+  );
+  const workerThread = apply(
+    shuffle,
+    openBotThreadAction({ environmentId: EnvironmentId.make("env"), id: ThreadId.make("worker-1") }),
+  );
+  expect(workerThread.routes.map((route) => route.name)).toEqual(["Home", "GoatBot", "Thread"]);
+  const afterThreadBack = apply(workerThread, { type: "GO_BACK" });
+  expect(afterThreadBack.routes.map((route) => route.name)).toEqual(["Home", "GoatBot"]);
+  expect(afterThreadBack.routes.at(-1)?.params).toEqual({ botId: "shuffle" });
+
+  const taskScreen = apply(shuffle, {
+    type: "PUSH",
+    payload: { name: "GoatBot", params: { taskId: "task-1", botId: "shuffle", taskTitle: "Build" } },
+  });
+  expect(taskScreen.routes.map((route) => route.name)).toEqual(["Home", "GoatBot", "GoatBot"]);
+  const afterTaskBack = apply(taskScreen, { type: "GO_BACK" });
+  expect(afterTaskBack.routes.map((route) => route.name)).toEqual(["Home", "GoatBot"]);
+  expect(afterTaskBack.routes.at(-1)?.params).toEqual({ botId: "shuffle" });
 });

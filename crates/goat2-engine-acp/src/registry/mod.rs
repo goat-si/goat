@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod command_path;
 pub mod contracts;
 pub mod coordinator;
+pub mod download_resume;
 pub mod environment;
 pub mod index;
 pub mod install;
@@ -24,6 +25,8 @@ pub mod settings;
 
 #[cfg(all(test, unix))]
 mod catalog_tests;
+#[cfg(test)]
+mod download_resume_tests;
 
 pub use catalog::{AcpRegistryCatalog, CatalogOptions, HostContext, RegistryLaunch};
 pub use install::{ArchiveDownload, HttpsDownload, RegistryError};

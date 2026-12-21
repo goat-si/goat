@@ -84,9 +84,13 @@ fn imported_machine_never_reappears_in_new_disk_writes() {
             ("index", doc.as_bytes()),
         ] {
             let text = String::from_utf8_lossy(bytes);
-            for field in ["\"machine\"", "\"fenced\"", "\"repositoryKey\""] {
+            for field in ["\"machine\"", "\"fenced\""] {
                 assert!(!text.contains(field), "{source} {name} contains {field}");
             }
+            assert!(
+                text.contains("\"repositoryKey\""),
+                "{source} {name} must preserve persisted repositoryKey"
+            );
         }
         assert!(
             !String::from_utf8_lossy(&new_log[before..]).contains("\"machine\""),

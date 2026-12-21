@@ -1034,6 +1034,101 @@ fn backfill_launched_by_persists_emits_card_update_and_skips_children_and_existi
 }
 
 #[test]
+fn update_repository_metadata_persists_without_bumping_seq_and_survives_reopen_and_replay() {
+    use goat2_thread_store::{Store, StoreOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = StoreOptions {
+        fsync: false,
+        ..Default::default()
+    };
+    let (store, _) = Store::open(dir.path(), opts.clone()).unwrap();
+    let id = tid("repo_meta");
+    let created = store
+        .create_thread(Some(id.clone()), created("Repo meta", "/Users/dev/goat"))
+        .unwrap();
+    let seq_before = created.applied_seq;
+    let updated_before = created.updated_at.clone();
+    let sha = "0123456789abcdef0123456789abcdef01234567".to_owned();
+    let checkout = CardCheckout {
+        main_root: Some("/Users/dev/goat".into()),
+    };
+
+    assert!(
+        store
+            .update_repository_metadata(
+                &id,
+                Some("github.com/goat-si/goat".into()),
+                Some(sha.clone()),
+                Some(checkout.clone()),
+            )
+            .unwrap()
+    );
+    // Identical write is a no-op.
+    assert!(
+        !store
+            .update_repository_metadata(
+                &id,
+                Some("github.com/goat-si/goat".into()),
+                Some(sha.clone()),
+                Some(checkout.clone()),
+            )
+            .unwrap()
+    );
+    let after = store.card(&id).unwrap().unwrap();
+    assert_eq!(after.applied_seq, seq_before);
+    assert_eq!(after.updated_at, updated_before);
+    assert_eq!(
+        after.repository_key.as_deref(),
+        Some("github.com/goat-si/goat")
+    );
+    assert_eq!(after.root_commit_sha.as_deref(), Some(sha.as_str()));
+    assert_eq!(after.checkout.as_ref(), Some(&checkout));
+
+    // Close & reopen: survives via card.json + SQLite index.
+    drop(store);
+    let (reopened, _) = Store::open(dir.path(), opts.clone()).unwrap();
+    let persisted = reopened.card(&id).unwrap().unwrap();
+    assert_eq!(
+        persisted.repository_key.as_deref(),
+        Some("github.com/goat-si/goat")
+    );
+    assert_eq!(persisted.root_commit_sha.as_deref(), Some(sha.as_str()));
+    assert_eq!(persisted.checkout.as_ref(), Some(&checkout));
+
+    // Delete SQLite index to force recovery from card.json + log: identity still survives!
+    drop(reopened);
+    let _ = std::fs::remove_file(dir.path().join("cards.sqlite"));
+    let _ = std::fs::remove_file(dir.path().join("cards.sqlite-wal"));
+    let _ = std::fs::remove_file(dir.path().join("cards.sqlite-shm"));
+    let (recovered, _) = Store::open(dir.path(), opts.clone()).unwrap();
+    let after_recovery = recovered.card(&id).unwrap().unwrap();
+    assert_eq!(
+        after_recovery.repository_key.as_deref(),
+        Some("github.com/goat-si/goat")
+    );
+    assert_eq!(
+        after_recovery.root_commit_sha.as_deref(),
+        Some(sha.as_str())
+    );
+    assert_eq!(after_recovery.checkout.as_ref(), Some(&checkout));
+
+    // Newer non-log generation (e.g. folder reused as non-Git) must survive replay over older checkpoints.
+    assert!(
+        recovered
+            .update_repository_metadata(&id, None, None, Some(CardCheckout { main_root: None }),)
+            .unwrap()
+    );
+    drop(recovered);
+    let _ = std::fs::remove_file(dir.path().join("cards.sqlite"));
+    let (reopened_non_git, _) = Store::open(dir.path(), opts).unwrap();
+    let non_git = reopened_non_git.card(&id).unwrap().unwrap();
+    assert_eq!(non_git.repository_key, None);
+    assert_eq!(non_git.root_commit_sha, None);
+    assert_eq!(non_git.checkout, Some(CardCheckout { main_root: None }));
+}
+
+#[test]
 fn bot_work_kind_folds_and_survives_index_rebuild_replay_and_compaction() {
     use goat2_thread_store::{Store, StoreOptions};
 

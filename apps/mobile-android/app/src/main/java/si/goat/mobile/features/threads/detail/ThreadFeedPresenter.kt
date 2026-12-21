@@ -80,10 +80,26 @@ object ThreadFeedPresenter {
                     ThreadFeedRow.RunFold("run-fold:${fold.runId}", fold, fold.runId in disclosure.folds, checkpoint),
                 )
             }
-            // RN renderFeedEntry.tsx:211-224. The widget stays visible even inside a collapsed work turn.
-            val app = (entry as? ThreadFeedGroupedEntry.Group)?.group?.activities?.lastOrNull()
+            // RN renderFeedEntry.tsx:115-224 & iOS ThreadFeedRetainedItemView.swift:
+            // Retained html.render and MCP app cards stay visible even inside a collapsed work turn.
+            val groupActivities = (entry as? ThreadFeedGroupedEntry.Group)?.group?.activities.orEmpty()
+            val app = groupActivities.lastOrNull()
             val appRow = app?.inlineAppItemId?.let { ThreadFeedRow.McpApp("mcp-app:$it", it, app.inlineAppRevision) }
+            val htmlRenderRows = groupActivities.mapNotNull { activity ->
+                ThreadHtmlRenderDetector.detect(activity)?.let { candidate ->
+                    val runPart = candidate.runId?.takeIf { it.isNotBlank() }?.let { "$it:" }.orEmpty()
+                    ThreadFeedRow.HtmlRender(
+                        key = "html-render:$runPart${candidate.itemId}",
+                        itemId = candidate.itemId,
+                        runId = candidate.runId,
+                        reference = candidate.reference,
+                        fallbackTitle = candidate.fallbackTitle,
+                        allowProbedNoRender = candidate.allowProbedNoRender,
+                    )
+                }
+            }
             if (id in hidden) {
+                if (htmlRenderRows.isNotEmpty()) result.addAll(htmlRenderRows)
                 if (appRow != null) result.add(appRow)
                 return@forEach
             }
@@ -114,6 +130,7 @@ object ThreadFeedPresenter {
                     }
                 }
             }
+            if (htmlRenderRows.isNotEmpty()) result.addAll(htmlRenderRows)
             if (appRow != null) result.add(appRow)
         }
         if (working && !workingInserted) {
@@ -144,7 +161,8 @@ object ThreadFeedPresenter {
             result.add(ThreadFeedRow.Thinking("live-activity-row", label))
         }
         // RN PendingMessageWaitReason.tsx:125-136; the native outbox has queued/sending/failed states.
-        source.outbox.forEach { item ->
+        // Suppress outbox items whose server echo already landed in this snapshot to prevent double photo flashes.
+        suppressEchoedOutboxItems(result, source.outbox).forEach { item ->
             result.add(ThreadFeedRow.PendingMessage(
                 "pending:${item.id}", item, item.errorReason,
                 canRetry = item.errorReason == "Attachment upload failed. Retry to send this message.",

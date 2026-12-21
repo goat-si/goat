@@ -27,18 +27,13 @@ fn sidecar_refused(method: &'static str, code: &str) -> CommandReceipt {
 impl Goat2PhoneAdapter {
     /// Captures a lightweight live pre-capture screen context payload (`foregroundBundle`,
     /// `orientation`, `activeWindow`, pixel dimensions) right before a screenshot capture when
-    /// supported by the active local driver or sidecar (`capabilities.probeForeground`).
+    /// backed by a local driver. Sidecar devices skip the extra pre-observe `probe_foreground`
+    /// UDS round-trip because the sidecar already returns authoritative pre/post capture
+    /// `ScreenContext` inside `observe` (while host fail-closed lock/curtain/mismatch withholding
+    /// remains enforced).
     pub async fn probe_pre_capture_context(&self, device_id: &str) -> Option<Value> {
         if self.use_sidecar_for(device_id).await {
-            if !self.sidecar_capabilities().await.probe_foreground {
-                return None;
-            }
-            let (_probe, detail, _peer) = self
-                .sidecar
-                .probe_foreground_with_identity(device_id)
-                .await
-                .ok()?;
-            return Some(detail);
+            return None;
         }
         self.engine.probe_screen_context(device_id).await
     }
@@ -269,12 +264,16 @@ impl Goat2PhoneAdapter {
             .await
         {
             Ok(r) => {
+                if r.effect != ActionEffect::NotSent {
+                    self.mark_mutated_since_observe(device_id);
+                }
                 if r.effect.is_tainting() {
                     self.mark_adapter_tainted(device_id);
                 }
                 r
             }
             Err(err) => {
+                self.mark_mutated_since_observe(device_id);
                 if matches!(err, PhoneError::Transport(_)) {
                     self.mark_adapter_tainted(device_id);
                 }
@@ -369,6 +368,9 @@ impl Goat2PhoneAdapter {
         {
             Ok(mut r) => {
                 if is_write {
+                    if r.effect != ActionEffect::NotSent {
+                        self.mark_mutated_since_observe(device_id);
+                    }
                     if r.effect.is_tainting() {
                         self.mark_adapter_tainted(device_id);
                     }

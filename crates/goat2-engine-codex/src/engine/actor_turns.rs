@@ -194,8 +194,16 @@ impl Actor {
                         .as_ref()
                         .and_then(|d| d.settings.run_id.clone());
                     let interrupt = std::mem::take(&mut self.interrupt_pending);
+                    let active_settings = self
+                        .dispatch
+                        .as_ref()
+                        .map(|d| ActiveTurnSettings::from_selection(&d.settings.model_selection));
+                    if let Some(active) = active_settings.clone() {
+                        self.last_turn_settings = Some(active);
+                    }
                     self.owned = Some(Owned {
                         model: None,
+                        active_settings,
                         turn_id: taken.clone(),
                         host_turn: taken.clone(),
                         hold: None,

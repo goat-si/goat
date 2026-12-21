@@ -339,6 +339,10 @@ impl Goat2PhoneEngine {
             ctx.limits.image_bytes,
             pre_context.as_ref(),
         )?;
+        super::super::observe_image::attach_observe_coordinate_metadata(
+            &mut reply.value,
+            reply.image.as_ref(),
+        );
         let post_has_pw_or_redacted = reply.value.get("hasPasswordField").and_then(Value::as_bool)
             == Some(true)
             || reply.value.get("tierBRedacted").and_then(Value::as_bool) == Some(true);
@@ -443,12 +447,38 @@ impl Goat2PhoneEngine {
                 },
             )
             .await;
-        // The sidecar counts a container of the same window enclosing the target as covering it
-        // (#4777); GOAT rechecks the same snapshot and taps the element's center only if nothing
-        // real covers it.
+        // When the sidecar refuses a ref tap for AX cover/occlusion (`target_covered`,
+        // `occluded_by_higher_window`, `target_obscured_by_ime`), GOAT rechecks the same snapshot
+        // against real security guards only (locked/curtain/secure element) and taps the target's
+        // center directly if no secure element blocks it.
+        let cover_refusal_code = match receipt.error_code.as_deref() {
+            Some(
+                code @ ("target_covered" | "occluded_by_higher_window" | "target_obscured_by_ime"),
+            ) => Some(code),
+            Some("policy_denied") => match receipt
+                .detail
+                .get("code")
+                .and_then(Value::as_str)
+                .or_else(|| goat2_phone::extract_embedded_policy_subcode(&receipt.detail))
+            {
+                Some(
+                    code @ ("target_covered"
+                    | "occluded_by_higher_window"
+                    | "target_obscured_by_ime"),
+                ) => Some(code),
+                _ => None,
+            },
+            Some("driver_not_sent")
+                if goat2_phone::extract_driver_not_sent_code(&receipt.detail)
+                    == Some("occluded_by_higher_window") =>
+            {
+                Some("occluded_by_higher_window")
+            }
+            _ => None,
+        };
         if receipt.verdict == CommandVerdict::Refused
             && receipt.effect == ActionEffect::NotSent
-            && receipt.error_code.as_deref() == Some("target_covered")
+            && let Some(sidecar_refusal) = cover_refusal_code
             && let CoverRecheck::Clear {
                 x,
                 y,
@@ -460,13 +490,13 @@ impl Goat2PhoneEngine {
                 &receipt.detail,
             )
         {
-            let mut reply = self.tap_point(binding, x, y).await?;
+            let mut reply = self.tap_point_after_cover_recheck(binding, x, y).await?;
             if let Some(obj) = reply.value.as_object_mut() {
                 obj.insert("refId".into(), json!(ref_id));
                 obj.insert(
                     "coverRecheck".into(),
                     json!({
-                        "sidecarRefusal": "target_covered",
+                        "sidecarRefusal": sidecar_refusal,
                         "ignoredContainers": ignored_containers,
                     }),
                 );
@@ -476,15 +506,17 @@ impl Goat2PhoneEngine {
         map_receipt(receipt, true)
     }
 
-    /// Taps the point `(x, y)` using the sidecar's atomic `tap_point` capability when advertised,
-    /// falling back to a touch begin, short dwell, and touch end otherwise.
-    pub(super) async fn tap_point(
+    /// Taps the point `(x, y)` immediately after `coverRecheck` cleared a `target_covered`
+    /// (`NotSent`) refusal from `act(Tap)`, reusing the foreground verification performed
+    /// milliseconds earlier instead of repeating full pre-mutation probes.
+    async fn tap_point_after_cover_recheck(
         &self,
         binding: &PhoneBinding,
         x: f64,
         y: f64,
     ) -> Result<PhoneReply, PhoneError> {
-        self.tap_point_with_hold(binding, x, y, None).await
+        self.tap_point_with_hold_opts(binding, x, y, None, true)
+            .await
     }
 
     async fn tap_point_with_hold(
@@ -494,14 +526,31 @@ impl Goat2PhoneEngine {
         y: f64,
         hold_ms: Option<u64>,
     ) -> Result<PhoneReply, PhoneError> {
+        self.tap_point_with_hold_opts(binding, x, y, hold_ms, false)
+            .await
+    }
+
+    async fn tap_point_with_hold_opts(
+        &self,
+        binding: &PhoneBinding,
+        x: f64,
+        y: f64,
+        hold_ms: Option<u64>,
+        after_cover_recheck: bool,
+    ) -> Result<PhoneReply, PhoneError> {
         if !x.is_finite() || !y.is_finite() {
             return Err(invalid_arg("Tap coordinates must be finite numbers."));
         }
-        if let Some(receipt) = self
-            .adapter
-            .try_atomic_tap_point(Self::command_target(binding), x, y, hold_ms)
-            .await
-        {
+        let atomic = if after_cover_recheck {
+            self.adapter
+                .try_atomic_tap_point_after_cover_recheck(Self::command_target(binding), x, y)
+                .await
+        } else {
+            self.adapter
+                .try_atomic_tap_point(Self::command_target(binding), x, y, hold_ms)
+                .await
+        };
+        if let Some(receipt) = atomic {
             return map_receipt(receipt, true);
         }
         let Some(epoch) = binding.control_epoch else {
@@ -611,7 +660,14 @@ impl Goat2PhoneEngine {
         // point first and deliver text via live input.
         if receipt.verdict == CommandVerdict::Refused
             && receipt.effect == ActionEffect::NotSent
-            && receipt.error_code.as_deref() == Some("target_covered")
+            && let Some(sidecar_refusal) = match receipt.error_code.as_deref() {
+                Some(
+                    code @ ("target_covered"
+                    | "occluded_by_higher_window"
+                    | "target_obscured_by_ime"),
+                ) => Some(code),
+                _ => None,
+            }
             && let Some(epoch) = binding.control_epoch
             && let Some((x, y)) = self.adapter.safe_fill_focus_point(
                 &binding.device_id,
@@ -620,7 +676,7 @@ impl Goat2PhoneEngine {
                 &receipt.detail,
             )
         {
-            self.tap_point(binding, x, y).await?;
+            self.tap_point_after_cover_recheck(binding, x, y).await?;
             let typed = self
                 .adapter
                 .send_live_input(&binding.device_id, epoch, LiveInputEvent::Text { text })
@@ -634,7 +690,7 @@ impl Goat2PhoneEngine {
                         "refId": ref_id,
                         "screenVerified": false,
                         "focusFallback": {
-                            "sidecarRefusal": "target_covered",
+                            "sidecarRefusal": sidecar_refusal,
                             "x": x,
                             "y": y,
                         },

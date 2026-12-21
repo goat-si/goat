@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::hub_failover::HubFailoverState;
 use super::types::{CatalogHostEntry, ConnectionStatus, RouteKind};
 
 /// Detailed per-host connection governor state machine.
@@ -180,6 +181,9 @@ pub enum SupervisorEvent {
         reason: SubscriptionFreezeReason,
     },
     SubscriptionsUnfrozen,
+    HubFailoverChanged {
+        state: HubFailoverState,
+    },
     FullResyncRequired {
         dropped_count: u64,
         latest_revision: u64,

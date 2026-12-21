@@ -16,10 +16,12 @@ export function MobileBoardRescue({
   environmentId,
   members,
   onClose,
+  onBeforeNavigate,
 }: {
   readonly environmentId: EnvironmentId;
   readonly members: ReadonlyArray<BoardMemberRow>;
   readonly onClose: () => void;
+  readonly onBeforeNavigate?: (go: () => void) => void;
 }) {
   const gt = useSafeGT();
   const navigation = useNavigation();
@@ -55,8 +57,13 @@ export function MobileBoardRescue({
                   accessibilityRole="button"
                   className="min-h-11 min-w-11 justify-center"
                   onPress={() => {
-                    onClose();
-                    navigation.dispatch(StackActions.push("Thread", { environmentId, threadId }));
+                    const push = () =>
+                      navigation.dispatch(StackActions.push("Thread", { environmentId, threadId }));
+                    if (onBeforeNavigate) onBeforeNavigate(push);
+                    else {
+                      onClose();
+                      push();
+                    }
                   }}
                 >
                   <Text className="text-foreground">{gt("Open thread")}</Text>

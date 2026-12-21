@@ -45,6 +45,7 @@ data class ThreadListV2Input(
     val pageOneLimit: Int? = null,
     val bots: List<si.goat.mobile.core.models.BotSummary> = emptyList(),
     val botsFoldExpanded: Boolean = false,
+    val launchPages: LaunchPagesIndex = LaunchPagesIndex(),
 )
 
 /**
@@ -113,11 +114,51 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     // bottom-up using `staysFoldedUnderLauncher` so live work never hides under snoozed launchers
     // and unsettled children never falsely promote settled parents into Priority.
     val listedById = LinkedHashMap<String, ThreadSummary>(scoped.size)
-    val listedByRawId = HashMap<String, ThreadSummary>(scoped.size)
+    val listedByEnvAndRawId = HashMap<Pair<String, String>, ThreadSummary>(scoped.size)
+    val listedByRawIdUnique = HashMap<String, ThreadSummary?>(scoped.size)
     for (thread in scoped) {
         listedById[thread.id] = thread
-        val rawId = si.goat.mobile.core.models.HostScopedThreadId.parse(thread.id, thread.environmentId).threadId
-        listedByRawId.putIfAbsent(rawId, thread)
+        val (canonEnv, rawId) = normalizeThreadRefParts(thread.id, thread.environmentId)
+        val effectiveEnv = canonEnv.ifBlank { thread.environmentId.trim() }
+        if (rawId.isNotEmpty()) {
+            if (effectiveEnv.isNotEmpty()) {
+                listedByEnvAndRawId.putIfAbsent(effectiveEnv to rawId, thread)
+            }
+            if (thread.environmentId.isNotBlank() && thread.environmentId.trim() != effectiveEnv) {
+                listedByEnvAndRawId.putIfAbsent(thread.environmentId.trim() to rawId, thread)
+            }
+            listedByRawIdUnique[rawId] = if (rawId in listedByRawIdUnique) null else thread
+        }
+    }
+    // RN `launchFold.ts:151-177`: hidden subagent rows bridge launched children up to the first visible ancestor.
+    val subagentParentByEnvAndRaw = HashMap<Pair<String, String>, Pair<String, String>>()
+    for (thread in input.threads) {
+        val meta = metaMap[thread.id]
+        if (meta?.isSubagent != true) continue
+        val (subEnv, subRaw) = normalizeThreadRefParts(thread.id, thread.environmentId)
+        if (subRaw.isEmpty()) continue
+        val rawOwner = meta.launchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: meta.rawLaunchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: thread.parentThreadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: continue
+        val ownerEnvHint = meta.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: meta.rawLaunchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: thread.parentEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: subEnv
+        val (ownerEnv, ownerRaw) = normalizeThreadRefParts(rawOwner, ownerEnvHint)
+        if (ownerRaw.isNotEmpty()) {
+            subagentParentByEnvAndRaw[subEnv to subRaw] = ownerEnv to ownerRaw
+        }
+    }
+    fun lookupListedByRef(env: String, rawId: String): String? {
+        if (rawId.isEmpty()) return null
+        if (env.isNotEmpty()) {
+            listedByEnvAndRawId[env to rawId]?.let { return it.id }
+            val scopedId = si.goat.mobile.core.models.HostScopedThreadId.format(env, rawId)
+            if (scopedId in listedById) return scopedId
+            return null
+        }
+        return listedByRawIdUnique[rawId]?.id
     }
     fun resolveParentTarget(thread: ThreadSummary): String? {
         if (thread.isPinned) return null
@@ -126,14 +167,24 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         val rawCandidate = meta?.launchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.parentThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: return null
-        if (rawCandidate in listedById) return rawCandidate
         val envHint = meta?.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.parentEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.environmentId
-        val scopedCandidate = si.goat.mobile.core.models.HostScopedThreadId.format(envHint, rawCandidate)
-        if (scopedCandidate in listedById) return scopedCandidate
-        val stripped = si.goat.mobile.core.models.HostScopedThreadId.parse(rawCandidate, envHint).threadId
-        return listedByRawId[stripped]?.id
+        val (candEnv, candRaw) = normalizeThreadRefParts(rawCandidate, envHint)
+        listedById[rawCandidate]?.takeIf { candEnv.isEmpty() || it.environmentId.trim() == candEnv }?.let { return it.id }
+        lookupListedByRef(candEnv, candRaw)?.let { return it }
+        if (subagentParentByEnvAndRaw.isNotEmpty() && candRaw.isNotEmpty()) {
+            var curEnv = candEnv
+            var curRaw = candRaw
+            val visited = HashSet<Pair<String, String>>(4)
+            while (visited.add(curEnv to curRaw)) {
+                val next = subagentParentByEnvAndRaw[curEnv to curRaw] ?: break
+                lookupListedByRef(next.first, next.second)?.let { return it }
+                curEnv = next.first
+                curRaw = next.second
+            }
+        }
+        return if (candEnv.isBlank()) listedByRawIdUnique[candRaw]?.id else null
     }
     val dsuParent = HashMap<String, String>(scoped.size)
     fun findRoot(id: String): String {
@@ -164,6 +215,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         }
     }
     val childrenByParentId = linkedMapOf<String, MutableList<ThreadSummary>>()
+    val unfoldedCountByParentId = hashMapOf<String, Int>()
     val foldedChildIds = hashSetOf<String>()
     val liftByThreadId = mutableMapOf<String, ThreadListV2LaunchLift>()
     val subtreeLiftById = HashMap<String, ThreadListV2LaunchLift?>(scoped.size)
@@ -192,6 +244,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                     launcherSettled = launcherSettled,
                 )
             ) {
+                unfoldedCountByParentId[id] = (unfoldedCountByParentId[id] ?: 0) + 1
                 continue
             }
             foldedChildIds.add(childId)
@@ -301,6 +354,8 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     val entries = ArrayList<ThreadListV2Entry>(scoped.size + 8)
     val visibleThreads = ArrayList<ThreadSummary>(scoped.size)
 
+    val appendedThreadIds = HashSet<String>(scoped.size)
+
     fun appendWithLaunches(
         thread: ThreadSummary,
         variant: ThreadListV2RowVariant,
@@ -310,6 +365,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         canMoveUp: Boolean = false,
         canMoveDown: Boolean = false,
     ) {
+        if (!appendedThreadIds.add(thread.id)) return
         visibleThreads += thread
         entries += buildThreadRowEntry(
             thread = thread,
@@ -324,12 +380,26 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             canMoveUp = canMoveUp,
             canMoveDown = canMoveDown,
         )
-        val children = childrenByParentId[thread.id].orEmpty()
-        val unsent = metaMap[thread.id]?.launchUnsentCount ?: 0
-        val totalCount = maxOf(children.size + unsent, thread.childrenTotal)
-        if (totalCount <= 0) return
         val parentKey = threadScopeKey(thread)
-        val expanded = input.launchGroupsExpanded[parentKey] == true
+        val children = childrenByParentId[thread.id].orEmpty()
+        val pageUnsent = input.launchPages.unsentFor(thread)
+        val unsent = maxOf(metaMap[thread.id]?.launchUnsentCount ?: 0, pageUnsent ?: 0)
+        val hostTotal = input.launchPages.totalFor(thread) ?: thread.childrenTotal.takeIf { it > 0 }
+        val hostCrossMachine = input.launchPages.crossMachineFor(thread)
+        val unfoldedCount = unfoldedCountByParentId[thread.id] ?: 0
+        val sameMachineLoaded = children.count { it.environmentId == thread.environmentId }
+        val resolvedCounts = resolveLauncherChildCounts(
+            loadedCount = children.size,
+            sqliteTotal = children.size,
+            unsent = unsent,
+            hostTotal = hostTotal,
+            hostCrossMachine = hostCrossMachine,
+            unfoldedCount = unfoldedCount,
+            sameMachineLoadedCount = sameMachineLoaded,
+        )
+        val totalCount = resolvedCounts.totalCount
+        if (totalCount <= 0) return
+        val expanded = isLaunchGroupExpandedFor(thread, parentKey, input.launchGroupsExpanded)
         val loadedStates = children.map { child ->
             when (subtreeLiftById[child.id]) {
                 ThreadListV2LaunchLift.APPROVAL, ThreadListV2LaunchLift.INPUT -> ThreadListV2LaunchChildState.ATTENTION
@@ -369,9 +439,10 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             states = states,
             expanded = expanded,
             disabled = !input.shelfPreferencesLoaded,
+            loaded = children.size,
         )
         if (!expanded) return
-        val limit = input.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE
+        val limit = launchGroupLimitFor(thread, parentKey, input.launchGroupLimits)
         val shown = children.take(limit)
         for (child in shown) {
             val childMeta = metaMap[child.id]
@@ -385,7 +456,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                 depth = depth + 1,
             )
         }
-        val remaining = (children.size + unsent - shown.size).coerceAtLeast(0)
+        val remaining = (totalCount - shown.size).coerceAtLeast(0)
         if (remaining > 0) {
             entries += ThreadListV2Entry.LaunchMoreRow(parentKey = parentKey, depth = depth, hidden = remaining)
         }
@@ -527,6 +598,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             canShowLess = canShowLess,
             isSearchScope = false,
         ),
+        unsentDraftCount = scopedDrafts.size,
     )
 }
 
@@ -562,6 +634,11 @@ private fun buildSearchPartition(
         )
     }
 
+    val scopedDraftCount = input.pendingDrafts.count { draft ->
+        (input.selectedMachineId == null || draft.environmentId == input.selectedMachineId) &&
+            (input.selectedProjectKey == null ||
+                normalizeProjectKey(draft.projectKey ?: draft.projectName) == normalizeProjectKey(input.selectedProjectKey))
+    }
     val searchCanMore = input.isSearchFailed || input.isSearchPending || input.searchHasMore
     return ThreadListV2PartitionResult(
         entries = applyTrailingDividers(entries),
@@ -579,6 +656,7 @@ private fun buildSearchPartition(
             canShowLess = false,
             isSearchScope = true,
         ),
+        unsentDraftCount = scopedDraftCount,
     )
 }
 

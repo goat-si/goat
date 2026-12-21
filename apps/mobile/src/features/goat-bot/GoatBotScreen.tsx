@@ -38,6 +38,7 @@ import {
   AccessibilityInfo,
   Alert,
   type GestureResponderEvent,
+  Keyboard,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -243,6 +244,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
   const navigation = useNavigation();
   const selectThread = useCallback(
     (thread: ThreadSelection) => {
+      Keyboard.dismiss();
       const detail = botThreadDetail(thread);
       // Android shows one page at a time; iOS opens the thread over the bot, so Back returns to it.
       if (Platform.OS === "android") return selectDetail(detail);
@@ -256,14 +258,16 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     onOpenProviderSettings: (environmentId, instanceId) => navigation.navigate("SettingsProviderAccounts", { environmentId, instanceId: ProviderInstanceId.make(instanceId) }),
     onOpenBotSettings: () => navigation.dispatch(StackActions.push("SettingsGoatBot")) });
   const onSelectTask = useCallback(
-    (taskId: ChannelTaskId, taskTitle?: string) =>
+    (taskId: ChannelTaskId, taskTitle?: string) => {
+      Keyboard.dismiss();
       navigation.dispatch(
         StackActions.push("GoatBot", {
           taskId,
           ...(member ? { botId: member.botId } : {}),
           ...(taskTitle ? { taskTitle } : {}),
         }),
-      ),
+      );
+    },
     [navigation, member],
   );
   const insets = useSafeAreaInsets();
@@ -361,6 +365,15 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
       navigation.goBack();
     }
   }, [navigation]);
+  const canGoBackIosTask =
+    Platform.OS === "ios" &&
+    taskId !== undefined &&
+    typeof navigation.canGoBack === "function" &&
+    navigation.canGoBack();
+  const onIosTaskBack = useCallback(() => {
+    composerPaneRef.current?.dismiss();
+    navigation.goBack();
+  }, [navigation]);
   // An event line opens the home on its routine or listed task, or a task that left the list on its
   // own screen; a routine that is gone leaves the line plain.
   const events = useGoatBotEventTargets(member);
@@ -373,6 +386,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
       if (landing === null) return undefined;
       if (landing === "task-screen") return () => onSelectTask(ChannelTaskId.make(subject.id));
       return () => {
+        Keyboard.dismiss();
         setHomeFocus((current) => ({ ...landing, seq: (current?.seq ?? 0) + 1 }));
         setHomeOpen(true);
       };
@@ -760,6 +774,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
   const renderApprovals = botApprovalRenderer(ApprovalCards, session, taskId, onSelectThread);
   // Active Work pill: a running task opens its worker thread, else its own screen, else Home.
   const openActiveWork = (item: MobileBotActiveWork) => {
+    composerPaneRef.current?.dismiss();
     const target = mobileActiveWorkTarget(item, session.supportsTaskThreads);
     if (target.kind === "thread") onSelectThread({ environmentId: target.environmentId, id: target.threadId });
     else if (target.kind === "task") onSelectTask(target.taskId, target.title);
@@ -1007,7 +1022,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
               ) : null
             }
             chipTrailing={<BotFindChipButton findKey={findKey} reopenChat={reopenChat} />}
-            onBack={canGoBack ? onAndroidBack : undefined}
+            onBack={canGoBack ? onAndroidBack : canGoBackIosTask ? onIosTaskBack : undefined}
             onNewChat={onNewChat}
             newChatDisabled={newChatDisabled}
             visible={props.visible}

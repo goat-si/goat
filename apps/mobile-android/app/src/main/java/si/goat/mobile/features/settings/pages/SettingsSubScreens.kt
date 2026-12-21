@@ -70,6 +70,7 @@ import si.goat.mobile.features.settings.account.account
 import si.goat.mobile.features.settings.scheduledtasks.canManageTasks
 import si.goat.mobile.features.settings.bot.isCustomAutomationOrProjectRoute
 import si.goat.mobile.features.settings.localizedSettingsText
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Screen
 import si.goat.mobile.features.settings.notifications.rememberSettingsNotificationsCopy
 import si.goat.mobile.features.settings.bot.scheduledTaskTargets
 
@@ -169,7 +170,7 @@ fun SettingsSubScreen(
                 Text(body.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                 TextButton(onClick = { viewModel.load() }) { Text(stringResource(R.string.settings_suite_retry)) }
             }
-            SettingsSubScreenBody.Ready -> if (local == null) SettingsSubScreenContent(route, page, viewModel, state, actions)
+            SettingsSubScreenBody.Ready -> if (local == null) SettingsSubScreenContent(route, page, viewModel, state, actions, environmentId)
         }
         if (local != null && state.loadState !is SettingsSuiteLoadState.Loading) {
             val ui = state.pageUi().copy(notificationsCopy = notificationsCopy, testNotificationSent = local.testSent)
@@ -205,6 +206,7 @@ private fun SettingsSubScreenContent(
     viewModel: SettingsSuiteViewModel,
     state: SettingsSuiteUiState,
     actions: SettingsActions,
+    environmentId: String? = null,
 ) {
     run {
         if (route == SettingsRoute.ACCOUNT_DELETE) {
@@ -212,12 +214,14 @@ private fun SettingsSubScreenContent(
             val seen = remember { state.deletionCompletions }
             LaunchedEffect(state.deletionCompletions) { if (state.deletionCompletions > seen) actions.back() }
             SettingsAccountDeleteForm(viewModel, state)
+        } else if (route == SettingsRoute.MEMORY) {
+            SettingsMemoryV2Screen(viewModel = viewModel, routeEnvironmentId = environmentId)
         } else if (route == SettingsRoute.SCHEDULED_TASKS) {
             ScheduledList(viewModel.scheduledList, state, actions)
         } else if (isCustomAutomationOrProjectRoute(route)) {
             SettingsAutomationOrProjectBody(route, viewModel, state, actions)
         } else {
-            page?.let { SettingsPageContent(it, viewModel, actions) }
+            page?.let { SettingsPageContent(it, viewModel, actions, routeEnvironmentId = environmentId) }
         }
     }
 }

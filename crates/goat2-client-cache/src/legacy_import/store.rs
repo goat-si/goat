@@ -20,8 +20,8 @@ use crate::shell_cards::{
 use crate::sibling_store::{SchemaHook, SiblingStoreLayout};
 use crate::{CacheConfig, LifecycleOutcome, Phase, QuiesceReport, ReadClass, WriteClass};
 
-/// Target `PRAGMA user_version` for `shell-store.sqlite`.
-pub const SHELL_STORE_SCHEMA_VERSION: i64 = 1;
+/// Target `PRAGMA user_version` for `shell-store.sqlite` (v2: narrowed `shell_cards_au` FTS5 trigger).
+pub const SHELL_STORE_SCHEMA_VERSION: i64 = 2;
 
 /// Unified `SchemaHook` initializing `kv_entries`, `shell_cards`, and `shell_cards_fts` atomically.
 #[derive(Clone, Copy, Debug, Default)]
@@ -37,6 +37,16 @@ impl SchemaHook for ShellStoreSchema {
         conn.execute_batch(shell_cards::shell_cards_schema_sql())?;
         conn.execute_batch(fts::fts_schema_sql())?;
         Ok(())
+    }
+
+    fn migrate_schema(&self, conn: &Connection, from_version: i64) -> Result<(), CacheError> {
+        match from_version {
+            1 => {
+                conn.execute_batch(fts::fts_migrate_v1_to_v2_sql())?;
+                Ok(())
+            }
+            other => Err(CacheError::UnsupportedSchema(other)),
+        }
     }
 }
 

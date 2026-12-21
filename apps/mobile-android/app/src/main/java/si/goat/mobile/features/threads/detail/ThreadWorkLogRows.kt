@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedLineCounts
 import si.goat.mobile.features.threads.ThreadFeedSubagent
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
@@ -114,6 +115,9 @@ internal fun ThreadWorkActivityRow(
     copied: Boolean,
     onTap: (() -> Unit)?,
     onLongPress: () -> Unit,
+    inlineDiffState: FileChangeInlineDiffState? = null,
+    onCopyDiff: ((String) -> Unit)? = null,
+    onRetryInlineDiff: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val failed = activity.outcome == si.goat.mobile.features.threads.ThreadFeedActivityOutcome.FAILURE
@@ -154,11 +158,29 @@ internal fun ThreadWorkActivityRow(
             }
         }
         if (expanded && activity.canExpand) {
-            ThreadWorkRowDetails(
-                callText = activity.callText,
-                detail = activity.inlineDiff ?: activity.detail,
-                answer = activity.questionAnswer,
-            )
+            val isInlineDiffRow = activity.kind == ThreadFeedItemKind.FILE_CHANGE &&
+                !failed &&
+                (inlineDiffState != null || !activity.inlineDiff.isNullOrBlank() || activity.patchOmitted)
+            if (isInlineDiffRow) {
+                val resolvedDiffState = inlineDiffState ?: activity.inlineDiff?.takeIf { it.isNotBlank() }?.let { raw ->
+                    FileChangeInlineDiffExtractor.buildLoadedState(
+                        rawPatch = raw,
+                        targetPaths = activity.changedFiles.ifEmpty { listOf(activity.label) },
+                        fallbackDisplayPath = activity.label,
+                    )
+                } ?: FileChangeInlineDiffState.Loading
+                FileChangeInlineDiffCard(
+                    state = resolvedDiffState,
+                    onCopy = onCopyDiff,
+                    onRetry = onRetryInlineDiff,
+                )
+            } else {
+                ThreadWorkRowDetails(
+                    callText = activity.callText,
+                    detail = activity.inlineDiff ?: activity.detail,
+                    answer = activity.questionAnswer,
+                )
+            }
         }
     }
 }

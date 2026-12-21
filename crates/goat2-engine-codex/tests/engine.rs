@@ -9514,6 +9514,9 @@ async fn new_thread_prewarm_is_single_use_and_never_resumes() {
 #[path = "engine/persistence.rs"]
 mod persistence;
 
+#[path = "engine/steer_and_archive.rs"]
+mod steer_and_archive;
+
 #[cfg(unix)]
 #[tokio::test]
 async fn broken_path_shim_falls_back_before_initialize_even_if_version_works() {

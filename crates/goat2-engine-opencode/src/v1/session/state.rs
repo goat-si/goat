@@ -180,6 +180,7 @@ pub(super) struct Turn {
     pub draining: bool,
     pub todos: Option<Vec<Value>>,
     pub overflow: bool,
+    pub usage_limit_reset_at: Option<String>,
 }
 
 impl Turn {
@@ -232,6 +233,7 @@ impl Turn {
             draining: true,
             todos: None,
             overflow: false,
+            usage_limit_reset_at: None,
         }
     }
 

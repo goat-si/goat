@@ -219,27 +219,111 @@ async fn ref_tap_on_header_button_above_keyboard_lands_despite_full_screen_tab_c
 }
 
 #[tokio::test]
-async fn ref_tap_on_button_under_keyboard_stays_target_covered_and_sends_nothing() {
+async fn ref_tap_on_button_overlapping_non_secure_keyboard_lands_while_secure_overlay_stays_refused()
+ {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("cover-kbd.sock");
     let (server, live) = spawn_fake_sidecar(&sock, SAME_WINDOW);
-    let (engine, _adapter) = engine_after_observe(&sock).await;
+    let (engine, adapter) = engine_after_observe(&sock).await;
 
-    let err = engine
+    // Non-secure keyboard overlay no longer blocks taps at host cover recheck.
+    let reply = engine
         .call(ctx(2), PhoneMethod::PhoneTap, json!({ "ref": "@e5" }))
         .await
-        .expect_err("a button under the software keyboard is covered");
+        .expect("non-secure keyboard overlay must not block ref tap");
 
+    assert_eq!(reply.effect, Effect::Started);
+    assert_eq!(reply.value["refId"], "@e5");
+    assert_eq!(reply.value["x"], 200.0);
+    assert_eq!(reply.value["y"], 720.0);
+    let sent = live.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "touch begin + touch end: {sent:?}");
+    assert!(!adapter.is_tainted(DEVICE).await.unwrap());
+    server.abort();
+
+    // A secure/password element covering the target center MUST still fail closed with nothing sent.
+    let sec_sock = dir.path().join("cover-secure.sock");
+    let listener = UnixListener::bind(&sec_sock).unwrap();
+    let sec_live = Arc::new(Mutex::new(Vec::new()));
+    let sec_live_in_task = Arc::clone(&sec_live);
+    let sec_server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .unwrap_or(0)
+                == 0
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let result = match req["method"].as_str().unwrap_or("") {
+                "observe" => receipt(
+                    CommandVerdict::Confirmed,
+                    ActionEffect::Done,
+                    None,
+                    json!({
+                        "method": "phone.observe",
+                        "deviceId": DEVICE,
+                        "snapshotId": SNAPSHOT,
+                        "platform": "ios_simulator",
+                        "orientation": "portrait",
+                        "foregroundBundle": "si.goat.goat2.mobile",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "elements": [
+                            element("@e1", "button", "Submit", [100.0, 200.0, 120.0, 44.0]),
+                            {
+                                "elementRef": { "snapshotId": SNAPSHOT, "refId": "@e2" },
+                                "role": "secure_text_field",
+                                "label": "Password",
+                                "value": null,
+                                "bounds": { "x": 80.0, "y": 190.0, "width": 200.0, "height": 64.0 },
+                                "enabled": true,
+                                "isSecure": true
+                            }
+                        ],
+                    }),
+                ),
+                "act" if req["params"]["command"]["type"] == "tap" => receipt(
+                    CommandVerdict::Refused,
+                    ActionEffect::NotSent,
+                    Some("target_covered"),
+                    json!({ "method": "phone.tap", "reason": SAME_WINDOW }),
+                ),
+                "live_input" => {
+                    sec_live_in_task
+                        .lock()
+                        .unwrap()
+                        .push(req["params"]["event"].clone());
+                    json!({ "effect": "done" })
+                }
+                _ => json!({}),
+            };
+            let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+    let (sec_engine, _sec_adapter) = engine_after_observe(&sec_sock).await;
+    let err = sec_engine
+        .call(ctx(3), PhoneMethod::PhoneTap, json!({ "ref": "@e1" }))
+        .await
+        .expect_err("a secure element covering the target must fail closed");
     assert_eq!(err.effect, Effect::NotSent);
     assert_eq!(
         err.raw_code.as_ref().map(|c| c.as_str()),
         Some("target_covered")
     );
     assert!(
-        live.lock().unwrap().is_empty(),
-        "nothing may reach the phone"
+        sec_live.lock().unwrap().is_empty(),
+        "nothing may reach the phone when a secure element covers the target"
     );
-    server.abort();
+    sec_server.abort();
 }
 
 #[tokio::test]
@@ -267,28 +351,26 @@ async fn ref_tap_against_an_older_snapshot_keeps_the_sidecar_refusal() {
     server.abort();
 }
 
-/// A snapshot carries no window layers, so a refusal for an element of a higher window layer (or
-/// one without a reason) is never rechecked, even on the #4777 screen.
+/// Non-secure higher-layer or unexplained AX cover refusals fall back to a point tap on the
+/// target center instead of blocking normal app usage with an AX geometry heuristic.
 #[tokio::test]
-async fn a_higher_layer_or_unexplained_cover_refusal_is_kept_and_sends_nothing() {
+async fn higher_layer_and_unexplained_non_secure_cover_refusals_fall_back_to_point_tap() {
     for (name, reason) in [("layer", HIGHER_LAYER), ("none", None)] {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join(format!("cover-{name}.sock"));
         let (server, live) = spawn_fake_sidecar(&sock, reason);
         let (engine, _adapter) = engine_after_observe(&sock).await;
 
-        let err = engine
+        let reply = engine
             .call(ctx(2), PhoneMethod::PhoneTap, json!({ "ref": "@e3" }))
             .await
-            .expect_err("GOAT cannot see window layers");
+            .expect("non-secure cover refusal must fall back to point tap");
 
-        assert_eq!(err.effect, Effect::NotSent, "{name}");
-        assert_eq!(
-            err.raw_code.as_ref().map(|c| c.as_str()),
-            Some("target_covered"),
-            "{name}"
-        );
-        assert!(live.lock().unwrap().is_empty(), "{name}");
+        assert_eq!(reply.effect, Effect::Started, "{name}");
+        assert_eq!(reply.value["refId"], "@e3", "{name}");
+        assert_eq!(reply.value["x"], 364.0, "{name}");
+        assert_eq!(reply.value["y"], 84.0, "{name}");
+        assert_eq!(live.lock().unwrap().len(), 2, "{name}");
         server.abort();
     }
 }
@@ -379,5 +461,135 @@ async fn ref_tap_on_ios_system_alert_button_recovers_from_5point_scrollbar_occlu
     let sent = live.lock().unwrap().clone();
     assert_eq!(sent.len(), 2, "touch begin + touch end: {sent:?}");
     assert!(!adapter.is_tainted(DEVICE).await.unwrap());
+    server.abort();
+}
+
+#[tokio::test]
+async fn cover_recheck_tap_point_fallback_skips_redundant_foreground_probes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cover-tap-point-fast.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let bg_observe_calls = Arc::new(AtomicUsize::new(0));
+    let tap_point_calls = Arc::new(AtomicUsize::new(0));
+    let probe_ref = Arc::clone(&probe_calls);
+    let bg_ref = Arc::clone(&bg_observe_calls);
+    let tap_ref = Arc::clone(&tap_point_calls);
+
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .unwrap_or(0)
+                == 0
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let result = match method {
+                "status" => json!({
+                    "capabilities": {
+                        "foregroundBinding": true,
+                        "probeForeground": true,
+                        "tapPoint": true
+                    }
+                }),
+                "probe_foreground" => {
+                    probe_ref.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "foregroundBundle": "si.goat.goat2.native",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "surfaceAttested": true
+                    })
+                }
+                "observe" => {
+                    if req["params"]["background"] == true {
+                        bg_ref.fetch_add(1, Ordering::SeqCst);
+                    }
+                    json!({
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_backdrop_1",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "method": "phone.observe",
+                            "deviceId": DEVICE,
+                            "platform": "physical_ios",
+                            "foregroundBundle": "si.goat.goat2.native",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "surfaceAttested": true,
+                            "elements": [
+                                { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e1" }, "role": "window", "label": "", "bounds": { "x": 0.0, "y": 0.0, "width": 430.0, "height": 932.0 }, "enabled": true, "isSecure": false },
+                                { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e2" }, "role": "button", "label": "닫기", "bounds": { "x": 0.0, "y": 59.0, "width": 430.0, "height": 839.0 }, "enabled": true, "isSecure": false },
+                                { "elementRef": { "snapshotId": "snap_backdrop_1", "refId": "@e3" }, "role": "button", "label": "Continue", "bounds": { "x": 40.0, "y": 200.0, "width": 160.0, "height": 44.0 }, "enabled": true, "isSecure": false }
+                            ]
+                        }
+                    })
+                }
+                "act" => json!({
+                    "verdict": "refused",
+                    "effect": "not_sent",
+                    "snapshotId": null,
+                    "errorCode": "target_covered",
+                    "nothingSent": true,
+                    "detail": { "reason": SAME_WINDOW }
+                }),
+                "tap_point" => {
+                    tap_ref.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": null,
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "method": "phone.tapPoint",
+                            "x": req["params"]["x"],
+                            "y": req["params"]["y"]
+                        }
+                    })
+                }
+                _ => json!({}),
+            };
+            let mut out = json!({ "id": id, "ok": true, "result": result }).to_string();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let (engine, _adapter) = engine_after_observe(&sock).await;
+    let mut tap_ctx = ctx(2);
+    tap_ctx.deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let reply = engine
+        .call(tap_ctx, PhoneMethod::PhoneTap, json!({ "ref": "@e3" }))
+        .await
+        .expect("backdrop-covered ref tap should fall back to atomic tap_point");
+    assert_eq!(reply.effect, Effect::Started);
+    assert_eq!(reply.value["refId"], "@e3");
+    assert_eq!(reply.value["x"], 120.0);
+    assert_eq!(reply.value["y"], 222.0);
+    assert_eq!(tap_point_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        probe_calls.load(Ordering::SeqCst),
+        0,
+        "fresh observe + coverRecheck tap_point fallback must not issue redundant probe_foreground RPCs"
+    );
+    assert_eq!(
+        bg_observe_calls.load(Ordering::SeqCst),
+        0,
+        "coverRecheck tap_point fallback must not repeat full observe_background RPCs"
+    );
     server.abort();
 }

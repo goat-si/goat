@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import { folderBucketsOf, type FolderMember } from "./projectFolderBuckets.ts";
+import { bucketCollapsed, folderBucketsOf, type FolderMember } from "./projectFolderBuckets.ts";
 
 function member(
   id: string,
@@ -182,6 +182,122 @@ describe("folderBucketsOf cross-machine unification", () => {
     ).toEqual([
       { key: "folder:/Users/dev/goat", ids: ["main"] },
       { key: "folder:repo:github.com/goat-si/goat", ids: ["wt-b"] },
+    ]);
+  });
+
+  it("groups local-only and single-remote clones by rootCommitSha while blocking distinct-remote false merges across all permutations", () => {
+    const shaA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const shaB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    // Two local-only checkouts (no remote) sharing rootCommitSha unify across machines.
+    const localOnly = folderBucketsOf([
+      { ...member("local-1", "/Users/dev/scratch-repo", { scope: "" }), rootCommitSha: shaA },
+      {
+        ...member("remote-1", "/home/ubuntu/scratch-repo", { scope: "node-lidge", machineName: "lidge" }),
+        rootCommitSha: shaA,
+      },
+    ]);
+    expect(localOnly).toHaveLength(1);
+    expect(localOnly[0]).toMatchObject({
+      key: `folder:root:${shaA}`,
+      displayName: "scratch-repo",
+      machineName: undefined,
+    });
+
+    // Unkeyed local clone + single confirmed remote clone sharing rootCommitSha unify into the remote repo bucket.
+    const mixedSingle = folderBucketsOf([
+      { ...member("local-unkeyed", "/Users/dev/goat-local", { scope: "" }), rootCommitSha: shaA },
+      {
+        ...member("remote-keyed", "/home/ubuntu/goat", {
+          scope: "node-lidge",
+          machineName: "lidge",
+          repositoryKey: "github.com/goat-si/goat",
+        }),
+        rootCommitSha: shaA,
+      },
+    ]);
+    expect(mixedSingle).toHaveLength(1);
+    expect(mixedSingle[0]).toMatchObject({
+      key: "folder:repo:github.com/goat-si/goat",
+      displayName: "goat",
+    });
+
+    // Two distinct confirmed remote repos sharing the same root commit (template/fork) + an unkeyed clone
+    // + a multi-SHA bridge MUST NEVER merge distinct remote repos and MUST be 100% permutation-invariant.
+    const baseItems: FolderMember[] = [
+      {
+        ...member("app-a", "/Users/dev/app-a", { scope: "", repositoryKey: "github.com/org/app-a" }),
+        rootCommitSha: shaA,
+      },
+      {
+        ...member("app-b", "/Users/dev/app-b", { scope: "", repositoryKey: "github.com/org/app-b" }),
+        rootCommitSha: shaA,
+      },
+      {
+        ...member("unkeyed-1", "/Users/dev/unkeyed-1", { scope: "" }),
+        rootCommitSha: shaA,
+      },
+      {
+        ...member("unkeyed-2", "/home/ubuntu/unkeyed-2", { scope: "node-lidge", machineName: "lidge" }),
+        rootCommitSha: shaA,
+      },
+      {
+        ...member("other-sha", "/Users/dev/other", { scope: "" }),
+        rootCommitSha: shaB,
+      },
+    ];
+    const summarize = (items: FolderMember[]) =>
+      folderBucketsOf(items)
+        .map((b) => ({ key: b.key, ids: b.threads.map((t) => t.id).sort() }))
+        .sort((a, b) => a.key.localeCompare(b.key));
+    const expected = [
+      { key: "folder:repo:github.com/org/app-a", ids: ["app-a"] },
+      { key: "folder:repo:github.com/org/app-b", ids: ["app-b"] },
+      { key: `folder:root:${shaA}`, ids: ["unkeyed-1", "unkeyed-2"] },
+      { key: `folder:root:${shaB}`, ids: ["other-sha"] },
+    ];
+    expect(summarize(baseItems)).toEqual(expected);
+    expect(summarize([...baseItems].reverse())).toEqual(expected);
+    expect(summarize([baseItems[2]!, baseItems[0]!, baseItems[4]!, baseItems[1]!, baseItems[3]!])).toEqual(expected);
+    expect(summarize([baseItems[1]!, baseItems[3]!, baseItems[0]!, baseItems[2]!, baseItems[4]!])).toEqual(expected);
+
+    // Conflicted SHA buckets must NEVER share `folder:root:<sha>` collapse aliases.
+    const conflictedBuckets = folderBucketsOf(baseItems);
+    const collapsedUnkeyed = new Set([`folder:root:${shaA}`]);
+    for (const bucket of conflictedBuckets) {
+      if (bucket.key === `folder:root:${shaA}`) {
+        expect(bucketCollapsed(collapsedUnkeyed, bucket)).toBe(true);
+      } else {
+        expect(bucketCollapsed(collapsedUnkeyed, bucket)).toBe(false);
+      }
+    }
+
+    // Per-card `separate` and `repository_path` overrides are strictly excluded from 2nd-tier Root SHA merges.
+    const overrideExcluded = folderBucketsOf(
+      [
+        {
+          ...member("local-1", "/Users/dev/scratch-a", { scope: "" }),
+          cardFolder: "/Users/dev/scratch-a",
+          physicalPaths: ["/Users/dev/scratch-a"],
+          rootCommitSha: shaA,
+        },
+        {
+          ...member("local-2", "/Users/dev/scratch-b", { scope: "" }),
+          cardFolder: "/Users/dev/scratch-b",
+          physicalPaths: ["/Users/dev/scratch-b"],
+          rootCommitSha: shaA,
+        },
+      ],
+      {
+        grouping: {
+          sidebarProjectGroupingMode: "repository",
+          sidebarProjectGroupingOverrides: { "goat2-local:/Users/dev/scratch-b": "separate" },
+        },
+      },
+    );
+    expect(overrideExcluded.map((b) => b.key).sort()).toEqual([
+      "folder:/Users/dev/scratch-b",
+      `folder:root:${shaA}`,
     ]);
   });
 });

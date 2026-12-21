@@ -232,6 +232,33 @@ internal fun SettingsEnvironmentDetailContent(
                         if (detail.capabilities.storageCleanup) {
                             item { WorktreeCleanupSectionContent(detail, viewModel) }
                         }
+                        val hostControlRoutes = listOf(
+                            SettingsRoute.NEW_THREADS to "New threads",
+                            SettingsRoute.SOURCE_CONTROL to "Source control",
+                            SettingsRoute.AGENT_BEHAVIOR to "Agent behavior & skills",
+                            SettingsRoute.MAINTENANCE to "Maintenance",
+                        ).filter { (route, _) -> actions.canOpen(SettingsTarget.Page(route, detail.environmentId)) }
+                        if (hostControlRoutes.isNotEmpty()) {
+                            item {
+                                DetailSectionCard("Host controls") {
+                                    hostControlRoutes.forEachIndexed { idx, (route, label) ->
+                                        if (idx > 0) HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .clickable(role = Role.Button) { actions.open(SettingsTarget.Page(route, detail.environmentId)) }
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         item { EnvironmentGoatSection(state, detail, viewModel) }
                         item { EnvironmentProvidersSection(state, detail, viewModel, actions) }
                     }

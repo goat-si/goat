@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use super::callback_dispatch::CallbackOrderGate;
 use super::lifecycle::run_active_ws_session;
 use super::manager::{ManagerInner, SlotPhase, SocketSlot};
+use super::terminal_binary::TerminalBinaryNegotiation;
 use super::{PenCloseEvent, PenListenerError, PenPathKind, PenSocketListener, PenTransportConfig};
 
 fn make_active_slot(
@@ -38,6 +39,7 @@ fn make_active_slot(
         cancel_rx,
         outbound: Arc::new(BoundedOutboundQueue::new()),
         negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+        terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
         relay: Mutex::new(None),
         redial_tx,
         redial_rx,

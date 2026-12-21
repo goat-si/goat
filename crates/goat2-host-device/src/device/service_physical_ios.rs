@@ -407,4 +407,42 @@ impl DeviceService {
         guard.state.revision += 1;
         let _ = self.emit_state(&guard.state);
     }
+
+    /// Returns `true` when an existing `"physical-ios-service"` control lease on `device_id` is
+    /// stale/idle (no active human touch or in-flight input, not paused, control allowed) and
+    /// safe for an agent claim to release via CAS.
+    pub async fn can_reclaim_stale_physical_ios_service_lease(&self, device_id: &str) -> bool {
+        let (phys, resolved_id) = {
+            let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.shutting_down || !guard.config.enable_device_support {
+                return false;
+            }
+            let resolved = resolve_device_alias_locked(&guard, LOCAL_DEVICE_HOST_ID, device_id);
+            let matching: Vec<_> = guard
+                .state
+                .devices
+                .iter()
+                .filter(|d| {
+                    d.host_id == LOCAL_DEVICE_HOST_ID
+                        && (d.id.eq_ignore_ascii_case(device_id)
+                            || d.id.eq_ignore_ascii_case(&resolved))
+                })
+                .collect();
+            if matching.is_empty()
+                || matching.iter().any(|d| d.paused == Some(true))
+                || matching
+                    .iter()
+                    .any(|d| d.physical && d.allow_control != Some(true))
+            {
+                return false;
+            }
+            (guard.physical_ios.clone(), resolved)
+        };
+        match phys {
+            Some(phys) => phys.can_reclaim_stale_service_lease(&resolved_id).await,
+            // No active PhysicalIosService in this host process => no in-flight operator touch;
+            // any daemon-side `physical-ios-service` lease is orphaned from a prior process.
+            None => true,
+        }
+    }
 }

@@ -291,7 +291,12 @@ impl CommandEngine {
                     return refused(
                         active_snapshot,
                         "policy_denied",
-                        json!({ "method": method, "refId": el_ref.ref_id }),
+                        json!({
+                            "method": method,
+                            "refId": el_ref.ref_id,
+                            "code": "secure_element_blocked",
+                            "reason": "target is a secure element; use phone.fillSecret() or ask the person to handle it",
+                        }),
                     );
                 }
                 let detail = json!({
@@ -317,7 +322,12 @@ impl CommandEngine {
                     return refused(
                         active_snapshot,
                         "policy_denied",
-                        json!({ "method": method, "refId": el_ref.ref_id }),
+                        json!({
+                            "method": method,
+                            "refId": el_ref.ref_id,
+                            "code": "secure_field_requires_fill_secret",
+                            "reason": "target is a secure field; use phone.fillSecret() instead of phone.type()",
+                        }),
                     );
                 }
                 let detail = json!({
@@ -364,7 +374,11 @@ impl CommandEngine {
                         return refused(
                             active_snapshot,
                             "policy_denied",
-                            json!({ "method": method }),
+                            json!({
+                                "method": method,
+                                "code": "secure_element_blocked",
+                                "reason": "swipe trajectory intersects a secure element; blocked",
+                            }),
                         );
                     }
                 }
@@ -417,7 +431,11 @@ impl CommandEngine {
                     return refused(
                         active_snapshot,
                         "policy_denied",
-                        json!({ "method": method, "code": "secure_element_blocked" }),
+                        json!({
+                            "method": method,
+                            "code": "secure_element_blocked",
+                            "reason": "gesture intersects a secure element or secure screen; blocked",
+                        }),
                     );
                 }
                 let detail = json!({
@@ -464,7 +482,11 @@ impl CommandEngine {
                     return refused(
                         active_snapshot,
                         "policy_denied",
-                        json!({ "method": method, "code": "secure_element_blocked" }),
+                        json!({
+                            "method": method,
+                            "code": "secure_element_blocked",
+                            "reason": "gesture intersects a secure element or secure screen; blocked",
+                        }),
                     );
                 }
                 let detail = json!({

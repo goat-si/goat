@@ -91,8 +91,58 @@ pub struct ProjectedInheritedHistory {
     pub next_cursor_json: Option<String>,
 }
 
+/// Maximum lines requested in a single `ClientFrame::HistoryBackfill` slice (mirrors
+/// `goat2-host-ws` `BACKFILL_MAX_LIMIT`).
+pub const HISTORY_BACKFILL_MAX_LIMIT: u32 = 500;
+
+/// Safe integer ceiling matching JS `Number.MAX_SAFE_INTEGER` and `goat2_contracts::safe_u64`.
+const MAX_SAFE_U64: u64 = (1u64 << 53) - 1;
+
+/// Decoded `ReplayGap` from `HostFrame::ThreadCaughtUp` (`#6886`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedReplayGap {
+    pub from_seq: u64,
+    pub to_seq: u64,
+    pub omitted_count: u64,
+    pub cursor_epoch: String,
+    pub cursor_seq: u64,
+}
+
+impl ProjectedReplayGap {
+    /// Returns `true` iff this gap satisfies the `goat2_contracts::ReplayGap` wire invariants.
+    pub fn is_valid(&self) -> bool {
+        let Some(span) = self
+            .to_seq
+            .checked_sub(self.from_seq)
+            .and_then(|d| d.checked_add(1))
+        else {
+            return false;
+        };
+        self.from_seq >= 1
+            && self.to_seq <= MAX_SAFE_U64
+            && self.omitted_count >= 1
+            && self.omitted_count <= span
+            && self.cursor_seq == self.to_seq
+            && !self.cursor_epoch.trim().is_empty()
+    }
+}
+
+/// Decoded `HostFrame::HistoryBackfill` response (`#6886`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedHistoryBackfill {
+    pub machine: Option<WireMachineRef>,
+    pub req_id: String,
+    pub thread_id: String,
+    pub line_seqs: Vec<u64>,
+    pub line_count: u32,
+    pub has_more: bool,
+    pub next_before_seq: Option<u64>,
+}
+
 /// Projected `HostFrame::ThreadCaughtUp` preserving `folded_turns`, `native_agents`,
-/// `inherited_history`, `card`, and `fold` (`P0-10`, `P0-11`).
+/// `inherited_history`, `replay_gap`, `card`, and `fold` (`P0-10`, `P0-11`, `#6886`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedThreadCaughtUp {
@@ -111,6 +161,26 @@ pub struct ProjectedThreadCaughtUp {
     pub native_agents_truncated: u32,
     pub native_agents_from: Option<u64>,
     pub inherited_history: Option<ProjectedInheritedHistory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_gap: Option<ProjectedReplayGap>,
+}
+
+fn parse_replay_gap(val: &Value) -> Option<ProjectedReplayGap> {
+    let obj = val.as_object()?;
+    let from_seq = obj.get("fromSeq")?.as_u64()?;
+    let to_seq = obj.get("toSeq")?.as_u64()?;
+    let omitted_count = obj.get("omittedCount")?.as_u64()?;
+    let cursor = obj.get("cursor")?.as_object()?;
+    let cursor_epoch = cursor.get("epoch")?.as_str()?.to_owned();
+    let cursor_seq = cursor.get("seq")?.as_u64()?;
+    let gap = ProjectedReplayGap {
+        from_seq,
+        to_seq,
+        omitted_count,
+        cursor_epoch,
+        cursor_seq,
+    };
+    gap.is_valid().then_some(gap)
 }
 
 fn parse_inherited_history(val: &Value) -> Option<ProjectedInheritedHistory> {
@@ -272,6 +342,129 @@ pub fn project_thread_caught_up(
         inherited_history: obj
             .get("inheritedHistory")
             .and_then(parse_inherited_history),
+        replay_gap: obj.get("replayGap").and_then(parse_replay_gap),
+    })
+}
+
+/// Project a `HostFrame::HistoryBackfill` JSON frame (`#6886`).
+pub fn project_history_backfill(
+    json: &str,
+) -> Result<ProjectedHistoryBackfill, FeedProjectionError> {
+    let val: Value =
+        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
+    match obj.get("type").and_then(Value::as_str) {
+        Some("history_backfill") => {}
+        Some(other) => {
+            return Err(FeedProjectionError::InvalidJson(format!(
+                "expected history_backfill frame, got `{other}`"
+            )));
+        }
+        None => {
+            return Err(FeedProjectionError::MissingField("type"));
+        }
+    }
+    let req_id = obj
+        .get("reqId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(FeedProjectionError::MissingField("reqId"))?
+        .to_owned();
+    let thread_id = obj
+        .get("threadId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(FeedProjectionError::MissingField("threadId"))?
+        .to_owned();
+    let lines = obj
+        .get("lines")
+        .and_then(Value::as_array)
+        .ok_or(FeedProjectionError::MissingField("lines"))?;
+    let has_more = obj
+        .get("hasMore")
+        .and_then(Value::as_bool)
+        .ok_or(FeedProjectionError::MissingField("hasMore"))?;
+    let mut line_seqs = Vec::with_capacity(lines.len());
+    for line in lines {
+        if let Some(seq) = line.get("seq").and_then(Value::as_u64) {
+            line_seqs.push(seq);
+        }
+    }
+    let line_count = u32::try_from(lines.len()).unwrap_or(u32::MAX);
+    let next_before_seq = obj.get("nextBeforeSeq").and_then(Value::as_u64);
+
+    Ok(ProjectedHistoryBackfill {
+        machine: parse_machine_ref(obj.get("machine")),
+        req_id,
+        thread_id,
+        line_seqs,
+        line_count,
+        has_more,
+        next_before_seq,
+    })
+}
+
+/// Merges a newly received same-epoch `ReplayGap` with an existing unbackfilled `ReplayGap` so
+/// consecutive over-budget reconnects never orphan an earlier internal gap on linear threads.
+/// Mirrors `packages/goat2-client/src/threadSync.ts:mergeReplayGap`.
+pub fn merge_replay_gap(
+    prev: Option<&ProjectedReplayGap>,
+    next: Option<&ProjectedReplayGap>,
+) -> Option<ProjectedReplayGap> {
+    let valid_prev = prev.filter(|g| g.is_valid());
+    let valid_next = next.filter(|g| g.is_valid());
+    let Some(next) = valid_next else {
+        return valid_prev.cloned();
+    };
+    let Some(prev) = valid_prev else {
+        return Some(next.clone());
+    };
+    if prev.cursor_epoch != next.cursor_epoch {
+        return Some(next.clone());
+    }
+    let from_seq = prev.from_seq.min(next.from_seq);
+    let to_seq = prev.to_seq.max(next.to_seq);
+    let omitted_count = to_seq.saturating_sub(from_seq).saturating_add(1);
+    Some(ProjectedReplayGap {
+        from_seq,
+        to_seq,
+        omitted_count,
+        cursor_epoch: next.cursor_epoch.clone(),
+        cursor_seq: to_seq,
+    })
+}
+
+/// Advances a `ReplayGap` descriptor after applying a bounded `history_backfill` slice.
+/// Returns `None` once the gap is completely filled (`!has_more`, empty slice without
+/// `next_before_seq`, cursor reached `from_seq`, or a non-advancing response).
+/// Mirrors `packages/goat2-client/src/threadSync.ts:advanceReplayGap`.
+pub fn advance_replay_gap(
+    gap: Option<&ProjectedReplayGap>,
+    line_seqs: &[u64],
+    has_more: bool,
+    next_before_seq: Option<u64>,
+) -> Option<ProjectedReplayGap> {
+    let gap = gap.filter(|g| g.is_valid())?;
+    if !has_more {
+        return None;
+    }
+    let upper_exclusive = match next_before_seq {
+        Some(v) => v,
+        None => line_seqs.iter().copied().min()?,
+    };
+    let next_to = upper_exclusive.checked_sub(1)?;
+    if next_to < gap.from_seq || next_to >= gap.to_seq {
+        return None;
+    }
+    let omitted_count = next_to.saturating_sub(gap.from_seq).saturating_add(1);
+    Some(ProjectedReplayGap {
+        from_seq: gap.from_seq,
+        to_seq: next_to,
+        omitted_count,
+        cursor_epoch: gap.cursor_epoch.clone(),
+        cursor_seq: next_to,
     })
 }
 

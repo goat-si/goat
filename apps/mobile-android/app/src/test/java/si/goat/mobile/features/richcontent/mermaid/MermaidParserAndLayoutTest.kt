@@ -161,8 +161,12 @@ class MermaidParserAndLayoutTest {
         assertTrue(overLimit is MermaidParseResult.Error)
         assertTrue((overLimit as MermaidParseResult.Error).formatMessage(resources).contains("limit", ignoreCase = true))
 
-        val unsupportedSubgraph = MermaidParser.parse("flowchart TD\n  subgraph S\n    A --> B\n  end")
-        assertTrue(unsupportedSubgraph is MermaidParseResult.Error)
+        val supportedSubgraph = MermaidParser.parse("flowchart TD\n  subgraph S\n    A --> B\n  end")
+        assertTrue("Expected subgraph to parse cleanly, got $supportedSubgraph", supportedSubgraph is MermaidParseResult.Ready)
+        val sgDiagram = (supportedSubgraph as MermaidParseResult.Ready).diagram
+        assertEquals(1, sgDiagram.subgraphs.size)
+        assertEquals("S", sgDiagram.subgraphs[0].id)
+        assertEquals(listOf("A", "B"), sgDiagram.subgraphs[0].nodeIds)
     }
 
     @Test

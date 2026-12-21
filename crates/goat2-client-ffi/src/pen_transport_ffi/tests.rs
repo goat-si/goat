@@ -17,6 +17,7 @@ use crate::error::redact_error_message;
 use super::callback_dispatch::{CallbackOrderGate, FrameDelivery, deliver_frame_with_gate};
 use super::lifecycle::{finish_socket_once, redial_on_move, wait_watch_true};
 use super::manager::{ManagerInner, SlotPhase, SocketSlot};
+use super::terminal_binary::TerminalBinaryNegotiation;
 use super::*;
 
 #[test]
@@ -126,6 +127,7 @@ fn active_slot(inner: &Arc<ManagerInner>, id: &str) -> (Arc<SocketSlot>, Arc<Clo
         cancel_rx,
         outbound: Arc::new(BoundedOutboundQueue::new()),
         negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+        terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
         relay: Mutex::new(None),
         redial_tx,
         redial_rx,
@@ -555,6 +557,7 @@ fn pre_canceled_watch_wakes_immediately_and_terminal_gate_blocks_post_close_fram
         cancel_rx,
         outbound: Arc::new(BoundedOutboundQueue::new()),
         negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+        terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
         relay: Mutex::new(None),
         redial_tx,
         redial_rx,

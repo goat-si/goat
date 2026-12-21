@@ -1,3 +1,5 @@
+import { NextCharIndex, type LinearScanMeter } from "./linearText.ts";
+
 const FAMILY_PREFIXES = ["Claude ", "GPT-", "GPT ", "Gemini ", "Muse ", "Grok "] as const;
 
 // Words that describe a variant within a family rather than name a model. Off the
@@ -59,9 +61,41 @@ function withoutFamily(name: string, nativeFamilies: ReadonlyArray<string>): str
   return /\s/.test(rest) ? rest : rest.replaceAll("-", " ");
 }
 
+const DOT_LINE_TERMINATORS = "\n\r\u2028\u2029";
+
+/**
+ * text.replace(/\(.*?\)/g, " ") in linear time: each "(" closes at the next ")" unless a line terminator ("."
+ * refuses those) comes first. The next ")" and the next line terminator come from tables built in one backward
+ * pass, so no "(" rescans the text after it.
+ */
+export function replaceParentheticals(text: string, meter?: LinearScanMeter): string {
+  const index = new NextCharIndex(text, meter);
+  const nextBreak = new Int32Array(text.length + 1);
+  nextBreak[text.length] = text.length;
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    if (meter) meter.steps += 1;
+    nextBreak[i] = DOT_LINE_TERMINATORS.includes(text.charAt(i)) ? i : (nextBreak[i + 1] ?? text.length);
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  let open = index.next("(", 0);
+  while (open !== -1) {
+    const close = index.next(")", open + 1);
+    // No ")" after this "(" means none after any later "(" either.
+    if (close === -1) break;
+    if ((nextBreak[open + 1] ?? text.length) > close) {
+      parts.push(text.slice(cursor, open), " ");
+      cursor = close + 1;
+      open = index.next("(", cursor);
+    } else {
+      open = index.next("(", open + 1);
+    }
+  }
+  return cursor === 0 ? text : parts.join("") + text.slice(cursor);
+}
+
 function nonVersionWords(text: string): ReadonlyArray<string> {
-  return text
-    .replace(/\(.*?\)/g, " ")
+  return replaceParentheticals(text)
     .split(/[\s-]+/)
     .filter((word) => word.length > 0 && !VERSION.test(word));
 }

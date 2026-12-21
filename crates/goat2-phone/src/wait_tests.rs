@@ -1316,6 +1316,13 @@ async fn sidecar_observe_transition_retry_allows_proven_transition_and_rejects_l
             "code": "hard_denied_app",
             "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance"
         })),
+        Some("hard_denied_app")
+    );
+    assert_eq!(
+        crate::extract_embedded_policy_subcode(&json!({
+            "code": "custom_unlisted_rule",
+            "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance"
+        })),
         None
     );
     assert_eq!(

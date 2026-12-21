@@ -2,7 +2,7 @@ import "./goatBotNativeModules.testkit";
 import "./mobileBotWorkSafeArea.testkit";
 import type { GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
 import { useState, useSyncExternalStore } from "react";
-import React, { act, type ReactNode } from "react";
+import React, { act, useEffect, useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, vi } from "vite-plus/test";
 import {
@@ -65,15 +65,24 @@ vi.mock("react-native", () => ({
   TextInput: (props: { accessibilityLabel?: string }) => (
     <input aria-label={props.accessibilityLabel} />
   ),
-  Modal: ({
+  Modal: function Modal({
     children,
     visible,
     animationType,
+    onDismiss,
   }: {
     children?: ReactNode;
     visible: boolean;
     animationType?: string;
-  }) => (visible ? <div data-animation={animationType}>{children}</div> : null),
+    onDismiss?: () => void;
+  }) {
+    const shown = useRef(visible);
+    useEffect(() => {
+      if (shown.current && !visible && nativePlatform.OS === "ios") onDismiss?.();
+      shown.current = visible;
+    }, [visible, onDismiss]);
+    return visible ? <div data-animation={animationType}>{children}</div> : null;
+  },
   Alert: { alert: vi.fn() },
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Pressable: ({

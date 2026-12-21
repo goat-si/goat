@@ -42,6 +42,109 @@ fn physical_ios_launch_rejected_error_mappings_and_http_contract() {
     );
 }
 
+#[test]
+fn policy_denied_does_not_collapse_to_blocked_bundle_unless_code_is_blocked_bundle() {
+    use goat2_phone::{ActionEffect, CommandReceipt, CommandVerdict, PhoneError};
+
+    use super::super::PhysicalIosError;
+    use super::super::native_backend_map::{map_phone_error, map_receipt_error};
+    use super::super::native_backend_uds::uds_error;
+
+    // Explicit blocked_bundle / hard_denied_app still map to BlockedBundle.
+    for code in ["blocked_bundle", "hard_denied_app"] {
+        assert_eq!(
+            map_phone_error(PhoneError::PolicyDenied {
+                code: code.to_owned(),
+                reason: "opt-in denylist".to_owned(),
+            }),
+            PhysicalIosError::BlockedBundle,
+            "map_phone_error({code})"
+        );
+        let rec = CommandReceipt {
+            verdict: CommandVerdict::Refused,
+            effect: ActionEffect::NotSent,
+            snapshot_id: None,
+            error_code: Some("policy_denied".to_owned()),
+            nothing_sent: true,
+            detail: serde_json::json!({ "code": code, "reason": "opt-in denylist" }),
+        };
+        assert_eq!(
+            map_receipt_error(&rec),
+            Err(PhysicalIosError::BlockedBundle),
+            "map_receipt_error(policy_denied + {code})"
+        );
+        assert_eq!(
+            uds_error(Some(goat2_phone::UdsError {
+                code: code.to_owned(),
+                message: "opt-in denylist".to_owned(),
+            })),
+            PhysicalIosError::BlockedBundle,
+            "uds_error({code})"
+        );
+    }
+
+    // Generic policy_denied, secure_element_blocked, target_covered, and
+    // secure_field_requires_fill_secret MUST NOT collapse to BlockedBundle!
+    for code in [
+        "policy_denied",
+        "secure_element_blocked",
+        "secure_field_requires_fill_secret",
+        "target_covered",
+        "target_disabled",
+    ] {
+        let mapped_phone = map_phone_error(PhoneError::PolicyDenied {
+            code: code.to_owned(),
+            reason: "exact reason".to_owned(),
+        });
+        assert_ne!(
+            mapped_phone,
+            PhysicalIosError::BlockedBundle,
+            "map_phone_error({code}) must not collapse to BlockedBundle"
+        );
+        if matches!(code, "target_covered" | "target_disabled") {
+            assert!(
+                matches!(&mapped_phone, PhysicalIosError::UpstreamError(msg) if msg.contains(code)),
+                "expected UpstreamError preserving {code}, got {mapped_phone:?}"
+            );
+        } else {
+            assert_eq!(
+                mapped_phone,
+                PhysicalIosError::Forbidden,
+                "expected Forbidden (not BlockedBundle) for {code}"
+            );
+        }
+
+        let rec = CommandReceipt {
+            verdict: CommandVerdict::Refused,
+            effect: ActionEffect::NotSent,
+            snapshot_id: None,
+            error_code: Some("policy_denied".to_owned()),
+            nothing_sent: true,
+            detail: serde_json::json!({ "code": code, "reason": "exact reason" }),
+        };
+        let mapped_rec = map_receipt_error(&rec).expect_err("refused receipt");
+        assert_ne!(
+            mapped_rec,
+            PhysicalIosError::BlockedBundle,
+            "map_receipt_error({code}) must not collapse to BlockedBundle"
+        );
+        assert!(
+            matches!(&mapped_rec, PhysicalIosError::UpstreamError(msg) if msg.contains(code)),
+            "expected UpstreamError preserving {code}, got {mapped_rec:?}"
+        );
+
+        let mapped_uds = uds_error(Some(goat2_phone::UdsError {
+            code: code.to_owned(),
+            message: "exact reason".to_owned(),
+        }));
+        assert_ne!(
+            mapped_uds,
+            PhysicalIosError::BlockedBundle,
+            "uds_error({code}) must not collapse to BlockedBundle"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn native_daemon_shutdown_sends_sigterm_and_captures_32kib_stderr_ring() {

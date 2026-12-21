@@ -22,11 +22,13 @@ export function MobileBoardSheet({
   visible,
   onClose,
   onBack,
+  onDismiss,
   children,
 }: {
   readonly visible: boolean;
   readonly onClose: () => void;
   readonly onBack?: () => void;
+  readonly onDismiss?: () => void;
   readonly children: ReactNode;
 }) {
   const { height, width } = useWindowDimensions();
@@ -41,6 +43,7 @@ export function MobileBoardSheet({
       transparent
       visible={visible}
       animationType="none"
+      onDismiss={onDismiss}
       onRequestClose={onBack ?? onClose}
     >
       <Pressable

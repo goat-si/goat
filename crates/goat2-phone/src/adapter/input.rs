@@ -679,6 +679,9 @@ impl Goat2PhoneAdapter {
         let result = self
             .send_live_input_locked(device_id, control_epoch, event)
             .await;
+        if !matches!(result, Ok(ActionEffect::NotSent)) {
+            self.mark_mutated_since_observe(device_id);
+        }
         if matches!(result, Err(PhoneError::Transport(_))) {
             self.mark_adapter_tainted(device_id);
         }

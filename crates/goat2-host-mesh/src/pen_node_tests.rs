@@ -840,4 +840,22 @@ fn systemd_user_env_fallback_derives_safe_runtime_dir_and_bus_socket() {
     assert!(
         systemd_user_env_fallback(Some(&xdg), Some(&dbus), 1000, |_| true, |_| true).is_empty()
     );
+    // Already-set XDG (with or without trailing `/`) and missing DBUS -> derives POSIX `<xdg>/bus`.
+    for xdg_val in ["/custom/run", "/custom/run/"] {
+        let xdg = OsString::from(xdg_val);
+        let derived = systemd_user_env_fallback(
+            Some(&xdg),
+            None,
+            1000,
+            |_| false,
+            |p| p.as_os_str() == "/custom/run/bus",
+        );
+        assert_eq!(
+            derived,
+            vec![(
+                "DBUS_SESSION_BUS_ADDRESS",
+                OsString::from("unix:path=/custom/run/bus")
+            )]
+        );
+    }
 }

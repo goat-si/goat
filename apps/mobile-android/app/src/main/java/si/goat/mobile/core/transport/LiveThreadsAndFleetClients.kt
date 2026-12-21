@@ -11,6 +11,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.auth.LiveCloudAndNewTaskCalls
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.threads.PendingThreadDraft
@@ -20,6 +21,8 @@ import si.goat.mobile.features.threads.ThreadsIndexPageRequest
 import si.goat.mobile.features.threads.ThreadsIndexPageResult
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ThreadsShellMachineCounts
+import si.goat.mobile.features.threads.list.LaunchPageSnapshot
+import si.goat.mobile.features.threads.list.LaunchPageSourceSnapshot
 
 /**
  * Live implementation of [ThreadsListClient], [FleetHubClient], and [GoatRemoteMachinesSource]
@@ -79,6 +82,45 @@ internal class LiveThreadsAndFleetClients(
         val trimmed = id.trim()
         if (trimmed.isEmpty()) return CoreActionResult.Rejected("Host ID is required.")
         return switchActiveHost(trimmed)
+    }
+
+    override fun currentLaunchPageSources(): List<LaunchPageSourceSnapshot> {
+        val pages = runtime.frames.cardPagesFor(null, null)
+            .filter { !it.parentThreadId.isNullOrBlank() && it.remaining > 0 }
+        if (pages.isEmpty()) return emptyList()
+        val localNodeMap = runtime.frames.localNodeIdToEnvironmentIdSnapshot()
+        val grouped = LinkedHashMap<String, MutableList<LaunchPageSnapshot>>()
+        for (page in pages) {
+            val canonicalNode = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(
+                page.nodeId?.trim()?.takeIf { it.isNotEmpty() },
+                localNodeMap,
+            ) ?: page.nodeId?.trim()?.takeIf { it.isNotEmpty() }
+            val effectiveNode = canonicalNode?.takeIf { it != page.environmentId }
+            grouped.getOrPut(page.environmentId) { mutableListOf() }.add(
+                LaunchPageSnapshot(
+                    parentThreadId = page.parentThreadId,
+                    remaining = page.remaining,
+                    totalCount = page.totalCount,
+                    before = page.before,
+                    nodeId = effectiveNode,
+                ),
+            )
+        }
+        return grouped.entries.map { (envId, launches) ->
+            LaunchPageSourceSnapshot(
+                environmentId = envId,
+                crossMachineLaunchSupported = runtime.frames.hostSupportsCapability(envId, "launch_pages/2"),
+                launches = launches,
+            )
+        }
+    }
+
+    override suspend fun loadLaunchChildrenPage(
+        parentKey: String,
+        limit: Int,
+    ): CoreActionResult {
+        runtime.loadLaunchChildrenPage(parentKey)
+        return CoreActionResult.Accepted
     }
 
     override suspend fun loadThreadsIndexPage(

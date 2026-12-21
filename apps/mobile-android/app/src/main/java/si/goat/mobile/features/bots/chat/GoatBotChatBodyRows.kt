@@ -13,11 +13,15 @@ internal fun GoatBotEntryBody(
     loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
+    onAnswerFreeform: ((String, String) -> Unit)? = null,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
     onRetryMessage: ((String) -> Unit)? = null,
     onEditMessage: ((String) -> Unit)? = null,
     onDiscardMessage: ((String) -> Unit)? = null,
+    onQuoteMessage: ((String) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null,
+    onActionError: ((String) -> Unit)? = null,
 ) {
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
@@ -28,6 +32,10 @@ internal fun GoatBotEntryBody(
             onRetry = onRetryMessage?.let { cb -> { cb(entry.id) } },
             onEdit = onEditMessage?.let { cb -> { cb(entry.id) } },
             onDiscard = onDiscardMessage?.let { cb -> { cb(entry.id) } },
+            canQuote = canAnswer,
+            onQuote = onQuoteMessage,
+            onCopyFeedback = onCopyFeedback,
+            onActionError = onActionError,
         )
         is GoatBotEntry.Bot -> {
             if (entry.text.isNotBlank()) {
@@ -48,6 +56,11 @@ internal fun GoatBotEntryBody(
                     avatarCrop = snap?.avatarCrop,
                     loadAvatarImage = loadAvatarImage,
                     visualScopeId = "goat-bot:${entry.id}",
+                    entryId = entry.id,
+                    canQuote = canAnswer,
+                    onQuote = onQuoteMessage,
+                    onCopyFeedback = onCopyFeedback,
+                    onActionError = onActionError,
                 )
             }
             if (entry.options.isNotEmpty()) {
@@ -55,10 +68,12 @@ internal fun GoatBotEntryBody(
                     entry = entry,
                     canAnswer = canAnswer && entry.id !in state.answeringMessageIds,
                     onAnswer = { index -> onAnswer(entry.id, index) },
+                    onAnswerFreeform = onAnswerFreeform?.let { cb -> { text -> cb(entry.id, text) } },
+                    isSending = entry.id in state.answeringMessageIds,
                 )
             }
         }
-        is GoatBotEntry.WorkLog -> GoatBotWorkLogRow(entry = entry)
+        is GoatBotEntry.WorkLog -> if (state.snapshot?.showsTaskSteps == true) GoatBotWorkLogRow(entry = entry)
         is GoatBotEntry.Approval -> GoatBotApprovalCard(
             entry = entry,
             respondingApprovalId = state.respondingApprovalId,
@@ -77,6 +92,10 @@ internal fun GoatBotEntryBody(
             version = entry.version,
             onClick = onOpenArtifact?.let { open -> { open(entry.artifactId, entry.version) } },
         )
-        is GoatBotEntry.Event -> GoatBotEventRow(entry.text)
+        is GoatBotEntry.Event -> if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) {
+            GoatBotSessionClearedDividerRow(entryId = entry.id)
+        } else {
+            GoatBotEventRow(entry.text)
+        }
     }
 }

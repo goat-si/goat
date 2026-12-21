@@ -112,4 +112,55 @@
     <string name="thread_remote_report_failed">Failed</string>
     <string name="thread_remote_report_fallback">Report</string>
     <string name="thread_remote_report_observed_by_goat">Observed by GOAT</string>
+    <string name="thread_delivery_open_thread">Open thread</string>
+    <string name="thread_board_wake_title">Board update</string>
+    <string name="thread_board_wake_open_board">Open board</string>
+    <string name="thread_pr_watch_pr_ref">PR #%1$d</string>
+    <string name="thread_pr_watch_open_pr_a11y">Open pull request #%1$d</string>
+    <string name="thread_pr_watch_open_link_a11y">Open link</string>
+    <string name="thread_pr_watch_earlier">Earlier</string>
+    <string name="thread_pr_watch_status_merged">Merged</string>
+    <string name="thread_pr_watch_status_closed">Closed</string>
+    <string name="thread_pr_watch_status_stopped">GOAT stopped watching</string>
+    <string name="thread_pr_watch_status_checks_failed">Checks failed</string>
+    <string name="thread_pr_watch_status_conflict">Conflict</string>
+    <string name="thread_pr_watch_status_queue_removed">Left merge queue</string>
+    <string name="thread_pr_watch_status_rebase">Needs rebase</string>
+    <string name="thread_pr_watch_status_approval">Awaiting approval</string>
+    <string name="thread_pr_watch_status_comment">New comments</string>
+    <string name="thread_pr_watch_status_checks_passed">Checks passed</string>
+    <string name="thread_pr_watch_status_no_checks">No checks</string>
+    <string name="thread_pr_watch_status_other">PR update</string>
+    <string name="thread_pr_watch_conflicts_with">Conflicts with %1$s</string>
+    <string name="thread_pr_watch_rebase_onto">Needs a rebase onto %1$s</string>
+    <string name="thread_pr_watch_queue_removed_detail">Removed from the merge queue</string>
+    <string name="thread_pr_watch_no_checks_detail">No checks have reported</string>
+    <plurals name="thread_pr_watch_updates_count">
+        <item quantity="one">%1$d PR update</item>
+        <item quantity="other">%1$d PR updates</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_passed">
+        <item quantity="one">%1$d check passed</item>
+        <item quantity="other">All %1$d checks passed</item>
+    </plurals>
+    <plurals name="thread_pr_watch_required_checks_passed">
+        <item quantity="one">%1$d required check passed</item>
+        <item quantity="other">All %1$d required checks passed</item>
+    </plurals>
+    <plurals name="thread_pr_watch_checks_failed">
+        <item quantity="one">%1$d check failed</item>
+        <item quantity="other">%1$d checks failed</item>
+    </plurals>
+    <plurals name="thread_pr_watch_new_comments">
+        <item quantity="one">%1$d new comment</item>
+        <item quantity="other">%1$d new comments</item>
+    </plurals>
+    <plurals name="thread_pr_watch_approvals">
+        <item quantity="one">%1$d workflow run awaiting approval</item>
+        <item quantity="other">%1$d workflow runs awaiting approval</item>
+    </plurals>
+    <plurals name="thread_pr_watch_no_checks_after">
+        <item quantity="one">No checks have reported after %1$d minute</item>
+        <item quantity="other">No checks have reported after %1$d minutes</item>
+    </plurals>
 </resources>

@@ -3,8 +3,8 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use crate::cache::{CacheReadClass, ConversationCache};
-use crate::cache_shell_ffi::{CacheShellHandle, FfiShellCardCountFilter, FfiShellCardCounts};
+use crate::cache::ConversationCache;
+use crate::cache_shell_ffi::{CacheShellHandle, FfiShellCardCounts};
 use crate::composer_outbox_ffi::ComposerOutboxHandle;
 use crate::core_platform_ffi::{
     DeepLinkRouterHandle, DiagnosticsCollectorHandle, PreferencesStoreHandle,
@@ -18,22 +18,27 @@ use crate::domains_parity_ffi::{
 };
 use crate::engine::ClientCoreEngine;
 use crate::error::redact_error_message;
+use crate::indexes::CardIndexes;
 use crate::markdown_ffi::FfiMarkdownSnapshot;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
 use crate::pen_transport_ffi::{PenOpenOptions, PenTransportManager};
 use crate::rpc_ffi::{
     FfiRpcAttachOutcome, FfiRpcOutboundFrame, FfiRpcRequestSpec, HostRpcClientHandle,
 };
+use crate::shell_store_ffi::{FfiShellCardsPage, FfiShellSummary};
 use crate::supervisor_ffi::{FfiSupervisorCommand, SupervisorHandle};
 use crate::thread_session_ffi::{FfiClientSurface, ThreadSessionHandle};
 use crate::workspace_ffi::WorkspaceHandle;
 
-use super::pen_bridge::{InternalPenSocketBridge, pump_supervisor_commands_internal};
+use super::pen_bridge::{
+    InternalPenSocketBridge, next_managed_socket_policy_token, pump_supervisor_commands_internal,
+};
 use super::pipeline::MegazordInner;
 use super::types::{
-    FfiBoundaryMetrics, FfiNativeChangeBatch, FfiNativeClientConfig, FfiNativeClientError,
-    FfiNativeIngestOutcome, FfiNativeLifecycleReport, FfiNativeQuiesceReport, FfiNativeTrimReport,
-    NativeClientWakeListener,
+    FfiBoundaryMetrics, FfiManagedPassthroughMode, FfiManagedSocketInfo, FfiManagedSocketOptions,
+    FfiNativeChangeBatch, FfiNativeClientConfig, FfiNativeClientError, FfiNativeIngestOutcome,
+    FfiNativeLifecycleReport, FfiNativeQuiesceReport, FfiNativeTrimReport, FfiRootCardsPageQuery,
+    ManagedSocketListener, NativeClientWakeListener,
 };
 
 /// Single unified Megazord UniFFI handle wiring all 10 M1 subsystems inside Rust with zero
@@ -110,6 +115,31 @@ impl NativeClientHandle {
         options: PenOpenOptions,
         now_ms: u64,
     ) -> Result<(), FfiNativeClientError> {
+        let managed_options = FfiManagedSocketOptions {
+            include_schema_binary: self.inner.default_include_schema_binary,
+            passthrough_mode: FfiManagedPassthroughMode::None,
+            auto_reply_ping: true,
+        };
+        self.open_managed_socket_with_options(
+            environment_id,
+            options,
+            managed_options,
+            None,
+            now_ms,
+        )
+    }
+
+    /// Open a managed Pen transport socket with configurable `include_schema_binary` (GSB1 opt-in),
+    /// inline Rust `ping`->`pong` keepalive reply, winning `path` & Noise `refusal_reason`
+    /// reporting, and optional passthrough callback for unhandled host frames.
+    pub fn open_managed_socket_with_options(
+        &self,
+        environment_id: String,
+        options: PenOpenOptions,
+        managed_options: FfiManagedSocketOptions,
+        listener: Option<Arc<dyn ManagedSocketListener>>,
+        now_ms: u64,
+    ) -> Result<(), FfiNativeClientError> {
         self.inner.metrics.inc_ffi_call();
         guard_ffi(|| {
             if environment_id.trim().is_empty() {
@@ -119,19 +149,54 @@ impl NativeClientHandle {
                 });
             }
             let is_speech = crate::pen_transport_ffi::is_speech_route(&options.ws_path);
-            let bridge = Arc::new(InternalPenSocketBridge::new_with_speech(
+            let socket_id_for_policy = options.socket_id.clone();
+            let policy_token = next_managed_socket_policy_token();
+            let policy_inserted = {
+                let mut guard = self.inner.lock_runtime()?;
+                guard.record_managed_socket_policy_if_absent(
+                    socket_id_for_policy.clone(),
+                    policy_token,
+                    managed_options.include_schema_binary,
+                    is_speech,
+                )
+            };
+            let bridge = Arc::new(InternalPenSocketBridge::new_with_options_and_token(
                 Arc::downgrade(&self.inner),
                 environment_id,
                 now_ms,
+                policy_token,
                 is_speech,
+                managed_options,
+                listener,
             ));
-            self.inner.pen.open_socket(options, bridge).map_err(|e| {
-                FfiNativeClientError::SubsystemFailed {
+            if let Err(e) = self.inner.pen.open_socket(options, bridge) {
+                if policy_inserted && let Ok(mut guard) = self.inner.lock_runtime() {
+                    guard.clear_managed_socket_policy_if_token(&socket_id_for_policy, policy_token);
+                }
+                return Err(FfiNativeClientError::SubsystemFailed {
                     subsystem: "pen_transport".into(),
                     reason: redact_error_message(&e.to_string()),
-                }
-            })
+                });
+            }
+            Ok(())
         })
+    }
+
+    /// Send an outbound frame over a managed Pen socket, automatically routing eligible S0 Control
+    /// frames through GSB1 binary framing when `include_schema_binary` is enabled AND the server
+    /// granted `schema_binary`, while falling back cleanly to UTF-8 text otherwise.
+    pub fn send_text(&self, socket_id: String, text: String) -> Result<(), FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.send_managed_text_internal(socket_id, text))
+    }
+
+    /// Read the last recorded open path and close/refusal diagnostics for a managed socket.
+    pub fn managed_socket_info(
+        &self,
+        socket_id: String,
+    ) -> Result<Option<FfiManagedSocketInfo>, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.managed_socket_info_internal(&socket_id))
     }
 
     /// Attach a transport socket directly across Supervisor, HostRpc, and Outbox in one Rust call.
@@ -209,16 +274,12 @@ impl NativeClientHandle {
             if send_via_pen
                 && let Err(e) = self
                     .inner
-                    .pen
-                    .send_text(socket_id, outbound.payload_json.clone())
+                    .send_managed_text_internal(socket_id, outbound.payload_json.clone())
             {
                 if let Some(req_id) = outbound.request_id.clone() {
                     let _ = self.inner.rpc.cancel_request(req_id);
                 }
-                return Err(FfiNativeClientError::SubsystemFailed {
-                    subsystem: "pen_transport".into(),
-                    reason: redact_error_message(&e.to_string()),
-                });
+                return Err(e);
             }
             Ok(outbound)
         })
@@ -325,29 +386,66 @@ impl NativeClientHandle {
         })
     }
 
-    /// Read authoritative global and per-environment shell card counts directly from
-    /// `shell-store.sqlite` (`cards_counts`) so callers share one authoritative shell store.
-    pub fn shell_cards_summary(&self) -> Result<FfiShellCardCounts, FfiNativeClientError> {
+    /// Ergonomic indexed page query over SQLite v3 `shell_cards` (`root_only`, `priority_only`,
+    /// `launcher_key`, `project_key`, `environment_id`, `search`, `limit`, `cursor`).
+    pub fn query_root_cards_page(
+        &self,
+        query: FfiRootCardsPageQuery,
+    ) -> Result<FfiShellCardsPage, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.query_root_cards_page_internal(query))
+    }
+
+    /// Materialized O(1) per-machine, per-launcher, and per-project counts from SQLite v3 `shell_store`.
+    pub fn shell_summary_counts(&self) -> Result<FfiShellSummary, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.shell_summary_counts_internal())
+    }
+
+    /// Explicitly hydrate in-memory `CardIndexes` from SQLite v3 `shell_store`, returning the count
+    /// of hydrated cards (also executed automatically on cold-start `NativeClientHandle::new`).
+    pub fn hydrate_card_indexes(&self) -> Result<u64, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.hydrate_card_indexes_sync_internal())
+    }
+
+    /// Read persisted `card_sync_cursor` for `environment_id` from SQLite (no 512 KiB cap).
+    pub fn get_card_sync_cursor(
+        &self,
+        environment_id: String,
+    ) -> Result<Option<String>, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.get_card_sync_cursor_internal(&environment_id))
+    }
+
+    /// Persist `card_sync_cursor` for `environment_id` in SQLite (no 512 KiB cap) after draining
+    /// any pending v3 `shell_cards` writes so a stored cursor never outruns its persisted cards.
+    pub fn set_card_sync_cursor(
+        &self,
+        environment_id: String,
+        cursor: String,
+    ) -> Result<(), FfiNativeClientError> {
         self.inner.metrics.inc_ffi_call();
         guard_ffi(|| {
-            let _ = self.inner.flush_dirty_shell_cards_sync();
-            let shell_gen = self.inner.shell_cache.generation();
             self.inner
-                .shell_cache
-                .cards_counts(
-                    shell_gen,
-                    CacheReadClass::Required,
-                    FfiShellCardCountFilter {
-                        environment_id: None,
-                        kind: None,
-                        owned_only: false,
-                    },
-                )
-                .map_err(|e| FfiNativeClientError::SubsystemFailed {
-                    subsystem: "shell_cache".into(),
-                    reason: e.to_string(),
-                })
+                .set_card_sync_cursor_internal(&environment_id, cursor)
         })
+    }
+
+    /// Clear any persisted `card_sync_cursor` (single-row or multi-chunk) for `environment_id`.
+    pub fn clear_card_sync_cursor(
+        &self,
+        environment_id: String,
+    ) -> Result<(), FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.clear_card_sync_cursor_internal(&environment_id))
+    }
+
+    /// Read authoritative global and per-environment shell card counts backed by SQLite v3
+    /// `shell_store` (plus sibling bot counts when present).
+    pub fn shell_cards_summary(&self) -> Result<FfiShellCardCounts, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.shell_cards_summary_internal())
     }
 
     // ---- Coordinated dual-SQLite 0xdead10cc lifecycle ----
@@ -437,6 +535,10 @@ impl NativeClientHandle {
 
     pub fn engine(&self) -> Arc<ClientCoreEngine> {
         Arc::clone(&self.inner.engine)
+    }
+
+    pub fn card_indexes(&self) -> Arc<CardIndexes> {
+        Arc::clone(&self.inner.card_indexes)
     }
 
     pub fn workspace(&self) -> Arc<WorkspaceHandle> {

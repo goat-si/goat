@@ -483,6 +483,110 @@ fn dotted_and_empty_provider_names_are_rejected_in_filter_and_thread_options() {
 }
 
 #[test]
+fn external_mcp_filters_case_insensitively_and_sanitizes_env_and_http_headers() {
+    let servers = vec![
+        ResolvedExternalMcpServer {
+            name: "linear".into(),
+            provider_name: "Linear_Goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://mcp.linear.app/sse".into(),
+                headers: [
+                    ("".to_owned(), "blank-ignored".to_owned()),
+                    ("   ".to_owned(), "space-ignored".to_owned()),
+                    ("Authorization".to_owned(), "Bearer first-token".to_owned()),
+                    ("authorization".to_owned(), "Bearer second-token".to_owned()),
+                    ("  X-Custom ".to_owned(), "value-1".to_owned()),
+                    ("x-custom".to_owned(), "value-2".to_owned()),
+                ]
+                .into(),
+            },
+        },
+        // Case-insensitive duplicate of the previous external server.
+        ResolvedExternalMcpServer {
+            name: "linear-dup".into(),
+            provider_name: "linear_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://dup.example/mcp".into(),
+                headers: Default::default(),
+            },
+        },
+        // Collides case-insensitively with user config's `User_Tool`.
+        ResolvedExternalMcpServer {
+            name: "user-tool".into(),
+            provider_name: "user_tool".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://user-tool.example/mcp".into(),
+                headers: Default::default(),
+            },
+        },
+        // Stdio server with blank and padded env names.
+        ResolvedExternalMcpServer {
+            name: "fs".into(),
+            provider_name: "fs_goat".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into(), "@mcp/fs".into()],
+                env: [
+                    ("".to_owned(), "empty-ignored".to_owned()),
+                    (" \t ".to_owned(), "ws-ignored".to_owned()),
+                    ("  API_KEY ".to_owned(), "sk-valid-12345678".to_owned()),
+                ]
+                .into(),
+            },
+        },
+        // Whitespace-only provider name rejected.
+        ResolvedExternalMcpServer {
+            name: "ws".into(),
+            provider_name: "   ".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://ws.example/mcp".into(),
+                headers: Default::default(),
+            },
+        },
+    ];
+
+    let mut user_map = Map::new();
+    user_map.insert(
+        "User_Tool".to_owned(),
+        json!({ "url": "https://owned-by-user.example/mcp" }),
+    );
+    let (kept, skipped) = filter_external_mcp_servers(&servers, Some(Some(&user_map)));
+    let kept_names: Vec<&str> = kept.iter().map(|s| s.provider_name.as_str()).collect();
+    assert_eq!(kept_names, vec!["Linear_Goat", "fs_goat"]);
+    assert_eq!(skipped, vec!["linear_goat", "user_tool", "   "]);
+
+    let opts = ThreadOptions {
+        cwd: "/tmp".into(),
+        thread_id: Some("thr-case-1".into()),
+        external_mcp: kept,
+        ..Default::default()
+    };
+    let config = opts.start_params().config.expect("config present");
+    assert_eq!(
+        config.get("mcp_servers.Linear_Goat"),
+        Some(&json!({
+            "url": "https://mcp.linear.app/sse",
+            "http_headers": {
+                "Authorization": "Bearer first-token",
+                "X-Custom": "value-1"
+            }
+        }))
+    );
+    assert_eq!(
+        config.get("mcp_servers.fs_goat"),
+        Some(&json!({
+            "command": "npx",
+            "args": ["-y", "@mcp/fs"],
+            "env": {
+                "API_KEY": "sk-valid-12345678",
+                "GOAT_THREAD_ID": "thr-case-1",
+                "T3CODE_THREAD_ID": "thr-case-1"
+            }
+        }))
+    );
+}
+
+#[test]
 fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
     let mut spec = SessionSpec::new(
         ThreadId::new("th-skills"),

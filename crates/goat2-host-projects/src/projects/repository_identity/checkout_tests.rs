@@ -340,3 +340,107 @@ async fn bare_repository_resolves_checkout_and_identity_under_explicit_hardening
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn root_commit_sha_resolves_non_shallow_and_bare_repos_and_skips_shallow_or_unborn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let client = Git::default();
+
+    // Unborn repository (no commits yet) -> None.
+    let unborn = tmp.path().join("unborn");
+    std::fs::create_dir(&unborn).unwrap();
+    git(&unborn, &["init", "-q"]);
+    assert_eq!(
+        resolve_root_commit_sha(&client, &unborn).await.unwrap(),
+        None
+    );
+
+    // Normal repository with 2 commits + merged unrelated orphan branch: `--first-parent` keeps primary root.
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    std::fs::write(repo.join("a.txt"), "root").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "root"]);
+    let expected_root = String::from_utf8(
+        goat2_host_testkit::git()
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    std::fs::write(repo.join("b.txt"), "second").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "second"]);
+
+    // Merge an unrelated orphan history; primary first-parent root must stay unchanged.
+    git(&repo, &["checkout", "-q", "--orphan", "other-root"]);
+    git(&repo, &["rm", "-rf", "-q", "."]);
+    std::fs::write(repo.join("orphan.txt"), "other").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "other-root"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(
+        &repo,
+        &[
+            "merge",
+            "-q",
+            "--allow-unrelated-histories",
+            "-m",
+            "merge-other",
+            "other-root",
+        ],
+    );
+
+    assert_eq!(
+        resolve_root_commit_sha(&client, &repo)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(expected_root.as_str())
+    );
+
+    // Bare clone resolves the same root commit SHA under `safe.bareRepository=explicit`.
+    let bare = tmp.path().join("repo.git");
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            repo.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        resolve_root_commit_sha(&client, &bare)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(expected_root.as_str())
+    );
+
+    // Shallow clone (`--depth=1` via file:// URL) MUST return None so grafted commits never act as root identity.
+    let shallow = tmp.path().join("shallow");
+    let file_url = format!("file://{}", repo.display());
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "--depth=1",
+            &file_url,
+            shallow.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        resolve_root_commit_sha(&client, &shallow).await.unwrap(),
+        None
+    );
+}

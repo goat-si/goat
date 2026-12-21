@@ -1154,19 +1154,19 @@ class AndroidTF5AWireAndCoreTest {
         val queueVm = inboxVm.queueViewModel!!
         val item = client.inboxQueue.value.items.single()
 
-        // Approve must invoke biometric and block resolve_request when cancelled
+        // Beta .15 S3-04: routine approval proceeds without forcing BiometricPrompt (RN InboxTabScreen.tsx:530)
         assertTrue(queueVm.approve(item, "accept", grouped = false))
         runCurrent()
-        assertEquals("Biometric prompt MUST be invoked for approval", 1, promptCount)
+        assertEquals("Routine approval must not force BiometricPrompt", 0, promptCount)
         assertTrue(
-            "resolve_request MUST NOT be sent when biometric is cancelled",
-            bridge.sentRpcs.none { it.method == "resolve_request" },
+            "resolve_request accept should proceed for routine approvals",
+            bridge.sentRpcs.any { it.method == "resolve_request" && JSONObject(it.paramsJson).optString("outcome") == "accept" },
         )
 
         // Decline does NOT require biometric
         assertTrue(queueVm.approve(item, "decline", grouped = false))
         runCurrent()
-        assertEquals("Decline must not prompt biometric again", 1, promptCount)
+        assertEquals("Decline must not prompt biometric", 0, promptCount)
         assertTrue(
             "resolve_request decline should proceed without biometric",
             bridge.sentRpcs.any { it.method == "resolve_request" && JSONObject(it.paramsJson).optString("outcome") == "decline" },

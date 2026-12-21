@@ -1,18 +1,69 @@
 //! Ordered FIFO serializer and lazy single-thread worker for `shell-store.sqlite` pipeline
 //! mutations (`apply_shell_persist_actions` and `flush_dirty_shell_cards`).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
+use goat2_client_cache::shell_cards::MAX_SHELL_CARD_BATCH_OPS;
+
+use crate::cache_shell_ffi::types::FfiShellCard;
+
 const MAX_PENDING_SHELL_WRITE_JOBS: usize = 512;
 const MAX_SYNTHETIC_ONLY_TRACKED_CARDS: usize = 4_096;
+const MAX_COALESCED_UPSERT_CARDS: usize = MAX_SHELL_CARD_BATCH_OPS;
 
 type ShellWriteJob = Box<dyn FnOnce() + Send + 'static>;
+type UpsertCardsExecutor = Box<dyn FnOnce(Vec<FfiShellCard>) + Send + 'static>;
+/// Two-level index (`environment_id -> (thread_id -> slot)`) for zero-allocation key lookup while
+/// coalescing queued `UpsertCards` batches.
+type CoalescedCardIndex = HashMap<String, HashMap<String, usize>>;
+
+enum ShellWriteItem {
+    /// Opaque FIFO barrier job (`SyncEnvironmentCards`, `DeleteCard`, `CardsReset`, `PutKv`,
+    /// or arbitrary serialized work). Coalesced `UpsertCards` batches never cross a barrier.
+    Barrier(ShellWriteJob),
+    /// Consecutive card upsert batch coalesced by `(environment_id, thread_id)` keeping newest,
+    /// executed in one SQLite batch/transaction.
+    UpsertCards {
+        cards: Vec<FfiShellCard>,
+        index: CoalescedCardIndex,
+        executor: UpsertCardsExecutor,
+    },
+}
+
+fn dedup_cards(incoming: Vec<FfiShellCard>) -> (Vec<FfiShellCard>, CoalescedCardIndex) {
+    let mut cards = Vec::with_capacity(incoming.len());
+    let mut index: CoalescedCardIndex = HashMap::new();
+    for card in incoming {
+        if let Some(&slot) = index
+            .get(card.environment_id.as_str())
+            .and_then(|env_map| env_map.get(card.thread_id.as_str()))
+        {
+            cards[slot] = card;
+        } else {
+            let slot = cards.len();
+            let env_id = card.environment_id.clone();
+            let thread_id = card.thread_id.clone();
+            cards.push(card);
+            index.entry(env_id).or_default().insert(thread_id, slot);
+        }
+    }
+    (cards, index)
+}
+
+fn run_write_item(item: ShellWriteItem) {
+    match item {
+        ShellWriteItem::Barrier(job) => job(),
+        ShellWriteItem::UpsertCards {
+            cards, executor, ..
+        } => executor(cards),
+    }
+}
 
 struct ShellWriteQueueState {
-    jobs: VecDeque<(u64, ShellWriteJob)>,
+    jobs: VecDeque<(u64, ShellWriteItem)>,
     enqueued_seq: u64,
     completed_seq: u64,
     in_flight: bool,
@@ -76,8 +127,12 @@ impl ShellWriteQueue {
         false
     }
 
-    /// Enqueue a shell-store write job non-blockingly for execution on the dedicated FIFO worker.
+    /// Enqueue a FIFO barrier write job (`SyncEnvironmentCards`, `DeleteCard`, `CardsReset`,
+    /// `PutKv`, or arbitrary serialized work) non-blockingly for execution on the dedicated worker.
+    /// Queued `UpsertCards` batches never coalesce across a barrier.
     pub(crate) fn enqueue(&self, job: impl FnOnce() + Send + 'static) {
+        let mut evicted: Option<(u64, ShellWriteItem)> = None;
+        let mut rejected_job: Option<ShellWriteJob> = None;
         {
             let mut q = self
                 .shared
@@ -85,20 +140,144 @@ impl ShellWriteQueue {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if q.shutdown {
-                return;
+                rejected_job = Some(Box::new(job));
+            } else {
+                if q.jobs.len() >= MAX_PENDING_SHELL_WRITE_JOBS {
+                    evicted = q.jobs.pop_front();
+                }
+                q.enqueued_seq = q.enqueued_seq.saturating_add(1);
+                let seq = q.enqueued_seq;
+                q.jobs
+                    .push_back((seq, ShellWriteItem::Barrier(Box::new(job))));
+                self.shared.work_cv.notify_one();
             }
-            if q.jobs.len() >= MAX_PENDING_SHELL_WRITE_JOBS {
-                let _ = q.jobs.pop_front();
-            }
-            q.enqueued_seq = q.enqueued_seq.saturating_add(1);
-            let seq = q.enqueued_seq;
-            q.jobs.push_back((seq, Box::new(job)));
-            self.shared.work_cv.notify_one();
+        }
+        drop(evicted);
+        if rejected_job.is_some() {
+            drop(rejected_job);
+            return;
         }
         if !self.ensure_started() {
             // Fallback if OS thread creation fails so the enqueued job is never orphaned.
             self.run_serialized_sync(|| ());
         }
+    }
+
+    /// Enqueue a batch of `UpsertCards` mutations non-blockingly. Consecutive queued `UpsertCards`
+    /// batches coalesce into a single deduplicated batch (keyed by `(environment_id, thread_id)`,
+    /// keeping the newest card) before executing in one transaction, while strictly preserving FIFO
+    /// barriers (`enqueue` for `SyncEnvironmentCards`, `DeleteCard`, `CardsReset`, `PutKv`, and
+    /// `run_serialized_sync` flush barriers).
+    #[allow(
+        dead_code,
+        reason = "wired by Wave 17-R sibling lane R-17B in native_client_ffi/ingest and tested directly"
+    )]
+    pub(crate) fn enqueue_upsert_cards(
+        &self,
+        cards: Vec<FfiShellCard>,
+        executor: impl FnOnce(Vec<FfiShellCard>) + Send + 'static,
+    ) {
+        if cards.is_empty() {
+            return;
+        }
+        let (deduped_cards, deduped_index) = dedup_cards(cards);
+        let mut evicted: Option<(u64, ShellWriteItem)> = None;
+        let mut replaced_executor: Option<UpsertCardsExecutor> = None;
+        let mut rejected_after_shutdown = false;
+        {
+            let mut q = self
+                .shared
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if q.shutdown {
+                rejected_after_shutdown = true;
+            } else {
+                q.enqueued_seq = q.enqueued_seq.saturating_add(1);
+                let seq = q.enqueued_seq;
+                let can_coalesce = matches!(
+                    q.jobs.back(),
+                    Some((_, ShellWriteItem::UpsertCards { cards: tail_cards, index: tail_index, .. }))
+                    if {
+                        let new_keys = deduped_cards
+                            .iter()
+                            .filter(|c| {
+                                !tail_index
+                                    .get(c.environment_id.as_str())
+                                    .is_some_and(|m| m.contains_key(c.thread_id.as_str()))
+                            })
+                            .count();
+                        tail_cards.len().saturating_add(new_keys) <= MAX_COALESCED_UPSERT_CARDS
+                    }
+                );
+                if can_coalesce
+                    && let Some((
+                        tail_seq,
+                        ShellWriteItem::UpsertCards {
+                            cards: tail_cards,
+                            index: tail_index,
+                            executor: tail_executor,
+                        },
+                    )) = q.jobs.back_mut()
+                {
+                    for card in deduped_cards {
+                        if let Some(&slot) = tail_index
+                            .get(card.environment_id.as_str())
+                            .and_then(|env_map| env_map.get(card.thread_id.as_str()))
+                        {
+                            tail_cards[slot] = card;
+                        } else {
+                            let slot = tail_cards.len();
+                            let env_id = card.environment_id.clone();
+                            let thread_id = card.thread_id.clone();
+                            tail_cards.push(card);
+                            tail_index
+                                .entry(env_id)
+                                .or_default()
+                                .insert(thread_id, slot);
+                        }
+                    }
+                    *tail_seq = seq;
+                    replaced_executor = Some(std::mem::replace(tail_executor, Box::new(executor)));
+                } else {
+                    if q.jobs.len() >= MAX_PENDING_SHELL_WRITE_JOBS {
+                        evicted = q.jobs.pop_front();
+                    }
+                    q.jobs.push_back((
+                        seq,
+                        ShellWriteItem::UpsertCards {
+                            cards: deduped_cards,
+                            index: deduped_index,
+                            executor: Box::new(executor),
+                        },
+                    ));
+                }
+                self.shared.work_cv.notify_one();
+            }
+        }
+        drop(evicted);
+        drop(replaced_executor);
+        if rejected_after_shutdown {
+            return;
+        }
+        if !self.ensure_started() {
+            // Fallback if OS thread creation fails so the enqueued batch is never orphaned.
+            self.run_serialized_sync(|| ());
+        }
+    }
+
+    /// Convenience single-card coalescing enqueue (`UpsertCard`), delegating to
+    /// [`Self::enqueue_upsert_cards`].
+    #[allow(
+        dead_code,
+        reason = "wired by Wave 17-R sibling lane R-17B in native_client_ffi/ingest and tested directly"
+    )]
+    pub(crate) fn enqueue_upsert_card(
+        &self,
+        card: FfiShellCard,
+        executor: impl FnOnce(Vec<FfiShellCard>) + Send + 'static,
+    ) {
+        self.enqueue_upsert_cards(vec![card], executor);
     }
 
     /// Drain all earlier queued FIFO jobs and run `job` synchronously under the single serializer
@@ -126,7 +305,7 @@ impl ShellWriteQueue {
                 entry
             };
             let (seq, next) = pending;
-            let _ = catch_unwind(AssertUnwindSafe(next));
+            let _ = catch_unwind(AssertUnwindSafe(|| run_write_item(next)));
             let mut q = self
                 .shared
                 .queue
@@ -185,16 +364,20 @@ impl ShellWriteQueue {
 
     /// Discard queued optional jobs immediately without blocking.
     pub(crate) fn clear_queued(&self) {
-        let mut q = self
-            .shared
-            .queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        q.jobs.clear();
-        if !q.in_flight {
-            q.completed_seq = q.enqueued_seq;
-            self.shared.idle_cv.notify_all();
-        }
+        let dropped = {
+            let mut q = self
+                .shared
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let dropped = std::mem::take(&mut q.jobs);
+            if !q.in_flight {
+                q.completed_seq = q.enqueued_seq;
+                self.shared.idle_cv.notify_all();
+            }
+            dropped
+        };
+        drop(dropped);
     }
 
     /// Wake any thread blocked in [`Self::wait_drained_until_while`] after a lifecycle transition.
@@ -272,15 +455,19 @@ impl ShellWriteQueue {
 
     /// Mark the queue shut down and drop all pending queued jobs without blocking or joining.
     pub(crate) fn begin_shutdown(&self) {
-        let mut q = self
-            .shared
-            .queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        q.shutdown = true;
-        q.jobs.clear();
-        self.shared.work_cv.notify_all();
-        self.shared.idle_cv.notify_all();
+        let dropped = {
+            let mut q = self
+                .shared
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            q.shutdown = true;
+            let dropped = std::mem::take(&mut q.jobs);
+            self.shared.work_cv.notify_all();
+            self.shared.idle_cv.notify_all();
+            dropped
+        };
+        drop(dropped);
     }
 
     /// Join the worker thread if it has already been signalled to shut down and is idle.
@@ -345,7 +532,7 @@ fn shell_write_worker_loop(shared: Arc<ShellWriteQueueShared>) {
             (seq, job)
         };
 
-        let _ = catch_unwind(AssertUnwindSafe(next_job));
+        let _ = catch_unwind(AssertUnwindSafe(|| run_write_item(next_job)));
 
         let mut q = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         q.in_flight = false;

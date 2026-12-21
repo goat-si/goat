@@ -623,6 +623,22 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         Ok(infos)
     }
 
+    async fn can_reclaim_stale_service_lease(&self, udid: &str) -> bool {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return false;
+        }
+        let dev_id = self.resolve_device_id(udid).await;
+        let Some(lock) = self.adapter.lock_state(&dev_id).await else {
+            return false;
+        };
+        service_lease::can_reclaim_stale_service_lease(
+            &self.fences,
+            &dev_id,
+            &lock,
+            std::time::Instant::now(),
+        )
+    }
+
     async fn check_open_readiness(&self, udid: &str) -> Result<(), PhysicalIosError> {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;

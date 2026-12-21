@@ -32,6 +32,14 @@ pub(crate) struct CachedObservationGuard {
     /// True only when this observation passed host multi-surface leak screening
     /// (`detect_sensitive_surface_leak`) with no sensitive secondary surfaces present.
     pub surface_screened: bool,
+    /// Monotonic timestamp when this interactive observation was confirmed.
+    pub observed_at: Option<std::time::Instant>,
+    /// True once any mutating action has been dispatched (not refused unsent) since this
+    /// observation was confirmed.
+    pub mutated_since_observe: bool,
+    /// Monotonic timestamp of the most recent confirmed live foreground verification
+    /// (`observe`, `probe_foreground`, or `observe_background`) on this device.
+    pub foreground_verified_at: Option<std::time::Instant>,
 }
 
 /// Returns `true` when the closed line segment `(x0, y0) -> (x1, y1)` intersects `b`
@@ -112,6 +120,9 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         os_version,
         cover_elements: parse_cover_elements(&receipt.detail).map(Arc::new),
         surface_screened: false,
+        observed_at: None,
+        mutated_since_observe: false,
+        foreground_verified_at: None,
     }
 }
 

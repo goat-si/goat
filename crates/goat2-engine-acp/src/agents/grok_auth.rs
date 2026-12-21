@@ -297,6 +297,53 @@ pub fn auth_method_id(has_key: bool) -> &'static str {
     }
 }
 
+/// True when a `session/prompt` JSON-RPC error indicates Grok authentication or credential
+/// failure requiring sign-in / API key configuration.
+pub fn is_prompt_auth_error(error: &crate::flavor::PromptError) -> bool {
+    if error.code == -32000 || error.code == 401 {
+        return true;
+    }
+    let mut parts = vec![error.message.clone()];
+    if let Some(data) = error.data.as_ref() {
+        let mut budget = 64usize;
+        crate::usage_limit::collect_json_strings(data, 0, &mut budget, &mut parts);
+    }
+    let lower = parts.join(" ").to_ascii_lowercase();
+    const AUTH_MARKERS: &[&str] = &[
+        "auth_required",
+        "authentication required",
+        "authentication failed",
+        "authentication error",
+        "unauthenticated",
+        "unauthorized",
+        "invalid api key",
+        "invalid_api_key",
+        "api key is invalid",
+        "api key expired",
+        "missing api key",
+        "not authenticated",
+        "not logged in",
+        "not signed in",
+        "login required",
+        "sign in required",
+        "token expired",
+        "expired token",
+        "invalid token",
+        "session expired",
+        "http 401",
+        "http/1.1 401",
+        "http/2 401",
+        "status 401",
+        "status: 401",
+        "status=401",
+        "code 401",
+        "code: 401",
+        "error 401",
+        "401 unauthorized",
+    ];
+    AUTH_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

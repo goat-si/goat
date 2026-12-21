@@ -195,6 +195,23 @@ impl PhoneEngine for Goat2PhoneEngine {
         self.sync_device_control_disabled(device_id).await;
     }
 
+    async fn release_thread_control(&self, device_id: &str, thread_id: &str) {
+        let owner = format!("screen-cell:{thread_id}");
+        let Some(lock) = self.adapter.lock_state(device_id).await else {
+            return;
+        };
+        if lock.allow_control
+            && !lock.paused
+            && lock.owner.as_deref() == Some(owner.as_str())
+            && lock.control_epoch > 0
+        {
+            let _ = self
+                .adapter
+                .release_control(device_id, Some(&owner), Some(lock.control_epoch))
+                .await;
+        }
+    }
+
     async fn clear_ephemeral_pause(&self, device_id: &str) {
         self.sync_clear_ephemeral_pause(device_id).await;
     }

@@ -114,38 +114,44 @@ fn shell_frames_persist_atomically_per_env_and_feed_shell_cards_summary() {
     }
 
     // Drain async shell_write_queue synchronously via authoritative shell_cards_summary()!
-    // env-2: 2 thread cards (unread=2); env-1: 3 thread cards (unread=1) + 1 bot card (unread=1) => total 6, unread 4.
+    // env-2: 2 thread cards (1 needs_you); env-1: 3 thread cards (1 needs_you) + 1 bot card (unread=1) => total 6, unread 3.
     let summary = handle.shell_cards_summary().expect("shell_cards_summary");
     assert_eq!(summary.total, 6);
-    assert_eq!(summary.unread_total, 4);
+    assert_eq!(summary.unread_total, 3);
     assert_eq!(summary.by_environment.len(), 2);
 
-    // Verify t-stale was pruned by env-1's second `cards` snapshot, while env-2 is untouched!
+    // Verify t-stale was pruned by env-1's second `cards` snapshot, while env-2 is untouched in v3 `conversation_cache`!
+    let conv_gen = handle.conversation_cache().generation();
     let shell_gen = handle.shell_cache().generation();
     assert!(
         handle
-            .shell_cache()
-            .cards_get(
-                shell_gen,
+            .conversation_cache()
+            .get_shell_cards(
+                conv_gen,
                 CacheReadClass::Required,
-                "env-1".into(),
-                "t-stale".into()
+                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                    machine_id: "env-1".into(),
+                    thread_id: "t-stale".into(),
+                }],
             )
-            .expect("cards_get")
-            .is_none(),
+            .expect("get_shell_cards")
+            .is_empty(),
         "stale env-1 card must be pruned by atomic env sync"
     );
-    assert!(
+    assert_eq!(
         handle
-            .shell_cache()
-            .cards_get(
-                shell_gen,
+            .conversation_cache()
+            .get_shell_cards(
+                conv_gen,
                 CacheReadClass::Required,
-                "env-2".into(),
-                "off-1".into()
+                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                    machine_id: "env-2".into(),
+                    thread_id: "off-1".into(),
+                }],
             )
-            .expect("cards_get")
-            .is_some(),
+            .expect("get_shell_cards")
+            .len(),
+        1,
         "offline env-2 cards must NEVER be wiped by env-1 sync"
     );
 
@@ -581,22 +587,27 @@ fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
         )
         .expect("run.finished");
 
-    let shell_gen = handle.shell_cache().generation();
+    let _ = handle.shell_cards_summary().expect("drain shell queue");
+    let conv_gen = handle.conversation_cache().generation();
     let after_live = handle
-        .shell_cache()
-        .cards_get(
-            shell_gen,
+        .conversation_cache()
+        .get_shell_cards(
+            conv_gen,
             CacheReadClass::Required,
-            "env-1".into(),
-            "thr-auth".into(),
+            vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                machine_id: "env-1".into(),
+                thread_id: "thr-auth".into(),
+            }],
         )
-        .expect("cards_get")
+        .expect("get_shell_cards")
+        .into_iter()
+        .next()
         .expect("card present");
     assert_eq!(after_live.project_id, "proj-real");
-    assert_eq!(after_live.unread_count, 0);
     assert_eq!(after_live.status, "idle");
-    assert!(after_live.json_blob.contains("pinnedAt"));
-    assert!(after_live.json_blob.contains("/repo/real"));
+    let after_live_json = String::from_utf8(after_live.payload).expect("utf8 payload");
+    assert!(after_live_json.contains("pinnedAt"));
+    assert!(after_live_json.contains("/repo/real"));
 
     // 3. thread_caught_up with full card MUST NOT overwrite it with a synthetic stub in Step 6b!
     handle
@@ -625,18 +636,22 @@ fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
         .expect("thread_caught_up");
     let _ = handle.shell_cards_summary().expect("drain shell queue");
     let after_caught = handle
-        .shell_cache()
-        .cards_get(
-            shell_gen,
+        .conversation_cache()
+        .get_shell_cards(
+            conv_gen,
             CacheReadClass::Required,
-            "env-1".into(),
-            "thr-auth".into(),
+            vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                machine_id: "env-1".into(),
+                thread_id: "thr-auth".into(),
+            }],
         )
-        .expect("cards_get")
+        .expect("get_shell_cards")
+        .into_iter()
+        .next()
         .expect("card present");
     assert_eq!(after_caught.project_id, "proj-caught");
-    assert_eq!(after_caught.unread_count, 0);
-    assert!(after_caught.json_blob.contains("/repo/caught"));
+    let after_caught_json = String::from_utf8(after_caught.payload).expect("utf8 payload");
+    assert!(after_caught_json.contains("/repo/caught"));
 }
 
 #[test]
@@ -716,31 +731,36 @@ fn p1_3_tokio_offload_serializes_dirty_flushes_and_cards_reset_without_resurrect
             summary.total, 1,
             "FIFO shell write queue must drop thr-del-{iter} and keep thr-after-{iter}"
         );
-        let shell_gen = handle.shell_cache().generation();
+        let conv_gen = handle.conversation_cache().generation();
         assert!(
             handle
-                .shell_cache()
-                .cards_get(
-                    shell_gen,
+                .conversation_cache()
+                .get_shell_cards(
+                    conv_gen,
                     CacheReadClass::Required,
-                    "env-1".into(),
-                    format!("thr-del-{iter}"),
+                    vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                        machine_id: "env-1".into(),
+                        thread_id: format!("thr-del-{iter}"),
+                    }],
                 )
-                .expect("cards_get del")
-                .is_none(),
+                .expect("get_shell_cards del")
+                .is_empty(),
             "deleted card must never resurrect"
         );
-        assert!(
+        assert_eq!(
             handle
-                .shell_cache()
-                .cards_get(
-                    shell_gen,
+                .conversation_cache()
+                .get_shell_cards(
+                    conv_gen,
                     CacheReadClass::Required,
-                    "env-1".into(),
-                    format!("thr-after-{iter}"),
+                    vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                        machine_id: "env-1".into(),
+                        thread_id: format!("thr-after-{iter}"),
+                    }],
                 )
-                .expect("cards_get after")
-                .is_some(),
+                .expect("get_shell_cards after")
+                .len(),
+            1,
             "post-reset card must survive queued cards_reset"
         );
     }

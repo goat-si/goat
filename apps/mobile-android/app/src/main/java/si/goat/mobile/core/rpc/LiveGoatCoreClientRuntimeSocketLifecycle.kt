@@ -16,6 +16,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PersistedPairedHost
+import java.util.WeakHashMap
 
 /**
  * Cohesive Pen socket open, attachment, terminal-close cleanup, revocation / `4430` over-cap /
@@ -27,6 +28,9 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     private const val WS_CLOSE_OVER_CAP: Int = LiveGoatCoreClientReconnect.WS_CLOSE_OVER_CAP
     private const val KEEPALIVE_TIMEOUT_REASON: String = "keepalive_timeout"
     private const val KEEPALIVE_SEND_FAILED_REASON: String = "keepalive_send_failed"
+
+    private val remoteCardsOwnerLock = Any()
+    private val remoteCardsOwnerByRuntime = WeakHashMap<LiveGoatCoreClientRuntime, String>()
 
     private val INITIAL_HOST_TOPICS: List<Pair<String, String>> = listOf(
         "ws:projects" to LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS,
@@ -246,6 +250,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         val pending = rt.pendingSockets.remove(envId)
         rt.activeTransportPathByEnv.remove(envId)
         if (active != null) {
+            clearRemoteCardsOwnerIfMatches(rt, envId)
             rt.frames.botRoster.disconnect(envId, active.socketId)
             rt.connectedSocketIdsByEnv.remove(envId, active.socketId)
             runCatching { rt.bridge.closePenSocket(active.socketId, 1000, reason) }
@@ -312,6 +317,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         rt.reconnect.bindClock(rt.clockMs)
         rt.reconnect.cancelKeepaliveMonitor(envId)
         if (matchesActive) {
+            clearRemoteCardsOwnerIfMatches(rt, envId)
             rt.attachedSockets.remove(envId, active!!)
             rt.activeTransportPathByEnv.remove(envId)
             rt.frames.botRoster.disconnect(envId, active.socketId)
@@ -369,12 +375,78 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         rt.rebuildHostList()
     }
 
+    private fun clearRemoteCardsOwnerIfMatches(rt: LiveGoatCoreClientRuntime, environmentId: String) {
+        synchronized(remoteCardsOwnerLock) {
+            if (remoteCardsOwnerByRuntime[rt] == environmentId) {
+                remoteCardsOwnerByRuntime.remove(rt)
+            }
+        }
+    }
+
+    /**
+     * Enforces strictly one socket holding `includeRemote = true` per runtime (`B18-PERF-09`):
+     * - Disabled hosts never claim `includeRemote = true` and cannot starve enabled hosts.
+     * - If another attached, enabled socket already holds the Hub `includeRemote = true` slot
+     *   (e.g. after `switchActiveHost` onto Direct Peer #2 while Hub #1 stays connected), Direct
+     *   Peer #2 receives `includeRemote = false` to prevent a 2x remote card flood.
+     * - If no other attached, enabled socket holds the Hub slot (e.g. Hub #1 reconnecting after
+     *   a drop while Peer #2 stayed on `includeRemote = false`), the connecting enabled socket
+     *   claims `includeRemote = true` so the relayed fleet never goes dark.
+     */
+    internal fun shouldIncludeRemoteForSocket(
+        rt: LiveGoatCoreClientRuntime,
+        environmentId: String,
+    ): Boolean = evaluateRemoteCardsSlot(rt, environmentId, claimIfAllowed = false)
+
+    private fun acquireRemoteCardsSlot(rt: LiveGoatCoreClientRuntime, environmentId: String): Boolean =
+        evaluateRemoteCardsSlot(rt, environmentId, claimIfAllowed = true)
+
+    private fun evaluateRemoteCardsSlot(
+        rt: LiveGoatCoreClientRuntime,
+        environmentId: String,
+        claimIfAllowed: Boolean,
+    ): Boolean {
+        val cleanEnv = environmentId.trim()
+        if (cleanEnv.isEmpty()) return false
+        val hosts = rt.allHostsProvider()
+        val enabledIds = hosts.filter { it.isEnabled }.map { it.environmentId }
+        if (hosts.isNotEmpty() && cleanEnv !in enabledIds) return false
+        val effectiveIds = enabledIds.ifEmpty { hosts.map { it.environmentId } }
+        val effectiveActive = rt.activeEnvironmentId?.takeIf { effectiveIds.isEmpty() || it in effectiveIds }
+
+        synchronized(remoteCardsOwnerLock) {
+            val currentOwner = remoteCardsOwnerByRuntime[rt]
+            if (currentOwner != null) {
+                val ownerStillConnected = rt.attachedSockets.containsKey(currentOwner)
+                val ownerStillEnabled = effectiveIds.isEmpty() || currentOwner in effectiveIds
+                if (ownerStillConnected && ownerStillEnabled) {
+                    return currentOwner == cleanEnv
+                }
+                remoteCardsOwnerByRuntime.remove(rt)
+            }
+            val policySaysHub = LiveGoatCoreClientCardsPolicy.shouldIncludeRemoteCards(
+                environmentId = cleanEnv,
+                activeEnvironmentId = effectiveActive,
+                pairedHostIds = effectiveIds,
+            )
+            // If the active host is already attached WITHOUT owning remote cards (e.g. switched active
+            // to Direct Peer #2 while it held includeRemote=false, then Hub #1 reconnected), let this
+            // connecting enabled socket reclaim the Hub remote-cards slot so the fleet never goes dark.
+            val allowed = policySaysHub || (effectiveActive != null && rt.attachedSockets.containsKey(effectiveActive))
+            if (allowed && claimIfAllowed) {
+                remoteCardsOwnerByRuntime[rt] = cleanEnv
+            }
+            return allowed
+        }
+    }
+
     fun onHostConnected(
         rt: LiveGoatCoreClientRuntime,
         attached: LiveGoatCoreClientRuntime.AttachedSocket,
     ) {
         val id = attached.environmentId
         val rpcEpoch = rt.rpcCoordinator.attachSocketOrNull(id, attached.socketId) ?: return
+        val includeRemoteForSocket = acquireRemoteCardsSlot(rt, id)
         // Ensure `client_ws.zstd/1` (+ pinned dict) is negotiated before `subscribe_cards` (idempotent per socketId).
         runCatching {
             rt.bridge.offerClientWsZstd(
@@ -409,9 +481,9 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             val effectiveParamsJson = if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) {
                 LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
                     cursor = effectiveCursor,
-                    includeRemote = true,
+                    includeRemote = includeRemoteForSocket,
                     existingParamsJson = sub.paramsJson,
-                ).toString()
+                ).put("includeRemote", includeRemoteForSocket).toString()
             } else {
                 sub.paramsJson
             }
@@ -456,7 +528,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
                 params = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
                     cursor = savedCursor,
-                    includeRemote = true,
+                    includeRemote = includeRemoteForSocket,
                 ),
                 cursor = savedCursor,
             ) || cardsSubOk

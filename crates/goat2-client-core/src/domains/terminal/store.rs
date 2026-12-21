@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::domains::{DomainError, DomainKind};
 
 use super::{
-    DEFAULT_RESIZE_DEBOUNCE_MS, DEFAULT_SCROLLBACK_LIMIT, TerminalChange, TerminalChangeBatch,
-    TerminalCursor, TerminalDimensions, TerminalDomainError, TerminalMetadata,
+    DEFAULT_RESIZE_DEBOUNCE_MS, DEFAULT_SCROLLBACK_LIMIT, DecodedTerminalOutput, TerminalChange,
+    TerminalChangeBatch, TerminalCursor, TerminalDimensions, TerminalDomainError, TerminalMetadata,
     TerminalMetadataPatch, TerminalResizeCommit, TerminalResizeOutcome, TerminalResizeState,
     TerminalSession, TerminalSessionInput, TerminalSnapshot, TerminalStatus,
 };
@@ -308,6 +308,29 @@ impl TerminalStore {
             alt_screen: updated.alt_screen,
         });
         Ok(updated)
+    }
+
+    /// Applies the cursor (`epoch`, `byte_offset = position`) and timestamp from a decoded `T1`
+    /// binary or legacy JSON `terminal_output` frame under reconnect generation fencing (`#6884`).
+    pub fn apply_terminal_output_cursor(
+        &mut self,
+        session_id: &str,
+        generation: u64,
+        output: &DecodedTerminalOutput,
+        now_ms: u64,
+    ) -> Result<TerminalMetadata, TerminalDomainError> {
+        self.update_metadata(
+            session_id,
+            generation,
+            TerminalMetadataPatch {
+                last_output_at_ms: Some(now_ms),
+                cursor: Some(TerminalCursor {
+                    epoch: output.epoch,
+                    byte_offset: output.position,
+                }),
+                ..TerminalMetadataPatch::default()
+            },
+        )
     }
 
     /// Advance reconnect generation strictly monotonically and enter `Reconnecting`.

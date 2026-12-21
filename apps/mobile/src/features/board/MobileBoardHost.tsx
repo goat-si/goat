@@ -1,9 +1,10 @@
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "@goat2/client";
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useQuietThreadShells } from "../../state/entities";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useAfterSheetGone } from "../../lib/useAfterSheetGone";
 import { useMobileBoard } from "./useMobileBoard";
 import { MobileBoardSheet } from "./MobileBoardSheet";
 import { MobileBoardAdaptiveSplit } from "./MobileBoardAdaptiveSplit";
@@ -59,6 +60,7 @@ export function MobileBoardHost({
   const boardId = controller.boardId;
   // Recreating a board can reuse both its thread id and member ids.
   const steerKey = JSON.stringify([key, boardId, patch?.summary.epoch]);
+  const afterBoard = useAfterSheetGone(available, Platform?.OS !== "android", steerKey);
   const members = nodeId ? patch?.members.map(member => ({
     ...member, threadKey: encodeRemoteMachineThreadId(nodeId, member.threadKey),
   })) : patch?.members;
@@ -84,6 +86,13 @@ export function MobileBoardHost({
     setJumpNonce(value => value + 1);
   };
   const close = () => {
+    afterBoard.cancel();
+    setJumpSeq(null);
+    setOpen(false);
+  };
+  const closeAndNavigate = (go: () => void) => {
+    if (!open) return go();
+    afterBoard.hold(go);
     setJumpSeq(null);
     setOpen(false);
   };
@@ -91,9 +100,10 @@ export function MobileBoardHost({
     <MobileBoardSheet
       visible={open}
       onClose={close}
+      onDismiss={afterBoard.gone}
       onBack={() => {
         if (jumpSeq !== null) setJumpSeq(null);
-        else setOpen(false);
+        else close();
       }}
     >
       {!open ? null : state.status === "loading" ? (
@@ -147,7 +157,12 @@ export function MobileBoardHost({
                   }
                 />
                 {canOperateThread ? (
-                  <MobileBoardRescue environmentId={environmentId} members={members ?? []} onClose={close} />
+                  <MobileBoardRescue
+                    environmentId={environmentId}
+                    members={members ?? []}
+                    onClose={close}
+                    onBeforeNavigate={closeAndNavigate}
+                  />
                 ) : null}
               </>
             }

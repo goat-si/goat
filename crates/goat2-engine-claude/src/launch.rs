@@ -16,7 +16,8 @@
 //!   `readClaudeAppendSystemPromptFile` (`ClaudeLaunchArgs.ts:56-90`).
 //! - environment: `mergeClaudeProcessEnvironment` (`provider/Drivers/ClaudeHome.ts:49-89`), the SDK's
 //!   `NODE_OPTIONS`/`DEBUG` removal, `claudeMcpProxyBypassEnvironment` (`claudeMcpProxyBypass.ts`)
-//!   and `MCP_CONNECTION_NONBLOCKING=0` on resume (`claudeQueryEnvironment`, `ClaudeAdapterV2.ts:533-556`).
+//!   and non-blocking MCP startup (`MCP_CONNECTION_NONBLOCKING=true`) so stalled external MCP
+//!   servers cannot block session initialization or resume.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -166,12 +167,32 @@ pub struct LaunchOptions {
     pub processes: Option<crate::process::orphans::ProcessRegistry>,
 }
 
+/// Explicit empty MCP server config passed alongside `--strict-mcp-config` on confined and
+/// tool-free launches.
+pub(crate) const EMPTY_MCP_CONFIG_JSON: &str = "{\"mcpServers\":{}}";
+
 impl LaunchOptions {
-    /// Headless launches need explicit permission to recover a damaged config.
-    /// An inherited or instance setting (including an empty value) takes precedence.
+    /// Headless launches need explicit permission to recover a damaged config, and
+    /// instance-configured `CLAUDE_CONFIG_DIR` expands leading `~`/`~/`/`~\` while inherited host
+    /// values remain literal. An inherited or instance setting (including an empty value) takes
+    /// precedence for restore-from-backup.
     pub(crate) fn cli_overrides(&self) -> Vec<(String, String)> {
         const RESTORE: &str = "CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP";
-        let mut env = self.env.clone();
+        let home = parse::resolve_home_dir(&self.env);
+        let mut env: Vec<(String, String)> = self
+            .env
+            .iter()
+            .map(|(name, value)| {
+                if goat2_engine_api::process::env_name_matches(name, "CLAUDE_CONFIG_DIR")
+                    && !value.trim().is_empty()
+                {
+                    let expanded = parse::expand_instance_config_dir(value, home.as_deref());
+                    (name.clone(), expanded.to_string_lossy().into_owned())
+                } else {
+                    (name.clone(), value.clone())
+                }
+            })
+            .collect();
         if std::env::var_os(RESTORE).is_none()
             && !env
                 .iter()

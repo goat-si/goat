@@ -523,12 +523,18 @@ impl Goat2PhoneAdapter {
                 };
                 match result {
                     Ok(r) => {
+                        if is_mutating && r.effect != ActionEffect::NotSent {
+                            self.mark_mutated_since_observe(&device_id);
+                        }
                         if effect_bearing && r.effect.is_tainting() {
                             self.mark_adapter_tainted(&device_id);
                         }
                         r
                     }
                     Err(err) => {
+                        if is_mutating {
+                            self.mark_mutated_since_observe(&device_id);
+                        }
                         if effect_bearing && matches!(err, PhoneError::Transport(_)) {
                             self.mark_adapter_tainted(&device_id);
                         }

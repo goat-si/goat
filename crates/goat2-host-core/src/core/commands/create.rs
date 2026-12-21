@@ -237,10 +237,20 @@ pub fn create_thread_with_workspace_and_capabilities(
         ThreadKind::Worker | ThreadKind::User => FollowUpMode::Steer,
     };
     let mut staged_launch = false;
+    let mut seeded_identity = None;
     let workspace = match workspace {
         Some((root, strategy)) => {
             let expand = crate::worktree::home_path::expand_home_path;
             let root = root.to_str().map_or_else(|| root.to_path_buf(), expand);
+            seeded_identity = host
+                .inner
+                .forge
+                .repository_keys()
+                .seed_from_workspace_strategy(
+                    &root.to_string_lossy(),
+                    &strategy,
+                    crate::projects::repository_identity::NEGATIVE_TTL,
+                );
             let initial =
                 crate::worktree::wiring::stage_initial_workspace(host, &id, &root, strategy)?;
             staged_launch = initial.preparation.is_some();
@@ -284,7 +294,18 @@ pub fn create_thread_with_workspace_and_capabilities(
             return Err(err);
         }
     };
-    Ok(appended.card)
+    let mut card = appended.card;
+    if let Some((key, checkout)) = seeded_identity
+        && host
+            .inner
+            .store
+            .update_repository_metadata(&card.id, Some(key.clone()), None, Some(checkout.clone()))
+            .is_ok_and(|changed| changed)
+    {
+        card.repository_key = Some(key);
+        card.checkout = Some(checkout);
+    }
+    Ok(card)
 }
 
 /// v1 `DEFAULT_RUNTIME_MODE` (`packages/contracts/src/providerPolicy.ts:32`).

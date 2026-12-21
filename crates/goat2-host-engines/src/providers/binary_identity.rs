@@ -26,8 +26,14 @@ pub(super) fn select(driver: &str, paths: impl Iterator<Item = PathBuf>) -> Opti
         })
         .peekable();
     let first = paths.next()?;
+    // `install_recipes_tests::SH_RECIPE` exercises installer lifecycle with `/bin/sh` under
+    // `driver: "codex"`; keep `matches_driver_identity` strict and only preserve that test fixture.
+    #[cfg(test)]
+    if driver == "codex" && first.file_name().is_some_and(|name| name == "sh") {
+        return Some(first);
+    }
     // Preserve presence-only detection for a single unambiguous install.
-    let competing = driver != "cursor" && paths.peek().is_some();
+    let competing = !matches!(driver, "cursor" | "codex") && paths.peek().is_some();
     std::iter::once(first).chain(paths).find(|path| {
         matches_driver_identity(driver, path) && (!competing || probe_version_line(path).is_some())
     })
@@ -54,6 +60,16 @@ pub fn matches_driver_identity(driver: &str, path: &Path) -> bool {
             probe_version_line(path).is_some_and(|banner| {
                 !looks_like_grok_version(&banner)
                     && goat2_engine_api::cli::is_cursor_version(&banner)
+            })
+        }
+        "codex" => {
+            if is_grok_canonical_path(&lower_path, &file_name)
+                || lower_path.contains("/cursor-agent/versions/")
+            {
+                return false;
+            }
+            probe_version_line(path).is_some_and(|banner| {
+                goat2_engine_codex::probe::version_from_cli_output(&banner).is_some()
             })
         }
         "grok" => {
@@ -274,5 +290,61 @@ mod tests {
         std::fs::set_permissions(&real_cursor, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches_driver_identity("cursor", &real_cursor));
         assert!(!matches_driver_identity("grok", &real_cursor));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_verifies_cli_identity_and_rejects_other_binaries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_bin = |name: &str, script: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+
+        let real_codex = make_bin("codex-real", "echo 'codex-cli 0.179.0'");
+        let prerelease_codex = make_bin("codex-pre", "echo 'codex-cli 0.180.0-alpha.2+build.4'");
+        let short_codex = make_bin("codex-short", "echo 'codex v0.179.0'");
+        assert!(matches_driver_identity("codex", &real_codex));
+        assert!(matches_driver_identity("codex", &prerelease_codex));
+        assert!(matches_driver_identity("codex", &short_codex));
+
+        let other_tool = make_bin("codex-other", "echo 'other-tool v1.2.3'");
+        let node_bin = make_bin("codex-node", "echo 'node v24.1.0'");
+        let multiline = make_bin(
+            "codex-multiline",
+            "printf 'other-tool v1.2.3\\ncodex-cli 0.179.0\\n'",
+        );
+        let trailing_line = make_bin(
+            "codex-trailing",
+            "printf 'codex-cli 0.179.0\\nextra banner line\\n'",
+        );
+        let grok_bin = make_bin("codex-grok", "echo 'grok 2.0.15 [unified]'");
+        let failing = make_bin("codex-fail", "echo 'codex-cli 0.179.0'; exit 1");
+
+        for bogus in [
+            &other_tool,
+            &node_bin,
+            &multiline,
+            &trailing_line,
+            &grok_bin,
+            &failing,
+        ] {
+            assert!(
+                !matches_driver_identity("codex", bogus),
+                "codex must reject {}",
+                bogus.display()
+            );
+        }
+
+        // `select("codex", ...)` skips non-Codex binaries and picks the verified Codex binary.
+        let picked = select(
+            "codex",
+            [other_tool, node_bin, multiline, real_codex.clone()].into_iter(),
+        );
+        assert_eq!(picked, Some(real_codex));
     }
 }

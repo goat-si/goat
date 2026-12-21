@@ -22,6 +22,8 @@ data class BotRosterEntry(
     val startedAtMs: Long? = null,
     val latestAnswer: String? = null,
     val ownedAsks: Int = 0,
+    val hidden: Boolean = false,
+    val unread: Boolean = false,
 )
 
 enum class BotRosterPhase { PENDING, READY, FAILED, REFUSED }
@@ -46,8 +48,14 @@ data class BotRosterSnapshot(
     init { require(phase != BotRosterPhase.REFUSED || !refusedBy.isNullOrBlank()) }
 }
 
-/** RN features/workspace/BotsTabScreen.tsx:625-676, 822-917. */
-data class BotCreationAvailability(val canCreate: Boolean, val reason: String? = null)
+/** RN features/workspace/BotsTabScreen.tsx:625-676, 822-917 and useBotCreationMachine.tsx (#6860). */
+data class BotCreationAvailability(
+    val canCreate: Boolean,
+    val reason: String? = null,
+    val targetEnvironmentId: String? = null,
+    val selectableDirectEnvironmentIds: Set<String>? = null,
+    val poolTarget: PoolBotCreationTarget = PoolBotCreationTarget.Standalone,
+)
 
 data class BotCreationResult(val id: String, val sessionThreadId: String)
 
@@ -91,17 +99,20 @@ data class RosterSections(
     val hiddenCount: Int,
     val canPinMore: Boolean,
     val collapsible: Boolean,
+    val hidden: List<BotRosterEntry> = emptyList(),
 )
 
-/** RN modules/goat-bot-roster/src/layout.ts:32-58. */
+/** RN modules/goat-bot-roster/src/layout.ts:32-58 and MobileBotRosterView.tsx:270-296. */
 fun rosterSections(entries: List<BotRosterEntry>, customPinnedIds: List<String>?, showAll: Boolean): RosterSections {
-    val defaults = entries.take(3).map { it.id }
+    val hidden = entries.filter { it.hidden && !it.isMain }
+    val activeEntries = entries.filterNot { it.hidden && !it.isMain }
+    val defaults = activeEntries.take(3).map { it.id }
     val active = (customPinnedIds ?: defaults).toSet()
-    val pinned = entries.filter { it.isMain || it.id in active }.take(6)
+    val pinned = activeEntries.filter { it.isMain || it.id in active }.take(6)
     val ids = pinned.map { it.id }.toSet()
-    val unpinned = entries.filterNot { it.id in ids }
+    val unpinned = activeEntries.filterNot { it.id in ids }
     val visible = if (showAll) unpinned else unpinned.take(6)
-    return RosterSections(defaults, pinned, unpinned, visible, unpinned.size - visible.size, pinned.size < 6, unpinned.size > 6)
+    return RosterSections(defaults, pinned, unpinned, visible, unpinned.size - visible.size, pinned.size < 6, unpinned.size > 6, hidden)
 }
 
 data class BotStatusLine(val needsYou: Boolean, val working: Boolean, val subtitle: String)

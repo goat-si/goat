@@ -592,3 +592,52 @@ async fn pre_submission_failures_decline_and_never_claim_uncertain_prompt_delive
         session.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn usage_limit_retry_carries_reset_at_to_terminal_v2_execution_failure() {
+    let fake = Fake::new().await;
+    let (sink, session) = open(&fake).await;
+    assert_eq!(
+        status(&session.start_turn(input("i", "hold"), settings()).await),
+        "accepted"
+    );
+    tick().await;
+    fake.emit("session.execution.started", json!({"sessionID": me()}));
+    fake.emit(
+        "session.step.failed",
+        json!({
+            "sessionID": me(),
+            "error": {
+                "type": "account_rate_limit",
+                "message": "Limit reached, resets at 2026-12-21T19:45:00+02:00 SECRET123"
+            }
+        }),
+    );
+    fake.emit(
+        "session.execution.failed",
+        json!({
+            "sessionID": me(),
+            "error": {
+                "type": "free_tier_limit",
+                "message": "Usage limit reached without timestamp SECRET123"
+            }
+        }),
+    );
+    assert!(sink.wait_until(|s| s.finished() == ["failed"]).await);
+    let limited = sink.of("usage_limited");
+    assert_eq!(limited.len(), 1, "{limited:?}");
+    assert_eq!(limited[0]["resetAt"], "2026-12-21T17:45:00.000Z");
+    let errors: Vec<Value> = sink
+        .of("item_completed")
+        .into_iter()
+        .filter(|e| e["item"]["type"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["item"]["failure"]["class"], "usage_limit");
+    assert_eq!(
+        errors[0]["item"]["failure"]["resetAt"],
+        "2026-12-21T17:45:00.000Z"
+    );
+    assert!(!format!("{:?}", sink.events()).contains("SECRET123"));
+    session.shutdown().await;
+}

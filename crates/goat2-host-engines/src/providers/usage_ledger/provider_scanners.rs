@@ -1384,7 +1384,17 @@ pub fn parse_opencode_message_value(
         output_tokens,
         reasoning_tokens,
     };
-    if tokens.is_zero() {
+
+    // OpenCode records 0 cost for unknown rates and subscriptions alike, so only free models
+    // on OpenCode's own gateways (`opencode` / `opencode-go` ending in `-free`) retain a 0.0
+    // reported cost when tokens are non-zero; every other zero falls back to catalog pricing
+    // estimation. Positive-cost zero-token records are retained so paid spend is never dropped.
+    let is_free_gateway_model =
+        matches!(provider_id, Some("opencode" | "opencode-go")) && model.ends_with("-free");
+    let reported_cost_usd = msg.get("cost").and_then(Value::as_f64).filter(|c| {
+        c.is_finite() && (*c > 0.0 || (!tokens.is_zero() && is_free_gateway_model && *c == 0.0))
+    });
+    if tokens.is_zero() && reported_cost_usd.is_none() {
         return None;
     }
 
@@ -1401,16 +1411,6 @@ pub fn parse_opencode_message_value(
         .or_else(|| msg.get("session_id").and_then(non_empty_str))
         .unwrap_or("unknown")
         .to_owned();
-
-    // OpenCode records 0 cost for unknown rates and subscriptions alike, so only free models
-    // on OpenCode's own gateways (`opencode` / `opencode-go` ending in `-free`) retain a 0.0
-    // reported cost; every other zero falls back to catalog pricing estimation.
-    let is_free_gateway_model =
-        matches!(provider_id, Some("opencode" | "opencode-go")) && model.ends_with("-free");
-    let reported_cost_usd = msg
-        .get("cost")
-        .and_then(Value::as_f64)
-        .filter(|c| c.is_finite() && (*c > 0.0 || (is_free_gateway_model && *c == 0.0)));
 
     Some(UsageEvent {
         provider: UsageProvider::OpenCode,

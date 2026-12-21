@@ -235,6 +235,124 @@ internal object LiveGoatCoreClientRuntimeRouting {
         return true
     }
 
+    /**
+     * Fetches the next page of folded launch children (`projectPage.kind == "children"`) for a
+     * launcher at any nesting depth (local host or remote fleet peer).
+     */
+    fun loadLaunchChildrenPage(
+        rt: LiveGoatCoreClientRuntime,
+        parentKey: String,
+    ): Boolean {
+        val (canonicalEnv, rawParentId) = parseLaunchParentKey(parentKey, rt.activeEnvironmentId.orEmpty())
+        if (rawParentId.isEmpty()) return false
+        val localNodeMap = rt.frames.localNodeIdToEnvironmentIdSnapshot()
+        val targetCanonicalEnv = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(canonicalEnv, localNodeMap)
+            ?: canonicalEnv
+        val matchedPage = rt.frames.cardPagesFor(null, null).firstOrNull { page ->
+            val pageParent = page.parentThreadId?.trim()?.takeIf { it.isNotEmpty() } ?: return@firstOrNull false
+            if (page.remaining <= 0) return@firstOrNull false
+            val pageRawParent = HostScopedThreadId.parse(pageParent, page.nodeId ?: page.environmentId).threadId
+            if (pageRawParent != rawParentId) return@firstOrNull false
+            val pageEnv = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(
+                page.nodeId?.trim()?.takeIf { it.isNotEmpty() },
+                localNodeMap,
+            ) ?: page.environmentId
+            targetCanonicalEnv.isEmpty() || pageEnv == targetCanonicalEnv
+        }
+
+        val transportEnv: String
+        val wireNodeId: String?
+        val beforeCursor: String?
+        if (matchedPage != null) {
+            transportEnv = matchedPage.environmentId
+            wireNodeId = matchedPage.nodeId?.trim()?.takeIf { it.isNotEmpty() }
+                ?.takeUnless { rt.frames.isLocalEnvironmentNode(transportEnv, it) }
+            beforeCursor = matchedPage.before?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            val threads = rt.workspaceFlow.value.threads
+            val launcher = threads.firstOrNull { t ->
+                val parsed = HostScopedThreadId.parse(t.id, t.environmentId)
+                parsed.threadId == rawParentId && (targetCanonicalEnv.isEmpty() || t.environmentId == targetCanonicalEnv)
+            }
+            if (launcher != null && launcher.childrenTotal > 0) {
+                val loadedChildren = threads.count { candidate ->
+                    val parentRaw = candidate.parentThreadId?.trim()?.takeIf { it.isNotEmpty() } ?: return@count false
+                    val pParsed = HostScopedThreadId.parse(parentRaw, candidate.parentEnvironmentId ?: candidate.environmentId)
+                    pParsed.threadId == rawParentId &&
+                        (pParsed.environmentId.isEmpty() || pParsed.environmentId == launcher.environmentId)
+                }
+                if (loadedChildren >= launcher.childrenTotal) return false
+            }
+            val remoteHub = targetCanonicalEnv.takeIf { it.isNotEmpty() }?.let { rt.frames.remoteCardHub(it) }
+            val resolvedEnv = remoteHub?.first
+                ?: rt.resolveAttachedSocket(targetCanonicalEnv.takeIf { it.isNotEmpty() })?.environmentId
+                ?: return false
+            val supportsLaunchPages = rt.frames.hostSupportsCapability(resolvedEnv, "launch_pages/1") ||
+                rt.frames.hostSupportsCapability(resolvedEnv, "launch_pages/2")
+            if (!supportsLaunchPages) return false
+            transportEnv = resolvedEnv
+            wireNodeId = if (targetCanonicalEnv.isNotEmpty() && targetCanonicalEnv != resolvedEnv) {
+                (rt.frames.remoteCardWireNodeId(targetCanonicalEnv) ?: targetCanonicalEnv)
+                    .takeUnless { rt.frames.isLocalEnvironmentNode(resolvedEnv, it) }
+            } else {
+                null
+            }
+            beforeCursor = null
+        }
+
+        val subSeq = rt.pageSubCounter.getAndIncrement()
+        val scopeId = "ws:cards:page:launch:$subSeq"
+        val pageObj = JSONObject()
+            .put("kind", "children")
+            .put("parentThreadId", rawParentId)
+            .put("before", beforeCursor ?: JSONObject.NULL)
+            .apply { wireNodeId?.let { put("nodeId", it) } }
+        val params = JSONObject()
+            .put("includeRemote", true)
+            .put("projectPage", pageObj)
+        val subId = rt.subscribeOnHostWithSubId(
+            scopeId = scopeId,
+            environmentId = transportEnv,
+            topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
+            params = params,
+            cursor = null,
+        ) ?: return false
+        rt.rpcCoordinator.removeScope(transportEnv, scopeId)
+        rt.frames.botRoster.markIgnoredSubscriptionId(subId)
+        return true
+    }
+
+    private fun parseLaunchParentKey(parentKey: String, defaultEnvId: String): Pair<String, String> {
+        val trimmed = parentKey.trim()
+        if (trimmed.isEmpty()) return defaultEnvId.trim() to ""
+        val escapedIdx = trimmed.indexOf("::$")
+        if (escapedIdx >= 0) {
+            val parsed = HostScopedThreadId.parse(trimmed.substring(escapedIdx), defaultEnvId)
+            return parsed.environmentId.ifBlank { defaultEnvId.trim() } to parsed.threadId
+        }
+        val remotePrefix = "goat2-remote:"
+        val remoteIdx = trimmed.indexOf(remotePrefix)
+        if (remoteIdx >= 0) {
+            val rest = trimmed.substring(remoteIdx + remotePrefix.length)
+            val sep = rest.indexOf(':')
+            if (sep > 0 && sep < rest.lastIndex) {
+                return rest.substring(0, sep).trim() to rest.substring(sep + 1).trim()
+            }
+        }
+        val singleColon = trimmed.indexOf(':')
+        val doubleColon = trimmed.indexOf(HostScopedThreadId.DELIMITER)
+        val candidate = if (singleColon > 0 && (doubleColon < 0 || singleColon < doubleColon)) {
+            val envPrefix = trimmed.substring(0, singleColon).trim()
+            val rest = trimmed.substring(singleColon + 1).trim()
+            val parsed = HostScopedThreadId.parse(rest, envPrefix)
+            return parsed.environmentId.ifBlank { envPrefix } to parsed.threadId
+        } else {
+            trimmed
+        }
+        val parsed = HostScopedThreadId.parse(candidate, defaultEnvId)
+        return parsed.environmentId.ifBlank { defaultEnvId.trim() } to parsed.threadId
+    }
+
     fun touchThreadFlow(rt: LiveGoatCoreClientRuntime, scopedId: String) {
         if (scopedId.isBlank()) return
         synchronized(rt.threadFlowLruLock) { rt.threadFlowLru[scopedId] = rt.clockMs() }

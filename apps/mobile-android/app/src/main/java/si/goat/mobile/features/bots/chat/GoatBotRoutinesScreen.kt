@@ -97,10 +97,16 @@ internal fun GoatBotRunConfirmationDialog(
         titleContentColor = colors.foreground,
         textContentColor = colors.foreground,
         title = {
-            Text(confirmation.title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = stringResource(R.string.bot_routine_run_confirm_title, confirmation.machineName),
+                style = MaterialTheme.typography.titleMedium,
+            )
         },
         text = {
-            Text(confirmation.message, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = stringResource(R.string.bot_routine_run_confirm_message, confirmation.routineTitle, confirmation.machineName),
+                style = MaterialTheme.typography.bodyMedium,
+            )
         },
         confirmButton = {
             TextButton(
@@ -108,7 +114,7 @@ internal fun GoatBotRunConfirmationDialog(
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
                 Text(
-                    text = confirmation.confirmLabel,
+                    text = stringResource(R.string.bot_routine_run_confirm_action, confirmation.machineName),
                     color = colors.foreground,
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -120,7 +126,7 @@ internal fun GoatBotRunConfirmationDialog(
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
                 Text(
-                    text = confirmation.cancelLabel,
+                    text = stringResource(R.string.bot_roster_cancel),
                     color = colors.foreground,
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -197,7 +203,7 @@ private fun GoatBotRoutinesHeader(onBack: (() -> Unit)?) {
             }
         }
         Text(
-            text = "Routines",
+            text = stringResource(R.string.bot_home_routines_heading),
             style = MaterialTheme.typography.titleLarge,
             color = colors.foreground,
             modifier = Modifier
@@ -336,9 +342,15 @@ private fun GoatBotRoutineCardBlock(
             }
         }
         if (access?.goat2 == true && !access.canManage) {
-            Text(if (access.showCrud) "Settings write permission is required on this device."
-                else "Edit or delete routines on desktop.", color = colors.foregroundMuted,
-                style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = if (access.showCrud) {
+                    stringResource(R.string.bot_routine_permission_required)
+                } else {
+                    stringResource(R.string.bot_routine_manage_desktop)
+                },
+                color = colors.foregroundMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         if (total > GoatBotRoutineFormat.VISIBLE_LIMIT) {
             TextButton(
@@ -348,9 +360,9 @@ private fun GoatBotRoutineCardBlock(
             ) {
                 Text(
                     text = if (state.showAllRoutines) {
-                        GoatBotRoutineFormat.SHOW_LESS
+                        stringResource(R.string.bot_roster_show_less)
                     } else {
-                        GoatBotRoutineFormat.SHOW_MORE
+                        stringResource(R.string.bot_home_show_more)
                     },
                     style = MaterialTheme.typography.labelLarge,
                 )

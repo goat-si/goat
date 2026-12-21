@@ -15,8 +15,11 @@ use super::state::{
     ChildStatus, MAX_BUFFERED_BYTES, MAX_BUFFERED_EVENTS, State, SteerOutcome, Texts, Tool, Wake,
     bytes, data, event_id, event_session, field, is_request_event, is_terminal, kind,
 };
-use crate::common::failures::{FailureSignal, failure_category, safe_failure};
-use crate::common::items::{error_item, item};
+use crate::common::failures::{
+    FailureCategory, FailureSignal, extract_reset_at_from_text, extract_reset_at_from_value,
+    failure_category, safe_failure,
+};
+use crate::common::items::{error_item, error_item_with_reset_at, item};
 use crate::v2::events::js_text;
 use crate::v2::project::{Projected, SubagentIds, ToolContext, project_tool_completion};
 
@@ -447,6 +450,19 @@ impl Inner {
             self.route_terminal(st, event, &turn_id);
             return None;
         }
+        if matches!(
+            kind,
+            "session.step.failed" | "session.retry" | "session.execution.retrying"
+        ) || (kind == "session.status"
+            && (data(event)
+                .get("status")
+                .and_then(|s| s.get("type"))
+                .and_then(Value::as_str)
+                == Some("retry")
+                || field(event, "type") == Some("retry")))
+        {
+            self.record_v2_usage_limit_retry(turn, event, &turn_id);
+        }
         if kind.starts_with("session.tool.") && self.route_tool(st, event, &turn_id) {
             return None;
         }
@@ -615,6 +631,76 @@ impl Inner {
             .item_completed(turn_id, failure, Some((turn_id.to_owned(), id.clone())));
     }
 
+    /// Classify an OpenCode 2 error/retry object without exposing raw provider text.
+    fn classify_v2_error(error: &Value) -> (Option<FailureCategory>, String) {
+        let nested_data = error.get("data").unwrap_or(&Value::Null);
+        let text = [
+            error.get("message"),
+            error.get("response").and_then(|r| r.get("body")),
+            nested_data.get("message"),
+            nested_data.get("responseBody"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+        let status = error
+            .get("status")
+            .or_else(|| error.get("statusCode"))
+            .or_else(|| nested_data.get("statusCode"))
+            .or_else(|| nested_data.get("status"))
+            .and_then(Value::as_u64)
+            .and_then(|s| u16::try_from(s).ok());
+        let name = error
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| nested_data.get("name").and_then(Value::as_str));
+        let kind = error
+            .get("type")
+            .or_else(|| error.get("code"))
+            .or_else(|| error.get("errorType"))
+            .or_else(|| nested_data.get("type"))
+            .or_else(|| nested_data.get("code"))
+            .and_then(Value::as_str)
+            .filter(|value| *value != "retry");
+        let signal = FailureSignal {
+            status,
+            name,
+            kind,
+            text: (!text.is_empty()).then_some(text.as_str()),
+        };
+        (failure_category(&signal), text)
+    }
+
+    /// Track usage-limit retries on an active OpenCode 2 turn and carry any explicit reset time.
+    fn record_v2_usage_limit_retry(
+        &self,
+        turn: &mut super::state::Turn,
+        event: &Value,
+        turn_id: &str,
+    ) {
+        let payload = data(event)
+            .get("error")
+            .filter(|v| v.is_object())
+            .or_else(|| data(event).get("status").filter(|v| v.is_object()))
+            .unwrap_or_else(|| data(event));
+        let (category, text) = Self::classify_v2_error(payload);
+        if category == Some(FailureCategory::UsageLimit) {
+            let parsed_reset =
+                extract_reset_at_from_value(payload).or_else(|| extract_reset_at_from_text(&text));
+            if let Some(reset_at) = parsed_reset {
+                turn.usage_limit_reset_at = Some(reset_at);
+            }
+            let (message, _, _) = safe_failure("OpenCode", FailureCategory::UsageLimit);
+            self.sink.usage_limited(
+                Some(turn_id),
+                &message,
+                turn.usage_limit_reset_at.as_deref(),
+            );
+        }
+    }
+
     /// `session.ts:616-643`: the root execution ended.
     fn route_terminal(self: &Arc<Self>, st: &mut State, event: &Value, turn_id: &str) {
         let kind = kind(event);
@@ -649,34 +735,28 @@ impl Inner {
         if failed {
             // OpenCode's error text is classified only, never shown (failures.ts; v1 v2/adapter.ts:1814-1824).
             let error = data(event).get("error").cloned().unwrap_or(Value::Null);
-            let text = [
-                error.get("message"),
-                error.get("response").and_then(|r| r.get("body")),
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join("\n");
-            let status = error
-                .get("status")
-                .and_then(Value::as_u64)
-                .and_then(|s| u16::try_from(s).ok());
-            let signal = FailureSignal {
-                status,
-                name: None,
-                kind: error.get("type").and_then(Value::as_str),
-                text: Some(&text),
-            };
-            if let Some(category) = failure_category(&signal) {
+            let (category, text) = Self::classify_v2_error(&error);
+            if let Some(category) = category {
                 let (message, class, auth) = safe_failure("OpenCode", category);
                 if auth {
                     self.sink.auth_required(Some(turn_id), None, &message, None);
                 }
+                let reset_at = if category == FailureCategory::UsageLimit {
+                    extract_reset_at_from_value(&error)
+                        .or_else(|| extract_reset_at_from_text(&text))
+                        .or_else(|| turn.usage_limit_reset_at.clone())
+                } else {
+                    None
+                };
                 let native = event_id(event);
                 let id = format!("{turn_id}:failure:{native}");
                 let now = self.now();
-                let failure = error_item(&base(&id, &native, turn_id, &now), &message, class);
+                let failure = error_item_with_reset_at(
+                    &base(&id, &native, turn_id, &now),
+                    &message,
+                    class,
+                    reset_at.as_deref(),
+                );
                 self.sink
                     .item_completed(turn_id, failure, Some((turn_id.to_owned(), id.clone())));
                 outcome = TurnOutcome::Failed { reason: message };

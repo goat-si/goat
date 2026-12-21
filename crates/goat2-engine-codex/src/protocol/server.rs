@@ -23,6 +23,12 @@ pub enum Notification {
     ThreadClosed {
         thread_id: String,
     },
+    ThreadArchived {
+        thread_id: String,
+    },
+    ThreadUnarchived {
+        thread_id: String,
+    },
     TurnStarted(TurnNotification),
     TurnCompleted(TurnNotification),
     TurnPlanUpdated(TurnPlanUpdated),
@@ -254,6 +260,16 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
         }
         methods::THREAD_CLOSED => {
             decode::<ThreadOnly>(params).map(|s| Notification::ThreadClosed {
+                thread_id: s.thread_id,
+            })
+        }
+        methods::THREAD_ARCHIVED => {
+            decode::<ThreadOnly>(params).map(|s| Notification::ThreadArchived {
+                thread_id: s.thread_id,
+            })
+        }
+        methods::THREAD_UNARCHIVED => {
+            decode::<ThreadOnly>(params).map(|s| Notification::ThreadUnarchived {
                 thread_id: s.thread_id,
             })
         }

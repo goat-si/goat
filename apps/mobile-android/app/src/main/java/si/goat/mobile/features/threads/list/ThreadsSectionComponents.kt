@@ -116,6 +116,7 @@ internal fun ThreadListV2BotsFoldRow(
     entry: ThreadListV2Entry.BotsFoldRow,
     onOpenThread: () -> Unit,
     modifier: Modifier = Modifier,
+    liveTickNowMs: Long? = null,
 ) {
     val colors = GoatTheme.colors
     val subtitle = if (!entry.machineLabel.isNullOrBlank()) {
@@ -123,6 +124,9 @@ internal fun ThreadListV2BotsFoldRow(
     } else {
         entry.botName
     }
+    val elapsed = liveTickNowMs?.let { now ->
+        entry.thread.activeRunStartedAtMs?.let { started -> formatVisibleElapsedDuration(started, now) }
+    } ?: entry.thread.workingDurationLabel
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -152,6 +156,14 @@ internal fun ThreadListV2BotsFoldRow(
                 color = colors.foregroundTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!elapsed.isNullOrBlank()) {
+            Text(
+                text = elapsed,
+                style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
+                color = colors.foregroundMuted,
+                maxLines = 1,
             )
         }
     }

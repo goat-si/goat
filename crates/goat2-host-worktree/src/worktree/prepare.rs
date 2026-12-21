@@ -128,11 +128,16 @@ pub fn ref_text(value: &impl serde::Serialize) -> String {
         .unwrap_or_default()
 }
 
-/// Derives a display project title from a repository or bare-repository path (stripping `.git`).
+/// Derives a display project title from a repository or bare-repository path
+/// (stripping GOAT's managed bare-repo `--<sha256_12>.git` suffix or a plain `.git`).
 pub fn project_title_for_root(root: &Path, fallback: &str) -> String {
     root.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .map(|n| {
+            let stripped = super::managed_repo::strip_managed_bare_repo_suffix(&n);
+            if stripped != n {
+                return stripped.to_owned();
+            }
             n.strip_suffix(".git")
                 .filter(|stem| !stem.is_empty())
                 .map_or(n.clone(), str::to_owned)

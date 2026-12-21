@@ -80,7 +80,7 @@ pub(crate) fn uds_error(err: Option<UdsError>) -> PhysicalIosError {
         "device_locked" | "secure_screen_active" => PhysicalIosError::DeviceLocked,
         "lock_state_unknown" => PhysicalIosError::LockStateUnknown,
         "launch_rejected" => PhysicalIosError::LaunchRejected,
-        "policy_denied" | "blocked_bundle" => PhysicalIosError::BlockedBundle,
+        "blocked_bundle" | "hard_denied_app" => PhysicalIosError::BlockedBundle,
         _ => PhysicalIosError::UpstreamError(format!("{}: {}", err.code, err.message)),
     }
 }

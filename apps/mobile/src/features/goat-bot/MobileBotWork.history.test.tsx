@@ -576,6 +576,8 @@ it("offers Show work, Open and Pin on an older row; Pin sends a pin and Open pas
   ).toEqual([{ taskId: "o1", pinned: true }]);
   await press("Actions for Old report");
   await act(async () => choices()[1]?.onPress());
+  expect(state.openTask).not.toHaveBeenCalled();
+  await press("Sheet gone");
   expect(state.openTask).toHaveBeenCalledWith("o1", "Old report");
 });
 

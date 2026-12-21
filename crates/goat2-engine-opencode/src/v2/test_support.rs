@@ -501,6 +501,9 @@ impl Sink for RecordingSink {
     ) {
         self.push(json!({"type": "auth_required", "turnId": turn_id, "url": url, "message": message, "key": key}));
     }
+    fn usage_limited(&self, turn_id: Option<&str>, message: &str, reset_at: Option<&str>) {
+        self.push(json!({"type": "usage_limited", "turnId": turn_id, "message": message, "resetAt": reset_at}));
+    }
     fn token_usage(&self, turn_id: Option<&str>, usage: ThreadTokenUsageSnapshot) {
         self.push(json!({"type": "token_usage", "turnId": turn_id, "usage": to_json(usage)}));
     }

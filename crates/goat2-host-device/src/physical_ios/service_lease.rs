@@ -230,6 +230,43 @@ pub(super) fn reconcile(
     }
 }
 
+/// Returns `true` when `lock` reports a stale/idle `SERVICE_OWNER` lease that is safe for an
+/// agent claim to release via CAS without preempting any active human touch, in-flight input,
+/// active finger contact, or paused device.
+pub(super) fn can_reclaim_stale_service_lease(
+    fences: &Fences,
+    dev_id: &str,
+    lock: &ControlLockState,
+    now: Instant,
+) -> bool {
+    if !lock.allow_control || lock.paused || lock.owner.as_deref() != Some(SERVICE_OWNER) {
+        return false;
+    }
+    with_fence(fences, dev_id, |f| {
+        if f.in_flight > 0 {
+            return false;
+        }
+        let contact_recent = f
+            .last_input
+            .is_some_and(|at| now.saturating_duration_since(at) < STALE_CONTACT);
+        if contact_recent && !f.contacts.is_empty() {
+            return false;
+        }
+        if f.owed_release == Some(lock.control_epoch) || f.granted_service_epoch.is_none() {
+            f.contacts.clear();
+            return true;
+        }
+        if f.last_input
+            .is_some_and(|at| now.saturating_duration_since(at) >= SERVICE_LEASE_IDLE)
+        {
+            f.contacts.clear();
+            f.granted_service_epoch = None;
+            return true;
+        }
+        false
+    })
+}
+
 /// One person input on one device, from the moment its device is known until it is dropped
 /// (finished, failed or cancelled). Dropping it schedules the idle release.
 pub(super) struct ServiceInput {

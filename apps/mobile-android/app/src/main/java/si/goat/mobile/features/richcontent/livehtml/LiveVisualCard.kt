@@ -126,6 +126,8 @@ fun LiveVisualCard(
     mode: LiveVisualMode = LiveVisualMode.INLINE,
     compact: Boolean = false,
     title: String? = null,
+    initialHeightDp: Int? = null,
+    maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
     onRequestFix: ((String) -> Unit)? = null,
     onFollowUp: ((String, String?) -> Unit)? = null,
 ) {
@@ -137,6 +139,8 @@ fun LiveVisualCard(
         mode = mode,
         compact = compact,
         title = title,
+        initialHeightDp = initialHeightDp,
+        maxBytes = maxBytes,
         onRequestFix = onRequestFix,
         onFollowUp = onFollowUp,
         pool = mobileWidgetWebViewLru,
@@ -153,6 +157,8 @@ internal fun LiveVisualCardInternal(
     mode: LiveVisualMode = LiveVisualMode.INLINE,
     compact: Boolean = false,
     title: String? = null,
+    initialHeightDp: Int? = null,
+    maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
     onRequestFix: ((String) -> Unit)? = null,
     onFollowUp: ((String, String?) -> Unit)? = null,
     pool: WidgetWebViewLruPool = mobileWidgetWebViewLru,
@@ -200,30 +206,25 @@ internal fun LiveVisualCardInternal(
     val effectiveVisible = visibleOverride ?: (feedVisibility?.visible ?: true)
     val sizeVisible = feedVisibility?.sizeVisible
 
-    var fullscreenOpen by remember { mutableStateOf(false) }
-    var runtimeError by remember { mutableStateOf<LiveVisualRuntimeError?>(null) }
-    var measuredHeight by remember {
+    val resolvedInitialHeight = clampLiveVisualHeight(initialHeightDp ?: LIVE_VISUAL_DEFAULT_HEIGHT)
+    var fullscreenOpen by remember(id) { mutableStateOf(false) }
+    var runtimeError by remember(id) { mutableStateOf<LiveVisualRuntimeError?>(null) }
+    var measuredHeight by remember(id, pool) {
         mutableIntStateOf(
             pool.getCachedHeight(id)
                 ?: getCachedWidgetHeight(id)
-                ?: clampLiveVisualHeight(LIVE_VISUAL_DEFAULT_HEIGHT),
+                ?: resolvedInitialHeight,
         )
     }
 
-    val heightController = remember(pool, scope) {
+    val heightController = remember(id, pool, scope) {
         LiveVisualHeightController(
             id = id,
             pool = pool,
             scope = scope,
-            initialHeight = LIVE_VISUAL_DEFAULT_HEIGHT,
+            initialHeight = resolvedInitialHeight,
             onHeightCommitted = { measuredHeight = it },
         )
-    }
-
-    LaunchedEffect(id) {
-        heightController.rebind(id)
-        runtimeError = null
-        fullscreenOpen = false
     }
 
     DisposableEffect(heightController) {
@@ -281,6 +282,7 @@ internal fun LiveVisualCardInternal(
                             fullscreen = false,
                             compact = compact,
                             visible = effectiveVisible && active,
+                            maxBytes = maxBytes,
                             onReady = { h -> heightController.onReadyHeight(h.toDouble(), isFinal) },
                             onHeightChange = { h, fin -> heightController.onMeasuredHeight(h.toDouble(), fin) },
                             onError = { err -> runtimeError = err },
@@ -310,7 +312,13 @@ internal fun LiveVisualCardInternal(
     if (fullscreenOpen) {
         LiveVisualFullscreenDialog(
             resolvedTitle = resolvedTitle,
-            onDismiss = { fullscreenOpen = false },
+            onDismiss = {
+                fullscreenOpen = false
+                if (effectiveVisible) {
+                    // Rehydrate inline WebView immediately on collapse without 120ms scroll debounce stall.
+                    pool.touchSlot(id)
+                }
+            },
         ) {
             key(id) {
                 if (surfaceRenderer != null) {
@@ -331,6 +339,7 @@ internal fun LiveVisualCardInternal(
                         fullscreen = true,
                         compact = compact,
                         visible = true,
+                        maxBytes = maxBytes,
                         onError = { err -> runtimeError = err },
                         onFollowUp = onFollowUp,
                     )

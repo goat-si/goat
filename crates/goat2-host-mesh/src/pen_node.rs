@@ -295,12 +295,18 @@ pub fn systemd_user_env_fallback(
         }
     };
     if dbus_addr.is_none_or(|v| v.is_empty()) {
-        let bus = effective_xdg.join("bus");
+        // systemd --user is Linux-only; build `<xdg>/bus` with POSIX `/` rather than `Path::join` so
+        // `DBUS_SESSION_BUS_ADDRESS` and the socket path never pick up a `\` separator on Windows.
+        let mut bus_os = effective_xdg.as_os_str().to_owned();
+        if !effective_xdg.to_string_lossy().ends_with('/') {
+            bus_os.push("/");
+        }
+        bus_os.push("bus");
+        let bus = PathBuf::from(&bus_os);
         if bus_is_socket(&bus) {
-            out.push((
-                "DBUS_SESSION_BUS_ADDRESS",
-                OsString::from(format!("unix:path={}", bus.display())),
-            ));
+            let mut addr = OsString::from("unix:path=");
+            addr.push(&bus_os);
+            out.push(("DBUS_SESSION_BUS_ADDRESS", addr));
         }
     }
     out

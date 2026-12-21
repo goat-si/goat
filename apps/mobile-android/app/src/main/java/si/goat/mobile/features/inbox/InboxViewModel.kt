@@ -83,8 +83,15 @@ class InboxViewModel(
         queueSnapshot: InboxQueueSnapshot?,
         localState: LocalInboxState,
     ): InboxUiState {
-        val items = workspace.inboxItems
-        val machineNames = (items.map { it.environmentName } + workspace.hosts.map { it.name })
+        // S3-02 + #6417: Exclude items from offline/connecting/auth-expired hosts and deduplicate fleet fan-in.
+        val items = InboxFleetFanInDedup.deduplicateWorkspaceItems(
+            inboxLiveWorkspaceItems(workspace.inboxItems, workspace.hosts),
+        )
+        val dedupedQueue = queueSnapshot?.let {
+            InboxFleetFanInDedup.deduplicateQueueItems(inboxLiveQueueItems(it.items, workspace.hosts))
+        }
+        val hasOfflineHosts = workspace.hosts.any(::inboxHostIsOffline)
+        val machineNames = (items.map { it.environmentName } + workspace.hosts.filterNot(::inboxHostIsOffline).map { it.name })
             .filter { it.isNotBlank() }
             .distinct()
         val effectiveMachine = localState.selectedMachine?.takeIf { it in machineNames }
@@ -93,7 +100,7 @@ class InboxViewModel(
         } else {
             items.filter { it.environmentName == effectiveMachine }
         }
-        val agentRoutedIds = queueSnapshot?.items
+        val agentRoutedIds = dedupedQueue
             ?.asSequence()
             ?.filter { it.routedToAgent }
             ?.mapTo(HashSet()) { it.id }
@@ -111,6 +118,7 @@ class InboxViewModel(
         val threadTitles = workspace.threads.associate { it.id to it.title }
         val unifiedNeedsYouCount = when {
             effectiveMachine != null -> needsYouItems.size
+            hasOfflineHosts -> needsYouItems.size
             coreClient is InboxQueueClient -> workspace.needsYouCount.coerceAtLeast(0)
             items.isEmpty() -> workspace.needsYouCount.coerceAtLeast(0)
             else -> needsYouItems.size

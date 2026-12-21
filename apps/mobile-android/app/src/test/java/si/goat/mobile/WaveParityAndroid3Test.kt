@@ -486,9 +486,12 @@ class WaveParityAndroid3Test {
             }
         }
 
-        // phone_policy.rs:94-142: subscribe_artifacts and artifact_* writes are strictly 1-hop on phone
+        // subscribe_artifacts remains strictly 1-hop on phone; artifact_* writes route via Hub with machine ref (AND-18D)
         assertNull(h.richHost.subscribeArtifacts("peer-remote-1"))
-        assertTrue(h.richHost.createArtifact("peer-remote-1", "Page", "html", "<p>hi</p>") is HostCallResult.Failure)
+        val remoteCreated = h.richHost.createArtifact("peer-remote-1", "Page", "html", "<p>hi</p>")
+        assertTrue(remoteCreated is HostCallResult.Success)
+        val remoteCreateParams = JSONObject(h.bridge.sentRpcs.last { it.method == "artifact_create" }.paramsJson)
+        assertEquals("peer-remote-1", remoteCreateParams.getJSONObject("machine").getString("nodeId"))
 
         // Subscribe live artifacts directly on attached host
         val subId = h.richHost.subscribeArtifacts(h.envId)
@@ -507,7 +510,7 @@ class WaveParityAndroid3Test {
             projectId = "project-1",
         )
         assertTrue(created is HostCallResult.Success)
-        val createParams = JSONObject(h.bridge.sentRpcs.first { it.method == "artifact_create" }.paramsJson)
+        val createParams = JSONObject(h.bridge.sentRpcs.last { it.method == "artifact_create" }.paramsJson)
         assertEquals("Page", createParams.getString("title"))
         assertEquals("html", createParams.getString("kind"))
         assertEquals("<p>hello</p>", createParams.getString("text"))

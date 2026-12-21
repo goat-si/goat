@@ -59,8 +59,21 @@ fn main() {
     note(&json!({ "argv": args }).to_string());
     let mut session = args
         .windows(2)
-        .find(|w| w[0] == "--session")
-        .map(|w| w[1].clone())
+        .find(|w| w[0] == "--fork")
+        .map(|w| {
+            if std::env::var("FAKE_PI_FORK_SAME_SESSION").is_ok() {
+                w[1].clone()
+            } else if let Ok(custom) = std::env::var("FAKE_PI_FORK_SESSION_FILE") {
+                custom
+            } else {
+                format!("{}.forked", w[1])
+            }
+        })
+        .or_else(|| {
+            args.windows(2)
+                .find(|w| w[0] == "--session")
+                .map(|w| w[1].clone())
+        })
         .unwrap_or_else(|| "/tmp/fake-pi-session.jsonl".into());
     let mut active = false;
     let mut pending = false;

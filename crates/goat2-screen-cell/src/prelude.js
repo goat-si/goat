@@ -3462,11 +3462,47 @@ const __cursor = (() => {
 // Attaches a screenshot to the cell's result even when the returned value does not carry it.
 // Takes a screenshot or observation result, or its imageRef; the host attaches only images this
 // cell captured, and only when the cell completes.
+const __extractImageRef = (shot) => {
+  if (typeof shot === 'string') return shot;
+  if (shot === null || typeof shot !== 'object') return undefined;
+  const pick = (obj) => {
+    if (obj === null || typeof obj !== 'object') return undefined;
+    if (typeof obj.imageRef === 'string') return obj.imageRef;
+    if (typeof obj.image_ref === 'string') return obj.image_ref;
+    return undefined;
+  };
+  return pick(shot)
+    ?? pick(shot.image)
+    ?? pick(shot.screenshot)
+    ?? pick(shot.media)
+    ?? pick(shot.value);
+};
+const __withheldImageDiagnostic = (shot) => {
+  if (shot === null || typeof shot !== 'object') return undefined;
+  const obs = shot.imageIncluded === false
+    ? shot
+    : (shot.value !== null && typeof shot.value === 'object' && shot.value.imageIncluded === false ? shot.value : undefined);
+  if (!obs) return undefined;
+  const reasons = [];
+  if (obs.privacyCurtainActive === true) reasons.push('privacyCurtainActive');
+  if (obs.locked === true) reasons.push('locked');
+  if (obs.secureScreenDetected === true) reasons.push('secureScreenDetected');
+  if (obs.contextMismatch === true) {
+    reasons.push(typeof obs.contextMismatchReason === 'string' && obs.contextMismatchReason.length > 0
+      ? 'contextMismatch (' + obs.contextMismatchReason + ')'
+      : 'contextMismatch');
+  }
+  return 'Observation withheld its screenshot (imageIncluded: false; '
+    + (reasons.length > 0 ? reasons.join(', ') : 'check privacyCurtainActive, locked, or contextMismatch')
+    + '); nothing was attached.';
+};
 const __emitImage = (shot) => {
-  const imageRef = typeof shot === 'string' ? shot
-    : shot !== null && typeof shot === 'object' && typeof shot.imageRef === 'string' ? shot.imageRef
-    : shot !== null && typeof shot === 'object' && shot.image && typeof shot.image.imageRef === 'string' ? shot.image.imageRef
-    : undefined;
+  const imageRef = __extractImageRef(shot);
+  if (imageRef === undefined) {
+    const withheld = __withheldImageDiagnostic(shot);
+    if (withheld !== undefined)
+      throw new ScreenError('invalid_argument', withheld, true);
+  }
   if (imageRef === undefined || imageRef.length === 0 || imageRef.length > 128)
     throw new ScreenError('invalid_argument', 'emitImage takes a screenshot, an observation with a screenshot, or its imageRef; nothing was attached.', true);
   if (__screenEmitted.includes(imageRef)) return undefined;

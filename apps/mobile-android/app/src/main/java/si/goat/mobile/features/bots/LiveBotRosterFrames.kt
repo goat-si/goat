@@ -83,6 +83,7 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
             avatarColor = face?.string("color")?.trim(),
             avatarImageUrl = rawImageUrl,
             avatarCrop = rawImageCrop,
+            hidden = row.optBoolean("hidden", false) || row.string("visibility").equals("hidden", ignoreCase = true),
         ),
         session = row.string("sessionThreadId") ?: return null,
         modelJson = modelStr,
