@@ -2,8 +2,12 @@
 //! socket attach and close, and the active markdown slot.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use goat2_client_cache::SiblingStoreLayout;
+use goat2_mobile_transport::frame::MAX_WIRE_PAYLOAD_BYTES;
 
 use crate::cache::ConversationCache;
 use crate::cache_shell_ffi::CacheShellHandle;
@@ -25,7 +29,9 @@ use crate::indexes::CardIndexes;
 use crate::markdown_ffi::FfiMarkdownSnapshot;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
 use crate::pen_http_media_ffi::set_shared_direct_hint_cache;
-use crate::pen_transport_ffi::{PenTransportManager, pen_direct_hint_cache_open};
+use crate::pen_transport_ffi::{
+    PenTransportError, PenTransportManager, pen_direct_hint_cache_open,
+};
 use crate::rpc_ffi::{FfiRpcAttachOutcome, HostRpcClientHandle};
 use crate::supervisor_ffi::SupervisorHandle;
 use crate::thread_session_ffi::{FfiClientSurface, ThreadSessionHandle};
@@ -37,6 +43,26 @@ use super::super::types::{
     FfiManagedSocketInfo, FfiNativeClientConfig, FfiNativeClientError, NativeClientWakeListener,
 };
 use super::{ActiveMarkdownMap, DbPersistWorker, MegazordInner, PendingWake, RuntimeState};
+
+fn is_gsb1_control_eligible(text: &str) -> bool {
+    if text.is_empty() || text.len() > MAX_WIRE_PAYLOAD_BYTES {
+        return false;
+    }
+    // Never tunnel transport negotiation handshakes inside GSB1; fast-path skip JSON parsing
+    // unless the payload mentions `transport_negotiate`.
+    if text.contains("transport_negotiate") {
+        let peek = super::super::ingest::parser::peek_frame_envelope(text);
+        if let Some(env) = peek.envelope.as_ref()
+            && matches!(
+                env.kind_str().as_ref(),
+                "transport_negotiate" | "transport_negotiated"
+            )
+        {
+            return false;
+        }
+    }
+    true
+}
 
 fn resolve_direct_hints_path(
     top_level: Option<&str>,
@@ -99,6 +125,16 @@ impl MegazordInner {
         .map_err(|e| FfiNativeClientError::InvalidConfig {
             reason: e.to_string(),
         })?;
+        let conv_db_path = PathBuf::from(&config.conversations_db_path);
+        let resolved_shell_store_path = match &config.shell_store_path {
+            Some(path) => PathBuf::from(path),
+            None => SiblingStoreLayout::from_conversations_path(&config.conversations_db_path)
+                .map_err(|e| FfiNativeClientError::InvalidConfig {
+                    reason: e.to_string(),
+                })?
+                .shell_store_path()
+                .to_path_buf(),
+        };
         let shell_cache = match config.shell_store_path {
             Some(path) => CacheShellHandle::new(path, config.shell_cache),
             None => CacheShellHandle::from_conversations_path(
@@ -135,8 +171,9 @@ impl MegazordInner {
         };
 
         let default_include_schema_binary = config.include_schema_binary;
+        let shell_store_path_for_inner = resolved_shell_store_path.clone();
 
-        Ok(Arc::new_cyclic(|weak| Self {
+        let inner = Arc::new_cyclic(|weak| Self {
             lifecycle: Mutex::new(()),
             lifecycle_epoch: AtomicU64::new(0),
             shutdown_started: AtomicBool::new(false),
@@ -144,6 +181,7 @@ impl MegazordInner {
             self_weak: Weak::clone(weak),
             db_worker: DbPersistWorker::new(),
             default_include_schema_binary,
+            shell_store_path: shell_store_path_for_inner,
             pen,
             supervisor: SupervisorHandle::new(),
             rpc: HostRpcClientHandle::new(),
@@ -173,7 +211,10 @@ impl MegazordInner {
             metrics: AtomicBoundaryMetrics::default(),
             listener_failures: AtomicU64::new(0),
             cache_writes_enabled: AtomicBool::new(true),
-        }))
+        });
+
+        inner.cold_start_migrate_and_hydrate(&conv_db_path, &resolved_shell_store_path);
+        Ok(inner)
     }
 
     pub(crate) fn next_stream_epoch(&self) -> u64 {
@@ -633,6 +674,52 @@ impl MegazordInner {
     ) -> Result<Option<FfiManagedSocketInfo>, FfiNativeClientError> {
         let guard = self.lock_runtime()?;
         Ok(guard.managed_socket_info(socket_id))
+    }
+
+    /// Send an outbound frame over a managed Pen socket, automatically routing eligible S0 Control
+    /// frames through GSB1 binary framing when `include_schema_binary` is enabled AND the server
+    /// granted `schema_binary`, while falling back cleanly to UTF-8 text when GSB1 is disabled,
+    /// not negotiated, or ineligible (e.g. `transport_negotiate` or oversized payload).
+    pub(crate) fn send_managed_text_internal(
+        &self,
+        socket_id: String,
+        text: String,
+    ) -> Result<(), FfiNativeClientError> {
+        if socket_id.trim().is_empty() {
+            return Err(FfiNativeClientError::InvalidInput {
+                field: "socket_id".into(),
+                reason: "must not be empty".into(),
+            });
+        }
+        let use_gsb1 = {
+            let guard = self.lock_runtime()?;
+            match guard.managed_socket_policy(&socket_id) {
+                Some((include_sb, is_speech)) => include_sb && !is_speech,
+                None => self.default_include_schema_binary,
+            }
+        };
+
+        if use_gsb1 && is_gsb1_control_eligible(&text) {
+            match self.pen.send_schema_binary(socket_id.clone(), text.clone()) {
+                Ok(()) => return Ok(()),
+                Err(PenTransportError::NotNegotiated { .. }) => {
+                    // Server did not grant SchemaBinary (or grant not yet received); fall back to UTF-8 text.
+                }
+                Err(e) => {
+                    return Err(FfiNativeClientError::SubsystemFailed {
+                        subsystem: "pen_transport".into(),
+                        reason: redact_error_message(&e.to_string()),
+                    });
+                }
+            }
+        }
+
+        self.pen
+            .send_text(socket_id, text)
+            .map_err(|e| FfiNativeClientError::SubsystemFailed {
+                subsystem: "pen_transport".into(),
+                reason: redact_error_message(&e.to_string()),
+            })
     }
 
     pub(crate) fn shrink_runtime(&self) -> Result<(), FfiNativeClientError> {

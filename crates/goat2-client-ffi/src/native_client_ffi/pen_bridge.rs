@@ -204,7 +204,7 @@ impl InternalPenSocketBridge {
                 socket_id.clone(),
                 now_ms,
             );
-            let _ = inner.pen.send_text(socket_id, pong_json);
+            let _ = inner.send_managed_text_internal(socket_id, pong_json);
             return;
         }
 
@@ -277,6 +277,13 @@ impl PenSocketListener for InternalPenSocketBridge {
                 .pen
                 .offer_zstd_for_socket(&socket_id, req_id, self.include_schema_binary);
         }
+        if let Ok(mut guard) = inner.lock_runtime() {
+            guard.record_managed_socket_policy(
+                socket_id.clone(),
+                self.include_schema_binary,
+                self.is_speech,
+            );
+        }
         // R1 P1-4: Record `self.attachment_epoch` and `managed_socket_info` BEFORE delivering the
         // `SocketStateChanged { connected: true }` wake so a wake listener calling
         // `managed_socket_info(socket_id)` or closing re-entrantly always sees live open state!
@@ -295,6 +302,7 @@ impl PenSocketListener for InternalPenSocketBridge {
                 clean: None,
                 refusal_reason: None,
                 error: None,
+                include_schema_binary: self.include_schema_binary,
             }
         }) {
             Ok((outcome, pending_wake)) => {
@@ -365,6 +373,7 @@ impl PenSocketListener for InternalPenSocketBridge {
         let now_ms = self.current_ts_ms();
 
         if let Ok(mut guard) = inner.lock_runtime() {
+            guard.clear_managed_socket_policy(&event.socket_id);
             guard.upsert_managed_socket_info(FfiManagedSocketInfo {
                 environment_id: self.environment_id.clone(),
                 socket_id: event.socket_id.clone(),
@@ -377,6 +386,7 @@ impl PenSocketListener for InternalPenSocketBridge {
                 clean: Some(event.clean),
                 refusal_reason: event.refusal_reason.clone(),
                 error: event.error.clone(),
+                include_schema_binary: self.include_schema_binary,
             });
         }
 

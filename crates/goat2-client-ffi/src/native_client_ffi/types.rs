@@ -8,6 +8,7 @@ use crate::cache::{
 use crate::cache_shell_ffi::{CacheShellConfig, default_cache_shell_config};
 use crate::pen_transport_ffi::{PenPathKind, PenTransportConfig, default_pen_transport_config};
 use crate::records::EngineConfig;
+use crate::shell_store_ffi::FfiCardQueryCursor;
 
 const SAFE_LISTENER_FAILURE_REASON: &str = "native client wake listener callback failed";
 
@@ -185,6 +186,62 @@ pub struct FfiManagedSocketInfo {
     pub clean: Option<bool>,
     pub refusal_reason: Option<String>,
     pub error: Option<String>,
+    #[uniffi(default = false)]
+    pub include_schema_binary: bool,
+}
+
+/// Ergonomic indexed query over SQLite v3 `shell_cards` via `NativeClientHandle::query_root_cards_page`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRootCardsPageQuery {
+    #[uniffi(default = None)]
+    pub environment_id: Option<String>,
+    #[uniffi(default = None)]
+    pub project_key: Option<String>,
+    #[uniffi(default = None)]
+    pub parent_thread_id: Option<String>,
+    #[uniffi(default = None)]
+    pub launcher_key: Option<String>,
+    #[uniffi(default = None)]
+    pub root_only: Option<bool>,
+    #[uniffi(default = None)]
+    pub priority_only: Option<bool>,
+    #[uniffi(default = None)]
+    pub needs_you: Option<bool>,
+    #[uniffi(default = None)]
+    pub running: Option<bool>,
+    #[uniffi(default = None)]
+    pub archived: Option<bool>,
+    #[uniffi(default = None)]
+    pub search: Option<String>,
+    #[uniffi(default = None)]
+    pub cursor: Option<FfiCardQueryCursor>,
+    #[uniffi(default = 60)]
+    pub limit: u32,
+}
+
+impl Default for FfiRootCardsPageQuery {
+    fn default() -> Self {
+        Self {
+            environment_id: None,
+            project_key: None,
+            parent_thread_id: None,
+            launcher_key: None,
+            root_only: Some(true),
+            priority_only: None,
+            needs_you: None,
+            running: None,
+            archived: Some(false),
+            search: None,
+            cursor: None,
+            limit: 60,
+        }
+    }
+}
+
+/// Default root-cards query (`root_only = Some(true)`, `archived = Some(false)`, `limit = 60`).
+#[uniffi::export]
+pub fn default_root_cards_page_query() -> FfiRootCardsPageQuery {
+    FfiRootCardsPageQuery::default()
 }
 
 /// Optional foreign lifecycle & passthrough callback for `open_managed_socket_with_options`.

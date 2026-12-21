@@ -33,7 +33,7 @@ pub use types::{
     FfiManagedSocketCloseEvent, FfiManagedSocketInfo, FfiManagedSocketOpenEvent,
     FfiManagedSocketOptions, FfiNativeChangeBatch, FfiNativeClientChange, FfiNativeClientConfig,
     FfiNativeClientError, FfiNativeIngestOutcome, FfiNativeLifecycleReport, FfiNativeListenerError,
-    FfiNativeQuiesceReport, FfiNativeTrimReport, FfiNativeWakeSignal, ManagedSocketListener,
-    NativeClientWakeListener, canonical_host_ws_method, default_managed_socket_options,
-    default_native_client_config,
+    FfiNativeQuiesceReport, FfiNativeTrimReport, FfiNativeWakeSignal, FfiRootCardsPageQuery,
+    ManagedSocketListener, NativeClientWakeListener, canonical_host_ws_method,
+    default_managed_socket_options, default_native_client_config, default_root_cards_page_query,
 };

@@ -291,6 +291,10 @@ impl MegazordInner {
         let (conversations, conv_timed_out, shell_store, shell_timed_out) =
             self.drain_both_pools_bounded(conv_prep, shell_prep, deadline_ms, wait_deadline);
         self.db_worker.wait_idle_until(wait_deadline);
+        let _ = self
+            .shell_cache
+            .shell_write_queue()
+            .wait_idle_until(wait_deadline);
 
         // Fence every subsequent side effect by `lifecycle_epoch` so a concurrent/re-entrant
         // `resume_writes` can NEVER be clobbered back into Background or lose its commands.
@@ -615,6 +619,7 @@ impl MegazordInner {
         // interrupts any in-flight SQLite tx, then `join_if_idle()` afterward.
         self.pen.shutdown();
         self.db_worker.begin_shutdown();
+        self.shell_cache.shell_write_queue().begin_shutdown();
         let _ = self
             .supervisor
             .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Background, now_ms);
@@ -626,6 +631,7 @@ impl MegazordInner {
 
         let conversations = self.conversation_cache.shutdown();
         self.db_worker.join_if_idle();
+        self.shell_cache.shell_write_queue().join_if_idle();
         let shell_store = self.shell_cache.shutdown();
         if self.conversation_cache.open_connection_count() == 0
             && self.conversation_cache.active_transaction_count() == 0

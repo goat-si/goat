@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 
@@ -74,6 +75,7 @@ pub(crate) struct RuntimeState {
     global_min_epoch: u64,
     completed_items: BTreeMap<(String, String, String), (u64, u64)>,
     managed_sockets: BTreeMap<String, (u64, FfiManagedSocketInfo)>,
+    managed_socket_policies: BTreeMap<String, (u64, bool, bool)>,
     active_attachments: BTreeMap<String, (String, u64)>,
     pub(crate) deferred_supervisor_commands: VecDeque<FfiSupervisorCommand>,
 }
@@ -96,6 +98,7 @@ impl RuntimeState {
             global_min_epoch: 0,
             completed_items: BTreeMap::new(),
             managed_sockets: BTreeMap::new(),
+            managed_socket_policies: BTreeMap::new(),
             active_attachments: BTreeMap::new(),
             deferred_supervisor_commands: VecDeque::new(),
         }
@@ -163,6 +166,37 @@ impl RuntimeState {
         self.managed_sockets
             .get(socket_id)
             .map(|(_, info)| info.clone())
+    }
+
+    pub(crate) fn record_managed_socket_policy(
+        &mut self,
+        socket_id: String,
+        include_schema_binary: bool,
+        is_speech: bool,
+    ) {
+        if !self.managed_socket_policies.contains_key(&socket_id)
+            && self.managed_socket_policies.len() >= MAX_MANAGED_SOCKETS
+            && let Some(oldest) = self
+                .managed_socket_policies
+                .iter()
+                .min_by_key(|(_, (t, _, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.managed_socket_policies.remove(&oldest);
+        }
+        let touch = self.next_touch();
+        self.managed_socket_policies
+            .insert(socket_id, (touch, include_schema_binary, is_speech));
+    }
+
+    pub(crate) fn clear_managed_socket_policy(&mut self, socket_id: &str) {
+        self.managed_socket_policies.remove(socket_id);
+    }
+
+    pub(crate) fn managed_socket_policy(&self, socket_id: &str) -> Option<(bool, bool)> {
+        self.managed_socket_policies
+            .get(socket_id)
+            .map(|(_, include_sb, is_speech)| (*include_sb, *is_speech))
     }
 
     fn next_touch(&mut self) -> u64 {
@@ -751,6 +785,7 @@ pub(crate) struct MegazordInner {
     pub(crate) self_weak: Weak<MegazordInner>,
     pub(crate) db_worker: DbPersistWorker,
     pub(crate) default_include_schema_binary: bool,
+    pub(crate) shell_store_path: PathBuf,
     pub(crate) pen: Arc<PenTransportManager>,
     pub(crate) supervisor: Arc<SupervisorHandle>,
     pub(crate) rpc: Arc<HostRpcClientHandle>,

@@ -129,63 +129,65 @@ fn r17b_sync_environment_cards_handles_10000_cards_and_prunes_stale_without_trun
         )
         .expect("ingest 10k cards");
 
-    // Drain shell_write_queue synchronously via shell_cards_summary().
-    let summary = handle.shell_cards_summary().expect("shell_cards_summary");
+    // Drain shell_write_queue synchronously via shell_summary_counts().
+    let summary = handle.shell_summary_counts().expect("shell_summary_counts");
+    let conv_gen = handle.conversation_cache().generation();
     let shell_gen = handle.shell_cache().generation();
-    let hub_threads = handle
-        .shell_cache()
-        .cards_counts(
-            shell_gen,
-            CacheReadClass::Required,
-            FfiShellCardCountFilter {
-                environment_id: Some("env-hub".into()),
-                kind: Some("thread".into()),
-                owned_only: false,
-            },
-        )
-        .expect("hub thread counts");
+    let hub_machine = summary
+        .machines
+        .iter()
+        .find(|m| m.machine_id == "env-hub")
+        .expect("env-hub summary");
 
     assert_eq!(
-        hub_threads.total, 10_000,
-        "all 10,000 cards must persist without 2,000-card truncation (summary={summary:?})"
+        hub_machine.total_cards, 10_000,
+        "all 10,000 cards must persist in v3 shell_store without 2,000-card truncation (summary={summary:?})"
     );
-    assert!(
+    assert_eq!(
         handle
-            .shell_cache()
-            .cards_get(
-                shell_gen,
+            .conversation_cache()
+            .get_shell_cards(
+                conv_gen,
                 CacheReadClass::Required,
-                "env-hub".into(),
-                "thr-fleet-00000".into(),
+                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                    machine_id: "env-hub".into(),
+                    thread_id: "thr-fleet-00000".into(),
+                }],
             )
             .expect("get oldest")
-            .is_some(),
+            .len(),
+        1,
         "oldest of the 10,000 cards must not be truncated"
     );
     assert!(
         handle
-            .shell_cache()
-            .cards_get(
-                shell_gen,
+            .conversation_cache()
+            .get_shell_cards(
+                conv_gen,
                 CacheReadClass::Required,
-                "env-hub".into(),
-                "thr-stale-000".into(),
+                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                    machine_id: "env-hub".into(),
+                    thread_id: "thr-stale-000".into(),
+                }],
             )
             .expect("get stale")
-            .is_none(),
+            .is_empty(),
         "stale card absent from the 10,000-card sync must be pruned"
     );
-    assert!(
+    assert_eq!(
         handle
-            .shell_cache()
-            .cards_get(
-                shell_gen,
+            .conversation_cache()
+            .get_shell_cards(
+                conv_gen,
                 CacheReadClass::Required,
-                "env-other".into(),
-                "thr-other-1".into(),
+                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                    machine_id: "env-other".into(),
+                    thread_id: "thr-other-1".into(),
+                }],
             )
             .expect("get other env")
-            .is_some(),
+            .len(),
+        1,
         "other environment cards must remain untouched"
     );
     assert!(
@@ -741,19 +743,23 @@ fn r17b_r1_sync_dedups_duplicate_ids_keeping_newest_and_rejects_mismatched_env()
         .expect("ingest dup snapshot");
 
     let _ = handle.shell_cards_summary().expect("drain");
-    let shell_gen = handle.shell_cache().generation();
+    let conv_gen = handle.conversation_cache().generation();
     let stored = handle
-        .shell_cache()
-        .cards_get(
-            shell_gen,
+        .conversation_cache()
+        .get_shell_cards(
+            conv_gen,
             CacheReadClass::Required,
-            "env-dup".into(),
-            "thr-dup".into(),
+            vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                machine_id: "env-dup".into(),
+                thread_id: "thr-dup".into(),
+            }],
         )
         .expect("get dup")
+        .into_iter()
+        .next()
         .expect("dup present");
     assert_eq!(stored.title, "Newest Duplicate");
-    assert_eq!(stored.sort_ts_ms, 99_999);
+    assert_eq!(stored.updated_at_ms, 99_999);
 
     // Validation check: mismatched `environment_id` inside >2,000 batch must be rejected cleanly.
     let dir_val = tempfile::tempdir().expect("tempdir val");
@@ -876,10 +882,10 @@ fn r17b_r1_failed_dirty_upsert_never_resurrects_card_removed_in_newer_epoch() {
     cfg.shell_cache.busy_timeout_ms = 20;
     let inner = MegazordInner::new(cfg).expect("inner");
 
-    // Seed shell-store.sqlite so the file exists, then pause writes (`will_resign_active`) while
-    // keeping `cache_writes_enabled = true` to deterministically fail `cards_upsert` (Paused)
-    // after `shell_flush_epoch` advances via `card_removed`!
-    let shell_gen = inner.shell_cache.generation();
+    // Seed conversations.sqlite v3 shell_store so the file exists, then pause writes
+    // (`will_resign_active`) while keeping `cache_writes_enabled = true` to deterministically fail
+    // `upsert_shell_cards` (Paused) after `shell_flush_epoch` advances via `card_removed`!
+    let conv_gen = inner.conversation_cache.generation();
     let card = FfiShellCard {
         environment_id: "env-res".into(),
         thread_id: "thr-dead".into(),
@@ -894,19 +900,19 @@ fn r17b_r1_failed_dirty_upsert_never_resurrects_card_removed_in_newer_epoch() {
         json_blob: r#"{"totalUtf16Len":1}"#.into(),
     };
     let _ = inner
-        .shell_cache
-        .cards_upsert(
-            shell_gen,
+        .conversation_cache
+        .upsert_shell_cards(
+            conv_gen,
             crate::cache::CacheWriteClass::Essential,
-            vec![card.clone()],
+            vec![super::v3_store::v2_card_to_v3_record(&card)],
         )
-        .expect("seed card");
+        .expect("seed v3 card");
 
-    // Pause shell_cache so `CacheWriteClass::Optional` upsert returns `Err(Paused)`, and put
-    // `thr-dead` in `dirty_shell_cards` at epoch 0 while bumping `shell_flush_epoch` to 1
+    // Pause conversation_cache so `CacheWriteClass::Optional` upsert returns `Err(Paused)`, and
+    // put `thr-dead` in `dirty_shell_cards` at epoch 0 while bumping `shell_flush_epoch` to 1
     // (simulating a concurrent `card_removed` advancing the epoch while flush runs!).
-    let resign_prep = inner.shell_cache.begin_resign();
-    let _ = inner.shell_cache.finish_resign(resign_prep);
+    let resign_prep = inner.conversation_cache.begin_resign();
+    let _ = inner.conversation_cache.finish_resign(resign_prep);
     {
         let mut guard = inner.lock_runtime().expect("runtime");
         guard.insert_dirty_shell_card_with_epoch(("env-res".into(), "thr-dead".into()), 0, card);

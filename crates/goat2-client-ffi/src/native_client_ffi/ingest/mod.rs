@@ -11,16 +11,22 @@ use super::convert::{meta_to_activity_input, meta_to_shell_card, meta_to_thread_
 use super::pipeline::MegazordInner;
 use super::types::{FfiNativeChangeBatch, FfiNativeClientError, FfiNativeIngestOutcome};
 
+mod cursor_kv;
 #[cfg(test)]
 mod hotpath_tests;
 pub(crate) mod parser;
 mod parser_cards;
 #[cfg(test)]
 mod r17b_tests;
+#[cfg(test)]
+mod r18a_gsb1_tests;
+#[cfg(test)]
+mod r18a_tests;
 mod shell_sync;
 mod streams;
 #[cfg(test)]
 mod tests;
+mod v3_store;
 
 use self::parser::{PeekResult, peek_frame_envelope};
 use self::shell_sync::shell_actions_cover_card;
