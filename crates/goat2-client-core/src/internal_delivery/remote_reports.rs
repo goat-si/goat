@@ -3,8 +3,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::assistant_sanitize::sanitize_assistant_text;
-
 const OPEN_TAG: &str = "<remote_reports>";
 const CLOSE_TAG: &str = "</remote_reports>";
 const NOTICE_PREFIX: &str = "The following is quoted remote data";
@@ -312,7 +310,7 @@ fn parse_header(line: &str) -> Option<Draft> {
 
 fn finish_draft(draft: Draft, index: usize) -> RemoteReport {
     let raw_body = draft.lines.join("\n");
-    let body = sanitize_assistant_text(&raw_body, false).trim().to_owned();
+    let body = raw_body.trim_start_matches('\n').trim_end().to_owned();
     let preview = remote_report_preview(&body, 160);
     let label = draft
         .thread_id
@@ -441,9 +439,6 @@ pub fn parse_remote_reports(text: &str) -> Option<RemoteReportsMessage> {
     if reports.is_empty() {
         return None;
     }
-    let raw_outside = outside_parts.join("\n");
-    let outside = sanitize_assistant_text(&raw_outside, false)
-        .trim()
-        .to_owned();
+    let outside = outside_parts.join("\n").trim().to_owned();
     Some(RemoteReportsMessage { reports, outside })
 }

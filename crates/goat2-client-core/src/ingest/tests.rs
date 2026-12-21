@@ -188,3 +188,71 @@ fn rejects_empty_invalid_json_and_unknown_host_frames() {
         }) if t == "totally_unknown_frame"
     ));
 }
+
+#[test]
+fn card_changed_cards_changed_multi_machine_and_board_resync_metadata_are_accurate() {
+    let fixture_dir = workspace_root().join("crates/goat2-contracts/tests/fixtures/host_frame");
+    let card_changed_raw =
+        std::fs::read_to_string(fixture_dir.join("card_changed.json")).expect("card_changed");
+    let card_changed = parse_and_route_host_frame(&card_changed_raw).expect("route card_changed");
+    assert_eq!(card_changed.kind, HostFrameRouteKind::CardChanged);
+    assert!(card_changed.sequence.is_some());
+
+    // Multi-card batch mixing two different threads/machines must NOT attribute to card 0.
+    let card_val: Value = serde_json::from_str(&card_changed_raw).expect("json");
+    let mut c1 = card_val["card"].clone();
+    c1["id"] = serde_json::json!("thr-a");
+    c1["machine"] = serde_json::json!({"nodeId": "node-a", "name": "Studio"});
+    let mut c2 = card_val["card"].clone();
+    c2["id"] = serde_json::json!("thr-b");
+    c2["machine"] = serde_json::json!({"nodeId": "node-b", "name": "Mini"});
+    let multi_batch = serde_json::json!({
+        "type": "cards_changed",
+        "subId": "sub-cards",
+        "cards": [c1, c2],
+    })
+    .to_string();
+    let routed_multi = parse_and_route_host_frame(&multi_batch).expect("cards_changed multi");
+    assert_eq!(routed_multi.count, Some(2));
+    assert_eq!(routed_multi.thread_id, None);
+    assert_eq!(routed_multi.machine_node_id, None);
+    assert_eq!(routed_multi.machine_name, None);
+
+    // Same-machine batch preserves machine metadata while leaving thread_id None.
+    let mut c2_same = card_val["card"].clone();
+    c2_same["id"] = serde_json::json!("thr-b");
+    c2_same["machine"] = serde_json::json!({"nodeId": "node-a", "name": "Studio"});
+    let same_machine_batch = serde_json::json!({
+        "type": "cards_changed",
+        "subId": "sub-cards",
+        "cards": [c1, c2_same],
+    })
+    .to_string();
+    let routed_same = parse_and_route_host_frame(&same_machine_batch).expect("same machine");
+    assert_eq!(routed_same.thread_id, None);
+    assert_eq!(routed_same.machine_node_id.as_deref(), Some("node-a"));
+    assert_eq!(routed_same.machine_name.as_deref(), Some("Studio"));
+
+    // BoardUpdate::Resync sets requires_resync + error_code + error_message.
+    let board_resync_raw = r#"{
+        "type": "board_update",
+        "boardId": "brd_1",
+        "update": {
+            "type": "resync",
+            "boardId": "brd_1",
+            "error": {
+                "code": "cursor_expired",
+                "message": "history compacted past cursor"
+            }
+        }
+    }"#;
+    let resync = parse_and_route_host_frame(board_resync_raw).expect("board resync");
+    assert_eq!(resync.kind, HostFrameRouteKind::BoardUpdate);
+    assert_eq!(resync.board_id.as_deref(), Some("brd_1"));
+    assert!(resync.requires_resync);
+    assert_eq!(resync.error_code.as_deref(), Some("cursor_expired"));
+    assert_eq!(
+        resync.error_message.as_deref(),
+        Some("history compacted past cursor")
+    );
+}

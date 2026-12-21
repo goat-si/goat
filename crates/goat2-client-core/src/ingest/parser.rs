@@ -23,18 +23,22 @@ pub fn parse_and_route_host_frame(
     if trimmed.is_empty() {
         return Err(HostFrameParseError::EmptyInput);
     }
-    let val: serde_json::Value = serde_json::from_str(trimmed)
-        .map_err(|e| HostFrameParseError::InvalidJson(e.to_string()))?;
-    let wire_type = val
-        .get("type")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let frame: HostFrame =
-        serde_json::from_value(val).map_err(|e| HostFrameParseError::ContractDecodeFailed {
-            wire_type,
-            reason: e.to_string(),
-        })?;
-    Ok(route_host_frame(&frame, raw_json))
+    match serde_json::from_str::<HostFrame>(trimmed) {
+        Ok(frame) => Ok(route_host_frame(&frame, raw_json)),
+        Err(decode_err) => match serde_json::from_str::<serde_json::Value>(trimmed) {
+            Ok(val) => {
+                let wire_type = val
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                Err(HostFrameParseError::ContractDecodeFailed {
+                    wire_type,
+                    reason: decode_err.to_string(),
+                })
+            }
+            Err(json_err) => Err(HostFrameParseError::InvalidJson(json_err.to_string())),
+        },
+    }
 }
 
 /// Exhaustively route a decoded [`HostFrame`] into a typed [`NormalizedHostFrame`].
@@ -114,6 +118,7 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
                 .with_machine(card.machine.as_ref());
             out.thread_id = Some(card.id.as_str().to_owned());
             out.bot_id = card.bot_id.as_ref().map(|b| b.as_str().to_owned());
+            out.sequence = Some(card.card_seq);
             out.count = Some(1);
             out
         }
@@ -132,12 +137,20 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             let mut out = NormalizedHostFrame::base(HostFrameRouteKind::CardsChanged, raw_json)
                 .with_sub_id(sub_id);
             out.count = Some(sat_u32(cards.len()));
-            if let Some(first) = cards.first() {
-                out.thread_id = Some(first.id.as_str().to_owned());
-                if let Some(m) = first.machine.as_ref() {
-                    out.machine_node_id = Some(m.node_id.clone());
-                    out.machine_name = Some(m.name.clone());
-                }
+            if let [only] = cards.as_slice() {
+                out.thread_id = Some(only.id.as_str().to_owned());
+                out.bot_id = only.bot_id.as_ref().map(|b| b.as_str().to_owned());
+                out.sequence = Some(only.card_seq);
+            }
+            if let Some(first_machine) = cards.first().and_then(|c| c.machine.as_ref())
+                && cards.iter().all(|c| {
+                    c.machine
+                        .as_ref()
+                        .is_some_and(|m| m.node_id == first_machine.node_id)
+                })
+            {
+                out.machine_node_id = Some(first_machine.node_id.clone());
+                out.machine_name = Some(first_machine.name.clone());
             }
             out
         }
@@ -842,11 +855,20 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             NormalizedHostFrame::base(HostFrameRouteKind::LiveViewRemoteChanged, raw_json)
         }
         HostFrame::BoardUpdate {
-            board_id, machine, ..
+            board_id,
+            update,
+            machine,
         } => {
             let mut out = NormalizedHostFrame::base(HostFrameRouteKind::BoardUpdate, raw_json)
                 .with_machine(machine.as_ref());
             out.board_id = Some(board_id.as_str().to_owned());
+            if let goat2_contracts::BoardUpdate::Resync { error, .. } = update {
+                out.requires_resync = true;
+                out.error_code = serde_json::to_value(error.code)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned));
+                out.error_message = Some(error.message.clone());
+            }
             out
         }
     }

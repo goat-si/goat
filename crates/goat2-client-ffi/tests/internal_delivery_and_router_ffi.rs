@@ -144,6 +144,56 @@ fn thread_session_handle_routes_host_frames_and_syncs_replay_gap_backfill() {
             .expect("state")
             .is_none()
     );
+
+    // 4. P2-6 regressions: empty environment_id fails explicitly, and remote ThreadReset does not
+    // clobber a local thread sharing the same threadId.
+    assert!(
+        handle
+            .route_host_frame_json(
+                "   ".into(),
+                r#"{"type":"ping","at":"2026-12-21T00:00:00Z"}"#.into()
+            )
+            .is_err()
+    );
+    let _ = handle
+        .route_host_frame_json(
+            "env-local".into(),
+            r#"{
+                "type": "thread_caught_up",
+                "subId": "sub-local",
+                "threadId": "thr-shared",
+                "cursor": { "epoch": "ep-1", "seq": 50 },
+                "replayGap": {
+                    "fromSeq": 5,
+                    "toSeq": 20,
+                    "omittedCount": 16,
+                    "cursor": { "epoch": "ep-1", "seq": 20 }
+                }
+            }"#
+            .into(),
+        )
+        .expect("local caught_up");
+    let _ = handle
+        .route_host_frame_json(
+            "env-local".into(),
+            r#"{
+                "type": "thread_reset",
+                "machine": { "nodeId": "node-remote", "name": "Studio" },
+                "subId": "sub-remote",
+                "threadId": "thr-shared",
+                "reason": "epoch_changed",
+                "epoch": "ep-remote-2"
+            }"#
+            .into(),
+        )
+        .expect("remote reset");
+    // Local session under env-local must remain untouched by node-remote's reset!
+    assert!(
+        handle
+            .replay_gap_state("env-local".into(), "thr-shared".into())
+            .expect("local state")
+            .is_some()
+    );
 }
 
 #[test]

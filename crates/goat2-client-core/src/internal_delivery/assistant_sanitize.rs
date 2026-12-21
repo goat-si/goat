@@ -266,9 +266,7 @@ fn has_line_start_closing_tag_ahead(lines: &[&str], start_index: usize, tag: &st
             inner_fence = Some((fc, fl));
             continue;
         }
-        if let Some(rest) = match_line_start_close_protocol_tag(line, tag)
-            && rest.trim().is_empty()
-        {
+        if match_line_start_close_protocol_tag(line, tag).is_some() {
             return true;
         }
     }
@@ -281,23 +279,6 @@ fn is_host_envelope_inline(line: &str, after_open_idx: usize) -> bool {
     lower.starts_with("[goat ")
         || lower.starts_with("<remote_reports>")
         || lower.starts_with("<remote_reports ")
-}
-
-fn is_stray_remote_reports_line(line: &str) -> bool {
-    let t = line.trim().to_ascii_lowercase();
-    t == "<remote_reports>" || t == "</remote_reports>"
-}
-
-fn strip_trailing_remote_reports_close(line: &str) -> Option<&str> {
-    let trimmed_end = line.trim_end_matches([' ', '\t']);
-    let suffix = "</remote_reports>";
-    if trimmed_end.len() >= suffix.len()
-        && trimmed_end.is_char_boundary(trimmed_end.len() - suffix.len())
-        && trimmed_end[trimmed_end.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-    {
-        return Some(trimmed_end[..trimmed_end.len() - suffix.len()].trim_end_matches([' ', '\t']));
-    }
-    None
 }
 
 fn collapse_triple_newlines(input: &str) -> String {
@@ -317,20 +298,15 @@ fn collapse_triple_newlines(input: &str) -> String {
     out
 }
 
-/// Strips raw `<USER_REQUEST>...</USER_REQUEST>`, `<ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>`,
-/// and stray `</remote_reports>` protocol blocks leaked at line start outside fenced code blocks.
+/// Strips raw `<USER_REQUEST>...</USER_REQUEST>` and `<ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>`
+/// protocol blocks leaked at line start outside fenced code blocks (matching
+/// `sanitizeMobileAssistantText` in `mobileInternalTurnNotice.ts`).
 ///
 /// External fenced code examples and inline prose mentions stay intact; fenced code blocks *inside*
 /// an open protocol block are consumed until the real line-start closing tag.
 pub fn sanitize_assistant_text(text: &str, assume_protocol_context: bool) -> String {
     let lower_check = text.to_ascii_lowercase();
-    if !lower_check.contains("<user_request>")
-        && !lower_check.contains("<additional_metadata>")
-        && !lower_check.contains("</user_request>")
-        && !lower_check.contains("</additional_metadata>")
-        && !lower_check.contains("</remote_reports>")
-        && !lower_check.contains("<remote_reports>")
-    {
+    if !lower_check.contains("<user_request>") && !lower_check.contains("<additional_metadata>") {
         return text.to_owned();
     }
 
@@ -379,16 +355,6 @@ pub fn sanitize_assistant_text(text: &str, assume_protocol_context: bool) -> Str
             fence = Some((fc, fl));
             out.push(line.to_owned());
             continue;
-        }
-
-        if is_stray_remote_reports_line(line) {
-            continue;
-        }
-        if let Some(without_close) = strip_trailing_remote_reports_close(line) {
-            line = without_close;
-            if line.trim().is_empty() {
-                continue;
-            }
         }
 
         if let Some((opened_tag, after_open_idx)) = match_line_start_open_protocol_tag(line) {
@@ -446,11 +412,6 @@ pub fn sanitize_assistant_text(text: &str, assume_protocol_context: bool) -> Str
             continue;
         }
 
-        let upper_trimmed = line.trim().to_ascii_uppercase();
-        if upper_trimmed == "</USER_REQUEST>" || upper_trimmed == "</ADDITIONAL_METADATA>" {
-            continue;
-        }
-
         out.push(line.to_owned());
     }
 
@@ -458,30 +419,46 @@ pub fn sanitize_assistant_text(text: &str, assume_protocol_context: bool) -> Str
     collapse_triple_newlines(&joined).trim().to_owned()
 }
 
+/// Strips leaked line-start `<remote_reports>...</remote_reports>` blocks (or unclosed trailing
+/// `<remote_reports>...` blocks), preserving any prose that follows `</remote_reports>` on the
+/// closing line (matching `LEAKED_REMOTE_REPORTS_BLOCK_RE` in `mobileInternalTurnNotice.ts`).
 fn strip_leaked_remote_reports_blocks(input: &str) -> String {
+    const OPEN: &str = "<remote_reports>";
+    const CLOSE: &str = "</remote_reports>";
+
     let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = String::with_capacity(normalized.len());
-    let mut in_block = false;
-    for line in normalized.split('\n') {
-        let trimmed = line.trim_start_matches([' ', '\t']);
-        let lower = trimmed.to_ascii_lowercase();
-        if !in_block {
-            if lower.starts_with("<remote_reports>") {
-                if find_ascii_ci(&trimmed["<remote_reports>".len()..], "</remote_reports>")
-                    .is_none()
-                {
-                    in_block = true;
+    let mut pos = 0usize;
+
+    while pos < normalized.len() {
+        let at_line_start = pos == 0 || normalized.as_bytes()[pos - 1] == b'\n';
+        if at_line_start {
+            let rest = &normalized[pos..];
+            let ws_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            let after_ws = &rest[ws_len..];
+            if after_ws.len() >= OPEN.len()
+                && after_ws.is_char_boundary(OPEN.len())
+                && after_ws[..OPEN.len()].eq_ignore_ascii_case(OPEN)
+            {
+                let body_start = pos + ws_len + OPEN.len();
+                if let Some(close_rel) = find_ascii_ci(&normalized[body_start..], CLOSE) {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    pos = body_start + close_rel + CLOSE.len();
+                    continue;
                 }
-                continue;
+                // Unclosed `<remote_reports>` consumes to end of input.
+                break;
             }
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(line);
-        } else if find_ascii_ci(line, "</remote_reports>").is_some() {
-            in_block = false;
         }
+        let next_nl = normalized[pos..]
+            .find('\n')
+            .map_or(normalized.len(), |rel| pos + rel + 1);
+        out.push_str(&normalized[pos..next_nl]);
+        pos = next_nl;
     }
+
     out
 }
 

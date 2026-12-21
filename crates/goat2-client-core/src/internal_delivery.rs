@@ -9,12 +9,11 @@
 
 pub mod assistant_sanitize;
 pub mod remote_reports;
+pub mod types;
 pub mod wakes;
 
 #[cfg(test)]
 mod tests;
-
-use serde::{Deserialize, Serialize};
 
 pub use assistant_sanitize::{
     is_suppressed_assistant_message, no_reply_fenced_block_len, sanitize_assistant_text,
@@ -23,6 +22,11 @@ pub use remote_reports::{
     RemoteReport, RemoteReportStatus, RemoteReportsMessage, parse_remote_reports,
     remote_report_preview, short_thread_id_label,
 };
+pub use types::{
+    BotChatCleanViewDecision, BotChatCleanViewInput, BotChatItemKind, BotChatSuppressionReason,
+    InternalDeliveryClassification, InternalDeliveryInput, InternalDeliveryKind,
+    StrippedInternalEnvelope,
+};
 pub use wakes::{
     BOARD_WAKE_TEXT_PREFIX, BoardWakeInfo, ChildCompletionWakeHeader, GateScriptOutputFrame,
     PrWatchDetail, PrWatchEvent, PrWatchItem, PrWatchStatus, PrWatchWake, board_wake_board_id,
@@ -30,114 +34,6 @@ pub use wakes::{
     parse_gate_script_output, parse_legacy_automation_message_id, parse_pr_watch_wake,
     strip_legacy_automation_prefix,
 };
-
-/// Canonical internal-delivery kind covering every non-person turn envelope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InternalDeliveryKind {
-    Automation,
-    RemoteReports,
-    PrWatch,
-    BoardWake,
-    Watchdog,
-    RuntimeNote,
-    Decision,
-    CrossThread,
-    SystemNotice,
-}
-
-/// Input metadata for [`classify_internal_delivery`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InternalDeliveryInput {
-    pub text: String,
-    pub message_id: Option<String>,
-    pub created_by: Option<String>,
-    pub sender_thread_id: Option<String>,
-    pub creation_source: Option<String>,
-    pub scheduled_task_id: Option<String>,
-    pub has_guest: bool,
-}
-
-/// Stripped envelope text and extracted sender metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StrippedInternalEnvelope {
-    pub summary: String,
-    pub body: String,
-    pub sender_label: Option<String>,
-    pub sender_thread_id: Option<String>,
-    pub sender_machine: Option<String>,
-}
-
-/// Full structured classification of an internal / automation / system / cross-thread turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InternalDeliveryClassification {
-    pub kind: InternalDeliveryKind,
-    pub watchdog_code: Option<String>,
-    pub scheduled_task_id: Option<String>,
-    pub sender_label: Option<String>,
-    pub sender_thread_id: Option<String>,
-    pub sender_machine: Option<String>,
-    pub summary: String,
-    pub body: String,
-    pub gate_script_output: Option<GateScriptOutputFrame>,
-    pub remote_reports: Option<RemoteReportsMessage>,
-    pub pr_watch: Option<PrWatchWake>,
-    pub board_wake: Option<BoardWakeInfo>,
-}
-
-/// Turn item kind evaluated by Bot Chat D3 clean-view suppression.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BotChatItemKind {
-    #[default]
-    UserMessage,
-    AssistantMessage,
-    TurnMemory,
-    ToolCall,
-    SystemRow,
-}
-
-/// Reason a turn item was hidden by Bot Chat D3 clean-view filtering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BotChatSuppressionReason {
-    InternalDelivery,
-    SilentOrNoReply,
-    EmptyAfterProtocolSanitize,
-    BotChatRecalledMemoryHidden,
-    BotChatWorkTraceHidden,
-}
-
-/// Input to [`evaluate_bot_chat_clean_view`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BotChatCleanViewInput {
-    pub is_bot_chat: bool,
-    pub item_kind: BotChatItemKind,
-    pub text: String,
-    pub streaming: bool,
-    pub has_attachments: bool,
-    pub tool_name: Option<String>,
-    pub message_id: Option<String>,
-    pub created_by: Option<String>,
-    pub sender_thread_id: Option<String>,
-    pub creation_source: Option<String>,
-    pub scheduled_task_id: Option<String>,
-    pub has_guest: bool,
-}
-
-/// Deterministic D3 clean-view render decision for one feed item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BotChatCleanViewDecision {
-    pub hidden: bool,
-    pub reason: Option<BotChatSuppressionReason>,
-    pub sanitized_text: Option<String>,
-    pub classification: Option<InternalDeliveryClassification>,
-}
 
 // ---------------------------------------------------------------------------
 // Envelope Header Scanners (zero backtracking regexes)
@@ -505,23 +401,6 @@ pub fn classify_internal_delivery(
             });
         }
     }
-    if !human_typed && let Some(gf) = gate_frame {
-        let body = gf.prompt_without_gate_frame.clone();
-        return Some(InternalDeliveryClassification {
-            kind: InternalDeliveryKind::Automation,
-            watchdog_code: None,
-            scheduled_task_id: None,
-            sender_label: None,
-            sender_thread_id: sender_thread_id.map(str::to_owned),
-            sender_machine: None,
-            summary: first_non_empty_line(&body),
-            body,
-            gate_script_output: Some(gf),
-            remote_reports: None,
-            pr_watch: None,
-            board_wake: None,
-        });
-    }
 
     // 2. `<remote_reports>` regardless of `createdBy` (`mobileInternalTurnNotice.ts:392-394`).
     if trimmed.starts_with("<remote_reports>") {
@@ -662,13 +541,29 @@ pub fn classify_internal_delivery(
             }
         }
         let child_wake = parse_child_completion_wake_header(&after_runtime);
-        if created_by == Some("agent")
-            || sender_thread_id.is_some()
+        let explicit_cross_thread = sender_thread_id.is_some()
             || creation_source == Some("mcp")
             || match_sender_note_prefix(&after_runtime)
             || child_wake.is_some()
-            || contains_goat_skill_tag(trimmed)
-        {
+            || contains_goat_skill_tag(trimmed);
+        if !explicit_cross_thread && let Some(gf) = gate_frame {
+            let body = gf.prompt_without_gate_frame.clone();
+            return Some(InternalDeliveryClassification {
+                kind: InternalDeliveryKind::Automation,
+                watchdog_code: None,
+                scheduled_task_id: None,
+                sender_label: None,
+                sender_thread_id: sender_thread_id.map(str::to_owned),
+                sender_machine: None,
+                summary: first_non_empty_line(&body),
+                body,
+                gate_script_output: Some(gf),
+                remote_reports: None,
+                pr_watch: None,
+                board_wake: None,
+            });
+        }
+        if created_by == Some("agent") || explicit_cross_thread {
             let child_tid = child_wake.as_ref().map(|c| c.child_thread_id.clone());
             let child_label = child_tid.as_deref().map(short_thread_id_label);
             return Some(make(
@@ -701,6 +596,24 @@ pub fn classify_internal_delivery(
     // Host envelopes are engine/system-only. A person may paste the same text into chat.
     if human_typed {
         return None;
+    }
+
+    if let Some(gf) = gate_frame {
+        let body = gf.prompt_without_gate_frame.clone();
+        return Some(InternalDeliveryClassification {
+            kind: InternalDeliveryKind::Automation,
+            watchdog_code: None,
+            scheduled_task_id: None,
+            sender_label: None,
+            sender_thread_id: sender_thread_id.map(str::to_owned),
+            sender_machine: None,
+            summary: first_non_empty_line(&body),
+            body,
+            gate_script_output: Some(gf),
+            remote_reports: None,
+            pr_watch: None,
+            board_wake: None,
+        });
     }
 
     if let Some((code, _)) = match_watchdog_prefix(&after_runtime) {
@@ -827,6 +740,7 @@ pub fn evaluate_bot_chat_clean_view(input: &BotChatCleanViewInput) -> BotChatCle
         }
         BotChatItemKind::AssistantMessage => {
             if !input.has_attachments
+                && (!input.streaming || input.is_bot_chat)
                 && is_suppressed_assistant_message(&input.text, input.streaming)
             {
                 return BotChatCleanViewDecision {
@@ -916,8 +830,16 @@ pub fn evaluate_bot_chat_clean_view(input: &BotChatCleanViewInput) -> BotChatCle
             let classified = classify_internal_delivery(&turn_input);
             if input.is_bot_chat
                 && let Some(ref c) = classified
-                && c.kind != InternalDeliveryKind::Decision
             {
+                if c.kind == InternalDeliveryKind::Decision {
+                    let cleaned = strip_leading_runtime_notes(&input.text);
+                    return BotChatCleanViewDecision {
+                        hidden: false,
+                        reason: None,
+                        sanitized_text: (cleaned != input.text).then_some(cleaned),
+                        classification: classified,
+                    };
+                }
                 return BotChatCleanViewDecision {
                     hidden: true,
                     reason: Some(BotChatSuppressionReason::InternalDelivery),

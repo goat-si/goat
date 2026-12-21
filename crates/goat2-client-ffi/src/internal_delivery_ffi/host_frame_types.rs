@@ -339,6 +339,10 @@ pub enum FfiHostFrameParseError {
         wire_type: Option<String>,
         reason: String,
     },
+    #[error("invalid host frame routing input: {reason}")]
+    InvalidInput { reason: String },
+    #[error("backfill state sync failed: {reason}")]
+    SyncFailed { reason: String },
     #[error("internal panic or lock error contained at FFI boundary")]
     InternalError,
 }
