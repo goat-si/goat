@@ -5,6 +5,8 @@
 //! and `goat2_client_core::mobile_ui_contracts::is_no_reply_suppressed` into a single JSON
 //! projection export shared by iOS Swift and Android Kotlin.
 
+use std::collections::{HashMap, HashSet};
+
 use goat2_client_core::feed_projection::{
     PaginationNextAction, ProjectedLogEvent, ProjectedMessageRole, ProjectedRequestResolved,
     classify_log_line, compute_history_pagination_state,
@@ -248,6 +250,8 @@ pub fn wire_project_thread_page_json(
 
     let mut projected_items: Vec<ProjectedThreadPageItem> =
         Vec::with_capacity(combined_lines.len());
+    let mut resolutions_by_request_id: HashMap<String, ProjectedRequestResolved> = HashMap::new();
+    let mut seen_stall_keys: HashSet<String> = HashSet::new();
     let mut active_run_id: Option<String> = None;
     let mut saw_run_lifecycle = false;
 
@@ -258,14 +262,23 @@ pub fn wire_project_thread_page_json(
             active_run_id = None;
             saw_run_lifecycle = false;
         }
-        let line_json =
-            serde_json::to_string(entry).map_err(|e| FfiMobileWireError::InvalidJson {
-                reason: e.to_string(),
-            })?;
-        let projected_line = match classify_log_line(&line_json, inherited_roles_json.as_deref()) {
+        let line_json = serialize_normalized_line(entry)?;
+        let needs_inherited_roles = line_needs_inherited_roles(entry);
+        let roles_arg = if needs_inherited_roles {
+            inherited_roles_json.as_deref()
+        } else {
+            None
+        };
+        let projected_line = match classify_log_line(&line_json, roles_arg) {
             Ok(line) => line,
             Err(_) => {
-                if let Some(flat) = project_legacy_flat_line(entry, index, from_inherited) {
+                if let Some(flat) = project_legacy_flat_line(
+                    entry,
+                    index,
+                    from_inherited,
+                    &prepass_state,
+                    active_run_id.as_deref(),
+                ) {
                     projected_items.push(flat);
                 }
                 continue;
@@ -294,6 +307,7 @@ pub fn wire_project_thread_page_json(
             }
             ProjectedLogEvent::ChildLifecycle { .. } => {}
             ProjectedLogEvent::RequestResolved { resolution } => {
+                resolutions_by_request_id.insert(resolution.request_id.clone(), resolution.clone());
                 apply_request_resolution(resolution, &mut projected_items);
             }
             ProjectedLogEvent::InputAccepted {
@@ -358,6 +372,11 @@ pub fn wire_project_thread_page_json(
                 let is_suppressed = suppress_placeholders
                     && (*suppressed_placeholder || is_no_reply_suppressed(trimmed));
                 if stall.is_none() && (trimmed.is_empty() || is_suppressed) {
+                    continue;
+                }
+                if let Some(st) = stall
+                    && !seen_stall_keys.insert(st.dedup_key.clone())
+                {
                     continue;
                 }
                 let effective_run_id = run_id.clone().or_else(|| active_run_id.clone());
@@ -450,11 +469,21 @@ pub fn wire_project_thread_page_json(
                 if IGNORED_META_TYPES.contains(&lower.as_str()) {
                     continue;
                 }
-                if let Some(flat) = project_legacy_flat_line(entry, index, from_inherited) {
+                if let Some(flat) = project_legacy_flat_line(
+                    entry,
+                    index,
+                    from_inherited,
+                    &prepass_state,
+                    active_run_id.as_deref(),
+                ) {
                     projected_items.push(flat);
                 }
             }
         }
+    }
+
+    for resolution in resolutions_by_request_id.values() {
+        apply_request_resolution(resolution, &mut projected_items);
     }
 
     let has_open_run = active_run_id.is_some();
@@ -462,18 +491,26 @@ pub fn wire_project_thread_page_json(
         options.active_markdown_override.as_deref(),
         saw_run_lifecycle,
         has_open_run,
+        suppress_placeholders,
+        active_run_id.as_deref(),
         &mut projected_items,
     );
 
     let pending_request_ids = collect_pending_request_ids(&projected_items);
     let inherited_json_str = inherited_val.and_then(|v| serde_json::to_string(v).ok());
-    let base_pagination =
-        compute_history_pagination_state(own_min_seq, inherited_json_str.as_deref())?;
 
     let explicit_has_more = page_obj
         .get("hasMore")
         .and_then(Value::as_bool)
         .or_else(|| root.get("hasMore").and_then(Value::as_bool));
+    let effective_local_min = if explicit_has_more == Some(false) {
+        None
+    } else {
+        own_min_seq
+    };
+    let base_pagination =
+        compute_history_pagination_state(effective_local_min, inherited_json_str.as_deref())?;
+
     let has_more_local = match explicit_has_more {
         Some(false) => false,
         Some(true) => own_min_seq.is_some_and(|s| s > 1),
@@ -489,7 +526,8 @@ pub fn wire_project_thread_page_json(
     } else if matches!(
         base_pagination.next_action,
         PaginationNextAction::ReadInheritedPending
-    ) {
+    ) || base_pagination.inherited_status.as_deref() == Some("pending")
+    {
         "read_inherited_pending"
     } else {
         "exhausted"
@@ -580,6 +618,35 @@ fn parse_order(raw: Option<&str>) -> Result<PageOrder, FfiMobileWireError> {
         Some(other) => Err(FfiMobileWireError::InvalidJson {
             reason: format!("unsupported order '{other}'; expected chronological or newest_first"),
         }),
+    }
+}
+
+fn line_needs_inherited_roles(entry: &Map<String, Value>) -> bool {
+    entry.get("type").and_then(Value::as_str) == Some("item.completed")
+        && entry
+            .get("item")
+            .and_then(Value::as_object)
+            .and_then(|item| item.get("type"))
+            .and_then(Value::as_str)
+            == Some("user_message")
+}
+
+fn serialize_normalized_line(entry: &Map<String, Value>) -> Result<String, FfiMobileWireError> {
+    let normalized_type = match entry.get("type").and_then(Value::as_str) {
+        Some("request_opened") => Some("request.opened"),
+        Some("request_resolved") => Some("request.resolved"),
+        _ => None,
+    };
+    if let Some(dot_type) = normalized_type {
+        let mut cloned = entry.clone();
+        cloned.insert("type".into(), Value::String(dot_type.to_owned()));
+        serde_json::to_string(&cloned).map_err(|e| FfiMobileWireError::InvalidJson {
+            reason: e.to_string(),
+        })
+    } else {
+        serde_json::to_string(entry).map_err(|e| FfiMobileWireError::InvalidJson {
+            reason: e.to_string(),
+        })
     }
 }
 

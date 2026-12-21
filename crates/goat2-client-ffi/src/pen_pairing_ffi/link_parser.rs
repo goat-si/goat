@@ -14,12 +14,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use goat2_client_core::routing::is_valid_pen_node_id;
 use goat2_mobile_transport::pen::identity::encode_b64url;
 use goat2_mobile_transport::pen::wire::{
-    ChannelTag, PAIR_QR_MIN_BYTES, PairingQr, PairingQrError, compiled_relays, decode_pairing_qr,
+    ChannelTag, PairingQr, PairingQrError, compiled_relays, decode_pairing_qr,
     is_allowed_qr_direct_ip,
 };
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::service::guard;
 use super::{PenServiceError, codes};
@@ -120,6 +120,12 @@ struct PenQrPayloadJson {
     direct: Vec<String>,
 }
 
+impl Drop for PenQrPayloadJson {
+    fn drop(&mut self) {
+        self.secret_b64.zeroize();
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ParsedPairingLinkJson {
@@ -140,6 +146,38 @@ struct ParsedPairingLinkJson {
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unwrapped_from_scheme: Option<String>,
+}
+
+impl Drop for ParsedPairingLinkJson {
+    fn drop(&mut self) {
+        if let Some(ref mut target) = self.target_url {
+            target.zeroize();
+        }
+        if let Some(ref mut token) = self.token {
+            token.zeroize();
+        }
+        if let Some(ref mut code) = self.code {
+            code.zeroize();
+        }
+    }
+}
+
+struct ZeroizingQr(PairingQr);
+
+impl Drop for ZeroizingQr {
+    fn drop(&mut self) {
+        self.0.secret.zeroize();
+    }
+}
+
+struct ZeroizingParams(HashMap<String, String>);
+
+impl Drop for ZeroizingParams {
+    fn drop(&mut self) {
+        for v in self.0.values_mut() {
+            v.zeroize();
+        }
+    }
 }
 
 struct ParseContext {
@@ -188,7 +226,11 @@ fn build_context(options_json: Option<&str>) -> Result<ParseContext, PenServiceE
         }
     };
 
-    let channel = match opts.channel.as_deref().map(str::trim) {
+    let channel_norm = opts
+        .channel
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase());
+    let channel = match channel_norm.as_deref() {
         None | Some("") | Some("release") | Some("preview") => ChannelTag::Release,
         Some("dev") => ChannelTag::Dev,
         Some(_) => {
@@ -214,14 +256,20 @@ fn build_context(options_json: Option<&str>) -> Result<ParseContext, PenServiceE
         None => SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
-            .unwrap_or(0),
+            .unwrap_or(u64::MAX),
     };
 
     let accepted_schemes: HashSet<String> = match opts.accepted_schemes {
         Some(custom) => custom
             .into_iter()
             .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                !s.is_empty()
+                    && s != "http"
+                    && s != "https"
+                    && s != "goat2-approve"
+                    && !DANGEROUS_SCHEMES.contains(&s.as_str())
+            })
             .collect(),
         None => DEFAULT_APP_SCHEMES.iter().map(|&s| s.to_owned()).collect(),
     };
@@ -262,22 +310,24 @@ fn parse_pairing_input(
         return parse_uri(trimmed, ctx, true, None);
     }
 
-    // Reject bare schemes like `goat2-approve:...`, `javascript:...`, `file:...`, `data:...`.
-    if let Some(colon) = trimmed.find(':')
-        && !trimmed.contains(char::is_whitespace)
-    {
-        let scheme = trimmed[..colon].to_ascii_lowercase();
-        if scheme == "goat2-approve" {
-            return Err(PenServiceError::new(
-                link_codes::APPROVAL_FORBIDDEN,
-                "external approval links are forbidden",
-            ));
-        }
-        if DANGEROUS_SCHEMES.contains(&scheme.as_str()) {
-            return Err(PenServiceError::new(
-                link_codes::UNSUPPORTED_SCHEME,
-                "unsupported pairing URL scheme",
-            ));
+    // Reject bare schemes like `goat2-approve:...`, `javascript:...`, `file:...`, `data:...`
+    // even when whitespace appears after the colon (e.g. `javascript: alert(1)`).
+    if let Some(colon) = trimmed.find(':') {
+        let prefix = &trimmed[..colon];
+        if !prefix.is_empty() && !prefix.contains(char::is_whitespace) {
+            let scheme = prefix.to_ascii_lowercase();
+            if scheme == "goat2-approve" {
+                return Err(PenServiceError::new(
+                    link_codes::APPROVAL_FORBIDDEN,
+                    "external approval links are forbidden",
+                ));
+            }
+            if DANGEROUS_SCHEMES.contains(&scheme.as_str()) {
+                return Err(PenServiceError::new(
+                    link_codes::UNSUPPORTED_SCHEME,
+                    "unsupported pairing URL scheme",
+                ));
+            }
         }
     }
 
@@ -327,7 +377,8 @@ fn parse_uri(
             "unsupported pairing URL scheme",
         ));
     }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
+    if !parsed.username().is_empty() || parsed.password().is_some() || raw_authority_has_at(raw_uri)
+    {
         return Err(PenServiceError::new(
             link_codes::USERINFO_FORBIDDEN,
             "pairing URL must not contain embedded credentials",
@@ -335,8 +386,8 @@ fn parse_uri(
     }
     check_path_traversal(raw_uri)?;
 
-    let query_params = parse_kv_params(parsed.query());
-    let fragment_params = parse_kv_params(parsed.fragment());
+    let query_params = ZeroizingParams(parse_kv_params(parsed.query()));
+    let fragment_params = ZeroizingParams(parse_kv_params(parsed.fragment()));
 
     if ctx.accepted_schemes.contains(&scheme) {
         if !allow_nested_unwrap {
@@ -349,8 +400,8 @@ fn parse_uri(
             raw_uri,
             &parsed,
             &scheme,
-            &query_params,
-            &fragment_params,
+            &query_params.0,
+            &fragment_params.0,
             ctx,
         );
     }
@@ -360,8 +411,8 @@ fn parse_uri(
             raw_uri,
             &parsed,
             &scheme,
-            &query_params,
-            &fragment_params,
+            &query_params.0,
+            &fragment_params.0,
             unwrapped_from_scheme,
         );
     }
@@ -415,7 +466,7 @@ fn parse_custom_app_uri(
         }
         let mut unwrapped = parse_uri(nested_trimmed, ctx, false, Some(scheme.to_owned()))?;
         if unwrapped.token.is_none() {
-            let outer_token = lookup_param(query_params, fragment_params, &["token", "code"]);
+            let outer_token = lookup_param(fragment_params, query_params, &["token", "code"]);
             if let Some(tok) = outer_token {
                 unwrapped.token = Some(tok);
             }
@@ -446,13 +497,6 @@ fn parse_custom_app_uri(
         if pen.len() >= BINARY_QR_ATTEMPT_MIN_B64_LEN {
             let qr = decode_binary_qr(pen, ctx)?;
             return Ok(build_pen_qr_output(qr, Some(scheme.to_owned())));
-        }
-        if let Ok(decoded) = URL_SAFE_NO_PAD.decode(pen) {
-            let decoded = Zeroizing::new(decoded);
-            if decoded.len() >= PAIR_QR_MIN_BYTES {
-                let qr = decode_qr_bytes(&decoded, ctx)?;
-                return Ok(build_pen_qr_output(qr, Some(scheme.to_owned())));
-            }
         }
         let route_kind = classify_route_param(
             query_params
@@ -543,7 +587,7 @@ fn parse_http_direct_uri(
     })
 }
 
-fn decode_binary_qr(pen_b64: &str, ctx: &ParseContext) -> Result<PairingQr, PenServiceError> {
+fn decode_binary_qr(pen_b64: &str, ctx: &ParseContext) -> Result<ZeroizingQr, PenServiceError> {
     let bytes = URL_SAFE_NO_PAD.decode(pen_b64).map_err(|_| {
         PenServiceError::new(
             link_codes::QR_INVALID,
@@ -554,10 +598,11 @@ fn decode_binary_qr(pen_b64: &str, ctx: &ParseContext) -> Result<PairingQr, PenS
     decode_qr_bytes(&bytes, ctx)
 }
 
-fn decode_qr_bytes(bytes: &[u8], ctx: &ParseContext) -> Result<PairingQr, PenServiceError> {
+fn decode_qr_bytes(bytes: &[u8], ctx: &ParseContext) -> Result<ZeroizingQr, PenServiceError> {
     let relay_refs: Vec<&str> = ctx.compiled_relays.iter().map(String::as_str).collect();
-    let qr = decode_pairing_qr(bytes, &relay_refs, ctx.now_seconds).map_err(map_qr_error)?;
-    if !is_valid_pen_node_id(&qr.node_id) {
+    let qr =
+        ZeroizingQr(decode_pairing_qr(bytes, &relay_refs, ctx.now_seconds).map_err(map_qr_error)?);
+    if !is_valid_pen_node_id(&qr.0.node_id) {
         return Err(PenServiceError::new(
             link_codes::QR_INVALID,
             "pairing QR contains an invalid node identifier",
@@ -581,24 +626,29 @@ fn map_qr_error(err: PairingQrError) -> PenServiceError {
     }
 }
 
-fn build_pen_qr_output(qr: PairingQr, scheme: Option<String>) -> ParsedPairingLinkJson {
-    let route_kind = infer_qr_route_kind(&qr.direct);
-    let secret = Zeroizing::new(qr.secret);
-    let server_noise_pub_b64 = encode_b64url(&qr.server_noise_pub);
-    let secret_b64 = encode_b64url(&*secret);
+fn build_pen_qr_output(mut qr: ZeroizingQr, scheme: Option<String>) -> ParsedPairingLinkJson {
+    let route_kind = infer_qr_route_kind(&qr.0.direct);
+    let server_noise_pub_b64 = encode_b64url(&qr.0.server_noise_pub);
+    let secret_b64 = encode_b64url(&qr.0.secret);
+    qr.0.secret.zeroize();
+    let version = qr.0.version;
+    let node_id = std::mem::take(&mut qr.0.node_id);
+    let expires_at_unix_seconds = qr.0.expires_at;
+    let relays = std::mem::take(&mut qr.0.relays);
+    let direct = std::mem::take(&mut qr.0.direct);
     ParsedPairingLinkJson {
         schema_version: PAIRING_LINK_SCHEMA_VERSION,
         kind: "pen_qr",
         scheme,
         route_kind,
         pen_qr: Some(PenQrPayloadJson {
-            version: qr.version,
-            node_id: qr.node_id,
+            version,
+            node_id,
             server_noise_pub_b64,
             secret_b64,
-            expires_at_unix_seconds: qr.expires_at,
-            relays: qr.relays,
-            direct: qr.direct,
+            expires_at_unix_seconds,
+            relays,
+            direct,
         }),
         target_url: None,
         host_origin: None,
@@ -609,11 +659,10 @@ fn build_pen_qr_output(qr: PairingQr, scheme: Option<String>) -> ParsedPairingLi
 }
 
 fn infer_qr_route_kind(direct: &[String]) -> RouteKind {
-    if direct.iter().any(|addr| {
-        addr.starts_with("100.")
-            || addr.starts_with("[fd7a:115c:a1e0:")
-            || addr.starts_with("[fd7a:")
-    }) {
+    if direct
+        .iter()
+        .any(|addr| addr.starts_with("100.") || addr.starts_with("[fd7a:115c:a1e0:"))
+    {
         RouteKind::TailscaleDirect
     } else if !direct.is_empty() {
         RouteKind::DirectLan
@@ -654,15 +703,52 @@ fn classify_http_host(host: &Host<&str>) -> RouteKind {
         Host::Ipv6(v6) => classify_ipv6(*v6),
         Host::Domain(domain) => {
             let lower = domain.to_ascii_lowercase();
-            if lower.ends_with(".ts.net") {
+            if lower == "localhost" {
+                RouteKind::DirectLan
+            } else if is_valid_sub_domain(&lower, ".ts.net") {
                 RouteKind::TailscaleDirect
-            } else if lower == "localhost" || lower.ends_with(".local") {
+            } else if is_valid_sub_domain(&lower, ".local") {
                 RouteKind::DirectLan
             } else {
                 RouteKind::PenRelay
             }
         }
     }
+}
+
+fn is_valid_sub_domain(lower: &str, suffix: &str) -> bool {
+    let Some(prefix) = lower.strip_suffix(suffix) else {
+        return false;
+    };
+    if prefix.is_empty() || lower.len() > 253 {
+        return false;
+    }
+    prefix.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .as_bytes()
+                .last()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn raw_authority_has_at(raw_uri: &str) -> bool {
+    let Some((_, after_scheme)) = raw_uri.split_once("://") else {
+        return false;
+    };
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    authority.contains('@')
 }
 
 fn classify_ipv4(ip: Ipv4Addr) -> RouteKind {

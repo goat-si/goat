@@ -107,8 +107,13 @@ pub(super) fn run_prepass(
     let mut run_order: Vec<String> = Vec::new();
     let mut run_map: BTreeMap<String, ProjectedRunBoundary> = BTreeMap::new();
     let mut active_run: Option<String> = None;
+    let mut prev_from_inherited = false;
 
-    for &(entry, _) in lines {
+    for &(entry, from_inherited) in lines {
+        if prev_from_inherited && !from_inherited {
+            active_run = None;
+        }
+        prev_from_inherited = from_inherited;
         let tag = entry
             .get("type")
             .and_then(Value::as_str)
@@ -424,7 +429,7 @@ pub(super) fn parse_inherited_summary(val: Option<&Value>) -> Option<ProjectedIn
                         .map(|l| l.len() as u32)
                         .unwrap_or(0)
                 })
-                .sum()
+                .fold(0u32, u32::saturating_add)
         })
         .unwrap_or(0);
     let next_cursor_json = obj

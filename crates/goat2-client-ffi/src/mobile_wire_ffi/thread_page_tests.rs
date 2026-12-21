@@ -360,3 +360,225 @@ fn handles_streaming_override_open_run_and_legacy_flat_lines() {
     assert_eq!(done["status"], "idle");
     assert_eq!(done["items"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn cgate_r1_regressions_pagination_pending_requests_stalls_attribution_and_streaming_placeholders()
+{
+    // P1 #1: hasMore:false + own_min_seq > 1 + inheritedHistory.status == "pending" MUST report
+    // nextAction == "read_inherited_pending" (NEVER "exhausted" while hasMore == true).
+    let pending_inherited = project(
+        json!({
+            "hasMore": false,
+            "inheritedHistory": { "status": "pending", "segments": [] },
+            "lines": [
+                { "seq": 10, "type": "user", "text": "Compacted local tail" }
+            ]
+        }),
+        None,
+    );
+    assert_eq!(pending_inherited["hasMore"], true);
+    assert!(pending_inherited["nextBefore"].is_null());
+    assert_eq!(pending_inherited["cursors"]["hasMoreLocal"], false);
+    assert_eq!(pending_inherited["cursors"]["hasMoreInherited"], true);
+    assert_eq!(
+        pending_inherited["cursors"]["nextAction"],
+        "read_inherited_pending"
+    );
+
+    // P1 #2: request.resolved arriving BEFORE item.completed(approval_request) must still settle
+    // the item and exclude it from pendingRequestIds; codex-hooks notice-only must stick monotonically;
+    // underscore request_opened / request_resolved forms work consistently (P1 #5).
+    let out_of_order_requests = project(
+        json!({
+            "lines": [
+                { "seq": 1, "type": "request_resolved", "requestId": "req-early", "outcome": "accept" },
+                {
+                    "seq": 2,
+                    "type": "item.completed",
+                    "item": {
+                        "id": "it-early",
+                        "type": "approval_request",
+                        "requestId": "req-early",
+                        "requestKind": "command",
+                        "prompt": "Run test"
+                    }
+                },
+                {
+                    "seq": 3,
+                    "type": "request_opened",
+                    "requestId": "req-hooks-merge",
+                    "itemId": "it-hooks",
+                    "kind": "approval",
+                    "summary": "Hooks review"
+                },
+                {
+                    "seq": 4,
+                    "type": "item.completed",
+                    "item": {
+                        "id": "it-hooks",
+                        "type": "approval_request",
+                        "requestId": "req-hooks-merge",
+                        "requestKind": "codex-hooks",
+                        "prompt": "Review hooks"
+                    }
+                }
+            ]
+        }),
+        None,
+    );
+    assert_eq!(
+        out_of_order_requests["metadata"]["pendingRequestIds"],
+        json!([])
+    );
+    let req_items = out_of_order_requests["items"].as_array().unwrap();
+    let early = req_items
+        .iter()
+        .find(|i| i["hostRequestId"] == "req-early")
+        .unwrap();
+    assert_eq!(early["resolved"], true);
+    assert_eq!(early["resolution"]["state"], "approved");
+    let hooks = req_items
+        .iter()
+        .find(|i| i["hostRequestId"] == "req-hooks-merge")
+        .unwrap();
+    assert_eq!(hooks["isNoticeOnly"], true);
+
+    // P1 #4 + P2 #7 + P1 #5: prepass resets active_run at inherited -> own boundary,
+    // watchdog stall notices deduplicate by stall.dedup_key, and non-human attribution inherits
+    // across both item.completed(user_message) + options.inheritedInputRoles AND flat user_message.
+    let complex = project(
+        json!({
+            "inheritedHistory": {
+                "status": "resolved",
+                "segments": [
+                    {
+                        "lines": [
+                            { "seq": 1, "type": "run.started", "runId": "parent-run-open" }
+                        ]
+                    }
+                ]
+            },
+            "lines": [
+                {
+                    "seq": 2,
+                    "type": "input.accepted",
+                    "inputId": "in-agent",
+                    "from": { "kind": "child" },
+                    "senderThreadId": "thr_worker",
+                    "text": "Child report"
+                },
+                {
+                    "seq": 3,
+                    "type": "user_message",
+                    "messageId": "in-agent",
+                    "text": "Child report"
+                },
+                {
+                    "seq": 4,
+                    "type": "item.completed",
+                    "item": {
+                        "id": "it-seeded",
+                        "type": "user_message",
+                        "messageId": "in-seeded",
+                        "text": "Seeded system note"
+                    }
+                },
+                {
+                    "seq": 5,
+                    "type": "user.notified",
+                    "kind": "notice",
+                    "text": "Worker stalled",
+                    "stall": {
+                        "threadId": "thr_1",
+                        "runId": "r-1",
+                        "lastActivityAt": "2026-12-21T10:00:00Z"
+                    }
+                },
+                {
+                    "seq": 6,
+                    "type": "user.notified",
+                    "kind": "notice",
+                    "text": "Worker stalled",
+                    "stall": {
+                        "threadId": "thr_1",
+                        "runId": "r-1",
+                        "lastActivityAt": "2026-12-21T10:00:00Z"
+                    }
+                },
+                {
+                    "seq": 7,
+                    "type": "item.completed",
+                    "item": {
+                        "id": "it-own-asst",
+                        "type": "assistant_message",
+                        "text": "Own reply"
+                    }
+                },
+                {
+                    "seq": 8,
+                    "type": "user.notified",
+                    "runId": "parent-run-open",
+                    "kind": "result",
+                    "text": "Own reply"
+                }
+            ]
+        }),
+        Some(json!({
+            "inheritedInputRoles": {
+                "in-seeded": { "fromKind": "system", "createdBy": "system" }
+            }
+        })),
+    );
+    let c_items = complex["items"].as_array().unwrap();
+    let flat_agent = c_items.iter().find(|i| i["id"] == "in-agent").unwrap();
+    assert_eq!(flat_agent["role"], "agent");
+    assert_eq!(flat_agent["isHuman"], false);
+    assert_eq!(flat_agent["clearsAssistantStreaming"], false);
+
+    let seeded_sys = c_items.iter().find(|i| i["id"] == "in-seeded").unwrap();
+    assert_eq!(seeded_sys["role"], "system");
+    assert_eq!(seeded_sys["isHuman"], false);
+
+    // Duplicate stall with identical dedup_key collapsed to 1 item
+    let stall_count = c_items
+        .iter()
+        .filter(|i| i["eventKind"] == "user_notified" && i["role"] == "system")
+        .count();
+    assert_eq!(stall_count, 1);
+
+    // Own runless assistant reply was NOT leaked into parent-run-open's mirror dedup bucket
+    let notified_asst = c_items
+        .iter()
+        .filter(|i| i["eventKind"] == "user_notified" && i["role"] == "assistant")
+        .count();
+    assert_eq!(notified_asst, 1);
+
+    // P2 #10: activeMarkdownOverride must NOT overwrite existing streaming bubble with NO_REPLY
+    // when suppressPlaceholders is true, and streaming-tail carries active_run_id (P3 #14).
+    let stream_guard = project(
+        json!({
+            "lines": [
+                { "seq": 1, "type": "run.started", "runId": "r-stream" },
+                {
+                    "seq": 2,
+                    "type": "item.completed",
+                    "runId": "r-stream",
+                    "item": {
+                        "id": "a-live",
+                        "type": "assistant_message",
+                        "text": "Partial real answer",
+                        "streaming": true
+                    }
+                }
+            ]
+        }),
+        Some(json!({ "activeMarkdownOverride": "NO_REPLY" })),
+    );
+    assert_eq!(stream_guard["items"][0]["text"], "Partial real answer");
+
+    let stream_tail_run = project(
+        json!({ "lines": [{ "seq": 1, "type": "run.started", "runId": "r-tail" }] }),
+        Some(json!({ "activeMarkdownOverride": "Live text" })),
+    );
+    assert_eq!(stream_tail_run["items"][0]["runId"], "r-tail");
+}

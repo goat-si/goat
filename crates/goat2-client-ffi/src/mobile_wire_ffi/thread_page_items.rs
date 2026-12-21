@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use goat2_client_core::feed_projection::{
-    ProjectedLogLine, ProjectedMessageRole, ProjectedRequestOpened, ProjectedRequestResolved,
-    ProjectedTurnItem, is_placeholder_reply,
+    ProjectedLogEvent, ProjectedLogLine, ProjectedMessageRole, ProjectedRequestOpened,
+    ProjectedRequestResolved, ProjectedTurnItem, is_human_input_source_kind, is_placeholder_reply,
 };
 use goat2_client_core::mobile_ui_contracts::is_no_reply_suppressed;
 use serde_json::{Map, Value};
@@ -26,6 +26,7 @@ pub(super) fn is_work_turn_item(item: &ProjectedTurnItem) -> bool {
             | ProjectedTurnItem::ApprovalRequest { .. }
             | ProjectedTurnItem::SystemNotice { .. }
             | ProjectedTurnItem::Error { .. }
+            | ProjectedTurnItem::WorkspacePreparation { .. }
             | ProjectedTurnItem::Unknown { .. }
     )
 }
@@ -466,9 +467,17 @@ pub(super) fn insert_or_merge_item(
         if existing.text.len() < incoming.text.len() {
             existing.text = incoming.text;
         }
-        if incoming.event_kind == "request_opened" {
-            existing.projected_event = incoming.projected_event;
+        // Notice-only (e.g. `codex-hooks` or `usage_limit`) sticks monotonically once reported.
+        if existing.is_notice_only == Some(true) || incoming.is_notice_only == Some(true) {
+            existing.is_notice_only = Some(true);
+        } else if existing.is_notice_only.is_none() {
             existing.is_notice_only = incoming.is_notice_only;
+        }
+        if should_replace_request_event(
+            existing.projected_event.as_ref(),
+            incoming.projected_event.as_ref(),
+        ) {
+            existing.projected_event = incoming.projected_event;
         }
         if existing.run_id.is_none() {
             existing.run_id = incoming.run_id;
@@ -476,6 +485,40 @@ pub(super) fn insert_or_merge_item(
         return;
     }
     items.push(incoming);
+}
+
+fn request_event_richness(event: Option<&ProjectedLogEvent>) -> usize {
+    match event {
+        Some(ProjectedLogEvent::RequestOpened { request }) => {
+            request.questions.len()
+                + request.approval_options.len()
+                + request.decision_options.len()
+                + usize::from(request.secret.is_some())
+                + usize::from(request.handoff.is_some())
+                + usize::from(request.provider_request_kind.is_some())
+        }
+        Some(ProjectedLogEvent::ItemCompleted { item, .. }) => match item {
+            ProjectedTurnItem::UserInputRequest { questions, .. } => questions.len(),
+            ProjectedTurnItem::ApprovalRequest { options, .. } => options.len() + 1,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+fn should_replace_request_event(
+    existing: Option<&ProjectedLogEvent>,
+    incoming: Option<&ProjectedLogEvent>,
+) -> bool {
+    let Some(inc) = incoming else {
+        return false;
+    };
+    let ex_score = request_event_richness(existing);
+    let in_score = request_event_richness(Some(inc));
+    if in_score != ex_score {
+        return in_score > ex_score;
+    }
+    matches!(inc, ProjectedLogEvent::RequestOpened { .. })
 }
 
 pub(super) fn apply_request_resolution(
@@ -494,31 +537,85 @@ pub(super) fn project_legacy_flat_line(
     entry: &Map<String, Value>,
     index: usize,
     from_inherited: bool,
+    prepass: &PrepassState,
+    active_run_id: Option<&str>,
 ) -> Option<ProjectedThreadPageItem> {
     let raw_type = opt_str(entry, "type")
         .or_else(|| opt_str(entry, "role"))
         .unwrap_or_default();
     let lower = raw_type.to_ascii_lowercase();
-    let (role, is_human) = match lower.as_str() {
-        "user" | "user_message" | "human" => ("human", true),
-        "assistant" | "assistant_message" | "proposed_plan" => ("assistant", false),
-        "tool" | "tool_call" | "command_execution" | "dynamic_tool" => ("tool", false),
-        "system" | "system_notice" | "status" | "error" => ("system", false),
+    let seq = line_seq(entry);
+    let id = opt_str(entry, "messageId")
+        .or_else(|| opt_str(entry, "id"))
+        .or_else(|| seq.map(|s| format!("seq-{s}")))
+        .unwrap_or_else(|| format!("msg-{index}"));
+    let fallback_id = opt_str(entry, "id");
+
+    let (role, is_human, read_at_ms, inherited_atts, inherited_mentions) = match lower.as_str() {
+        "user" | "user_message" | "human" => {
+            let (resolved_role, human) =
+                resolve_flat_user_attribution(entry, &id, fallback_id.as_deref(), prepass);
+            let read_at = prepass
+                .read_at_ms_by_input_id
+                .get(&id)
+                .or_else(|| {
+                    fallback_id
+                        .as_deref()
+                        .and_then(|fid| prepass.read_at_ms_by_input_id.get(fid))
+                })
+                .copied();
+            let atts = prepass
+                .input_attachments_by_id
+                .get(&id)
+                .or_else(|| {
+                    fallback_id
+                        .as_deref()
+                        .and_then(|fid| prepass.input_attachments_by_id.get(fid))
+                })
+                .cloned()
+                .unwrap_or_default();
+            let mentions = prepass
+                .context_mentions_by_input_id
+                .get(&id)
+                .or_else(|| {
+                    fallback_id
+                        .as_deref()
+                        .and_then(|fid| prepass.context_mentions_by_input_id.get(fid))
+                })
+                .cloned()
+                .unwrap_or_default();
+            (resolved_role, human, read_at, atts, mentions)
+        }
+        "assistant" | "assistant_message" | "proposed_plan" => {
+            ("assistant", false, None, Vec::new(), Vec::new())
+        }
+        "tool" | "tool_call" | "command_execution" | "dynamic_tool" => {
+            ("tool", false, None, Vec::new(), Vec::new())
+        }
+        "system" | "system_notice" | "status" | "error" => {
+            ("system", false, None, Vec::new(), Vec::new())
+        }
         _ => return None,
     };
     let text = ["text", "body", "content", "summary", "message"]
         .iter()
         .find_map(|k| opt_str(entry, k))
         .unwrap_or_default();
-    let attachments = extract_attachments(entry.get("attachments"));
+    let own_attachments = extract_attachments(entry.get("attachments"));
+    let attachments = if own_attachments.is_empty() {
+        inherited_atts
+    } else {
+        own_attachments
+    };
     if text.is_empty() && attachments.is_empty() {
         return None;
     }
-    let seq = line_seq(entry);
-    let id = opt_str(entry, "messageId")
-        .or_else(|| opt_str(entry, "id"))
-        .or_else(|| seq.map(|s| format!("seq-{s}")))
-        .unwrap_or_else(|| format!("msg-{index}"));
+    let own_mentions = extract_context_mentions(entry.get("contextRecords"));
+    let context_record_mention_ids = if own_mentions.is_empty() {
+        inherited_mentions
+    } else {
+        own_mentions
+    };
     Some(ProjectedThreadPageItem {
         id,
         seq,
@@ -536,11 +633,11 @@ pub(super) fn project_legacy_flat_line(
             .and_then(Value::as_bool)
             .unwrap_or(false),
         from_inherited_history: from_inherited,
-        run_id: opt_str(entry, "runId"),
+        run_id: opt_str(entry, "runId").or_else(|| active_run_id.map(str::to_owned)),
         text,
-        read_at_ms: None,
+        read_at_ms,
         attachments,
-        context_record_mention_ids: extract_context_mentions(entry.get("contextRecords")),
+        context_record_mention_ids,
         host_request_id: None,
         is_notice_only: None,
         resolved: None,
@@ -549,15 +646,82 @@ pub(super) fn project_legacy_flat_line(
     })
 }
 
+fn resolve_flat_user_attribution(
+    entry: &Map<String, Value>,
+    id: &str,
+    fallback_id: Option<&str>,
+    prepass: &PrepassState,
+) -> (&'static str, bool) {
+    let inherited = prepass
+        .inherited_roles
+        .get(id)
+        .or_else(|| fallback_id.and_then(|fid| prepass.inherited_roles.get(fid)));
+    let inherited_obj = inherited.and_then(Value::as_object);
+
+    let from_kind = inherited
+        .and_then(Value::as_str)
+        .or_else(|| inherited_obj.and_then(|o| o.get("fromKind").and_then(Value::as_str)))
+        .or_else(|| {
+            entry
+                .get("from")
+                .and_then(Value::as_object)
+                .and_then(|f| f.get("kind"))
+                .and_then(Value::as_str)
+        });
+    let created_by = inherited_obj
+        .and_then(|o| o.get("createdBy").and_then(Value::as_str))
+        .or_else(|| entry.get("createdBy").and_then(Value::as_str));
+    let creation_source = inherited_obj
+        .and_then(|o| o.get("creationSource").and_then(Value::as_str))
+        .or_else(|| entry.get("creationSource").and_then(Value::as_str));
+    let sender_thread_id = entry
+        .get("senderThreadId")
+        .and_then(Value::as_str)
+        .or_else(|| inherited_obj.and_then(|o| o.get("senderThreadId").and_then(Value::as_str)));
+
+    if sender_thread_id.is_some_and(|s| !s.trim().is_empty()) {
+        return ("agent", false);
+    }
+    if let Some(kind) = from_kind {
+        match kind {
+            "system" => return ("system", false),
+            "child" => return ("agent", false),
+            k if !k.is_empty() && !is_human_input_source_kind(k) => return ("system", false),
+            _ => {}
+        }
+    }
+    if let Some(actor) = created_by {
+        match actor {
+            "system" => return ("system", false),
+            "agent" => return ("agent", false),
+            "user" | "" => {}
+            _ => return ("system", false),
+        }
+    }
+    if let Some(source) = creation_source {
+        match source {
+            "mcp" => return ("agent", false),
+            "server" | "provider" => return ("system", false),
+            _ => {}
+        }
+    }
+    ("human", true)
+}
+
 pub(super) fn apply_active_markdown_override(
     override_text: Option<&str>,
     saw_run_lifecycle: bool,
     has_open_run: bool,
+    suppress_placeholders: bool,
+    active_run_id: Option<&str>,
     items: &mut Vec<ProjectedThreadPageItem>,
 ) {
     let Some(raw) = override_text else { return };
     let trimmed = raw.trim();
     if trimmed.is_empty() || (saw_run_lifecycle && !has_open_run) {
+        return;
+    }
+    if suppress_placeholders && (is_placeholder_reply(trimmed) || is_no_reply_suppressed(trimmed)) {
         return;
     }
     let covered = items.iter().any(|it| {
@@ -574,7 +738,7 @@ pub(super) fn apply_active_markdown_override(
     {
         last_streaming.text = raw.to_owned();
         last_streaming.streaming = true;
-    } else if !covered && !is_placeholder_reply(trimmed) && !is_no_reply_suppressed(trimmed) {
+    } else if !covered {
         items.push(ProjectedThreadPageItem {
             id: "streaming-tail".into(),
             seq: None,
@@ -588,7 +752,7 @@ pub(super) fn apply_active_markdown_override(
             clears_assistant_streaming: false,
             streaming: true,
             from_inherited_history: false,
-            run_id: None,
+            run_id: active_run_id.map(str::to_owned),
             text: raw.to_owned(),
             read_at_ms: None,
             attachments: Vec::new(),

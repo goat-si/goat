@@ -307,3 +307,123 @@ fn blocks_smuggling_quishing_public_http_userinfo_controls_and_missing_params() 
     .unwrap_err();
     assert_eq!(neg_now.code(), "ERR_PEN_INVALID_ARGUMENT");
 }
+
+#[test]
+fn cgate_r1_security_and_options_regressions() {
+    // P1 #6: bare `@` authority userinfo & empty-label `.ts.net`/`.local` domains rejected
+    for &(input, expected_code) in &[
+        (
+            "https://@example.com/pair",
+            "ERR_PAIRING_USERINFO_FORBIDDEN",
+        ),
+        ("goat2://@pair?token=abc", "ERR_PAIRING_USERINFO_FORBIDDEN"),
+        (
+            "http://.ts.net/pair",
+            "ERR_PAIRING_CLEARTEXT_HTTP_FORBIDDEN",
+        ),
+        ("http://.local/pair", "ERR_PAIRING_CLEARTEXT_HTTP_FORBIDDEN"),
+        (
+            "http://a..ts.net/pair",
+            "ERR_PAIRING_CLEARTEXT_HTTP_FORBIDDEN",
+        ),
+        // P2 #12: non-Tailscale CGNAT/link-local HTTP rejection
+        (
+            "http://100.128.0.1/pair",
+            "ERR_PAIRING_CLEARTEXT_HTTP_FORBIDDEN",
+        ),
+        (
+            "http://169.254.169.254/pair",
+            "ERR_PAIRING_CLEARTEXT_HTTP_FORBIDDEN",
+        ),
+        (
+            "http://[fe80::1]/pair",
+            "ERR_PAIRING_CLEARTEXT_HTTP_FORBIDDEN",
+        ),
+        // Path traversal & encoded backslash
+        (
+            "https://hub.example.com/../etc/passwd",
+            "ERR_PAIRING_MALFORMED_URL",
+        ),
+        (
+            "https://hub.example.com/%2e%2e/secret",
+            "ERR_PAIRING_MALFORMED_URL",
+        ),
+        (
+            "https://hub.example.com/..%2fsecret",
+            "ERR_PAIRING_MALFORMED_URL",
+        ),
+        ("goat2://pair?pen=abc%5cdef", "ERR_PAIRING_CONTROL_CHARS"),
+        // P2 #9: bare dangerous schemes with spaces after colon
+        ("goat2-approve: req-1", "ERR_PAIRING_APPROVAL_FORBIDDEN"),
+        ("javascript: alert(1)", "ERR_PAIRING_UNSUPPORTED_SCHEME"),
+    ] {
+        let err = parse_pairing_link_json(input.into(), None)
+            .expect_err(&format!("expected error for {input:?}"));
+        assert_eq!(
+            err.code(),
+            expected_code,
+            "wrong code for {input:?}: {err:?}"
+        );
+    }
+
+    // Valid `.ts.net` and `.local` hosts still pass
+    assert_eq!(
+        parse_ok("http://studio.ts.net:8787/pair", None)["routeKind"],
+        "tailscale_direct"
+    );
+    assert_eq!(
+        parse_ok("http://mac-studio.local:8787/pair", None)["routeKind"],
+        "direct_lan"
+    );
+
+    // P2 #9: outer fragment token beats query token on `url=` unwrap
+    let unwrapped = parse_ok(
+        "goat2://pair?url=https%3A%2F%2Fhub.example.com%2Fpair&token=query_tok#token=frag_tok",
+        None,
+    );
+    assert_eq!(unwrapped["token"], "frag_tok");
+
+    // P2 #9: custom acceptedSchemes cannot shadow `http`/`https`/`javascript`/`goat2-approve`
+    let shadowed = parse_ok(
+        "https://hub.example.com/pair#token=ok",
+        Some(
+            json!({ "acceptedSchemes": ["https", "http", "goat2-approve", "javascript", "custom-goat"] }),
+        ),
+    );
+    assert_eq!(shadowed["kind"], "direct_host_url");
+    let custom_ok = parse_ok(
+        "custom-goat://pair?token=custom123",
+        Some(json!({ "acceptedSchemes": ["custom-goat"] })),
+    );
+    assert_eq!(custom_ok["kind"], "pen_token_link");
+    assert_eq!(custom_ok["scheme"], "custom-goat");
+
+    // P2 #12 + P3 #14: allowRawQrBase64 + case-insensitive channel option
+    let raw_v2 = build_qr_bytes(
+        2,
+        (NOW_SEC + 300) as u32,
+        &[],
+        &[(4, &[192, 168, 1, 20], 47021)],
+    );
+    let raw_b64 = URL_SAFE_NO_PAD.encode(&raw_v2);
+    let raw_parsed = parse_ok(
+        &raw_b64,
+        Some(json!({
+            "allowRawQrBase64": true,
+            "channel": "DEV",
+            "nowUnixSeconds": NOW_SEC
+        })),
+    );
+    assert_eq!(raw_parsed["kind"], "pen_qr");
+    assert!(raw_parsed["scheme"].is_null());
+    assert_eq!(raw_parsed["routeKind"], "direct_lan");
+
+    // Non-Tailscale IPv6 ULA (`fd12::1`) classified as direct_lan (not tailscale_direct)
+    let v6_lan: [u8; 16] = [0xfd, 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let v2_v6_lan = build_qr_bytes(2, (NOW_SEC + 300) as u32, &[], &[(6, &v6_lan, 47021)]);
+    let v6_parsed = parse_ok(
+        &format!("goat2://pair?pen={}", URL_SAFE_NO_PAD.encode(&v2_v6_lan)),
+        Some(json!({ "nowUnixSeconds": NOW_SEC })),
+    );
+    assert_eq!(v6_parsed["routeKind"], "direct_lan");
+}
