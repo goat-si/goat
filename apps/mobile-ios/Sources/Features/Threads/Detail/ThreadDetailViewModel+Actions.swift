@@ -370,14 +370,24 @@ extension ThreadDetailViewModel {
         sendErrorMessage = nil
         patchLoadedComposerConfig(next)
         let previous = configWriteChain
-        let write = Task { @MainActor [client, threadID] in
+        let write = Task { @MainActor [client, threadID, machineID] in
             await previous?.value
             defer { self.activeConfigWriteCount = max(0, self.activeConfigWriteCount - 1) }
             do {
-                let saved = try await client.updateComposerConfiguration(threadID: threadID, configuration: next)
+                let saved: ComposerConfiguration
+                if let scopedClient = client as? any ThreadDetailResendActionsClient {
+                    saved = try await scopedClient.updateThreadComposerConfiguration(
+                        threadID: threadID,
+                        machineID: machineID,
+                        configuration: next
+                    )
+                } else {
+                    saved = try await client.updateComposerConfiguration(threadID: threadID, configuration: next)
+                }
                 self.lastConfigWriteSnapshotMark = max(self.lastConfigWriteSnapshotMark, self.snapshotRequestCounter)
                 self.confirmedComposerConfig = saved
                 if generation == self.configWriteGeneration {
+                    self.sendErrorMessage = nil
                     self.composerConfig = saved
                     self.patchLoadedComposerConfig(saved)
                 }
@@ -386,8 +396,8 @@ extension ThreadDetailViewModel {
                 if generation == self.configWriteGeneration {
                     self.composerConfig = self.confirmedComposerConfig
                     self.patchLoadedComposerConfig(self.confirmedComposerConfig)
+                    self.sendErrorMessage = error.localizedDescription
                 }
-                self.sendErrorMessage = error.localizedDescription
             }
         }
         configWriteChain = write

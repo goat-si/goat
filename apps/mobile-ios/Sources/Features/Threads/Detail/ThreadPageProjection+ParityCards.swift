@@ -212,10 +212,16 @@ extension LiveGoatCoreClientProjections {
         for (index, entry) in rawEntries.enumerated() {
             let seq = uint64Value(entry["seq"]) ?? UInt64(index + 1)
             let tag = ((entry["type"] as? String) ?? "").lowercased()
-            if tag == "checkpoint", let fold = entry["fold"] as? [String: Any],
-               let openReqs = fold["openRequests"] as? [[String: Any]] {
-                for req in openReqs {
-                    recordUsageLimitOpened(req, seq: seq)
+            if tag == "checkpoint", let fold = entry["fold"] as? [String: Any] {
+                // Each checkpoint fold is the authoritative open-request snapshot at that seq;
+                // reset prior open usage_limit entries so closed pre-checkpoint limits never resurrect.
+                openedByID = [:]
+                openedList = []
+                resolvedByID = [:]
+                if let openReqs = fold["openRequests"] as? [[String: Any]] {
+                    for req in openReqs {
+                        recordUsageLimitOpened(req, seq: seq)
+                    }
                 }
             } else if tag == "run.started" || tag == "run.finished" {
                 latestRunEventType = tag
@@ -345,14 +351,14 @@ extension LiveGoatCoreClientProjections {
         var queueRevision: UInt64?
         var heldNativeTurnID: String?
 
-        func recordResendOpen(reqID: String, runID: String?, summary: String?, canRespond: Bool = true) {
+        func recordResendOpen(reqID: String, runID: String?, summary: String?, canRespond: Bool? = nil) {
             if openResendRequestIDs.insert(reqID).inserted {
                 resendOrder.append(reqID)
             }
             var meta = resendMetaByID[reqID] ?? ResendMeta(runID: nil, summary: nil, canRespond: true)
             if let runID = runID?.parityTrimmedNonEmpty { meta.runID = runID }
             if let summary = summary?.parityTrimmedNonEmpty { meta.summary = summary }
-            meta.canRespond = canRespond
+            if let canRespond { meta.canRespond = canRespond }
             resendMetaByID[reqID] = meta
         }
 
@@ -385,7 +391,7 @@ extension LiveGoatCoreClientProjections {
             heldInputsByRequestID[reqID] = existing
         }
 
-        for entry in rawEntries {
+        for entry in sortedEntriesBySeqAscending(rawEntries) {
             let tag = ((entry["type"] as? String) ?? "").lowercased()
             switch tag {
             case "checkpoint":
@@ -410,7 +416,7 @@ extension LiveGoatCoreClientProjections {
                                     runID: req["runId"] as? String,
                                     summary: (req["summary"] as? String)?.parityTrimmedNonEmpty
                                         ?? (req["context"] as? String)?.parityTrimmedNonEmpty,
-                                    canRespond: (req["canRespond"] as? Bool) ?? true
+                                    canRespond: req["canRespond"] as? Bool
                                 )
                             }
                         }
@@ -564,7 +570,7 @@ extension LiveGoatCoreClientProjections {
                         runID: runID,
                         summary: (entry["summary"] as? String)?.parityTrimmedNonEmpty
                             ?? (entry["context"] as? String)?.parityTrimmedNonEmpty,
-                        canRespond: (entry["canRespond"] as? Bool) ?? true
+                        canRespond: entry["canRespond"] as? Bool
                     )
                 }
 

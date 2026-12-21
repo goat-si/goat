@@ -63,11 +63,47 @@ extension ThreadDetailViewModel {
         // Every required question needs its answer; an optional one may be left out (RN `buildPendingUserInputAnswers`).
         guard ask.questions.allSatisfy({ !$0.required || answers[$0.id] != nil }) else { return false }
         requestKeyboardDismissal()
+        let wireAnswers = Self.normalizedQuestionAnswers(answers, for: ask)
         return await runDecision(decisionID) {
-            try await self.client.answerDecision(decisionID: decisionID, answers: answers)
+            if let scopedClient = self.client as? any ThreadDetailResendActionsClient {
+                try await scopedClient.answerThreadQuestionRequest(
+                    threadID: self.threadID,
+                    machineID: self.machineID,
+                    requestID: decisionID,
+                    answers: wireAnswers
+                )
+            } else {
+                try await self.client.answerDecision(decisionID: decisionID, answers: wireAnswers)
+            }
         } failed: { error in
             ThreadPendingRequestError(title: "Could not send answer", message: error.localizedDescription)
         }
+    }
+
+    /// Distinguishes an offered `RequestKind::Decision` option pick (`"goat2:decision"` -> `outcome: "decided"`)
+    /// from typed free text (`"goat2:decision:text"` -> `outcome: "answered", text:` with no `optionId`/`answers`).
+    static func normalizedQuestionAnswers(
+        _ answers: [String: ThreadUserInputAnswer],
+        for ask: ThreadAskRequestCard
+    ) -> [String: ThreadUserInputAnswer] {
+        guard answers.count == 1,
+              ask.questions.count == 1,
+              ask.questions[0].id == "goat2:decision",
+              let rawAnswer = answers["goat2:decision"] else {
+            return answers
+        }
+        let submitted: String
+        switch rawAnswer {
+        case .text(let value):
+            submitted = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .choices(let values):
+            submitted = values.count == 1 ? values[0].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        }
+        let offeredValues = Set(ask.questions[0].options.map(\.submitValue))
+        if offeredValues.contains(submitted) {
+            return ["goat2:decision": .text(submitted)]
+        }
+        return ["goat2:decision:text": .text(submitted)]
     }
 
     /// "Dismiss without answering" (RN `onDismissUserInput`, `use-selected-thread-requests.ts:497-523`).
@@ -76,7 +112,15 @@ extension ThreadDetailViewModel {
         guard !isDecisionBusy(decisionID), let ask = openQuestion(decisionID), ask.dismissible else { return false }
         requestKeyboardDismissal()
         return await runDecision(decisionID) {
-            try await self.client.dismissDecisionQuestion(decisionID: decisionID)
+            if let scopedClient = self.client as? any ThreadDetailResendActionsClient {
+                try await scopedClient.dismissThreadQuestionRequest(
+                    threadID: self.threadID,
+                    machineID: self.machineID,
+                    requestID: decisionID
+                )
+            } else {
+                try await self.client.dismissDecisionQuestion(decisionID: decisionID)
+            }
             self.pendingQuestionDrafts.removeValue(forKey: decisionID)
             self.patchInlineAskAnswer(decisionID: decisionID, answer: "Dismissed")
         } failed: { error in

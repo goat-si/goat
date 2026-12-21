@@ -596,6 +596,38 @@ extension LiveGoatCoreClientProjections {
         }
         let requestID = (entry["requestId"] as? String) ?? (entry["id"] as? String) ?? ""
         guard !requestID.isEmpty else { return nil }
+        if reqKind == "decision" {
+            let decisionOptions: [ThreadUserInputOption] = ((entry["options"] as? [[String: Any]]) ?? []).compactMap { opt in
+                let optID = (opt["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                let label = (opt["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                    ?? optID
+                    ?? ""
+                guard !label.isEmpty else { return nil }
+                let desc = (opt["consequence"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                    ?? (opt["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                return ThreadUserInputOption(label: label, value: optID ?? label, description: desc)
+            }
+            let summary = (entry["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? (entry["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            let context = (entry["context"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            let header = (summary != nil && context != nil && summary != context) ? (summary ?? "") : ""
+            let questionText = context ?? summary ?? extractLineBody(entry).trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "Decision required"
+            return ThreadAskRequestCard(
+                decisionID: requestID,
+                questions: [ThreadUserInputQuestion(
+                    id: "goat2:decision",
+                    header: header,
+                    question: questionText,
+                    options: decisionOptions,
+                    multiSelect: false,
+                    allowCustomAnswer: (entry["allowCustomAnswer"] as? Bool) ?? true,
+                    required: true
+                )],
+                dismissible: (entry["dismissible"] as? Bool) ?? true,
+                canRespond: (entry["canRespond"] as? Bool) ?? true,
+                answeredText: entry["answeredText"] as? String
+            )
+        }
         let rawQuestions = ((entry["item"] as? [String: Any])?["questions"] as? [[String: Any]])
             ?? (entry["restartQuestions"] as? [[String: Any]])
             ?? ((entry["pending"] as? [String: Any])?["questions"] as? [[String: Any]])

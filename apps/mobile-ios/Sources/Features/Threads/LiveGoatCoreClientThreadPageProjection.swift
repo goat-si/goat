@@ -43,18 +43,31 @@ extension LiveGoatCoreClientProjections {
         let inputAttributionByID = collectInputAttributions(from: rawEntries)
         let inputAttachmentsByID = collectInputAttachments(from: rawEntries)
         let contextRecordsByInputID = collectContextRecordsByInputID(from: rawEntries)
-        for entry in rawEntries {
+        func recordHostRequestItemMapping(from req: [String: Any]) {
+            guard let reqID = (req["requestId"] as? String), !reqID.isEmpty else { return }
+            let rawItem = req["item"] as? [String: Any]
+            let itemID = (req["itemId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? (rawItem?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            guard let itemID else { return }
+            let runID = (req["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            hostRequestIDByScopedItem["\(runID ?? "")\u{0000}\(itemID)"] = reqID
+            if runID == nil { hostRequestIDByRunlessItem[itemID] = reqID }
+        }
+        for (idx, entry) in rawEntries.enumerated() {
             let tag = (entry["type"] as? String ?? "").lowercased()
             if tag == "run.finished",
                let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
                 finishedRunIDs.insert(rid)
             }
-            if tag == "request.opened" || tag == "request_opened",
-               let reqID = (entry["requestId"] as? String), !reqID.isEmpty,
-               let itemID = (entry["itemId"] as? String), !itemID.isEmpty {
-                let runID = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                hostRequestIDByScopedItem["\(runID ?? "")\u{0000}\(itemID)"] = reqID
-                if runID == nil { hostRequestIDByRunlessItem[itemID] = reqID }
+            if tag == "request.opened" || tag == "request_opened" {
+                recordHostRequestItemMapping(from: entry)
+            } else if idx >= inheritedEntries.count,
+                      tag == "checkpoint",
+                      let fold = entry["fold"] as? [String: Any],
+                      let openReqs = fold["openRequests"] as? [[String: Any]] {
+                for req in openReqs {
+                    recordHostRequestItemMapping(from: req)
+                }
             }
         }
 
@@ -65,6 +78,10 @@ extension LiveGoatCoreClientProjections {
         var activeRunID: String?
         var sawRunLifecycle = false
         let inheritedCount = inheritedEntries.count
+
+        let lastOwnCheckpointIndex: Int? = ownSortedEntries.lastIndex(where: {
+            (($0["type"] as? String) ?? "").lowercased() == "checkpoint"
+        }).map { inheritedCount + $0 }
 
         for (index, entry) in rawEntries.enumerated() {
             // Reset run tracking at the boundary from pre-fork inherited history to the child's own log
@@ -85,7 +102,11 @@ extension LiveGoatCoreClientProjections {
                 }
             }
             if typeTag == "checkpoint" {
-                hydrateCheckpointOpenRequests(entry, into: &messages)
+                // Only hydrate the latest own checkpoint's open requests so neither pre-fork parent checkpoints
+                // nor superseded earlier checkpoints resurrect already-closed pending cards.
+                if index >= inheritedCount, index == lastOwnCheckpointIndex {
+                    hydrateCheckpointOpenRequests(entry, into: &messages)
+                }
                 continue
             }
             if typeTag == "request.resolved" || typeTag == "request_resolved" {
@@ -218,7 +239,7 @@ extension LiveGoatCoreClientProjections {
             ))
         }
 
-        if let usageLimit = projectUsageLimitRecovery(from: rawEntries) {
+        if let usageLimit = projectUsageLimitRecovery(from: ownSortedEntries) {
             attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages)
         }
 
