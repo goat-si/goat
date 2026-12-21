@@ -12,12 +12,13 @@ public final class InboxViewModel {
     public var kindFilter: InboxKindFilter = .all
     public var selectedMachineID: String?
     public var focusIndex: Int = 0
-    /// The one open row. A secret form that closes drops what was typed into it: RN unmounts the card with the
-    /// row (InboxTabScreen.tsx:1359-1586), and SecretRequestCard keeps its fields in component state.
+    /// The one open row. A secret form or opened handoff that closes drops transient state: RN unmounts
+    /// the card with the row (InboxTabScreen.tsx:1359-1586).
     public var expandedItemID: String? {
         didSet {
             if let previous = oldValue, previous != expandedItemID {
                 clearSecretDrafts(itemID: previous)
+                openedHandoffs[previous] = nil
             }
         }
     }
@@ -30,6 +31,8 @@ public final class InboxViewModel {
     public var secretAuthenticators: [String: String] = [:]
     /// Card field drafts keyed by item id, then RN CARD_FIELDS id.
     public var secretCardFields: [String: [String: String]] = [:]
+    /// Opened `HandoffHuman` instructions keyed by item id (RN `HumanHandoffCard` `human` state).
+    public private(set) var openedHandoffs: [String: InboxHandoffHuman] = [:]
     public private(set) var inFlightItemIDs: Set<String> = []
     public private(set) var actionErrorMessage: String?
     public private(set) var itemErrors: [String: String] = [:]
@@ -49,11 +52,23 @@ public final class InboxViewModel {
     @discardableResult
     public func syncActivityItems(
         _ items: [InboxDecisionItem],
+        machines: [MachineSummary] = [],
         nowMs: UInt64 = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
     ) -> ThreadActivitySummarySnapshot {
-        let summary = threadSessionBridge.syncInboxItems(items, nowMs: nowMs)
+        let liveItems = inboxLiveItems(items, machines: machines)
+        let summary = threadSessionBridge.syncInboxItems(liveItems, nowMs: nowMs)
         activitySummary = summary
         return summary
+    }
+
+    /// Connected-host Inbox `needsYouCount` (`S3-02`): excludes offline/disconnected hosts and
+    /// parent-routed items, plus any clamped/unlisted approvals.
+    public func needsYouCount(
+        items: [InboxDecisionItem],
+        machines: [MachineSummary],
+        unlistedApprovals: Int = 0
+    ) -> Int {
+        inboxNeedsYouCount(items: items, machines: machines, unlistedApprovals: unlistedApprovals)
     }
 
     public enum InboxThreadOpenResolution: Sendable, Equatable {
@@ -85,13 +100,19 @@ public final class InboxViewModel {
         from items: [InboxDecisionItem],
         in snapshot: WorkspaceSnapshot? = nil
     ) -> [InboxDecisionItem] {
-        items.filter { matchesMachineAndKind($0, in: snapshot) }
+        let liveItems = snapshot.map { inboxLiveItems(items, machines: $0.machines) } ?? items
+        return liveItems.filter { matchesMachineAndKind($0, in: snapshot) }
     }
 
     public func matchesMachineAndKind(
         _ item: InboxDecisionItem,
         in snapshot: WorkspaceSnapshot? = nil
     ) -> Bool {
+        if let snapshot,
+           let status = snapshot.machines.first(where: { $0.id == item.machineID })?.status,
+           inboxMachineIsOffline(status) {
+            return false
+        }
         if let selectedMachineID, !selectedMachineID.isEmpty {
             guard resolvedMachineID(for: item, in: snapshot) == selectedMachineID else {
                 return false
@@ -128,16 +149,20 @@ public final class InboxViewModel {
         let current = focusedItem(in: queue, matching: shows)?.position ?? focusIndex + 1
         let previousID = focusedItem(in: queue, matching: shows)?.item.id
         focusIndex = current % queue.count
-        if let previousID { clearSecretDrafts(itemID: previousID) }
+        if let previousID {
+            clearSecretDrafts(itemID: previousID)
+            openedHandoffs[previousID] = nil
+        }
     }
 
     /// RN unmounts the inbox body when it is hidden (InboxTabScreen.tsx:392-404): staged decisions commit and
-    /// anything typed into a secret form is dropped.
+    /// anything typed into a secret form or opened handoff is dropped.
     public func inboxHidden() async {
         for itemID in Set(secretValues.keys).union(secretUsernames.keys).union(secretPasswords.keys)
             .union(secretAuthenticators.keys).union(secretCardFields.keys) {
             clearSecretDrafts(itemID: itemID)
         }
+        openedHandoffs.removeAll()
         await flushStaged()
     }
 
@@ -306,16 +331,65 @@ public final class InboxViewModel {
         secretCardFields[itemID] = nil
     }
 
+    /// Step 1 of RN `HumanHandoffCard` (`act("opened")`): runs `handoff_take_over` and stores
+    /// the returned `HandoffHuman` instructions so the user can inspect them and complete the step.
+    @discardableResult
+    public func openHandoff(
+        item: InboxDecisionItem,
+        routes: InboxRoutes
+    ) async -> InboxHandoffHuman? {
+        guard item.canOperate && !item.isPaused else { return nil }
+        guard routes.openHandoff != nil || routes.respondHandoff != nil else { return nil }
+        guard !inFlightItemIDs.contains(item.id) else { return nil }
+        inFlightItemIDs.insert(item.id)
+        itemErrors[item.id] = nil
+        defer { inFlightItemIDs.remove(item.id) }
+        do {
+            let human: InboxHandoffHuman
+            if let openHandoff = routes.openHandoff {
+                human = try await openHandoff(item.id)
+            } else if let respondHandoff = routes.respondHandoff {
+                try await respondHandoff(item.id, .review)
+                human = InboxHandoffHuman(location: item.handoff?.location ?? InboxHandoffHuman.defaultLocation)
+            } else {
+                return nil
+            }
+            openedHandoffs[item.id] = human
+            return human
+        } catch {
+            let message = GoatCoreError.userFacingMessage(
+                for: error,
+                fallback: "Could not open this handoff. Check its status and your permissions."
+            )
+            itemErrors[item.id] = message
+            actionErrorMessage = message
+            return nil
+        }
+    }
+
     public func respondHandoff(
         item: InboxDecisionItem,
         response: InboxHandoffResponse,
         routes: InboxRoutes
     ) async -> Bool {
+        if response == .review, routes.openHandoff != nil {
+            return await openHandoff(item: item, routes: routes) != nil
+        }
         guard item.canOperate && !item.isPaused else { return false }
         guard let respondHandoff = routes.respondHandoff else { return false }
-        return await perform(itemID: item.id) {
+        let succeeded = await perform(itemID: item.id) {
             try await respondHandoff(item.id, response)
         }
+        if succeeded {
+            if response == .review {
+                openedHandoffs[item.id] = InboxHandoffHuman(
+                    location: item.handoff?.location ?? InboxHandoffHuman.defaultLocation
+                )
+            } else {
+                openedHandoffs[item.id] = nil
+            }
+        }
+        return succeeded
     }
 
     private func perform(itemID: String, operation: () async throws -> Void) async -> Bool {

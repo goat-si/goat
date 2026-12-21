@@ -57,6 +57,29 @@ extension LiveGoatCoreClient {
         )
     }
 
+    public func openHandoff(decisionID: String) async throws -> InboxHandoffHuman {
+        let target = try resolveInboxRPCTarget(decisionID: decisionID)
+        var payload: [String: Any] = [
+            "threadId": target.rawThreadID,
+            "requestId": target.requestID,
+        ]
+        if let machine = target.remoteMachineWire {
+            payload["machine"] = machine
+        }
+        let rawJSON = try await performCanonicalRPC(
+            environmentID: target.environmentID,
+            method: "handoff_take_over",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        let fallbackLocation = frames
+            .liveInboxItems(environmentID: target.environmentID)
+            .first(where: { $0.id == decisionID || $0.id == target.meta?.itemID })?
+            .handoff?.location
+            ?? InboxHandoffHuman.defaultLocation
+        return Self.parseHandoffHuman(rawJSON: rawJSON, fallbackLocation: fallbackLocation)
+    }
+
     public func respondHandoff(decisionID: String, response: InboxHandoffResponse) async throws {
         let target = try resolveInboxRPCTarget(decisionID: decisionID)
         var payload: [String: Any] = [
@@ -74,6 +97,17 @@ extension LiveGoatCoreClient {
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
                 clientRequestID: UUID().uuidString
             )
+        case .complete:
+            // Canonical host (`crates/goat2-host-core/src/core/actor/resolve.rs:227-229`) and RN
+            // (`packages/client-runtime/src/goat2/handoffMethods.ts:255-261`): completing a handoff
+            // resolves the open request with `outcome: "accept"`.
+            payload["outcome"] = ThreadApprovalDecision.accept.rawValue
+            _ = try await performCanonicalRPC(
+                environmentID: target.environmentID,
+                method: "resolve_request",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+                clientRequestID: UUID().uuidString
+            )
         case .decline, .cancel:
             // Canonical host (`crates/goat2-host-core/src/core/actor/resolve.rs:227-229`) accepts only
             // `accept` or `cancel` for `RequestKind::Handoff` (never `decline`).
@@ -85,6 +119,26 @@ extension LiveGoatCoreClient {
                 clientRequestID: UUID().uuidString
             )
         }
+    }
+
+    static func parseHandoffHuman(rawJSON: String?, fallbackLocation: String) -> InboxHandoffHuman {
+        let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) ?? [:]
+        let takeOver = (root["handoffTakeOver"] as? [String: Any])
+            ?? (root["handoff_take_over"] as? [String: Any])
+            ?? (root["result"] as? [String: Any])
+            ?? root
+        let human = (takeOver["human"] as? [String: Any])
+            ?? (root["human"] as? [String: Any])
+            ?? takeOver
+        let location = (human["location"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedLocation = (location?.isEmpty == false) ? location! : fallbackLocation
+        return InboxHandoffHuman(
+            location: resolvedLocation,
+            fingerprint: human["fingerprint"] as? String,
+            url: human["url"] as? String,
+            userCode: (human["userCode"] as? String) ?? (human["user_code"] as? String),
+            command: human["command"] as? String
+        )
     }
 
     private static func encodeSecretRequestAnswer(

@@ -151,6 +151,8 @@ public struct InboxHandoffRequest: Sendable, Equatable, Hashable, Codable {
     public let kindLabel: String
     public let stateLabel: String
     public let canCancel: Bool
+    /// Where the person finishes the step (`RequestHandoff.location`, e.g. "The agent's browser tab").
+    public let location: String?
 
     public init(
         title: String,
@@ -158,7 +160,8 @@ public struct InboxHandoffRequest: Sendable, Equatable, Hashable, Codable {
         target: InboxHandoffTarget,
         kindLabel: String,
         stateLabel: String,
-        canCancel: Bool
+        canCancel: Bool,
+        location: String? = nil
     ) {
         self.title = title
         self.reason = reason
@@ -166,7 +169,39 @@ public struct InboxHandoffRequest: Sendable, Equatable, Hashable, Codable {
         self.kindLabel = kindLabel
         self.stateLabel = stateLabel
         self.canCancel = canCancel
+        self.location = location
     }
+}
+
+/// RN `HandoffHuman` (`HumanHandoffCard.tsx:354-404`): instructions shown after `Review request`
+/// (`handoff_take_over`) so the person can complete the step and confirm completion.
+public struct InboxHandoffHuman: Sendable, Equatable, Hashable, Codable {
+    public static let defaultLocation = "The agent's workspace"
+
+    public let location: String
+    public let fingerprint: String?
+    public let url: String?
+    public let userCode: String?
+    public let command: String?
+
+    public init(
+        location: String,
+        fingerprint: String? = nil,
+        url: String? = nil,
+        userCode: String? = nil,
+        command: String? = nil
+    ) {
+        let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.location = trimmed.isEmpty ? Self.defaultLocation : trimmed
+        self.fingerprint = fingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.url = url?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.userCode = userCode?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.command = command?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 public enum InboxSecretRequestKind: String, Sendable, Equatable, Hashable, Codable {

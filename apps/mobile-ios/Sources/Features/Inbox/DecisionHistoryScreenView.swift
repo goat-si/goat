@@ -11,15 +11,26 @@ public struct DecisionHistoryScreenView: View {
     @Bindable var viewModel: DecisionHistoryViewModel
     /// Nil hides Pair machine (its Add Environment destination is not registered yet).
     private let onPairMachine: (() -> Void)?
+    /// Optional tap-to-open source thread callback for decision rows with a resolved thread ref.
+    private let onOpenThread: ((String, String?) -> Void)?
 
-    public init(viewModel: DecisionHistoryViewModel, onPairMachine: (() -> Void)? = nil) {
+    public init(
+        viewModel: DecisionHistoryViewModel,
+        onPairMachine: (() -> Void)? = nil,
+        onOpenThread: ((String, String?) -> Void)? = nil
+    ) {
         self.viewModel = viewModel
         self.onPairMachine = onPairMachine
+        self.onOpenThread = onOpenThread
     }
 
     public var body: some View {
         ScrollView {
-            DecisionHistoryContent(viewModel: viewModel, onPairMachine: onPairMachine)
+            DecisionHistoryContent(
+                viewModel: viewModel,
+                onPairMachine: onPairMachine,
+                onOpenThread: onOpenThread
+            )
         }
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(
@@ -42,10 +53,16 @@ public struct DecisionHistoryContent: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: DecisionHistoryViewModel
     private let onPairMachine: (() -> Void)?
+    private let onOpenThread: ((String, String?) -> Void)?
 
-    public init(viewModel: DecisionHistoryViewModel, onPairMachine: (() -> Void)? = nil) {
+    public init(
+        viewModel: DecisionHistoryViewModel,
+        onPairMachine: (() -> Void)? = nil,
+        onOpenThread: ((String, String?) -> Void)? = nil
+    ) {
         self.viewModel = viewModel
         self.onPairMachine = onPairMachine
+        self.onOpenThread = onOpenThread
     }
 
     public var body: some View {
@@ -175,7 +192,7 @@ public struct DecisionHistoryContent: View {
                                 Rectangle()
                                     .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
                                     .frame(height: GoatTokens.Layout.hairlineWidth)
-                                decisionRow(item)
+                                decisionRow(item, environmentID: environment.id)
                             }
                         }
                     }
@@ -197,8 +214,9 @@ public struct DecisionHistoryContent: View {
         }
     }
 
-    private func decisionRow(_ item: DecisionHistoryItem) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    @ViewBuilder
+    private func decisionRow(_ item: DecisionHistoryItem, environmentID: String) -> some View {
+        let rowBody = VStack(alignment: .leading, spacing: 4) {
             Text(item.title)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
@@ -247,6 +265,30 @@ public struct DecisionHistoryContent: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+
+        if let onOpenThread,
+           let threadRef = DecisionHistoryThreadLookup.resolveThreadRef(
+               for: item,
+               fallbackEnvironmentID: environmentID
+           ) {
+            Button {
+                onOpenThread(threadRef.threadID, threadRef.machineID)
+            } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    rowBody
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .padding(.top, 6)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens source thread")
+        } else {
+            rowBody
+        }
     }
 
     private func dangerLine(_ text: String) -> some View {

@@ -29,8 +29,10 @@ public struct InboxTabView: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         // Gate hidden-tab queue sorting/filtering/diffing on `workspaceTabActive` while keeping
         // lifecycle flush modifiers attached so switching away from Inbox still flushes staged decisions.
-        let items = active ? inboxOrderedQueue(workspace.inboxItems) : []
+        // S3-02: always exclude offline/disconnected hosts from Inbox items, badge, and Focus/Grouped counts.
         let machines = active ? workspace.machines : []
+        let items = active ? inboxOrderedQueue(inboxLiveItems(workspace.inboxItems, machines: machines)) : []
+        let liveNeedsYouCount = inboxNeedsYouCount(items: workspace.inboxItems, machines: workspace.machines)
         let loading = active ? (workspace.loadPhase == .loading) : false
         let machineFilter = active ? inboxMachineFilter(routes: routes, localSelection: viewModel.selectedMachineID) : nil
         let machineScopedItems = active ? inboxMachineScopedQueue(
@@ -38,7 +40,7 @@ public struct InboxTabView: View {
             machines: machines,
             machineID: machineFilter
         ) : []
-        let waiting = active ? machineScopedItems.filter { !$0.routedToParent }.count : 0
+        let waiting = active ? inboxQueueWaitingCount(items: machineScopedItems) : 0
         let countLabel = active ? inboxCountLine(
             isPartial: loading,
             queueCount: machineScopedItems.count,
@@ -64,8 +66,8 @@ public struct InboxTabView: View {
                     Text(GoatL10n.string(.inboxTitle, locale: effectiveLocale))
                         .font(GoatTokens.Typography.headerTitle)
                         .foregroundStyle(palette.foreground.color)
-                    if workspace.needsYouCount > 0 {
-                        Text("\(workspace.needsYouCount)")
+                    if liveNeedsYouCount > 0 {
+                        Text("\(liveNeedsYouCount)")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(palette.primaryForeground.color)
                             .goatTabularDigits()
@@ -75,7 +77,7 @@ public struct InboxTabView: View {
                             .background(palette.primary.color)
                             .clipShape(Capsule())
                             .accessibilityLabel(
-                                GoatL10n.format(.adaptivePendingBadge, locale: effectiveLocale, workspace.needsYouCount)
+                                GoatL10n.format(.adaptivePendingBadge, locale: effectiveLocale, liveNeedsYouCount)
                             )
                     }
                 }
@@ -273,7 +275,7 @@ public struct InboxTabView: View {
                     machine: nil,
                     machines: machines,
                     selectedMachineName: machineName,
-                    needsYouCount: items.count,
+                    needsYouCount: inboxQueueWaitingCount(items: items),
                     isActive: machineFilter != nil
                 ) {
                     if machines.isEmpty {
