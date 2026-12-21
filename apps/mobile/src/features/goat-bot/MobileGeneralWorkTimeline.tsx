@@ -139,7 +139,7 @@ export function MobileGeneralWorkTimeline(props: {
         </Pressable>}
         <Text className="pt-4 text-sm text-foreground-muted">{copy.note}</Text>
       </ScrollView>
-      <AdaptiveSheetContainer layout="window" visible={!!step || (selected === "result" && !!result)} transparent animationType={reduceMotion ? "none" : "slide"} onRequestClose={close}>
+      <AdaptiveSheetContainer layout="window" visible={props.visible && (!!step || (selected === "result" && !!result))} transparent animationType={reduceMotion ? "none" : "slide"} onRequestClose={close}>
         <SafeAreaProvider style={{ flex: 1 }}>
           <View className="flex-1 bg-backdrop">
             {/* Any tap outside the card closes it, on either side of a fold and beside a capped card. */}
