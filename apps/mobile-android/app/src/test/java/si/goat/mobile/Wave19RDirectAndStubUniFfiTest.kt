@@ -84,7 +84,15 @@ class Wave19RDirectAndStubUniFfiTest {
             val stubFile = File(appSrc, "uniffiStub/java/si/goat/mobile/core/ffi/$name")
             assertTrue("Missing direct shim: $name", directFile.isFile)
             assertTrue("Missing stub shim: $name", stubFile.isFile)
-            for (file in listOf(directFile, stubFile)) {
+        }
+
+        // Walk ALL `.kt` files across both `src/uniffiDirect` and `src/uniffiStub` (including
+        // helper/mapper splits) so no file escapes the <800L, zero-reflection, zero-Base64 gates.
+        for (sourceSetDir in listOf(File(appSrc, "uniffiDirect"), File(appSrc, "uniffiStub"))) {
+            assertTrue("Missing source set dir: ${sourceSetDir.path}", sourceSetDir.isDirectory)
+            val ktFiles = sourceSetDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+            assertTrue("Expected .kt files under ${sourceSetDir.path}", ktFiles.isNotEmpty())
+            for (file in ktFiles) {
                 val text = file.readText()
                 val lines = text.lines().size
                 assertTrue("${file.path} has $lines lines (must be < 800)", lines < 800)
@@ -144,12 +152,16 @@ class Wave19RDirectAndStubUniFfiTest {
             assertNull(DirectNativeClientUniFfi.defaultRootCardsPageQuery())
         } else {
             // In direct-compiled JVM tests without loaded Android .so, LinkageError is caught safely.
-            DirectCloudAuthUniFfi.defaultCloudAuthConfig()
-            DirectCloudAuthUniFfi.parsePairingLinkJson("ABCD-1234")
-            DirectThreadSessionUniFfi.create()?.close()
+            assertNull(DirectCloudAuthUniFfi.defaultCloudAuthConfig())
+            assertNull(DirectCloudAuthUniFfi.openCloudAuthManager(secretStore, dpopSigner, FfiCloudAuthConfig()))
+            assertNull(DirectCloudAuthUniFfi.parsePairingLinkJson("ABCD-1234"))
+            assertNull(DirectCloudAuthUniFfi.newPenIdentity())
+            assertNull(DirectCloudAuthUniFfi.identityFromNoiseKey("key"))
+            assertNull(DirectCloudAuthUniFfi.createPenPairingService(PenChannel.RELEASE))
+            assertNull(DirectThreadSessionUniFfi.create())
             assertNull(DirectThreadSessionUniFfi.wrap("not-a-handle"))
-            DirectNativeClientUniFfi.defaultManagedSocketOptions()
-            DirectNativeClientUniFfi.defaultRootCardsPageQuery()
+            assertNull(DirectNativeClientUniFfi.defaultManagedSocketOptions())
+            assertNull(DirectNativeClientUniFfi.defaultRootCardsPageQuery())
         }
     }
 
@@ -264,11 +276,35 @@ class Wave19RDirectAndStubUniFfiTest {
             assertNull(Wave2DirectCorePlatformUniFfi.normalizePushPayloadMap(RustPushPlatform.FCM, emptyMap()))
         } else {
             // Exercise direct shim entry points under JVM (safe LinkageError handling when .so is absent).
-            DirectHostRpcUniFfi.defaultRemoteCommandGateFlags()
-            DirectMobileWireUniFfi.projectThreadPageJson("{}")
-            DirectWave19RoutingAndDeliveryUniFfi.routeHostFrameJson("{}")
-            DirectWave19BinaryWsAndPushUniFfi.penIsDeviceStreamRoute("/ws/device-stream")
-            DirectWave19BinaryWsAndPushUniFfi.normalizePushPayloadMap(RustPushPlatform.FCM, emptyMap())
+            val devCfg = RustDeviceStreamSessionConfig("env-1", "dev-1", "host-1", "android", RustLiveViewAccessMode.VIEW_ONLY)
+            assertNull(DirectHostRpcUniFfi.defaultRemoteCommandGateFlags())
+            assertNull(DirectHostRpcUniFfi.allSupportedRemoteCommandGateFlags())
+            assertEquals(
+                RustRoutedRpcResult.Unavailable,
+                DirectHostRpcUniFfi.buildRoutedRpcEnvelope("ping", "{}", "node-1", "node-1", "req-1", null),
+            )
+            assertEquals(
+                RustRoutedRpcResult.Unavailable,
+                DirectMobileWireUniFfi.buildRoutedRpcEnvelopeWithGates("ping", "{}", "node-1", null, "node-1", "req-1", null, gateFlags),
+            )
+            assertEquals(
+                RustRemoteGateCheckResult.Unavailable,
+                DirectMobileWireUniFfi.checkRemoteCommandGate("ping", "{}", MobileWireFfi.WireMachineRef("n", "N"), gateFlags),
+            )
+            assertNull(DirectMobileWireUniFfi.projectThreadPageJson("{}"))
+            assertNull(DirectWave19RoutingAndDeliveryUniFfi.remoteCatalogLookupCardMetadata(null, null, "thr-1", null, null))
+            assertNull(DirectWave19RoutingAndDeliveryUniFfi.remoteCatalogHydrateReadPage("{}", null, "thr-1", null, null))
+            assertNull(DirectWave19RoutingAndDeliveryUniFfi.remoteCatalogMergeHydratedMetadata(hydrated, hydrated))
+            assertNull(DirectWave19RoutingAndDeliveryUniFfi.routeHostFrameJson("{}"))
+            assertNull(DirectWave19RoutingAndDeliveryUniFfi.classifyInternalDelivery(RustInternalDeliveryInput("hi")))
+            assertNull(DirectWave19BinaryWsAndPushUniFfi.createDeviceStreamSession(null, devCfg))
+            assertNull(DirectWave19BinaryWsAndPushUniFfi.createLiveVoiceV2Transport(null, "env-1", 16_000))
+            assertNull(DirectWave19BinaryWsAndPushUniFfi.penIsDeviceStreamRoute("/ws/device-stream"))
+            assertNull(DirectWave19BinaryWsAndPushUniFfi.penIsLiveVoiceV2Route("/ws/speech/live/v2/abc"))
+            assertNull(DirectWave19BinaryWsAndPushUniFfi.normalizePushPayloadJson(RustPushPlatform.FCM, "{}"))
+            assertNull(DirectWave19BinaryWsAndPushUniFfi.normalizePushPayloadMap(RustPushPlatform.FCM, emptyMap()))
+            assertNull(Wave2DirectCorePlatformUniFfi.normalizePushPayloadJson(RustPushPlatform.FCM, "{}"))
+            assertNull(Wave2DirectCorePlatformUniFfi.normalizePushPayloadMap(RustPushPlatform.FCM, emptyMap()))
         }
 
         // Verify additive default methods on SupervisorFleetBinding & RustNotificationCoordinator never break fallback impls.

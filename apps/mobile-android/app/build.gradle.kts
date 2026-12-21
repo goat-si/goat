@@ -157,11 +157,17 @@ android {
 
     val hasSharedPenCoreModule = rootProject.findProject(":goat-pen-core") != null
     val sharedPenCoreBindingsFile = if (hasSharedPenCoreModule) {
-        listOfNotNull(
-            configuredBindingsDir?.let { File(it, "expo/modules/goatpenrs/core/goat_client_core.kt") },
-            goatPenRsModuleDir?.let { File(it, "android/bindings/expo/modules/goatpenrs/core/goat_client_core.kt") },
-            goatPenRsModuleDir?.let { File(it, "generated/expo/modules/goatpenrs/core/goat_client_core.kt") },
-        ).firstOrNull { it.isFile }
+        // Mirror `native/android/libs/goat-pen-core/build.gradle.kts`: that module resolves
+        // UniFFI Kotlin bindings strictly from `-PgoatPenRsBindingsDir` or `android/bindings`
+        // (never env vars and never `generated/`). Matching its exact lookup avoids flipping
+        // `:app` to `uniffiDirect` when `:goat-pen-core` compiled zero UniFFI classes.
+        val sharedBindingsDir = providers.gradleProperty("goatPenRsBindingsDir").orNull
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?: goatPenRsModuleDir?.let { File(it, "android/bindings") }
+        sharedBindingsDir
+            ?.let { File(it, "expo/modules/goatpenrs/core/goat_client_core.kt") }
+            ?.takeIf { it.isFile }
     } else {
         null
     }

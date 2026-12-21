@@ -23,6 +23,7 @@ import expo.modules.goatpenrs.core.FfiNotificationPrivacyMode
 import expo.modules.goatpenrs.core.FfiNotificationSource
 import expo.modules.goatpenrs.core.FfiNotificationTap
 import expo.modules.goatpenrs.core.FfiPendingMemoryMutation
+import expo.modules.goatpenrs.core.FfiNotificationException
 import expo.modules.goatpenrs.core.FfiPushPlatform
 import expo.modules.goatpenrs.core.FfiPushRegistrationRecord
 import expo.modules.goatpenrs.core.FfiRegisterPushInput
@@ -357,6 +358,8 @@ private class DirectNotificationCoordinator(
             DirectWave19BinaryWsMappers.mapNormalizedPush(handle.normalizePushPayloadJson(nativePlatform, payloadJson))
         } catch (_: LinkageError) {
             null
+        } catch (_: FfiNotificationException) {
+            null
         }
 
     override fun normalizePushPayloadMap(
@@ -367,6 +370,8 @@ private class DirectNotificationCoordinator(
             val nativePlatform = DirectWave19BinaryWsMappers.toFfiPushPlatform(platform)
             DirectWave19BinaryWsMappers.mapNormalizedPush(handle.normalizePushPayloadMap(nativePlatform, entries))
         } catch (_: LinkageError) {
+            null
+        } catch (_: FfiNotificationException) {
             null
         }
 

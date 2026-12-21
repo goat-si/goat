@@ -407,8 +407,9 @@ private class DirectNativeSupervisorFleetBinding(
     }
 
     override fun setPreferredHub(preferredHubId: String?, nowMs: Long): RustHubFailoverState? = synchronized(lock) {
+        val normalizedHubId = preferredHubId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() }
         guardFfi("setPreferredHub", null) {
-            val state = handle.setPreferredHub(preferredHubId, nowMs.coerceAtLeast(0L).toULong())
+            val state = handle.setPreferredHub(normalizedHubId, nowMs.coerceAtLeast(0L).toULong())
             drainEventsQuietlyLocked()
             DirectSupervisorFailoverMappers.mapState(state)
         }
@@ -419,10 +420,15 @@ private class DirectNativeSupervisorFleetBinding(
         candidates: List<RustHubCandidate>,
         nowMs: Long,
     ): RustHubFailoverState? = synchronized(lock) {
+        val normalizedHubId = preferredHubId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() }
+        val normalizedCandidates = candidates.mapNotNull { candidate ->
+            val envId = clampUtf8Bytes(candidate.environmentId)
+            if (envId.isEmpty()) null else DirectSupervisorFailoverMappers.toFfiCandidate(candidate.copy(environmentId = envId))
+        }
         guardFfi("setHubFailoverCandidates", null) {
             val state = handle.setHubFailoverCandidates(
-                preferredHubId = preferredHubId,
-                candidates = candidates.map(DirectSupervisorFailoverMappers::toFfiCandidate),
+                preferredHubId = normalizedHubId,
+                candidates = normalizedCandidates,
                 nowMs = nowMs.coerceAtLeast(0L).toULong(),
             )
             drainEventsQuietlyLocked()
@@ -431,8 +437,10 @@ private class DirectNativeSupervisorFleetBinding(
     }
 
     override fun promoteStandbyHub(environmentId: String, nowMs: Long): RustHubFailoverState? = synchronized(lock) {
+        val envId = clampUtf8Bytes(environmentId)
+        if (envId.isEmpty()) return@synchronized null
         guardFfi("promoteStandbyHub", null) {
-            val state = handle.promoteStandbyHub(environmentId, nowMs.coerceAtLeast(0L).toULong())
+            val state = handle.promoteStandbyHub(envId, nowMs.coerceAtLeast(0L).toULong())
             drainEventsQuietlyLocked()
             DirectSupervisorFailoverMappers.mapState(state)
         }
@@ -443,9 +451,11 @@ private class DirectNativeSupervisorFleetBinding(
         health: RustHubHealth,
         nowMs: Long,
     ): RustHubFailoverState? = synchronized(lock) {
+        val envId = clampUtf8Bytes(environmentId)
+        if (envId.isEmpty()) return@synchronized null
         guardFfi("reportHubHealth", null) {
             val state = handle.reportHubHealth(
-                environmentId = environmentId,
+                environmentId = envId,
                 health = DirectSupervisorFailoverMappers.toFfiHealth(health),
                 nowMs = nowMs.coerceAtLeast(0L).toULong(),
             )
@@ -490,9 +500,15 @@ private class DirectNativeSupervisorFleetBinding(
         input: RustMachineInterestInput,
         nowMs: Long,
     ): RustFoldedMachineInterestPlan? = synchronized(lock) {
+        val normalizedInput = input.copy(
+            routeEnvironmentId = input.routeEnvironmentId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() },
+            explicitPeerId = input.explicitPeerId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() },
+            persistedFocusedEnvironmentId = input.persistedFocusedEnvironmentId?.let(::clampUtf8Bytes)?.takeIf { it.isNotEmpty() },
+            visibleEnvironmentIds = input.visibleEnvironmentIds.map(::clampUtf8Bytes).filter { it.isNotEmpty() },
+        )
         guardFfi("foldMachineInterest", null) {
             val plan = handle.foldMachineInterest(
-                input = DirectSupervisorFailoverMappers.toFfiInterestInput(input),
+                input = DirectSupervisorFailoverMappers.toFfiInterestInput(normalizedInput),
                 nowMs = nowMs.coerceAtLeast(0L).toULong(),
             )
             drainEventsQuietlyLocked()

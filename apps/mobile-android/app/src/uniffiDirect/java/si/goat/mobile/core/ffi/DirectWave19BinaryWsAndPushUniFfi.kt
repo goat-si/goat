@@ -5,6 +5,7 @@ import expo.modules.goatpenrs.core.DeviceStreamSessionHandle
 import expo.modules.goatpenrs.core.FfiDeviceStreamBinaryFrame
 import expo.modules.goatpenrs.core.FfiLiveVoiceAudioChunk
 import expo.modules.goatpenrs.core.FfiLiveVoiceEnvelope as NativeLiveVoiceEnvelope
+import expo.modules.goatpenrs.core.FfiLiveVoiceException
 import expo.modules.goatpenrs.core.FfiLiveVoiceTransportClose
 import expo.modules.goatpenrs.core.FfiNotificationException
 import expo.modules.goatpenrs.core.LiveVoiceV2TransportHandle
@@ -32,6 +33,7 @@ import si.goat.mobile.core.push.RustPushPlatform
 import si.goat.mobile.features.liveview.RustLiveViewAccessMode
 import si.goat.mobile.features.liveview.RustPrivacyCurtainState
 import si.goat.mobile.features.voice.live.FfiLiveVoiceEnvelope
+import si.goat.mobile.features.voice.live.RustLiveVoiceError
 
 /**
  * Direct compile-time UniFFI adapter (zero reflection, 100% R8-safe) for Wave 19-D & R-17B/T1:
@@ -72,13 +74,15 @@ internal object DirectWave19BinaryWsAndPushUniFfi {
         sampleRateHz: Int,
     ): RustLiveVoiceV2TransportBinding? =
         try {
-            val transport = rawPenTransport as? PenTransportManager
-            val handle = if (transport != null) {
-                LiveVoiceV2TransportHandle(transport, environmentId, sampleRateHz)
-            } else {
-                LiveVoiceV2TransportHandle.newStandalone(environmentId, sampleRateHz)
+            mapLiveVoiceError {
+                val transport = rawPenTransport as? PenTransportManager
+                val handle = if (transport != null) {
+                    LiveVoiceV2TransportHandle(transport, environmentId, sampleRateHz)
+                } else {
+                    LiveVoiceV2TransportHandle.newStandalone(environmentId, sampleRateHz)
+                }
+                DirectLiveVoiceV2TransportBinding(handle)
             }
-            DirectLiveVoiceV2TransportBinding(handle)
         } catch (_: LinkageError) {
             null
         }
@@ -168,6 +172,8 @@ internal object DirectWave19BinaryWsAndPushUniFfi {
             true
         } catch (_: LinkageError) {
             false
+        } catch (_: PenTransportException) {
+            false
         }
     }
 
@@ -178,6 +184,8 @@ internal object DirectWave19BinaryWsAndPushUniFfi {
             true
         } catch (_: LinkageError) {
             false
+        } catch (_: PenTransportException) {
+            false
         }
     }
 
@@ -186,6 +194,8 @@ internal object DirectWave19BinaryWsAndPushUniFfi {
         return try {
             transport.sendLiveVoicePcm16(socketId, pcm16).toInt()
         } catch (_: LinkageError) {
+            null
+        } catch (_: PenTransportException) {
             null
         }
     }
@@ -196,6 +206,8 @@ internal object DirectWave19BinaryWsAndPushUniFfi {
             transport.sendLiveVoiceControl(socketId, controlJson)
             true
         } catch (_: LinkageError) {
+            false
+        } catch (_: PenTransportException) {
             false
         }
     }
@@ -270,6 +282,8 @@ internal object DirectWave19BinaryWsAndPushUniFfi {
             true
         } catch (_: LinkageError) {
             false
+        } catch (_: PenTransportException) {
+            false
         }
     }
 
@@ -287,6 +301,8 @@ internal object DirectWave19BinaryWsAndPushUniFfi {
             true
         } catch (_: LinkageError) {
             false
+        } catch (_: PenTransportException) {
+            false
         }
     }
 
@@ -295,6 +311,8 @@ internal object DirectWave19BinaryWsAndPushUniFfi {
         return try {
             transport.isTerminalBinaryGranted(socketId)
         } catch (_: LinkageError) {
+            null
+        } catch (_: PenTransportException) {
             null
         }
     }
@@ -313,6 +331,8 @@ internal object DirectWave19BinaryWsAndPushUniFfi {
             transport.sendTerminalInput(socketId, terminalId, data, threadId, machineNodeId, machineName)
             true
         } catch (_: LinkageError) {
+            false
+        } catch (_: PenTransportException) {
             false
         }
     }
@@ -374,7 +394,26 @@ private class DirectDeviceStreamSessionBinding(
     override fun ingestTextFrame(text: String) = handle.ingestTextFrame(text)
     override fun closeStream(reason: String): Boolean = handle.close(reason)
     override fun stats(): RustDeviceStreamSessionStats = m.mapSessionStats(handle.stats())
-    override fun close() { runCatching { handle.close() } }
+    override fun close() {
+        runCatching { handle.close("closed") }
+        runCatching { handle.close() }
+    }
+}
+
+private inline fun <T> mapLiveVoiceError(block: () -> T): T = try {
+    block()
+} catch (e: FfiLiveVoiceException.InvalidInput) {
+    throw RustLiveVoiceError.InvalidInput(e.field, e.reason)
+} catch (e: FfiLiveVoiceException.AuthRejected) {
+    throw RustLiveVoiceError.AuthRejected(e.code, e.reason)
+} catch (e: FfiLiveVoiceException.InvalidTransition) {
+    throw RustLiveVoiceError.InvalidTransition(e.from, e.event, e.reason)
+} catch (e: FfiLiveVoiceException.ProtocolException) {
+    throw RustLiveVoiceError.ProtocolError(e.code, e.reason)
+} catch (e: FfiLiveVoiceException.Serialization) {
+    throw RustLiveVoiceError.ProtocolError("serialization", e.reason)
+} catch (e: FfiLiveVoiceException.Poisoned) {
+    throw RustLiveVoiceError.ProtocolError("poisoned", e.message ?: "poisoned")
 }
 
 private class DirectLiveVoiceV2TransportBinding(
@@ -387,7 +426,7 @@ private class DirectLiveVoiceV2TransportBinding(
         targetRef: String,
         startedJson: String,
         listener: RustLiveVoiceV2TransportListener,
-    ): FfiLiveVoiceEnvelope {
+    ): FfiLiveVoiceEnvelope = mapLiveVoiceError {
         val adapter = object : LiveVoiceV2TransportListener {
             override fun onOpen(path: PenPathKind) = listener.onOpen(path.name)
             override fun onAudioDownlink(chunk: FfiLiveVoiceAudioChunk) =
@@ -397,25 +436,35 @@ private class DirectLiveVoiceV2TransportBinding(
             override fun onBargeInCut(outputGeneration: String?) = listener.onBargeInCut(outputGeneration)
             override fun onClose(event: FfiLiveVoiceTransportClose) = listener.onClose(m.mapVoiceClose(event))
         }
-        return m.mapVoiceEnvelope(handle.openSession(m.toFfiOpenOptions(options), targetRef, startedJson, adapter))
+        m.mapVoiceEnvelope(handle.openSession(m.toFfiOpenOptions(options), targetRef, startedJson, adapter))
     }
 
-    override fun sendPcm16Uplink(pcm16: ByteArray): Int = handle.sendPcm16Uplink(pcm16)
+    override fun sendPcm16Uplink(pcm16: ByteArray): Int = mapLiveVoiceError { handle.sendPcm16Uplink(pcm16) }
     override fun triggerBargeIn(reason: String?): FfiLiveVoiceEnvelope =
-        m.mapVoiceEnvelope(handle.triggerBargeIn(reason))
-    override fun sendTypedInput(text: String): FfiLiveVoiceEnvelope = m.mapVoiceEnvelope(handle.sendTypedInput(text))
+        mapLiveVoiceError { m.mapVoiceEnvelope(handle.triggerBargeIn(reason)) }
+    override fun sendTypedInput(text: String): FfiLiveVoiceEnvelope =
+        mapLiveVoiceError { m.mapVoiceEnvelope(handle.sendTypedInput(text)) }
     override fun decideApproval(requestId: String, approve: Boolean): FfiLiveVoiceEnvelope =
-        m.mapVoiceEnvelope(handle.decideApproval(requestId, approve))
-    override fun cancelJob(jobId: String): FfiLiveVoiceEnvelope = m.mapVoiceEnvelope(handle.cancelJob(jobId))
-    override fun sendControlJson(controlJson: String) = handle.sendControlJson(controlJson)
-    override fun setMuted(muted: Boolean): FfiLiveVoiceEnvelope = m.mapVoiceEnvelope(handle.setMuted(muted))
-    override fun onAppBackgrounded(): FfiLiveVoiceEnvelope = m.mapVoiceEnvelope(handle.onAppBackgrounded())
-    override fun endSession(reason: String?): FfiLiveVoiceEnvelope = m.mapVoiceEnvelope(handle.endSession(reason))
+        mapLiveVoiceError { m.mapVoiceEnvelope(handle.decideApproval(requestId, approve)) }
+    override fun cancelJob(jobId: String): FfiLiveVoiceEnvelope =
+        mapLiveVoiceError { m.mapVoiceEnvelope(handle.cancelJob(jobId)) }
+    override fun sendControlJson(controlJson: String) = mapLiveVoiceError { handle.sendControlJson(controlJson) }
+    override fun setMuted(muted: Boolean): FfiLiveVoiceEnvelope =
+        mapLiveVoiceError { m.mapVoiceEnvelope(handle.setMuted(muted)) }
+    override fun onAppBackgrounded(): FfiLiveVoiceEnvelope =
+        mapLiveVoiceError { m.mapVoiceEnvelope(handle.onAppBackgrounded()) }
+    override fun endSession(reason: String?): FfiLiveVoiceEnvelope =
+        mapLiveVoiceError { m.mapVoiceEnvelope(handle.endSession(reason)) }
     override fun ingestDownlinkPcm16(pcm16: ByteArray): RustLiveVoiceAudioChunk? =
-        handle.ingestDownlinkPcm16(pcm16)?.let(m::mapVoiceAudioChunk)
+        mapLiveVoiceError { handle.ingestDownlinkPcm16(pcm16)?.let(m::mapVoiceAudioChunk) }
     override fun ingestServerFrame(rawJson: String, nowMs: Long): FfiLiveVoiceEnvelope =
-        m.mapVoiceEnvelope(handle.ingestServerFrame(rawJson, nowMs))
-    override fun snapshotJson(): FfiLiveVoiceEnvelope = m.mapVoiceEnvelope(handle.snapshotJson())
-    override fun stats(): RustLiveVoiceTransportStats = m.mapVoiceStats(handle.stats())
-    override fun close() { runCatching { handle.close() } }
+        mapLiveVoiceError { m.mapVoiceEnvelope(handle.ingestServerFrame(rawJson, nowMs)) }
+    override fun snapshotJson(): FfiLiveVoiceEnvelope =
+        mapLiveVoiceError { m.mapVoiceEnvelope(handle.snapshotJson()) }
+    override fun stats(): RustLiveVoiceTransportStats =
+        mapLiveVoiceError { m.mapVoiceStats(handle.stats()) }
+    override fun close() {
+        runCatching { handle.endSession("closed") }
+        runCatching { handle.close() }
+    }
 }

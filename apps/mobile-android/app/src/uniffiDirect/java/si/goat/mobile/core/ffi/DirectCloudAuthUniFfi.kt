@@ -16,6 +16,7 @@ import expo.modules.goatpenrs.core.PenAccountRoomEvents
 import expo.modules.goatpenrs.core.PenChannel as NativePenChannel
 import expo.modules.goatpenrs.core.PenPairingService
 import expo.modules.goatpenrs.core.PenServiceDial
+import expo.modules.goatpenrs.core.PenServiceException
 import expo.modules.goatpenrs.core.SecretStoreBridge
 import expo.modules.goatpenrs.core.defaultCloudAuthConfig as nativeDefaultCloudAuthConfig
 import expo.modules.goatpenrs.core.defaultPenPairingConfig
@@ -90,6 +91,8 @@ internal object DirectCloudAuthUniFfi {
             nativeParsePairingLinkJson(rawInput, optionsJson)
         } catch (_: LinkageError) {
             null
+        } catch (_: PenServiceException) {
+            null
         }
 
     fun newPenIdentity(): PenPhoneIdentityRecord? =
@@ -102,6 +105,8 @@ internal object DirectCloudAuthUniFfi {
                 noiseKeyB64 = raw.noiseKeyB64.orEmpty(),
             )
         } catch (_: LinkageError) {
+            null
+        } catch (_: PenServiceException) {
             null
         }
 
@@ -116,6 +121,8 @@ internal object DirectCloudAuthUniFfi {
             )
         } catch (_: LinkageError) {
             null
+        } catch (_: PenServiceException) {
+            null
         }
 
     fun createPenPairingService(penChannel: PenChannel): RustPenPairingServiceHandle? =
@@ -124,6 +131,8 @@ internal object DirectCloudAuthUniFfi {
             val cfg = defaultPenPairingConfig().copy(channel = ffiChannel)
             DirectPenPairingServiceHandle(PenPairingService(cfg))
         } catch (_: LinkageError) {
+            null
+        } catch (_: PenServiceException) {
             null
         }
 }
