@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 /// Remote-aware full `get_turn_item` client preserving `runId`, `machine`, and the full JSON envelope
@@ -640,7 +641,7 @@ public enum ThreadWorkItemDetailParser {
         if let dict = raw as? [String: Any], !dict.isEmpty {
             let lines = dict.keys.sorted().compactMap { key -> String? in
                 guard let val = dict[key], !(val is NSNull) else { return "\(key) null" }
-                if let s = val as? String, !s.isEmpty { return "\(key) \(s)" }
+                if let s = val as? String { return s.isEmpty ? "\(key) \"\"" : "\(key) \(s)" }
                 if let encoded = prettyJSONString(val, pretty: false) { return "\(key) \(encoded)" }
                 return "\(key) \(val)"
             }
@@ -749,8 +750,11 @@ public enum ThreadWorkItemDetailParser {
     private static func prettyJSONString(_ raw: Any, pretty: Bool) -> String? {
         guard JSONSerialization.isValidJSONObject(raw) else {
             if let s = raw as? String { return s }
+            // Distinguish CFBoolean from integer 0/1 (`NSNumber(0) as? Bool` bridges to `false` on Darwin).
+            if let n = raw as? NSNumber {
+                return CFGetTypeID(n) == CFBooleanGetTypeID() ? (n.boolValue ? "true" : "false") : n.stringValue
+            }
             if let b = raw as? Bool { return b ? "true" : "false" }
-            if let n = raw as? NSNumber { return n.stringValue }
             return nil
         }
         let opts: JSONSerialization.WritingOptions = pretty ? [.prettyPrinted, .sortedKeys] : [.sortedKeys]

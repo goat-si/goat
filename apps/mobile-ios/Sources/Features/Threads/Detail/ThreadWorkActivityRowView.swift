@@ -363,7 +363,17 @@ public struct ThreadWorkActivityRowView: View {
     }
 
     private func copy() {
-        ThreadFeedClipboard.copy(activity.copyText)
+        var parts: [String] = []
+        let candidates: [String?] = [
+            activity.label,
+            fetchedDetail?.callText ?? activity.callText,
+            fetchedDetail?.outputText ?? activity.detail,
+        ]
+        for part in candidates {
+            guard let part, !part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if !parts.contains(part) { parts.append(part) }
+        }
+        ThreadFeedClipboard.copy(parts.isEmpty ? activity.copyText : parts.joined(separator: "\n"))
         haptics?.selectionTick()
         onCopied()
     }
@@ -390,8 +400,9 @@ public struct ThreadWorkActivityRowView: View {
         .padding(.top, 2)
         .padding(.bottom, 4)
         .task(id: "\(detailCacheKey)::\(isExpanded)") {
-            guard isExpanded, needsLazyTurnItemFetch, fetchedDetailState == nil else { return }
-            triggerTurnItemDetailLoad(forceRetry: false)
+            guard isExpanded, needsLazyTurnItemFetch, fetchedDetailState == nil,
+                  let loader = effectiveTurnItemDetailLoader else { return }
+            _ = await detailCache.load(key: detailCacheKey, activity: activity, forceRetry: false, fetcher: loader)
         }
     }
 

@@ -627,37 +627,18 @@ public struct ThreadScreenCellData: Sendable, Equatable, Hashable {
     public let engineReason: String?
 
     public init(
-        title: String,
-        usesActionFallbackTitle: Bool = false,
-        targetLabel: String? = nil,
-        targetKind: ThreadScreenCellTargetKind? = nil,
-        activityLabel: String? = nil,
-        actionCount: Int? = nil,
-        action: String = "run",
-        status: ThreadScreenCellStatus = .completed,
-        durationMs: Int? = nil,
-        durationLabel: String? = nil,
-        images: [ThreadScreenCellImage] = [],
-        receipts: [ThreadScreenCellReceipt] = [],
-        diagnosticNote: String? = nil,
-        engineLabel: String? = nil,
-        engineReason: String? = nil
+        title: String, usesActionFallbackTitle: Bool = false, targetLabel: String? = nil,
+        targetKind: ThreadScreenCellTargetKind? = nil, activityLabel: String? = nil, actionCount: Int? = nil,
+        action: String = "run", status: ThreadScreenCellStatus = .completed, durationMs: Int? = nil,
+        durationLabel: String? = nil, images: [ThreadScreenCellImage] = [], receipts: [ThreadScreenCellReceipt] = [],
+        diagnosticNote: String? = nil, engineLabel: String? = nil, engineReason: String? = nil
     ) {
-        self.title = title
-        self.usesActionFallbackTitle = usesActionFallbackTitle
-        self.targetLabel = targetLabel
-        self.targetKind = targetKind
-        self.activityLabel = activityLabel
-        self.actionCount = actionCount
-        self.action = action
-        self.status = status
-        self.durationMs = durationMs
-        self.durationLabel = durationLabel
-        self.images = images
-        self.receipts = receipts
-        self.diagnosticNote = diagnosticNote
-        self.engineLabel = engineLabel
-        self.engineReason = engineReason
+        self.title = title; self.usesActionFallbackTitle = usesActionFallbackTitle
+        self.targetLabel = targetLabel; self.targetKind = targetKind; self.activityLabel = activityLabel
+        self.actionCount = actionCount; self.action = action; self.status = status
+        self.durationMs = durationMs; self.durationLabel = durationLabel; self.images = images
+        self.receipts = receipts; self.diagnosticNote = diagnosticNote
+        self.engineLabel = engineLabel; self.engineReason = engineReason
     }
 
     public var canExpand: Bool {
@@ -675,13 +656,9 @@ public struct ThreadScreenCellData: Sendable, Equatable, Hashable {
 
     public var inlineMeta: String? {
         var parts: [String] = []
-        if let count = actionCount, count > 0 {
-            parts.append(count == 1 ? "1 action" : "\(count) actions")
-        }
+        if let count = actionCount, count > 0 { parts.append(count == 1 ? "1 action" : "\(count) actions") }
         let hideSubsecondRunning = status == .running && (durationMs ?? 0) < 1000
-        if !hideSubsecondRunning, let durationLabel {
-            parts.append(durationLabel.replacingOccurrences(of: " ", with: ""))
-        }
+        if !hideSubsecondRunning, let durationLabel { parts.append(durationLabel.replacingOccurrences(of: " ", with: "")) }
         switch status {
         case .failed: parts.append("Failed")
         case .blocked: parts.append("Blocked")
@@ -692,29 +669,79 @@ public struct ThreadScreenCellData: Sendable, Equatable, Hashable {
     }
 }
 
+/// RN-parity secret, metacopy, stack-frame, JSON-dump, and hostname sanitizer (`screenCellText.ts` & `screenCellPresentation.ts`).
+public enum ThreadScreenCellSanitizer {
+    private static let metaTokens = [
+        "screen_run", "goat_screen_run", "mcp__goat__goat_screen_run",
+        "screen_cell", "dynamic_tool", "cua-driver", "cua_driver", "turn_item", "tool_call", "structuredcontent",
+    ]
+    private static let secretPatterns: [String] = [
+        #"(?i)\b(?:password|passwd|secret|token|api[_-]key|authorization|typed[_-]text|auth[_-]token|pty[_-]auth[_-]token|trace[_-]auth[_-]token)\s*[:=]\s*\S"#,
+        #"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"#,
+        #"\bsk-[A-Za-z0-9_-]{10,}\b"#,
+        #"\bghp_[A-Za-z0-9]{10,}\b"#,
+        #"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"#,
+        #"(?i)\bakia[A-Za-z0-9]{12,}\b"#,
+        #"(?i)\beyj[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,}\b"#,
+    ]
+    private static let stackFramePattern = #"\s+at\s+(?:[A-Za-z0-9_$.<>]+\s+\(|/|\[A-Za-z]:\\).*$"#
+    private static let truncatedJSONPattern = #"^\{\s*"[^"]+"\s*:"#
+
+    public static func hasSecretValue(_ text: String) -> Bool {
+        secretPatterns.contains { text.range(of: $0, options: .regularExpression) != nil }
+    }
+
+    public static func looksLikeJSONDump(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (t.hasPrefix("{") && t.hasSuffix("}"))
+            || (t.hasPrefix("[") && t.hasSuffix("]"))
+            || t.range(of: truncatedJSONPattern, options: .regularExpression) != nil
+    }
+
+    public static func removeStackFrame(_ text: String) -> String {
+        text.replacingOccurrences(of: stackFramePattern, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func extractSafeHostname(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty, trimmed.count <= 2048, !hasSecretValue(trimmed),
+              let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              (comps.user ?? "").isEmpty, (comps.password ?? "").isEmpty,
+              let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty, host.count <= 120 else { return nil }
+        return host
+    }
+
+    public static func sanitizeText(_ raw: String?, maxLen: Int, stripStackFrame: Bool = false) -> String? {
+        guard let raw else { return nil }
+        var first = raw.components(separatedBy: .newlines).first ?? raw
+        if stripStackFrame { first = removeStackFrame(first) }
+        let cleaned = first.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.map(String.init).joined()
+            .replacingOccurrences(of: "\u{2014}", with: " - ")
+            .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !looksLikeJSONDump(cleaned) else { return nil }
+        let lower = cleaned.lowercased()
+        guard !metaTokens.contains(where: { lower.contains($0) }), !hasSecretValue(cleaned) else { return nil }
+        return cleaned.count <= maxLen ? cleaned : "\(String(cleaned.prefix(maxLen - 1)).trimmingCharacters(in: .whitespaces))…"
+    }
+}
+
 /// Resource link returned in `dynamic_tool` output blocks (`itemDetail.ts:25-46`).
 public struct ThreadWorkItemOutputLink: Identifiable, Sendable, Equatable, Hashable {
     public let uri: String
     public let name: String
     public var id: String { uri }
-
-    public init(uri: String, name: String) {
-        self.uri = uri
-        self.name = name
-    }
+    public init(uri: String, name: String) { self.uri = uri; self.name = name }
 }
 
 /// Image extracted from lazy `get_turn_item` output (base64 raster block or attachment ref).
 public enum ThreadWorkItemOutputImage: Identifiable, Sendable, Equatable, Hashable {
     case base64(id: String, mimeType: String, data: Data)
     case attachment(ThreadScreenCellImage)
-
-    public var id: String {
-        switch self {
-        case .base64(let id, _, _): return id
-        case .attachment(let img): return img.attachmentID
-        }
-    }
+    public var id: String { switch self { case .base64(let id, _, _): id; case .attachment(let img): img.attachmentID } }
 }
 
 /// Full parsed payload returned from lazy `get_turn_item` fetch for an expanded work-log row.
@@ -727,19 +754,11 @@ public struct ThreadWorkItemFetchedDetail: Sendable, Equatable {
     public let exitCode: Int?
 
     public init(
-        callText: String? = nil,
-        outputText: String? = nil,
-        links: [ThreadWorkItemOutputLink] = [],
-        images: [ThreadWorkItemOutputImage] = [],
-        screenCell: ThreadScreenCellData? = nil,
-        exitCode: Int? = nil
+        callText: String? = nil, outputText: String? = nil, links: [ThreadWorkItemOutputLink] = [],
+        images: [ThreadWorkItemOutputImage] = [], screenCell: ThreadScreenCellData? = nil, exitCode: Int? = nil
     ) {
-        self.callText = callText
-        self.outputText = outputText
-        self.links = links
-        self.images = images
-        self.screenCell = screenCell
-        self.exitCode = exitCode
+        self.callText = callText; self.outputText = outputText; self.links = links
+        self.images = images; self.screenCell = screenCell; self.exitCode = exitCode
     }
 
     public var hasRenderableContent: Bool {

@@ -607,7 +607,9 @@ public enum ThreadScreenCellParser {
             || t.hasSuffix("_screen_run") || t.hasSuffix(".screen_run") || t.hasSuffix("screen.run") else { return nil }
         let rawIn = item["input"] as? [String: Any], inputRec = (rawIn?["arguments"] as? [String: Any]) ?? rawIn
         let rawOut = item["output"] as? [String: Any], outputRec = (rawOut?["structuredContent"] as? [String: Any]) ?? rawOut
-        let hasPayload = t == "screen_run" || t == "goat_screen_run" || t.hasSuffix("screen_run")
+        // Match RN `screenCellPresentation.ts:436-445`: only bare `screen_run` matches unconditionally;
+        // `goat_screen_run` / `mcp__goat__goat_screen_run` require structured screen-cell fields.
+        let hasPayload = t == "screen_run"
             || (outputRec?["screenRun"] is [String: Any]) || (outputRec?["cellStatus"] is String)
             || (outputRec?["images"] is [Any]) || (inputRec?["action"] is String)
             || (inputRec?["kind"] as? String) == "screen_cell" || (outputRec?["kind"] as? String) == "screen_cell"
@@ -700,7 +702,7 @@ public enum ThreadScreenCellParser {
             }
         }
         for c in [outputRec?["url"], inputRec?["url"], outputRec?["siteOrigin"], inputRec?["siteOrigin"]] {
-            if let str = c as? String, let host = URL(string: str)?.host?.feedTrimmedNonEmpty { return (host, .site) }
+            if let host = ThreadScreenCellSanitizer.extractSafeHostname(c as? String) { return (host, .site) }
         }
         for c in [outputRec?["appName"], inputRec?["appName"], outputRec?["app"], inputRec?["app"], outputRec?["targetLabel"], inputRec?["targetLabel"]] {
             if let label = sanitizeText(c as? String, maxLen: 60) { return (label, .app) }
@@ -774,22 +776,12 @@ public enum ThreadScreenCellParser {
         guard let fallback else { return nil }
         let errObj = (outputRecord?["error"] as? [String: Any]) ?? (item["error"] as? [String: Any])
         for c in [outputRecord?["error"] as? String, errObj?["message"] as? String, item["error"] as? String, outputRecord?["reason"] as? String, outputRecord?["diagnostic"] as? String, outputRecord?["failureMessage"] as? String, outputRecord?["message"] as? String] {
-            if let safe = sanitizeText(c, maxLen: 160) { return safe }
+            if let safe = ThreadScreenCellSanitizer.sanitizeText(c, maxLen: 160, stripStackFrame: true) { return safe }
         }
         return fallback
     }
 
-    private static let metaTokens = ["screen_run", "goat_screen_run", "mcp__goat__goat_screen_run", "screen_cell", "dynamic_tool", "cua-driver", "cua_driver", "turn_item", "structuredcontent"]
-    private static let secretHints = ["password:", "password=", "secret:", "secret=", "token:", "token=", "api_key:", "authorization:", "bearer "]
-
     private static func sanitizeText(_ raw: String?, maxLen: Int) -> String? {
-        guard let raw else { return nil }
-        let first = raw.components(separatedBy: .newlines).first ?? raw
-        let cleaned = first.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.map(String.init).joined()
-            .replacingOccurrences(of: "\u{2014}", with: " - ").components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, !(cleaned.hasPrefix("{") && cleaned.hasSuffix("}")), !(cleaned.hasPrefix("[") && cleaned.hasSuffix("]")) else { return nil }
-        let lower = cleaned.lowercased()
-        guard !metaTokens.contains(where: { lower.contains($0) }), !secretHints.contains(where: { lower.contains($0) }) else { return nil }
-        return cleaned.count <= maxLen ? cleaned : "\(String(cleaned.prefix(maxLen - 1)).trimmingCharacters(in: .whitespaces))…"
+        ThreadScreenCellSanitizer.sanitizeText(raw, maxLen: maxLen)
     }
 }
