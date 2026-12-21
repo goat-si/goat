@@ -299,6 +299,29 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
         NotificationCenter.default.post(name: .goatLiveNotificationDismissed, object: nil, userInfo: ["event": event])
     }
 
+    func handleTemporaryWebSessionAlertFrame(environmentID: String, alert: HostTemporaryWebSessionAlertEvent) {
+        let testHandler: (@Sendable (HostTemporaryWebSessionAlertEvent) -> Void)? = lock.withLock {
+            if !recentTemporaryWebSessionAlerts.contains(where: { $0.environmentID == environmentID && $0.sessionID == alert.sessionID }) {
+                recentTemporaryWebSessionAlerts.append(alert)
+                if recentTemporaryWebSessionAlerts.count > 32 {
+                    recentTemporaryWebSessionAlerts.removeFirst(recentTemporaryWebSessionAlerts.count - 32)
+                }
+            }
+            return onTemporaryWebSessionAlertDeliveredForTesting
+        }
+        GoatCoreLog.info("Temporary web session alert env=\(environmentID) session=\(alert.sessionID) origin=\(alert.origin)")
+        testHandler?(alert)
+    }
+
+    public func recentTemporaryWebSessionAlertsSnapshot() -> [HostTemporaryWebSessionAlertEvent] {
+        lock.withLock { recentTemporaryWebSessionAlerts }
+    }
+
+    public func configureCloudEntitlementReader(_ reader: (@Sendable (_ accountID: String) -> String?)?) {
+        presenceAndPush.setCloudEntitlementReader(reader)
+        syncPendingPushRegistrations()
+    }
+
     private func wirePushSyncTrigger() {
         presenceAndPush.setPushSyncTrigger { [weak self] in self?.syncPendingPushRegistrations() }
     }

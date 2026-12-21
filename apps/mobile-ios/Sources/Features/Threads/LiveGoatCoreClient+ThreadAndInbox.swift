@@ -18,7 +18,8 @@ extension LiveGoatCoreClient {
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        if lock.withLock({ socketIDByEnv[target.environmentID] == nil }) {
+        let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, paramsJSON: paramsJSON)
+        if resolvedRoute == nil {
             _ = try bridge.enqueueOutbox(
                 entryID: "approval-\(target.requestID)-\(clientRequestID)",
                 clientRequestID: clientRequestID,
@@ -141,7 +142,8 @@ extension LiveGoatCoreClient {
         ]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
-        if lock.withLock({ socketIDByEnv[target.environmentID] == nil }) {
+        let resolvedRoute = try? resolveCanonicalRPCRoute(environmentID: target.environmentID, paramsJSON: paramsJSON)
+        if resolvedRoute == nil {
             _ = try bridge.enqueueOutbox(
                 entryID: "dismiss-\(target.requestID)-\(clientRequestID)",
                 clientRequestID: clientRequestID,
@@ -230,13 +232,13 @@ extension LiveGoatCoreClient {
     public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         let envID = target.transportEnvironmentID
-        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let logicalEnvID = target.logicalEnvironmentID
         let scoped = target.cacheScopedID
 
         // A focused thread screen owns the active surface (RN `penActiveScope.ts`); a load, also of a covered thread,
         // sets its own surface only while no screen claimed one. Read and published under the lock a claim takes.
         surfaceLock.withLock {
-            let surface = focusedThreadSurface ?? NativeClientSurface.thread(environmentID: envID, threadID: target.wireThreadID)
+            let surface = focusedThreadSurface ?? NativeClientSurface.thread(environmentID: logicalEnvID, threadID: target.wireThreadID)
             bridge.setActiveSurface(surface)
             suspensionParticipant.recordForegroundSurface(surface)
         }
@@ -249,6 +251,46 @@ extension LiveGoatCoreClient {
                 rawThreadID: target.wireThreadID,
                 remoteMachineWire: target.remoteMachineWire
             )
+            if let remoteNodeID = target.remoteMachineNodeID {
+                if frames.threadList.lifecycleRecord(forScopedID: scoped) == nil {
+                    frames.seedProvisionalLifecycle(
+                        LiveThreadCardLifecycleRecord(
+                            transportEnvironmentID: envID,
+                            rawThreadID: target.wireThreadID,
+                            appliedSeq: 0,
+                            settled: false,
+                            snoozedUntil: nil,
+                            snoozedAtMs: nil,
+                            wokeAt: nil,
+                            wokeAtMs: nil,
+                            unread: false,
+                            openAsks: 0,
+                            isWorking: false,
+                            isWaiting: false,
+                            needsInput: false,
+                            hasOpenApprovalOrOtherRequest: false,
+                            hasChildAttention: false,
+                            isQueuedOnHost: false,
+                            needsYouAtMs: nil,
+                            latestFailedAtMs: nil,
+                            latestUserMessageAtMs: nil,
+                            latestRunCompletedAtMs: nil,
+                            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0),
+                            branch: nil,
+                            remoteMachineNodeID: remoteNodeID,
+                            remoteMachineName: target.remoteMachineName ?? remoteNodeID,
+                            autoSettleDisabled: false,
+                            providerInstanceID: nil
+                        ),
+                        forScopedID: scoped
+                    )
+                }
+                ensureRemoteProvidersSubscribed(
+                    transportEnvironmentID: envID,
+                    remoteNodeID: remoteNodeID,
+                    remoteMachineName: target.remoteMachineName
+                )
+            }
             let params = buildReadPageParamsJSON(
                 target: target,
                 before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
@@ -261,9 +303,18 @@ extension LiveGoatCoreClient {
             scoped: scoped,
             pageJSON: pageJSON
         )
+        let summaryMachineIDOverride: String? = (
+            machineID == envID
+                && target.remoteMachineNodeID != nil
+                && Self.parseRemoteThreadPrefix(HostScopedThreadID.rawThreadID(from: threadID)) != nil
+        ) ? envID : nil
         return try await buildThreadDetailSnapshot(
-            environmentID: envID,
-            rawThreadID: rawThreadID,
+            environmentID: logicalEnvID,
+            transportEnvironmentID: envID,
+            remoteMachineNodeID: target.remoteMachineNodeID,
+            remoteMachineName: target.remoteMachineName,
+            summaryMachineIDOverride: summaryMachineIDOverride,
+            rawThreadID: target.wireThreadID,
             wireThreadID: target.wireThreadID,
             scoped: scoped,
             isOffline: isOffline,
@@ -570,14 +621,19 @@ extension LiveGoatCoreClient {
     ) async throws -> ComposerConfiguration {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID
-        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let logicalEnvID = target.logicalEnvironmentID
+        let rawThreadID = target.wireThreadID
         let scoped = target.cacheScopedID
         guard lock.withLock({ socketIDByEnv[envID] != nil }) else {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
-        let availableModels = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+        let availableModels = frames.catalog.liveModelsByEnvironment()[logicalEnvID]?.models ?? []
         let enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: availableModels)
-        let priorEngine = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)?.engine
+        let priorEngine = frames.threadCardMetadata(
+            environmentID: envID,
+            rawThreadID: rawThreadID,
+            remoteMachineNodeID: target.remoteMachineNodeID
+        )?.engine
         var params: [String: Any] = [
             "threadId": target.wireThreadID,
             "runtimeMode": enriched.runtimeMode.rawValue,
@@ -591,7 +647,7 @@ extension LiveGoatCoreClient {
             let instanceID = frames.catalog.providerInstanceID(
                 forModelID: enriched.modelID,
                 preferredInstanceID: preferredInstance,
-                environmentID: envID
+                environmentID: logicalEnvID
             ) ?? "default"
             let matchedModel = ComposerModelOption.resolve(
                 in: availableModels,

@@ -185,6 +185,47 @@ final class LivePresenceAndPushState: @unchecked Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    static func readCloudEntitlementFallback(
+        accountID: String,
+        accessGroup: String?,
+        backend: any KeychainStorageBackend = SecurityFrameworkKeychainBackend()
+    ) -> String? {
+        if let fromSession = readEntitlementFromCloudKeychain(
+            accountID: accountID,
+            accessGroup: accessGroup,
+            backend: backend
+        ) {
+            return fromSession
+        }
+        let services = [
+            LegacyExpoSecureStoreReader.defaultNativeService,
+            MobileCloudKeychainStorage.defaultService,
+        ]
+        for service in services {
+            let storage = MobileCloudKeychainStorage(group: accessGroup, service: service, backend: backend)
+            guard let raw = try? storage.getSecret(key: LegacyExpoSecureStoreKeys.cloudEntitlementV1) else {
+                continue
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if trimmed.hasPrefix("{"),
+               let data = trimmed.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let acct = (obj["accountId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !acct.isEmpty, acct != accountID {
+                    continue
+                }
+                if let ent = (obj["entitlement"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !ent.isEmpty {
+                    return ent
+                }
+                continue
+            }
+            return trimmed
+        }
+        return nil
+    }
+
     func enqueuePushSync(_ work: @escaping @Sendable () -> Void) {
         let shouldStart = lock.withLock { () -> Bool in
             pushSyncPending = true

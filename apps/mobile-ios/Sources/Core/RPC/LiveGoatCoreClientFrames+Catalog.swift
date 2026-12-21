@@ -19,6 +19,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var localNodeIDsByTransport: [String: Set<String>] = [:]
     private var poolOwnerByEnv: [String: LivePoolOwnerRecord] = [:]
     private var botChatTabsSupportedByEnv: [String: Bool] = [:]
+    private var remoteSettingsSupportedByEnv: [String: Bool] = [:]
     private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
 
     func clearEnvironment(_ environmentID: String) {
@@ -35,6 +36,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             localNodeIDsByTransport.removeValue(forKey: environmentID)
             poolOwnerByEnv.removeValue(forKey: environmentID)
             botChatTabsSupportedByEnv.removeValue(forKey: environmentID)
+            remoteSettingsSupportedByEnv.removeValue(forKey: environmentID)
             composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
             // Prune cached fleet peer projects for nodes that are no longer known on any remaining transport.
             let remainingPeerNodes = Set(fleetPeersByTransport.values.flatMap(\.keys))
@@ -68,6 +70,20 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
     func botChatTabsSupported(for environmentID: String) -> Bool {
         lock.withLock { botChatTabsSupportedByEnv[environmentID] ?? false }
+    }
+
+    @discardableResult
+    func updateRemoteSettingsSupport(from root: [String: Any], environmentID: String) -> Bool {
+        let supported = (root["remoteSettings"] as? Bool) ?? false
+        return lock.withLock {
+            let changed = remoteSettingsSupportedByEnv[environmentID] != supported
+            remoteSettingsSupportedByEnv[environmentID] = supported
+            return changed
+        }
+    }
+
+    func remoteSettingsCapability(for environmentID: String) -> Bool? {
+        lock.withLock { remoteSettingsSupportedByEnv[environmentID] }
     }
 
     func recordLocalNodeID(_ nodeID: String, forTransport transportEnvironmentID: String) {

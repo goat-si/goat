@@ -15,10 +15,10 @@ extension LiveGoatCoreClient {
     /// Matches RN `readHostSettings(wire)` (`packages/client-runtime/src/goat2/notificationsMethods.ts`).
     private func readLiveHostSettingsSlice(
         environmentID: String,
-        socketID: String,
+        socketID: String?,
         timeout: Duration = .milliseconds(1500)
     ) async -> LiveHostSettingsSlice? {
-        guard let session = frames.memory.session(environmentID, socketID: socketID) else {
+        guard let socketID, let session = frames.memory.session(environmentID, socketID: socketID) else {
             return nil
         }
         guard let stream = try? frames.memory.subscribe(
@@ -67,13 +67,14 @@ extension LiveGoatCoreClient {
         environmentID: String,
         liveReadTimeout: Duration
     ) async throws -> HostNotificationSettingsSnapshot {
-        let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
-        await waitForSettingsSnapshotIfNeeded(environmentID: envID)
-        let snap = frames.botSettings.snapshot(for: envID)
+        let (envID, transportEnvID) = try requireConnectedSettingsHost(environmentID)
+        await waitForSettingsSnapshotIfNeeded(environmentID: transportEnvID)
+        let snap = frames.botSettings.snapshot(for: transportEnvID)
+        let directSocketID: String? = (envID == transportEnvID) ? lock.withLock { socketIDByEnv[transportEnvID] } : nil
         let settings: HostNotificationSettings
         if let liveNotifications = await readLiveHostSettingsSlice(
-            environmentID: envID,
-            socketID: socketID,
+            environmentID: transportEnvID,
+            socketID: directSocketID,
             timeout: liveReadTimeout
         )?.notifications {
             settings = liveNotifications
@@ -104,10 +105,11 @@ extension LiveGoatCoreClient {
         settings: HostNotificationSettings,
         liveReadTimeout: Duration
     ) async throws -> HostNotificationSettings {
-        let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
+        let (envID, transportEnvID) = try requireConnectedSettingsHost(environmentID)
+        guard frames.botSettings.snapshot(for: transportEnvID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change notification settings on this computer.")
         }
+        let directSocketID: String? = (envID == transportEnvID) ? lock.withLock { socketIDByEnv[transportEnvID] } : nil
         let notificationsPayload = RustSettingsSuiteStore.shared.buildHostNotificationPayload(environmentID: envID, settings: settings)
         let params = LiveGoatCoreClientProjections.encodeJSON(["notifications": notificationsPayload])
         let raw = try await performCanonicalRPC(environmentID: envID, method: "update_settings", paramsJSON: params, clientRequestID: UUID().uuidString)
@@ -119,8 +121,8 @@ extension LiveGoatCoreClient {
             saved = Self.parseHostNotificationSettingsWithPrivacy(notifObj)
             confirmedHostObj = notifObj
         } else if let readBack = await readLiveHostSettingsSlice(
-            environmentID: envID,
-            socketID: socketID,
+            environmentID: transportEnvID,
+            socketID: directSocketID,
             timeout: liveReadTimeout
         )?.notifications {
             saved = readBack
@@ -141,14 +143,15 @@ extension LiveGoatCoreClient {
         store: HostModelFavoritesStore = .shared,
         liveReadTimeout: Duration = .milliseconds(1500)
     ) async throws -> HostModelFavoritesSnapshot {
-        let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
-        await waitForSettingsSnapshotIfNeeded(environmentID: envID)
-        let snap = frames.botSettings.snapshot(for: envID)
+        let (envID, transportEnvID) = try requireConnectedSettingsHost(environmentID)
+        await waitForSettingsSnapshotIfNeeded(environmentID: transportEnvID)
+        let snap = frames.botSettings.snapshot(for: transportEnvID)
+        let directSocketID: String? = (envID == transportEnvID) ? lock.withLock { socketIDByEnv[transportEnvID] } : nil
         let label = lock.withLock { pairedMachines[envID] }?.displayName ?? envID
         let favorites: [HostModelFavorite]
         if let slice = await readLiveHostSettingsSlice(
-            environmentID: envID,
-            socketID: socketID,
+            environmentID: transportEnvID,
+            socketID: directSocketID,
             timeout: liveReadTimeout
         ) {
             favorites = slice.modelFavorites
@@ -179,10 +182,11 @@ extension LiveGoatCoreClient {
         store: HostModelFavoritesStore = .shared,
         liveReadTimeout: Duration = .milliseconds(1500)
     ) async throws -> [HostModelFavorite] {
-        let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
+        let (envID, transportEnvID) = try requireConnectedSettingsHost(environmentID)
+        guard frames.botSettings.snapshot(for: transportEnvID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change favorite models on this computer.")
         }
+        let directSocketID: String? = (envID == transportEnvID) ? lock.withLock { socketIDByEnv[transportEnvID] } : nil
         let existing = store.load(environmentID: envID)
         let validatedNext = try HostModelFavorite.applyChanges(changes, to: existing)
         let params = LiveGoatCoreClientProjections.encodeJSON([
@@ -200,8 +204,8 @@ extension LiveGoatCoreClient {
             // A present `settings` object omitting `modelFavorites` means the host list is now empty.
             confirmed = HostModelFavorite.parseList(settingsObj["modelFavorites"]) ?? []
         } else if let slice = await readLiveHostSettingsSlice(
-            environmentID: envID,
-            socketID: socketID,
+            environmentID: transportEnvID,
+            socketID: directSocketID,
             timeout: liveReadTimeout
         ) {
             confirmed = slice.modelFavorites
@@ -263,8 +267,8 @@ extension LiveGoatCoreClient {
     }
 
     public func saveDefaultExecutionMachine(environmentID: String, machineID: String) async throws -> Bool {
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else { return false }
+        let (envID, transportEnvID) = try requireConnectedSettingsHost(environmentID)
+        guard frames.botSettings.snapshot(for: transportEnvID).canWriteSettings(connected: true) else { return false }
         let trimmed = machineID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let wireMachineID = lock.withLock { pairedMachines.values.first(where: { $0.nodeID == trimmed })?.environmentID ?? trimmed }
@@ -303,8 +307,8 @@ extension LiveGoatCoreClient {
     }
 
     public func resetHostAgentTheme(environmentID: String) async throws {
-        let (envID, _) = try requireConnectedSettingsHost(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
+        let (envID, transportEnvID) = try requireConnectedSettingsHost(environmentID)
+        guard frames.botSettings.snapshot(for: transportEnvID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "This phone does not have permission to reset the host theme.")
         }
         let params = LiveGoatCoreClientProjections.encodeJSON(["themeAction": ["kind": "resetToDefault"]])
@@ -357,7 +361,7 @@ extension LiveGoatCoreClient {
             if let scopes = snap.scopes {
                 record.permissionScopes = orderedScopes.map { SettingsMachinePermissionScope(id: $0.0, label: $0.1, granted: scopes.contains($0.0)) }
             }
-            if record.isOnline, (try? requireAttachedSocket(for: record.id)) != nil {
+            if record.isOnline, (try? resolveCanonicalRPCRoute(environmentID: record.id, paramsJSON: "{}")) != nil {
                 record.computerUse = await fetchComputerUseReadiness(environmentID: record.id)
             }
             out.append(record)
@@ -407,7 +411,8 @@ extension LiveGoatCoreClient {
 
     private func requireConnectedSettingsHost(_ environmentID: String) throws -> (String, String) {
         let envID = try resolveEnvironmentID(explicit: environmentID)
-        return (envID, try requireAttachedSocket(for: envID))
+        let route = try resolveCanonicalRPCRoute(environmentID: envID, paramsJSON: "{}")
+        return (envID, route.transportEnvironmentID)
     }
 
     private func waitForSettingsSnapshotIfNeeded(environmentID: String) async {
@@ -415,7 +420,7 @@ extension LiveGoatCoreClient {
         _ = await frames.botSettings.waitForSettings(
             environmentID: environmentID,
             timeoutNanoseconds: 1_500_000_000,
-            isStillConnected: { [weak self] in (try? self?.requireAttachedSocket(for: environmentID)) != nil }
+            isStillConnected: { [weak self] in (try? self?.resolveCanonicalRPCRoute(environmentID: environmentID, paramsJSON: "{}")) != nil }
         )
     }
 }

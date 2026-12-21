@@ -24,6 +24,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var hotShellLastPreBuildKey: String = ""
     var pushCoalesceSentSocketIDs: Set<String> = []
     var onPhoneAlertDeliveredForTesting: (@Sendable (PhoneAlertNotificationPayload) -> Void)?
+    var onTemporaryWebSessionAlertDeliveredForTesting: (@Sendable (HostTemporaryWebSessionAlertEvent) -> Void)?
+    var recentTemporaryWebSessionAlerts: [HostTemporaryWebSessionAlertEvent] = []
     var phoneAlertAppActiveOverrideForTesting: Bool?
     var cachedDiffRefsByKey: [String: (from: String?, to: String?)] = [:]
     var cachedDiffFileMetaByKey: [String: (changeType: String, oldPath: String)] = [:]
@@ -76,6 +78,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var socketGenerationByEnv: [String: UInt64] = [:]
     var connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
+    var subscribedRemoteProvidersByEnv: [String: Set<String>] = [:]
     var maxSeqByScopedThread: [String: UInt64] = [:]
     var cachedBotsRawJSONByEnv: [String: String] = [:]
     var cachedRemotePoolBotsByHub: [String: (revisionKey: String, rawJSON: String)] = [:]
@@ -285,6 +288,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in
             self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner)
         }
+        frames.onRemoteFleetChanged = { [weak self] envID in
+            self?.syncRemoteProvidersSubscriptions(forTransport: envID)
+        }
+        frames.onProvidersUpdated = { [weak self] envID in
+            self?.handleRemoteProvidersUpdated(environmentID: envID)
+        }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             guard let self else { return }
             self.updateCachedTerminalStatus(environmentID: envID, sessionID: termID, status: status, exitCode: exitCode)
@@ -298,6 +307,18 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onPhoneAlert = { [weak self] envID, socketID, event in
             self?.handlePhoneAlertFrame(environmentID: envID, socketID: socketID, event: event)
+        }
+        frames.onTemporaryWebSessionAlert = { [weak self] envID, alert in
+            self?.handleTemporaryWebSessionAlertFrame(environmentID: envID, alert: alert)
+        }
+        let accessGroup = self.identity.keychainAccessGroup
+        let keychainBackend = self.machineStore.keychainBackend
+        presenceAndPush.setCloudEntitlementReader { accountID in
+            LivePresenceAndPushState.readCloudEntitlementFallback(
+                accountID: accountID,
+                accessGroup: accessGroup,
+                backend: keychainBackend
+            )
         }
         // Install LiveSubscriptionHub from startup so RustFleetProjectorBridge (`fleet_delta` dedup),
         // extended runtime frame forwarding, and `artifact_updated` epoch tracking are active immediately.
