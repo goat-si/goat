@@ -14,13 +14,26 @@ enum SettingsAccountPenResponse {
         }
         let authenticated = !pending && raw["authenticated"] as? Bool == true && identity != nil
         let earlyAccess = raw["earlyAccess"] as? [String: Any]
+        let billing = raw["billing"] as? [String: Any]
+        let plan = (raw["plan"] as? [String: Any]) ?? (billing?["plan"] as? [String: Any])
+        let deletionSteps = steps(raw["deletionSteps"] ?? raw["steps"])
+        let inFlightDeletion = raw["inFlightDeletion"] as? Bool == true
+            || raw["inFlight"] as? Bool == true
+            || raw["status"] as? String == "deleting"
+        let deletionError = (nonEmpty(raw["deletionError"]) ?? nonEmpty(raw["lastDeleteError"]))
+            .map { sanitizeCloudAccountError($0) }
         return SettingsAccountStatus(authenticated: authenticated, account: identity,
             earlyAccessTier: authenticated ? nonEmpty(earlyAccess?["tier"]) : nil,
             meshBound: raw["meshBound"] as? Bool == true, deletionPending: pending,
             pendingDeletionEmail: pending ? nonEmpty(raw["pendingDeletionEmail"]) : nil,
             pendingDeletionAccountID: pending ? nonEmpty(raw["pendingDeletionAccountId"]) : nil,
             deletionHold: raw["deletionHold"] as? Bool == true,
-            activeRunsCount: raw["activeRunsCount"] as? Int)
+            activeRunsCount: raw["activeRunsCount"] as? Int,
+            pendingDeletionSteps: deletionSteps,
+            pendingDeletionInFlight: inFlightDeletion,
+            pendingDeletionError: deletionError,
+            billingPlanName: authenticated ? (nonEmpty(plan?["name"]) ?? nonEmpty(billing?["planName"])) : nil,
+            billingStatus: authenticated ? (nonEmpty(billing?["status"]) ?? nonEmpty(earlyAccess?["status"])) : nil)
     }
 
     static func delete(statusCode: Int, body: [String: Any]) throws -> SettingsAccountDeleteOutcome {

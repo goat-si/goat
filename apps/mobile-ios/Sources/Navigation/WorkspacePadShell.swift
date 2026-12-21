@@ -7,11 +7,41 @@ import SwiftUI
 struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @SceneStorage(AdaptiveSceneSnapshot.padShellStorageKey) private var persistedSceneJSON: String = ""
+    @ScaledMetric(relativeTo: .title3) private var composeButtonDiameter: CGFloat = 56
     let viewModel: WorkspaceViewModel
     let collapsed: Bool
+    let sceneID: String
+    let onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
     /// Bumped when the split view must be told the suppressed visibility again.
     @State private var visibilityReasserts = 0
+    @State private var hasRestoredPadScene = false
+
+    init(
+        viewModel: WorkspaceViewModel,
+        collapsed: Bool,
+        sceneID: String = "pad-scene-primary",
+        onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.collapsed = collapsed
+        self.sceneID = sceneID
+        self.onOpenNewWindow = onOpenNewWindow
+    }
+
+    private var canOpenNewWindow: Bool {
+        onOpenNewWindow != nil || GoatMultiWindowLauncher.supportsMultipleScenes
+    }
+
+    private var sceneSyncSnapshot: AdaptiveSceneSnapshot {
+        PadSceneRestorationCoordinator.capture(
+            sceneID: sceneID,
+            viewModel: viewModel,
+            columnVisibility: columnVisibility,
+            savedAtMs: 0
+        )
+    }
 
     var body: some View {
         @Bindable var navigator = viewModel.navigator
@@ -50,6 +80,20 @@ struct WorkspacePadShell: View {
                                     }
                                     .accessibilityLabel("Toggle sidebar")
                                 }
+                                if canOpenNewWindow, !viewModel.navigator.path.isEmpty {
+                                    ToolbarItem(placement: .primaryAction) {
+                                        Button {
+                                            openCurrentInNewWindow()
+                                        } label: {
+                                            Image(systemName: "rectangle.badge.plus")
+                                        }
+                                        .accessibilityLabel(
+                                            GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                                                ? "새 창에서 열기"
+                                                : "Open in new window"
+                                        )
+                                    }
+                                }
                             }
                             .goatRouteDestinations()
                     }
@@ -59,6 +103,12 @@ struct WorkspacePadShell: View {
                 // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
                 .workspaceFilesInspector(viewModel)
             }
+        }
+        .onAppear {
+            restorePadSceneIfNeeded()
+        }
+        .onChange(of: sceneSyncSnapshot) { _, _ in
+            persistPadSceneState()
         }
         .background {
             GoatHardwareKeyboardCommandsHost(
@@ -187,9 +237,9 @@ struct WorkspacePadShell: View {
                                 viewModel.startNewTask()
                             } label: {
                                 Image(systemName: "square.and.pencil")
-                                    .font(.system(size: 19, weight: .medium))
+                                    .font(.title3.weight(.medium))
                                     .foregroundStyle(palette.icon.color)
-                                    .frame(width: 56, height: 56)
+                                    .frame(width: max(56, composeButtonDiameter), height: max(56, composeButtonDiameter))
                                     .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
                             }
                             .buttonStyle(.plain)
@@ -212,6 +262,39 @@ struct WorkspacePadShell: View {
     private var showsCompose: Bool {
         collapsed && !viewModel.navigator.isSettingsOpen && viewModel.selectedTab == .threads && viewModel.canStartNewTask
     }
+
+    private func restorePadSceneIfNeeded() {
+        guard !hasRestoredPadScene else { return }
+        hasRestoredPadScene = true
+        guard let snapshot = AdaptiveSceneSnapshot.decoded(from: persistedSceneJSON) else {
+            persistPadSceneState()
+            return
+        }
+        columnVisibility = PadSceneRestorationCoordinator.restore(snapshot: snapshot, into: viewModel)
+    }
+
+    private func persistPadSceneState() {
+        let snapshot = PadSceneRestorationCoordinator.capture(
+            sceneID: sceneID,
+            viewModel: viewModel,
+            columnVisibility: columnVisibility
+        )
+        if let json = snapshot.encodedJSON() {
+            persistedSceneJSON = json
+        }
+    }
+
+    private func openCurrentInNewWindow() {
+        let snapshot = PadSceneRestorationCoordinator.makeNewWindowSnapshot(
+            from: viewModel,
+            columnVisibility: columnVisibility
+        )
+        if let onOpenNewWindow {
+            onOpenNewWindow(snapshot)
+        } else {
+            GoatMultiWindowLauncher.openNewWindow(snapshot: snapshot)
+        }
+    }
 }
 
 /// RN `WorkspaceEmptyDetail` (`features/layout/WorkspaceEmptyDetail.tsx:11-79`): Inbox and Library show a
@@ -219,6 +302,7 @@ struct WorkspacePadShell: View {
 struct WorkspaceEmptyDetail: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @ScaledMetric(relativeTo: .largeTitle) private var symbolFrameSize: CGFloat = 34
     let slot: WorkspaceSlot
     /// `nil` while New thread has no screen to open; the button then stays hidden.
     let onStartNewTask: (() -> Void)?
@@ -249,8 +333,9 @@ struct WorkspaceEmptyDetail: View {
     private func prompt(title: String, detail: String, showsNewThread: Bool) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "sidebar.left")
-                .font(.system(size: 34))
+                .font(.largeTitle)
                 .symbolRenderingMode(.hierarchical)
+                .frame(minWidth: symbolFrameSize, minHeight: symbolFrameSize)
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
             Text(title)

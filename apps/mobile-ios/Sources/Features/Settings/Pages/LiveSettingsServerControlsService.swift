@@ -86,6 +86,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             var readiness = machine.computerUse
             var emergencyStopped = cache.emergencyStopped(machine.id) ?? false
 
+            var resolvedCapabilities: ServerControlsCapabilities = isPreviewClient ? .allEnabled : .goat2Host
             if let live {
                 if !live.frames.botSettings.snapshot(for: machine.id).settingsReceived {
                     _ = await live.frames.botSettings.waitForSettings(
@@ -96,6 +97,8 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                 }
                 let botSnap = live.frames.botSettings.snapshot(for: machine.id)
                 canWrite = botSnap.canWriteSettings(connected: machine.isOnline)
+                let canOperate = botSnap.canOperate(connected: machine.isOnline)
+                resolvedCapabilities.projectSettingsOverrides = canOperate
 
                 // Bounded one-shot `subscribe_settings` hydration (`S1-P0-4`) so `blockedBrowserHosts`,
                 // `cuaStrictInputGuards`, `finalConfirm`, `agentToolListing`, and host booleans are
@@ -135,11 +138,9 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                     readiness = Self.parseReadiness(perms)
                 }
 
-                // Only fall back to `rescan_global_skills` for `disabledBuiltInSkills` when
-                // `HostSettings` did not hydrate from `subscribe_settings` so authoritative
-                // open/future disabled skill names are never clobbered.
-                if !hydratedFromHost,
-                   let sec = client as? any GoatSecondarySettingsClientProtocol,
+                // Discover built-in skills supported by this host via `rescan_global_skills` (and only
+                // populate `disabledBuiltInSkills` from it when `HostSettings` did not hydrate).
+                if let sec = client as? any GoatSecondarySettingsClientProtocol,
                    let skillsInv = try? await sec.rescanGlobalSkills(
                        environmentID: machine.id,
                        threadID: nil,
@@ -148,7 +149,15 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                    ) {
                     let builtIns = skillsInv.skills.filter { SettingsSkillsModel.isBuiltInScope($0.scope) }
                     if !builtIns.isEmpty {
-                        settings.disabledBuiltInSkills = builtIns.filter { !$0.enabled }.map(\.name)
+                        let knownNames = Set(builtIns.map(\.name))
+                        var advertised = resolvedCapabilities.builtInSkills
+                        for candidate in ServerBuiltInSkillName.allCases where knownNames.contains(candidate.rawValue) && !advertised.contains(candidate) {
+                            advertised.append(candidate)
+                        }
+                        resolvedCapabilities.builtInSkills = advertised
+                        if !hydratedFromHost {
+                            settings.disabledBuiltInSkills = builtIns.filter { !$0.enabled }.map(\.name)
+                        }
                     }
                 }
             }
@@ -160,7 +169,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                 label: machine.label,
                 canWrite: canWrite,
                 settings: settings,
-                capabilities: isPreviewClient ? .allEnabled : .goat2Host,
+                capabilities: resolvedCapabilities,
                 computerUseReadiness: readiness,
                 computerUseEmergencyStopped: emergencyStopped
             ))
@@ -235,6 +244,14 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
     }
 
     public func removeComputerUseAllowedApp(environmentID: String, app: String) async throws -> [String] {
+        try await removeComputerUseAllowedApp(environmentID: environmentID, threadID: nil, app: app)
+    }
+
+    public func removeComputerUseAllowedApp(
+        environmentID: String,
+        threadID: String?,
+        app: String
+    ) async throws -> [String] {
         let trimmed = app.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "App name cannot be empty.")
@@ -245,11 +262,40 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             cache.set(next, for: environmentID)
             return next.cuaAllowedApps
         }
-        // GOAT 2 host enforces app revocation as LocalUiOnly and requires a thread-scoped
-        // `revoke_computer_use_app`; never send a non-existent RPC or fake local removal.
-        throw GoatCoreError.rpcFailure(
-            message: "Removing always-allowed Computer Use apps is only available from GOAT on desktop."
-        )
+        let live = try await mobileLiveClient(client)
+        guard let sec = client as? any GoatSecondarySettingsClientProtocol else {
+            throw GoatCoreError.rpcFailure(
+                message: "Removing always-allowed Computer Use apps is unavailable on this client."
+            )
+        }
+        let targetThreadIDs: [String]
+        if let explicit = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            targetThreadIDs = [explicit]
+        } else {
+            let envThreads = live.frames.liveThreads().filter { $0.machineID == environmentID }
+            var matched: [String] = []
+            for thread in envThreads {
+                if let appsSnap = try? await sec.listComputerUseApps(threadID: thread.id),
+                   appsSnap.apps.contains(trimmed) {
+                    matched.append(thread.id)
+                }
+            }
+            targetThreadIDs = matched
+        }
+        guard !targetThreadIDs.isEmpty else {
+            throw GoatCoreError.rpcFailure(
+                message: "No active thread holds a Computer Use grant for \(trimmed) on this computer. Remove global app grants from GOAT on desktop."
+            )
+        }
+        var latestRemaining: [String] = []
+        for scopedThreadID in targetThreadIDs {
+            let revoked = try await sec.revokeComputerUseApp(threadID: scopedThreadID, app: trimmed)
+            latestRemaining = revoked.apps
+        }
+        var next = cache.get(environmentID) ?? ServerControlsSettings()
+        next.cuaAllowedApps = latestRemaining
+        cache.set(next, for: environmentID)
+        return latestRemaining
     }
 
     public func resumeComputerUse(environmentID: String) async throws -> ComputerUseControlSnapshot {

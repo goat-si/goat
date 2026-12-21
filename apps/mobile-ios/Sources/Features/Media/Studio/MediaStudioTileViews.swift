@@ -315,11 +315,11 @@ public struct MediaStudioTile: View {
             palette.recessedTray.color.opacity(0.65)
             VStack(spacing: 4) {
                 Image(systemName: "play")
-                    .font(.system(size: 28, weight: .regular))
+                    .font(.title)
                     .foregroundStyle(palette.icon.color)
                 if let durationMs = item.durationMs {
                     Text(MediaL10n.seconds(Int((Double(durationMs) / 1000.0).rounded()), locale: effectiveLocale))
-                        .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
+                        .font(.caption.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                         .goatTabularDigits()
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 8)
@@ -333,7 +333,7 @@ public struct MediaStudioTile: View {
 
     private var savedBadge: some View {
         Image(systemName: "star.fill")
-            .font(.system(size: 14, weight: .regular))
+            .font(.subheadline)
             .foregroundStyle(palette.icon.color)
             .padding(4)
             .background(palette.card.color, in: Circle())
@@ -397,7 +397,7 @@ public struct MediaStudioPendingTile: View {
     private func headerRow(isRunning: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Text(isRunning ? MediaL10n.generating(locale: effectiveLocale) : MediaL10n.generationFailed(locale: effectiveLocale))
-                .font(.system(size: 12, weight: .semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
                 .lineLimit(1)
 
@@ -406,7 +406,7 @@ public struct MediaStudioPendingTile: View {
             if isRunning {
                 Button(action: onCancel) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(palette.icon.color)
                         .frame(width: 28, height: 28)
                         .background(palette.card.color, in: Circle())
@@ -425,12 +425,12 @@ public struct MediaStudioPendingTile: View {
         if isRunning {
             VStack(alignment: .leading, spacing: 4) {
                 Text(MediaL10n.seconds(job.elapsedSeconds(nowMs: nowMs), locale: effectiveLocale))
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .goatTabularDigits()
                     .foregroundStyle(palette.foreground.color)
 
                 Text(job.prompt)
-                    .font(.system(size: 12, weight: .regular))
+                    .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(2)
             }
@@ -443,7 +443,7 @@ public struct MediaStudioPendingTile: View {
                         locale: effectiveLocale
                     )
                 )
-                    .font(.system(size: 12, weight: .regular))
+                    .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(2)
 
@@ -458,7 +458,7 @@ public struct MediaStudioPendingTile: View {
     private func pendingActionButton(title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
+                .font(.caption.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                 .foregroundStyle(palette.foreground.color)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)

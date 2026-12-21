@@ -1,0 +1,482 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import SwiftUI
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// Build 21 Lane iOS-21-22A regression & parity suite covering:
+/// - U-P0-6: iPad Multi-Window / SceneState isolation, restoration & NSUserActivity handoff
+/// - U-P1-7 & U-P2-5: Settings capabilities unblock & HubNodes durable persistence / no dead no-ops
+/// - U-P1-9: Media Studio interactive mask canvas & RGBA PNG alpha export + ViewModel upload wiring
+/// - U-P2-4: Account pending-deletion step-by-step recovery & subscription summary (EN/KO)
+/// - U-P2-1: Dynamic Type audit (zero fixed `.font(.system(size:))` across all owned views)
+@MainActor
+final class Build21IpadSettingsMediaAccountTests: XCTestCase {
+
+    // MARK: - U-P0-6: iPad Multi-Window / SceneState
+
+    func testAdaptiveSceneSnapshotRoundTripsJSONUserActivityAndClampsInspectorFraction() throws {
+        let original = AdaptiveSceneSnapshot(
+            sceneID: "scene-win-1",
+            selectedTab: .threads,
+            isSettingsOpen: false,
+            selectedThreadID: "env-a::thr-42",
+            selectedEnvironmentID: "env-a",
+            settingsRouteRawValue: nil,
+            sidebarPreferredVisible: false,
+            inspectorPreferredVisible: true,
+            inspectorFraction: 0.95, // intentionally above max 0.6
+            savedAtMs: 1_700_000_000_000
+        )
+        XCTAssertEqual(original.inspectorFraction, 0.6, accuracy: 0.0001)
+
+        let json = try XCTUnwrap(original.encodedJSON())
+        let decoded = try XCTUnwrap(AdaptiveSceneSnapshot.decoded(from: json))
+        XCTAssertEqual(decoded, original)
+        XCTAssertEqual(decoded.selectedTab, .threads)
+
+        let activity = original.makeUserActivity()
+        XCTAssertEqual(activity.activityType, AdaptiveSceneSnapshot.userActivityType)
+        let fromActivity = try XCTUnwrap(AdaptiveSceneSnapshot.from(userActivity: activity))
+        XCTAssertEqual(fromActivity, original)
+
+        // Malformed or empty JSON fails closed to nil.
+        XCTAssertNil(AdaptiveSceneSnapshot.decoded(from: ""))
+        XCTAssertNil(AdaptiveSceneSnapshot.decoded(from: "{bad"))
+    }
+
+    func testAdaptiveSceneStateStoreIsolatesMultipleWindowsAndRestoresIndependently() {
+        let persistence = InMemoryAdaptiveScenePersistence()
+        let store = AdaptiveSceneStateStore(persistence: persistence)
+
+        let windowA = store.state(for: "scene-A")
+        let windowB = store.state(for: "scene-B")
+
+        windowA.select(tab: .threads)
+        windowA.selectThread("env-1::thr-alpha")
+        windowA.preferences.sidebarPreferredVisible = false
+        store.save(sceneID: "scene-A", selectedEnvironmentID: "env-1")
+
+        windowB.select(tab: .bots)
+        windowB.openSettings()
+        windowB.preferences.sidebarPreferredVisible = true
+        store.save(sceneID: "scene-B", selectedEnvironmentID: "env-2")
+
+        // Mutating Window B must never affect Window A.
+        XCTAssertEqual(windowA.selectedTab, .threads)
+        XCTAssertEqual(windowA.selectedThreadID, "env-1::thr-alpha")
+        XCTAssertFalse(windowA.isSettingsOpen)
+        XCTAssertFalse(windowA.preferences.sidebarPreferredVisible)
+
+        // Restoring into a fresh store preserves both scenes independently.
+        let restoredStore = AdaptiveSceneStateStore(persistence: persistence)
+        let restoredA = restoredStore.state(for: "scene-A")
+        let restoredB = restoredStore.state(for: "scene-B")
+
+        XCTAssertEqual(restoredA.selectedTab, .threads)
+        XCTAssertEqual(restoredA.selectedThreadID, "env-1::thr-alpha")
+        XCTAssertFalse(restoredA.isSettingsOpen)
+        XCTAssertFalse(restoredA.preferences.sidebarPreferredVisible)
+        XCTAssertEqual(restoredStore.selectedEnvironmentID(for: "scene-A"), "env-1")
+
+        XCTAssertEqual(restoredB.selectedTab, .bots)
+        XCTAssertNil(restoredB.selectedThreadID)
+        XCTAssertTrue(restoredB.isSettingsOpen)
+        XCTAssertTrue(restoredB.preferences.sidebarPreferredVisible)
+        XCTAssertEqual(restoredStore.selectedEnvironmentID(for: "scene-B"), "env-2")
+
+        // Spawning a new window snapshot does not mutate source window A.
+        let spawned = restoredStore.makeNewWindowSnapshot(
+            from: "scene-A",
+            targetThreadID: "env-1::thr-beta",
+            newSceneID: "scene-C"
+        )
+        XCTAssertEqual(spawned.sceneID, "scene-C")
+        XCTAssertEqual(spawned.selectedThreadID, "env-1::thr-beta")
+        XCTAssertEqual(restoredA.selectedThreadID, "env-1::thr-alpha")
+
+        // Removing a closed scene clears only that scene.
+        restoredStore.remove(sceneID: "scene-B")
+        XCTAssertNil(persistence.load(sceneID: "scene-B"))
+        XCTAssertNotNil(persistence.load(sceneID: "scene-A"))
+    }
+
+    func testPadSceneRestorationCoordinatorRestoresUntouchedRootAndPreservesDeepLink() {
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
+        GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
+
+        let saved = AdaptiveSceneSnapshot(
+            sceneID: "pad-1",
+            selectedTab: .threads,
+            isSettingsOpen: false,
+            selectedThreadID: "thr-1",
+            selectedEnvironmentID: "studio",
+            sidebarPreferredVisible: false
+        )
+        let restoredVis = PadSceneRestorationCoordinator.restore(snapshot: saved, into: workspace)
+        XCTAssertEqual(restoredVis, .detailOnly)
+        XCTAssertEqual(workspace.navigator.selectedTab, .threads)
+        XCTAssertEqual(workspace.navigator.path.count, 1)
+
+        // Capture round-trip reflects restored state.
+        let captured = PadSceneRestorationCoordinator.capture(
+            sceneID: "pad-1",
+            viewModel: workspace,
+            columnVisibility: restoredVis
+        )
+        XCTAssertEqual(captured.selectedThreadID, "thr-1")
+        XCTAssertEqual(captured.selectedEnvironmentID, "studio")
+        XCTAssertFalse(captured.sidebarPreferredVisible)
+
+        // When a deep link is already pushed on the navigator, restoration must NOT clobber it.
+        let workspaceWithDeepLink = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
+        GoatAppDestinations.register(into: workspaceWithDeepLink.navigator.registry, workspace: workspaceWithDeepLink)
+        _ = workspaceWithDeepLink.navigator.navigate(
+            .thread(.existing(GoatThreadRef(environmentId: "studio", threadId: "thr-deeplink")))
+        )
+        _ = PadSceneRestorationCoordinator.restore(snapshot: saved, into: workspaceWithDeepLink)
+        if case .thread(.existing(let ref)) = workspaceWithDeepLink.navigator.path.last {
+            XCTAssertEqual(ref.threadId, "thr-deeplink")
+        } else {
+            XCTFail("Expected deep-linked thread to remain intact")
+        }
+    }
+
+    // MARK: - U-P2-5: Dead HubNodes Controls
+
+    func testHubNodesAutoJoinPersistsAcrossServiceInstancesAndDisposableRefusesHonestly() async throws {
+        let suiteName = "goat.test.hubnodes.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let storeA = HubNodesAutoJoinStore(defaults: defaults)
+        let client = UnconfiguredGoatCoreClient()
+        let serviceA = LiveSettingsHubNodesService(client: client, machines: { [] }, autoJoinStore: storeA)
+        try await serviceA.setAutoJoinCloudMachines(hubID: "hub-alpha", enabled: true)
+
+        // Creating a fresh service instance with a new store pointing to the same defaults must observe true.
+        let storeB = HubNodesAutoJoinStore(defaults: defaults)
+        let serviceB = LiveSettingsHubNodesService(client: client, machines: { [] }, autoJoinStore: storeB)
+        let snap = try await serviceB.loadSnapshot(hubID: "hub-alpha", hubLabel: "Alpha", hubConnected: false)
+        XCTAssertTrue(
+            snap.autoJoinCloudMachines,
+            "setAutoJoinCloudMachines must persist across LiveSettingsHubNodesService instances"
+        )
+
+        // Empty hub ID must fail cleanly.
+        do {
+            try await serviceB.setAutoJoinCloudMachines(hubID: "   ", enabled: true)
+            XCTFail("Expected empty hubID to throw")
+        } catch {}
+
+        // setAttachDisposableMachines must NOT be a silent no-op; it must throw honestly.
+        do {
+            try await serviceB.setAttachDisposableMachines(hubID: "hub-alpha", enabled: true)
+            XCTFail("setAttachDisposableMachines must refuse honestly instead of silently no-oping")
+        } catch {
+            XCTAssertTrue(
+                error.localizedDescription.lowercased().contains("desktop")
+                    || error.localizedDescription.lowercased().contains("disposable"),
+                "Unexpected error: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    // MARK: - U-P1-7: Settings Capabilities & ProjectOverview Draft Clearing
+
+    func testProjectOverviewClearsMatchingProjectComposerDraftsWithoutAffectingOthers() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("goat-proj-drafts-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let draftStore = ComposerDraftStore(
+            fileURL: tempDir.appendingPathComponent("drafts.json"),
+            scheduler: { _, work in work() },
+            backgroundIO: false
+        )
+        let projKey = ComposerDraftStore.key(environmentID: "env-studio", threadID: "project:proj-1")
+        let otherKey = ComposerDraftStore.key(environmentID: "env-studio", threadID: "project:proj-2")
+        draftStore.setDraft("unsent draft for deleted project", attachments: [], for: projKey)
+        draftStore.setDraft("keep this draft", attachments: [], for: otherKey)
+
+        let live = LiveGoatCoreClient(bridge: FakeNativeClientBridge(), identity: .dev)
+        try await live.clearProjectOverviewComposerDrafts(
+            environmentID: "env-studio",
+            projectID: "proj-1",
+            draftStore: draftStore
+        )
+
+        XCTAssertNil(draftStore.draft(for: projKey))
+        XCTAssertEqual(draftStore.draft(for: otherKey)?.text, "keep this draft")
+    }
+
+    func testServerControlsPreviewRemovesCuaAllowedAppAndUnconfiguredFailsClosed() async throws {
+        let previewCache = ServerControlsConfirmedCache()
+        previewCache.set(ServerControlsSettings(cuaAllowedApps: ["Safari", "Xcode"]), for: "studio", hydrated: true)
+        let previewSvc = LiveSettingsServerControlsService(
+            client: PreviewGoatCoreClient(),
+            machines: { [SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)] },
+            cache: previewCache
+        )
+        let remaining = try await previewSvc.removeComputerUseAllowedApp(environmentID: "studio", app: "Safari")
+        XCTAssertEqual(remaining, ["Xcode"])
+
+        // Unconfigured live client must fail closed.
+        let unconfiguredSvc = LiveSettingsServerControlsService(
+            client: UnconfiguredGoatCoreClient(),
+            machines: { [SettingsMachineRecord(id: "m1", label: "Studio", status: .online)] }
+        )
+        do {
+            _ = try await unconfiguredSvc.removeComputerUseAllowedApp(environmentID: "m1", app: "Safari")
+            XCTFail("Expected unconfigured client to throw")
+        } catch {}
+    }
+
+    // MARK: - U-P1-9: Media Studio Interactive Mask Canvas & RGBA PNG Export
+
+    func testMediaMaskCanvasExportsTransparentBrushedAndOpaqueErasedPixelsAndWiresIntoDraft() async throws {
+        let model = MediaMaskCanvasModel()
+        XCTAssertFalse(model.hasPaintedMask)
+        XCTAssertFalse(model.canUndo)
+
+        // Brush across center (0.5, 0.5).
+        model.tool = .brush
+        model.brushSize = .large
+        model.beginStroke(at: CGPoint(x: 0.45, y: 0.5))
+        model.appendPoint(CGPoint(x: 0.55, y: 0.5))
+        model.endStroke()
+
+        XCTAssertTrue(model.hasPaintedMask)
+        XCTAssertTrue(model.canUndo)
+
+        let brushedPNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 128, height: 128)))
+        // PNG magic bytes
+        XCTAssertEqual(Array(brushedPNG.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+        // Center pixel (64, 64) was brushed -> alpha == 0 (editable); corner (2, 2) untouched -> alpha == 255 (preserved)
+        XCTAssertEqual(try alphaAtPixel(pngData: brushedPNG, x: 64, y: 64), 0)
+        XCTAssertEqual(try alphaAtPixel(pngData: brushedPNG, x: 2, y: 2), 255)
+
+        // Erase center (0.5, 0.5) -> alpha restored to 255.
+        model.tool = .eraser
+        model.brushSize = .large
+        model.beginStroke(at: CGPoint(x: 0.45, y: 0.5))
+        model.appendPoint(CGPoint(x: 0.55, y: 0.5))
+        model.endStroke()
+
+        let erasedPNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 128, height: 128)))
+        XCTAssertEqual(try alphaAtPixel(pngData: erasedPNG, x: 64, y: 64), 255)
+
+        // Undo eraser -> center is transparent again; Redo -> opaque again; Clear -> empty.
+        model.undo()
+        let undonePNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 128, height: 128)))
+        XCTAssertEqual(try alphaAtPixel(pngData: undonePNG, x: 64, y: 64), 0)
+
+        model.redo()
+        XCTAssertTrue(model.canUndo)
+        model.clear()
+        XCTAssertFalse(model.hasPaintedMask)
+        XCTAssertFalse(model.canClear)
+
+        // ViewModel wiring: applyMaskPNG uploads PNG and sets draft.maskPath -> flows into editImage request.
+        let client = PreviewMediaStudioClient()
+        let vm = MediaStudioViewModel(environmentId: "env-studio", client: client)
+        await vm.loadCapabilities(force: true)
+        vm.draft.mode = .edit
+        vm.draft.prompt = "Replace the sky with aurora"
+        vm.draft.references = [MediaStudioReference(path: ".goat/media/src.png")]
+        XCTAssertTrue(vm.canEditMask)
+
+        let uploaded = await vm.applyMaskPNG(brushedPNG)
+        XCTAssertTrue(uploaded)
+        let maskPath = try XCTUnwrap(vm.draft.maskPath)
+        XCTAssertTrue(maskPath.hasSuffix(".png"))
+
+        let maskModel = MediaModelCapability(
+            provider: "openai",
+            modelId: "gpt-image-1",
+            displayName: "GPT Image 1",
+            routeKind: .byok,
+            configured: true,
+            operations: [.editImage],
+            aspectRatios: ["1:1"],
+            resolutions: [],
+            durationsSeconds: [],
+            maxReferenceImages: 4,
+            supportsFirstFrame: false,
+            supportsMask: true,
+            supportsAudio: false,
+            r2vMaxResolution: nil
+        )
+        let built = MediaStudioLogic.buildRequest(draft: vm.draft, model: maskModel)
+        if case .ok(.editImage(let args), _) = built {
+            XCTAssertEqual(args.maskPath, maskPath)
+        } else {
+            XCTFail("Expected editImage request with maskPath, got \(built)")
+        }
+
+        vm.clearMask()
+        XCTAssertNil(vm.draft.maskPath)
+    }
+
+    // MARK: - U-P2-4: Account Pending Deletion Recovery & Subscription Summary
+
+    func testAccountPenResponseAndViewModelSurfacePendingDeletionStepsAndBillingPlan() async throws {
+        let pendingRaw: [String: Any] = [
+            "authenticated": false,
+            "meshBound": true,
+            "deletionPending": true,
+            "inFlightDeletion": false,
+            "pendingDeletionEmail": "ada@trygoat.ai",
+            "pendingDeletionAccountId": "acct_9876543210",
+            "deletionError": "Relay token revocation timed out",
+            "deletionSteps": [
+                ["step": "revoke_sessions", "status": "done"],
+                ["step": "revoke_relay", "status": "failed", "detail": "Timeout"],
+            ],
+        ]
+        let parsedPending = try SettingsAccountPenResponse.status(pendingRaw)
+        XCTAssertTrue(parsedPending.deletionPending)
+        XCTAssertEqual(parsedPending.pendingDeletionSteps.count, 2)
+        XCTAssertEqual(parsedPending.pendingDeletionSteps[1].status, "failed")
+        XCTAssertEqual(parsedPending.pendingDeletionError, "Relay token revocation timed out")
+
+        let stubPendingService = StubAccountService(status: parsedPending)
+        let pendingVM = SettingsAccountViewModel(
+            machine: SettingsMachineRecord(id: "m1", label: "Studio", status: .online),
+            service: stubPendingService,
+            copier: StubCopier(),
+            onOpen: { _ in }
+        )
+        await pendingVM.load()
+        XCTAssertTrue(pendingVM.showsPendingDeletion)
+        XCTAssertEqual(pendingVM.pendingDeletionEmail, "ada@trygoat.ai")
+        XCTAssertEqual(pendingVM.pendingDeletionMaskedAccountID, "acct_••••3210")
+        XCTAssertEqual(pendingVM.pendingDeletionSteps.count, 2)
+        XCTAssertEqual(pendingVM.pendingDeletionError, "Relay token revocation timed out")
+
+        // Signed-in subscription & billing summary parsing.
+        let signedInRaw: [String: Any] = [
+            "authenticated": true,
+            "meshBound": true,
+            "activeRunsCount": 2,
+            "account": [
+                "accountId": "acct_1234567890",
+                "email": "ada@trygoat.ai",
+                "displayName": "Ada",
+                "provider": "github",
+            ],
+            "earlyAccess": ["tier": "ultra", "status": "active"],
+            "billing": ["planName": "ultra", "status": "Active"],
+        ]
+        let parsedSignedIn = try SettingsAccountPenResponse.status(signedInRaw)
+        XCTAssertEqual(parsedSignedIn.billingPlanName, "ultra")
+        XCTAssertEqual(parsedSignedIn.billingStatus, "Active")
+
+        let signedInVM = SettingsAccountViewModel(
+            machine: SettingsMachineRecord(id: "m1", label: "Studio", status: .online),
+            service: StubAccountService(status: parsedSignedIn),
+            copier: StubCopier(),
+            onOpen: { _ in }
+        )
+        await signedInVM.load()
+        XCTAssertTrue(signedInVM.showsSubscriptionCard)
+        XCTAssertEqual(signedInVM.subscriptionPlanLabel, "Ultra")
+        XCTAssertEqual(signedInVM.subscriptionBillingStatus, "Active")
+        XCTAssertEqual(signedInVM.activeRunsCount, 2)
+    }
+
+    // MARK: - U-P2-1: Dynamic Type Audit Across All Owned Views
+
+    func testOwnedViewsContainZeroFixedSystemFontSizes() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources", isDirectory: true)
+
+        let ownedViewFiles = [
+            "Features/Adaptive/SceneState.swift",
+            "Features/Adaptive/IPadAdaptiveWorkspaceView.swift",
+            "Navigation/WorkspacePadShell.swift",
+            "Features/Settings/Account/SettingsAccountPage.swift",
+            "Features/Settings/Account/SettingsAccountDeletePage.swift",
+            "Features/Settings/Account/SettingsAccountRecoveryCard.swift",
+            "Features/Settings/ProviderAccounts/SettingsProviderAccountsPage.swift",
+            "Features/Settings/ProviderAccounts/SettingsProviderAccountAuthView.swift",
+            "Features/Settings/ProviderAccounts/SettingsProviderHomeControls.swift",
+            "Features/Settings/ProviderAccounts/SettingsClaudeAccountControls.swift",
+            "Features/Media/Studio/MediaStudioMaskCanvas.swift",
+            "Features/Media/Studio/MediaStudioScreen.swift",
+            "Features/Media/Studio/MediaStudioPromptCapsule.swift",
+            "Features/Media/Studio/MediaStudioTileViews.swift",
+            "Features/Media/Studio/MediaStudioViewer.swift",
+            "Features/Media/Studio/MediaStudioSheets.swift",
+        ]
+        let regex = try NSRegularExpression(pattern: #"\.font\(\.system\(size:"#)
+        var violations: [String] = []
+        for relative in ownedViewFiles {
+            let url = root.appendingPathComponent(relative)
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for (idx, line) in text.components(separatedBy: .newlines).enumerated() {
+                let range = NSRange(line.startIndex..., in: line)
+                if regex.firstMatch(in: line, range: range) != nil {
+                    violations.append("\(relative):\(idx + 1): \(line.trimmingCharacters(in: .whitespaces))")
+                }
+            }
+        }
+        XCTAssertEqual(
+            violations,
+            [],
+            "Owned views must use Dynamic Type / @ScaledMetric instead of fixed .font(.system(size:)):\n"
+                + violations.joined(separator: "\n")
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func alphaAtPixel(pngData: Data, x: Int, y: Int) throws -> UInt8 {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(pngData as CFData, nil))
+        let cgImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let width = cgImage.width
+        let height = cgImage.height
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        let ctx = try XCTUnwrap(CGContext(
+            data: &rgba,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo.rawValue
+        ))
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let offset = (y * width + x) * 4
+        return rgba[offset + 3]
+    }
+}
+
+@MainActor
+private final class StubAccountService: SettingsAccountServing {
+    let status: SettingsAccountStatus
+    init(status: SettingsAccountStatus) { self.status = status }
+    func loadStatus(machineID: String) async throws -> SettingsAccountStatus { status }
+    func logout(machineID: String) async throws -> SettingsAccountStatus { status }
+    func unbind(machineID: String) async throws -> SettingsAccountStatus { status }
+    func deleteAccount(machineID: String, phrase: String, email: String?) async throws -> SettingsAccountDeleteOutcome {
+        SettingsAccountDeleteOutcome(deleted: false, inFlight: false, message: nil, steps: [], partialWarnings: [], status: status)
+    }
+    func loadWebSessions(machineID: String) async throws -> SettingsWebSessionsState { SettingsWebSessionsState() }
+    func revokeWebSession(machineID: String, sessionID: String) async throws -> SettingsWebSessionRevokeResult { .init(pending: false) }
+    func revokeAllWebSessions(machineID: String) async throws -> SettingsWebSessionRevokeResult { .init(pending: false) }
+    func loadMeshDevices(machineID: String) async throws -> [SettingsMeshDevice] { [] }
+    func revokeMeshDevice(machineID: String, deviceID: String) async throws {}
+}
+
+@MainActor
+private final class StubCopier: SettingsTextCopying {
+    func copy(_ value: String) {}
+}

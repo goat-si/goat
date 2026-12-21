@@ -9,6 +9,9 @@ public struct IPadAdaptiveWorkspaceView<
     Settings: View
 >: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    @SceneStorage(AdaptiveSceneSnapshot.sceneStorageKey) private var persistedSceneJSON: String = ""
+    @State private var hasRestoredSceneState = false
 
     private let state: AdaptiveWorkspaceState
     private let viewportSource: ViewportSource
@@ -24,6 +27,9 @@ public struct IPadAdaptiveWorkspaceView<
     private let keyboard: AdaptiveKeyboardBinding?
     private let existingAttachmentCount: ((String) -> Int)?
     private let onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)?
+    private let sceneID: String?
+    private let sceneStore: AdaptiveSceneStateStore?
+    private let onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
 
     public init(
         state: AdaptiveWorkspaceState,
@@ -39,7 +45,10 @@ public struct IPadAdaptiveWorkspaceView<
         settings: @escaping () -> Settings,
         keyboard: AdaptiveKeyboardBinding? = nil,
         existingAttachmentCount: ((String) -> Int)? = nil,
-        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
+        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil,
+        sceneID: String? = nil,
+        sceneStore: AdaptiveSceneStateStore? = nil,
+        onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)? = nil
     ) {
         self.init(
             state: state,
@@ -55,7 +64,10 @@ public struct IPadAdaptiveWorkspaceView<
             settings: settings,
             keyboard: keyboard,
             existingAttachmentCount: existingAttachmentCount,
-            onDropAttachments: onDropAttachments
+            onDropAttachments: onDropAttachments,
+            sceneID: sceneID,
+            sceneStore: sceneStore,
+            onOpenNewWindow: onOpenNewWindow
         )
     }
 
@@ -74,7 +86,10 @@ public struct IPadAdaptiveWorkspaceView<
         settings: @escaping () -> Settings,
         keyboard: AdaptiveKeyboardBinding? = nil,
         existingAttachmentCount: ((String) -> Int)? = nil,
-        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
+        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil,
+        sceneID: String? = nil,
+        sceneStore: AdaptiveSceneStateStore? = nil,
+        onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)? = nil
     ) {
         self.init(
             state: state,
@@ -90,7 +105,10 @@ public struct IPadAdaptiveWorkspaceView<
             settings: settings,
             keyboard: keyboard,
             existingAttachmentCount: existingAttachmentCount,
-            onDropAttachments: onDropAttachments
+            onDropAttachments: onDropAttachments,
+            sceneID: sceneID,
+            sceneStore: sceneStore,
+            onOpenNewWindow: onOpenNewWindow
         )
     }
 
@@ -108,7 +126,10 @@ public struct IPadAdaptiveWorkspaceView<
         settings: @escaping () -> Settings,
         keyboard: AdaptiveKeyboardBinding?,
         existingAttachmentCount: ((String) -> Int)?,
-        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)?
+        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)?,
+        sceneID: String?,
+        sceneStore: AdaptiveSceneStateStore?,
+        onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
     ) {
         self.state = state
         self.viewportSource = viewportSource
@@ -124,12 +145,75 @@ public struct IPadAdaptiveWorkspaceView<
         self.keyboard = keyboard
         self.existingAttachmentCount = existingAttachmentCount
         self.onDropAttachments = onDropAttachments
+        self.sceneID = sceneID
+        self.sceneStore = sceneStore
+        self.onOpenNewWindow = onOpenNewWindow
+    }
+
+    private var effectiveSceneID: String {
+        sceneID ?? "adaptive-scene-default"
+    }
+
+    private var canOpenNewWindow: Bool {
+        onOpenNewWindow != nil || GoatMultiWindowLauncher.supportsMultipleScenes
+    }
+
+    private var sceneSyncSignature: String {
+        "\(state.selectedTab.rawValue)|\(state.isSettingsOpen)|\(state.selectedThreadID ?? "")|\(state.preferences.sidebarPreferredVisible)|\(state.inspectorRequested && state.preferences.inspectorPreferredVisible)|\(Int((state.preferences.inspectorFraction * 100).rounded()))"
     }
 
     public var body: some View {
         measuredRoot
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.screen.color)
+            .onAppear {
+                restoreSceneStateIfNeeded()
+            }
+            .onChange(of: sceneSyncSignature) { _, _ in
+                persistSceneState()
+            }
+    }
+
+    private func restoreSceneStateIfNeeded() {
+        guard !hasRestoredSceneState else { return }
+        hasRestoredSceneState = true
+        guard state.selectedThreadID == nil, !state.isSettingsOpen else {
+            persistSceneState()
+            return
+        }
+        if let snapshot = AdaptiveSceneSnapshot.decoded(from: persistedSceneJSON) {
+            snapshot.apply(to: state)
+        }
+    }
+
+    private func persistSceneState() {
+        let snapshot = AdaptiveSceneSnapshot.capture(sceneID: effectiveSceneID, from: state)
+        if let json = snapshot.encodedJSON() {
+            persistedSceneJSON = json
+        }
+        if let sceneStore {
+            _ = sceneStore.save(sceneID: effectiveSceneID)
+        }
+    }
+
+    private func openInNewWindow() {
+        let newSnapshot: AdaptiveSceneSnapshot
+        if let sceneStore {
+            newSnapshot = sceneStore.makeNewWindowSnapshot(
+                from: effectiveSceneID,
+                targetThreadID: state.selectedThreadID
+            )
+        } else {
+            newSnapshot = AdaptiveSceneSnapshot.capture(
+                sceneID: UUID().uuidString,
+                from: state
+            )
+        }
+        if let onOpenNewWindow {
+            onOpenNewWindow(newSnapshot)
+        } else {
+            GoatMultiWindowLauncher.openNewWindow(snapshot: newSnapshot)
+        }
     }
 
     @ViewBuilder
@@ -326,13 +410,27 @@ public struct IPadAdaptiveWorkspaceView<
                     .padding(.leading, 4)
             }
             Spacer(minLength: 0)
-            if layout.inspectorSupported, state.selectedThreadID != nil {
+            if state.selectedThreadID != nil, (layout.inspectorSupported || (layout.usesSplitView && canOpenNewWindow)) {
                 floatingCluster {
-                    AdaptiveFloatingHeaderButton(
-                        systemName: "sidebar.right",
-                        accessibilityLabel: layout.inspectorVisible ? "Hide inspector" : "Show inspector"
-                    ) {
-                        state.toggleInspector()
+                    HStack(spacing: 4) {
+                        if layout.usesSplitView && canOpenNewWindow {
+                            AdaptiveFloatingHeaderButton(
+                                systemName: "rectangle.badge.plus",
+                                accessibilityLabel: GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                                    ? "새 창에서 열기"
+                                    : "Open in new window"
+                            ) {
+                                openInNewWindow()
+                            }
+                        }
+                        if layout.inspectorSupported {
+                            AdaptiveFloatingHeaderButton(
+                                systemName: "sidebar.right",
+                                accessibilityLabel: layout.inspectorVisible ? "Hide inspector" : "Show inspector"
+                            ) {
+                                state.toggleInspector()
+                            }
+                        }
                     }
                 }
             }
@@ -434,13 +532,16 @@ private struct AdaptiveAccountAvatarButton: View {
 
 private struct AdaptiveEmptyDestinationDetail: View {
     @Environment(\.goatPalette) private var palette
+    @ScaledMetric(relativeTo: .largeTitle) private var symbolSize: CGFloat = AdaptiveEmptyDetailMetrics.symbolSize
     let content: AdaptiveEmptyDetailContent
     let onNewThread: () -> Void
 
     var body: some View {
         VStack(spacing: AdaptiveEmptyDetailMetrics.stackSpacing) {
             Image(systemName: content.symbol)
-                .font(.system(size: AdaptiveEmptyDetailMetrics.symbolSize, weight: .regular))
+                .font(.largeTitle)
+                .imageScale(.medium)
+                .frame(minWidth: symbolSize, minHeight: symbolSize)
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
             Text(content.title)
@@ -474,6 +575,7 @@ private struct AdaptiveEmptyDestinationDetail: View {
 
 private struct AdaptiveFloatingHeaderButton: View {
     @Environment(\.goatPalette) private var palette
+    @ScaledMetric(relativeTo: .body) private var actionButtonSize: CGFloat = GoatTokens.Layout.headerActionButtonSize
 
     let systemName: String
     let accessibilityLabel: String
@@ -482,11 +584,11 @@ private struct AdaptiveFloatingHeaderButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
+                .font(.body.weight(.medium))
                 .foregroundStyle(palette.icon.color)
                 .frame(
-                    width: GoatTokens.Layout.headerActionButtonSize,
-                    height: GoatTokens.Layout.headerActionButtonSize
+                    width: max(GoatTokens.Layout.headerActionButtonSize, actionButtonSize),
+                    height: max(GoatTokens.Layout.headerActionButtonSize, actionButtonSize)
                 )
                 .modifier(AdaptiveFloatingChromeModifier(shape: Circle()))
                 .frame(
