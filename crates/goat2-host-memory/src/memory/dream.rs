@@ -292,23 +292,13 @@ impl DreamLeaderOracle for LocalStandaloneLeaderOracle {
     }
 }
 
-/// RAII drop guard ensuring `MemoryDreamEngine::running`, `cancel_flag`, `running_tx`, and `stage_tx` are cleared.
-/// Clears `flag` BEFORE notifying watchers so woken waiters never observe stale `is_running() == true`.
-struct RunningGuard<'a> {
-    flag: &'a AtomicBool,
-    cancel_flag: &'a AtomicBool,
-    running_tx: &'a watch::Sender<bool>,
-    stage_tx: &'a watch::Sender<Option<DreamStage>>,
-    active_run_id: &'a Mutex<Option<String>>,
-}
+/// RAII guard for a slot claimed with [`MemoryDreamEngine::claim_slot`]; dropping it releases the
+/// slot ([`MemoryDreamEngine::release_slot`]), also when the run panics.
+struct RunningGuard<'a>(&'a MemoryDreamEngine);
 
 impl Drop for RunningGuard<'_> {
     fn drop(&mut self) {
-        *self.active_run_id.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        self.cancel_flag.store(false, Ordering::SeqCst);
-        self.flag.store(false, Ordering::SeqCst);
-        self.running_tx.send_replace(false);
-        self.stage_tx.send_replace(None);
+        self.0.release_slot();
     }
 }
 
@@ -518,6 +508,8 @@ impl MemoryDreamEngine {
 
     /// Requests cancellation of an in-flight dreaming run. Returns `true` if a dream was active.
     pub fn cancel_current_dream(&self) -> bool {
+        // Serialized with claim_slot/release_slot: never leaves a stale flag for the next run.
+        let _slot = self.active_run_id.lock().unwrap_or_else(|p| p.into_inner());
         if self.running.load(Ordering::SeqCst) {
             self.cancel_flag.store(true, Ordering::SeqCst);
             self.cancel_notify.notify_waiters();

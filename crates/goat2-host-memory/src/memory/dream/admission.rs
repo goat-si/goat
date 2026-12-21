@@ -32,15 +32,7 @@ impl DreamAdmission {
 
 impl Drop for DreamAdmission {
     fn drop(&mut self) {
-        let engine = &self.engine;
-        *engine
-            .active_run_id
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
-        engine.cancel_flag.store(false, Ordering::SeqCst);
-        engine.running.store(false, Ordering::SeqCst);
-        engine.running_tx.send_replace(false);
-        engine.stage_tx.send_replace(None);
+        self.engine.release_slot();
     }
 }
 
@@ -49,20 +41,43 @@ impl Drop for DreamAdmission {
 pub(super) struct RecentOutcomes(VecDeque<MemoryDreamRunOutcome>);
 
 impl MemoryDreamEngine {
-    /// Claims the run slot for a new run id, or `None` while any run or recovery holds it. A Cancel
-    /// that arrives after this returns cancels the admitted run before or during its first stage.
-    pub fn try_admit(self: &Arc<Self>) -> Option<DreamAdmission> {
+    /// Claims the single run slot (shared by transactional runs, the legacy cycle and recovery).
+    /// Claim, release and [`Self::cancel_current_dream`] hold the `active_run_id` lock, so a Cancel
+    /// lands either on the run that holds the slot or on none, never on the next run.
+    pub(super) fn claim_slot(&self, run_id: Option<String>) -> bool {
+        let mut active = self.active_run_id.lock().unwrap_or_else(|p| p.into_inner());
         if self
             .running
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
+            return false;
+        }
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        *active = run_id;
+        self.running_tx.send_replace(true);
+        true
+    }
+
+    /// Frees the slot: the stage and run id first, then `running`, so a run admitted right after
+    /// never has its state cleared by the previous one. Watchers hear `false` after `is_running()`
+    /// already says so.
+    pub(super) fn release_slot(&self) {
+        let mut active = self.active_run_id.lock().unwrap_or_else(|p| p.into_inner());
+        *active = None;
+        self.stage_tx.send_replace(None);
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        self.running.store(false, Ordering::SeqCst);
+        self.running_tx.send_replace(false);
+    }
+
+    /// Claims the run slot for a new run id, or `None` while any run or recovery holds it. A Cancel
+    /// that arrives after this returns cancels the admitted run before or during its first stage.
+    pub fn try_admit(self: &Arc<Self>) -> Option<DreamAdmission> {
+        let run_id = format!("dream-{}", Uuid::new_v4().simple());
+        if !self.claim_slot(Some(run_id.clone())) {
             return None;
         }
-        let run_id = format!("dream-{}", Uuid::new_v4().simple());
-        self.cancel_flag.store(false, Ordering::SeqCst);
-        self.set_active_run_id(Some(run_id.clone()));
-        self.running_tx.send_replace(true);
         Some(DreamAdmission {
             engine: Arc::clone(self),
             run_id,
@@ -76,10 +91,6 @@ impl MemoryDreamEngine {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
-    }
-
-    pub(super) fn set_active_run_id(&self, run_id: Option<String>) {
-        *self.active_run_id.lock().unwrap_or_else(|p| p.into_inner()) = run_id;
     }
 
     /// Recently settled runs, newest first, at most `MEMORY_DREAM_RECENT_OUTCOMES_MAX`.

@@ -15,22 +15,10 @@ impl MemoryDreamEngine {
     ) -> Result<DreamRecoverySummary, MemoryError> {
         // Atomically acquire `self.running` so recovery cannot race with a live dream run
         // materializing a `Staged` directory (or with another concurrent recovery pass).
-        if self
-            .running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        if !self.claim_slot(None) {
             return Ok(DreamRecoverySummary::default());
         }
-        self.running_tx.send_replace(true);
-        struct RecoveryRunningGuard<'a>(&'a AtomicBool, &'a watch::Sender<bool>);
-        impl Drop for RecoveryRunningGuard<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::SeqCst);
-                self.1.send_replace(false);
-            }
-        }
-        let _guard = RecoveryRunningGuard(&self.running, &self.running_tx);
+        let _guard = RunningGuard(self);
         let summary = self.recover_incomplete_dreams_inner(service).await?;
         self.expire_stale_pending_l1_approvals(service).await?;
         Ok(summary)

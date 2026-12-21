@@ -107,6 +107,11 @@ describe("useMemoryDreamReview status-driven reloads", () => {
     await emit({ state: "disconnected", status: null, message: null });
     await emit(frame([]));
     expect(host.pending).toHaveBeenCalledTimes(4);
+
+    // A finished run reloads too (hosts that do not announce proposals in their status).
+    const finished = frame([], null);
+    await emit({ ...finished, status: { ...finished.status, dreamLastRunAt: "2026-12-21T10:05:00Z" } as MemoryStatusSnapshot });
+    expect(host.pending).toHaveBeenCalledTimes(5);
   });
 
   it("retries on the next frame after a failed load", async () => {
@@ -129,5 +134,6 @@ describe("useMemoryDreamReview status-driven reloads", () => {
   it("keys proposals by file and run id", () => {
     expect(pendingApprovalsKey(null)).toBe("");
     expect(pendingApprovalsKey(frame([approval("r1"), approval("r2", "USER.md")]).status)).toBe("MEMORY.md@r1|USER.md@r2");
+    expect(pendingApprovalsKey({ dreamLastRunAt: "t1" } as unknown as MemoryStatusSnapshot)).toBe("#t1");
   });
 });

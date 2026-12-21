@@ -239,6 +239,66 @@ async fn cancelling_a_background_dream_settles_it_as_cancelled() {
 }
 
 #[tokio::test]
+async fn dream_now_joins_a_scheduler_run_and_settles_on_its_outcome() {
+    let (_dir, svc, gate) = service_with_slow_llm_run();
+    let scheduler = Arc::clone(&svc);
+    let scheduled = tokio::spawn(async move {
+        scheduler
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                force: true,
+                ..Default::default()
+            })
+            .await
+    });
+    wait_until_started(&gate).await;
+    let joined = dream_now_report(&svc).await;
+    assert_eq!(joined.status, MemoryDreamStatus::Running);
+    assert_eq!(
+        svc.dream_engine().active_run_id().as_deref(),
+        Some(joined.run_id.as_str())
+    );
+    gate.release.notify_one();
+    let result = scheduled.await.unwrap().unwrap();
+    assert_eq!(result.report.run_id, joined.run_id);
+    let outcome = wait_for_outcome(&svc, &joined.run_id).await;
+    assert_eq!(outcome.status, result.report.status);
+}
+
+#[tokio::test]
+async fn a_host_error_publishes_one_failed_outcome_with_the_error() {
+    let (_dir, svc, _gate) = service_with_slow_llm_run();
+    // An unreadable cursor fails the run with an I/O error right after it claims the slot.
+    fs::create_dir_all(svc.memory_root().join(".dream/cursor.json")).unwrap();
+    let err = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .expect_err("a directory in place of the cursor must fail the run");
+    let outcomes = svc.dream_engine().recent_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, MemoryDreamStatus::Failed);
+    assert_eq!(outcomes[0].error.as_deref(), Some(err.to_string().as_str()));
+    assert_eq!(
+        svc.last_dream_report().map(|r| r.run_id),
+        Some(outcomes[0].run_id.clone())
+    );
+    assert!(!svc.dream_engine().is_running());
+}
+
+#[tokio::test]
+async fn a_cancel_with_nothing_running_never_cancels_the_next_run() {
+    let (_dir, svc, gate) = service_with_slow_llm_run();
+    assert!(!svc.cancel_dream());
+    let report = dream_now_report(&svc).await;
+    wait_until_started(&gate).await;
+    gate.release.notify_one();
+    let outcome = wait_for_outcome(&svc, &report.run_id).await;
+    assert_eq!(outcome.status, MemoryDreamStatus::Completed, "{outcome:?}");
+}
+
+#[tokio::test]
 async fn cancel_right_after_admission_cancels_the_run_before_it_starts() {
     let (_dir, svc, _gate) = service_with_slow_llm_run();
     let admission = svc.dream_engine().try_admit().unwrap();

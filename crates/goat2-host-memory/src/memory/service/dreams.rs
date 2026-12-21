@@ -121,8 +121,14 @@ impl MemoryService {
         opts: TransactionalDreamOptions,
         now: DateTime<Utc>,
     ) -> Result<TransactionalDreamResult, MemoryError> {
-        let result = self.dream.run_transactional_dream(self, now, &opts).await;
-        self.settle_transactional_dream(&opts, result, None).await
+        // The service names the run so an error is published under the id a joined "Dream now"
+        // follows (the engine reports this id as the active run).
+        let run_id = format!("dream-{}", Uuid::new_v4().simple());
+        let result = self
+            .dream
+            .run_transactional_dream_as(self, now, &opts, run_id.clone())
+            .await;
+        self.settle_transactional_dream(&opts, result, run_id).await
     }
 
     /// Answers "Dream now" at once: claims the run slot, starts the run in the background and
@@ -149,7 +155,7 @@ impl MemoryService {
                 let run_id = admission.run_id().to_owned();
                 // The outcome is published before the slot is freed.
                 let _ = worker
-                    .settle_transactional_dream(&opts, result, Some(run_id))
+                    .settle_transactional_dream(&opts, result, run_id)
                     .await;
                 drop(admission);
             });
@@ -169,14 +175,12 @@ impl MemoryService {
         &self,
         opts: &TransactionalDreamOptions,
         result: Result<TransactionalDreamResult, MemoryError>,
-        admitted_run_id: Option<String>,
+        run_id: String,
     ) -> Result<TransactionalDreamResult, MemoryError> {
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(err) => {
                 if !opts.dry_run {
-                    let run_id = admitted_run_id
-                        .unwrap_or_else(|| format!("dream-{}", Uuid::new_v4().simple()));
                     self.dream.record_failed_run(run_id, err.to_string());
                     self.mark_status_dirty();
                 }

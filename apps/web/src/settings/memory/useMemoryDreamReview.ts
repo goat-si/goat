@@ -18,12 +18,14 @@ export interface MemoryDreamReviewState {
 }
 
 /**
- * Which staged proposals a status frame announces (run id and file of each). Status frames arrive
- * several times a second while Dreaming runs; the proposal only needs reloading when this changes.
+ * Which staged proposals a status frame announces (run id and file of each), plus the last finished
+ * run, for hosts that do not announce proposals. Status frames arrive several times a second while
+ * Dreaming runs; the proposal only needs reloading when this changes.
  */
 export function pendingApprovalsKey(status: MemoryStatusSnapshot | null): string {
   const approvals = status?.pendingL1Approvals ?? (status?.pendingL1Approval ? [status.pendingL1Approval] : []);
-  return approvals.map((approval) => `${approval.path ?? "MEMORY.md"}@${approval.runId}`).join("|");
+  const staged = approvals.map((approval) => `${approval.path ?? "MEMORY.md"}@${approval.runId}`).join("|");
+  return status?.dreamLastRunAt ? `${staged}#${status.dreamLastRunAt}` : staged;
 }
 
 /** `scopedClient`: another machine's memory (Settings > Memory there); this host's own by default. */
