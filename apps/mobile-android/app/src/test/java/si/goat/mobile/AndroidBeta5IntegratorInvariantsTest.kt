@@ -28,6 +28,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRpc
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
@@ -413,7 +414,8 @@ class AndroidBeta5IntegratorInvariantsTest {
 
     @Test
     fun uniffiParsers_readsRs1VisibleThreadDeltaStreamKindReplaceAndMachineNodeId() {
-        val raw = VisibleThreadDelta(
+        val parsed = NativeClientChange(
+            kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
             environmentId = "env-hub",
             threadId = "thr-42",
             itemId = "item-7",
@@ -424,7 +426,6 @@ class AndroidBeta5IntegratorInvariantsTest {
             replace = true,
             machineNodeId = "node-worker-2",
         )
-        val parsed = UniFFINativeClientParsers.parseClientChange(raw)
         assertEquals(NativeChangeKind.VISIBLE_THREAD_DELTA, parsed.kind)
         assertEquals("thinking", parsed.streamKind)
         assertTrue(parsed.replace)

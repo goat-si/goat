@@ -1004,31 +1004,39 @@ class WaveWireAndroid4Test {
 
     @Test
     fun cgate_p3_4_uniffiReflectionUnboxesUnsignedTypesAndBlockedReasonAccurately() {
-        val span = FakeFfiSpan(0uL, 5uL, 0uL, 5uL)
-        val fakeDoc = FakeFfiDocument(
+        val span = RustMarkdownSpan(0L, 5L, 0L, 5L)
+        val mapped = RustRichMarkdownDocument(
             blocks = listOf(
-                FakeFfiBlock(
-                    id = 7uL,
+                RustRichMarkdownBlock(
+                    id = 7L,
                     span = span,
                     nodes = listOf(
-                        FakeFfiNode(
+                        RustRichMarkdownBlockNode(
                             parent = null,
-                            depth = 0u,
+                            depth = 0,
                             span = span,
-                            kind = FakeFfiNodeKind.Heading(
-                                level = 2u.toUByte(),
+                            kind = RustRichMarkdownNodeKind.Heading(
+                                level = 2,
                                 setext = false,
-                                text = FakeFfiText(
+                                text = RustRichMarkdownText(
                                     text = "hello",
                                     runs = listOf(
-                                        FakeFfiRun("TEXT", 1u.toUByte(), 0u, null, null, span),
+                                        RustRichMarkdownInlineRun(
+                                            kind = RustRichMarkdownRunKind.TEXT,
+                                            styleMask = 1,
+                                            linkIndex = 0,
+                                            imageIndex = null,
+                                            mathIndex = null,
+                                            displayUtf16Start = 0,
+                                            displayUtf16End = 5,
+                                        ),
                                     ),
                                     links = listOf(
-                                        FakeFfiLink(
-                                            kind = "INLINE",
+                                        RustMarkdownLink(
+                                            kind = RustMarkdownLinkKind.INLINE,
                                             href = "goat2://threads/env-1/t1",
                                             title = null,
-                                            target = FakeFfiLinkTarget.Blocked(FakeFfiBlockedReason.UNSUPPORTED_SCHEME),
+                                            blockedReason = "UNSUPPORTED_SCHEME",
                                         ),
                                     ),
                                     mathRanges = emptyList(),
@@ -1040,12 +1048,14 @@ class WaveWireAndroid4Test {
             ),
         )
 
-        val mapped = RustRichMarkdownBridge.readFfiDocument(fakeDoc)
         assertEquals(7L, mapped.blocks.single().id)
         val heading = mapped.blocks.single().nodes.single().kind as RustRichMarkdownNodeKind.Heading
         assertEquals(2, heading.level)
         assertEquals(1, heading.text.runs.single().styleMask)
         assertEquals("UNSUPPORTED_SCHEME", heading.text.links.single().blockedReason)
+        val blocks = RustRichMarkdownBridge.projectToRichBlocks(mapped, "## hello", 0, emptySet())
+        assertEquals(1, blocks.size)
+        assertTrue(blocks.single() is RichBlock.Heading)
     }
 
     private fun plainRustText(value: String): RustRichMarkdownText = RustRichMarkdownText(

@@ -32,6 +32,12 @@ val includeSharedNativeLibs = providers
     .orElse(false)
     .get()
 
+val useDirectFirebaseMessaging = providers
+    .gradleProperty("goatEnableFirebaseMessaging")
+    .map(String::toBoolean)
+    .orElse(false)
+    .get()
+
 // Native UniFFI Kotlin bindings & .so locations (used directly when standalone, or via
 // `:goat-pen-core` when `-PgoatIncludeSharedNativeLibs=true` to avoid duplicate classes).
 val repoRootDir = rootDir.parentFile?.parentFile
@@ -163,6 +169,8 @@ android {
             // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
             // Rust trees prior to PR #6888).
             java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
+            // Compile-time Firebase token provider seam (zero reflection, 100% R8-safe).
+            java.srcDir(if (useDirectFirebaseMessaging) "src/firebaseDirect/java" else "src/firebaseStub/java")
         }
     }
 
@@ -357,6 +365,10 @@ dependencies {
 
     // Pinned 16 KB page-aligned JNA runtime required for UniFFI Rust bindings (M1-INT).
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+
+    if (useDirectFirebaseMessaging) {
+        implementation(libs.firebase.messaging)
+    }
 
     if (includeSharedNativeLibs) {
         if (findProject(":goat-platform-core") != null) {

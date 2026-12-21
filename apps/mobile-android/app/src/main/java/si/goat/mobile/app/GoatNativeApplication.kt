@@ -2,19 +2,25 @@ package si.goat.mobile.app
 
 import android.app.Application
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.ffi.DirectNativeClientListenersUniFfi
+import si.goat.mobile.core.ffi.DirectNativeClientUniFfi
 import si.goat.mobile.core.ffi.FfiBoundaryMetricsSnapshot
 import si.goat.mobile.core.transport.FleetSelectionStore
 import si.goat.mobile.core.models.GoatCoreClient
@@ -87,6 +93,20 @@ class GoatNativeApplication : Application() {
     private val jvmCacheTrimParticipant = GoatJvmCacheMemoryTrimParticipant()
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val roamingRecoveryCoordinator: PenRoamingRecoveryCoordinator by lazy {
+        PenRoamingRecoveryCoordinator(
+            scope = appScope,
+            onNetworkAvailable = { liveCoreClient?.onNetworkAvailable() },
+        )
+    }
+    private val roamingLifecycleParticipant = object : GoatLifecycleParticipant {
+        override fun willResignActive() = Unit
+        override fun didEnterBackground() = Unit
+        override fun willEnterForeground() {
+            roamingRecoveryCoordinator.onForegroundResume()
+        }
+        override fun didBecomeActive() = Unit
+    }
     private val migrationRunning = AtomicBoolean(false)
     private val liveClientInitFuture = AtomicReference<CompletableFuture<LiveGoatCoreClient?>?>(null)
     internal val preferencesStore: SharedPreferencesAppPreferencesStore by lazy {
@@ -131,8 +151,8 @@ class GoatNativeApplication : Application() {
      */
     val coreClient: GoatCoreClient by lazy {
         val channel = PenChannel.fromBuildConfig()
-        // Use Class.forName(name, false, loader) so main-thread coreClient resolution before
-        // setContent never triggers UniFFI/JNA <clinit> or synchronous .so loading.
+        // Probes via compile-time binding flag / ClassLoader.loadClass so main-thread coreClient
+        // resolution before setContent never triggers UniFFI/JNA <clinit> or synchronous .so loading.
         if (isUniFfiNativeBridgeLinked()) {
             CutoverGatedGoatCoreClient(
                 penChannel = channel,
@@ -171,6 +191,7 @@ class GoatNativeApplication : Application() {
         lifecycleDriver.attach(this)
         lifecycleDriver.registerMemoryParticipant(jvmCacheTrimParticipant)
         lifecycleDriver.registerLifecycleParticipant(jvmCacheTrimParticipant)
+        lifecycleDriver.registerLifecycleParticipant(roamingLifecycleParticipant)
         preferencesStore.preloadAsync(appScope)
         appScope.launch(Dispatchers.IO) {
             runCatching { crashCaptureManager.collectHistoricalProcessExits() }
@@ -186,10 +207,35 @@ class GoatNativeApplication : Application() {
     private fun registerNetworkRetryCallback() {
         runCatching {
             val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            val coordinator = roamingRecoveryCoordinator
             cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        liveCoreClient?.onNetworkAvailable()
+                        coordinator.onAvailable(network.toString())
+                    }
+
+                    override fun onLost(network: Network) {
+                        coordinator.onLost(network.toString())
+                    }
+
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        networkCapabilities: NetworkCapabilities,
+                    ) {
+                        coordinator.onCapabilitiesChanged(
+                            networkKey = network.toString(),
+                            capabilitiesFingerprint = RoamingNetworkFingerprint.fromCapabilities(networkCapabilities),
+                        )
+                    }
+
+                    override fun onLinkPropertiesChanged(
+                        network: Network,
+                        linkProperties: LinkProperties,
+                    ) {
+                        coordinator.onLinkPropertiesChanged(
+                            networkKey = network.toString(),
+                            linkFingerprint = RoamingNetworkFingerprint.fromLinkProperties(linkProperties),
+                        )
                     }
                 },
             )
@@ -510,13 +556,11 @@ class GoatNativeApplication : Application() {
 
         internal fun isUniFfiNativeBridgeLinked(
             classLoader: ClassLoader? = GoatNativeApplication::class.java.classLoader,
-            fingerprint: String = Build.FINGERPRINT,
+            fingerprint: String? = Build.FINGERPRINT,
         ): Boolean {
             if (fingerprint.equals("robolectric", ignoreCase = true)) return false
-            if (DirectNativeClientListenersUniFfi.IS_DIRECT_COMPILED &&
-                classLoader === GoatNativeApplication::class.java.classLoader
-            ) {
-                return true
+            if (classLoader === GoatNativeApplication::class.java.classLoader) {
+                return DirectNativeClientUniFfi.IS_DIRECT_COMPILED
             }
             return isClassLoadableWithoutInit(UNIFFI_HANDLE_CLASS, classLoader) &&
                 isClassLoadableWithoutInit(UNIFFI_TOP_LEVEL_CLASS, classLoader)
@@ -524,10 +568,13 @@ class GoatNativeApplication : Application() {
 
         internal fun uniFfiAvailabilityDiagnostic(
             classLoader: ClassLoader? = GoatNativeApplication::class.java.classLoader,
-            fingerprint: String = Build.FINGERPRINT,
+            fingerprint: String? = Build.FINGERPRINT,
         ): String {
             if (fingerprint.equals("robolectric", ignoreCase = true)) {
                 return "robolectric_jvm_fingerprint"
+            }
+            if (classLoader === GoatNativeApplication::class.java.classLoader) {
+                return DirectNativeClientUniFfi.availabilityDiagnostic(fingerprint)
             }
             val missing = buildList {
                 if (!isClassLoadableWithoutInit(UNIFFI_HANDLE_CLASS, classLoader)) add(UNIFFI_HANDLE_CLASS)
@@ -535,5 +582,189 @@ class GoatNativeApplication : Application() {
             }
             return if (missing.isEmpty()) "available" else "missing_classes=${missing.joinToString(",")}"
         }
+    }
+}
+
+/**
+ * Extracts topology-only fingerprints from Android [NetworkCapabilities] and [LinkProperties]
+ * so roaming recovery reacts to Wi-Fi/Cellular/Ethernet/VPN/Tailscale/IP/DNS transitions while
+ * ignoring noisy signal-strength (RSSI) or bandwidth estimate ticks.
+ */
+internal object RoamingNetworkFingerprint {
+    fun fromCapabilities(capabilities: NetworkCapabilities): String {
+        val parts = ArrayList<String>(9)
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) parts += "wifi"
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) parts += "cell"
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) parts += "eth"
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) parts += "vpn"
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) parts += "bt"
+        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) parts += "internet"
+        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) parts += "validated"
+        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) parts += "not_vpn"
+        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) parts += "unmetered"
+        return parts.joinToString("|")
+    }
+
+    fun fromLinkProperties(linkProperties: LinkProperties): String {
+        val iface = linkProperties.interfaceName.orEmpty().trim()
+        val addrs = linkProperties.linkAddresses
+            .mapNotNull { it.address?.hostAddress }
+            .sorted()
+            .joinToString(",")
+        val dns = linkProperties.dnsServers
+            .mapNotNull { it.hostAddress }
+            .sorted()
+            .joinToString(",")
+        val domains = linkProperties.domains.orEmpty().trim()
+        return "$iface|$addrs|dns=$dns|domains=$domains"
+    }
+}
+
+/**
+ * Debounced roaming recovery coordinator invoking Rust `pen_forget_paths()` and
+ * `pen_retire_tunnels()` off the main thread on real network topology transitions and foreground
+ * resume without storming relays during rapid Wi-Fi/Cellular/VPN handover bursts.
+ */
+internal class PenRoamingRecoveryCoordinator(
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
+    private val onForgetPaths: () -> Boolean = { DirectCoreUtilityUniFfi.penForgetPaths() },
+    private val onRetireTunnels: () -> Int? = { DirectCoreUtilityUniFfi.penRetireTunnels() },
+    private val onNetworkAvailable: () -> Unit = {},
+) {
+    private val lock = Any()
+    private var hasObservedNetwork: Boolean = false
+    private var lastNetworkKey: String? = null
+    private var lastCapabilitiesFingerprint: String? = null
+    private var lastLinkFingerprint: String? = null
+    private var networkLostSinceLastAvailable: Boolean = false
+    private var pendingJob: Job? = null
+    private var pendingGeneration: Long = 0L
+    private var pendingNotifyNetworkAvailable: Boolean = false
+
+    fun onAvailable(networkKey: String) {
+        val notifyInitial = synchronized(lock) {
+            if (!hasObservedNetwork) {
+                hasObservedNetwork = true
+                lastNetworkKey = networkKey
+                networkLostSinceLastAvailable = false
+                true
+            } else {
+                val changed = networkKey != lastNetworkKey || networkLostSinceLastAvailable
+                lastNetworkKey = networkKey
+                networkLostSinceLastAvailable = false
+                if (changed) {
+                    lastCapabilitiesFingerprint = null
+                    lastLinkFingerprint = null
+                    scheduleRecoveryLocked(notifyNetworkAvailable = true)
+                }
+                false
+            }
+        }
+        if (notifyInitial) {
+            scope.launch(dispatcher) { runCatching { onNetworkAvailable() } }
+        }
+    }
+
+    fun onLost(networkKey: String) {
+        synchronized(lock) {
+            if (hasObservedNetwork && (lastNetworkKey == null || lastNetworkKey == networkKey)) {
+                networkLostSinceLastAvailable = true
+            }
+        }
+    }
+
+    fun onCapabilitiesChanged(networkKey: String, capabilitiesFingerprint: String) {
+        synchronized(lock) {
+            if (!hasObservedNetwork) {
+                hasObservedNetwork = true
+                lastNetworkKey = networkKey
+                lastCapabilitiesFingerprint = capabilitiesFingerprint
+                return
+            }
+            val networkChanged = lastNetworkKey != null && lastNetworkKey != networkKey
+            if (networkChanged) {
+                lastNetworkKey = networkKey
+                networkLostSinceLastAvailable = false
+                lastCapabilitiesFingerprint = capabilitiesFingerprint
+                lastLinkFingerprint = null
+                scheduleRecoveryLocked(notifyNetworkAvailable = true)
+                return
+            }
+            val previous = lastCapabilitiesFingerprint
+            if (previous == null) {
+                lastCapabilitiesFingerprint = capabilitiesFingerprint
+                if (pendingJob?.isActive == true && pendingNotifyNetworkAvailable) {
+                    scheduleRecoveryLocked(notifyNetworkAvailable = true)
+                }
+                return
+            }
+            if (previous == capabilitiesFingerprint) return
+            lastCapabilitiesFingerprint = capabilitiesFingerprint
+            scheduleRecoveryLocked(notifyNetworkAvailable = true)
+        }
+    }
+
+    fun onLinkPropertiesChanged(networkKey: String, linkFingerprint: String) {
+        synchronized(lock) {
+            if (!hasObservedNetwork) {
+                hasObservedNetwork = true
+                lastNetworkKey = networkKey
+                lastLinkFingerprint = linkFingerprint
+                return
+            }
+            val networkChanged = lastNetworkKey != null && lastNetworkKey != networkKey
+            if (networkChanged) {
+                lastNetworkKey = networkKey
+                networkLostSinceLastAvailable = false
+                lastLinkFingerprint = linkFingerprint
+                lastCapabilitiesFingerprint = null
+                scheduleRecoveryLocked(notifyNetworkAvailable = true)
+                return
+            }
+            val previous = lastLinkFingerprint
+            if (previous == null) {
+                lastLinkFingerprint = linkFingerprint
+                if (pendingJob?.isActive == true && pendingNotifyNetworkAvailable) {
+                    scheduleRecoveryLocked(notifyNetworkAvailable = true)
+                }
+                return
+            }
+            if (previous == linkFingerprint) return
+            lastLinkFingerprint = linkFingerprint
+            scheduleRecoveryLocked(notifyNetworkAvailable = true)
+        }
+    }
+
+    fun onForegroundResume() {
+        synchronized(lock) {
+            scheduleRecoveryLocked(notifyNetworkAvailable = false)
+        }
+    }
+
+    private fun scheduleRecoveryLocked(notifyNetworkAvailable: Boolean) {
+        pendingNotifyNetworkAvailable = pendingNotifyNetworkAvailable || notifyNetworkAvailable
+        val generation = ++pendingGeneration
+        pendingJob?.cancel()
+        pendingJob = scope.launch(dispatcher) {
+            if (debounceMs > 0L) delay(debounceMs)
+            val shouldNotify = synchronized(lock) {
+                if (generation != pendingGeneration) return@launch
+                val notify = pendingNotifyNetworkAvailable
+                pendingNotifyNetworkAvailable = false
+                pendingJob = null
+                notify
+            }
+            runCatching { onForgetPaths() }
+            runCatching { onRetireTunnels() }
+            if (shouldNotify) {
+                runCatching { onNetworkAvailable() }
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_DEBOUNCE_MS: Long = 350L
     }
 }

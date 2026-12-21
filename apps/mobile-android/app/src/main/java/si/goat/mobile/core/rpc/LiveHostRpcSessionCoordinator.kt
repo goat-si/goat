@@ -1,11 +1,8 @@
 package si.goat.mobile.core.rpc
 
-import org.json.JSONObject
+import si.goat.mobile.core.ffi.DirectHostRpcUniFfi
 import si.goat.mobile.core.ffi.RpcScopeIdCompactor
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.core.models.GoatCoreLog
-import si.goat.mobile.core.models.HostScopedThreadId
 
 /** Replayed or registered host stream subscription emitted by `RS-6` [LiveHostRpcSessionCoordinator]. */
 internal data class ReplayedHostSubscription(
@@ -47,164 +44,6 @@ internal interface RustRpcFfiAdapter {
     ): List<ReplayedHostSubscription>
 }
 
-private class UniFFIHostRpcAdapter(
-    private val handle: Any,
-    private val maxPendingPerEnv: Int,
-) : RustRpcFfiAdapter {
-    private val pkg = UniFFINativeClientBridge.PKG
-
-    override fun configuredMaxPendingPerEnv(): Int = maxPendingPerEnv
-
-    override fun attachSocket(environmentId: String, socketId: String): Long {
-        val outcome = UniFFIReflectionSupport.invokeInstance(handle, "attachSocket", environmentId, socketId)
-            ?: error("HostRpcClientHandle.attachSocket returned null")
-        return UniFFIReflectionSupport.readLong(outcome, "attachmentEpoch")
-    }
-
-    override fun clearRevocation(environmentId: String): Boolean =
-        UniFFIReflectionSupport.invokeInstance(handle, "clearRevocation", environmentId) as? Boolean ?: false
-
-    override fun onSocketClosed(
-        environmentId: String,
-        socketId: String,
-        attachmentEpoch: Long,
-        closeCode: Int?,
-    ): Boolean {
-        val report = UniFFIReflectionSupport.invokeInstance(
-            handle,
-            "onSocketClosed",
-            environmentId,
-            socketId,
-            attachmentEpoch,
-            closeCode?.toUShort(),
-        ) ?: return closeCode == 4401
-        return UniFFIReflectionSupport.readBoolean(report, "revoked", closeCode == 4401)
-    }
-
-    override fun subscribe(
-        scopeId: String,
-        environmentId: String,
-        socketId: String,
-        attachmentEpoch: Long,
-        topic: String,
-        paramsJson: String?,
-        cursor: String?,
-    ): ReplayedHostSubscription? {
-        val compactScopeId = RpcScopeIdCompactor.compact(scopeId)
-        val topicClass = UniFFIReflectionSupport.loadClassOrNull("$pkg.FfiStreamTopic") ?: return null
-        val ffiTopic = UniFFIReflectionSupport.constructRecord(topicClass, environmentId, topic, cursor)
-        val raw = UniFFIReflectionSupport.invokeInstance(
-            handle,
-            "subscribe",
-            compactScopeId,
-            socketId,
-            attachmentEpoch,
-            ffiTopic,
-            paramsJson,
-        ) ?: return null
-        return ReplayedHostSubscription(
-            subscriptionId = UniFFIReflectionSupport.readNullableString(raw, "subscriptionId"),
-            scopeId = scopeId,
-            environmentId = environmentId,
-            topic = topic,
-            paramsJson = paramsJson,
-            cursor = cursor,
-            payloadJson = UniFFIReflectionSupport.readString(raw, "payloadJson"),
-            fromRustFfi = true,
-        )
-    }
-
-    override fun unsubscribe(subscriptionId: String): String? {
-        val raw = UniFFIReflectionSupport.invokeInstance(handle, "unsubscribe", subscriptionId) ?: return null
-        return UniFFIReflectionSupport.readNullableString(raw, "payloadJson")
-    }
-
-    override fun removeScope(scopeId: String) {
-        val compactScopeId = RpcScopeIdCompactor.compact(scopeId)
-        runCatching { UniFFIReflectionSupport.invokeInstance(handle, "removeScope", compactScopeId) }
-    }
-
-    override fun replaySubscriptionsForEnvironment(
-        environmentId: String,
-        socketId: String,
-        attachmentEpoch: Long,
-    ): List<ReplayedHostSubscription> {
-        val list = UniFFIReflectionSupport.invokeInstance(
-            handle,
-            "replaySubscriptionsForEnvironment",
-            environmentId,
-            socketId,
-            attachmentEpoch,
-        ) as? List<*> ?: return emptyList()
-        return list.filterNotNull().map { raw ->
-            val payload = UniFFIReflectionSupport.readString(raw, "payloadJson")
-            val parsed = runCatching { JSONObject(payload) }.getOrNull()
-            val topic = parsed?.optString("type", "").orEmpty()
-            val envId = UniFFIReflectionSupport.readString(raw, "environmentId", environmentId)
-            val reconstructedScopeId = if (topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && parsed != null) {
-                val rawTid = parsed.optString("threadId", "").trim()
-                val machineNode = parsed.optJSONObject("machine")?.optString("nodeId", "")?.trim().orEmpty()
-                if (rawTid.isNotEmpty()) {
-                    "thread:${HostScopedThreadId.format(machineNode.ifEmpty { envId }, rawTid)}"
-                } else {
-                    ""
-                }
-            } else {
-                ""
-            }
-            ReplayedHostSubscription(
-                subscriptionId = UniFFIReflectionSupport.readNullableString(raw, "subscriptionId"),
-                scopeId = reconstructedScopeId,
-                environmentId = envId,
-                topic = topic,
-                paramsJson = null,
-                cursor = null,
-                payloadJson = payload,
-                fromRustFfi = true,
-            )
-        }
-    }
-
-    companion object {
-        fun tryCreate(maxPendingPerEnv: Int): UniFFIHostRpcAdapter? {
-            if (!UniFFINativeClientBridge.isAvailable()) return null
-            val pkg = UniFFINativeClientBridge.PKG
-            val topLevel = UniFFIReflectionSupport.loadClassOrNull("$pkg.Goat_client_coreKt") ?: return null
-            val handleClass = UniFFIReflectionSupport.loadClassOrNull("$pkg.HostRpcClientHandle") ?: return null
-            return runCatching {
-                val defaults = UniFFIReflectionSupport.invokeStatic(topLevel, "defaultRpcSessionConfig")
-                val handle = if (defaults != null) {
-                    val configured = configureMaxPendingPerEnv(defaults, maxPendingPerEnv)
-                    val companion = handleClass.getDeclaredField("Companion").get(null)
-                    companion?.let { UniFFIReflectionSupport.invokeInstance(it, "withConfig", configured) }
-                        ?: UniFFIReflectionSupport.constructRecord(handleClass)
-                } else {
-                    UniFFIReflectionSupport.constructRecord(handleClass)
-                }
-                UniFFIHostRpcAdapter(handle, maxPendingPerEnv)
-            }.getOrNull()
-        }
-
-        private fun configureMaxPendingPerEnv(defaults: Any, maxPendingPerEnv: Int): Any {
-            if (UniFFIReflectionSupport.writeProperty(defaults, "maxPendingPerEnv", maxPendingPerEnv.toUInt())) {
-                return defaults
-            }
-            return runCatching {
-                UniFFIReflectionSupport.constructRecord(
-                    defaults.javaClass,
-                    UniFFIReflectionSupport.readProperty(defaults, "wireProtocol"),
-                    UniFFIReflectionSupport.readLong(defaults, "maxFrameBytes"),
-                    UniFFIReflectionSupport.readInt(defaults, "maxPendingRequests"),
-                    maxPendingPerEnv,
-                    UniFFIReflectionSupport.readInt(defaults, "maxActiveSubscriptions"),
-                    UniFFIReflectionSupport.readLong(defaults, "defaultTimeoutMs"),
-                    UniFFIReflectionSupport.readLong(defaults, "maxTimeoutMs"),
-                )
-            }.getOrDefault(defaults)
-        }
-    }
-}
-
 /**
  * Thread-safe `RS-6` Host RPC coordinator enforcing fair per-environment pending RPC quota
  * (`maxPendingPerEnv = 128`), `4401` revocation latching, epoch-fenced socket attachment, and
@@ -212,7 +51,7 @@ private class UniFFIHostRpcAdapter(
  */
 internal class LiveHostRpcSessionCoordinator(
     val maxPendingPerEnv: Int = DEFAULT_MAX_PENDING_PER_ENV,
-    ffiAdapter: RustRpcFfiAdapter? = UniFFIHostRpcAdapter.tryCreate(maxPendingPerEnv.coerceAtLeast(1)),
+    ffiAdapter: RustRpcFfiAdapter? = DirectHostRpcUniFfi.tryCreate(maxPendingPerEnv.coerceAtLeast(1)),
 ) {
     private data class DesiredSubscription(
         val scopeId: String,

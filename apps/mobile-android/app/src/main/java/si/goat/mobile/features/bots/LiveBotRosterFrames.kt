@@ -8,8 +8,6 @@ import org.json.JSONObject
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostStatusRecord
 import si.goat.mobile.core.rpc.PoolOwnerRecord
@@ -457,7 +455,6 @@ internal fun JSONObject.string(key: String) = (opt(key) as? String)?.takeIf { it
  * the rejection is authoritative and NEVER falls back to Kotlin.
  */
 internal object BotAvatarPathContract {
-    private const val TOP_LEVEL_CLASS: String = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
     private const val MAX_BOT_AVATAR_PATH_BYTES: Int = 2048
     private val ALLOWED_PREFIXES = arrayOf("/api/bots/avatars/", "/api/media-gen/file/")
     private val ALLOWED_EXTENSIONS = arrayOf("png", "jpg", "jpeg", "webp", "gif")
@@ -488,45 +485,12 @@ internal object BotAvatarPathContract {
             DirectCoreUtilityUniFfi.AvatarPathResult.Rejected -> return null
             null -> Unit
         }
-        if (UniFFINativeClientBridge.isAvailable()) {
-            val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
-            if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "validateBotAvatarPath", 1) != null) {
-                return try {
-                    UniFFIReflectionSupport.invokeStatic(topLevel, "validateBotAvatarPath", path)?.toString()
-                } catch (_: LinkageError) {
-                    validateFallback(path)
-                } catch (_: ClassNotFoundException) {
-                    validateFallback(path)
-                } catch (_: NoSuchMethodException) {
-                    validateFallback(path)
-                } catch (_: Throwable) {
-                    // Authoritative Rust FfiBotAvatarPathError rejection: never fall back.
-                    null
-                }
-            }
-        }
         return validateFallback(path)
     }
 
     fun isValid(path: String): Boolean {
         isValidOverride?.let { return it(path) }
         DirectCoreUtilityUniFfi.isValidBotAvatarPath(path)?.let { return it }
-        if (UniFFINativeClientBridge.isAvailable()) {
-            val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
-            if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "isValidBotAvatarPath", 1) != null) {
-                return try {
-                    UniFFIReflectionSupport.invokeStatic(topLevel, "isValidBotAvatarPath", path) as? Boolean ?: false
-                } catch (_: LinkageError) {
-                    validateFallback(path) != null
-                } catch (_: ClassNotFoundException) {
-                    validateFallback(path) != null
-                } catch (_: NoSuchMethodException) {
-                    validateFallback(path) != null
-                } catch (_: Throwable) {
-                    false
-                }
-            }
-        }
         return validateFallback(path) != null
     }
 
@@ -650,8 +614,6 @@ internal data class RustDerivedBotFace(
  * falls back to an exact FNV-1a UTF-16 port only when native `.so` is absent in pure JVM tests.
  */
 internal object BotFaceContractBridge {
-    private const val TOP_LEVEL_CLASS: String = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
-
     private val SHAPES = arrayOf(
         "round", "squircle", "bean", "pebble", "hex", "tri", "cloud", "flower",
         "drop", "diamond", "shield", "tall", "cat", "star", "clover", "ghost",
@@ -684,29 +646,7 @@ internal object BotFaceContractBridge {
 
     fun deriveBotFace(botId: String): RustDerivedBotFace {
         runtimeOverride?.let { return it(botId) }
-        if (UniFFINativeClientBridge.isAvailable()) {
-            val topLevel = UniFFIReflectionSupport.loadClassOrNull(TOP_LEVEL_CLASS)
-            if (topLevel != null && UniFFIReflectionSupport.findMethod(topLevel, "deriveBotFace", 1) != null) {
-                val raw = runCatching {
-                    UniFFIReflectionSupport.invokeStatic(topLevel, "deriveBotFace", botId)
-                }.getOrNull()
-                if (raw != null) {
-                    val shape = UniFFIReflectionSupport.readString(raw, "shape")
-                    val accentHex = UniFFIReflectionSupport.readString(raw, "accentHex")
-                    if (shape.isNotEmpty() && accentHex.isNotEmpty()) {
-                        return RustDerivedBotFace(
-                            shape = shape,
-                            shapeIndex = UniFFIReflectionSupport.readInt(raw, "shapeIndex"),
-                            paletteId = UniFFIReflectionSupport.readString(raw, "paletteId"),
-                            paletteIndex = UniFFIReflectionSupport.readInt(raw, "paletteIndex"),
-                            accentHex = accentHex,
-                            accentForegroundHex = UniFFIReflectionSupport.readString(raw, "accentForegroundHex", "#FFFFFF"),
-                            isGoat = UniFFIReflectionSupport.readBoolean(raw, "isGoat", false),
-                        )
-                    }
-                }
-            }
-        }
+        DirectCoreUtilityUniFfi.deriveBotFace(botId)?.let { return it }
         return deriveBotFaceFallback(botId)
     }
 

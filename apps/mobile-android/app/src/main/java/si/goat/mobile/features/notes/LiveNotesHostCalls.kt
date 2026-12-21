@@ -3,6 +3,7 @@ package si.goat.mobile.features.notes
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import si.goat.mobile.core.ffi.RustNotesStoreBackend
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
@@ -22,24 +23,11 @@ internal class LiveNotesHostCalls(
     private val outboxBridge = LiveNotesOutboxBridge(runtime)
 
     internal fun attachRustNotesStoreForTest(
-        rawHandle: Any?,
-        writeFactory: ((
-            environmentId: String,
-            path: String,
-            title: String?,
-            body: String,
-            status: String?,
-            tags: List<String>,
-            baseRevision: String?,
-            nowMs: Long,
-        ) -> Any)? = null,
-        revocationReasonFactory: ((NoteRevocationReason) -> Any)? = null,
-        onShellOpen: (() -> Any)? = null,
-        onShellReopen: (() -> Any)? = null,
+        backend: RustNotesStoreBackend?,
+        onShellOpen: (() -> RustNotesStoreBackend)? = null,
+        onShellReopen: (() -> RustNotesStoreBackend)? = null,
     ) = outboxBridge.attachForTest(
-        rawHandle = rawHandle,
-        writeFactory = writeFactory,
-        revocationReasonFactory = revocationReasonFactory,
+        backend = backend,
         onShellOpen = onShellOpen,
         onShellReopen = onShellReopen,
     )

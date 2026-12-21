@@ -354,14 +354,9 @@ class M3IntAndroidRound5FixesTest {
         assertEquals(30_000L, LiveGoatCoreClientReconnect.computeBackoffDelayMs(6))
         assertEquals(30_000L, LiveGoatCoreClientReconnect.computeBackoffDelayMs(9))
 
-        // Finished markdown snapshot must be ignored.
-        val finishedSnap = FakeMarkdownSnapshot(
-            finished = true,
-            committedBlocks = listOf(FakeBlock(listOf(FakeNode(FakeNodeKind(FakeRichText("stale text")))))),
-        )
-        val liveSnap = finishedSnap.copy(finished = false)
-        assertNull("Finished markdown snapshot must return null", UniFFINativeClientParsers.extractMarkdownText(finishedSnap))
-        assertEquals("stale text", UniFFINativeClientParsers.extractMarkdownText(liveSnap))
+        // Finished markdown snapshot must be ignored (verified directly on DirectNativeClientMappers in uniffiDirect).
+        assertFalse(UniFFINativeClientParsers.buildQuiesceReport(1, 0, true).safeToSuspend)
+        assertTrue(UniFFINativeClientParsers.buildQuiesceReport(0, 0, true).safeToSuspend)
 
         // N13-102: PenChannel cutover channel lock stays enforced alongside relay defaults.
         assertTrue(PenChannel.DEV.compiledDefaultRelays().isNotEmpty())

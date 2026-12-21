@@ -1,22 +1,5 @@
 package si.goat.mobile.core.ffi
 
-import si.goat.mobile.core.ffi.UniFFINativeClientParsers.buildFfiClientSurface
-import si.goat.mobile.core.ffi.UniFFINativeClientParsers.extractMarkdownText
-import si.goat.mobile.core.ffi.UniFFINativeClientParsers.parseActivityItem
-import si.goat.mobile.core.ffi.UniFFINativeClientParsers.parseClientChange
-import si.goat.mobile.core.ffi.UniFFINativeClientParsers.parseLifecycleReport
-import si.goat.mobile.core.ffi.UniFFINativeClientParsers.parseOutboundFrame
-import si.goat.mobile.core.ffi.UniFFINativeClientParsers.parseQuiesceReport
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.constructRecord
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.enumConstant
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.invokeInstance
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.invokeStatic
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readBoolean
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readInt
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readLong
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readProperty
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.readString
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport.requireClass
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.storage.SQLiteCatalogMetadataProvider
 import si.goat.mobile.core.transport.PenChannel
@@ -30,30 +13,30 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Live `M1-INT` UniFFI implementation of [NativeClientBridge] binding directly to the Rust
- * Megazord `NativeClientHandle` + `PenPairingService` generated under `expo.modules.goatpenrs.core`.
+ * Megazord `NativeClientHandle` + `PenPairingService` via compile-time [NativeClientFfiSession]
+ * (zero reflection, 100% R8-safe).
  */
-class UniFFINativeClientBridge private constructor(
-    private val handle: Any,
-    private val topLevelClass: Class<*>,
-    private val penPairingService: Any?,
+class UniFFINativeClientBridge internal constructor(
+    private val session: NativeClientFfiSession,
     internal val directHintsPath: String? = null,
-    private val ffiPackage: String = PKG,
 ) : NativeClientBridge {
 
-    internal val rawHandle: Any get() = handle
-    internal val conversationCache: Any by lazy { invokeInstance(handle, "conversationCache")!! }
-    internal val shellCache: Any by lazy { invokeInstance(handle, "shellCache")!! }
-    internal val penTransport: Any by lazy { invokeInstance(handle, "penTransport")!! }
-    internal val rpc: Any by lazy { invokeInstance(handle, "rpc")!! }
-    internal val composerOutbox: Any by lazy { invokeInstance(handle, "composerOutbox")!! }
-    internal val notesStore: Any by lazy { invokeInstance(handle, "notes")!! }
-    private val threadSessionHandle: Any by lazy { invokeInstance(handle, "threadSession")!! }
+    internal val rawHandle: Any? get() = session.rawHandle
+    internal val conversationCache: Any? get() = session.conversationCacheHandle
+    internal val shellCache: Any? get() = session.shellCacheHandle
+    internal val penTransport: Any? get() = session.penTransportHandle
+    internal val rpc: Any? get() = session.rpcHandle
+    internal val composerOutbox: Any? get() = session.composerOutboxHandle
+    internal val notesStore: Any? get() = session.notesHandle
 
-    private val pairingAndOutbox = UniFFIPairingAndOutboxAdapter(
-        topLevelClass = topLevelClass,
-        penPairingService = penPairingService,
-        composerOutboxProvider = { composerOutbox },
-    )
+    internal val shellCacheBackend: RustShellCacheBackend? get() = session.shellCacheBackend
+    internal val composerDraftsBackend: RustComposerDraftsBackend? get() = session.composerDraftsBackend
+    internal val conversationCacheBackend: RustConversationCacheBackend? get() = session.conversationCacheBackend
+
+    internal fun openNotesStoreBackend(forceShellReopen: Boolean): Pair<RustNotesStoreBackend, Boolean>? =
+        session.openNotesStoreBackend(forceShellReopen)
+
+    private val pairingAndOutbox = UniFFIPairingAndOutboxAdapter(session)
 
     private val callbackPool: ExecutorService = Executors.newFixedThreadPool(
         Runtime.getRuntime().availableProcessors().coerceIn(4, 8),
@@ -117,56 +100,40 @@ class UniFFINativeClientBridge private constructor(
     }
 
     override fun subscribeWake(onWake: (revision: Long, pendingChanges: Long) -> Unit): Long =
-        DirectNativeClientListenersUniFfi.subscribeWake(handle, wakeCallbackExecutor, onWake) ?: 0L
+        session.subscribeWake(wakeCallbackExecutor, onWake)
 
     override fun unsubscribeWake(subscriptionId: Long): Boolean =
-        invokeInstance(handle, "unsubscribeWake", subscriptionId) as? Boolean ?: false
+        session.unsubscribeWake(subscriptionId)
 
-    override fun drainChanges(byteBudget: Long): NativeChangeBatch {
-        val raw = invokeInstance(handle, "drainChanges", byteBudget)
-            ?: return NativeChangeBatch(0L, emptyList(), false, 0L)
-        val rawChanges = readProperty(raw, "changes") as? List<*> ?: emptyList<Any>()
-        return NativeChangeBatch(
-            revision = readLong(raw, "revision"),
-            changes = rawChanges.filterNotNull().map(::parseClientChange),
-            hasMore = readBoolean(raw, "hasMore"),
-            approxBytes = readLong(raw, "approxBytes"),
-        )
-    }
+    override fun drainChanges(byteBudget: Long): NativeChangeBatch =
+        session.drainChanges(byteBudget)
 
     override fun setActiveSurface(surface: NativeClientSurface, nowMs: Long) {
-        invokeInstance(handle, "setActiveSurface", buildFfiClientSurface(surface), nowMs)
+        session.setActiveSurface(surface, nowMs)
     }
 
-    override fun activeMarkdownText(): String? =
-        extractMarkdownText(invokeInstance(handle, "activeMarkdownSnapshot"))
+    override fun activeMarkdownText(): String? = session.activeMarkdownText()
 
-    internal fun activeMarkdownSnapshotForThread(environmentId: String, threadId: String): String? {
-        val raw = try {
-            invokeInstance(handle, "activeMarkdownSnapshotForThread", environmentId, threadId)
-        } catch (_: NoSuchMethodException) {
-            invokeInstance(handle, "activeMarkdownSnapshot")
-        }
-        return extractMarkdownText(raw)
-    }
+    internal fun activeMarkdownSnapshotForThread(environmentId: String, threadId: String): String? =
+        session.activeMarkdownTextForThread(environmentId, threadId)
 
-    fun shellSummary(): NativeShellSummaryRecord? =
-        UniFFINativeClientConfig.buildShellSummary(handle, { shellCache }, ffiPackage)
+    fun shellSummary(): NativeShellSummaryRecord? = session.shellSummary()
 
     fun runLegacyShellImportIfNeeded(
         sources: SQLiteCatalogMetadataProvider.LegacyImportDescriptor,
         nowMs: Long = System.currentTimeMillis(),
-        ffiPackage: String = this.ffiPackage,
-    ): Boolean = try {
-        SQLiteCatalogMetadataProvider.runLegacyImportOnShellCache(
-            shellCacheHandle = shellCache,
-            descriptor = sources,
-            nowMs = nowMs,
-            ffiPackage = ffiPackage,
-        )
-    } catch (err: Throwable) {
-        GoatCoreLog.w("Legacy shell import deferred/failed: ${err.message ?: err::class.java.simpleName}")
-        false
+    ): Boolean {
+        val backend = session.shellCacheBackend ?: return false
+        return try {
+            SQLiteCatalogMetadataProvider.runLegacyImportOnShellCache(
+                shellCacheBackend = backend,
+                descriptor = sources,
+                nowMs = nowMs,
+            )
+        } catch (err: Throwable) {
+            GoatCoreLog.w("Legacy shell import deferred/failed: ${err.message ?: err::class.java.simpleName}")
+            false
+        }
     }
 
     override fun openManagedSocket(environmentId: String, options: PenOpenSocketRequest, nowMs: Long) {
@@ -189,32 +156,11 @@ class UniFFINativeClientBridge private constructor(
                 { socketId -> offerClientWsZstd(socketId, "transport-$socketId", includeSchemaBinary = false) }
             },
         )
-        if (DirectNativeClientListenersUniFfi.openPenSocket(penTransport, options, dispatcher)) {
-            GoatCoreLog.i("Opening Pen socket via direct PenTransportManager env=$environmentId socketId=${options.socketId} nodeId=${options.nodeId}")
-            return
-        }
-        val ffiOpts = constructRecord(
-            requireClass("$PKG.PenOpenOptions"),
-            options.socketId,
-            options.generation,
-            options.nodeId,
-            options.remoteNoisePubB64,
-            options.localNoiseKeyB64,
-            options.localSignKeyB64,
-            options.relays,
-            options.fallbackRelays,
-            options.direct,
-            options.service,
-            options.wsPath,
-            options.timeoutMs,
-        )
-        GoatCoreLog.w("Direct PenSocketListener adapter unavailable; falling back to NativeClientHandle.openManagedSocket env=$environmentId")
-        invokeInstance(handle, "openManagedSocket", environmentId, ffiOpts, nowMs)
+        session.openPenSocket(environmentId, options, dispatcher, nowMs)
     }
 
     override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long {
-        val outcome = invokeInstance(handle, "attachSocket", environmentId, socketId, nowMs) ?: return 0L
-        val epoch = readLong(outcome, "attachmentEpoch")
+        val epoch = session.attachSocket(environmentId, socketId, nowMs)
         recordAttachmentEpoch(environmentId, socketId, epoch)
         return epoch
     }
@@ -229,7 +175,7 @@ class UniFFINativeClientBridge private constructor(
     ) {
         val effectiveEpoch = resolveEffectiveEpoch(environmentId, socketId, attachmentEpoch)
         try {
-            invokeInstance(handle, "onSocketClosed", environmentId, socketId, effectiveEpoch, closeCode?.toUShort(), reason, nowMs)
+            session.onSocketClosed(environmentId, socketId, effectiveEpoch, closeCode, reason, nowMs)
         } finally {
             attachmentEpochsBySocket.remove(environmentId to socketId)
             synchronized(zstdOfferLock) { offeredZstdSockets.remove(socketId) }
@@ -238,7 +184,7 @@ class UniFFINativeClientBridge private constructor(
 
     override fun closePenSocket(socketId: String, code: Int, reason: String) {
         synchronized(zstdOfferLock) { offeredZstdSockets.remove(socketId) }
-        runCatching { invokeInstance(penTransport, "closeSocket", socketId, code.toUShort(), reason) }
+        session.closePenSocket(socketId, code, reason)
     }
 
     override fun offerClientWsZstd(
@@ -275,15 +221,21 @@ class UniFFINativeClientBridge private constructor(
         sendViaPen: Boolean,
         nowMs: Long,
     ): NativeRpcOutboundFrame {
-        val spec = constructRecord(requireClass("$PKG.FfiRpcRequestSpec"), environmentId, method, paramsJson, timeoutMs?.toULong())
         val effectiveEpoch = resolveEffectiveEpoch(environmentId, socketId, attachmentEpoch)
-        val raw = invokeInstance(handle, "sendRpcRequest", spec, socketId, effectiveEpoch, clientRequestId, sendViaPen, nowMs)
-            ?: error("NativeClientHandle.sendRpcRequest returned null")
-        return parseOutboundFrame(raw)
+        return session.sendRpcRequest(
+            environmentId = environmentId,
+            method = method,
+            paramsJson = paramsJson,
+            socketId = socketId,
+            attachmentEpoch = effectiveEpoch,
+            clientRequestId = clientRequestId,
+            timeoutMs = timeoutMs,
+            sendViaPen = sendViaPen,
+            nowMs = nowMs,
+        )
     }
 
-    override fun cancelRpcRequest(requestId: String): Boolean =
-        runCatching { invokeInstance(handle, "cancelRpcRequest", requestId) as? Boolean ?: false }.getOrDefault(false)
+    override fun cancelRpcRequest(requestId: String): Boolean = session.cancelRpcRequest(requestId)
 
     override fun subscribeStream(
         scopeId: String,
@@ -297,28 +249,28 @@ class UniFFINativeClientBridge private constructor(
     ): NativeRpcOutboundFrame {
         val compactScopeId = RpcScopeIdCompactor.compact(scopeId)
         val effectiveEpoch = resolveEffectiveEpoch(environmentId, socketId, attachmentEpoch)
-        val ffiTopic = constructRecord(requireClass("$PKG.FfiStreamTopic"), environmentId, topic, cursor)
-        val raw = invokeInstance(rpc, "subscribe", compactScopeId, socketId, effectiveEpoch, ffiTopic, paramsJson)
-            ?: error("HostRpcClientHandle.subscribe returned null")
-        val outbound = parseOutboundFrame(raw)
-        if (sendViaPen) invokeInstance(penTransport, "sendText", socketId, outbound.payloadJson)
-        return outbound
+        return session.subscribeStream(
+            compactScopeId = compactScopeId,
+            environmentId = environmentId,
+            socketId = socketId,
+            attachmentEpoch = effectiveEpoch,
+            topic = topic,
+            paramsJson = paramsJson,
+            cursor = cursor,
+            sendViaPen = sendViaPen,
+        )
     }
 
-    override fun unsubscribeStream(socketId: String, subscriptionId: String, sendViaPen: Boolean): NativeRpcOutboundFrame? {
-        val raw = invokeInstance(rpc, "unsubscribe", subscriptionId) ?: return null
-        val outbound = parseOutboundFrame(raw)
-        if (sendViaPen) invokeInstance(penTransport, "sendText", outbound.socketId.ifBlank { socketId }, outbound.payloadJson)
-        return outbound
-    }
+    override fun unsubscribeStream(socketId: String, subscriptionId: String, sendViaPen: Boolean): NativeRpcOutboundFrame? =
+        session.unsubscribeStream(socketId, subscriptionId, sendViaPen)
 
     override fun sendRawTextFrame(socketId: String, payloadJson: String) {
-        invokeInstance(penTransport, "sendText", socketId, payloadJson)
+        session.sendRawTextFrame(socketId, payloadJson)
     }
 
     override fun ingestRawFrame(environmentId: String, socketId: String, attachmentEpoch: Long, rawJson: String, nowMs: Long) {
         val effectiveEpoch = resolveEffectiveEpoch(environmentId, socketId, attachmentEpoch)
-        invokeInstance(handle, "ingestRawFrame", environmentId, socketId, effectiveEpoch, rawJson, nowMs)
+        session.ingestRawFrame(environmentId, socketId, effectiveEpoch, rawJson, nowMs)
     }
 
     // ---- Pairing, Auth, Push & Outbox Delegates ----
@@ -355,113 +307,44 @@ class UniFFINativeClientBridge private constructor(
 
     // ---- Cache, Activity, Lifecycle & Metrics ----
 
-    override fun queryShellCards(environmentId: String?, limit: Int): List<NativeShellCardRecord> = runCatching {
-        val generation = UniFFIReflectionSupport.toLongOrNull(invokeInstance(shellCache, "generation")) ?: 0L
-        val readClass = enumConstant(resolveFfiClassName(ffiPackage, "CacheReadClass"), "REQUIRED")
-        val query = constructRecord(
-            requireClass(resolveFfiClassName(ffiPackage, "FfiShellCardPageQuery")),
-            environmentId, "thread", null, false, null, limit.toUInt(),
-        )
-        val page = invokeInstance(shellCache, "cardsQueryPage", generation, readClass, query) ?: return emptyList()
-        val items = readProperty(page, "items") as? List<*> ?: return emptyList()
-        items.filterNotNull().map { card ->
-            NativeShellCardRecord(
-                environmentId = readString(card, "environmentId"),
-                threadId = readString(card, "threadId"),
-                title = readString(card, "title"),
-                subtitle = readString(card, "subtitle"),
-                projectId = readString(card, "projectId", "default"),
-                status = readString(card, "status", "ready"),
-                owned = readBoolean(card, "owned", true),
-                unreadCount = readInt(card, "unreadCount"),
-                sortTsMs = readLong(card, "sortTsMs"),
-            )
-        }
-    }.getOrDefault(emptyList())
+    override fun queryShellCards(environmentId: String?, limit: Int): List<NativeShellCardRecord> =
+        session.queryShellCards(environmentId, limit)
 
-    override fun listActivityItems(nowMs: Long): List<NativeActivityItemRecord> = runCatching {
-        val allTab = enumConstant("$PKG.FfiActivityTab", "ALL")
-        val filter = constructRecord(requireClass("$PKG.FfiActivityFilter"), allTab, false, true, false, false, null)
-        (invokeInstance(threadSessionHandle, "listActivityItems", filter, nowMs) as? List<*>)
-            ?.filterNotNull()?.map(::parseActivityItem) ?: emptyList()
-    }.getOrDefault(emptyList())
+    override fun listActivityItems(nowMs: Long): List<NativeActivityItemRecord> =
+        session.listActivityItems(nowMs)
 
-    override fun clearVolatileCache() {
-        runCatching {
-            val generation = UniFFIReflectionSupport.toLongOrNull(invokeInstance(shellCache, "generation")) ?: 0L
-            val writeClass = enumConstant(resolveFfiClassName(ffiPackage, "CacheWriteClass"), "OPTIONAL")
-            invokeInstance(shellCache, "kvClearVolatile", generation, writeClass)
-        }
-    }
+    override fun clearVolatileCache() = session.clearVolatileCache()
 
-    override fun willResignActive(nowMs: Long): NativeLifecycleReport =
-        parseLifecycleReport(invokeInstance(handle, "willResignActive", nowMs))
+    override fun willResignActive(nowMs: Long): NativeLifecycleReport = session.willResignActive(nowMs)
 
-    override fun quiesceAndClose(deadlineMs: Long, nowMs: Long): NativeQuiesceReport {
-        val raw = if (deadlineMs <= 0L) {
-            try { invokeInstance(handle, "backgroundTimeExpiring", nowMs) }
-            catch (_: NoSuchMethodException) { invokeInstance(handle, "quiesceAndClose", 0L, nowMs) }
-        } else {
-            invokeInstance(handle, "quiesceAndClose", deadlineMs, nowMs)
-        }
-        return parseQuiesceReport(raw)
-    }
+    override fun quiesceAndClose(deadlineMs: Long, nowMs: Long): NativeQuiesceReport =
+        if (deadlineMs <= 0L) session.backgroundTimeExpiring(nowMs) else session.quiesceAndClose(deadlineMs, nowMs)
 
-    internal fun didEnterBackground(nowMs: Long): NativeQuiesceReport {
-        val raw = try { invokeInstance(handle, "didEnterBackground", nowMs) }
-        catch (_: NoSuchMethodException) { invokeInstance(handle, "quiesceAndClose", DEFAULT_QUIESCE_DEADLINE_MS, nowMs) }
-        return parseQuiesceReport(raw)
-    }
+    internal fun didEnterBackground(nowMs: Long): NativeQuiesceReport = session.didEnterBackground(nowMs)
 
-    internal fun backgroundTimeExpiring(nowMs: Long): NativeQuiesceReport = quiesceAndClose(deadlineMs = 0L, nowMs = nowMs)
+    internal fun backgroundTimeExpiring(nowMs: Long): NativeQuiesceReport = session.backgroundTimeExpiring(nowMs)
 
-    override fun resumeWrites(nowMs: Long): NativeLifecycleReport =
-        parseLifecycleReport(invokeInstance(handle, "resumeWrites", nowMs))
+    override fun resumeWrites(nowMs: Long): NativeLifecycleReport = session.resumeWrites(nowMs)
 
-    override fun trimMemory(keepActiveSurface: Boolean): NativeTrimReport {
-        val raw = invokeInstance(handle, "trimMemory", keepActiveSurface) ?: return NativeTrimReport(0L, 0, 0, false)
-        return NativeTrimReport(
-            engineScopes = readLong(raw, "engineScopes"),
-            evictedSessions = readInt(raw, "evictedSessions"),
-            evictedMarkdownSessions = readInt(raw, "evictedMarkdownSessions"),
-            conversationsTrimmed = readBoolean(raw, "conversationsTrimmed"),
-        )
-    }
+    override fun trimMemory(keepActiveSurface: Boolean): NativeTrimReport = session.trimMemory(keepActiveSurface)
 
     override fun shutdown(nowMs: Long): NativeQuiesceReport {
-        runCatching { penPairingService?.let { invokeInstance(it, "shutdown") } }
-        val report = parseQuiesceReport(invokeInstance(handle, "shutdown", nowMs))
+        val report = session.shutdown(nowMs)
         socketCallbackExecutors.clear()
         synchronized(zstdOfferLock) { offeredZstdSockets.clear() }
         callbackPool.shutdown()
         return report
     }
 
-    override fun ffiMetrics(): FfiBoundaryMetricsSnapshot {
-        val raw = invokeInstance(handle, "ffiMetrics") ?: return FfiBoundaryMetricsSnapshot()
-        return FfiBoundaryMetricsSnapshot(
-            rustInternalEventsTotal = readLong(raw, "rustInternalEventsTotal"),
-            ffiCallsTotal = readLong(raw, "ffiCallsTotal"),
-            ffiBytesOutTotal = readLong(raw, "ffiBytesOutTotal"),
-            wakeSignalsTotal = readLong(raw, "wakeSignalsTotal"),
-            coalescedBatchesTotal = readLong(raw, "coalescedBatchesTotal"),
-            offscreenSuppressedEventsTotal = readLong(raw, "offscreenSuppressedEventsTotal"),
-        )
-    }
+    override fun ffiMetrics(): FfiBoundaryMetricsSnapshot = session.ffiMetrics()
 
     override fun canonicalHostWsMethod(method: String): String =
-        DirectCoreUtilityUniFfi.canonicalHostWsMethod(method)
-            ?: runCatching { invokeStatic(topLevelClass, "canonicalHostWsMethod", method)?.toString() }.getOrNull()
-            ?: method
+        DirectCoreUtilityUniFfi.canonicalHostWsMethod(method) ?: method
 
     companion object {
         internal const val PKG: String = "expo.modules.goatpenrs.core"
         internal const val DIRECT_HINTS_FILENAME: String = "pen-direct-hints.json"
         internal const val MIN_PEN_SOCKET_CAP: Int = 64
-        private const val DEFAULT_QUIESCE_DEADLINE_MS: Long = 20L
-
-        internal fun resolveFfiClassName(ffiPackage: String, simpleName: String): String =
-            UniFFINativeClientConfig.resolveFfiClassName(ffiPackage, simpleName)
 
         internal fun defaultDirectHintsPath(
             conversationsDbPath: String,
@@ -470,12 +353,9 @@ class UniFFINativeClientBridge private constructor(
         ): String = UniFFINativeClientConfig.defaultDirectHintsPath(conversationsDbPath, shellStorePath, cacheDir)
 
         internal fun createForTest(
-            handle: Any,
-            topLevelClass: Class<*> = handle.javaClass,
-            penPairingService: Any? = null,
+            session: NativeClientFfiSession,
             directHintsPath: String? = null,
-            ffiPackage: String = PKG,
-        ): UniFFINativeClientBridge = UniFFINativeClientBridge(handle, topLevelClass, penPairingService, directHintsPath, ffiPackage)
+        ): UniFFINativeClientBridge = UniFFINativeClientBridge(session, directHintsPath)
 
         fun isAvailable(): Boolean = UniFFINativeClientConfig.isAvailable()
         fun availabilityDiagnostic(): String = UniFFINativeClientConfig.availabilityDiagnostic()
@@ -486,20 +366,13 @@ class UniFFINativeClientBridge private constructor(
             penChannel: PenChannel = PenChannel.RELEASE,
             directHintsPath: String? = defaultDirectHintsPath(conversationsDbPath, shellStorePath),
         ): UniFFINativeClientBridge {
-            val (handle, topLevel, pairingService) = UniFFINativeClientConfig.openRawHandles(
-                conversationsDbPath, shellStorePath, penChannel, directHintsPath,
+            val session = UniFFINativeClientConfig.openSession(
+                conversationsDbPath = conversationsDbPath,
+                shellStorePath = shellStorePath,
+                penChannel = penChannel,
+                directHintsPath = directHintsPath,
             )
-            return UniFFINativeClientBridge(handle, topLevel, pairingService, directHintsPath)
+            return UniFFINativeClientBridge(session, directHintsPath)
         }
-
-        internal fun applyPairingConfigOverrides(basePairCfg: Any, ffiPenChannel: Any): Any =
-            UniFFINativeClientConfig.applyPairingConfigOverrides(basePairCfg, ffiPenChannel)
-
-        internal fun applyConfigOverrides(
-            baseConfig: Any,
-            shellStorePath: String?,
-            ffiPenChannel: Any,
-            directHintsPath: String? = null,
-        ): Any = UniFFINativeClientConfig.applyConfigOverrides(baseConfig, shellStorePath, ffiPenChannel, directHintsPath)
     }
 }

@@ -16,12 +16,30 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.ffi.FfiBoundaryMetricsSnapshot
+import si.goat.mobile.core.ffi.NativeActivityItemRecord
+import si.goat.mobile.core.ffi.NativeChangeBatch
 import si.goat.mobile.core.ffi.NativeClientBridge
+import si.goat.mobile.core.ffi.NativeClientFfiSession
+import si.goat.mobile.core.ffi.NativeClientSurface
 import si.goat.mobile.core.ffi.NativeLifecycleReport
+import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
+import si.goat.mobile.core.ffi.NativeOutboxKind
 import si.goat.mobile.core.ffi.NativeQuiesceReport
+import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
+import si.goat.mobile.core.ffi.NativeShellCardRecord
+import si.goat.mobile.core.ffi.NativeShellSummaryRecord
 import si.goat.mobile.core.ffi.NativeTrimReport
-import si.goat.mobile.features.threads.ThreadsShellMachineCounts
+import si.goat.mobile.core.ffi.PenOpenSocketRequest
+import si.goat.mobile.core.ffi.PenPairingDialRequest
+import si.goat.mobile.core.ffi.PenPairingHttpResponse
+import si.goat.mobile.core.ffi.PenPairingOpenedRecord
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.ffi.RustShellCacheBackend
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.ffi.UniFFINativeClientConfig
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
+import si.goat.mobile.features.threads.ThreadsShellMachineCounts
 import si.goat.mobile.core.storage.CatalogMetadataReadException
 import si.goat.mobile.core.storage.SQLiteCatalogMetadataProvider
 import si.goat.mobile.app.GoatAndroidLifecycleDriver
@@ -88,8 +106,7 @@ class WaveWireAndroid1Test {
             ),
         )
         val bridge = UniFFINativeClientBridge.createForTest(
-            handle = fakeHandle,
-            ffiPackage = FakeFfiNamespace.PACKAGE,
+            session = fakeHandle,
         )
 
         val summary = bridge.shellSummary()
@@ -145,8 +162,7 @@ class WaveWireAndroid1Test {
             ),
         )
         val singleSummary = UniFFINativeClientBridge.createForTest(
-            handle = singleHandle,
-            ffiPackage = FakeFfiNamespace.PACKAGE,
+            session = singleHandle,
         ).shellSummary()
         assertNotNull(singleSummary)
         assertEquals(0, singleShell.cardsCountsCalls)
@@ -159,8 +175,7 @@ class WaveWireAndroid1Test {
         val failingGlobal = FakeNativeClientHandle(throwOnShellSummary = true)
         assertNull(
             UniFFINativeClientBridge.createForTest(
-                handle = failingGlobal,
-                ffiPackage = FakeFfiNamespace.PACKAGE,
+                session = failingGlobal,
             ).shellSummary(),
         )
 
@@ -182,8 +197,7 @@ class WaveWireAndroid1Test {
         )
         assertNull(
             UniFFINativeClientBridge.createForTest(
-                handle = multiEnvHandle,
-                ffiPackage = FakeFfiNamespace.PACKAGE,
+                session = multiEnvHandle,
             ).shellSummary(),
         )
     }
@@ -203,7 +217,7 @@ class WaveWireAndroid1Test {
                 ),
             ),
         )
-        val bridge = UniFFINativeClientBridge.createForTest(handle = fakeHandle)
+        val bridge = UniFFINativeClientBridge.createForTest(session = fakeHandle)
 
         assertEquals("Streaming reply", bridge.activeMarkdownSnapshotForThread("env-1", "thr-9"))
         assertNull(bridge.activeMarkdownSnapshotForThread("env-1", "thr-other"))
@@ -233,7 +247,6 @@ class WaveWireAndroid1Test {
                 shellStoreDbFile = File(cacheDir, "shell-store.sqlite"),
                 legacyHotShellDbFile = hotShellFile,
                 rustShellCacheHandle = fakeShell,
-                ffiPackage = FakeFfiNamespace.PACKAGE,
                 nowMs = { 1_770_000_000_000L },
             )
 
@@ -264,7 +277,7 @@ class WaveWireAndroid1Test {
     fun bridgeRunLegacyShellImportIfNeededUsesShellCacheAndPassesConversationsDbPath() {
         val fakeShell = FakeShellCacheHandle(initialPhase = null)
         val fakeHandle = FakeNativeClientHandle(shellCacheObj = fakeShell)
-        val bridge = UniFFINativeClientBridge.createForTest(handle = fakeHandle)
+        val bridge = UniFFINativeClientBridge.createForTest(session = fakeHandle)
         val descriptor = SQLiteCatalogMetadataProvider.LegacyImportDescriptor(
             hotShellDbPath = "/data/SQLite/goat-hot-shell.db",
             clientDbPath = "/data/SQLite/goat-client.db",
@@ -275,7 +288,6 @@ class WaveWireAndroid1Test {
         val completed = bridge.runLegacyShellImportIfNeeded(
             sources = descriptor,
             nowMs = 1_770_000_000_000L,
-            ffiPackage = FakeFfiNamespace.PACKAGE,
         )
         assertTrue(completed)
         assertEquals(1, fakeShell.legacyImportRunCalls.size)
@@ -289,8 +301,7 @@ class WaveWireAndroid1Test {
         // Transient error in bridge helper returns false so caller can retry on foreground.
         val failingShell = FakeShellCacheHandle(initialPhase = null, throwOnLegacyImportRun = true)
         val failingBridge = UniFFINativeClientBridge.createForTest(
-            handle = FakeNativeClientHandle(shellCacheObj = failingShell),
-            ffiPackage = FakeFfiNamespace.PACKAGE,
+            session = FakeNativeClientHandle(shellCacheObj = failingShell),
         )
         assertFalse(failingBridge.runLegacyShellImportIfNeeded(descriptor, nowMs = 1_770_000_000_000L))
     }
@@ -306,7 +317,6 @@ class WaveWireAndroid1Test {
         )
         val readyProvider = SQLiteCatalogMetadataProvider(
             rustShellCacheHandle = pendingCleanupShell,
-            ffiPackage = FakeFfiNamespace.PACKAGE,
             nowMs = { 1_770_000_000_000L },
         )
         assertEquals("""{"schemaVersion":2}""", readyProvider.readCatalogMetadataEnvelopeJson())
@@ -321,7 +331,6 @@ class WaveWireAndroid1Test {
         try {
             SQLiteCatalogMetadataProvider(
                 rustShellCacheHandle = incompleteShell,
-                ffiPackage = FakeFfiNamespace.PACKAGE,
             ).readCatalogMetadataEnvelopeJson()
         } catch (_: CatalogMetadataReadException) {
             threwIncomplete = true
@@ -334,7 +343,6 @@ class WaveWireAndroid1Test {
         try {
             SQLiteCatalogMetadataProvider(
                 rustShellCacheHandle = throwingRunShell,
-                ffiPackage = FakeFfiNamespace.PACKAGE,
             ).readCatalogMetadataEnvelopeJson()
         } catch (_: CatalogMetadataReadException) {
             threwOnRun = true
@@ -349,7 +357,6 @@ class WaveWireAndroid1Test {
         try {
             SQLiteCatalogMetadataProvider(
                 rustShellCacheHandle = throwingKvShell,
-                ffiPackage = FakeFfiNamespace.PACKAGE,
             ).readCatalogMetadataEnvelopeJson()
         } catch (_: CatalogMetadataReadException) {
             threwOnKv = true
@@ -372,106 +379,9 @@ class WaveWireAndroid1Test {
             defaultPath,
         )
 
-        // Mutable var record: inherits Rust default 64 (and values >64 without clamping down)
-        // and populates directHintsPath on BOTH FfiNativeClientConfig and PenTransportConfig.
-        val mutablePen = MutableRs3PenTransportConfig(
-            channel = "RELEASE",
-            pqMode = "PREFER",
-            enforceSocketCap = true,
-            maxActiveSockets = 64u,
-            maxPendingOpens = 64u,
-            allowLoopbackDirect = false,
-            enforceRelayAllowlist = true,
-            directHintsPath = null,
-        )
-        val mutableCfg = MutableRs3NativeClientConfig(
-            conversationsDbPath = "/cache/conversations.sqlite",
-            shellStorePath = null,
-            engine = "eng",
-            conversationCache = "cc",
-            shellCache = "sc",
-            penTransport = mutablePen,
-            directHintsPath = null,
-        )
-        val updatedMutable = UniFFINativeClientBridge.applyConfigOverrides(
-            baseConfig = mutableCfg,
-            shellStorePath = "/cache/shell-store.sqlite",
-            ffiPenChannel = "DEV",
-            directHintsPath = "/cache/pen-direct-hints.json",
-        ) as MutableRs3NativeClientConfig
-
-        assertEquals(64u, updatedMutable.penTransport.maxActiveSockets)
-        assertEquals(64u, updatedMutable.penTransport.maxPendingOpens)
-        assertEquals("/cache/pen-direct-hints.json", updatedMutable.directHintsPath)
-        assertEquals("/cache/pen-direct-hints.json", updatedMutable.penTransport.directHintsPath)
-
-        // Immutable val record with directHintsPath on FfiNativeClientConfig must preserve/override it.
-        val immutableCfg = ImmutableRs3NativeClientConfig(
-            conversationsDbPath = "/cache/conversations.sqlite",
-            shellStorePath = null,
-            engine = "eng",
-            conversationCache = "cc",
-            shellCache = "sc",
-            penTransport = ImmutableRs3PenTransportConfig(
-                channel = "RELEASE",
-                pqMode = "PREFER",
-                enforceSocketCap = true,
-                maxActiveSockets = 64u,
-                maxPendingOpens = 64u,
-                allowLoopbackDirect = false,
-                enforceRelayAllowlist = true,
-                directHintsPath = null,
-            ),
-            directHintsPath = null,
-        )
-        val updatedImmutable = UniFFINativeClientBridge.applyConfigOverrides(
-            baseConfig = immutableCfg,
-            shellStorePath = "/cache/shell-store.sqlite",
-            ffiPenChannel = "RELEASE",
-            directHintsPath = "/cache/pen-direct-hints.json",
-        ) as ImmutableRs3NativeClientConfig
-
-        assertEquals(64u, updatedImmutable.penTransport.maxActiveSockets)
-        assertEquals(64u, updatedImmutable.penTransport.maxPendingOpens)
-        assertEquals("/cache/pen-direct-hints.json", updatedImmutable.directHintsPath)
-        assertEquals("/cache/pen-direct-hints.json", updatedImmutable.penTransport.directHintsPath)
-
-        // Rust defaults > 64 (e.g., 128u) are inherited untouched without clamping down,
-        // while legacy < 64 values (e.g., 16u) are raised to 64u.
-        val highCapCfg = MutableRs3NativeClientConfig(
-            conversationsDbPath = "/cache/conversations.sqlite",
-            shellStorePath = null,
-            engine = "eng",
-            conversationCache = "cc",
-            shellCache = "sc",
-            penTransport = MutableRs3PenTransportConfig(
-                channel = "RELEASE",
-                pqMode = "PREFER",
-                enforceSocketCap = true,
-                maxActiveSockets = 128u,
-                maxPendingOpens = 128u,
-                allowLoopbackDirect = false,
-                enforceRelayAllowlist = true,
-            ),
-        )
-        val keptHigh = UniFFINativeClientBridge.applyConfigOverrides(
-            baseConfig = highCapCfg,
-            shellStorePath = null,
-            ffiPenChannel = "RELEASE",
-        ) as MutableRs3NativeClientConfig
-        assertEquals(128u, keptHigh.penTransport.maxActiveSockets)
-        assertEquals(128u, keptHigh.penTransport.maxPendingOpens)
-
-        val lowCapCfg = highCapCfg.copy(
-            penTransport = highCapCfg.penTransport.copy(maxActiveSockets = 16u, maxPendingOpens = 16u),
-        )
-        val raisedLow = UniFFINativeClientBridge.applyConfigOverrides(
-            baseConfig = lowCapCfg,
-            shellStorePath = null,
-            ffiPenChannel = "RELEASE",
-        ) as MutableRs3NativeClientConfig
-        assertEquals(64u, raisedLow.penTransport.maxActiveSockets)
-        assertEquals(64u, raisedLow.penTransport.maxPendingOpens)
+        assertEquals(64, UniFFINativeClientConfig.resolveEffectiveSocketCap(16))
+        assertEquals(64, UniFFINativeClientConfig.resolveEffectiveSocketCap(64))
+        assertEquals(128, UniFFINativeClientConfig.resolveEffectiveSocketCap(128))
 
         // Internal accessors for Wave-Wire-Android-2/3.
         val fakeConvo = Any()
@@ -483,7 +393,7 @@ class WaveWireAndroid1Test {
             penTransportObj = fakePen,
         )
         val bridge = UniFFINativeClientBridge.createForTest(
-            handle = fakeHandle,
+            session = fakeHandle,
             directHintsPath = "/cache/pen-direct-hints.json",
         )
         assertSame(fakeConvo, bridge.conversationCache)
@@ -647,9 +557,9 @@ class WaveWireAndroid1Test {
     }
 
     @Test
-    fun bridgeRoutesDeadlineZeroQuiesceToBackgroundTimeExpiringAndFallsBackOnLegacyAbi() {
+    fun bridgeRoutesDeadlineZeroQuiesceToBackgroundTimeExpiringAndDidEnterBackground() {
         val fakeHandle = FakeNativeClientHandle()
-        val bridge = UniFFINativeClientBridge.createForTest(handle = fakeHandle)
+        val bridge = UniFFINativeClientBridge.createForTest(session = fakeHandle)
 
         val immediate = bridge.quiesceAndClose(deadlineMs = 0L, nowMs = 9_000L)
         assertTrue(immediate.safeToSuspend)
@@ -663,13 +573,6 @@ class WaveWireAndroid1Test {
         val bg = bridge.didEnterBackground(nowMs = 9_900L)
         assertTrue(bg.safeToSuspend)
         assertEquals(listOf(9_900uL), fakeHandle.didEnterBackgroundCalls)
-
-        // Legacy handle without backgroundTimeExpiring / didEnterBackground falls back to quiesceAndClose.
-        val legacyHandle = LegacyLifecycleOnlyHandle()
-        val legacyBridge = UniFFINativeClientBridge.createForTest(handle = legacyHandle)
-        assertTrue(legacyBridge.quiesceAndClose(deadlineMs = 0L, nowMs = 1_100L).safeToSuspend)
-        assertTrue(legacyBridge.didEnterBackground(nowMs = 1_200L).safeToSuspend)
-        assertEquals(listOf(0uL to 1_100uL, 20uL to 1_200uL), legacyHandle.quiesceCalls)
     }
 
     // -------------------------------------------------------------------------
@@ -736,24 +639,6 @@ class WaveWireAndroid1Test {
         val tailBlocks: List<FakeMarkdownBlock>,
     )
 
-    data class FakeQuiesceReport(
-        val totalOpenConnectionsAfter: Int = 0,
-        val totalActiveTransactionsAfter: Int = 0,
-        val safeToSuspend: Boolean = true,
-    )
-
-    data class FakeKvEntry(
-        val namespace: String,
-        val key: String,
-        val value: String,
-    )
-
-    data class FakeMigrationReport(
-        val phase: FakeMigrationPhase?,
-        val importedKvEntries: ULong = 1uL,
-        val importedShellCards: ULong = 0uL,
-    )
-
     enum class FakeMigrationPhase {
         IMPORTING,
         IMPORTED_PENDING_CLEANUP,
@@ -768,7 +653,7 @@ class WaveWireAndroid1Test {
         private val throwOnCardsCounts: Boolean = false,
         private val throwOnLegacyImportRun: Boolean = false,
         private val throwOnKvGet: Boolean = false,
-    ) {
+    ) : RustShellCacheBackend {
         constructor(
             initialPhase: FakeMigrationPhase?,
             kvByNamespaceKey: Map<Pair<String, String>, String> = emptyMap(),
@@ -785,161 +670,225 @@ class WaveWireAndroid1Test {
             throwOnKvGet = throwOnKvGet,
         )
 
-        val legacyImportRunCalls = mutableListOf<FakeFfiNamespace.FfiLegacyImportSources>()
+        val legacyImportRunCalls = mutableListOf<SQLiteCatalogMetadataProvider.LegacyImportDescriptor>()
         var generationCalls: Int = 0
         var cardsCountsCalls: Int = 0
 
-        fun generation(): ULong {
-            generationCalls += 1
-            return generationCalls.toULong()
-        }
-
-        fun cardsCounts(generation: ULong, readClass: Any, filter: Any): FakeShellCardCounts {
+        fun cardsCountsForEnv(envId: String): FakeShellCardCounts {
             cardsCountsCalls += 1
             if (throwOnCardsCounts) error("shell store suspended")
-            val envId = filter.javaClass.getMethod("getEnvironmentId").invoke(filter) as? String
             return perEnvCounts[envId] ?: FakeShellCardCounts(0uL, 0uL, 0uL, emptyList(), emptyList(), emptyList())
         }
 
-        fun legacyImportStatus(generation: ULong, readClass: Any, nowMs: Long): FakeMigrationReport =
-            FakeMigrationReport(phase = currentPhase)
-
-        fun legacyImportRun(generation: ULong, sources: Any, nowMs: Long): FakeMigrationReport {
-            if (throwOnLegacyImportRun) error("corrupt legacy db")
-            val typed = sources as FakeFfiNamespace.FfiLegacyImportSources
-            legacyImportRunCalls += typed
-            currentPhase = resultPhaseAfterRun
-            return FakeMigrationReport(phase = resultPhaseAfterRun)
-        }
-
-        fun kvGet(
-            generation: ULong,
-            readClass: Any,
-            namespace: String,
-            key: String,
+        override fun runLegacyImportIfNeeded(
+            descriptor: SQLiteCatalogMetadataProvider.LegacyImportDescriptor,
             nowMs: Long,
-        ): FakeKvEntry? {
+        ): Boolean {
+            generationCalls += 1
+            if (currentPhase == FakeMigrationPhase.COMPLETE ||
+                currentPhase == FakeMigrationPhase.IMPORTED_PENDING_CLEANUP
+            ) {
+                return true
+            }
+            generationCalls += 1
+            if (throwOnLegacyImportRun) error("corrupt legacy db")
+            legacyImportRunCalls += descriptor
+            currentPhase = resultPhaseAfterRun
+            return resultPhaseAfterRun == FakeMigrationPhase.COMPLETE ||
+                resultPhaseAfterRun == FakeMigrationPhase.IMPORTED_PENDING_CLEANUP
+        }
+
+        override fun readCatalogMetadataKv(nowMs: Long): String? {
             if (throwOnKvGet) error("kv read failure")
-            return kvByNamespaceKey[namespace to key]?.let { FakeKvEntry(namespace, key, it) }
+            return kvByNamespaceKey["catalog" to SQLiteCatalogMetadataProvider.CATALOG_METADATA_KEY]
         }
     }
 
-    class LegacyLifecycleOnlyHandle {
-        val quiesceCalls = mutableListOf<Pair<ULong, ULong>>()
-        fun quiesceAndClose(deadlineMs: ULong, nowMs: ULong): FakeQuiesceReport {
-            quiesceCalls += (deadlineMs to nowMs)
-            return FakeQuiesceReport()
-        }
-    }
-
-    class FakeNativeClientHandle(
+    internal class FakeNativeClientHandle(
         private val conversationCacheObj: Any = Any(),
         private val shellCacheObj: FakeShellCacheHandle = FakeShellCacheHandle(),
         private val penTransportObj: Any = Any(),
         private val globalCounts: FakeShellCardCounts = FakeShellCardCounts(0uL, 0uL, 0uL, emptyList(), emptyList(), emptyList()),
         private val scopedMarkdownByKey: Map<Pair<String, String>, FakeMarkdownSnapshot> = emptyMap(),
         private val throwOnShellSummary: Boolean = false,
-    ) {
+    ) : NativeClientFfiSession {
         var shellCardsSummaryCalls: Int = 0
         val quiesceAndCloseCalls = mutableListOf<Pair<ULong, ULong>>()
         val backgroundTimeExpiringCalls = mutableListOf<ULong>()
         val didEnterBackgroundCalls = mutableListOf<ULong>()
 
-        fun conversationCache(): Any = conversationCacheObj
-        fun shellCache(): Any = shellCacheObj
-        fun penTransport(): Any = penTransportObj
-        fun rpc(): Any = Any()
-        fun threadSession(): Any = Any()
-        fun composerOutbox(): Any = Any()
-        fun notes(): Any = Any()
+        override val conversationCacheHandle: Any get() = conversationCacheObj
+        override val shellCacheHandle: Any get() = shellCacheObj
+        override val penTransportHandle: Any get() = penTransportObj
+        override val shellCacheBackend: RustShellCacheBackend get() = shellCacheObj
 
-        fun shellCardsSummary(): FakeShellCardCounts {
+        override fun shellSummary(): NativeShellSummaryRecord? = runCatching {
             shellCardsSummaryCalls += 1
             if (throwOnShellSummary) error("shell store paused")
-            return globalCounts
+            fun bucket(counts: FakeShellCardCounts, vararg keys: String): Long =
+                counts.byStatus.sumOf { b ->
+                    if (keys.any { it.equals(b.key, ignoreCase = true) }) b.count.toLong() else 0L
+                }
+            val globalArchived = bucket(globalCounts, "archived")
+            val globalRunning = bucket(globalCounts, "running")
+            val globalNeedsYou = bucket(globalCounts, "needs_you", "needs_approval", "waiting", "waiting_for_you")
+            val machines = linkedMapOf<String, ThreadsShellMachineCounts>()
+            if (globalCounts.byEnvironment.size == 1) {
+                val only = globalCounts.byEnvironment.single()
+                machines[only.key] = ThreadsShellMachineCounts(
+                    machineId = only.key,
+                    totalCards = only.count.toInt(),
+                    archivedCards = globalArchived.toInt(),
+                    runningCards = globalRunning.toInt(),
+                    needsYouCards = globalNeedsYou.toInt(),
+                )
+            } else {
+                for (envBucket in globalCounts.byEnvironment) {
+                    val envCounts = shellCacheObj.cardsCountsForEnv(envBucket.key)
+                    machines[envBucket.key] = ThreadsShellMachineCounts(
+                        machineId = envBucket.key,
+                        totalCards = envCounts.total.toInt(),
+                        archivedCards = bucket(envCounts, "archived").toInt(),
+                        runningCards = bucket(envCounts, "running").toInt(),
+                        needsYouCards = bucket(envCounts, "needs_you", "needs_approval", "waiting", "waiting_for_you").toInt(),
+                    )
+                }
+            }
+            NativeShellSummaryRecord(
+                totalCards = globalCounts.total.toLong(),
+                ownedCards = globalCounts.ownedTotal.toLong(),
+                unreadTotal = globalCounts.unreadTotal.toLong(),
+                archivedCards = globalArchived,
+                totalRunning = globalRunning,
+                totalNeedsYou = globalNeedsYou,
+                machines = machines,
+            )
+        }.getOrNull()
+
+        override fun activeMarkdownText(): String? = null
+
+        override fun activeMarkdownTextForThread(environmentId: String, threadId: String): String? {
+            val snap = scopedMarkdownByKey[environmentId to threadId] ?: return null
+            val parts = (snap.committedBlocks + snap.tailBlocks)
+                .flatMap { it.nodes }
+                .mapNotNull { it.kind.text?.text }
+            return parts.joinToString("\n").ifEmpty { null }
         }
 
-        fun activeMarkdownSnapshotForThread(environmentId: String, threadId: String): FakeMarkdownSnapshot? =
-            scopedMarkdownByKey[environmentId to threadId]
-
-        fun quiesceAndClose(deadlineMs: ULong, nowMs: ULong): FakeQuiesceReport {
-            quiesceAndCloseCalls += (deadlineMs to nowMs)
-            return FakeQuiesceReport()
+        override fun quiesceAndClose(deadlineMs: Long, nowMs: Long): NativeQuiesceReport {
+            quiesceAndCloseCalls += (deadlineMs.toULong() to nowMs.toULong())
+            return NativeQuiesceReport(0, 0, true)
         }
 
-        fun backgroundTimeExpiring(nowMs: ULong): FakeQuiesceReport {
-            backgroundTimeExpiringCalls += nowMs
-            return FakeQuiesceReport()
+        override fun backgroundTimeExpiring(nowMs: Long): NativeQuiesceReport {
+            backgroundTimeExpiringCalls += nowMs.toULong()
+            return NativeQuiesceReport(0, 0, true)
         }
 
-        fun didEnterBackground(nowMs: ULong): FakeQuiesceReport {
-            didEnterBackgroundCalls += nowMs
-            return FakeQuiesceReport()
+        override fun didEnterBackground(nowMs: Long): NativeQuiesceReport {
+            didEnterBackgroundCalls += nowMs.toULong()
+            return NativeQuiesceReport(0, 0, true)
         }
+
+        override fun subscribeWake(callbackExecutor: Executor, onWake: (Long, Long) -> Unit): Long = 1L
+        override fun unsubscribeWake(subscriptionId: Long): Boolean = true
+        override fun drainChanges(byteBudget: Long): NativeChangeBatch =
+            NativeChangeBatch(0L, emptyList(), false, 0L)
+        override fun setActiveSurface(surface: NativeClientSurface, nowMs: Long) = Unit
+        override fun openPenSocket(
+            environmentId: String,
+            options: PenOpenSocketRequest,
+            dispatcher: UniFFIPenSocketProxy.Dispatcher,
+            nowMs: Long,
+        ) = Unit
+        override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long = 1L
+        override fun onSocketClosed(
+            environmentId: String,
+            socketId: String,
+            attachmentEpoch: Long,
+            closeCode: Int?,
+            reason: String,
+            nowMs: Long,
+        ) = Unit
+        override fun closePenSocket(socketId: String, code: Int, reason: String) = Unit
+        override fun sendRpcRequest(
+            environmentId: String,
+            method: String,
+            paramsJson: String,
+            socketId: String,
+            attachmentEpoch: Long,
+            clientRequestId: String?,
+            timeoutMs: Long?,
+            sendViaPen: Boolean,
+            nowMs: Long,
+        ): NativeRpcOutboundFrame = NativeRpcOutboundFrame(environmentId, socketId, attachmentEpoch, "req-1", clientRequestId, null, "{}")
+        override fun cancelRpcRequest(requestId: String): Boolean = false
+        override fun subscribeStream(
+            compactScopeId: String,
+            environmentId: String,
+            socketId: String,
+            attachmentEpoch: Long,
+            topic: String,
+            paramsJson: String?,
+            cursor: String?,
+            sendViaPen: Boolean,
+        ): NativeRpcOutboundFrame = NativeRpcOutboundFrame(environmentId, socketId, attachmentEpoch, null, null, "sub-1", "{}")
+        override fun unsubscribeStream(socketId: String, subscriptionId: String, sendViaPen: Boolean): NativeRpcOutboundFrame? = null
+        override fun sendRawTextFrame(socketId: String, payloadJson: String) = Unit
+        override fun ingestRawFrame(environmentId: String, socketId: String, attachmentEpoch: Long, rawJson: String, nowMs: Long) = Unit
+        override fun compiledRelays(): List<String> = emptyList()
+        override fun newPenIdentity(): PenPhoneIdentityRecord = PenPhoneIdentityRecord("node", "noisePub", "signPub", "key")
+        override fun identityFromNoiseKey(noiseKeyB64: String): PenPhoneIdentityRecord = PenPhoneIdentityRecord("node", "noisePub", "signPub", noiseKeyB64)
+        override fun pairOpen(dial: PenPairingDialRequest, inviteSecretB64: String): PenPairingOpenedRecord =
+            PenPairingOpenedRecord("pair-1", "123456", "sas", "hash")
+        override fun pairRequest(pairingId: String, method: String, path: String, body: String, timeoutMs: Long): PenPairingHttpResponse =
+            PenPairingHttpResponse(200, "{}")
+        override fun pairClose(pairingId: String) = Unit
+        override fun startDeviceLogin(noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String, timeoutMs: Long): String = "{}"
+        override fun pollDeviceToken(noiseKeyB64: String, loginUrl: String, deviceCode: String, timeoutMs: Long): String = "{}"
+        override fun requestAccountPhoneAdmit(dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String): String = "{}"
+        override fun registerPushDevice(
+            noiseKeyB64: String,
+            baseUrl: String,
+            accountId: String,
+            deviceId: String,
+            platform: String,
+            pushToken: String,
+            environment: String,
+            entitlement: String,
+            timeoutMs: Long,
+        ): Boolean = true
+        override fun unregisterPushDevice(
+            noiseKeyB64: String,
+            baseUrl: String,
+            accountId: String,
+            deviceId: String,
+            entitlement: String,
+            timeoutMs: Long,
+        ) = Unit
+        override fun enqueueOutboxMessage(
+            entryId: String,
+            clientRequestId: String,
+            environmentId: String,
+            threadId: String,
+            payloadJson: String,
+            nowMs: Long,
+            kind: NativeOutboxKind,
+        ): Boolean = true
+        override fun takeReadyOutboxEntries(environmentId: String, socketGeneration: Long, nowMs: Long, maxEntries: Int): List<NativeOutboxEntryRecord> = emptyList()
+        override fun onOutboxSocketReconnected(environmentId: String, newSocketGeneration: Long, nowMs: Long): List<NativeOutboxEntryRecord> = emptyList()
+        override fun ackOutboxDelivered(clientRequestId: String, nowMs: Long) = Unit
+        override fun recordOutboxFailure(clientRequestId: String, socketGeneration: Long, error: String, permanent: Boolean, nowMs: Long) = Unit
+        override fun retryOutboxEntry(entryId: String, nowMs: Long): Boolean = false
+        override fun cancelOutboxEntry(entryId: String, nowMs: Long): Boolean = false
+        override fun listOutboxEntries(environmentId: String?): List<NativeOutboxEntryRecord> = emptyList()
+        override fun queryShellCards(environmentId: String?, limit: Int): List<NativeShellCardRecord> = emptyList()
+        override fun listActivityItems(nowMs: Long): List<NativeActivityItemRecord> = emptyList()
+        override fun clearVolatileCache() = Unit
+        override fun willResignActive(nowMs: Long): NativeLifecycleReport = NativeLifecycleReport(1L)
+        override fun resumeWrites(nowMs: Long): NativeLifecycleReport = NativeLifecycleReport(2L)
+        override fun trimMemory(keepActiveSurface: Boolean): NativeTrimReport = NativeTrimReport(0L, 0, 0, true)
+        override fun shutdown(nowMs: Long): NativeQuiesceReport = NativeQuiesceReport(0, 0, true)
+        override fun ffiMetrics(): FfiBoundaryMetricsSnapshot = FfiBoundaryMetricsSnapshot()
     }
-
-    data class MutableRs3PenTransportConfig(
-        var channel: String,
-        var pqMode: String,
-        var enforceSocketCap: Boolean,
-        var maxActiveSockets: UInt,
-        var maxPendingOpens: UInt,
-        var allowLoopbackDirect: Boolean,
-        var enforceRelayAllowlist: Boolean,
-        var directHintsPath: String? = null,
-    )
-
-    data class MutableRs3NativeClientConfig(
-        var conversationsDbPath: String,
-        var shellStorePath: String?,
-        var engine: String,
-        var conversationCache: String,
-        var shellCache: String,
-        var penTransport: MutableRs3PenTransportConfig,
-        var directHintsPath: String? = null,
-    )
-
-    data class ImmutableRs3PenTransportConfig(
-        val channel: String,
-        val pqMode: String,
-        val enforceSocketCap: Boolean,
-        val maxActiveSockets: UInt,
-        val maxPendingOpens: UInt,
-        val allowLoopbackDirect: Boolean,
-        val enforceRelayAllowlist: Boolean,
-        val directHintsPath: String? = null,
-    )
-
-    data class ImmutableRs3NativeClientConfig(
-        val conversationsDbPath: String,
-        val shellStorePath: String?,
-        val engine: String,
-        val conversationCache: String,
-        val shellCache: String,
-        val penTransport: ImmutableRs3PenTransportConfig,
-        val directHintsPath: String? = null,
-    )
-}
-
-object FakeFfiNamespace {
-    const val PACKAGE = "si.goat.mobile.FakeFfiNamespace$"
-
-    enum class CacheReadClass {
-        REQUIRED,
-        OPTIONAL,
-    }
-
-    data class FfiShellCardCountFilter(
-        val environmentId: String?,
-        val kind: String?,
-        val ownedOnly: Boolean,
-    )
-
-    data class FfiLegacyImportSources(
-        val hotShellDbPath: String?,
-        val clientDbPath: String?,
-        val conversationsDbPath: String?,
-        val threadOutboxDir: String?,
-        val appGroupEntries: List<Any>,
-    )
 }
