@@ -833,6 +833,7 @@ export type * from "./MemoryDreamModelConfig.ts";
 export type * from "./MemoryDreamModelMode.ts";
 export type * from "./MemoryDreamPendingApproval.ts";
 export type * from "./MemoryDreamReport.ts";
+export type * from "./MemoryDreamRunOutcome.ts";
 export type * from "./MemoryDreamStatus.ts";
 export type * from "./MemoryDreamWatermark.ts";
 export type * from "./MemoryEditResult.ts";

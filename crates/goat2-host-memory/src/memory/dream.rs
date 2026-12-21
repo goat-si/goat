@@ -42,6 +42,8 @@ use super::extract::{EpisodicProvenance, scan_for_secrets_and_pii};
 use super::service::{FamilyWrite, FamilyWriteOutcome, MemoryService};
 
 #[cfg(test)]
+mod async_now_tests;
+#[cfg(test)]
 mod family_tests;
 mod page_family;
 #[cfg(test)]
@@ -55,6 +57,7 @@ mod topic_routing;
 use page_family::PageFamily;
 use topic_routing::ConceptFactIndex;
 
+mod admission;
 pub mod agentic;
 pub mod agentic_mcp;
 pub mod agentic_telemetry;
@@ -81,6 +84,8 @@ mod topics;
 mod transaction;
 pub mod trust_gate;
 
+pub use admission::DreamAdmission;
+pub(crate) use admission::{busy_report, outcome_of, running_report};
 pub use agentic::*;
 pub use agentic_mcp::*;
 pub use agentic_telemetry::*;
@@ -294,10 +299,12 @@ struct RunningGuard<'a> {
     cancel_flag: &'a AtomicBool,
     running_tx: &'a watch::Sender<bool>,
     stage_tx: &'a watch::Sender<Option<DreamStage>>,
+    active_run_id: &'a Mutex<Option<String>>,
 }
 
 impl Drop for RunningGuard<'_> {
     fn drop(&mut self) {
+        *self.active_run_id.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.cancel_flag.store(false, Ordering::SeqCst);
         self.flag.store(false, Ordering::SeqCst);
         self.running_tx.send_replace(false);
@@ -322,6 +329,10 @@ pub struct MemoryDreamEngine {
     semantic_consolidator: Mutex<Arc<dyn DreamSemanticConsolidator>>,
     agentic_runner: Mutex<Arc<dyn DreamAgenticRunner>>,
     last_report: Mutex<Option<MemoryDreamReport>>,
+    /// Run id of the transactional run holding the slot, joined by a second "Dream now".
+    active_run_id: Mutex<Option<String>>,
+    /// Recently settled runs, published as `dreamRecentOutcomes`.
+    recent_outcomes: Mutex<admission::RecentOutcomes>,
     pending_l1_lock: tokio::sync::Mutex<()>,
     /// Monotonic instant of the last admitted Pressure Dream in this process (wall-clock changes
     /// cannot shorten the spacing while the process lives).
@@ -358,6 +369,8 @@ impl MemoryDreamEngine {
             semantic_consolidator: Mutex::new(Arc::new(NoopDreamSemanticConsolidator)),
             agentic_runner: Mutex::new(Arc::new(NoopDreamAgenticRunner)),
             last_report: Mutex::new(None),
+            active_run_id: Mutex::new(None),
+            recent_outcomes: Mutex::default(),
             pending_l1_lock: tokio::sync::Mutex::new(()),
             last_pressure_admit: Mutex::new(None),
         }

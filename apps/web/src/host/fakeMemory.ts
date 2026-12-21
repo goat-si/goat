@@ -318,6 +318,8 @@ export class FakeMemory {
       dreamLastRunTier: "agentic",
       dreamLastRunModel: "codex/gpt-6-luna",
       dreamLastRunSummary: "3 turns · 1.4s",
+      // Like the host, announce the staged proposal so clients reload it when it changes.
+      ...(this.dreamReview ? { pendingL1Approvals: this.dreamReview.approvals ?? [this.dreamReview] } : {}),
     };
   }
 

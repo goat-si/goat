@@ -114,6 +114,7 @@ function makeDetail(overrides: Partial<MemoryStatusDetail> = {}): MemoryStatusDe
     dreamLastRunTier: "agentic",
     dreamLastRunModel: "codex/gpt-6-luna",
     dreamLastRunSummary: "3 turns · 1.8s",
+    dreamRecentOutcomes: [],
     ...overrides,
   };
 }

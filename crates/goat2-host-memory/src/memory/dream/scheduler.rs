@@ -224,7 +224,7 @@ pub fn spawn_transactional_dream_scheduler(
             if *shutdown_rx.borrow() {
                 return;
             }
-            let (Some(svc), Some(eng)) = (weak_service.upgrade(), weak_engine.upgrade()) else {
+            let (Some(svc), Some(_engine)) = (weak_service.upgrade(), weak_engine.upgrade()) else {
                 return;
             };
             if !manual && !svc.is_dream_enabled() {
@@ -252,13 +252,8 @@ pub fn spawn_transactional_dream_scheduler(
                     );
                 }
                 Err(err) => {
+                    // `run_transactional_dream_now` already stored the failed report and outcome.
                     tracing::warn!(target: "goat2_host_memory::memory::dream", %err, "transactional dream scheduler cycle failed");
-                    let failed_ts = format_rfc3339(Utc::now());
-                    eng.store_last_report(failed_report(
-                        format!("dream-{}", Uuid::new_v4().simple()),
-                        &failed_ts,
-                    ));
-                    svc.mark_status_dirty();
                 }
             }
         }

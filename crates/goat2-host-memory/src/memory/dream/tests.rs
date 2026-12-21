@@ -2223,6 +2223,7 @@ async fn home_leader_gate_cursor_immutability_200_cap_and_l1_approval_queue() {
     assert!(
         !svc.dream_engine()
             .dismiss_pending_l1(Some("dream-other".to_owned()))
+            .await
             .unwrap()
     );
     assert!(

@@ -209,7 +209,7 @@ impl MemoryDreamEngine {
                 let pending_guard = if pending_l1_list.is_empty() {
                     None
                 } else {
-                    Some(self.lock_pending_l1()?)
+                    Some(self.lock_pending_l1().await)
                 };
                 let envelope = if pending_guard.is_some() {
                     let (mut existing, cleanup) = self.read_pending_l1_envelope()?;
@@ -539,7 +539,7 @@ impl MemoryDreamEngine {
             } else {
                 pending_l1_archived_keys.clone()
             };
-            let _pending_guard = self.lock_pending_l1()?;
+            let _pending_guard = self.lock_pending_l1().await;
             let (existing_items, existing_cleanup_flag) = self.read_pending_l1_envelope()?;
             let current_pending_run_id = existing_items
                 .iter()
@@ -665,7 +665,7 @@ impl MemoryDreamEngine {
         {
             // All carried-over MEMORY.md pending candidates were pruned as stale/junk: remove
             // only that stale MEMORY.md entry while preserving any unrelated valid USER.md item.
-            let _pending_guard = self.lock_pending_l1()?;
+            let _pending_guard = self.lock_pending_l1().await;
             let (existing_items, existing_cleanup_flag) = self.read_pending_l1_envelope()?;
             let matches_prior = existing_items.iter().any(|p| {
                 p.path.as_deref().unwrap_or("MEMORY.md") == "MEMORY.md" && p.run_id == *prior_id

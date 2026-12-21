@@ -1,13 +1,16 @@
 // Extracted Dreaming & remote-peer sync action handlers for Settings > Memory.
 // Keeps MemorySettingsPage.tsx well below the 1000-line file-size ratchet while providing
 // immediate completion/fallback/error feedback in MemoryDreamingBar and safe cross-machine peer sync.
-import { useState } from "react";
+import { useRef, useState } from "react";
+import type { MemoryDreamRunOutcome } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 import {
   memoryCancelDream,
   memoryDreamNow,
   memorySyncNow,
+  readMemoryStatusDetail,
   type MemoryClientLike,
+  type MemoryStatusFeed,
   type MemoryStatusSnapshot,
 } from "../../host/memory.ts";
 import type { Transport } from "../../host/transport.ts";
@@ -25,6 +28,11 @@ export interface UseMemoryDreamActionsArgs {
   readonly onSyncNotice: (notice: string | null) => void;
   readonly onSyncActionError: (error: string | null) => void;
 }
+
+type SettledDream = Pick<MemoryDreamRunOutcome, "status" | "factsWritten"> & {
+  readonly fallbackReason?: string | null | undefined;
+  readonly error?: string | null | undefined;
+};
 
 export function findOnlineScopeMachineByNodeId(
   scopeCtx: SettingsMachineScopeContextValue | null,
@@ -58,6 +66,53 @@ export function useMemoryDreamActions({
   const [dreamNotice, setDreamNotice] = useState<string | null>(null);
   const [dreamError, setDreamError] = useState<string | null>(null);
   const [enablingPeerNodeId, setEnablingPeerNodeId] = useState<string | null>(null);
+  // Hosts answer "Dream now" with `running` at once and publish the run's end in the memory status
+  // (`dreamRecentOutcomes`). The run this page started and still follows, and the latest status frame.
+  const followedRunId = useRef<string | null>(null);
+  const lastFeed = useRef<MemoryStatusFeed | null>(null);
+
+  const showSettledDream = (end: SettledDream) => {
+    const fallback = end.fallbackReason ?? null;
+    if (end.status === "failed") {
+      const reason = end.error
+        ?? (fallback ? formatDreamFallbackReason(fallback, webT) : webT("settings.memory.dreamBar.fallbackModelFailure"));
+      setDreamError(webT("settings.memory.dreamBar.failedNotice", { reason }));
+    } else if (end.status === "completed") {
+      setDreamNotice(
+        isNonBenignDreamFallback(fallback)
+          ? webT("settings.memory.dreamBar.finishedFallback", { reason: formatDreamFallbackReason(fallback, webT) })
+          : webT("settings.memory.config.dreamFinished", { count: end.factsWritten }),
+      );
+    }
+  };
+
+  const stopFollowing = () => {
+    followedRunId.current = null;
+    setDreaming(false);
+  };
+
+  /** Settles the followed run once a status frame lists its outcome. */
+  const settleFrom = (feed: MemoryStatusFeed | null) => {
+    const runId = followedRunId.current;
+    if (runId === null || feed === null) return;
+    if (feed.state === "unavailable" || feed.state === "disconnected") {
+      // A restarted or unreachable host cannot report this run; the bar keeps showing the live stage.
+      stopFollowing();
+      return;
+    }
+    if (feed.state !== "ready" || feed.status === null) return;
+    const outcome = readMemoryStatusDetail(feed.status).dreamRecentOutcomes.find((o) => o.runId === runId);
+    if (!outcome) return;
+    stopFollowing();
+    showSettledDream(outcome);
+    onDreamSettled();
+  };
+
+  /** Feed every memory status frame here (the page's existing subscription does). */
+  const observeStatus = (feed: MemoryStatusFeed) => {
+    lastFeed.current = feed;
+    settleFrom(feed);
+  };
 
   const handleDreamNow = () => {
     if (dreaming) return;
@@ -66,34 +121,23 @@ export function useMemoryDreamActions({
     setDreamNotice(null);
     setDreamError(null);
     void memoryDreamNow(client, {}, transport).then((outcome) => {
-      setDreaming(false);
       if (!outcome.ok) {
+        setDreaming(false);
         setDreamError(outcome.message);
         onSyncActionError(outcome.message);
         return;
       }
       const report = outcome.value;
-      const reportFallback = report.fallbackReason ?? null;
-      if (report.status === "failed") {
-        const detailText = reportFallback
-          ? formatDreamFallbackReason(reportFallback, webT)
-          : webT("settings.memory.dreamBar.fallbackModelFailure");
-        setDreamError(webT("settings.memory.dreamBar.failedNotice", { reason: detailText }));
-      } else if (report.status === "completed") {
-        if (isNonBenignDreamFallback(reportFallback)) {
-          setDreamNotice(
-            webT("settings.memory.dreamBar.finishedFallback", {
-              reason: formatDreamFallbackReason(reportFallback, webT),
-            }),
-          );
-        } else {
-          setDreamNotice(
-            webT("settings.memory.config.dreamFinished", { count: report.factsWritten }),
-          );
-        }
-      } else {
-        setDreamNotice(webT("settings.memory.config.dreamRunning"));
+      if (report.status === "running") {
+        // Keep Dreaming on until the status reports this run's end; it may already have.
+        followedRunId.current = report.runId;
+        settleFrom(lastFeed.current);
+        return;
       }
+      // An older host answers when the run is over.
+      setDreaming(false);
+      if (report.status === "failed" || report.status === "completed") showSettledDream(report);
+      else setDreamNotice(webT("settings.memory.config.dreamRunning"));
       onDreamSettled();
     });
   };
@@ -101,6 +145,7 @@ export function useMemoryDreamActions({
   const handleCancelDream = () => {
     if (cancellingDream) return;
     setCancellingDream(true);
+    followedRunId.current = null;
     onSyncActionError(null);
     setDreamError(null);
     void memoryCancelDream(client, transport).then((outcome) => {
@@ -161,5 +206,6 @@ export function useMemoryDreamActions({
     handleDreamNow,
     handleCancelDream,
     handleEnablePeerSync,
+    observeStatus,
   };
 }

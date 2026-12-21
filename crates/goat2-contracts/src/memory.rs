@@ -785,6 +785,10 @@ pub struct MemoryStatusSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub dream_last_run_summary: Option<String>,
+    /// Recently settled Dreaming runs, newest first (at most `MEMORY_DREAM_RECENT_OUTCOMES_MAX`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<crate::MemoryDreamRunOutcome>>")]
+    pub dream_recent_outcomes: Vec<crate::MemoryDreamRunOutcome>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<MemoryTombstonePurgeProgress>>")]
     pub tombstone_purge_progress: Vec<MemoryTombstonePurgeProgress>,

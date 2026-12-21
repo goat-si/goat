@@ -76,7 +76,38 @@ impl MemoryDreamEngine {
         now: DateTime<Utc>,
         opts: &TransactionalDreamOptions,
     ) -> Result<TransactionalDreamResult, MemoryError> {
-        let run_id = format!("dream-{}", Uuid::new_v4().simple());
+        self.run_transactional(service, now, opts, None).await
+    }
+
+    /// [`Self::run_transactional_dream`] for a run that already holds the slot through
+    /// [`Self::try_admit`]: it keeps the admitted id and leaves the slot to the admission.
+    pub async fn run_transactional_dream_admitted(
+        &self,
+        service: &MemoryService,
+        now: DateTime<Utc>,
+        opts: &TransactionalDreamOptions,
+        admission: &DreamAdmission,
+    ) -> Result<TransactionalDreamResult, MemoryError> {
+        if !admission.is_for(self) {
+            return Err(MemoryError::Io(std::io::Error::other(
+                "dream admission belongs to another engine",
+            )));
+        }
+        self.run_transactional(service, now, opts, Some(admission.run_id()))
+            .await
+    }
+
+    async fn run_transactional(
+        &self,
+        service: &MemoryService,
+        now: DateTime<Utc>,
+        opts: &TransactionalDreamOptions,
+        admitted_run_id: Option<&str>,
+    ) -> Result<TransactionalDreamResult, MemoryError> {
+        let run_id = admitted_run_id.map_or_else(
+            || format!("dream-{}", Uuid::new_v4().simple()),
+            str::to_owned,
+        );
         let ts_str = format_rfc3339(now);
         let today = now.format("%Y-%m-%d").to_string();
         let started_wall = std::time::Instant::now();
@@ -113,20 +144,27 @@ impl MemoryDreamEngine {
             return Ok(cancelled_transactional_result(run_id, &ts_str, 0));
         }
 
-        if self
-            .running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Ok(skip(0, "already_running".into()));
-        }
-        self.cancel_flag.store(false, Ordering::SeqCst);
-        self.running_tx.send_replace(true);
-        let _guard = RunningGuard {
-            flag: &self.running,
-            cancel_flag: &self.cancel_flag,
-            running_tx: &self.running_tx,
-            stage_tx: &self.stage_tx,
+        // An admitted run already holds the slot (and a Cancel since admission stays set).
+        let _guard = if admitted_run_id.is_some() {
+            None
+        } else {
+            if self
+                .running
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Ok(skip(0, "already_running".into()));
+            }
+            self.cancel_flag.store(false, Ordering::SeqCst);
+            self.set_active_run_id(Some(run_id.clone()));
+            self.running_tx.send_replace(true);
+            Some(RunningGuard {
+                flag: &self.running,
+                cancel_flag: &self.cancel_flag,
+                running_tx: &self.running_tx,
+                stage_tx: &self.stage_tx,
+                active_run_id: &self.active_run_id,
+            })
         };
 
         // ---- Stage 1: COLLECT ----

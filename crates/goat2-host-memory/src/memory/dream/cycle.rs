@@ -45,6 +45,7 @@ impl MemoryDreamEngine {
             cancel_flag: &self.cancel_flag,
             running_tx: &self.running_tx,
             stage_tx: &self.stage_tx,
+            active_run_id: &self.active_run_id,
         };
 
         let started_wall = std::time::Instant::now();

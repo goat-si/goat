@@ -3,6 +3,7 @@ import type {
   MemoryDreamModelConfig,
   MemoryDreamModelMode,
   MemoryDreamReport,
+  MemoryDreamRunOutcome,
   MemoryEpisodicRetention,
   MemoryHistoryRun,
   MemoryHistoryRunFileDiff,
@@ -35,6 +36,8 @@ export interface MemoryStatusDetail {
   readonly dreamLastRunTier: string | null;
   readonly dreamLastRunModel: string | null;
   readonly dreamLastRunSummary: string | null;
+  /** Recently settled Dreaming runs, newest first; empty for hosts that predate the field. */
+  readonly dreamRecentOutcomes: readonly MemoryDreamRunOutcome[];
 }
 
 const SEMANTIC_STATES: ReadonlySet<string> = new Set<MemorySemanticState>([
@@ -186,7 +189,30 @@ export function readMemoryStatusDetail(status: MemoryStatusSnapshot): MemoryStat
     dreamLastRunTier: readNonEmptyString(pickField(rec, "dreamLastRunTier", "dream_last_run_tier")),
     dreamLastRunModel: readNonEmptyString(pickField(rec, "dreamLastRunModel", "dream_last_run_model")),
     dreamLastRunSummary: readNonEmptyString(pickField(rec, "dreamLastRunSummary", "dream_last_run_summary")),
+    dreamRecentOutcomes: parseDreamRunOutcomes(pickField(rec, "dreamRecentOutcomes", "dream_recent_outcomes")),
   };
+}
+
+function parseDreamRunOutcome(raw: unknown): MemoryDreamRunOutcome | null {
+  if (!isRecord(raw)) return null;
+  const runId = readNonEmptyString(pickField(raw, "runId", "run_id"));
+  const status = readString(pickField(raw, "status"));
+  if (runId === null || status === null || !DREAM_STATUSES.has(status)) return null;
+  return {
+    runId,
+    status: status as MemoryDreamRunOutcome["status"],
+    finishedAt: readString(pickField(raw, "finishedAt", "finished_at")) ?? "",
+    factsWritten: readInt(raw, "factsWritten", "facts_written"),
+    ...optionalField("fallbackReason", readNonEmptyString(pickField(raw, "fallbackReason", "fallback_reason"))),
+    ...optionalField("note", readNonEmptyString(pickField(raw, "note"))),
+    ...optionalField("error", readNonEmptyString(pickField(raw, "error"))),
+  };
+}
+
+export function parseDreamRunOutcomes(raw: unknown): MemoryDreamRunOutcome[] {
+  return Array.isArray(raw)
+    ? raw.map(parseDreamRunOutcome).filter((o): o is MemoryDreamRunOutcome => o !== null)
+    : [];
 }
 
 function parseHistoryRunFileDiff(raw: unknown): MemoryHistoryRunFileDiff | null {

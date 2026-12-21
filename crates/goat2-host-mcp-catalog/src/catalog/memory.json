@@ -494,6 +494,7 @@
         "dreamLastRunTier": { "type": "string" },
         "dreamLastRunModel": { "type": "string" },
         "dreamLastRunSummary": { "type": "string" },
+        "dreamRecentOutcomes": { "type": "array", "items": { "type": "object" } },
         "tombstonePurgeProgress": { "type": "array", "items": { "type": "object" } }
       },
       "required": ["enabled", "syncEnabled", "deviceId", "fileCount", "conflictCount", "tombstoneCount", "indexState", "budget", "sync", "updatedAt"],

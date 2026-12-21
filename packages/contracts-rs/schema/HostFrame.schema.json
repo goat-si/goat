@@ -18286,6 +18286,56 @@
       ],
       "type": "object"
     },
+    "MemoryDreamRunOutcome": {
+      "description": "The end of one Dreaming run: completed, failed or skipped (with the reason).",
+      "properties": {
+        "error": {
+          "description": "The host error that stopped a failed run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "factsWritten": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fallbackReason": {
+          "description": "Why the run fell back to the local planner or failed in the model, as in the run report.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finishedAt": {
+          "type": "string"
+        },
+        "note": {
+          "description": "Why a run was skipped (`cancelled`, `memory_disabled`, `Queued on Home (leader: ...)`, ...).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "description": "The run id `memory_dream_now` answered with.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/MemoryDreamStatus",
+          "description": "`completed`, `failed` or `skipped`."
+        }
+      },
+      "required": [
+        "runId",
+        "status",
+        "finishedAt",
+        "factsWritten"
+      ],
+      "type": "object"
+    },
     "MemoryDreamStatus": {
       "description": "Lifecycle state of an incremental memory consolidation (dreaming) run.",
       "enum": [
@@ -19472,6 +19522,13 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "dreamRecentOutcomes": {
+          "description": "Recently settled Dreaming runs, newest first (at most `MEMORY_DREAM_RECENT_OUTCOMES_MAX`).",
+          "items": {
+            "$ref": "#/$defs/MemoryDreamRunOutcome"
+          },
+          "type": "array"
         },
         "dreamRequireL1Approval": {
           "default": false,
