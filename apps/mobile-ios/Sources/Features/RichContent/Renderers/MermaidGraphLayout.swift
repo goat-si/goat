@@ -236,8 +236,9 @@ public enum MermaidGraphLayoutEngine {
     // MARK: - Sequence Layout
 
     public static func layoutSequence(_ diagram: ParsedMermaidDiagram) -> MermaidSequenceLayout {
-        let participants = diagram.participants.isEmpty ? ["Actor"] : diagram.participants
-        let messages = diagram.sequenceMessages
+        let boundedParticipants = Array(diagram.participants.prefix(MermaidParser.maxSequenceParticipants))
+        let participants = boundedParticipants.isEmpty ? ["Actor"] : boundedParticipants
+        let messages = Array(diagram.sequenceMessages.prefix(MermaidParser.maxSequenceMessages))
 
         let boxHeight: CGFloat = 38
         let boxWidth = participants.map { name in

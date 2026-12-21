@@ -286,6 +286,9 @@ enum MermaidGraphParser {
         var quote: Character?
         var bracketDepth = 0
         var idx = 0
+        var exhaustedSolidInline = false
+        var exhaustedDottedInline = false
+        var exhaustedThickInline = false
 
         while idx < count {
             let ch = chars[idx]
@@ -322,7 +325,13 @@ enum MermaidGraphParser {
             }
 
             if bracketDepth == 0 {
-                if let inlineArrow = matchInlineLabeledArrow(in: chars, at: idx) {
+                if let inlineArrow = matchInlineLabeledArrow(
+                    in: chars,
+                    at: idx,
+                    exhaustedSolid: &exhaustedSolidInline,
+                    exhaustedDotted: &exhaustedDottedInline,
+                    exhaustedThick: &exhaustedThickInline
+                ) {
                     guard ops.count < remaining else { return nil }
                     segments.append(current.trimmingCharacters(in: .whitespaces))
                     current = ""
@@ -388,11 +397,17 @@ enum MermaidGraphParser {
         return prev.isWhitespace || prev == "]" || prev == ")" || prev == "}" || prev == "\"" || prev == "'"
     }
 
-    /// Matches inline-labeled arrows:
+    /// Matches inline-labeled arrows in guaranteed O(N) total work per statement:
     /// - Solid: `-- "예" -->`, `-- 예 -->`, `-- "label" ---`, `-- label --o`, `-- label --x`
     /// - Dotted: `-. "label" .->`, `-. label .->`, `-. "label" .-`
     /// - Thick: `== "label" ==>`, `== label ==>`, `== "label" ===`
-    private static func matchInlineLabeledArrow(in chars: [Character], at pos: Int) -> MatchedInlineArrow? {
+    private static func matchInlineLabeledArrow(
+        in chars: [Character],
+        at pos: Int,
+        exhaustedSolid: inout Bool,
+        exhaustedDotted: inout Bool,
+        exhaustedThick: inout Bool
+    ) -> MatchedInlineArrow? {
         let count = chars.count
         guard pos + 5 <= count, hasArrowPrefixBoundary(in: chars, at: pos) else { return nil }
 
@@ -404,10 +419,13 @@ enum MermaidGraphParser {
 
         let kind: Kind
         if chars[pos] == "-" && chars[pos + 1] == "-" && chars[pos + 2].isWhitespace {
+            guard !exhaustedSolid else { return nil }
             kind = .solid
         } else if chars[pos] == "-" && chars[pos + 1] == "." && chars[pos + 2].isWhitespace {
+            guard !exhaustedDotted else { return nil }
             kind = .dotted
         } else if chars[pos] == "=" && chars[pos + 1] == "=" && chars[pos + 2].isWhitespace {
+            guard !exhaustedThick else { return nil }
             kind = .thick
         } else {
             return nil
@@ -478,7 +496,18 @@ enum MermaidGraphParser {
             cursor += 1
         }
 
+        // No closing arrow of this kind exists anywhere in the remainder of the statement.
+        switch kind {
+        case .solid: exhaustedSolid = true
+        case .dotted: exhaustedDotted = true
+        case .thick: exhaustedThick = true
+        }
         return nil
+    }
+
+    private static func isArrowEndpointBoundary(in chars: [Character], after index: Int) -> Bool {
+        let next = index + 1
+        return next >= chars.count || chars[next].isWhitespace || chars[next] == "|"
     }
 
     private static func matchSolidClosingArrow(in chars: [Character], at pos: Int) -> (length: Int, hasArrowhead: Bool)? {
@@ -488,8 +517,13 @@ enum MermaidGraphParser {
         while end < count && chars[end] == "-" {
             end += 1
         }
-        if end < count && (chars[end] == ">" || chars[end] == "o" || chars[end] == "x") {
-            return (end - pos + 1, true)
+        if end < count {
+            if chars[end] == ">" {
+                return (end - pos + 1, true)
+            }
+            if (chars[end] == "o" || chars[end] == "x") && isArrowEndpointBoundary(in: chars, after: end) {
+                return (end - pos + 1, true)
+            }
         }
         if end - pos >= 3 {
             return (end - pos, false)
@@ -500,8 +534,13 @@ enum MermaidGraphParser {
     private static func matchDottedClosingArrow(in chars: [Character], at pos: Int) -> (length: Int, hasArrowhead: Bool)? {
         let count = chars.count
         guard pos + 2 <= count, chars[pos] == ".", chars[pos + 1] == "-" else { return nil }
-        if pos + 3 <= count && (chars[pos + 2] == ">" || chars[pos + 2] == "o" || chars[pos + 2] == "x") {
-            return (3, true)
+        if pos + 3 <= count {
+            if chars[pos + 2] == ">" {
+                return (3, true)
+            }
+            if (chars[pos + 2] == "o" || chars[pos + 2] == "x") && isArrowEndpointBoundary(in: chars, after: pos + 2) {
+                return (3, true)
+            }
         }
         if pos + 2 == count || chars[pos + 2].isWhitespace {
             return (2, false)
@@ -542,8 +581,13 @@ enum MermaidGraphParser {
             }
             if end < count && chars[end] == "-" {
                 end += 1
-                if end < count && (chars[end] == ">" || chars[end] == "o" || chars[end] == "x") {
-                    return MatchedDirectArrow(length: end - pos + 1, isDashed: true, isThick: false, hasArrowhead: true)
+                if end < count {
+                    if chars[end] == ">" {
+                        return MatchedDirectArrow(length: end - pos + 1, isDashed: true, isThick: false, hasArrowhead: true)
+                    }
+                    if (chars[end] == "o" || chars[end] == "x") && isArrowEndpointBoundary(in: chars, after: end) {
+                        return MatchedDirectArrow(length: end - pos + 1, isDashed: true, isThick: false, hasArrowhead: true)
+                    }
                 }
                 return MatchedDirectArrow(length: end - pos, isDashed: true, isThick: false, hasArrowhead: false)
             }
@@ -577,8 +621,13 @@ enum MermaidGraphParser {
             while end < count && chars[end] == "-" {
                 end += 1
             }
-            if end < count && (chars[end] == ">" || chars[end] == "o" || chars[end] == "x") {
-                return MatchedDirectArrow(length: end - pos + 1, isDashed: false, isThick: false, hasArrowhead: true)
+            if end < count {
+                if chars[end] == ">" {
+                    return MatchedDirectArrow(length: end - pos + 1, isDashed: false, isThick: false, hasArrowhead: true)
+                }
+                if (chars[end] == "o" || chars[end] == "x") && isArrowEndpointBoundary(in: chars, after: end) {
+                    return MatchedDirectArrow(length: end - pos + 1, isDashed: false, isThick: false, hasArrowhead: true)
+                }
             }
             if end - pos >= 3 {
                 return MatchedDirectArrow(length: end - pos, isDashed: false, isThick: false, hasArrowhead: false)
@@ -612,9 +661,7 @@ enum MermaidGraphParser {
             let suffix = String(trimmed[openIndex...])
             if !id.isEmpty {
                 for delimiter in shapeDelimiters {
-                    if suffix.hasPrefix(delimiter.open),
-                       suffix.hasSuffix(delimiter.close),
-                       suffix.count >= delimiter.open.count + delimiter.close.count {
+                    if matchesOuterDelimiter(suffix, open: delimiter.open, close: delimiter.close) {
                         let innerStart = suffix.index(suffix.startIndex, offsetBy: delimiter.open.count)
                         let innerEnd = suffix.index(suffix.endIndex, offsetBy: -delimiter.close.count)
                         let rawLabel = String(suffix[innerStart..<innerEnd])
@@ -635,6 +682,52 @@ enum MermaidGraphParser {
             node: MermaidNode(id: cleanID, label: cleanID, shape: .rectangle),
             isExplicitDeclaration: false
         )
+    }
+
+    /// Verifies `suffix` starts with `open`, ends with `close`, and the opening bracket wrapper
+    /// stays open until the final `close` (preventing false matches like `A(a) + (b)`).
+    private static func matchesOuterDelimiter(_ suffix: String, open: String, close: String) -> Bool {
+        guard suffix.hasPrefix(open),
+              suffix.hasSuffix(close),
+              suffix.count >= open.count + close.count
+        else { return false }
+
+        let chars = Array(suffix)
+        let closeStart = chars.count - close.count
+        var depth = 0
+        var quote: Character?
+        var idx = 0
+
+        while idx < chars.count {
+            let ch = chars[idx]
+            if let activeQuote = quote {
+                if ch == "\\" && idx + 1 < chars.count {
+                    idx += 2
+                    continue
+                }
+                if ch == activeQuote { quote = nil }
+                idx += 1
+                continue
+            }
+            if ch == "\"" || ch == "'" {
+                quote = ch
+                idx += 1
+                continue
+            }
+            if ch == "[" || ch == "(" || ch == "{" {
+                depth += 1
+            } else if ch == "]" || ch == ")" || ch == "}" {
+                depth -= 1
+                if depth == 0 && idx < chars.count - 1 {
+                    return false
+                }
+                if depth < open.count && idx < closeStart {
+                    return false
+                }
+            }
+            idx += 1
+        }
+        return quote == nil && depth == 0
     }
 
     private static func stripTrailingClassAnnotation(_ token: String) -> String {

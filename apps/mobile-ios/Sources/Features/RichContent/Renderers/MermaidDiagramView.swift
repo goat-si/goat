@@ -178,7 +178,7 @@ public struct MermaidDiagramView: View {
                             ),
                             palette: palette,
                             colorScheme: colorScheme,
-                            width: min(max(layout.width, 480), 1_200)
+                            width: Self.exportWidth(for: CGSize(width: layout.width, height: layout.height))
                         )
                     } label: {
                         MermaidGraphCanvasView(
@@ -220,7 +220,7 @@ public struct MermaidDiagramView: View {
                             ),
                             palette: palette,
                             colorScheme: colorScheme,
-                            width: min(max(layout.width, 480), 1_200)
+                            width: Self.exportWidth(for: CGSize(width: layout.width, height: layout.height))
                         )
                     } label: {
                         MermaidSequenceCanvasView(
@@ -369,6 +369,17 @@ public struct MermaidDiagramView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .padding(12)
+    }
+
+    /// Bounds the longest exported PNG side to `<= 3072 px` (`<= 1024 pt` at 3x), matching RN/Android
+    /// so tall vertical `TD` or wide `LR` diagrams never exceed Metal's texture limits.
+    nonisolated static func exportWidth(for layoutSize: CGSize) -> CGFloat {
+        let safeW = max(layoutSize.width, 1)
+        let safeH = max(layoutSize.height, 1)
+        let longest = max(safeW, safeH)
+        let targetLongest = min(max(longest, 320), 1_024)
+        let scale = targetLongest / longest
+        return max(48, floor(safeW * scale))
     }
 
     private func themedSVG(_ rawSVG: String) -> String {

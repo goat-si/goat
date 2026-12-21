@@ -212,15 +212,55 @@ final class Build15MermaidGraphRendererTests: XCTestCase {
     }
 
     func testRightLeftAndBottomTopReverseFlowAxes() throws {
-        let rl = MermaidGraphLayoutEngine.layoutGraph(MermaidParser.parse("flowchart RL\nA --> B --> C"))
+        let rl = MermaidGraphLayoutEngine.layoutGraph(MermaidParser.parse("flowchart RL\nA --> B --> C\nC --> A"))
         let rlByID = Dictionary(uniqueKeysWithValues: rl.nodes.map { ($0.id, $0) })
         XCTAssertGreaterThan(try XCTUnwrap(rlByID["A"]).rect.midX, try XCTUnwrap(rlByID["B"]).rect.midX)
         XCTAssertGreaterThan(try XCTUnwrap(rlByID["B"]).rect.midX, try XCTUnwrap(rlByID["C"]).rect.midX)
+        XCTAssertEqual(rl.edges.first { $0.edge.fromID == "A" && $0.edge.toID == "B" }?.isBackward, false)
+        XCTAssertEqual(rl.edges.first { $0.edge.fromID == "B" && $0.edge.toID == "C" }?.isBackward, false)
+        XCTAssertEqual(rl.edges.first { $0.edge.fromID == "C" && $0.edge.toID == "A" }?.isBackward, true)
 
-        let bt = MermaidGraphLayoutEngine.layoutGraph(MermaidParser.parse("graph BT\nA --> B --> C"))
+        let bt = MermaidGraphLayoutEngine.layoutGraph(MermaidParser.parse("graph BT\nA --> B --> C\nC --> A"))
         let btByID = Dictionary(uniqueKeysWithValues: bt.nodes.map { ($0.id, $0) })
         XCTAssertGreaterThan(try XCTUnwrap(btByID["A"]).rect.midY, try XCTUnwrap(btByID["B"]).rect.midY)
         XCTAssertGreaterThan(try XCTUnwrap(btByID["B"]).rect.midY, try XCTUnwrap(btByID["C"]).rect.midY)
+        XCTAssertEqual(bt.edges.first { $0.edge.fromID == "A" && $0.edge.toID == "B" }?.isBackward, false)
+        XCTAssertEqual(bt.edges.first { $0.edge.fromID == "B" && $0.edge.toID == "C" }?.isBackward, false)
+        XCTAssertEqual(bt.edges.first { $0.edge.fromID == "C" && $0.edge.toID == "A" }?.isBackward, true)
+    }
+
+    func testUnclosedInlineArrowTokensScanInLinearTimeWithoutQuadraticFreeze() {
+        let crafted = "flowchart LR\nA" + String(repeating: " -- ", count: 50_000)
+        let start = CFAbsoluteTimeGetCurrent()
+        let diagram = MermaidParser.parse(crafted)
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertLessThan(elapsed, 2.0, "Unclosed inline arrow scan must stay O(N), took \(elapsed)s")
+        XCTAssertTrue(diagram.edges.isEmpty)
+    }
+
+    func testSequenceBudgetCapsHugeDiagramsAndExportBoundsLongestSide() {
+        let manyMessages = (0..<300).map { "A->>B: msg \($0)" }.joined(separator: "\n")
+        let seq = MermaidParser.parse("sequenceDiagram\n" + manyMessages)
+        XCTAssertTrue(seq.isFallback)
+        XCTAssertTrue(seq.sequenceMessages.isEmpty)
+
+        // Tall narrow TD diagram (240 x 3600) must export with longest side <= 1024 pt (<= 3072 px at 3x).
+        let exportW = MermaidDiagramView.exportWidth(for: CGSize(width: 240, height: 3_600))
+        let scaledH = exportW * (3_600 / 240)
+        XCTAssertLessThanOrEqual(max(exportW, scaledH), 1_024)
+    }
+
+    func testOuterDelimiterValidationAndArrowEndpointBoundary() {
+        // `--order` must not be split as `--o` arrow followed by `rder`.
+        let diagram = MermaidParser.parse("""
+        flowchart LR
+          A["foo (bar)"] --> B["baz"]
+          A --o B
+          B --x C
+        """)
+        XCTAssertFalse(diagram.isFallback)
+        XCTAssertEqual(diagram.nodes.first { $0.id == "A" }?.label, "foo (bar)")
+        XCTAssertEqual(diagram.edges.count, 3)
     }
 
     func testCyclicGraphAndSelfLoopTerminateCleanlyWithFiniteGeometry() {

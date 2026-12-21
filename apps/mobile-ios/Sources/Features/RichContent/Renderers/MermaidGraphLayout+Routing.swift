@@ -329,7 +329,11 @@ extension MermaidGraphLayoutEngine {
 
             let fromLayer = visualLayerByID[edge.fromID] ?? 0
             let toLayer = visualLayerByID[edge.toID] ?? 0
-            let isBackward = edge.fromID != edge.toID && toLayer <= fromLayer
+            let sameLayer = (fromLayer == toLayer) && (edge.fromID != edge.toID)
+            let reversedAxis = (direction == .rightLeft || direction == .bottomTop)
+            let isBackward = (edge.fromID != edge.toID)
+                && !sameLayer
+                && (reversedAxis ? (toLayer > fromLayer) : (toLayer < fromLayer))
             let archIndex = isBackward ? backEdgeIndex : 0
             if isBackward { backEdgeIndex += 1 }
 
@@ -339,7 +343,7 @@ extension MermaidGraphLayoutEngine {
                 to: toPlaced.rect,
                 direction: direction,
                 isBackward: isBackward,
-                sameLayer: fromLayer == toLayer && edge.fromID != edge.toID,
+                sameLayer: sameLayer,
                 parallelOffset: parallelOffset,
                 backArchIndex: archIndex,
                 nodeBounds: nodeBounds

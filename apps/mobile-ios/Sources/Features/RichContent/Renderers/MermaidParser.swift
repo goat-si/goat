@@ -8,6 +8,8 @@ public enum MermaidParser {
     // Keep the long sequence-message case supported. Check bytes before making
     // trimmed copies, line arrays or Character buffers, even for comment lines.
     private static let maxSourceBytes = 640 * 1024
+    static let maxSequenceParticipants = 64
+    static let maxSequenceMessages = 256
 
     public static func parse(_ rawSource: String) -> ParsedMermaidDiagram {
         guard rawSource.utf8.count <= maxSourceBytes else {
@@ -172,13 +174,18 @@ public enum MermaidParser {
 
     private static func parseSequence(lines: [String]) -> ([String], [MermaidSequenceMessage], Bool) {
         var participants: [String] = []
+        var participantSet: Set<String> = []
         var messages: [MermaidSequenceMessage] = []
         var hasUnsupportedBlock = false
 
-        func addParticipant(_ name: String) {
+        func addParticipant(_ name: String) -> Bool {
             let trimmed = name.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, !participants.contains(trimmed) else { return }
+            guard !trimmed.isEmpty else { return true }
+            if participantSet.contains(trimmed) { return true }
+            guard participants.count < maxSequenceParticipants else { return false }
+            participantSet.insert(trimmed)
             participants.append(trimmed)
+            return true
         }
 
         for line in lines {
@@ -190,19 +197,25 @@ public enum MermaidParser {
             if lower.hasPrefix("participant ") || lower.hasPrefix("actor ") {
                 let rest = line.split(maxSplits: 1, whereSeparator: \.isWhitespace).dropFirst().first.map(String.init) ?? ""
                 let aliasParts = rest.components(separatedBy: " as ")
-                addParticipant(aliasParts.first ?? rest)
+                if !addParticipant(aliasParts.first ?? rest) {
+                    return ([], [], true)
+                }
                 continue
             }
             // ^([^:\-\s]+)\s*(-->>|->>|-->|->)\s*([^:\-\s]+)\s*:\s*(.+)$ as a scan: the regex ran out of ICU's
             // backtracking stack on a long line and dropped the message.
             var counter = MarkdownScanCounter()
             if let match = RichLineScanners.sequenceMessage(in: line, counter: &counter) {
+                guard messages.count < maxSequenceMessages else {
+                    return ([], [], true)
+                }
                 let sender = match.sender.trimmingCharacters(in: .whitespaces)
                 let op = match.arrow
                 let receiver = match.receiver.trimmingCharacters(in: .whitespaces)
                 let label = match.label.trimmingCharacters(in: .whitespaces)
-                addParticipant(sender)
-                addParticipant(receiver)
+                guard addParticipant(sender), addParticipant(receiver) else {
+                    return ([], [], true)
+                }
                 messages.append(
                     MermaidSequenceMessage(
                         id: "seq-\(messages.count)",
