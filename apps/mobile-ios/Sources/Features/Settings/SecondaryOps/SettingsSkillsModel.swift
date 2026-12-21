@@ -35,8 +35,11 @@ public final class LiveSettingsSkillsService: SettingsSkillsServing {
     }
 
     public func rescanSkills(environmentID: String, includeBuiltIn: Bool) async throws -> GlobalSkillsInventorySnapshot {
-        guard let sec = client as? any GoatSecondarySettingsClientProtocol else {
+        if client is PreviewGoatCoreClient {
             return GlobalSkillsInventorySnapshot(globalSkillsDir: "", skills: [])
+        }
+        guard let sec = client as? any GoatSecondarySettingsClientProtocol else {
+            throw GoatCoreError.rpcFailure(message: "Skills rescan is unavailable on this client.")
         }
         let inv = try await sec.rescanGlobalSkills(
             environmentID: environmentID,
@@ -69,8 +72,9 @@ public final class LiveSettingsSkillsService: SettingsSkillsServing {
 @MainActor
 public final class SettingsSkillsModel {
     public let environmentID: String
-    public let environmentLabel: String
+    public private(set) var environmentLabel: String
     private let service: any SettingsSkillsServing
+    private var rescanGeneration: UInt64 = 0
 
     public private(set) var globalSkillsDir: String = ""
     public private(set) var allSkills: [GlobalSkillRecord] = []
@@ -128,20 +132,30 @@ public final class SettingsSkillsModel {
         }
     }
 
+    public func updateEnvironmentLabel(_ label: String) {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        environmentLabel = trimmed
+    }
+
     public func rescan() async {
         guard !environmentID.isEmpty else { return }
+        rescanGeneration &+= 1
+        let generation = rescanGeneration
         isLoading = true
         errorMessage = nil
-        defer {
-            isLoading = false
-            hasLoadedOnce = true
-        }
         do {
             let snapshot = try await service.rescanSkills(environmentID: environmentID, includeBuiltIn: true)
+            guard generation == rescanGeneration else { return }
             globalSkillsDir = snapshot.globalSkillsDir
             allSkills = snapshot.skills
         } catch {
+            guard generation == rescanGeneration else { return }
             errorMessage = Self.readableError(error, fallback: "Could not load skills from \(environmentLabel).")
+        }
+        if generation == rescanGeneration {
+            isLoading = false
+            hasLoadedOnce = true
         }
     }
 

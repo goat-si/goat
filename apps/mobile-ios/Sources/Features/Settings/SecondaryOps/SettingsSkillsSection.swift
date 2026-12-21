@@ -174,6 +174,8 @@ public struct SettingsSkillsSection: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(skill.displayName ?? skill.name), \(isBuiltIn ? "Built-in" : "Global"), \(skill.enabled ? "Enabled" : "Disabled")")
     }
 }
 

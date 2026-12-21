@@ -223,18 +223,27 @@ public enum ServerBuiltInSkillName: String, CaseIterable, Sendable, Hashable, Id
 }
 
 /// Read-only display state for Strict Input Guards (PR #6859 / #6753).
+/// `.unavailable` prevents lying `"Off"` when the connected host has not delivered `cuaStrictInputGuards`.
 public enum ServerControlsStrictGuardsDisplay: Equatable, Sendable {
     case on
     case off
     case mixed
+    case unavailable
 
     public var label: String {
         switch self {
         case .on: "On"
         case .off: "Off"
         case .mixed: "Mixed"
+        case .unavailable: "Managed on host desktop"
         }
     }
+}
+
+/// Wire contract selector so GOAT 2 hosts only receive canonical `ClientFrame::UpdateSettings` fields.
+public enum ServerControlsWireContract: Equatable, Sendable {
+    case goat2
+    case legacyV1
 }
 
 public struct ServerControlsCapabilities: Equatable, Sendable {
@@ -274,6 +283,20 @@ public struct ServerControlsCapabilities: Equatable, Sendable {
     }
 
     public static let allEnabled = ServerControlsCapabilities()
+
+    /// Honest default capability set for a paired GOAT 2 host (`crates/goat2-contracts/src/subscribe/client_frame_host_settings.rs`).
+    public static let goat2Host = ServerControlsCapabilities(
+        projectSettingsOverrides: false,
+        threadRestartContinuation: false,
+        offeredSourceControlProviders: false,
+        codexTurnSurvival: false,
+        codexAppServerIsolation: false,
+        keepAwakeWhileAgentsWork: true,
+        automaticServerUpdates: true,
+        blockedBrowserHosts: true,
+        telemetryConsent: false,
+        builtInSkills: [.goatDiscipline, .goatDocs]
+    )
 }
 
 /// Complete host settings state rendered by the 4 Server Controls pages.
@@ -301,8 +324,9 @@ public struct ServerControlsSettings: Equatable, Sendable {
     public var enableAgentBrowserAccess: Bool
     public var blockedBrowserHosts: [String]
     public var enableCua: Bool
-    /// Strictly read-only on mobile (PR #6859 / #6753). Never included in `ServerControlsPatch`.
-    public var cuaStrictInputGuards: Bool
+    /// Strictly read-only on mobile (PR #6859 / #6753). `nil` when the host has not reported it
+    /// (prevents fabricating `"Off"`). Never included in `ServerControlsPatch`.
+    public var cuaStrictInputGuards: Bool?
     public var cuaAllowedApps: [String]
     public var agentToolListing: ServerAgentToolListing
     public var standingInstructions: String
@@ -335,7 +359,7 @@ public struct ServerControlsSettings: Equatable, Sendable {
         enableAgentBrowserAccess: Bool = true,
         blockedBrowserHosts: [String] = [],
         enableCua: Bool = true,
-        cuaStrictInputGuards: Bool = false,
+        cuaStrictInputGuards: Bool? = nil,
         cuaAllowedApps: [String] = [],
         agentToolListing: ServerAgentToolListing = .core,
         standingInstructions: String = "",
@@ -447,7 +471,7 @@ public struct ServerControlsPatch: Equatable, Sendable {
     public init() {}
 
     public var isEmpty: Bool {
-        ServerControlsWireCodec.encodePatch(self).isEmpty
+        ServerControlsWireCodec.encodePatch(self, wireContract: .legacyV1).isEmpty
     }
 
     public mutating func merge(_ other: ServerControlsPatch) {
@@ -560,8 +584,27 @@ public enum ServerControlsBlockedHostValidator {
 
 /// Pure wire encoder/decoder for `update_settings` and host settings snapshots.
 public enum ServerControlsWireCodec {
-    public static func encodePatch(_ patch: ServerControlsPatch) -> [String: Any] {
+    /// Encodes a partial patch. Under `.goat2` (default), emits ONLY fields present on Rust
+    /// `ClientFrame::UpdateSettings` (`crates/goat2-contracts/src/subscribe/client_frame_host_settings.rs`)
+    /// so unknown GOAT 1 keys are never sent to a GOAT 2 host. Never emits `cuaStrictInputGuards`.
+    public static func encodePatch(
+        _ patch: ServerControlsPatch,
+        wireContract: ServerControlsWireContract = .goat2
+    ) -> [String: Any] {
         var dict: [String: Any] = [:]
+        // Canonical GOAT 2 ClientFrame::UpdateSettings fields
+        if let v = patch.newWorktreesStartFromOrigin { dict["newWorktreesStartFromOrigin"] = v }
+        if let v = patch.disabledBuiltInSkills { dict["disabledBuiltInSkills"] = v }
+        if let v = patch.finalConfirm { dict["finalConfirm"] = v }
+        if let v = patch.enableAgentBrowserAccess { dict["enableAgentBrowserAccess"] = v }
+        if let v = patch.blockedBrowserHosts { dict["blockedBrowserHosts"] = v }
+        if let v = patch.enableCua { dict["computerUseEnabled"] = v }
+        if let v = patch.agentToolListing { dict["agentToolListing"] = v.rawValue }
+        if let v = patch.keepAwakeWhileAgentsWork { dict["keepAwakeWhileAgentsWork"] = v }
+        if let v = patch.automaticServerUpdates { dict["automaticServerUpdates"] = v }
+
+        guard wireContract == .legacyV1 else { return dict }
+        // Legacy GOAT 1 fields (never sent on GOAT 2 Pen wire)
         if let opt = patch.defaultThreadEnvMode { dict["defaultThreadEnvMode"] = opt?.rawValue ?? NSNull() }
         if let opt = patch.worktreeSubmodules { dict["worktreeSubmodules"] = opt?.rawValue ?? NSNull() }
         if let v = patch.defaultRuntimeMode { dict["defaultRuntimeMode"] = v.rawValue }
@@ -574,20 +617,11 @@ public enum ServerControlsWireCodec {
         if let v = patch.offeredSourceControlProviders { dict["offeredSourceControlProviders"] = v }
         if let v = patch.defaultAutoPull { dict["defaultAutoPull"] = v }
         if let v = patch.ghqCloneLayout { dict["ghqCloneLayout"] = v }
-        if let v = patch.newWorktreesStartFromOrigin { dict["newWorktreesStartFromOrigin"] = v }
         if let v = patch.agentWorkspaceAccess { dict["agentWorkspaceAccess"] = v.rawValue }
         if let v = patch.agentTerminalAccess { dict["agentTerminalAccess"] = v.rawValue }
-        if let v = patch.disabledBuiltInSkills { dict["disabledBuiltInSkills"] = v }
-        if let v = patch.finalConfirm { dict["finalConfirm"] = v }
         if let v = patch.responseStreamingMode { dict["responseStreamingMode"] = v.rawValue }
-        if let v = patch.enableAgentBrowserAccess { dict["enableAgentBrowserAccess"] = v }
-        if let v = patch.blockedBrowserHosts { dict["blockedBrowserHosts"] = v }
-        if let v = patch.enableCua { dict["computerUseEnabled"] = v }
-        if let v = patch.agentToolListing { dict["agentToolListing"] = v.rawValue }
         if let v = patch.standingInstructions { dict["standingInstructions"] = v }
-        if let v = patch.keepAwakeWhileAgentsWork { dict["keepAwakeWhileAgentsWork"] = v }
         if let v = patch.enableProviderUpdateChecks { dict["enableProviderUpdateChecks"] = v }
-        if let v = patch.automaticServerUpdates { dict["automaticServerUpdates"] = v }
         if let v = patch.continueThreadsAfterServerUpdate { dict["continueThreadsAfterServerUpdate"] = v }
         if let v = patch.telemetryConsent { dict["telemetryConsent"] = v.rawValue }
         return dict

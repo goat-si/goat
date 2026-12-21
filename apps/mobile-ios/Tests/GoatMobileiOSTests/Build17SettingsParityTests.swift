@@ -289,7 +289,7 @@ private func makeServerEnv(
     id: String = "studio",
     label: String = "Mac Studio",
     canWrite: Bool = true,
-    cuaStrictInputGuards: Bool = false,
+    cuaStrictInputGuards: Bool? = false,
     enableCua: Bool = true,
     cuaAllowedApps: [String] = [],
     disabledBuiltInSkills: [String] = [],
@@ -584,12 +584,73 @@ struct Build17ServerControlsTests {
         #expect(mixedModel.strictInputGuardsValueLabel == "Mixed")
         #expect(mixedService.updateCalls.isEmpty)
 
-        // Wire patch encoder never emits cuaStrictInputGuards
+        // Wire patch encoder under .goat2 emits ONLY canonical ClientFrame::UpdateSettings fields
+        // and never emits cuaStrictInputGuards or unknown legacy GOAT 1 keys.
         var patch = ServerControlsPatch()
         patch.enableCua = false
-        let wire = ServerControlsWireCodec.encodePatch(patch)
-        #expect(wire["cuaStrictInputGuards"] == nil)
-        #expect(wire["computerUseEnabled"] as? Bool == false)
+        patch.branchNamingMode = .staticPrefix
+        let goat2Wire = ServerControlsWireCodec.encodePatch(patch, wireContract: .goat2)
+        #expect(goat2Wire["cuaStrictInputGuards"] == nil)
+        #expect(goat2Wire["computerUseEnabled"] as? Bool == false)
+        #expect(goat2Wire["branchNamingMode"] == nil)
+
+        // When host has not reported cuaStrictInputGuards (nil), display stays .unavailable
+        // instead of fabricating "Off".
+        let unhydratedEnv = makeServerEnv(id: "new", label: "Fresh Host", cuaStrictInputGuards: nil)
+        let unhydratedModel = SettingsServerControlsModel(
+            page: .agentBehavior,
+            environmentIDs: ["new"],
+            service: FakeServerControlsService(states: [unhydratedEnv])
+        )
+        await unhydratedModel.load()
+        #expect(unhydratedModel.strictInputGuardsDisplay == .unavailable)
+        #expect(unhydratedModel.strictInputGuardsValueLabel == "Managed on host desktop")
+    }
+
+    @Test func doubleOptionalMixedStateDetectsInheritVsExplicitValueAndNonPreviewFailsClosed() async {
+        // Double-optional regression: [nil (Inherit), .worktree] MUST report mixed, not Inherit.
+        var inheritEnv = makeServerEnv(id: "a", label: "Host A")
+        inheritEnv.settings.defaultThreadEnvMode = nil
+        inheritEnv.settings.worktreeSubmodules = nil
+        var explicitEnv = makeServerEnv(id: "b", label: "Host B")
+        explicitEnv.settings.defaultThreadEnvMode = .worktree
+        explicitEnv.settings.worktreeSubmodules = .topLevel
+
+        let model = SettingsServerControlsModel(
+            page: .newThreads,
+            environmentIDs: ["a", "b"],
+            service: FakeServerControlsService(states: [inheritEnv, explicitEnv])
+        )
+        await model.load()
+        #expect(model.isThreadEnvModeMixed == true)
+        #expect(model.uniformThreadEnvMode == nil)
+        #expect(model.isWorktreeSubmodulesMixed == true)
+        #expect(model.uniformWorktreeSubmodules == nil)
+
+        // Non-preview unconfigured client must fail closed (never fake success).
+        let unconfigured = UnconfiguredGoatCoreClient()
+        let liveSvc = LiveSettingsServerControlsService(
+            client: unconfigured,
+            machines: { [SettingsMachineRecord(id: "m1", label: "Studio", status: .online)] }
+        )
+        await #expect(throws: (any Error).self) {
+            _ = try await liveSvc.loadEnvironments(environmentIDs: ["m1"])
+        }
+        var patch = ServerControlsPatch()
+        patch.enableCua = false
+        await #expect(throws: (any Error).self) {
+            _ = try await liveSvc.updateSettings(environmentID: "m1", patch: patch)
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await liveSvc.removeComputerUseAllowedApp(environmentID: "m1", app: "Safari")
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await liveSvc.resumeComputerUse(environmentID: "m1")
+        }
+        let skillsSvc = LiveSettingsSkillsService(client: unconfigured)
+        await #expect(throws: (any Error).self) {
+            _ = try await skillsSvc.rescanSkills(environmentID: "m1", includeBuiltIn: true)
+        }
     }
 
     @Test func computerUseToggleAllowedAppsErrorRetryResumeAndBlockedHostsMatchRN() async {

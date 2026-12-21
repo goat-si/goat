@@ -26,6 +26,7 @@ public final class SettingsLiveVoiceByokModel {
     public private(set) var editingModelProvider: LiveVoiceByokProvider?
     public var draftModelID: String = ""
 
+    private var envGeneration: UInt64 = 0
     private var loadGeneration: UInt64 = 0
 
     public let sectionTitle = "Live Voice (BYOK)"
@@ -54,13 +55,13 @@ public final class SettingsLiveVoiceByokModel {
     }
 
     public func isHearingOptionDisabled(_ option: LiveVoiceHearingProvider) -> Bool {
-        if isBusy { return true }
+        if isBusy || config == nil { return true }
         guard let byok = option.byokProvider else { return false }
         return !isReady(byok)
     }
 
     public func isSpeakingOptionDisabled(_ option: LiveVoiceSpeakingProvider) -> Bool {
-        if isBusy { return true }
+        if isBusy || config == nil { return true }
         guard let byok = option.byokProvider else { return false }
         return !isReady(byok)
     }
@@ -89,6 +90,7 @@ public final class SettingsLiveVoiceByokModel {
     public func selectEnvironment(_ environmentID: String) async {
         guard selectedEnvironmentID != environmentID,
               environments.contains(where: { $0.id == environmentID }) else { return }
+        envGeneration &+= 1
         clearSensitiveDrafts()
         editingModelProvider = nil
         draftModelID = ""
@@ -97,6 +99,7 @@ public final class SettingsLiveVoiceByokModel {
         extraVoices = [:]
         providerErrors = [:]
         errorMessage = nil
+        isBusy = false
         await refresh()
     }
 
@@ -107,17 +110,20 @@ public final class SettingsLiveVoiceByokModel {
         }
         loadGeneration &+= 1
         let generation = loadGeneration
+        let envGen = envGeneration
         isLoading = true
         errorMessage = nil
         do {
             let fetched = try await service.fetchProviders(environmentID: envID)
-            guard generation == loadGeneration, selectedEnvironmentID == envID else { return }
+            guard generation == loadGeneration, envGen == envGeneration, selectedEnvironmentID == envID else { return }
             config = fetched
         } catch {
-            guard generation == loadGeneration, selectedEnvironmentID == envID else { return }
+            guard generation == loadGeneration, envGen == envGeneration, selectedEnvironmentID == envID else { return }
             errorMessage = Self.readableError(error, fallback: "Could not load Live Voice providers.")
         }
-        isLoading = false
+        if generation == loadGeneration && envGen == envGeneration {
+            isLoading = false
+        }
     }
 
     public func beginEditingKey(for provider: LiveVoiceByokProvider) {
@@ -146,39 +152,41 @@ public final class SettingsLiveVoiceByokModel {
             return
         }
         guard let envID = selectedEnvironmentID else { return }
+        let envGen = envGeneration
         providerErrors.removeValue(forKey: provider)
         isBusy = true
         errorMessage = nil
         draftKey = ""
-        defer { isBusy = false }
+        defer { if envGen == envGeneration { isBusy = false } }
         do {
             let updated = try await service.saveProviderKey(
                 environmentID: envID,
                 provider: provider,
                 apiKey: trimmed
             )
-            guard selectedEnvironmentID == envID else { return }
+            guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             config = updated
             editingProvider = nil
         } catch {
-            guard selectedEnvironmentID == envID else { return }
+            guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             providerErrors[provider] = Self.readableError(error, fallback: "Could not save API key.")
         }
     }
 
     public func removeKey(for provider: LiveVoiceByokProvider) async {
         guard let envID = selectedEnvironmentID else { return }
+        let envGen = envGeneration
         providerErrors.removeValue(forKey: provider)
         isBusy = true
         errorMessage = nil
-        defer { isBusy = false }
+        defer { if envGen == envGeneration { isBusy = false } }
         do {
             let updated = try await service.removeProviderKey(environmentID: envID, provider: provider)
-            guard selectedEnvironmentID == envID else { return }
+            guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             config = updated
             extraVoices.removeValue(forKey: provider)
         } catch {
-            guard selectedEnvironmentID == envID else { return }
+            guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             providerErrors[provider] = Self.readableError(error, fallback: "Could not remove API key.")
         }
     }
@@ -198,6 +206,7 @@ public final class SettingsLiveVoiceByokModel {
     }
 
     public func selectVoice(provider: LiveVoiceByokProvider, voiceID: String) async {
+        guard config != nil, !isBusy else { return }
         var next = settings
         next.voices[provider.rawValue] = voiceID
         await commitSettings(next)
@@ -227,6 +236,7 @@ public final class SettingsLiveVoiceByokModel {
     }
 
     public func updateModel(provider: LiveVoiceByokProvider, modelID: String) async {
+        guard config != nil, !isBusy else { return }
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard LiveVoiceByokWireCodec.isValidModelIdentifier(trimmed) else {
             providerErrors[provider] = "Model ID may contain only letters, digits, '.', '-', and '_'."
@@ -244,41 +254,40 @@ public final class SettingsLiveVoiceByokModel {
 
     public func refreshVoices(for provider: LiveVoiceByokProvider) async {
         guard let envID = selectedEnvironmentID else { return }
+        let envGen = envGeneration
         isBusy = true
         errorMessage = nil
-        defer { isBusy = false }
+        defer { if envGen == envGeneration { isBusy = false } }
         do {
             let fetched = try await service.fetchProviderVoices(environmentID: envID, provider: provider)
-            guard selectedEnvironmentID == envID else { return }
+            guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             if !fetched.isEmpty {
                 extraVoices[provider] = fetched
             }
         } catch {
-            guard selectedEnvironmentID == envID else { return }
+            guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             errorMessage = Self.readableError(error, fallback: "Could not load voices.")
         }
     }
 
     /// Optimistic update with automatic rollback on failure.
     private func commitSettings(_ next: LiveVoiceSettings) async {
-        guard let envID = selectedEnvironmentID else { return }
-        let previous = config
-        if let current = config {
-            config = LiveVoiceByokConfigSnapshot(
-                consumerOauthProxyingAllowed: current.consumerOauthProxyingAllowed,
-                providers: current.providers,
-                settings: next
-            )
-        }
+        guard let envID = selectedEnvironmentID, let previous = config else { return }
+        let envGen = envGeneration
+        config = LiveVoiceByokConfigSnapshot(
+            consumerOauthProxyingAllowed: previous.consumerOauthProxyingAllowed,
+            providers: previous.providers,
+            settings: next
+        )
         isBusy = true
         errorMessage = nil
-        defer { isBusy = false }
+        defer { if envGen == envGeneration { isBusy = false } }
         do {
             let confirmed = try await service.updateSettings(environmentID: envID, settings: next)
-            guard selectedEnvironmentID == envID else { return }
+            guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             config = confirmed
         } catch {
-            guard selectedEnvironmentID == envID else { return }
+            guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             config = previous
             errorMessage = Self.readableError(error, fallback: "Could not save Live Voice settings.")
         }

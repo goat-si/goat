@@ -198,6 +198,7 @@ extension SettingsPageDestinations {
                     environmentIDs: targetIDs,
                     service: LiveSettingsServerControlsService(client: context.client, machines: context.machines)
                 )
+                serverModel.projectSelected = context.scope.selection.selectedProjectKey != nil
                 let primaryEnvID = targetIDs.first ?? currentMachines.first(where: \.isOnline)?.id
                 let primaryLabel = currentMachines.first(where: { $0.id == primaryEnvID })?.label ?? "Computer"
                 let skillsModel: SettingsSkillsModel? = (page == .agentBehavior && primaryEnvID != nil)

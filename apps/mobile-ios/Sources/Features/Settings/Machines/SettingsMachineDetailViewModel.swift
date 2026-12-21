@@ -86,6 +86,9 @@ public final class SettingsMachineDetailViewModel {
             guard generation == loadGeneration, !Task.isCancelled else { return }
             records = machines
             loaded = true
+            if let label = machines.first(where: { $0.id == environmentID })?.label {
+                skillsModel?.updateEnvironmentLabel(label)
+            }
         } catch {
             guard generation == loadGeneration, !Task.isCancelled else { return }
             records = []

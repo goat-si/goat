@@ -194,10 +194,11 @@ public struct SettingsLiveVoiceByokSection: View {
             if isEditingKey {
                 VStack(alignment: .leading, spacing: 8) {
                     SecureField("Enter API key", text: $model.draftKey)
-                        .autocorrectionDisabled()
                         #if os(iOS)
+                        .textContentType(.password)
                         .textInputAutocapitalization(.never)
                         #endif
+                        .autocorrectionDisabled()
                         .accessibilityLabel("\(entry.label) API key")
                         .padding(.horizontal, 12)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)

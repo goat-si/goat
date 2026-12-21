@@ -84,16 +84,26 @@ public final class SettingsServerControlsModel {
         return targets.allSatisfy { $0.settings[keyPath: keyPath] == first } ? first : nil
     }
 
-    public var uniformThreadEnvMode: ServerThreadEnvMode? { uniform(\.defaultThreadEnvMode) ?? nil }
-    public var isThreadEnvModeMixed: Bool {
-        guard let first = targets.first?.settings.defaultThreadEnvMode else { return false }
-        return targets.contains { $0.settings.defaultThreadEnvMode != first }
+    public var uniformThreadEnvMode: ServerThreadEnvMode? {
+        guard !isThreadEnvModeMixed else { return nil }
+        return targets.first?.settings.defaultThreadEnvMode
     }
 
-    public var uniformWorktreeSubmodules: ServerWorktreeSubmodules? { uniform(\.worktreeSubmodules) ?? nil }
+    public var isThreadEnvModeMixed: Bool {
+        guard let firstTarget = targets.first else { return false }
+        let firstValue = firstTarget.settings.defaultThreadEnvMode
+        return targets.dropFirst().contains { $0.settings.defaultThreadEnvMode != firstValue }
+    }
+
+    public var uniformWorktreeSubmodules: ServerWorktreeSubmodules? {
+        guard !isWorktreeSubmodulesMixed else { return nil }
+        return targets.first?.settings.worktreeSubmodules
+    }
+
     public var isWorktreeSubmodulesMixed: Bool {
-        guard let first = targets.first?.settings.worktreeSubmodules else { return false }
-        return targets.contains { $0.settings.worktreeSubmodules != first }
+        guard let firstTarget = targets.first else { return false }
+        let firstValue = firstTarget.settings.worktreeSubmodules
+        return targets.dropFirst().contains { $0.settings.worktreeSubmodules != firstValue }
     }
 
     public var uniformRuntimeMode: ServerRuntimeMode? { uniform(\.defaultRuntimeMode) }
@@ -136,11 +146,13 @@ public final class SettingsServerControlsModel {
     public let strictInputGuardsDescription = "Off by default. Turn on to stop agents from pasting into apps and to check chat sends, clicks outside the window and table-cell edits first. Changed on the host desktop app."
 
     public var strictInputGuardsDisplay: ServerControlsStrictGuardsDisplay {
-        switch uniform(\.cuaStrictInputGuards) {
-        case .some(true): .on
-        case .some(false): .off
-        case .none: .mixed
-        }
+        let known = targets.compactMap(\.settings.cuaStrictInputGuards)
+        guard !known.isEmpty else { return .unavailable }
+        let hasUnknown = known.count < targets.count
+        let hasOn = known.contains(true)
+        let hasOff = known.contains(false)
+        if hasUnknown || (hasOn && hasOff) { return .mixed }
+        return hasOn ? .on : .off
     }
 
     public var strictInputGuardsValueLabel: String { strictInputGuardsDisplay.label }
@@ -272,10 +284,11 @@ public final class SettingsServerControlsModel {
     }
 
     public func setBuiltInSkill(_ skill: ServerBuiltInSkillName, enabled: Bool) async {
-        guard canWriteSettings else { return }
-        let previous = targets
+        guard canWriteSettings, !writeInFlight else { return }
+        writeInFlight = true
         isSaving = true
         errorMessage = nil
+        let previous = targets
         var failures: [String] = []
 
         for idx in targets.indices {
@@ -292,8 +305,13 @@ public final class SettingsServerControlsModel {
                 failures.append("\(targets[idx].label): \(Self.readableError(error, fallback: "The change was not saved."))")
             }
         }
+        writeInFlight = false
         isSaving = false
         if !failures.isEmpty { errorMessage = failures.joined(separator: "\n") }
+        if let nextQueued = queuedPatch {
+            queuedPatch = nil
+            await applyPatch(nextQueued)
+        }
     }
 
     public func setFinalConfirm(_ value: Bool) async {
