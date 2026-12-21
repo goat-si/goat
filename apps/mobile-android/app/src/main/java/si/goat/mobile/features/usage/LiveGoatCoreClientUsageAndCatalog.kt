@@ -83,14 +83,36 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                     instancesMap.getOrPut(slug) { LinkedHashSet() }.add(instanceId)
                     if (seenModels.add("$instanceId\u0000$slug")) {
                         val displayName = rawModel.optNonNullString("name").trim()
-                            .ifEmpty { rawModel.optNonNullString("displayName").trim() }.ifEmpty { slug }
+                            .ifEmpty { rawModel.optNonNullString("displayName").trim() }
+                            .ifEmpty { rawModel.optNonNullString("label").trim() }
+                            .ifEmpty { slug }
+                        val reasoningOpt = rawModel.optJSONArray("options")?.let { opts ->
+                            (0 until opts.length()).firstNotNullOfOrNull { idx ->
+                                opts.optJSONObject(idx)?.takeIf { o ->
+                                    o.optNonNullString("role") == "reasoning" || o.optNonNullString("id") == "reasoningEffort"
+                                }
+                            }
+                        }
+                        val optionEfforts = reasoningOpt?.optJSONArray("values")?.let { vals ->
+                            buildList(vals.length()) {
+                                for (v in 0 until vals.length()) {
+                                    val raw = if (vals.isNull(v)) "" else vals.optString(v, "").trim()
+                                    if (raw.isNotEmpty()) add(raw.replaceFirstChar { it.uppercaseChar() })
+                                }
+                            }
+                        }.orEmpty()
                         val supportsReasoning = rawModel.optJSONObject("capabilities")?.optBoolean("supportsReasoning", false)
                             ?: rawModel.optBoolean("supportsReasoningEffort", false)
+                        val efforts = when {
+                            optionEfforts.isNotEmpty() -> optionEfforts
+                            supportsReasoning -> listOf("Low", "Medium", "High")
+                            else -> emptyList()
+                        }
                         modelOptions.add(
                             ComposerModelOption(
                                 id = slug, label = displayName, provider = providerLabel,
                                 providerInstanceId = instanceId,
-                                efforts = if (supportsReasoning) listOf("Low", "Medium", "High") else emptyList(),
+                                efforts = efforts,
                                 modes = listOf("Code", "Plan", "Auto"),
                             ),
                         )

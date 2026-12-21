@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.RustShellKvStore
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.artifacts.ARTIFACT_CACHE_TTL_MS
 import si.goat.mobile.features.artifacts.ARTIFACT_LIST_MAX_PAGES
 import si.goat.mobile.features.artifacts.ARTIFACT_LIST_PAGE
@@ -151,7 +152,10 @@ internal class LiveGoatRichContentArtifacts(
             return HostCallResult.Failure(HostCallError(code = "invalid_request", message = "Artifact title and valid kind are required."))
         }
         val params = JSONObject().put("title", cleanTitle).put("kind", cleanKind).put("text", text).apply {
-            threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
+            threadId?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { HostScopedThreadId.parse(it).threadId.trim() }
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { put("threadId", it) }
             projectId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("projectId", it) }
         }
         return parseArtifactWriteResult(environmentId, directArtifactRpc(environmentId, "artifact_create", params))
@@ -178,7 +182,7 @@ internal class LiveGoatRichContentArtifacts(
         title: String?,
         kind: String?,
     ): HostCallResult<ArtifactWrite> {
-        val cleanThread = threadId.trim()
+        val cleanThread = HostScopedThreadId.parse(threadId.trim()).threadId.trim()
         val cleanPath = path.trim()
         val cleanKind = kind?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanThread.isEmpty() || cleanPath.isEmpty()) {
@@ -203,7 +207,7 @@ internal class LiveGoatRichContentArtifacts(
         overwrite: Boolean,
     ): HostCallResult<ArtifactSavedToWorkspace> {
         val cleanId = artifactId.trim()
-        val cleanThread = threadId.trim()
+        val cleanThread = HostScopedThreadId.parse(threadId.trim()).threadId.trim()
         val cleanPath = path.trim()
         if (cleanId.isEmpty() || version < 1 || cleanThread.isEmpty() || cleanPath.isEmpty()) {
             return HostCallResult.Failure(HostCallError(code = "invalid_request", message = "Artifact id, version, threadId, and path are required."))
@@ -228,16 +232,9 @@ internal class LiveGoatRichContentArtifacts(
         }
     }
 
-    /** Strictly 1-hop artifact RPC (`phone_policy.rs:94-142`): never injects `machine`. */
-    private suspend fun directArtifactRpc(environmentId: String, method: String, params: JSONObject): HostCallResult<JSONObject> {
-        val envId = environmentId.trim()
-        if (envId.isEmpty() || host.runtime.resolveAttachedSocket(envId) == null) {
-            return HostCallResult.Failure(
-                HostCallError(code = "not_available", message = "Artifacts write requires a direct connection to this computer."),
-            )
-        }
-        return host.directRpc(envId, method, params)
-    }
+    /** Routes artifact writes directly when attached, or via Hub transport + `machine` for relayed peers. */
+    private suspend fun directArtifactRpc(environmentId: String, method: String, params: JSONObject): HostCallResult<JSONObject> =
+        host.artifactRpc(environmentId, method, params)
 
     private fun parseDetailResult(res: HostCallResult<JSONObject>): HostCallResult<ArtifactDetail> = when (res) {
         is HostCallResult.Failure -> res
