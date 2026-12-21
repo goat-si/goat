@@ -911,18 +911,23 @@ export function filterSidebarV2VisibleThreads<
   scopedProjectKeys: ReadonlySet<string> | null,
   /** Archived owners kept so a child's request or the open subagent still has a row. */
   retainedArchivedKeys?: ReadonlySet<string>,
+  /** Per-thread scope admissions (e.g. local project-less threads matched by repository key). */
+  admittedThreadKeys?: ReadonlySet<string> | null,
 ): T[] {
   return threads.filter((thread) => {
     if (thread.deletedAt != null || isSidebarSubagentThread(thread) || isSideChatThread(thread))
       return false;
+    const key =
+      thread.id !== undefined
+        ? scopedThreadKey(
+            scopeThreadRef(thread.environmentId as SidebarThreadSummary["environmentId"], thread.id),
+          )
+        : undefined;
     if (thread.archivedAt !== null) {
-      if (retainedArchivedKeys === undefined || thread.id === undefined) return false;
-      const key = scopedThreadKey(
-        scopeThreadRef(thread.environmentId as SidebarThreadSummary["environmentId"], thread.id),
-      );
+      if (retainedArchivedKeys === undefined || key === undefined) return false;
       if (!retainedArchivedKeys.has(key)) return false;
     }
-    return isInSidebarProjectScope(thread, scopedProjectKeys);
+    return isInSidebarProjectScope(thread, scopedProjectKeys, admittedThreadKeys, key);
   });
 }
 
