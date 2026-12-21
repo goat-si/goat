@@ -232,7 +232,7 @@ internal class LiveBotRoster(
      * (`P1-16`; Rust `phone_roster.rs:135-146` denies `list_bots { machine }` for non-Hub peers).
      */
     private fun isActiveReadyPoolHub(machineId: String): Pair<String, PoolOwnerRecord>? {
-        val relay = runtime.frames.fleetState.findTransportForPoolHub(machineId, runtime::isConnected) ?: return null
+        val relay = runtime.frames.fleetState.findTransportForPoolHub(machineId, runtime::isDirectlyConnected) ?: return null
         val (transportEnv, status) = relay
         val owner = status.poolOwner ?: return null
         if (!owner.isReady || owner.nodeId != machineId) return null
@@ -335,7 +335,7 @@ internal class LiveBotRoster(
         if (!owner.isReady) return
         if (runtime.frames.isLocalEnvironmentNode(envId, owner.nodeId)) return
         val canonicalLocalHub = runtime.frames.localNodeIdToEnvironmentIdSnapshot()[owner.nodeId]
-        if (canonicalLocalHub != null && paired(canonicalLocalHub) && runtime.isConnected(canonicalLocalHub)) return
+        if (canonicalLocalHub != null && paired(canonicalLocalHub) && runtime.isDirectlyConnected(canonicalLocalHub)) return
         val label = workspace.value.hosts.find { it.id == owner.nodeId }?.name
             ?: runtime.frames.fleetState.allMachines().firstOrNull { it.nodeId == owner.nodeId }?.name
             ?: owner.nodeId
@@ -359,8 +359,9 @@ internal class LiveBotRoster(
         val hubSocket = hubEnv?.let { runtime.resolveAttachedSocket(it)?.socketId }
         val nowMs = runtime.clockMs()
         val lastMs = remoteBotsLastFetchMs[machineId]
+        val alreadyReadyOnSameSocket = machines.value[machineId]?.let { it.ready && it.socket == hubSocket } == true
         if (readyHub == null || hubEnv == null || hubSocket == null ||
-            (!force && lastMs != null && nowMs - lastMs < REMOTE_BOTS_COOLDOWN_MS)
+            (!force && alreadyReadyOnSameSocket && lastMs != null && nowMs - lastMs < REMOTE_BOTS_COOLDOWN_MS)
         ) {
             runtime.frames.botRoster.markRemoteHubSyncing(machineId, syncing = false)
             remoteBotsInFlight.remove(machineId)
@@ -409,7 +410,7 @@ internal class LiveBotRoster(
                                 val parsed = buildList(arr.length()) {
                                     for (i in 0 until arr.length()) {
                                         val row = arr.optJSONObject(i) ?: continue
-                                        if (row.string("archivedAt") != null) continue
+                                        if (!row.isNull("archivedAt")) continue
                                         val botId = row.string("botId") ?: continue
                                         runtime.frames.botRoster.parseProfile(row, botId)?.let(::add)
                                     }

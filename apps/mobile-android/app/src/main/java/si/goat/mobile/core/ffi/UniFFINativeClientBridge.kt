@@ -66,12 +66,10 @@ class UniFFINativeClientBridge private constructor(
     private val wakeCallbackExecutor: Executor = UniFFIPenSocketProxy.PerKeySerializingExecutor(callbackPool)
     private val socketCallbackExecutors = ConcurrentHashMap<String, UniFFIPenSocketProxy.PerKeySerializingExecutor>()
     private val attachmentEpochsBySocket = ConcurrentHashMap<Pair<String, String>, Long>()
-    private val latestAttachmentEpochByEnv = ConcurrentHashMap<String, Long>()
 
     internal fun recordAttachmentEpoch(environmentId: String, socketId: String, epoch: Long) {
         if (environmentId.isBlank() || socketId.isBlank() || epoch <= 0L) return
         attachmentEpochsBySocket.merge(environmentId to socketId, epoch, ::maxOf)
-        latestAttachmentEpochByEnv.merge(environmentId, epoch, ::maxOf)
     }
 
     override fun recordedAttachmentEpoch(environmentId: String, socketId: String): Long? {

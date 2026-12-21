@@ -136,19 +136,31 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     @Synchronized
     fun onHostStatus(envId: String, status: HostStatusRecord, localNodeIds: Set<String>) {
         if (envId.isBlank()) return
+        val previousOwner = poolOwnerByEnv[envId]
         localNodeIdsByEnv[envId] = localNodeIds + envId
         val owner = status.poolOwner
         if (owner == null) poolOwnerByEnv.remove(envId) else poolOwnerByEnv[envId] = owner
+        var workspaceDirty = false
+        if (previousOwner != null && previousOwner.nodeId != owner?.nodeId) {
+            val envSocket = machines.value[envId]?.socket
+            val prevHubMachine = machines.value[previousOwner.nodeId]
+            if (envSocket != null && prevHubMachine?.socket == envSocket) {
+                remoteHubSyncing.remove(previousOwner.nodeId)
+                machines.value = machines.value - previousOwner.nodeId
+                if (summariesByMachine.remove(previousOwner.nodeId) != null) workspaceDirty = true
+            }
+        }
         if (isPoolSecondary(envId)) {
-            if (summariesByMachine.remove(envId) != null) emitWorkspaceBots()
+            if (summariesByMachine.remove(envId) != null) workspaceDirty = true
         } else {
             val machine = machines.value[envId]
             val hasPublishable = machine != null && (machine.ready || (machine.profiles.isNotEmpty() && machine.error == null && !machine.resetAfterReady))
             if (hasPublishable) {
                 summariesByMachine[envId] = buildMachineSummaries(envId, machine!!)
-                emitWorkspaceBots()
+                workspaceDirty = true
             }
         }
+        if (workspaceDirty) emitWorkspaceBots()
         _syncVersion.value += 1L
     }
 
@@ -177,7 +189,10 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             if (isPoolSecondary(scope)) {
                 val owner = poolOwnerByEnv[scope]
                 if (owner != null && owner.isReady) {
-                    val hubMachine = machines.value[owner.nodeId]
+                    val directHubEnv = localNodeIdsByEnv.entries.firstOrNull { (id, ids) ->
+                        id != scope && owner.nodeId in ids
+                    }?.key
+                    val hubMachine = machines.value[directHubEnv ?: owner.nodeId]
                     if (owner.nodeId in remoteHubSyncing || (hubMachine == null || (!hubMachine.ready && hubMachine.error == null))) {
                         return true
                     }

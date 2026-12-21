@@ -32,6 +32,7 @@ class GoatBotFullViewModel(
     private val snapshotEpoch = AtomicLong(0L)
     private val searchGeneration = AtomicLong(0L)
     private val peekGeneration = AtomicLong(0L)
+    private var loadJob: Job? = null
     private var updatesJob: Job? = null
     private var autoRecoveryReloads = 0
     private val discardedEntryIds = HashSet<String>()
@@ -55,7 +56,10 @@ class GoatBotFullViewModel(
         _streamingEntry.value = initial.extractStreamingEntry()
     }
 
-    fun load() {
+    fun load() = loadInternal(isAutoRecovery = false)
+
+    private fun loadInternal(isAutoRecovery: Boolean) {
+        if (!isAutoRecovery) autoRecoveryReloads = 0
         val generation = loadGeneration.incrementAndGet()
         val keepSnapshot = _uiState.value.snapshot != null
         edit {
@@ -64,7 +68,8 @@ class GoatBotFullViewModel(
                 actionErrorMessage = null,
             )
         }
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             when (val result = service.loadSnapshot()) {
                 is M4CResult.Failure -> {
                     if (generation != loadGeneration.get()) return@launch
@@ -96,30 +101,41 @@ class GoatBotFullViewModel(
         if (updatesJob?.isActive == true) return
         updatesJob = viewModelScope.launch {
             service.observeUpdates().collect {
-                if (writeMutex.isLocked) return@collect
-                val current = _uiState.value
-                val snap = current.snapshot
-                val needsRecoveryReload = current.loadState is GoatBotLoadState.Failed ||
-                    snap == null ||
-                    !snap.isOnline ||
-                    snap.availability != GoatBotAvailability.READY ||
-                    snap.activeThreadId.isNullOrBlank()
-                if (needsRecoveryReload && autoRecoveryReloads < MAX_AUTO_RECOVERY_RELOADS) {
-                    autoRecoveryReloads += 1
-                    load()
-                    return@collect
-                }
+                if (writeMutex.isLocked || loadJob?.isActive == true) return@collect
                 // Observe without bumping loadGeneration so passive live ticks never discard
                 // in-flight load() or loadOlderHistory() RPCs.
                 val observedLoadGen = loadGeneration.get()
                 val observedEpoch = snapshotEpoch.get()
                 val refreshed = service.refreshFromLocalState()
-                if (refreshed is M4CResult.Success &&
-                    !writeMutex.isLocked &&
-                    observedLoadGen == loadGeneration.get() &&
-                    observedEpoch == snapshotEpoch.get()
+                if (writeMutex.isLocked || loadJob?.isActive == true ||
+                    observedLoadGen != loadGeneration.get() ||
+                    observedEpoch != snapshotEpoch.get()
                 ) {
-                    edit { it.copy(loadState = GoatBotLoadState.Loaded(refreshed.value)) }
+                    return@collect
+                }
+                val current = _uiState.value
+                val prevSnap = current.snapshot
+                val nextSnap = (refreshed as? M4CResult.Success)?.value
+                val currentlyHealthy = prevSnap != null &&
+                    prevSnap.isOnline &&
+                    prevSnap.availability == GoatBotAvailability.READY &&
+                    !prevSnap.activeThreadId.isNullOrBlank()
+                val becameRecoverable = nextSnap != null &&
+                    nextSnap.isOnline &&
+                    nextSnap.availability == GoatBotAvailability.READY && (
+                        current.loadState is GoatBotLoadState.Failed ||
+                            prevSnap == null ||
+                            !prevSnap.isOnline ||
+                            prevSnap.availability != GoatBotAvailability.READY ||
+                            (prevSnap.activeThreadId.isNullOrBlank() && !nextSnap.activeThreadId.isNullOrBlank())
+                        )
+                if (!currentlyHealthy && becameRecoverable && autoRecoveryReloads < MAX_AUTO_RECOVERY_RELOADS) {
+                    autoRecoveryReloads += 1
+                    loadInternal(isAutoRecovery = true)
+                    return@collect
+                }
+                if (nextSnap != null) {
+                    edit { it.copy(loadState = GoatBotLoadState.Loaded(nextSnap)) }
                 }
             }
         }

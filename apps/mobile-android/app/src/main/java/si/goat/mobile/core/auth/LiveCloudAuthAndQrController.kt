@@ -85,6 +85,7 @@ internal class LiveCloudAuthAndQrController(
         val noisePub: String,
         val relays: List<String>,
         val direct: List<String>,
+        val revoked: Boolean = false,
     )
 
     private val lock = Any()
@@ -351,6 +352,7 @@ internal class LiveCloudAuthAndQrController(
             )
             val pairing = pairingControllerProvider()
             for (member in memberMetas) {
+                if (member.revoked) continue
                 runCatching {
                     pairing.mergeCloudMachineMetadata(member.nodeId, member.name, member.noisePub, member.relays, member.direct)
                 }
@@ -383,7 +385,7 @@ internal class LiveCloudAuthAndQrController(
         val memberMeta = synchronized(lock) { memberMetaByNodeId[trimmed] }
         val existingHost = pairing.allHosts().firstOrNull { it.nodeId == trimmed || it.environmentId == trimmed }
         if (existingHost != null) {
-            if (memberMeta != null) {
+            if (memberMeta != null && !memberMeta.revoked) {
                 runCatching {
                     pairing.mergeCloudMachineMetadata(memberMeta.nodeId, memberMeta.name, memberMeta.noisePub, memberMeta.relays, memberMeta.direct)
                 }
@@ -472,8 +474,9 @@ internal class LiveCloudAuthAndQrController(
             val obj = arr?.optJSONObject(i) ?: continue
             val nodeId = obj.optString("nodeId", "").trim().ifEmpty { continue }
             val name = obj.optString("name", nodeId).trim().ifEmpty { nodeId }
-            machines += AccountMachine(nodeId, name, obj.optBoolean("online", false), obj.optBoolean("revoked", obj.has("revokedAt") && !obj.isNull("revokedAt")))
-            metas += CloudMemberMeta(nodeId, name, obj.optString("noisePub", "").trim(), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("relays")), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("direct")))
+            val revoked = obj.optBoolean("revoked", obj.has("revokedAt") && !obj.isNull("revokedAt"))
+            machines += AccountMachine(nodeId, name, obj.optBoolean("online", false), revoked)
+            metas += CloudMemberMeta(nodeId, name, obj.optString("noisePub", "").trim(), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("relays")), LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("direct")), revoked)
         }
         return machines to metas
     }

@@ -281,6 +281,8 @@ internal class LiveGoatCoreClientRuntime(
     fun rebuildHostList() = LiveGoatCoreClientRuntimeRouting.rebuildHostList(this)
     fun machineRefJson(machineId: String): JSONObject = LiveGoatCoreClientRuntimeRouting.machineRefJson(this, machineId)
 
+    fun isDirectlyConnected(environmentId: String): Boolean = attachedSockets.containsKey(environmentId)
+
     fun isConnected(environmentId: String): Boolean {
         if (attachedSockets.containsKey(environmentId)) return true
         val peer = frames.fleetState.relayHubForMachine(environmentId)

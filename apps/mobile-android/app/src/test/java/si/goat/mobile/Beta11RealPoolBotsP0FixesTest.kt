@@ -781,4 +781,195 @@ class Beta11RealPoolBotsP0FixesTest {
         assertTrue("Updated Cloud relay MUST be applied", "wss://cloud-relay.example.test" in studio.relays)
         assertEquals(ConnectionRouteKind.TAILSCALE, studio.routeKind)
     }
+
+    // -------------------------------------------------------------------------
+    // C-Gate R1 Regressions: Fleet-visible remote Hub routing, 20-host tick budget,
+    // fast reconnect cooldown bypass, and scoped ws.bots isolation
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun cgateR1_fleetVisibleRemotePoolHubRoutesViaAttachedSecondaryAndFastReconnectRehydrates() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        var nowMs = 1_770_000_000_000L
+        seedHosts(store, Triple("env-sec", "MacBook Air", emptyList()))
+
+        val listBotsCalls = AtomicInteger(0)
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "list_bots" -> {
+                    listBotsCalls.incrementAndGet()
+                    true to JSONObject().put(
+                        "bots",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("botId", "goat")
+                                .put("role", "main")
+                                .put("name", "Studio Pool GOAT")
+                                .put("purpose", "Pooled brain")
+                                .put("sessionThreadId", "thr-hub-pool")
+                                .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
+                                .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus-4")),
+                        ),
+                    ).toString()
+                }
+                "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
+                "send_input" -> true to JSONObject().put("inputId", "inp-1").toString()
+                else -> true to JSONObject().put("ok", true).toString()
+            }
+        }
+
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, dispatcher, clockMs = { nowMs })
+        runCurrent()
+
+        connectHost(bridge, "env-sec", "pen-env-sec-1", epoch = 1L, helloNodeId = "node-sec", label = "MacBook Air")
+        // Fleet frame lists hub-remote as an online peer (so runtime.isConnected("hub-remote") == true!).
+        bridge.emitInboundFrame(
+            "env-sec",
+            "pen-env-sec-1",
+            JSONObject()
+                .put("type", "fleet_summary")
+                .put(
+                    "machines",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("nodeId", "hub-remote")
+                            .put("name", "Mac Studio Hub")
+                            .put("state", "online")
+                            .put("path", "relay"),
+                    ),
+                )
+                .toString(),
+        )
+        bridge.emitInboundFrame(
+            "env-sec",
+            "pen-env-sec-1",
+            JSONObject()
+                .put("type", "host_status")
+                .put("contractsVersion", 2)
+                .put(
+                    "poolOwner",
+                    JSONObject()
+                        .put("clusterId", "cls-r1")
+                        .put("generation", "3")
+                        .put("rosterRevision", "6")
+                        .put("nodeId", "hub-remote")
+                        .put("phase", "ready"),
+                )
+                .toString(),
+        )
+        runCurrent()
+
+        // P0-1 C-Gate: Opening LiveGoatBotFullService("goat", "hub-remote") MUST route via attached env-sec!
+        val svc = client.goatBotFull("goat", "hub-remote")
+        val loaded = svc.loadSnapshot() as M4CResult.Success
+        assertEquals("Studio Pool GOAT", loaded.value.botName)
+        assertEquals("thr-hub-pool", loaded.value.activeThreadId)
+        assertTrue("send_input on fleet-visible remote hub must succeed via env-sec", svc.sendMessage("hi pool") is M4CResult.Success)
+        val sendRpc = bridge.sentRpcs.last { it.method == "send_input" }
+        assertEquals("env-sec", sendRpc.environmentId)
+        assertEquals("hub-remote", JSONObject(sendRpc.paramsJson).getJSONObject("machine").getString("nodeId"))
+
+        // P1-2 C-Gate: Fast disconnect & reconnect within 5s (< 15s cooldown) MUST re-hydrate list_bots!
+        val callsBeforeDisconnect = listBotsCalls.get()
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = "env-sec",
+                socketId = "pen-env-sec-1",
+                connected = false,
+                attachmentEpoch = 1L,
+                closeCode = 1006,
+                revision = 2L,
+            ),
+        )
+        runCurrent()
+        nowMs += 5_000L
+        assertEquals(CoreActionResult.Accepted, client.reconnectActiveHost())
+        val sock2 = bridge.openedManagedSockets.last().second.socketId
+        connectHost(bridge, "env-sec", sock2, epoch = 2L, helloNodeId = "node-sec", label = "MacBook Air")
+        bridge.emitInboundFrame(
+            "env-sec",
+            sock2,
+            JSONObject()
+                .put("type", "host_status")
+                .put("contractsVersion", 2)
+                .put(
+                    "poolOwner",
+                    JSONObject()
+                        .put("clusterId", "cls-r1")
+                        .put("generation", "3")
+                        .put("rosterRevision", "6")
+                        .put("nodeId", "hub-remote")
+                        .put("phase", "ready"),
+                )
+                .toString(),
+        )
+        runCurrent()
+        assertTrue("Fast reconnect within 15s cooldown MUST re-fetch list_bots", listBotsCalls.get() > callsBeforeDisconnect)
+        assertEquals(BotRosterPhase.READY, client.botRoster.value.phase)
+    }
+
+    @Test
+    fun cgateR1_unrelatedFleetTicksNeverExhaustRecoveryBudgetAndScopedBotsNeverLeakAcrossMachines() = runTest {
+        // P1-1 C-Gate: 10 unrelated ticks while target host is still offline must NOT exhaust recovery budget!
+        val updates = MutableSharedFlow<Unit>(extraBufferCapacity = 32)
+        val loadCalls = AtomicInteger(0)
+        var targetOnline = false
+        val svc = object : GoatBotFullService by UnconfiguredGoatBotFullService() {
+            private fun snap() = GoatBotFullSnapshot(
+                botName = "GOAT",
+                machineName = "Target Mac",
+                isOnline = targetOnline,
+                entries = if (targetOnline) listOf(GoatBotEntry.Bot("b1", "Ready!", 1_000L)) else emptyList(),
+                routines = emptyList(),
+                availability = if (targetOnline) GoatBotAvailability.READY else GoatBotAvailability.OFFLINE,
+                environmentId = "env-target",
+                activeThreadId = if (targetOnline) "thr-target-main" else null,
+            )
+
+            override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> {
+                loadCalls.incrementAndGet()
+                return M4CResult.Success(snap())
+            }
+
+            override suspend fun refreshFromLocalState(): M4CResult<GoatBotFullSnapshot> = M4CResult.Success(snap())
+            override fun observeUpdates() = updates
+        }
+        val vm = GoatBotFullViewModel(service = svc)
+        vm.load()
+        runCurrent()
+        assertEquals(1, loadCalls.get())
+        // 10 unrelated fleet ticks arrive while target host is still offline.
+        repeat(10) { updates.tryEmit(Unit) }
+        runCurrent()
+        assertEquals("Unrelated ticks while offline must NOT trigger wasted load() retries", 1, loadCalls.get())
+        // Now target host comes online -> recovery load() fires immediately!
+        targetOnline = true
+        updates.tryEmit(Unit)
+        runCurrent()
+        assertEquals("Recovery load() MUST fire once target host becomes online", 2, loadCalls.get())
+        assertEquals("thr-target-main", vm.uiState.value.snapshot?.activeThreadId)
+
+        // P1-3 C-Gate: Opening env-mini's "goat" before env-mini publishes MUST NOT leak env-studio's sessionThreadId!
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        seedHosts(store, Triple("env-studio", "Mac Studio", emptyList()), Triple("env-mini", "Mac mini", emptyList()))
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, dispatcher)
+        runCurrent()
+        connectHost(bridge, "env-studio", "pen-env-studio-1", label = "Mac Studio")
+        connectHost(bridge, "env-mini", "pen-env-mini-2", label = "Mac mini")
+        bridge.emitInboundFrame("env-studio", "pen-env-studio-1", botFrame("goat", "Studio GOAT", sessionThreadId = "thr-studio-secret"))
+        bridge.emitInboundFrame("env-studio", "pen-env-studio-1", JSONObject().put("type", "cards_caught_up").put("subId", "sub-ws:cards").toString())
+        runCurrent()
+
+        val miniSvc = client.goatBotFull("goat", "env-mini")
+        val miniSnap = (miniSvc.loadSnapshot() as M4CResult.Success).value
+        assertEquals("env-mini must NOT borrow env-studio's sessionThreadId", null, miniSnap.activeThreadId)
+        assertFalse("env-mini must NOT send read_page for env-studio's thread", bridge.sentRpcs.any {
+            it.environmentId == "env-mini" && it.paramsJson.contains("thr-studio-secret")
+        })
+    }
 }

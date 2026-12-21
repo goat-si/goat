@@ -160,14 +160,7 @@ internal class LiveGoatBotFullService(
         activeChatTabThreadId?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
         profile?.session?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
         val ws = runtime.workspaceFlow.value
-        val matchedBot = if (botId.isNullOrBlank()) {
-            ws.bots.firstOrNull { it.isMain && (route.effectiveEnvId == null || it.rosterEnvironmentId == route.effectiveEnvId) }
-                ?: ws.bots.firstOrNull { it.isMain }
-                ?: ws.bots.firstOrNull()
-        } else {
-            ws.bots.firstOrNull { it.id == botId && (route.effectiveEnvId == null || it.rosterEnvironmentId == route.effectiveEnvId) }
-                ?: ws.bots.firstOrNull { it.id == botId }
-        }
+        val matchedBot = LiveGoatBotFullSupport.matchWorkspaceBot(ws.bots, botId, route.effectiveEnvId)
         matchedBot?.sessionThreadId?.takeIf { it.isNotBlank() }?.let { return LiveGoatBotFullSupport.stripRawThreadId(it) }
         val botKey = resolvedBotId(route, profile)
         return ws.threads.firstOrNull {
@@ -185,7 +178,7 @@ internal class LiveGoatBotFullService(
         val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
         activeScopedThreadFlow.value = scopedKey
         val transport = route.transportEnvId ?: return
-        if (!runtime.isConnected(transport)) return
+        if (!runtime.isDirectlyConnected(transport)) return
         val socketId = runtime.resolveAttachedSocket(transport)?.socketId ?: return
         if (!route.isRemoteHub) {
             runtime.ensureThreadSubscribed(HostScopedThreadId(transport, rawTid), loadInitialPage = false)
@@ -302,7 +295,7 @@ internal class LiveGoatBotFullService(
     private suspend fun loadSnapshotInternal(forceReadPage: Boolean): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
         val transport = route.transportEnvId
-        val connected = transport != null && runtime.isConnected(transport)
+        val connected = transport != null && runtime.isDirectlyConnected(transport)
         val profile = resolveProfile(route, refreshRemote = route.isRemoteHub && connected)
         val botKey = resolvedBotId(route, profile)
         val rawTid = activeRawThreadId(route, profile)
@@ -340,7 +333,7 @@ internal class LiveGoatBotFullService(
         val host = ws.hosts.firstOrNull { it.id == route.effectiveEnvId }
             ?: ws.hosts.firstOrNull { it.id == transport }
             ?: ws.hosts.firstOrNull()
-        val connected = transport != null && runtime.isConnected(transport)
+        val connected = transport != null && runtime.isDirectlyConnected(transport)
         val online = connected || host?.isOnline == true
         val rawTid = activeRawThreadId(route, profile)
         val scopedKey = rawTid?.let { HostScopedThreadId.format(route.effectiveEnvId, it) }
@@ -364,14 +357,7 @@ internal class LiveGoatBotFullService(
             optimisticMessages = optimisticMessages,
             proposals = cachedProposals,
         )
-        val botSummary = if (botId.isNullOrBlank()) {
-            ws.bots.firstOrNull { it.isMain && (route.effectiveEnvId == null || it.rosterEnvironmentId == route.effectiveEnvId) }
-                ?: ws.bots.firstOrNull { it.isMain }
-                ?: ws.bots.firstOrNull()
-        } else {
-            ws.bots.firstOrNull { it.id == botId && (route.effectiveEnvId == null || it.rosterEnvironmentId == route.effectiveEnvId) }
-                ?: ws.bots.firstOrNull { it.id == botId }
-        }
+        val botSummary = LiveGoatBotFullSupport.matchWorkspaceBot(ws.bots, botId, route.effectiveEnvId)
         val isMember = profile?.entry?.isMain == false || (!botId.isNullOrBlank() && botSummary?.isMain != true)
         val openTabs = buildOpenTabs(profile)
         val activeTabId = openTabs.firstOrNull { it.threadId == rawTid }?.tabId ?: openTabs.firstOrNull()?.tabId
@@ -764,7 +750,7 @@ internal class LiveGoatBotFullService(
         val http = penHttp ?: return null
         val route = resolveRoute()
         val transport = route.transportEnvId ?: return null
-        if (!runtime.isConnected(transport)) return null
+        if (!runtime.isDirectlyConnected(transport)) return null
         val machineNodeId = route.targetNodeId?.takeIf { route.isRemoteHub && it.isNotBlank() }
         return try {
             avatarCache.getOrFetch(route.effectiveEnvId ?: transport, canonicalUrl) { http.image(transport, canonicalUrl, machineNodeId = machineNodeId) }
