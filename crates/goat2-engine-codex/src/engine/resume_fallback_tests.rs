@@ -583,6 +583,8 @@ async fn run_live_active_writer_decline(expected_method: &'static str, prompt: &
         strict_mcp_only_tools: None,
         bot_api_confined: false,
         hook_trust,
+        configured_settings: None,
+        last_turn_settings: None,
         exited: false,
     };
     tokio::spawn(actor.run());
