@@ -246,10 +246,10 @@ internal data class ModelPickerState(
                 modelId = option.id,
                 modelLabel = option.label,
                 providerInstanceId = option.providerInstanceId,
-                effort = option.efforts.firstOrNull { it == draft.effort }
+                effort = option.efforts.firstOrNull { it.equals(draft.effort, ignoreCase = true) }
                     ?: steps.firstOrNull { it.equals("High", ignoreCase = true) }
                     ?: steps.firstOrNull()
-                    ?: draft.effort,
+                    ?: "",
                 mode = option.modes.firstOrNull { it == draft.mode }
                     ?: defaultMode(option)
                     ?: draft.mode,

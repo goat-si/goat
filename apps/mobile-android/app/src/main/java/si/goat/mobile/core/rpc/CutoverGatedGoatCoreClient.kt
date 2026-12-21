@@ -101,6 +101,7 @@ class CutoverGatedGoatCoreClient private constructor(
     private val resolver: suspend () -> GoatCoreClient?,
     private val delegates: CutoverGatedGoatCoreClientDelegates,
 ) : GoatCoreClient,
+    si.goat.mobile.features.threads.detail.ThreadResendActionsClient,
     ThreadRequestCalls by delegates,
     GitHostCalls by delegates,
     NotesHostCalls by delegates,
@@ -334,6 +335,10 @@ class CutoverGatedGoatCoreClient private constructor(
         gatedAction { it.sendMessageWithOptions(threadId, text, selection, attachments) }
     override suspend fun stopThreadRun(threadId: String) = gatedAction { it.stopThreadRun(threadId) }
     override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection) = gatedAction { it.updateComposerSelection(threadId, selection) }
+    override suspend fun respondToResend(threadId: String, requestId: String, resend: Boolean) = gatedAction {
+        (it as? si.goat.mobile.features.threads.detail.ThreadResendActionsClient)?.respondToResend(threadId, requestId, resend)
+            ?: CoreActionResult.Unavailable("Resend requires a connected host.")
+    }
     override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = gatedPair { it.forkThreadFromMessage(threadId, messageId) }
     override suspend fun loadOlderThreadHistory(threadId: String) = gatedAction { it.loadOlderThreadHistory(threadId) }
     override suspend fun retryOutboxItem(threadId: String, outboxId: String) = gatedAction { it.retryOutboxItem(threadId, outboxId) }

@@ -120,7 +120,9 @@ internal class LiveGoatCoreClientOutboxSync(
     }
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
+        MobileWireFfi.parseRemoteThreadId(rawThreadId.trim())?.let { return HostScopedThreadId(it.machineNodeId, it.rawThreadId) }
         val parsed = HostScopedThreadId.parse(rawThreadId)
+        MobileWireFfi.parseRemoteThreadId(parsed.threadId)?.let { return HostScopedThreadId(it.machineNodeId, it.rawThreadId) }
         if (parsed.environmentId.isNotEmpty()) return parsed
         val raw = parsed.threadId
         if (raw.isNotEmpty()) {
@@ -454,6 +456,8 @@ internal class LiveGoatCoreClientOutboxSync(
             } else {
                 hydratedEnvName
             }
+            val mergedApprovals = (page.foldApprovals + base.pendingApprovals).distinctBy { it.requestId }
+            val mergedUserInputs = (page.foldUserInputs + base.pendingUserInputs).distinctBy { it.requestId }
             base.copy(
                 title = hydratedTitle ?: base.title,
                 environmentName = nextEnvName,
@@ -467,6 +471,9 @@ internal class LiveGoatCoreClientOutboxSync(
                 availableModels = nextModels,
                 isOffline = !connected,
                 hasMoreHistory = nextHasMore,
+                pendingResends = page.pendingResends,
+                pendingApprovals = mergedApprovals,
+                pendingUserInputs = mergedUserInputs,
             )
         }
         if (appliedBaseline) baselineOnlyThreads.add(scoped.compositeId)

@@ -45,6 +45,9 @@ internal data class ParsedThreadPage(
     val sawRunLifecycle: Boolean = false,
     val hasOpenRun: Boolean = false,
     val oldestSeq: Long? = null,
+    val pendingResends: List<si.goat.mobile.features.threads.detail.ThreadPendingResendRequest> = emptyList(),
+    val foldApprovals: List<si.goat.mobile.features.threads.PendingApproval> = emptyList(),
+    val foldUserInputs: List<si.goat.mobile.features.threads.PendingUserInput> = emptyList(),
 )
 
 /** Projected Rust `ComposerOutboxHandle` v2 draft entry (`LANE-RS-2` `FfiComposerDraftState`). */

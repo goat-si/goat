@@ -136,9 +136,28 @@ internal class LiveGoatCoreClientThreadFrames(
         if (fold != null) {
             val activeRunId = if (fold.isNull("activeRunId")) "" else fold.optString("activeRunId", "").trim()
             val shouldStream = activeRunId.isNotEmpty()
+            val foldProj = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.parseFold(fold)
             threadFlows[scopedId]?.update { current ->
-                if (current == null || current.isStreaming == shouldStream) current
-                else current.copy(isStreaming = shouldStream)
+                if (current == null) {
+                    null
+                } else {
+                    val nextApprovals = (foldProj.pendingApprovals + current.pendingApprovals).distinctBy { it.requestId }
+                    val nextInputs = (foldProj.pendingUserInputs + current.pendingUserInputs).distinctBy { it.requestId }
+                    if (current.isStreaming == shouldStream &&
+                        current.pendingResends == foldProj.pendingResends &&
+                        current.pendingApprovals == nextApprovals &&
+                        current.pendingUserInputs == nextInputs
+                    ) {
+                        current
+                    } else {
+                        current.copy(
+                            isStreaming = shouldStream,
+                            pendingResends = foldProj.pendingResends,
+                            pendingApprovals = nextApprovals,
+                            pendingUserInputs = nextInputs,
+                        )
+                    }
+                }
             }
         }
     }
@@ -370,10 +389,15 @@ internal class LiveGoatCoreClientThreadFrames(
             }
         }
         if (maxSeq > 0L) latestSeqByThread[scopedId] = maxSeq
+        val hasResendOrFoldLine = lines.any { line ->
+            val t = line.optNonNullString("type").lowercase()
+            t == "checkpoint" || t == "request.resolved" ||
+                (t == "request.opened" && line.optNonNullString("kind").equals("resend", ignoreCase = true))
+        }
         val hasRunBoundaryUpdates = runStartMsById.isNotEmpty() || runFinishMsById.isNotEmpty() || sawAnonymousRunFinish
         val hasCompletedAssistant = parsedItems.any { it.kind == ThreadMessageKind.ASSISTANT && !it.isStreaming && !it.isNotificationAck }
         if (parsedItems.isEmpty() && resolutionObjects.isEmpty() && newlySuppressedIds.isEmpty() &&
-            !hasRunBoundaryUpdates && !sawNewReadAt && !replace
+            !hasRunBoundaryUpdates && !sawNewReadAt && !hasResendOrFoldLine && !replace
         ) return
 
         val nowMs = clockMs()
@@ -421,11 +445,32 @@ internal class LiveGoatCoreClientThreadFrames(
                 streamingDeltaFlows[scopedId]?.value = ""
                 clearRawStreamBuffer(scopedId)
             }
+            val nextPendingResends = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.applyLiveLines(
+                existing = base.pendingResends,
+                lines = lines,
+                replace = replace,
+            )
+            val resolvedReqIds = resolutionObjects.mapNotNullTo(HashSet()) {
+                it.optNonNullString("requestId").trim().takeIf { id -> id.isNotEmpty() }
+            }
+            val nextPendingApprovals = if (resolvedReqIds.isEmpty()) {
+                base.pendingApprovals
+            } else {
+                base.pendingApprovals.filterNot { it.requestId in resolvedReqIds }
+            }
+            val nextPendingUserInputs = if (resolvedReqIds.isEmpty()) {
+                base.pendingUserInputs
+            } else {
+                base.pendingUserInputs.filterNot { it.requestId in resolvedReqIds }
+            }
             base.copy(
                 items = merged,
                 runBoundaries = nextBoundaries,
                 isStreaming = nextStreaming,
                 isOffline = !isConnected(transportEnvId),
+                pendingResends = nextPendingResends,
+                pendingApprovals = nextPendingApprovals,
+                pendingUserInputs = nextPendingUserInputs,
             )
         }
         if (settledActiveRun || startedActiveRun || latestAssistantExcerpt != null) {

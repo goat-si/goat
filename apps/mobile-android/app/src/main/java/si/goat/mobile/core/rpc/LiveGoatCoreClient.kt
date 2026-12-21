@@ -141,6 +141,7 @@ class LiveGoatCoreClient private constructor(
     LiveTerminalStreamClient,
     ClientPresenceClient,
     OAuthCallbackClient,
+    si.goat.mobile.features.threads.detail.ThreadResendActionsClient,
     GoatBotRosterClient by hostDelegates,
     ThreadExtendedActionsClient by hostDelegates,
     PushRegistrationClient by hostDelegates,
@@ -500,6 +501,7 @@ class LiveGoatCoreClient private constructor(
         actions.sendMessageWithOptions(threadId, text, selection, attachments)
     override suspend fun stopThreadRun(threadId: String) = actions.stopThreadRun(threadId)
     override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection) = actions.updateComposerSelection(threadId, selection)
+    override suspend fun respondToResend(threadId: String, requestId: String, resend: Boolean) = actions.respondToResend(threadId, requestId, resend)
     override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) = actions.respondToApproval(threadId, requestId, decision)
     override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) = actions.submitUserInput(threadId, requestId, answers)
     override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>) =

@@ -178,6 +178,7 @@ internal object LiveGoatCoreClientFeedParser {
             incomingChronological = result,
             evictStreamingPlaceholders = !openRunIds.isNotEmpty(),
         )
+        val foldProjection = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.parsePageFoldAndResends(array)
         val resolvedMinSeq = if (minSeq < Long.MAX_VALUE) minSeq else 0L
         return ParsedThreadPage(
             items = orderedNewestFirst,
@@ -188,6 +189,9 @@ internal object LiveGoatCoreClientFeedParser {
             sawRunLifecycle = sawRunLifecycle,
             hasOpenRun = openRunIds.isNotEmpty(),
             oldestSeq = resolvedMinSeq.takeIf { it > 0L },
+            pendingResends = foldProjection.pendingResends,
+            foldApprovals = foldProjection.pendingApprovals,
+            foldUserInputs = foldProjection.pendingUserInputs,
         )
     }
 
@@ -542,7 +546,8 @@ internal object LiveGoatCoreClientFeedParser {
                         seq = seq.takeIf { it > 0L },
                     )
                 }
-                "question", "decision", "resend" -> {
+                "resend" -> null
+                "question", "decision" -> {
                     val q0 = nestedItem?.optJSONArray("questions")?.optJSONObject(0)
                         ?: obj.optJSONArray("questions")?.optJSONObject(0)
                     val questionId = q0?.optNonNullString("id")?.trim()?.ifEmpty { null } ?: reqId

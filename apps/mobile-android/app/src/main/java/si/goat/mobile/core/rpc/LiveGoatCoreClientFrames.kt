@@ -131,7 +131,7 @@ internal class LiveGoatCoreClientFrames(
         outputCoalesceMs = terminalOutputCoalesceMs,
         coalesceYieldOnly = coalesceYieldOnly,
     )
-    val threadModels = LiveThreadModels(usageAndCatalog, threadFlows)
+    val threadModels = LiveThreadModels(usageAndCatalog, threadFlows, clockMs, ::remoteCardWireNodeId)
 
     private val cardsStore = LiveGoatCoreClientCardsStore(
         workspaceFlow, threadFlows, streamingDeltaFlows, latestSeqByThread, threadModels,
@@ -408,8 +408,9 @@ internal class LiveGoatCoreClientFrames(
             "phone_hello" -> handlePhoneHello(environmentId, socketId, root)
             "projects" -> { clearCardDigestsForEnv(environmentId); cardsStore.handleProjectsFrame(environmentId, root) }
             "providers" -> {
-                usageAndCatalog.handleProvidersFrame(environmentId, root)
-                threadModels.providers(root.optJSONObject("machine")?.string("nodeId") ?: environmentId)
+                val targetEnv = resolveFrameScopeEnv(environmentId, root)
+                usageAndCatalog.handleProvidersFrame(environmentId, root, targetEnv)
+                threadModels.providers(targetEnv)
             }
             "usage" -> usageAndCatalog.handleUsageFrame(environmentId, root)
             "settings" -> handleSettingsFrame(environmentId, root)

@@ -65,6 +65,8 @@ data class ThreadFeedUiState(
     val handoffRequest: ThreadPendingHandoffRequest? = null,
     val handoffIndex: Int = 0,
     val handoffCount: Int = 0,
+    val pendingResend: ThreadPendingResendRequest? = null,
+    val pendingResendCount: Int = 0,
     val usageLimitRecovery: ThreadUsageLimitRecoveryModel? = null,
     val worktreeSetup: WorktreeSetupSnapshot? = null,
     val heldTurnId: String? = null,
@@ -248,6 +250,7 @@ class ThreadFeedController(
             heldWorktreeSetup = visible
             visible
         }
+        val pendingResends = snapshot.pendingResends.filterNot { it.requestId in state.closedRequestIds }
         val heldTurnId = ThreadRequestWireParser.extractHeldTurnId(boundedSnapshot.items)
         val checkpointTurnByRunId = ThreadRequestWireParser.resolveCheckpointTurnsByRunId(boundedSnapshot, atHistoryCap)
         val latestCheckpointTurn = boundedSnapshot.runBoundaries
@@ -272,19 +275,12 @@ class ThreadFeedController(
             secretRequest = secretRequest,
             secretIndex = secretIndex,
             secretCount = secrets.size,
-            handoffRequest = handoffRequest,
-            handoffIndex = handoffIndex,
-            handoffCount = handoffs.size,
-            usageLimitRecovery = usageLimitRecovery,
-            worktreeSetup = worktreeSetup,
-            heldTurnId = heldTurnId,
-            checkpointTurnByRunId = checkpointTurnByRunId,
-            latestCheckpointTurn = latestCheckpointTurn,
-            latestRunStatus = latestRunStatus,
-            isOffline = snapshot.isOffline || connection !is CoreConnectionState.Connected,
-            respondingRequestId = state.respondingRequestId,
-            draftRevision = state.revision,
-            errorMessage = state.errorMessage,
+            handoffRequest = handoffRequest, handoffIndex = handoffIndex, handoffCount = handoffs.size,
+            pendingResend = pendingResends.firstOrNull(), pendingResendCount = pendingResends.size,
+            usageLimitRecovery = usageLimitRecovery, worktreeSetup = worktreeSetup, heldTurnId = heldTurnId,
+            checkpointTurnByRunId = checkpointTurnByRunId, latestCheckpointTurn = latestCheckpointTurn,
+            latestRunStatus = latestRunStatus, isOffline = snapshot.isOffline || connection !is CoreConnectionState.Connected,
+            respondingRequestId = state.respondingRequestId, draftRevision = state.revision, errorMessage = state.errorMessage,
         )
     }
 
@@ -632,6 +628,13 @@ class ThreadFeedController(
 
     fun dismissError() = bump { it.copy(errorMessage = null) }
 
+    fun respondToResend(requestId: String, resend: Boolean, onResolved: () -> Unit = {}) {
+        if (uiState.value.pendingResend?.requestId != requestId || local.value.respondingRequestId != null) return
+        respond(requestId, onAccepted = { bump { it.copy(closedRequestIds = it.closedRequestIds + requestId, errorMessage = null) }; onResolved() }) {
+            ThreadHeldInputsParser.resolveResendRequestRpc(coreClient, threadId, requestId, resend)
+        }
+    }
+
     /** Sends one decision for a request still pending; a "no longer open" refusal closes the card. */
     fun respondToApproval(requestId: String, decision: ProviderApprovalDecision) {
         val ui = uiState.value
@@ -757,33 +760,14 @@ private fun capSnapshotHistory(snapshot: ThreadDetailSnapshot): ThreadDetailSnap
     var droppedFeedMessageIds: Set<String> = emptySet()
     val cappedFeed = if (feed != null && feed.entries.size > MAX_THREAD_HISTORY_ITEMS) {
         val dropCount = feed.entries.size - MAX_THREAD_HISTORY_ITEMS
-        val droppedIds = HashSet<String>()
-        for (idx in 0 until dropCount) {
-            val entry = feed.entries[idx]
-            if (entry is si.goat.mobile.features.threads.ThreadFeedSourceEntry.Message) {
-                droppedIds.add(entry.message.item.id)
-            }
+        droppedFeedMessageIds = (0 until dropCount).mapNotNullTo(HashSet()) { idx ->
+            (feed.entries[idx] as? si.goat.mobile.features.threads.ThreadFeedSourceEntry.Message)?.message?.item?.id
         }
-        droppedFeedMessageIds = droppedIds
         feed.copy(entries = feed.entries.takeLast(MAX_THREAD_HISTORY_ITEMS))
-    } else {
-        feed
-    }
-    val filteredItems = if (droppedFeedMessageIds.isNotEmpty()) {
-        snapshot.items.filterNot { it.id in droppedFeedMessageIds }
-    } else {
-        snapshot.items
-    }
-    val cappedItems = if (filteredItems.size > MAX_THREAD_HISTORY_ITEMS) {
-        filteredItems.take(MAX_THREAD_HISTORY_ITEMS)
-    } else {
-        filteredItems
-    }
-    return if (cappedItems === snapshot.items && cappedFeed === feed) {
-        snapshot
-    } else {
-        snapshot.copy(items = cappedItems, feed = cappedFeed)
-    }
+    } else feed
+    val filteredItems = if (droppedFeedMessageIds.isNotEmpty()) snapshot.items.filterNot { it.id in droppedFeedMessageIds } else snapshot.items
+    val cappedItems = if (filteredItems.size > MAX_THREAD_HISTORY_ITEMS) filteredItems.take(MAX_THREAD_HISTORY_ITEMS) else filteredItems
+    return if (cappedItems === snapshot.items && cappedFeed === feed) snapshot else snapshot.copy(items = cappedItems, feed = cappedFeed)
 }
 
 /** The host refusal reason for a request already settled elsewhere (RN `threadRequests.ts:43-60`). */

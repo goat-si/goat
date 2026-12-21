@@ -413,7 +413,9 @@ internal object DirectNativeClientMappers {
 
     private fun mapStickyModelSelection(raw: FfiComposerModelSelection): ComposerSelection? {
         val modelId = raw.modelId.trim()
-        val providerId = raw.providerInstanceId.trim().takeIf { it.isNotEmpty() }
+        val providerId = raw.providerInstanceId.trim().takeIf {
+            it.isNotEmpty() && !it.equals("default", ignoreCase = true)
+        }
         if (modelId.isEmpty() && providerId == null) return null
         return ComposerSelection(
             modelId = modelId,
