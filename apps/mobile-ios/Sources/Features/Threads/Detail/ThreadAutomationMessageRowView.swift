@@ -44,7 +44,16 @@ public enum ThreadAutomationMessageClassifier {
     private static let leadingRuntimeNoteRegex = try? NSRegularExpression(
         pattern: #"^\[GOAT runtime note:\s*([\s\S]*?)\](?:\s|$)"#
     )
+    private static let gateScriptTagRegex = try? NSRegularExpression(
+        pattern: #"</?gate-script-output-[A-Za-z0-9_-]+>"#,
+        options: [.caseInsensitive]
+    )
+    private static let gateScriptUntrustedLineRegex = try? NSRegularExpression(
+        pattern: #"(?im)^[ \t]*\[Untrusted output from gate_script pre-check[^\r\n]*\][ \t]*$"#
+    )
     private static let legacyHourlyWatchdogPrefix = "[hourly watchdog tick"
+    private static let gateScriptWokePrefix = "[0-token gate woke]"
+    private static let gateScriptUntrustedMarker = "[untrusted output from gate_script pre-check"
 
     /// Extracts legacy scheduled task ID from `scheduled-task-message:<taskId>:<ts>:<scheduled|manual>`.
     public static func legacyScheduledTaskId(from rawID: String?) -> String? {
@@ -60,21 +69,27 @@ public enum ThreadAutomationMessageClassifier {
         return extracted.isEmpty ? nil : extracted
     }
 
-    /// True when raw text begins with a legacy/replayed automation prompt envelope
-    /// (`[Triggered by schedule task: ...]` or `[Hourly Watchdog Tick ...`).
+    /// True when raw text matches a legacy/replayed automation prompt envelope or a 0-token
+    /// `gate_script` scheduled task wake (`[Triggered by schedule task: ...]`, `[Hourly Watchdog Tick ...]`,
+    /// `[0-token gate woke]`, `[Untrusted output from gate_script pre-check`, `<gate-script-output-...>`).
     public static func matchesLegacyAutomationText(_ rawText: String) -> Bool {
         let trimmed = stripLeadingRuntimeNotes(rawText.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty else { return false }
-        if trimmed.hasPrefix("<remote_reports>")
-            || ThreadPrWatchParser.parse(trimmed) != nil
-            || ThreadBoardWakeParser.isBoardWakeText(trimmed) {
+        if ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(trimmed) {
             return false
         }
         if let regex = legacyPrefixRegex,
            regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil {
             return true
         }
-        if trimmed.lowercased().hasPrefix(legacyHourlyWatchdogPrefix) {
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix(legacyHourlyWatchdogPrefix)
+            || lower.hasPrefix(gateScriptWokePrefix)
+            || lower.contains(gateScriptUntrustedMarker) {
+            return true
+        }
+        if let tagRegex = gateScriptTagRegex,
+           tagRegex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil {
             return true
         }
         return false
@@ -132,7 +147,7 @@ public enum ThreadAutomationMessageClassifier {
             ?? legacyScheduledTaskId(from: message.id)
         let isAutomation = message.inputAttribution == .automation
             || resolvedTaskID != nil
-            || (message.role == .system && matchesLegacyAutomationText(message.body))
+            || (message.role == .system && message.inputAttribution != .agent && matchesLegacyAutomationText(message.body))
         guard isAutomation else { return nil }
 
         let (strippedBody, extractedTitle) = stripLegacyAutomationPrefix(from: message.body)
@@ -145,7 +160,9 @@ public enum ThreadAutomationMessageClassifier {
         } else if let extractedTitle, !extractedTitle.isEmpty {
             summary = extractedTitle
         } else {
-            summary = firstSummaryLine(of: effectiveBody)
+            let cleanedForSummary = cleanGateScriptTagsForSummary(effectiveBody)
+            let candidate = cleanedForSummary.isEmpty ? effectiveBody : cleanedForSummary
+            summary = firstSummaryLine(of: candidate)
         }
 
         return ThreadFoldedPromptPresentation(
@@ -166,10 +183,11 @@ public enum ThreadAutomationMessageClassifier {
               message.role == .system || message.role == .user else {
             return nil
         }
+        let baseDelivery = ThreadInternalDeliveryClassifier.classify(rawText: message.body, isSystemRole: true)
         guard ThreadRemoteReportsParser.parse(message.body) == nil,
               ThreadPrWatchParser.parse(message.body) == nil,
               !ThreadBoardWakeParser.isBoardWakeText(message.body),
-              ThreadInternalDeliveryClassifier.classify(rawText: message.body, isSystemRole: true) == nil else {
+              baseDelivery == nil || baseDelivery?.kind == .systemNotice else {
             return nil
         }
 
@@ -205,6 +223,31 @@ public enum ThreadAutomationMessageClassifier {
             return "internal:\(message.id)"
         }
         return nil
+    }
+
+    /// Strips raw `<gate-script-output-<nonce>>` / `</gate-script-output-<nonce>>` wrapper tags and
+    /// `[Untrusted output from gate_script pre-check...]` boilerplate lines for collapsed 1-line previews
+    /// while leaving the full expanded body intact.
+    public static func cleanGateScriptTagsForSummary(_ text: String) -> String {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var cleaned = normalized
+        if let untrustedRegex = gateScriptUntrustedLineRegex {
+            cleaned = untrustedRegex.stringByReplacingMatches(
+                in: cleaned,
+                range: NSRange(cleaned.startIndex..., in: cleaned),
+                withTemplate: ""
+            )
+        }
+        if let tagRegex = gateScriptTagRegex {
+            cleaned = tagRegex.stringByReplacingMatches(
+                in: cleaned,
+                range: NSRange(cleaned.startIndex..., in: cleaned),
+                withTemplate: ""
+            )
+        }
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Extracts the first non-empty line for collapsed 1-line preview matching RN `text.trim().split(/\r?\n/, 1)[0]`.

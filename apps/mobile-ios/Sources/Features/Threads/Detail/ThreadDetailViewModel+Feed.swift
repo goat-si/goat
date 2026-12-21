@@ -238,6 +238,15 @@ extension ThreadDetailViewModel {
         for att in message.attachments {
             guard att.kind == .image, let data = att.localPreviewData, !data.isEmpty else { continue }
             storeSentAttachmentPreview(id: att.id, name: att.name, sizeBytes: att.sizeBytes, data: data)
+            // Warm `GoatImageCache` off the main thread so newly sent photo bubbles render without decode pop.
+            let maxDim = ThreadMessageAttachmentsView.attachmentMaxPixelDimension
+            let key = GoatImageCache.dataCacheKey(for: data, maxPixelDimension: maxDim)
+            if GoatImageCache.shared.cachedImage(forKey: key) == nil,
+               GoatImageCache.hasValidImageHeader(in: data) {
+                Task.detached(priority: .userInitiated) {
+                    _ = await GoatImageCache.shared.decode(data: data, key: key, maxPixelDimension: maxDim)
+                }
+            }
         }
     }
 
@@ -449,6 +458,7 @@ extension ThreadDetailViewModel {
     }
 
     func replaceOptimisticMessage(optimisticID: String, with confirmed: ThreadMessageItem) {
+        recordSentAttachmentPreviews(from: confirmed)
         guard case .loaded(let existing) = loadState else { return }
         var nextMessages = existing.messages
         let effectiveConfirmed: ThreadMessageItem
