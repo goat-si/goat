@@ -244,6 +244,7 @@ internal fun GoatBotHomeSheet(
     onManageComputers: (() -> Unit)? = null,
     canOpenThread: (environmentId: String, threadId: String) -> Boolean = { _, _ -> false },
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
+    onOpenArtifact: ((artifactId: String, version: Int?) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -366,8 +367,11 @@ internal fun GoatBotHomeSheet(
                         }
                         GoatBotHomeTab.LIBRARY -> {
                             GoatBotLibraryTabBody(
+                                state = state,
                                 snapshot = snapshot,
                                 botName = botName,
+                                viewModel = viewModel,
+                                onOpenArtifact = onOpenArtifact,
                             )
                         }
                     }
@@ -479,104 +483,24 @@ private fun GoatBotHomeSegmentedControl(
     }
 }
 
-/** RN `mobileBotLibraryItems` (`mobileBotLibraryItems.tsx:38-73`, `MobileBotLibrary.tsx`, `MobileBotMemory.tsx`). */
+/** RN `mobileBotLibraryItems` (`mobileBotLibraryItems.tsx:38-73`, `MobileBotLibrary.tsx`, `MobileBotMemory.tsx`) + iOS `GoatBotHomeFilesView.swift` (`S2-P1-8`). */
 @Composable
 private fun GoatBotLibraryTabBody(
+    state: GoatBotFullUiState,
     snapshot: GoatBotFullSnapshot?,
     botName: String,
+    viewModel: GoatBotFullViewModel,
+    onOpenArtifact: ((artifactId: String, version: Int?) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val connected = snapshot?.isOnline == true
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            text = stringResource(R.string.library_rn_cba3e832ece50257),
-            style = MaterialTheme.typography.titleMedium,
-            color = colors.foreground,
+        GoatBotHomeFilesSection(
+            state = state,
+            botName = botName,
+            viewModel = viewModel,
+            onOpenArtifact = onOpenArtifact,
         )
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(GoatTokens.CardRadius),
-            color = colors.groupedCard,
-            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when {
-                    !connected -> Text(
-                        text = stringResource(R.string.bot_library_files_offline, botName),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.foregroundMuted,
-                    )
-                    snapshot.librarySupported.not() -> Text(
-                        text = stringResource(R.string.bot_library_files_server_required),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.foregroundMuted,
-                    )
-                    snapshot.libraryFiles.isEmpty() -> {
-                        Text(
-                            text = stringResource(R.string.library_bot_65e18832d84eaf2e),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.foreground,
-                        )
-                        Text(
-                            text = stringResource(R.string.bot_library_files_empty_detail, botName),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.foregroundMuted,
-                        )
-                        Text(
-                            text = stringResource(R.string.library_bot_2ace85ed1f3c5564),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foregroundMuted,
-                        )
-                    }
-                    else -> {
-                        snapshot.libraryFiles.forEachIndexed { index, file ->
-                            if (index > 0) {
-                                HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .semantics { contentDescription = file.fileName },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (file.isMedia) Icons.Outlined.Image else Icons.Outlined.Description,
-                                    contentDescription = null,
-                                    tint = colors.foregroundMuted,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = file.fileName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.foreground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val meta = listOf(file.folderLabel, file.sizeLabel)
-                                        .filter { it.isNotBlank() }
-                                        .joinToString(" · ")
-                                    Text(
-                                        text = meta,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.foregroundMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         Text(
             text = stringResource(R.string.library_rn_2f890e1e55af5ae5),
