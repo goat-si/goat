@@ -410,3 +410,44 @@ final class LivePresenceAndPushState: @unchecked Sendable {
         return LiveGoatCoreClientProjections.encodeJSON(payload)
     }
 }
+
+/// Broadcasts `.goatCloudAuthSessionDidUpdate` whenever `signed-mobile-session` is persisted,
+/// hydrated, or cleared so `LivePresenceAndPushState` refreshes cloud relay push entitlements.
+enum CloudAuthSessionNotification {
+    private struct EncodedSessionSummary: Decodable {
+        let accountId: String?
+        let entitlement: String?
+    }
+
+    static func postSessionUpdated(
+        accountID: String?,
+        entitlement: String?,
+        center: NotificationCenter = .default
+    ) {
+        var userInfo: [AnyHashable: Any] = [:]
+        if let accountID = accountID?.trimmingCharacters(in: .whitespacesAndNewlines), !accountID.isEmpty {
+            userInfo["accountId"] = accountID
+        }
+        if let entitlement = entitlement?.trimmingCharacters(in: .whitespacesAndNewlines), !entitlement.isEmpty {
+            userInfo["entitlement"] = entitlement
+        }
+        center.post(
+            name: .goatCloudAuthSessionDidUpdate,
+            object: nil,
+            userInfo: userInfo.isEmpty ? nil : userInfo
+        )
+    }
+
+    static func postFromEncodedSessionJSON(_ rawJSON: String, center: NotificationCenter = .default) {
+        if let data = rawJSON.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(EncodedSessionSummary.self, from: data) {
+            postSessionUpdated(accountID: decoded.accountId, entitlement: decoded.entitlement, center: center)
+        } else {
+            postSessionCleared(center: center)
+        }
+    }
+
+    static func postSessionCleared(center: NotificationCenter = .default) {
+        center.post(name: .goatCloudAuthSessionDidUpdate, object: nil, userInfo: nil)
+    }
+}

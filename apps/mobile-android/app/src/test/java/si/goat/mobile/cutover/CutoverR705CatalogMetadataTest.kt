@@ -3,6 +3,7 @@ package si.goat.mobile.cutover
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,6 +30,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import si.goat.mobile.core.storage.CatalogMetadataReadException
 import si.goat.mobile.core.storage.KeyStoreLookup
 import si.goat.mobile.core.storage.LegacyExpoSecureStoreMigrator
 import si.goat.mobile.core.storage.MigrationFailureReason
@@ -414,6 +417,78 @@ class CutoverR705CatalogMetadataTest {
 
             val provider = SQLiteCatalogMetadataProvider(conversationsDbFile = convFile)
             assertEquals(expectedJson, provider.readCatalogMetadataEnvelopeJson())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openReadOnlyVerifiesQueryOnlyFallsBackToReadOnlyAndFailsClosed() {
+        val dir = makeTempDir()
+        try {
+            val legacyFile = File(dir, "goat-hot-shell.db")
+            val expectedJson = envelopeJson(listOf("conn:query-only"))
+            createLegacyHotShellDb(
+                legacyFile,
+                rows = listOf(
+                    Triple(SQLiteCatalogMetadataProvider.CATALOG_METADATA_KEY, expectedJson, 1_760_000_000_000L),
+                ),
+            )
+
+            // 1. Default path confirms PRAGMA query_only == 1 and forbids writes on the RW handle.
+            val defaultProvider = SQLiteCatalogMetadataProvider(legacyHotShellDbFile = legacyFile)
+            defaultProvider.openReadOnly(legacyFile, SQLiteCatalogMetadataProvider.LEGACY_HOT_SHELL_DB_NAME).use { db ->
+                val queryOnly = db.rawQuery("PRAGMA query_only", null).use { cursor ->
+                    cursor.moveToFirst() && cursor.getInt(0) == 1
+                }
+                assertTrue("Expected PRAGMA query_only == 1 on default RW handle", queryOnly)
+                assertThrows(SQLiteException::class.java) {
+                    db.execSQL("DELETE FROM hot_shell_kv")
+                }
+            }
+
+            // 2. When PRAGMA query_only does not take effect (reads back 0), close RW handle and fall back to OPEN_READONLY.
+            val openedHandles = mutableListOf<Pair<Int, SQLiteDatabase>>()
+            val fallbackProvider = SQLiteCatalogMetadataProvider(
+                legacyHotShellDbFile = legacyFile,
+                queryOnlyPragmaSql = "PRAGMA query_only = OFF",
+                openDatabase = { path, flags ->
+                    SQLiteDatabase.openDatabase(path, null, flags).also { openedHandles += flags to it }
+                },
+            )
+            fallbackProvider.openReadOnly(legacyFile, SQLiteCatalogMetadataProvider.LEGACY_HOT_SHELL_DB_NAME).use { db ->
+                assertEquals(2, openedHandles.size)
+                assertEquals(0, openedHandles[0].first and SQLiteDatabase.OPEN_READONLY)
+                assertFalse("RW handle must be closed after PRAGMA query_only verification failure", openedHandles[0].second.isOpen)
+                assertTrue((openedHandles[1].first and SQLiteDatabase.OPEN_READONLY) != 0)
+                assertTrue("Fallback handle must be read-only", db.isReadOnly)
+                assertThrows(SQLiteException::class.java) {
+                    db.execSQL("DELETE FROM hot_shell_kv")
+                }
+            }
+            openedHandles.clear()
+            assertEquals(expectedJson, fallbackProvider.readCatalogMetadataEnvelopeJson())
+            assertEquals(2, openedHandles.size)
+            assertFalse(openedHandles[0].second.isOpen)
+            assertFalse(openedHandles[1].second.isOpen)
+
+            // 3. When PRAGMA query_only verification fails AND the read-only fallback open also fails, fail closed.
+            var rwHandle: SQLiteDatabase? = null
+            val failClosedProvider = SQLiteCatalogMetadataProvider(
+                legacyHotShellDbFile = legacyFile,
+                queryOnlyPragmaSql = "PRAGMA query_only = OFF",
+                openDatabase = { path, flags ->
+                    if ((flags and SQLiteDatabase.OPEN_READONLY) != 0) {
+                        throw SQLiteException("simulated read-only open failure")
+                    }
+                    SQLiteDatabase.openDatabase(path, null, flags).also { rwHandle = it }
+                },
+            )
+            assertThrows(CatalogMetadataReadException::class.java) {
+                failClosedProvider.readCatalogMetadataEnvelopeJson()
+            }
+            assertNotNull(rwHandle)
+            assertFalse("RW handle must be closed before read-only fallback error propagates", rwHandle!!.isOpen)
         } finally {
             dir.deleteRecursively()
         }

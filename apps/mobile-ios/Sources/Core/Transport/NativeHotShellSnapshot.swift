@@ -305,10 +305,16 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
 
 /// Thread-safe disk or in-memory persistence store for `NativeHotShellSnapshot`.
 public final class NativeHotShellSnapshotStore: @unchecked Sendable {
+    /// Canonical filename shared by `GoatAppBootstrap` (writer) and `WorkspaceViewModel` (reader).
+    public static let canonicalFileName = "goat-native-hot-shell.v1.json"
+
     private let fileURL: URL?
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "si.goat.native.hot-shell-store", qos: .utility)
     private var memorySnapshot: NativeHotShellSnapshot?
+
+    /// Exposes the resolved persistence file URL (nil for in-memory stores).
+    public var storageFileURL: URL? { fileURL }
 
     public init(fileURL: URL?) {
         self.fileURL = fileURL
@@ -318,14 +324,40 @@ public final class NativeHotShellSnapshotStore: @unchecked Sendable {
         NativeHotShellSnapshotStore(fileURL: nil)
     }
 
-    public static func liveDefault(bundleIdentifier: String) -> NativeHotShellSnapshotStore {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let safeBundle = bundleIdentifier.isEmpty ? "si.goat.mobile" : bundleIdentifier
-        let url = base
-            .appendingPathComponent("goat-hot-shell-\(safeBundle)", isDirectory: true)
-            .appendingPathComponent("hot-shell-v1.json")
-        return NativeHotShellSnapshotStore(fileURL: url)
+    /// Canonical on-disk hot-shell snapshot path under `Application Support/goat-conversation-cache`
+    /// (matching `GoatAppBootstrap.prepareConversationCacheDirectory` so writer and reader never diverge
+    /// and iOS never purges the warm-start snapshot under `Caches/` pressure).
+    public static func canonicalFileURL(
+        bundleIdentifier: String,
+        directoryOverride: URL? = nil,
+        fileManager: FileManager = .default
+    ) -> URL {
+        let directory: URL
+        if let directoryOverride {
+            directory = directoryOverride
+        } else if let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            directory = appSupport.appendingPathComponent("goat-conversation-cache", isDirectory: true)
+        } else {
+            let base = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? fileManager.temporaryDirectory
+            let safeBundle = bundleIdentifier.isEmpty ? "si.goat.mobile" : bundleIdentifier
+            directory = base.appendingPathComponent("goat-hot-shell-\(safeBundle)", isDirectory: true)
+        }
+        return directory.appendingPathComponent(canonicalFileName)
+    }
+
+    public static func liveDefault(
+        bundleIdentifier: String,
+        directoryOverride: URL? = nil,
+        fileManager: FileManager = .default
+    ) -> NativeHotShellSnapshotStore {
+        NativeHotShellSnapshotStore(
+            fileURL: canonicalFileURL(
+                bundleIdentifier: bundleIdentifier,
+                directoryOverride: directoryOverride,
+                fileManager: fileManager
+            )
+        )
     }
 
     /// Returns the already-loaded in-memory snapshot without performing disk I/O.
@@ -375,9 +407,27 @@ public final class NativeHotShellSnapshotStore: @unchecked Sendable {
         guard let compacted = snapshot.compactedData(maxBytes: maxBytes) else { return }
         lock.withLock { memorySnapshot = compacted.snapshot }
         guard let fileURL else { return }
-        let dir = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fileManager = FileManager.default
+        var dir = fileURL.deletingLastPathComponent()
+        #if os(iOS) || os(tvOS) || os(watchOS) || targetEnvironment(macCatalyst)
+        let protectionAttrs: [FileAttributeKey: Any] = [
+            .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
+        ]
+        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: protectionAttrs)
+        #else
+        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        #endif
+        var dirValues = URLResourceValues()
+        dirValues.isExcludedFromBackup = true
+        try? dir.setResourceValues(dirValues)
         try? compacted.data.write(to: fileURL, options: [.atomic])
+        #if os(iOS) || os(tvOS) || os(watchOS) || targetEnvironment(macCatalyst)
+        try? fileManager.setAttributes(protectionAttrs, ofItemAtPath: fileURL.path)
+        #endif
+        var mutableFileURL = fileURL
+        var fileValues = URLResourceValues()
+        fileValues.isExcludedFromBackup = true
+        try? mutableFileURL.setResourceValues(fileValues)
     }
 
     public func writeAsync(_ snapshot: NativeHotShellSnapshot, maxBytes: Int = NativeHotShellSnapshot.maxBytes) {

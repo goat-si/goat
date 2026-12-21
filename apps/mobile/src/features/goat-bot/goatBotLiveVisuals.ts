@@ -1,4 +1,4 @@
-import { markdownImageSources } from "../../lib/markdownImageSources";
+import { markdownDocumentImageSources } from "../../lib/markdownDocument";
 import { splitLiveVisualBlocks } from "../threads/liveVisualBlocks";
 
 /**
@@ -16,5 +16,5 @@ export function hasGoatBotLiveVisual(text: string): boolean {
  * and never fold mid-frame under "Show more".
  */
 export function hasGoatBotInlineMedia(text: string): boolean {
-  return markdownImageSources(text).length > 0;
+  return markdownDocumentImageSources(text).length > 0;
 }

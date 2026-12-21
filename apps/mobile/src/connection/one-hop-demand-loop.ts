@@ -1,5 +1,7 @@
 import {
   EnvironmentRegistry,
+  notifyGoat2ShellIncludeRemotePolicyChanged,
+  setGoat2ShellIncludeRemotePolicy,
   setViewedEnvironment,
   type ConnectionCatalogEntry,
   type NetworkStatus,
@@ -31,6 +33,17 @@ export interface MobileDemandState {
   homeEnvironmentId: EnvironmentId | null;
   focusedEnvironmentId: EnvironmentId | null;
   focusedNodeId: string | null;
+}
+
+/**
+ * Installs the mobile `includeRemote` shell policy: Socket #1 (Home/Hub) relays all fleet cards
+ * (`includeRemote: true`), while direct peer sockets subscribe local-only (`includeRemote: false`).
+ */
+export function installMobileShellIncludeRemotePolicy(state: MobileDemandState): void {
+  setGoat2ShellIncludeRemotePolicy(
+    (environmentId) =>
+      state.homeEnvironmentId === null || String(state.homeEnvironmentId) === environmentId,
+  );
 }
 
 export interface MobileDemandSyncInput {
@@ -347,9 +360,13 @@ export function runMobileOneHopDemand(
         wantedPeer ?? (probeId === null ? null : { environmentId: probeId, nodeId: null }),
       );
       if (options.state !== undefined) {
+        const previousHome = options.state.homeEnvironmentId;
         options.state.homeEnvironmentId = entryId;
         options.state.focusedEnvironmentId = peer.environmentId;
         options.state.focusedNodeId = peer.nodeId;
+        if (previousHome !== entryId) {
+          notifyGoat2ShellIncludeRemotePolicyChanged();
+        }
       }
       if (entryId === null && governor.getSnapshot().homeNodeId !== null) {
         governor.setHomeMachine(null);

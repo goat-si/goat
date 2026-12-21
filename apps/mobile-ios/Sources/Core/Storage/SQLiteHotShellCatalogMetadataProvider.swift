@@ -31,12 +31,15 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
     public static let shellStoreCatalogNamespace = "catalog"
     public static let rustMigrationSentinelKey = "goat2:legacy-hot-shell-migrated:v1"
     public static let legacyDatabaseMigratedMarkerKey = "goat2:legacy-migrated-to-rust:v1"
+    internal static let defaultQueryOnlyPragmaSQL = "PRAGMA query_only = ON;"
 
     public let conversationsDatabasePath: String?
     public let shellStoreDatabasePath: String?
     public let databasePath: String?
     private let nowMs: @Sendable () -> Int64
     private let resolveDefaultPaths: Bool
+    private let queryOnlyPragmaSQL: String
+    private let onQueryOnlyVerificationFallback: (@Sendable () -> Void)?
 
     /// Initializes the metadata provider.
     /// - When all path arguments are `nil` (production default), resolves all three app-container paths:
@@ -50,6 +53,24 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
         databasePath: String? = nil,
         nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000.0) }
     ) {
+        self.init(
+            conversationsDatabasePath: conversationsDatabasePath,
+            shellStoreDatabasePath: shellStoreDatabasePath,
+            databasePath: databasePath,
+            nowMs: nowMs,
+            queryOnlyPragmaSQL: Self.defaultQueryOnlyPragmaSQL,
+            onQueryOnlyVerificationFallback: nil
+        )
+    }
+
+    internal init(
+        conversationsDatabasePath: String? = nil,
+        shellStoreDatabasePath: String? = nil,
+        databasePath: String? = nil,
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000.0) },
+        queryOnlyPragmaSQL: String,
+        onQueryOnlyVerificationFallback: (@Sendable () -> Void)? = nil
+    ) {
         self.conversationsDatabasePath = conversationsDatabasePath
         self.shellStoreDatabasePath = shellStoreDatabasePath
         self.databasePath = databasePath
@@ -59,6 +80,8 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
             shellStoreDatabasePath == nil &&
             databasePath == nil
         )
+        self.queryOnlyPragmaSQL = queryOnlyPragmaSQL
+        self.onQueryOnlyVerificationFallback = onQueryOnlyVerificationFallback
     }
 
     public func readCatalogMetadataEnvelopeJSON() throws -> String? {
@@ -215,20 +238,38 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
         }
     }
 
-    private func openReadOnly(path: String, label: String) throws -> OpaquePointer {
+    internal static func isQueryOnlyEnabled(_ db: OpaquePointer) -> Bool {
+        var stmt: OpaquePointer?
+        defer { if let stmt { sqlite3_finalize(stmt) } }
+        guard sqlite3_prepare_v2(db, "PRAGMA query_only;", -1, &stmt, nil) == SQLITE_OK,
+              let stmt,
+              sqlite3_step(stmt) == SQLITE_ROW else {
+            return false
+        }
+        return sqlite3_column_int(stmt, 0) == 1
+    }
+
+    internal func openReadOnly(path: String, label: String) throws -> OpaquePointer {
         // Apple's iOS libsqlite3 fails with `SQLITE_CANTOPEN` ("open(...-wal) - No such file or directory")
         // when opening a cleanly closed WAL-mode DB (`0x02 0x02` header, no `-wal`/`-shm` sidecars) with
         // `SQLITE_OPEN_READONLY`. Open existing files with `SQLITE_OPEN_READWRITE` (no `SQLITE_OPEN_CREATE`)
-        // plus `PRAGMA query_only = ON` so WAL sidecars initialize cleanly while forbidding writes, falling
-        // back to `SQLITE_OPEN_READONLY` if the directory or file is read-only.
+        // plus `PRAGMA query_only = ON` so WAL sidecars initialize cleanly while forbidding writes, read
+        // `PRAGMA query_only` back and require `1`, and otherwise close the RW handle and fall back to
+        // `SQLITE_OPEN_READONLY` (failing closed if read-only open also fails).
         var db: OpaquePointer?
         let rwFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX
         let rwResult = sqlite3_open_v2(path, &db, rwFlags, nil)
         if rwResult == SQLITE_OK, let opened = db {
-            _ = sqlite3_exec(opened, "PRAGMA busy_timeout = 1000; PRAGMA query_only = ON;", nil, nil, nil)
-            return opened
+            if sqlite3_exec(opened, "PRAGMA busy_timeout = 1000;", nil, nil, nil) == SQLITE_OK,
+               sqlite3_exec(opened, queryOnlyPragmaSQL, nil, nil, nil) == SQLITE_OK,
+               Self.isQueryOnlyEnabled(opened) {
+                return opened
+            }
+            sqlite3_close_v2(opened)
+            onQueryOnlyVerificationFallback?()
+        } else if let db {
+            sqlite3_close_v2(db)
         }
-        if let db { sqlite3_close_v2(db) }
         db = nil
 
         let openFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX

@@ -13,6 +13,8 @@
 //!   each event alerts the user at most once.
 
 mod privacy;
+mod push_normalizer;
+mod push_url;
 mod registry;
 mod router;
 
@@ -28,8 +30,9 @@ pub use registry::{
     PushRegistrationKey, PushRegistrationRecord, PushTokenRegistry, RegisterPushInput,
 };
 pub use router::{
-    DEFAULT_COALESCE_WINDOW_MS, MAX_HANDLED_TAPS, MAX_SEEN_EVENTS, NotificationCoordinator,
-    TapRouteOutcome,
+    CanonicalPushRoute, DEFAULT_COALESCE_WINDOW_MS, MAX_HANDLED_TAPS, MAX_PUSH_PAYLOAD_BYTES,
+    MAX_SEEN_EVENTS, NormalizedPushNotification, NotificationCoordinator, TapRouteOutcome,
+    normalize_push_payload_json, normalize_push_payload_map,
 };
 
 use crate::contracts::CoreContractError;

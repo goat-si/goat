@@ -438,3 +438,274 @@ fn tap_routing_defers_while_catalog_loading_and_deduplicates_once_routed() {
         Err(NotificationError::InvalidPayload { .. })
     ));
 }
+
+#[test]
+fn push_normalizer_handles_threadless_bot_reply_needs_you_and_structured_entities() {
+    use super::{CanonicalPushRoute, normalize_push_payload_json, normalize_push_payload_map};
+
+    // 1. ThreadId-less bot_reply (P0-C1 AND Push): must NEVER be dropped!
+    let bot = normalize_push_payload_map(
+        Some(PushPlatform::Fcm),
+        [
+            ("kind", "bot_reply"),
+            ("botId", "main"),
+            ("machineId", "node-mac-1"),
+            ("eventId", "ev-bot-1"),
+        ],
+    )
+    .expect("threadless bot_reply");
+    assert_eq!(bot.environment_id.as_deref(), Some("node-mac-1"));
+    assert_eq!(bot.machine_id.as_deref(), Some("node-mac-1"));
+    assert_eq!(
+        bot.route,
+        CanonicalPushRoute::Bot {
+            environment_id: Some("node-mac-1".into()),
+            machine_id: Some("node-mac-1".into()),
+            bot_id: Some("main".into()),
+            thread_id: None,
+        }
+    );
+    assert_eq!(bot.canonical_path.as_deref(), Some("bot/node-mac-1/main"));
+
+    // 2. Opaque threadId-less needs_you doorbell (v1 push with only eventId).
+    let needs_you = normalize_push_payload_json(
+        Some(PushPlatform::Apns),
+        r#"{"aps":{"badge":4},"v":1,"kind":"needs_you","eventId":"ev-ny-1"}"#,
+    )
+    .expect("opaque needs_you");
+    assert_eq!(needs_you.badge_count, Some(4));
+    assert_eq!(
+        needs_you.route,
+        CanonicalPushRoute::Decision {
+            environment_id: None,
+            machine_id: None,
+            decision_id: None,
+            request_id: None,
+            thread_id: None,
+        }
+    );
+    assert_eq!(
+        needs_you.canonical_path.as_deref(),
+        Some("inbox?filter=approvals")
+    );
+
+    // 3. Decision with nodeId & requestId without threadId (P1-C2 iOS Push).
+    let decision = normalize_push_payload_json(
+        Some(PushPlatform::Apns),
+        r#"{"data":{"kind":"decision","nodeId":"node-studio","decisionId":"dec-9","requestId":"req-99"}}"#,
+    )
+    .expect("decision");
+    assert_eq!(
+        decision.route,
+        CanonicalPushRoute::Decision {
+            environment_id: Some("node-studio".into()),
+            machine_id: Some("node-studio".into()),
+            decision_id: Some("dec-9".into()),
+            request_id: Some("req-99".into()),
+            thread_id: None,
+        }
+    );
+    assert_eq!(
+        decision.canonical_path.as_deref(),
+        Some("decisions/node-studio/req-99")
+    );
+
+    // 4. Handoff without url or threadId.
+    let handoff = normalize_push_payload_map(
+        Some(PushPlatform::Fcm),
+        [
+            ("kind", "handoff"),
+            ("environmentId", "env-1"),
+            ("handoffId", "ho-42"),
+        ],
+    )
+    .expect("handoff");
+    assert_eq!(
+        handoff.route,
+        CanonicalPushRoute::Handoff {
+            environment_id: Some("env-1".into()),
+            machine_id: None,
+            handoff_id: Some("ho-42".into()),
+            thread_id: None,
+        }
+    );
+    assert_eq!(
+        handoff.canonical_path.as_deref(),
+        Some("handoffs/env-1/ho-42")
+    );
+
+    // 5. Pull request without url (FCM stringified prNumber).
+    let pr = normalize_push_payload_map(
+        Some(PushPlatform::Fcm),
+        [
+            ("kind", "pr"),
+            ("environmentId", "env-1"),
+            ("machineId", "node-1"),
+            ("repository", "goat-si/goat"),
+            ("prNumber", "6961"),
+            ("prHost", "github.com"),
+        ],
+    )
+    .expect("pr");
+    assert_eq!(
+        pr.route,
+        CanonicalPushRoute::PullRequest {
+            environment_id: Some("env-1".into()),
+            machine_id: Some("node-1".into()),
+            repository: Some("goat-si/goat".into()),
+            number: Some(6961),
+            host: Some("github.com".into()),
+            thread_id: None,
+        }
+    );
+    assert_eq!(
+        pr.canonical_path.as_deref(),
+        Some("prs/env-1/goat-si/goat/6961")
+    );
+
+    // 6. Artifact without url.
+    let artifact = normalize_push_payload_json(
+        Some(PushPlatform::Apns),
+        r#"{"kind":"artifact","environmentId":"env-2","artifactId":"art-88","threadId":"thr-7"}"#,
+    )
+    .expect("artifact");
+    assert_eq!(
+        artifact.route,
+        CanonicalPushRoute::Artifact {
+            environment_id: Some("env-2".into()),
+            machine_id: None,
+            artifact_id: "art-88".into(),
+            thread_id: Some("thr-7".into()),
+        }
+    );
+    assert_eq!(
+        artifact.canonical_path.as_deref(),
+        Some("artifacts/env-2/art-88")
+    );
+
+    // 7. Silent dismiss (APNs badge-only + FCM data dismiss).
+    let dismiss = normalize_push_payload_json(
+        Some(PushPlatform::Apns),
+        r#"{"aps":{"badge":0},"kind":"dismiss","environmentId":"env-1","threadId":"thr-1"}"#,
+    )
+    .expect("dismiss");
+    assert_eq!(
+        dismiss.route,
+        CanonicalPushRoute::SilentDismiss {
+            environment_id: Some("env-1".into()),
+            machine_id: None,
+            thread_id: Some("thr-1".into()),
+            request_id: None,
+            badge_count: Some(0),
+        }
+    );
+    assert_eq!(dismiss.canonical_path, None);
+}
+
+#[test]
+fn push_normalizer_parses_deep_links_and_blocks_quishing_and_traversal_fail_closed() {
+    use super::{CanonicalPushRoute, normalize_push_payload_json};
+
+    // Valid deepLink URL preserves botId + rosterEnvironmentId + machineId.
+    let linked_bot = normalize_push_payload_json(
+        Some(PushPlatform::Fcm),
+        r#"{"deepLink":"goat2-dev://bot?botId=ops&rosterEnvironmentId=env-9","machineId":"node-9"}"#,
+    )
+    .expect("linked bot");
+    assert_eq!(
+        linked_bot.route,
+        CanonicalPushRoute::Bot {
+            environment_id: Some("env-9".into()),
+            machine_id: Some("node-9".into()),
+            bot_id: Some("ops".into()),
+            thread_id: None,
+        }
+    );
+
+    // Extended URL routes: handoff + artifact + relative path.
+    let handoff_url = normalize_push_payload_json(
+        None,
+        r#"{"url":"goat2://handoffs/env-3/ho-7?threadId=thr-5"}"#,
+    )
+    .expect("handoff url");
+    assert_eq!(
+        handoff_url.route,
+        CanonicalPushRoute::Handoff {
+            environment_id: Some("env-3".into()),
+            machine_id: None,
+            handoff_id: Some("ho-7".into()),
+            thread_id: Some("thr-5".into()),
+        }
+    );
+    let art_url = normalize_push_payload_json(None, r#"{"deep_link":"/artifacts/env-4/art-12"}"#)
+        .expect("relative artifact url");
+    assert_eq!(
+        art_url.route,
+        CanonicalPushRoute::Artifact {
+            environment_id: Some("env-4".into()),
+            machine_id: None,
+            artifact_id: "art-12".into(),
+            thread_id: None,
+        }
+    );
+
+    // Fail-closed security blocks: Quishing, opaque goat2-approve, oauth, userinfo, custom port,
+    // javascript:, untrusted https host, traversal, double-encoded %252e, query/fragment injection.
+    for malicious in [
+        r#"{"url":"goat2-approve://approve/req-1","threadId":"thr-safe"}"#,
+        r#"{"url":"goat2-approve:mesh/v1?token=secret"}"#,
+        r#"{"url":"goat2://approve/req-1"}"#,
+        r#"{"url":"goat2://mesh-join/token-1"}"#,
+        r#"{"url":"goat2://web-login/sess-1"}"#,
+        r#"{"url":"goat2://oauth/callback?state=1"}"#,
+        r#"{"url":"goat2://attacker:pw@thread/thr-1"}"#,
+        r#"{"url":"goat2://handoffs:8443/env-1/ho-1"}"#,
+        r#"{"url":"javascript:alert(1)"}"#,
+        r#"{"url":"https://evil.example.com/threads/env-1/thr-1"}"#,
+        r#"{"url":"goat2://threads/env-1/..%2fsecret"}"#,
+        r#"{"url":"goat2://inbox?filter=approvals%26evil%3D1"}"#,
+        r#"{"url":"goat2://thread/thr-1?env=env-1%3Fx=1"}"#,
+        r#"{"kind":"turn_completed","environmentId":"env-1","threadId":"thr-1?admin=1&redirect=evil#frag"}"#,
+        r#"{"kind":"bot_reply","environmentId":"env-1&evil=1"}"#,
+        r#"{"kind":"turn_completed","environmentId":"env-1","threadId":"%252e%252e%252fapprove"}"#,
+    ] {
+        assert!(
+            normalize_push_payload_json(Some(PushPlatform::Apns), malicious).is_err(),
+            "must block malicious push payload: {malicious}"
+        );
+    }
+
+    // RFC 3986 uppercase scheme normalization succeeds for valid links.
+    let upper = normalize_push_payload_json(
+        Some(PushPlatform::Fcm),
+        r#"{"url":"GOAT2-DEV://handoffs/env-9/ho-11"}"#,
+    )
+    .expect("uppercase scheme");
+    assert_eq!(
+        upper.route,
+        CanonicalPushRoute::Handoff {
+            environment_id: Some("env-9".into()),
+            machine_id: None,
+            handoff_id: Some("ho-11".into()),
+            thread_id: None,
+        }
+    );
+
+    // APNs badge-only silent dismiss without explicit `kind`.
+    let apns_badge_only = normalize_push_payload_json(
+        Some(PushPlatform::Apns),
+        r#"{"aps":{"content-available":1,"badge":0}}"#,
+    )
+    .expect("apns badge-only silent dismiss");
+    assert_eq!(
+        apns_badge_only.route,
+        CanonicalPushRoute::SilentDismiss {
+            environment_id: None,
+            machine_id: None,
+            thread_id: None,
+            request_id: None,
+            badge_count: Some(0),
+        }
+    );
+    assert_eq!(apns_badge_only.canonical_path, None);
+}

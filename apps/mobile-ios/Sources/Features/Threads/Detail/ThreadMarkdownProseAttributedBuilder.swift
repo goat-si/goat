@@ -469,7 +469,8 @@ extension ThreadMarkdownProseGroupBuilder {
                     .backgroundColor: context.inlineCodeBackground,
                 ])
             case .link(let label, let href), .boldLink(let label, let href):
-                let linkFont: ThreadMarkdownPlatformFont = if case .boldLink = span { boldFont } else { baseFont }
+                let isBoldLink: Bool = if case .boldLink = span { true } else { false }
+                let linkFont: ThreadMarkdownPlatformFont = isBoldLink ? boldFont : baseFont
                 let lookupKey = ThreadFeedLinkMenu.lookupKey(href)
                 let hasMenu = spanMenuKeys.contains(lookupKey) || menusByKey[lookupKey] != nil
                 switch ThreadInlineMarkdownRenderer.selectableLinkStyle(
@@ -483,44 +484,34 @@ extension ThreadMarkdownProseGroupBuilder {
                     if let url = URL(string: href) { attrs[.link] = url }
                     appendRun(label, attributes: attrs)
                 case .live:
-                    var attrs: [NSAttributedString.Key: Any] = [
-                        .font: linkFont,
-                        .foregroundColor: context.focusColor,
-                        .underlineStyle: NSUnderlineStyle.single.rawValue,
-                    ]
-                    if let url = URL(string: href) { attrs[.link] = url }
-                    appendRun(label, attributes: attrs)
+                    ThreadMarkdownInlineAttachments.appendLiveLink(
+                        label: label,
+                        href: href,
+                        isBold: isBoldLink,
+                        baseFont: baseFont,
+                        boldFont: boldFont,
+                        palette: context.palette,
+                        focusColor: context.focusColor,
+                        chipBackground: context.chipBackground,
+                        paragraphStyle: activeParagraphStyle,
+                        extraAttributes: extraAttributes,
+                        appendRun: { str, attrs in appendRun(str, attributes: attrs) },
+                        to: output
+                    )
                 }
             case .threadReference(let label, let href):
-                let linkURL = URL(string: href)
-                let chipFont = context.chipFont
-                #if canImport(UIKit)
-                if let symbolImage = UIImage(systemName: "text.bubble")?
-                    .withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-                    .withTintColor(context.iconMutedColor, renderingMode: .alwaysOriginal)
-                {
-                    let attachment = NSTextAttachment()
-                    attachment.image = symbolImage
-                    let size = symbolImage.size
-                    let yOffset = round((chipFont.capHeight - size.height) / 2.0)
-                    attachment.bounds = CGRect(x: 0, y: yOffset, width: size.width, height: size.height)
-                    var iconAttrs = extraAttributes
-                    iconAttrs[.font] = chipFont
-                    iconAttrs[.backgroundColor] = context.chipBackground
-                    iconAttrs[.paragraphStyle] = activeParagraphStyle
-                    if let linkURL { iconAttrs[.link] = linkURL }
-                    let iconPart = NSMutableAttributedString(attachment: attachment)
-                    iconPart.addAttributes(iconAttrs, range: NSRange(location: 0, length: iconPart.length))
-                    output.append(iconPart)
-                }
-                #endif
-                var chipAttrs: [NSAttributedString.Key: Any] = [
-                    .font: chipFont,
-                    .foregroundColor: context.foregroundColor,
-                    .backgroundColor: context.chipBackground,
-                ]
-                if let linkURL { chipAttrs[.link] = linkURL }
-                appendRun("\u{00A0}\(label)\u{00A0}", attributes: chipAttrs)
+                ThreadMarkdownInlineAttachments.appendThreadReference(
+                    label: label,
+                    href: href,
+                    chipFont: context.chipFont,
+                    foregroundColor: context.foregroundColor,
+                    iconMutedColor: context.iconMutedColor,
+                    chipBackground: context.chipBackground,
+                    paragraphStyle: activeParagraphStyle,
+                    extraAttributes: extraAttributes,
+                    appendRun: { str, attrs in appendRun(str, attributes: attrs) },
+                    to: output
+                )
             }
         }
         return activeParagraphStyle

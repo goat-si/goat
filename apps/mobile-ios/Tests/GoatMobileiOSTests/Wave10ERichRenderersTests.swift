@@ -717,14 +717,19 @@ final class Wave10ERichRenderersTests: XCTestCase {
         XCTAssertEqual(headerSemi.edges[1].fromID, "B")
         XCTAssertEqual(headerSemi.edges[1].toID, "C")
 
-        // Unsupported subgraph construct falls back cleanly rather than silently dropping structure
+        // Subgraph constructs parse cleanly into structured groups rather than falling back
         let subgraph = MermaidParser.parse("""
         flowchart LR
             subgraph Core
                 A --> B
             end
         """)
-        XCTAssertTrue(subgraph.isFallback)
+        XCTAssertFalse(subgraph.isFallback)
+        XCTAssertEqual(subgraph.subgraphs.count, 1)
+        XCTAssertEqual(subgraph.subgraphs[0].id, "Core")
+        XCTAssertEqual(subgraph.subgraphs[0].title, "Core")
+        XCTAssertEqual(subgraph.subgraphs[0].memberNodeIDs, ["A", "B"])
+        XCTAssertEqual(subgraph.nodes.map(\.id), ["A", "B"])
 
         // Unknown/malformed diagram never crashes and falls back cleanly
         let unknown = MermaidParser.parse("totally-not-mermaid ???")

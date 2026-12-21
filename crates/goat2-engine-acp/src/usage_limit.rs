@@ -1,0 +1,381 @@
+//! Shared rate-limit / quota classification and RFC 3339 `reset_at` extraction for ACP flavors.
+
+use serde_json::Value;
+
+use crate::agents::antigravity_recovery::is_valid_rfc3339_timestamp;
+use crate::flavor::PromptError;
+use crate::stderr::sanitize_error_text;
+
+const MAX_SCAN_BYTES: usize = 16 * 1024;
+const MAX_JSON_DEPTH: usize = 8;
+const MAX_JSON_NODES: usize = 64;
+const MAX_TIMESTAMP_LEN: usize = 64;
+
+const TIMESTAMP_JSON_KEYS: &[&str] = &[
+    "resetAt",
+    "reset_at",
+    "resetsAt",
+    "resets_at",
+    "quotaResetTimeStamp",
+    "quota_reset_timestamp",
+    "quotaResetAt",
+    "retryAfter",
+    "retry_after",
+];
+
+const TIMESTAMP_TEXT_KEYS: &[&str] = &[
+    "quotaresettimestamp",
+    "quota_reset_timestamp",
+    "quotaresetat",
+    "reset_at",
+    "resetat",
+    "resets_at",
+    "resetsat",
+    "resets at",
+    "reset at",
+    "retry_after",
+    "retryafter",
+    "try again at",
+    "try again after",
+];
+
+fn bounded_slice(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+pub(crate) fn collect_json_strings(
+    value: &Value,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut Vec<String>,
+) {
+    if depth > MAX_JSON_DEPTH || *budget == 0 {
+        return;
+    }
+    *budget -= 1;
+    match value {
+        Value::String(s) if !s.trim().is_empty() => {
+            out.push(bounded_slice(s, 1024).to_owned());
+        }
+        Value::String(_) => {}
+        Value::Array(items) => {
+            for item in items {
+                if *budget == 0 {
+                    break;
+                }
+                collect_json_strings(item, depth + 1, budget, out);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                if *budget == 0 {
+                    break;
+                }
+                collect_json_strings(v, depth + 1, budget, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sanitize_and_validate_timestamp(raw: &str, extra_secrets: &[String]) -> Option<String> {
+    let scrubbed = sanitize_error_text(raw, extra_secrets);
+    let cleaned: String = scrubbed
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_TIMESTAMP_LEN)
+        .collect();
+    let trimmed = cleaned
+        .trim()
+        .trim_end_matches(['.', ',', ';', ')', ']', '}']);
+    if trimmed.is_empty() || trimmed.contains("[redacted]") {
+        return None;
+    }
+    is_valid_rfc3339_timestamp(trimmed).then(|| trimmed.to_owned())
+}
+
+fn extract_timestamp_from_json(
+    value: &Value,
+    depth: usize,
+    budget: &mut usize,
+    extra_secrets: &[String],
+) -> Option<String> {
+    if depth > MAX_JSON_DEPTH || *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    match value {
+        Value::Object(map) => {
+            for key in TIMESTAMP_JSON_KEYS {
+                if let Some(s) = map.get(*key).and_then(Value::as_str)
+                    && let Some(valid) = sanitize_and_validate_timestamp(s, extra_secrets)
+                {
+                    return Some(valid);
+                }
+            }
+            for v in map.values() {
+                if let Some(found) =
+                    extract_timestamp_from_json(v, depth + 1, budget, extra_secrets)
+                {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => {
+            for item in items {
+                if let Some(found) =
+                    extract_timestamp_from_json(item, depth + 1, budget, extra_secrets)
+                {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::String(text) => extract_timestamp_from_text(text, extra_secrets),
+        _ => None,
+    }
+}
+
+fn extract_timestamp_from_text(text: &str, extra_secrets: &[String]) -> Option<String> {
+    let bounded = bounded_slice(text, MAX_SCAN_BYTES);
+    let lower = bounded.to_ascii_lowercase();
+    for key in TIMESTAMP_TEXT_KEYS {
+        let mut search_start = 0;
+        while let Some(rel) = lower[search_start..].find(key) {
+            let pos = search_start + rel;
+            let after_key = &bounded[pos + key.len()..];
+            let trimmed = after_key.trim_start_matches([' ', ':', '=', '"', '\'']);
+            let end = trimmed
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')' | ']')
+                })
+                .unwrap_or(trimmed.len());
+            if let Some(valid) = sanitize_and_validate_timestamp(&trimmed[..end], extra_secrets) {
+                return Some(valid);
+            }
+            search_start = pos + key.len();
+        }
+    }
+    // Fallback: scan whitespace/punctuation-delimited tokens for a strict UTC/offset RFC 3339 timestamp.
+    for token in bounded.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '{' | '}' | '(' | ')' | '[' | ']')
+    }) {
+        if token.len() >= 20
+            && token.as_bytes().get(4) == Some(&b'-')
+            && let Some(valid) = sanitize_and_validate_timestamp(token, extra_secrets)
+        {
+            return Some(valid);
+        }
+    }
+    None
+}
+
+/// Extract an explicit UTC or offset RFC 3339 reset timestamp from `data` or `message`.
+/// Rejects naive timestamps without an explicit timezone (`Z` or `±HH:MM`) and malformed dates.
+pub fn extract_reset_at(
+    message: &str,
+    data: Option<&Value>,
+    extra_secrets: &[String],
+) -> Option<String> {
+    if let Some(data) = data {
+        let mut budget = MAX_JSON_NODES;
+        if let Some(ts) = extract_timestamp_from_json(data, 0, &mut budget, extra_secrets) {
+            return Some(ts);
+        }
+    }
+    extract_timestamp_from_text(message, extra_secrets)
+}
+
+fn has_http_429_marker(lower: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "http 429",
+        "http/1.1 429",
+        "http/2 429",
+        "status 429",
+        "status: 429",
+        "status=429",
+        "statuscode 429",
+        "statuscode: 429",
+        "status_code 429",
+        "status_code: 429",
+        "code 429",
+        "code: 429",
+        "code=429",
+        "error 429",
+        "429 too many",
+        "429 resource_exhausted",
+        "429 rate",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// True when `code` or lowercased error text indicates a rate-limit or quota exhaustion error.
+pub fn is_rate_limit_or_quota(code: i32, lower: &str) -> bool {
+    if code == 429 {
+        return true;
+    }
+    const MARKERS: &[&str] = &[
+        "resource_exhausted",
+        "quota_exhausted",
+        "quota exhausted",
+        "quota_exceeded",
+        "quota exceeded",
+        "quota reached",
+        "model quota",
+        "too many requests",
+        "rate_limit",
+        "ratelimit",
+        "rate-limit",
+        "usage_limit",
+        "usage limit",
+        "spending limit",
+        "monthly limit",
+        "billing limit",
+        "plan limit",
+        "credits exhausted",
+        "insufficient credits",
+        "out of credits",
+        "fast request limit",
+        "premium request limit",
+        "quotaresettimestamp",
+        "quota_reset_timestamp",
+    ];
+    if MARKERS.iter().any(|m| lower.contains(m)) || has_http_429_marker(lower) {
+        return true;
+    }
+    lower.contains("rate limit")
+        && (lower.contains("exceed")
+            || lower.contains("reach")
+            || lower.contains("exhaust")
+            || lower.contains("hit")
+            || lower.contains("retry")
+            || lower.contains("try again")
+            || lower.contains("throttl"))
+}
+
+/// Format a consistent user-facing usage-limit message for `provider_name`.
+pub fn format_usage_limit_message(provider_name: &str, reset_at: Option<&str>) -> String {
+    match reset_at {
+        Some(ts) => {
+            format!("{provider_name} usage limit reached (resets at {ts}). Try again later.")
+        }
+        None => format!("{provider_name} usage limit reached. Try again later."),
+    }
+}
+
+/// Resolve `(message, optional_reset_at)` for a `session/prompt` response carrying
+/// `stopReason: "rate_limit"`.
+pub fn resolve_rate_limit_stop(
+    flavor: &dyn crate::flavor::AcpFlavor,
+    response: &Value,
+    extra_secrets: &[String],
+) -> (String, Option<String>) {
+    let synthetic = PromptError {
+        code: 429,
+        message: "rate_limit".into(),
+        data: Some(response.clone()),
+    };
+    flavor
+        .prompt_usage_limit(&synthetic, extra_secrets)
+        .unwrap_or_else(|| {
+            let reset_at = extract_reset_at("", Some(response), extra_secrets);
+            let msg = format_usage_limit_message(flavor.driver(), reset_at.as_deref());
+            (msg, reset_at)
+        })
+}
+
+/// Classify a `session/prompt` JSON-RPC error as a quota/rate-limit failure, returning
+/// `(user_message, optional_rfc3339_reset_at)` for `EngineEvent::UsageLimited`.
+pub fn classify_prompt_usage_limit(
+    provider_name: &str,
+    error: &PromptError,
+    extra_secrets: &[String],
+) -> Option<(String, Option<String>)> {
+    let safe_msg =
+        sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
+    let mut data_strings = Vec::new();
+    if let Some(data) = error.data.as_ref() {
+        let mut budget = MAX_JSON_NODES;
+        collect_json_strings(data, 0, &mut budget, &mut data_strings);
+    }
+    let combined = if data_strings.is_empty() {
+        safe_msg
+    } else {
+        let joined = sanitize_error_text(
+            bounded_slice(&data_strings.join(" "), MAX_SCAN_BYTES),
+            extra_secrets,
+        );
+        format!("{safe_msg} {joined}")
+    };
+    let lower = combined.to_ascii_lowercase();
+    if !is_rate_limit_or_quota(error.code, &lower) {
+        return None;
+    }
+    let reset_at = extract_reset_at(&error.message, error.data.as_ref(), extra_secrets);
+    let message = format_usage_limit_message(provider_name, reset_at.as_deref());
+    Some((message, reset_at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extracts_explicit_utc_and_offset_timestamps_and_rejects_naive() {
+        assert_eq!(
+            extract_reset_at(
+                "Rate limit exceeded, resets at 2026-12-21T15:30:00Z.",
+                None,
+                &[]
+            )
+            .as_deref(),
+            Some("2026-12-21T15:30:00Z")
+        );
+        assert_eq!(
+            extract_reset_at(
+                "quota reached",
+                Some(&json!({"details": {"reset_at": "2026-12-21T20:00:00+09:00"}})),
+                &[]
+            )
+            .as_deref(),
+            Some("2026-12-21T20:00:00+09:00")
+        );
+        // Naive timestamp without explicit UTC/offset must be rejected.
+        assert_eq!(
+            extract_reset_at("resets at 2026-12-21T15:30:00", None, &[]),
+            None
+        );
+        assert_eq!(
+            extract_reset_at("resets at not-a-timestamp", None, &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn classifies_quota_and_rate_limit_errors_without_false_positives() {
+        let err = PromptError {
+            code: 429,
+            message: "Too many requests".into(),
+            data: Some(json!({"resetAt": "2026-12-22T00:00:00Z"})),
+        };
+        let (msg, reset_at) = classify_prompt_usage_limit("Grok", &err, &[]).unwrap();
+        assert!(msg.contains("Grok"));
+        assert_eq!(reset_at.as_deref(), Some("2026-12-22T00:00:00Z"));
+
+        let benign = PromptError {
+            code: -32603,
+            message: "File not found at /tmp/foo".into(),
+            data: None,
+        };
+        assert_eq!(classify_prompt_usage_limit("Grok", &benign, &[]), None);
+    }
+}

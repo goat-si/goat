@@ -19,7 +19,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.features.settings.diagnostics.AndroidExitInfoCrashLogSource
+import si.goat.mobile.features.settings.diagnostics.CompositeSettingsCrashLogSource
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
 import si.goat.mobile.features.settings.about.AssetLicenseManifestSource
 import si.goat.mobile.features.settings.memory.InMemoryUndoNoticeStore
@@ -78,7 +78,7 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
             }
         }
         SettingsDiagnosticsScreen(
-            crashes = remember(context) { AndroidExitInfoCrashLogSource(context.applicationContext) },
+            crashes = remember(context) { CompositeSettingsCrashLogSource.forContext(context.applicationContext) },
             streams = liveStreams,
             version = BuildConfig.VERSION_NAME,
             build = BuildConfig.VERSION_CODE.toString(),

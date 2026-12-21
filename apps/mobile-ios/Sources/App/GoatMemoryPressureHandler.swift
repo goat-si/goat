@@ -1,6 +1,7 @@
 import Foundation
 #if canImport(Darwin)
 import Darwin
+import Darwin.malloc
 #endif
 #if canImport(UIKit)
 import UIKit
@@ -9,6 +10,9 @@ import UIKit
 /// Summary of caches and background thread sessions trimmed during an iOS memory warning.
 public struct GoatMemoryPressureReport: Sendable, Equatable {
     public let nativeTrimFreedBytes: UInt64
+    public let trimmedCacheEntries: UInt64
+    public let reclaimedVolatileBytes: UInt64
+    public let footprintDropBytes: UInt64
     public let evictedThreadIDs: [String]
     public let retainedSessionCount: UInt32
     public let freedSessionBufferedBytes: UInt64
@@ -22,6 +26,9 @@ public struct GoatMemoryPressureReport: Sendable, Equatable {
 
     public init(
         nativeTrimFreedBytes: UInt64,
+        trimmedCacheEntries: UInt64 = 0,
+        reclaimedVolatileBytes: UInt64 = 0,
+        footprintDropBytes: UInt64 = 0,
         evictedThreadIDs: [String],
         retainedSessionCount: UInt32,
         freedSessionBufferedBytes: UInt64,
@@ -34,6 +41,9 @@ public struct GoatMemoryPressureReport: Sendable, Equatable {
         didTrimScrollbackCaches: Bool
     ) {
         self.nativeTrimFreedBytes = nativeTrimFreedBytes
+        self.trimmedCacheEntries = trimmedCacheEntries
+        self.reclaimedVolatileBytes = reclaimedVolatileBytes
+        self.footprintDropBytes = footprintDropBytes
         self.evictedThreadIDs = evictedThreadIDs
         self.retainedSessionCount = retainedSessionCount
         self.freedSessionBufferedBytes = freedSessionBufferedBytes
@@ -241,6 +251,9 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         Task.detached(priority: .utility) {
             await avatarCache.clear()
             await attachmentCache.trimMemory()
+            #if canImport(Darwin)
+            _ = malloc_zone_pressure_relief(nil, 0)
+            #endif
         }
         onHandled?(syncResult)
         return syncResult
@@ -274,6 +287,9 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
             Task.detached(priority: .utility) {
                 await avatarCache.clear()
                 await attachmentCache.trimMemory()
+                #if canImport(Darwin)
+                _ = malloc_zone_pressure_relief(nil, 0)
+                #endif
                 let completedReport = baseReport.withAsyncActorTrimsCompleted()
                 if let callback {
                     queue.async { callback(completedReport) }
@@ -315,6 +331,9 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         }
         await botAvatarCache.clear()
         await sentAttachmentCache.trimMemory()
+        #if canImport(Darwin)
+        _ = malloc_zone_pressure_relief(nil, 0)
+        #endif
         let completedReport = syncResult.withAsyncActorTrimsCompleted()
         onHandled?(completedReport)
         return completedReport
@@ -334,6 +353,7 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         urlCache activeURLCache: URLCache,
         asyncActorTrimsCompleted: Bool
     ) -> GoatMemoryPressureReport {
+        let beforeFootprint = footprintProvider()
         let nativeReport = liveClientTrim()
         let sessionReport = (try? threadSessionBridge.evictSessionsOnMemoryWarning(keepActiveSurface: true))
             ?? ThreadSessionMemoryEvictionReport(
@@ -346,11 +366,26 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         videoPosterCache.trimMemory()
         clearParserCaches()
         trimScrollbackCaches()
+        (notificationCenter ?? .default).post(name: .goatVolatileCachesShouldTrim, object: nil)
+        #if canImport(Darwin)
+        // Return freed dirty libmalloc magazines immediately to iOS so `phys_footprint` drops
+        // instead of staying pinned across repeated soak bursts.
+        _ = malloc_zone_pressure_relief(nil, 0)
+        #endif
+        let afterFootprint = footprintProvider()
+        let footprintDropBytes: UInt64 = {
+            guard let beforeFootprint, let afterFootprint, beforeFootprint > afterFootprint else { return 0 }
+            return beforeFootprint - afterFootprint
+        }()
+        let reportedTrimmed = max(nativeReport.totalReclaimedBytes, footprintDropBytes)
         GoatCoreLog.info(
-            "Memory warning handled: trimmed=\(nativeReport.freedBytes) evictedSessions=\(sessionReport.evictedThreadIDs.count) retainedSessions=\(sessionReport.retainedSessionCount) freedSessionBytes=\(sessionReport.freedBufferedBytes)"
+            "Memory warning handled: trimmed=\(reportedTrimmed) volatileEntries=\(nativeReport.trimmedCacheEntries) volatileBytes=\(nativeReport.reclaimedVolatileBytes) footprintDropBytes=\(footprintDropBytes) evictedSessions=\(sessionReport.evictedThreadIDs.count) retainedSessions=\(sessionReport.retainedSessionCount) freedSessionBytes=\(sessionReport.freedBufferedBytes)"
         )
         return GoatMemoryPressureReport(
             nativeTrimFreedBytes: nativeReport.freedBytes,
+            trimmedCacheEntries: nativeReport.trimmedCacheEntries,
+            reclaimedVolatileBytes: nativeReport.reclaimedVolatileBytes,
+            footprintDropBytes: footprintDropBytes,
             evictedThreadIDs: sessionReport.evictedThreadIDs,
             retainedSessionCount: sessionReport.retainedSessionCount,
             freedSessionBufferedBytes: sessionReport.freedBufferedBytes,
@@ -369,6 +404,9 @@ private extension GoatMemoryPressureReport {
     func withAsyncActorTrimsCompleted() -> GoatMemoryPressureReport {
         GoatMemoryPressureReport(
             nativeTrimFreedBytes: nativeTrimFreedBytes,
+            trimmedCacheEntries: trimmedCacheEntries,
+            reclaimedVolatileBytes: reclaimedVolatileBytes,
+            footprintDropBytes: footprintDropBytes,
             evictedThreadIDs: evictedThreadIDs,
             retainedSessionCount: retainedSessionCount,
             freedSessionBufferedBytes: freedSessionBufferedBytes,

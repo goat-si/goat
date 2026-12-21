@@ -209,6 +209,19 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "public func richBuildLiveHtmlDocumentJson(fragment: String, optionsJson: String) -> String",
         "public func richNavigationDecisionJson(inputJson: String) -> String",
         "public func richParseChartJson(raw: String, streaming: Bool) -> String",
+        // Wave 19-R R-19A: Remote command gates & canonical routed RPC envelope builder.
+        "public struct FfiRemoteCommandGateFlags",
+        "public struct FfiRemoteCommandBlock",
+        "public struct FfiRoutedRpcEnvelope",
+        "enum FfiRoutedRpcError: Swift.Error",
+        "public func buildRoutedRpcEnvelope(",
+        "public func buildRoutedRpcEnvelopeWithGates(",
+        "public func wireBuildRoutedRpcEnvelope(",
+        "public func wireBuildRoutedRpcEnvelopeWithGates(",
+        "public func wireCheckRemoteCommandGate(",
+        "public func wireParseRemoteGateFlagsJson(",
+        "public func wireMethodSupportsRemoteMachine(",
+        "public func wireClassifyClientFrameMachineSupport(",
     ] {
         assert!(swift.contains(symbol), "Swift bindings lack {symbol:?}");
     }
@@ -338,6 +351,19 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "fun `richBuildLiveHtmlDocumentJson`(`fragment`: kotlin.String, `optionsJson`: kotlin.String): kotlin.String",
         "fun `richNavigationDecisionJson`(`inputJson`: kotlin.String): kotlin.String",
         "fun `richParseChartJson`(`raw`: kotlin.String, `streaming`: kotlin.Boolean): kotlin.String",
+        // Wave 19-R R-19A: Remote command gates & canonical routed RPC envelope builder.
+        "data class FfiRemoteCommandGateFlags",
+        "data class FfiRemoteCommandBlock",
+        "data class FfiRoutedRpcEnvelope",
+        "sealed class FfiRoutedRpcException",
+        "fun `buildRoutedRpcEnvelope`(",
+        "fun `buildRoutedRpcEnvelopeWithGates`(",
+        "fun `wireBuildRoutedRpcEnvelope`(",
+        "fun `wireBuildRoutedRpcEnvelopeWithGates`(",
+        "fun `wireCheckRemoteCommandGate`(",
+        "fun `wireParseRemoteGateFlagsJson`(",
+        "fun `wireMethodSupportsRemoteMachine`(",
+        "fun `wireClassifyClientFrameMachineSupport`(",
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }

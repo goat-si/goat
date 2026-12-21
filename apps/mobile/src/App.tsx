@@ -13,6 +13,8 @@ import {
   type NavigationState,
 } from "@react-navigation/native";
 
+import "./lib/screenActivity";
+
 import * as Dialog from "./components/ui/Dialog";
 import { accountPenPairing } from "./features/cloud";
 import { installCloudAccountService } from "./features/cloud/CloudAuthProvider";

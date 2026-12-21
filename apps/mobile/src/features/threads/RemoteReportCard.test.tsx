@@ -7,7 +7,10 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({ open: vi.fn(), shells: [] as unknown[] }));
-vi.mock("../../state/entities", () => ({ useQuietThreadShells: () => harness.shells }));
+vi.mock("../../state/entities", () => ({
+  useQuietThreadShells: () => harness.shells,
+  useRemoteReportCandidateShells: () => harness.shells,
+}));
 vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => harness.open }));
 vi.mock("./thread-work-log", () => ({ ThreadDisclosureChevron: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));

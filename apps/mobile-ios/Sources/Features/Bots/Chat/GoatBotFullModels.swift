@@ -115,6 +115,7 @@ public enum GoatBotChatRowKind: Sendable, Equatable, Hashable {
     case bot
     case user
     case artifact(GoatBotArtifactRef)
+    case proposal(GoatBotProposal)
 }
 
 public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
@@ -128,6 +129,8 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     /// Bot reply that reports a failure (danger tone, GoatBotTimelineRow.tsx:164-166).
     public let isFailure: Bool
     public var delivery: GoatBotDelivery
+    /// Inline quick-reply choices attached to a bot question row (RN `GoatBotQuestionCard`).
+    public let options: [String]
 
     public init(
         id: String,
@@ -137,7 +140,8 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
         isStreaming: Bool = false,
         isProactive: Bool = false,
         isFailure: Bool = false,
-        delivery: GoatBotDelivery = .sent
+        delivery: GoatBotDelivery = .sent,
+        options: [String] = []
     ) {
         self.id = id
         self.kind = kind
@@ -147,6 +151,7 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
         self.isProactive = isProactive
         self.isFailure = isFailure
         self.delivery = delivery
+        self.options = options
     }
 
     var isPersonSide: Bool { kind == .user }
@@ -177,11 +182,29 @@ public enum GoatBotFeedItem: Identifiable, Sendable, Equatable {
     }
 }
 
+/// First-class chat feed item matching RN `GoatBotChatItem = GoatBotRow | GoatBotUnreadDivider`
+/// (`GoatBotUnreadMarker.tsx:19-24`), keeping `GoatBotFeedItem` source-compatible for exhaustive callers.
+public enum GoatBotChatListItem: Identifiable, Sendable, Equatable {
+    case dayStamp(id: String, at: Date)
+    case unreadDivider(id: String, count: Int)
+    case row(GoatBotChatRow, GoatBotGroupPosition)
+
+    public var id: String {
+        switch self {
+        case .dayStamp(let id, _): return id
+        case .unreadDivider(let id, _): return id
+        case .row(let row, _): return row.id
+        }
+    }
+}
+
 public enum GoatBotFeedRules {
     /// RN GOAT_BOT_GROUP_GAP_MS (rows.ts:361).
     public static let groupGap: TimeInterval = 5 * 60
     /// RN GOAT_BOT_STAMP_GAP_MS (rows.ts:368).
     public static let stampGap: TimeInterval = 15 * 60
+    /// Stable list identifier for the `"New"` unread divider (RN `GoatBotUnreadMarker.tsx:21`).
+    public static let unreadDividerID = "unread-divider"
 }
 
 /// RN stamp and group rules (client-runtime goatBot/rows.ts:1039-1066).
@@ -214,6 +237,31 @@ public func goatBotFeedItems(_ rows: [GoatBotChatRow], calendar: Calendar) -> [G
         items.append(.row(row, position))
     }
     return items
+}
+
+/// Projects `GoatBotFeedItem` entries with the `"New"` unread divider inserted immediately before
+/// `unreadFirstRowID` when present (RN `GoatBotUnreadMarker.tsx:63-72`).
+public func goatBotChatListItems(
+    _ rows: [GoatBotChatRow],
+    calendar: Calendar,
+    unreadFirstRowID: String? = nil,
+    unreadCount: Int = 0
+) -> [GoatBotChatListItem] {
+    let base = goatBotFeedItems(rows, calendar: calendar)
+    var out: [GoatBotChatListItem] = []
+    out.reserveCapacity(base.count + (unreadFirstRowID != nil && unreadCount > 0 ? 1 : 0))
+    for item in base {
+        switch item {
+        case .dayStamp(let id, let at):
+            out.append(.dayStamp(id: id, at: at))
+        case .row(let row, let position):
+            if let unreadFirstRowID, unreadCount > 0, row.id == unreadFirstRowID {
+                out.append(.unreadDivider(id: GoatBotFeedRules.unreadDividerID, count: unreadCount))
+            }
+            out.append(.row(row, position))
+        }
+    }
+    return out
 }
 
 /// RN goatBotReceiptLabel (client-runtime goatBot/labels.ts:25-46) for a sent-side caption.
@@ -284,6 +332,8 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let face: BotFaceDescriptor?
     /// Active provider/model/effort configuration and selectable catalog for the bot composer picker.
     public let modelState: GoatBotModelState?
+    /// True when this bot is hosted on the active Fleet Hub (#6860).
+    public let isHubHosted: Bool
 
     public init(
         id: String,
@@ -297,7 +347,8 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         acceptsAttachments: Bool = true,
         maxUploadBytes: Int? = 50_000_000,
         face: BotFaceDescriptor? = nil,
-        modelState: GoatBotModelState? = nil
+        modelState: GoatBotModelState? = nil,
+        isHubHosted: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -311,6 +362,7 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         self.maxUploadBytes = maxUploadBytes
         self.face = face
         self.modelState = modelState
+        self.isHubHosted = isHubHosted
     }
 }
 
@@ -378,6 +430,8 @@ public enum GoatBotStreamEvent: Sendable, Equatable {
     case removeRow(rowID: String)
     case delivery(rowID: String, GoatBotDelivery)
     case approvals([GoatBotApproval])
+    case questions([GoatBotQuestionRequest])
+    case proposals([GoatBotProposal])
     case liveStatus(GoatBotLivePhase?)
     case turnRunning(Bool)
 }
@@ -389,6 +443,12 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let chatID: String
     public let rows: [GoatBotChatRow]
     public let approvals: [GoatBotApproval]
+    /// Pending structured question cards projected from `request.opened` (`question`/`decision`) and `user_input_request`.
+    public let questions: [GoatBotQuestionRequest]
+    /// Pending bot proposals from `list_bot_proposals` (deduplicated against inline `.proposal` rows).
+    public let proposals: [GoatBotProposal]
+    /// Whether this phone pairing holds `orchestration:operate` to resolve proposals (`P2-3`).
+    public let canResolveProposals: Bool
     public let liveStatus: GoatBotLivePhase?
     public let turnRunning: Bool
     /// The unread proactive briefing; only the main bot's main chat has one.
@@ -398,29 +458,51 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     /// Pagination metadata from `HostFrame::Page`.
     public let hasMoreHistory: Bool
     public let oldestSeq: UInt64?
+    /// Running background tasks / child worker threads left running by the bot (even when `turnRunning == false`).
+    public let activeWork: [GoatBotActiveWorkItem]
+    /// Last-visited timestamp known before this visit began (for placing the `"New"` unread divider).
+    public let lastVisitedAt: Date?
+    /// Whether the host card reported unread replies when this chat was opened.
+    public let hasUnreadAtOpen: Bool
+    /// Real collapsible tool-step stretches placed above bot replies or trailing at the bottom.
+    public let activityPlacement: GoatBotActivityPlacement
 
     public init(
         botID: String,
         chatID: String,
         rows: [GoatBotChatRow],
         approvals: [GoatBotApproval] = [],
+        questions: [GoatBotQuestionRequest] = [],
+        proposals: [GoatBotProposal] = [],
+        canResolveProposals: Bool = true,
         liveStatus: GoatBotLivePhase? = nil,
         turnRunning: Bool = false,
         briefing: GoatBotBriefing? = nil,
         modelState: GoatBotModelState? = nil,
         hasMoreHistory: Bool = false,
-        oldestSeq: UInt64? = nil
+        oldestSeq: UInt64? = nil,
+        activeWork: [GoatBotActiveWorkItem] = [],
+        lastVisitedAt: Date? = nil,
+        hasUnreadAtOpen: Bool = false,
+        activityPlacement: GoatBotActivityPlacement = .empty
     ) {
         self.botID = botID
         self.chatID = chatID
         self.rows = rows
         self.approvals = approvals
+        self.questions = questions
+        self.proposals = proposals
+        self.canResolveProposals = canResolveProposals
         self.liveStatus = liveStatus
         self.turnRunning = turnRunning
         self.briefing = briefing
         self.modelState = modelState
         self.hasMoreHistory = hasMoreHistory
         self.oldestSeq = oldestSeq
+        self.activeWork = activeWork
+        self.lastVisitedAt = lastVisitedAt
+        self.hasUnreadAtOpen = hasUnreadAtOpen
+        self.activityPlacement = activityPlacement
     }
 }
 

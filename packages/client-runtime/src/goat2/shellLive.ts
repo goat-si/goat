@@ -71,12 +71,14 @@ export const isPromiseLike = <T>(value: unknown): value is PromiseLike<T> =>
 export interface RemoteMachineScope {
   readonly cards: (nodeId: string) => ReadonlyMap<string, ThreadCard>;
   readonly inbox: (nodeId: string) => ReadonlyArray<DecisionItem>;
+  readonly inboxByThreadId?: (nodeId: string) => ReadonlyMap<string, DecisionItem>;
   /** Which machine holds a card's launcher (launcherOwner.ts), over the same cards. */
   readonly launchers: LauncherOwnerIndex;
 }
 
 const EMPTY_CARDS: ReadonlyMap<string, ThreadCard> = new Map();
 const EMPTY_INBOX: ReadonlyArray<DecisionItem> = [];
+const EMPTY_INBOX_BY_THREAD_ID: ReadonlyMap<string, DecisionItem> = new Map();
 
 export function makeRemoteMachineScope(
   byKey: ReadonlyMap<string, ThreadCard>,
@@ -84,36 +86,59 @@ export function makeRemoteMachineScope(
   local: LocalLauncherIds = {},
   /** An index already kept current over `byKey` (the live shell's): reused, where a new one walks every card. */
   launchers: LauncherOwnerIndex = makeLauncherOwnerIndex(byKey.values(), local),
+  /** Optional incremental per-node remote card index maintained by `subscribeGoat2Shell`. */
+  preindexedCardsByNode?: ReadonlyMap<string, ReadonlyMap<string, ThreadCard>>,
+  /** Optional pre-indexed per-node remote inbox items maintained by `subscribeGoat2Shell`. */
+  preindexedInboxByNode?: ReadonlyMap<string, ReadonlyArray<DecisionItem>>,
+  /** Optional pre-indexed per-node open inbox map keyed by threadId. */
+  preindexedInboxByThreadIdByNode?: ReadonlyMap<string, ReadonlyMap<string, DecisionItem>>,
 ): RemoteMachineScope {
-  let cardsByNode: Map<string, Map<string, ThreadCard>> | undefined;
-  let inboxByNode: Map<string, Array<DecisionItem>> | undefined;
+  let cardsByNode: ReadonlyMap<string, ReadonlyMap<string, ThreadCard>> | undefined = preindexedCardsByNode;
+  let inboxByNode: ReadonlyMap<string, ReadonlyArray<DecisionItem>> | undefined = preindexedInboxByNode;
+  let inboxByThreadIdByNode: ReadonlyMap<string, ReadonlyMap<string, DecisionItem>> | undefined =
+    preindexedInboxByThreadIdByNode;
+  const ensureInboxIndexes = () => {
+    if (inboxByNode !== undefined && inboxByThreadIdByNode !== undefined) return;
+    const nextByNode = new Map<string, Array<DecisionItem>>();
+    const nextByThread = new Map<string, Map<string, DecisionItem>>();
+    for (const item of inbox) {
+      if (!item.machine) continue;
+      const { machine, ...local } = item;
+      let scoped = nextByNode.get(machine.nodeId);
+      if (scoped === undefined) nextByNode.set(machine.nodeId, (scoped = []));
+      scoped.push(local);
+      if (local.status === "open" && local.dock?.threadId && local.dock?.requestId) {
+        let byThread = nextByThread.get(machine.nodeId);
+        if (byThread === undefined) nextByThread.set(machine.nodeId, (byThread = new Map()));
+        if (!byThread.has(local.dock.threadId)) byThread.set(local.dock.threadId, local);
+      }
+    }
+    inboxByNode = nextByNode;
+    inboxByThreadIdByNode = nextByThread;
+  };
   return {
     launchers,
     cards: (nodeId) => {
       if (cardsByNode === undefined) {
-        cardsByNode = new Map();
+        const nextByNode = new Map<string, Map<string, ThreadCard>>();
         for (const candidate of byKey.values()) {
           if (!candidate.machine) continue;
           const { machine, ...local } = candidate;
-          let scoped = cardsByNode.get(machine.nodeId);
-          if (scoped === undefined) cardsByNode.set(machine.nodeId, (scoped = new Map()));
+          let scoped = nextByNode.get(machine.nodeId);
+          if (scoped === undefined) nextByNode.set(machine.nodeId, (scoped = new Map()));
           scoped.set(candidate.id, local);
         }
+        cardsByNode = nextByNode;
       }
       return cardsByNode.get(nodeId) ?? EMPTY_CARDS;
     },
     inbox: (nodeId) => {
-      if (inboxByNode === undefined) {
-        inboxByNode = new Map();
-        for (const item of inbox) {
-          if (!item.machine) continue;
-          const { machine, ...local } = item;
-          let scoped = inboxByNode.get(machine.nodeId);
-          if (scoped === undefined) inboxByNode.set(machine.nodeId, (scoped = []));
-          scoped.push(local);
-        }
-      }
-      return inboxByNode.get(nodeId) ?? EMPTY_INBOX;
+      ensureInboxIndexes();
+      return inboxByNode?.get(nodeId) ?? EMPTY_INBOX;
+    },
+    inboxByThreadId: (nodeId) => {
+      ensureInboxIndexes();
+      return inboxByThreadIdByNode?.get(nodeId) ?? EMPTY_INBOX_BY_THREAD_ID;
     },
   };
 }

@@ -2,7 +2,8 @@ import { createContext, use, useEffect } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import Animated from "react-native-reanimated";
 
-import { useAppActive } from "../../lib/appState";
+import { useOptionalScreenActive as useScreenActive } from "../../lib/routeFocusContext";
+import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { cn } from "../../lib/cn";
 import {
   MOTION_SHIMMER_HALF_CYCLE_MS,
@@ -37,9 +38,11 @@ export function MotionShimmerBar(props: {
   readonly animated?: boolean;
 }) {
   const reducedMotion = useMotionReduced();
-  const appActive = useAppActive();
+  const screenActive = useScreenActive();
+  const resumeSafe = useResumeSafeAnimationActive();
   const ancestorActive = use(MotionShimmerActiveContext);
-  const shouldAnimate = (props.animated ?? true) && !reducedMotion && appActive && ancestorActive;
+  const shouldAnimate =
+    (props.animated ?? true) && !reducedMotion && screenActive && resumeSafe && ancestorActive;
   const opacity = useSafeSharedValue(
     shouldAnimate ? MOTION_SHIMMER_MIN_OPACITY : MOTION_SHIMMER_STATIC_OPACITY,
   );

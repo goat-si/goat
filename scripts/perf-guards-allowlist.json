@@ -355,46 +355,6 @@
         "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
       },
       {
-        "file": "apps/mobile/src/features/goat-bot/useMobileBotRoster.ts",
-        "site": "apps/mobile/src/features/goat-bot/useMobileBotRoster.ts#interval:useMobileBotProfiles>useEffect[refreshRemote@60_000]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      },
-      {
-        "file": "apps/mobile/src/features/media-gen/MobileMediaGenCard.tsx",
-        "site": "apps/mobile/src/features/media-gen/MobileMediaGenCard.tsx#interval:CardRunningPlaceholder>useEffect[()=>{high=!high;pulse.set(w~d84950a1@MEDIA_STUDI~869fc52d]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      },
-      {
-        "file": "apps/mobile/src/features/media-gen/MobileMediaStudioScreen.tsx",
-        "site": "apps/mobile/src/features/media-gen/MobileMediaStudioScreen.tsx#interval:MobileMediaStudioContent>useEffect[()=>setNow(Date.now())@1000]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      },
-      {
-        "file": "apps/mobile/src/features/media-gen/MobileMediaStudioScreen.tsx",
-        "site": "apps/mobile/src/features/media-gen/MobileMediaStudioScreen.tsx#interval:MobileMediaStudioContent>useFocusEffect[()=>store.refreshIfStale()@60_000]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      },
-      {
-        "file": "apps/mobile/src/features/qr-approval/QrApprovalSheet.tsx",
-        "site": "apps/mobile/src/features/qr-approval/QrApprovalSheet.tsx#interval:QrApprovalSheet>useEffect[()=>setNowMs(deps.nowMs())@1000]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      },
-      {
-        "file": "apps/mobile/src/features/settings/ActiveWebSessionsSection.tsx",
-        "site": "apps/mobile/src/features/settings/ActiveWebSessionsSection.tsx#interval:ActiveWebSessionsSection>useEffect[()=>setNowMs(deps.nowMs())@30_000]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      },
-      {
-        "file": "apps/mobile/src/features/settings/appearance/HostAppearanceBridge.tsx",
-        "site": "apps/mobile/src/features/settings/appearance/HostAppearanceBridge.tsx#interval:HostAppearanceReviewBanner>useEffect[()=>setNow(Date.now())@500]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      },
-      {
-        "file": "apps/mobile/src/features/voice-input/LiveDock.tsx",
-        "site": "apps/mobile/src/features/voice-input/LiveDock.tsx#interval:useLiveElapsed>useEffect[()=>setNow(Date.now())@1000]#1",
-        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
-      },
-      {
         "file": "apps/mobile/src/features/voice-input/VoiceInputProvider.tsx",
         "site": "apps/mobile/src/features/voice-input/VoiceInputProvider.tsx#interval:useVoiceInputRuntime>useEffect[sampleRecording@VOICE_METER~e58b50e5]#1",
         "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"

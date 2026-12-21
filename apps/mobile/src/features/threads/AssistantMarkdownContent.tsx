@@ -31,8 +31,14 @@ export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(p
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill> | undefined;
 }) {
   const iconSubtleColor = useUniwindTheme()["--color-icon-subtle"];
-  const liveMarkdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
-  const threadIcons = useContextChipIcons(props.environmentId, liveMarkdown);
+  const lookupOptions = props.streaming ? { disabled: true } : undefined;
+  const liveMarkdown = useLiveThreadLinkLabels(props.markdown, props.environmentId, lookupOptions);
+  const threadIcons = useContextChipIcons(
+    props.environmentId,
+    liveMarkdown,
+    undefined,
+    lookupOptions,
+  );
   const linkHandlers: MarkdownLinkHandlers = useMemo(
     () => ({
       ...props.linkHandlers,

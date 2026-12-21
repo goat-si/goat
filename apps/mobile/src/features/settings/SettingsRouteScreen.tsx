@@ -26,6 +26,7 @@ import { useNavigationState } from "@react-navigation/native";
 import { use, useMemo, type ComponentProps, type ReactNode } from "react";
 import { Linking, Platform, View } from "react-native";
 import { useWorkspaceSurface } from "../workspace/useWorkspaceSurface";
+import { usePaneVisible } from "../../lib/paneVisibility";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { useCompactWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import { museDockBottomClearance } from "../workspace/workspace-tabs-state";
@@ -139,8 +140,9 @@ interface SettingsListSection {
 
 function LocalSettingsRouteScreen(props: { readonly visibility: SettingsSurfaceVisibility }) {
   const gt = useGT();
+  const paneVisible = usePaneVisible();
   const { savedConnectionsById } = useSavedRemoteConnections();
-  const { fleetTotal } = useFleetMachineCounts();
+  const { fleetTotal } = useFleetMachineCounts({ visible: paneVisible });
   return (
     <SettingsList
       visibility={props.visibility}

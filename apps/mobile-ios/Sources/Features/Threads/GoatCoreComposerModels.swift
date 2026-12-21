@@ -140,7 +140,10 @@ extension ThreadDetailSnapshot {
             feed: feed,
             workspaceRoot: workspaceRoot,
             hasMoreHistory: hasMoreHistory,
-            oldestHistorySeq: oldestHistorySeq
+            oldestHistorySeq: oldestHistorySeq,
+            hostQueuedInputs: hostQueuedInputs,
+            hostQueueRevision: hostQueueRevision,
+            heldNativeTurnID: heldNativeTurnID
         )
     }
 }

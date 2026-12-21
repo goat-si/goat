@@ -729,3 +729,80 @@ async fn only_channel_writes_notify_listeners() {
         assert_eq!(listener.channels.load(Ordering::Relaxed), 1);
     }
 }
+
+#[tokio::test]
+async fn stall_tracker_cap_survives_host_board_runtime_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("threads");
+    let cfg = StallMonitorConfig {
+        grace_ms: 100,
+        alert_interval_ms: 200,
+        max_alerts_per_signature: 3,
+        dormant_after_ms: 60_000,
+    };
+
+    let (board, hw) = {
+        let rt = runtime(&root);
+        rt.set_stall_config(cfg);
+        let board = owner_board(&rt, "thr_owner").await;
+        let worker = ThreadId::new("thr_worker");
+        let member = rt
+            .store()
+            .add_child(&board, &worker, BoardTrustPartition::Personal)
+            .unwrap();
+        let as_owner = AuthenticatedPrincipal::personal_thread(ThreadId::new("thr_owner"));
+        let instr = goat2_contracts::BoardPostInput {
+            board_id: board.clone(),
+            kind: goat2_contracts::BoardEventKind::Instruction,
+            text: "please reply".into(),
+            to: vec![member.member_id],
+            broadcast: false,
+            reply_to: None,
+            urgent: false,
+            attachment_ids: Vec::new(),
+            client_request_id: "rt-stall-1".into(),
+            channel: None,
+            outcome_id: None,
+        };
+        let outcome = rt.service().post(&as_owner, instr).await.unwrap();
+        let hw = outcome.event.seq;
+        rt.note_board_post(&board, hw, 1_000);
+        let (_, snap) = rt.store().stall_snapshot(&board).unwrap();
+        assert!(matches!(
+            rt.evaluate_stall(&snap, 1_050),
+            StallDecision::Pending { alerts_sent: 0, .. }
+        ));
+        assert!(matches!(
+            rt.evaluate_stall(&snap, 1_150),
+            StallDecision::EmitWake { alerts_sent: 1, .. }
+        ));
+        assert!(matches!(
+            rt.evaluate_stall(&snap, 1_400),
+            StallDecision::EmitWake { alerts_sent: 2, .. }
+        ));
+        assert!(matches!(
+            rt.evaluate_stall(&snap, 1_650),
+            StallDecision::EmitWake { alerts_sent: 3, .. }
+        ));
+        assert!(matches!(
+            rt.evaluate_stall(&snap, 1_900),
+            StallDecision::Capped { alerts_sent: 3, .. }
+        ));
+        rt.flush().unwrap();
+        (board, hw)
+    };
+
+    // Simulate GOAT restart: fresh HostBoardRuntime over the same threads_root.
+    let reopened = runtime(&root);
+    reopened.set_stall_config(cfg);
+    reopened.note_board_post(&board, hw, 5_000);
+    assert!(
+        reopened.active_stall_boards().is_empty(),
+        "restarted HostBoardRuntime must keep exhausted board dormant"
+    );
+    let (_, snap) = reopened.store().stall_snapshot(&board).unwrap();
+    assert!(matches!(
+        reopened.evaluate_stall(&snap, 5_500),
+        StallDecision::Dormant { alerts_sent: 3, .. }
+    ));
+}

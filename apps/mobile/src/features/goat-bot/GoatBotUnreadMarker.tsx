@@ -73,14 +73,19 @@ export function useGoatBotUnread(
   const dividerIndex = mark === null ? -1 : items.findIndex((item) => item.kind === "unread");
   const firstId = mark?.firstId ?? null;
   const settleHere = useCallback(() => {
-    if (firstId !== null) setSettled({ visit, firstId });
+    if (firstId !== null) {
+      setSettled((prev) =>
+        prev !== null && prev.visit === visit && prev.firstId === firstId ? prev : { visit, firstId },
+      );
+    }
   }, [visit, firstId]);
   /** Called with the list's viewable indexes; the divider is above when it lies before them. */
   const onViewable = useCallback(
     (indexes: ReadonlyArray<number>) => {
       if (dividerIndex < 0 || indexes.length === 0) return;
-      setDividerShown(indexes.includes(dividerIndex));
-      if (indexes.includes(dividerIndex)) {
+      const shown = indexes.includes(dividerIndex);
+      setDividerShown(shown);
+      if (shown) {
         setAbove(false);
         settleHere();
       } else setAbove(dividerIndex < Math.min(...indexes));

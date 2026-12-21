@@ -550,3 +550,81 @@ fn stuck_checks_keep_their_slot_and_never_take_the_blocking_pool() {
     assert!(rt.block_on(probe_dir(&slots, &healthy)).unwrap());
     stuck_probe::STUCK.lock().unwrap().retain(|p| p != &b);
 }
+
+#[test]
+fn ssh_host_alias_canonicalizes_key_without_leaking_credentials_or_accepting_unconfigured_insteadof()
+ {
+    use super::repository_identity::identity_from_git_output_with_ssh;
+
+    let resolver = |alias: &str| match alias {
+        "github-work" => Some("github.com".to_owned()),
+        "git.internal.corp" => Some("bastion.internal.net".to_owned()),
+        "git.corp.alias" => Some("github.com".to_owned()),
+        _ => None,
+    };
+
+    // Dotless SCP alias configured in ~/.ssh/config resolves to github.com/goat-si/goat.
+    let id = identity_from_git_output_with_ssh(
+        &remotes(&[("origin", "git@github-work:Goat-SI/Goat.git")]),
+        &config(&[("remote.origin.url", "git@github-work:Goat-SI/Goat.git")]),
+        None,
+        None,
+        &resolver,
+    )
+    .expect("configured ssh alias resolves");
+    assert_eq!(id.canonical_key.as_str(), "github.com/goat-si/goat");
+    assert_eq!(
+        id.locator.remote_url.as_str(),
+        "github-work:Goat-SI/Goat.git"
+    );
+    assert_eq!(id.provider.as_ref().map(|p| p.as_str()), Some("github"));
+
+    // ssh:// URL with alias + userinfo loses userinfo and canonicalizes key.
+    let id_ssh = identity_from_git_output_with_ssh(
+        &remotes(&[("origin", "ssh://SEKRET@github-work/Goat-SI/Goat.git")]),
+        &config(&[(
+            "remote.origin.url",
+            "ssh://SEKRET@github-work/Goat-SI/Goat.git",
+        )]),
+        None,
+        None,
+        &resolver,
+    )
+    .expect("ssh:// alias resolves");
+    assert_eq!(id_ssh.canonical_key.as_str(), "github.com/goat-si/goat");
+    assert!(!json(&id_ssh).contains("SEKRET"));
+
+    // Dotless shorthand NOT in ~/.ssh/config is still rejected as insteadOf shorthand.
+    assert!(
+        identity_from_git_output_with_ssh(
+            &remotes(&[("origin", "github:Goat-SI/Goat.git")]),
+            &config(&[("remote.origin.url", "github:Goat-SI/Goat.git")]),
+            None,
+            None,
+            &resolver,
+        )
+        .is_none()
+    );
+
+    // Dotted host mapped to an unknown bastion hostname keeps its original corporate host;
+    // dotted host mapped to a recognized public forge canonicalizes to that forge.
+    let corp = identity_from_git_output_with_ssh(
+        &remotes(&[("origin", "git@git.internal.corp:team/app.git")]),
+        &config(&[("remote.origin.url", "git@git.internal.corp:team/app.git")]),
+        None,
+        None,
+        &resolver,
+    )
+    .expect("corporate host kept");
+    assert_eq!(corp.canonical_key.as_str(), "git.internal.corp/team/app");
+
+    let corp_forge = identity_from_git_output_with_ssh(
+        &remotes(&[("origin", "git@git.corp.alias:team/app.git")]),
+        &config(&[("remote.origin.url", "git@git.corp.alias:team/app.git")]),
+        None,
+        None,
+        &resolver,
+    )
+    .expect("dotted alias to known forge");
+    assert_eq!(corp_forge.canonical_key.as_str(), "github.com/team/app");
+}

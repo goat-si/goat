@@ -299,14 +299,15 @@ pub fn build_launch(
         // v1 ClaudeHome.ts:76, kept verbatim ("goat-rename: legacy").
         ("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into()),
     ];
-    if matches!(request.identity, SessionIdentity::Resume(_))
-        && std::env::var_os("MCP_CONNECTION_NONBLOCKING").is_none()
-        && !options
-            .env
-            .iter()
-            .any(|(k, _)| k == "MCP_CONNECTION_NONBLOCKING")
+    // Keep external MCP connections non-blocking for both fresh and resumed sessions so a
+    // stalled local Chrome/IDE MCP server cannot block initialization up to `boot_timeout`.
+    // Required GOAT host MCP readiness is enforced explicitly via `mcp_set_servers` after init.
+    if std::env::var_os("MCP_CONNECTION_NONBLOCKING").is_none()
+        && !options.env.iter().any(|(k, _)| {
+            goat2_engine_api::process::env_name_matches(k, "MCP_CONNECTION_NONBLOCKING")
+        })
     {
-        env.push(("MCP_CONNECTION_NONBLOCKING".into(), "0".into()));
+        env.push(("MCP_CONNECTION_NONBLOCKING".into(), "true".into()));
     }
     env.extend(options.cli_overrides());
     if let SubagentPolicy::Cap(limit) = request.subagents {
@@ -427,6 +428,7 @@ pub fn build_strict_mcp_launch(
     args.extend(["--permission-prompt-tool", "stdio"].map(String::from));
     args.extend(["--tools", ""].map(String::from));
     args.push("--disable-slash-commands".to_string());
+    args.extend(["--mcp-config", EMPTY_MCP_CONFIG_JSON].map(String::from));
     args.push("--strict-mcp-config".to_string());
     args.extend(["--allowedTools".to_string(), valid_tools.join(",")]);
     args.extend(["--disallowedTools", STRICT_MCP_DISALLOWED_TOOLS].map(String::from));
@@ -476,8 +478,8 @@ pub fn build_strict_mcp_launch(
 /// - Refuses to launch when `managed-mcp.json` prevents `--strict-mcp-config`.
 /// - Ignores user launch arguments, so a permission bypass, extra directory, MCP config, or
 ///   settings file cannot widen the session.
-/// - `--tools ""` (no built-in tools), `--disable-slash-commands`, `--strict-mcp-config` with no
-///   `--mcp-config` and no `--allowedTools`, `--disallowedTools Agent,Task,mcp__*`,
+/// - `--tools ""` (no built-in tools), `--disable-slash-commands`, `--mcp-config '{"mcpServers":{}}'`
+///   with `--strict-mcp-config` and no `--allowedTools`, `--disallowedTools Agent,Task,mcp__*`,
 ///   `permissions.deny: ["mcp__*"]`, built-in MCP env switches off, hooks off.
 /// - Permission mode is approval-required (`default`) whatever the request asked for.
 /// - A new session gets `--session-id`. A resume gets `--resume` and is not ephemeral.
@@ -518,6 +520,7 @@ pub fn build_bot_api_confined_launch(
     }
     args.extend(["--tools", ""].map(String::from));
     args.push("--disable-slash-commands".to_string());
+    args.extend(["--mcp-config", EMPTY_MCP_CONFIG_JSON].map(String::from));
     args.push("--strict-mcp-config".to_string());
     args.extend(["--disallowedTools", BOT_API_DISALLOWED_TOOLS].map(String::from));
     args.extend(["--permission-mode", PermissionMode::Default.as_str()].map(String::from));
@@ -635,16 +638,11 @@ pub(super) fn project_mcp_gate(
         // Nowhere to look: fail closed.
         _ => return crate::project_mcp::ProjectMcpGate::Strict,
     };
-    let config_dir = options
-        .env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
-        .filter(|dir| !dir.trim().is_empty())
-        .map(|dir| resolve_path(cwd, &dir));
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let config_dir = resolve_claude_config_dir_override(
+        &options.env,
+        (!cwd.is_empty()).then_some(Path::new(cwd)),
+    );
+    let home = resolve_home_dir(&options.env);
     let files =
         crate::project_mcp::ClaudeHomeFiles::resolve(config_dir.as_deref(), home.as_deref());
     let project_owned = settings_files
@@ -708,6 +706,10 @@ mod strict_mcp_launch_tests {
         assert!(
             args.windows(2)
                 .any(|w| w[0] == "--tools" && w[1].is_empty())
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--mcp-config" && w[1] == EMPTY_MCP_CONFIG_JSON)
         );
         assert!(args.iter().any(|a| a == "--strict-mcp-config"));
         assert!(args.iter().any(|a| a == "--disable-slash-commands"));
@@ -861,6 +863,16 @@ mod bot_api_confined_launch_tests {
             args.windows(2)
                 .any(|pair| pair[0] == "--tools" && pair[1].is_empty())
         );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--mcp-config" && pair[1] == EMPTY_MCP_CONFIG_JSON)
+        );
+        assert_eq!(
+            args.iter()
+                .filter(|arg| arg.as_str() == "--mcp-config")
+                .count(),
+            1
+        );
         assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
         assert!(args.iter().any(|arg| arg == "--disable-slash-commands"));
         assert!(
@@ -871,11 +883,7 @@ mod bot_api_confined_launch_tests {
             args.windows(2)
                 .any(|pair| pair[0] == "--permission-mode" && pair[1] == "default")
         );
-        assert!(
-            !args
-                .iter()
-                .any(|arg| arg == "--allowedTools" || arg == "--mcp-config")
-        );
+        assert!(!args.iter().any(|arg| arg == "--allowedTools"));
         assert!(
             !args
                 .iter()
@@ -889,7 +897,7 @@ mod bot_api_confined_launch_tests {
         assert!(
             !args
                 .iter()
-                .any(|arg| arg == "--plugin-dir" || arg.contains("mcpServers"))
+                .any(|arg| arg == "--plugin-dir" || arg.contains("\"goat\""))
         );
         assert!(
             !args

@@ -259,3 +259,60 @@ fn notification_handle_enforces_bundle_isolation_safe_generic_and_tap_routing() 
         FfiTapRouteOutcome::Duplicate
     );
 }
+
+#[test]
+fn ffi_push_normalizer_routes_apns_and_fcm_payloads_and_blocks_quishing() {
+    use std::collections::HashMap;
+
+    use crate::notifications_ffi::{
+        FfiCanonicalPushRoute, FfiPushPlatform, NotificationCoordinatorHandle,
+        normalize_push_payload_json, normalize_push_payload_map,
+    };
+
+    let fcm_map: HashMap<String, String> = [
+        ("kind".into(), "bot_reply".into()),
+        ("botId".into(), "main".into()),
+        ("nodeId".into(), "node-mac-studio".into()),
+    ]
+    .into_iter()
+    .collect();
+    let res =
+        normalize_push_payload_map(Some(FfiPushPlatform::Fcm), fcm_map).expect("normalize map");
+    assert_eq!(
+        res.route,
+        FfiCanonicalPushRoute::Bot {
+            environment_id: Some("node-mac-studio".into()),
+            machine_id: Some("node-mac-studio".into()),
+            bot_id: Some("main".into()),
+            thread_id: None,
+        }
+    );
+
+    let handle = NotificationCoordinatorHandle::new();
+    let apns = handle
+        .normalize_push_payload_json(
+            Some(FfiPushPlatform::Apns),
+            r#"{"aps":{"badge":2},"kind":"handoff","environmentId":"env-1","handoffId":"ho-77"}"#
+                .into(),
+        )
+        .expect("normalize json");
+    assert_eq!(apns.badge_count, Some(2));
+    assert_eq!(
+        apns.route,
+        FfiCanonicalPushRoute::Handoff {
+            environment_id: Some("env-1".into()),
+            machine_id: None,
+            handoff_id: Some("ho-77".into()),
+            thread_id: None,
+        }
+    );
+    assert_eq!(apns.canonical_path.as_deref(), Some("handoffs/env-1/ho-77"));
+
+    assert!(
+        normalize_push_payload_json(
+            Some(FfiPushPlatform::Apns),
+            r#"{"deepLink":"goat2://approve/evil"}"#.into(),
+        )
+        .is_err()
+    );
+}

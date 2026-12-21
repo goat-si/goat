@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { useSafeGT } from "../../../i18n/safeGT";
+import { useAppActive } from "../../../lib/appState";
 import { useAppearancePreferences } from "./AppearancePreferencesProvider";
 import { useHostAppearance } from "./useHostAppearance";
 
@@ -35,12 +36,16 @@ export function HostAppearanceReviewBanner(props: {
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const [now, setNow] = useState(() => Date.now());
-  // oxlint-disable-next-line goat/react-effect-budget -- ticks the review countdown while the banner shows.
+  const appActive = useAppActive();
+  const seconds = reviewSecondsLeft(props.review, now);
+  const expired = seconds <= 0;
+  // oxlint-disable-next-line goat/react-effect-budget -- ticks the review countdown only while active and before expiry.
   useEffect(() => {
+    if (!appActive || expired) return;
+    setNow(Date.now());
     const id = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(id);
-  }, []);
-  const seconds = reviewSecondsLeft(props.review, now);
+  }, [appActive, expired]);
   const name = reviewSubject(props.settings, props.review) ?? gt("The layout change");
   return (
     <View

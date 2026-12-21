@@ -5,6 +5,7 @@ import { Animated, StyleSheet, Text, View, useAnimatedValue, type TextStyle } fr
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
 import { useReduceMotionEnabled } from "../../lib/appState";
+import { usePaneVisible } from "../../lib/paneVisibility";
 import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { startShimmerSteps } from "../threads/work-shimmer-steps";
 
@@ -23,10 +24,11 @@ export function GoatBotShimmerText(props: {
   const appActive = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const focused = useIsFocused();
+  const paneVisible = usePaneVisible();
   const [width, setWidth] = useState(0);
   const progress = useAnimatedValue(0, { useNativeDriver: true });
   const gradientId = `goat-bot-shimmer-${useId().replaceAll(":", "")}`;
-  const moving = props.animate && appActive && !reducedMotion && focused;
+  const moving = props.animate && appActive && !reducedMotion && focused && paneVisible;
   // oxlint-disable-next-line goat/react-effect-budget -- runs the stepped highlight while the line may animate
   useEffect(() => {
     progress.setValue(0);

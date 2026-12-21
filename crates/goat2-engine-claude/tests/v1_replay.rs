@@ -267,7 +267,8 @@ async fn resume_reopens_the_same_session() {
         let args: Vec<String> = serde_json::from_value(starts[1]["args"].clone()).unwrap();
         assert!(args.contains(&format!("--resume={recorded}")), "{args:?}");
         assert!(!args.iter().any(|a| a.starts_with("--session-id=")));
-        assert_eq!(starts[1]["env"]["MCP_CONNECTION_NONBLOCKING"], "0");
+        assert_eq!(starts[0]["env"]["MCP_CONNECTION_NONBLOCKING"], "true");
+        assert_eq!(starts[1]["env"]["MCP_CONNECTION_NONBLOCKING"], "true");
     }
 }
 

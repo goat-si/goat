@@ -36,6 +36,7 @@ pub mod feed_projection;
 pub mod fleet_projector;
 pub mod indexes;
 pub mod ingest;
+pub mod internal_delivery;
 pub mod links;
 pub mod mobile_ui_contracts;
 pub mod notifications;

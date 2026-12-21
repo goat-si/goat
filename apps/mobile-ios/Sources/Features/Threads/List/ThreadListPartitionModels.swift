@@ -49,32 +49,52 @@ public struct ThreadListRowModel: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Subtle status row shown under an expanded launch group when children are still fetching/syncing
+/// from the host or a fetch failed and can be retried (never leaving an empty void under `v N threads`).
+public enum ThreadListLaunchStatusState: Sendable, Equatable, Hashable {
+    case loading
+    case syncing
+    case failed
+}
+
 /// One collapsible parent-child / launch-group disclosure entry under a launcher row
 /// (RN `ThreadListV2LaunchGroupEntry`, `threadListV2LaunchFold.ts:224-234`).
 public struct ThreadListLaunchGroupModel: Sendable, Equatable, Identifiable {
     public let parentID: String
+    public let machineID: String
     public let depth: Int
     public let summary: LaunchGroupSummary
     public let expanded: Bool
     public let loadedCount: Int
+    public let unsentCount: Int
     public let onRoute: Bool
+    public let isLoading: Bool
+    public let isFailed: Bool
 
     public var id: String { parentID }
 
     public init(
         parentID: String,
+        machineID: String = "",
         depth: Int,
         summary: LaunchGroupSummary,
         expanded: Bool,
         loadedCount: Int,
-        onRoute: Bool = false
+        unsentCount: Int = 0,
+        onRoute: Bool = false,
+        isLoading: Bool = false,
+        isFailed: Bool = false
     ) {
         self.parentID = parentID
+        self.machineID = machineID
         self.depth = depth
         self.summary = summary
         self.expanded = expanded
         self.loadedCount = loadedCount
+        self.unsentCount = max(0, unsentCount)
         self.onRoute = onRoute
+        self.isLoading = isLoading
+        self.isFailed = isFailed
     }
 }
 
@@ -85,6 +105,7 @@ public enum ThreadListItem: Sendable, Equatable, Identifiable {
     case row(ThreadListRowModel)
     case launchGroup(ThreadListLaunchGroupModel)
     case launchMore(parentID: String, depth: Int, hidden: Int)
+    case launchStatus(parentID: String, machineID: String, depth: Int, state: ThreadListLaunchStatusState)
     case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
 
     public var id: String {
@@ -94,6 +115,7 @@ public enum ThreadListItem: Sendable, Equatable, Identifiable {
         case .row(let row): return "row:\(row.id)"
         case .launchGroup(let group): return "launch-group:\(group.parentID)"
         case .launchMore(let parentID, _, _): return "launch-more:\(parentID)"
+        case .launchStatus(let parentID, _, _, _): return "launch-status:\(parentID)"
         case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
         }
     }
@@ -141,6 +163,16 @@ public struct ThreadListPartitionInput: Sendable {
     public var launchGroupLimits: [String: Int] = [:]
     /// Ancestor groups above the currently selected folded child that the user explicitly collapsed.
     public var routeCollapsedLaunchGroups: Set<String> = []
+    /// Host `launch_pages/2` (`crossMachineLaunchChildren`) / `launch_pages/1` per-launcher metadata.
+    public var launchPages: [String: ThreadLaunchPageTarget] = [:]
+    /// Materialized per-launcher non-archived child counts (`shell_launcher_counts` / live cache rollup).
+    public var launcherRollups: [String: ThreadLauncherCountRollup] = [:]
+    /// Launch-group parent IDs currently fetching unloaded children from the host/peer.
+    public var loadingLaunchGroupParentIDs: Set<String> = []
+    /// Launch-group parent IDs whose latest child fetch failed and offers retry.
+    public var failedLaunchGroupParentIDs: Set<String> = []
+    /// Cross-machine canonical `repositoryIdentity` catalog for unified project grouping (PR #6936).
+    public var projectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
     public var now: Date = Date()
 
     public init(threads: [ThreadSummary]) {
@@ -169,6 +201,10 @@ public struct ThreadListLayout: Sendable, Equatable {
     public let foldedUnseenByParentID: [String: [String]]
     /// Active bot coding threads shown in RN's collapsible `> Bots · N running` row above Priority.
     public let runningBotThreads: [ThreadSummary]
+    /// Count of all unfolded children per launcher (pinned + detached + escaped; used for SQLite/host rollups).
+    public let unfoldedCountsByParentID: [String: Int]
+    /// Count of escaped foldable children per launcher (excluding pinned/detached; used for computed rollups).
+    public let unfoldedEscapedCountsByParentID: [String: Int]
 
     public init(
         items: [ThreadListItem],
@@ -183,7 +219,9 @@ public struct ThreadListLayout: Sendable, Equatable {
         launchRouteAncestorIDs: [String],
         launchRevealParentIDs: [String],
         foldedUnseenByParentID: [String: [String]],
-        runningBotThreads: [ThreadSummary] = []
+        runningBotThreads: [ThreadSummary] = [],
+        unfoldedCountsByParentID: [String: Int] = [:],
+        unfoldedEscapedCountsByParentID: [String: Int] = [:]
     ) {
         self.items = items
         self.priorityThreadIDs = priorityThreadIDs
@@ -198,6 +236,8 @@ public struct ThreadListLayout: Sendable, Equatable {
         self.launchRevealParentIDs = launchRevealParentIDs
         self.foldedUnseenByParentID = foldedUnseenByParentID
         self.runningBotThreads = runningBotThreads
+        self.unfoldedCountsByParentID = unfoldedCountsByParentID
+        self.unfoldedEscapedCountsByParentID = unfoldedEscapedCountsByParentID
     }
 
     public var rows: [ThreadListRowModel] {

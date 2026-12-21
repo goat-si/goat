@@ -289,7 +289,7 @@ function childTasksFor(
   return tasks;
 }
 
-function indexOpenInboxByThreadId(inbox: readonly DecisionItem[]): Map<string, DecisionItem> {
+export function indexOpenInboxByThreadId(inbox: readonly DecisionItem[]): Map<string, DecisionItem> {
   const byThreadId = new Map<string, DecisionItem>();
   for (const entry of inbox) {
     if (entry.machine || entry.status !== "open") continue;
@@ -561,9 +561,10 @@ export function projectThreadShell(
   localNodeId?: string,
   realProjects: Iterable<PlaceableProject> = [],
   environmentId?: string,
+  inboxByThreadId?: ReadonlyMap<string, DecisionItem>,
 ): OrchestrationV2ThreadShell | null {
   if (card.machine) return null;
-  try { return shell(card, byId, inbox, activeChildrenByParent, localNodeId, realProjects, environmentId); } catch { reportSkipped(card); return null; }
+  try { return shell(card, byId, inbox, activeChildrenByParent, localNodeId, realProjects, environmentId, inboxByThreadId); } catch { reportSkipped(card); return null; }
 }
 /** The folder project a card joins: null when it has a project or a registered project holds its checkout. */
 export const folderProjectIdOf = (card: ThreadCard, realProjects: Iterable<PlaceableProject> = []): string | null =>

@@ -34,6 +34,11 @@ import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { environmentCatalog } from "../connection/catalog";
 import { storedHubIdAtom } from "./storedHubId";
 import {
+  fnv1aMixInt,
+  hotShellThreadIsRunning,
+  hotShellThreadTriggerHash,
+} from "./hotShellTriggerHash";
+import {
   defaultCoalescedCursorKvStore,
   registerAppBackgroundFlushHook,
 } from "../connection/cursor-persistence";
@@ -734,29 +739,6 @@ function fnv1aHash32(text: string): string {
   return (hash >>> 0).toString(36);
 }
 
-function hotShellThreadIsRunning(thread: OrchestrationV2ShellSnapshot["threads"][number]): boolean {
-  return (
-    thread.activeRunId !== null ||
-    thread.status === "running" ||
-    thread.activityRunStatus === "running" ||
-    thread.activityRunStatus === "starting" ||
-    thread.activityRunStatus === "preparing"
-  );
-}
-
-function hotShellThreadTriggerPart(thread: OrchestrationV2ShellSnapshot["threads"][number]): string {
-  const isRunning = hotShellThreadIsRunning(thread);
-  const isWaiting =
-    thread.pendingRuntimeRequest !== null ||
-    thread.hasActionableProposedPlan ||
-    thread.activityRunStatus === "waiting";
-  // Ignore streaming-only fields (`updatedAt`, `itemCount`, `visibleItemCount`,
-  // `latestVisibleMessage`, `snapshotSequence`) while a thread is actively running so active
-  // runs never trigger synchronous SQLite writes on the JS thread during streaming.
-  const idleStamp = isRunning ? "" : String(DateTime.toEpochMillis(thread.updatedAt));
-  return `${thread.id}:${thread.title}:${isRunning ? 1 : 0}:${isWaiting ? 1 : 0}:${thread.pinnedAt ? 1 : 0}:${thread.settledOverride ?? ""}:${thread.lastVisitedAt ? DateTime.toEpochMillis(thread.lastVisitedAt) : ""}:${idleStamp}`;
-}
-
 const hotShellPersistenceTriggerAtom = Atom.make((get): string => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   const storedHub = get(storedHubIdAtom);
@@ -787,14 +769,16 @@ const hotShellPersistenceTriggerAtom = Atom.make((get): string => {
     );
     const phase = mapConnectionPhaseToMachineStatus(conn, shell);
     const snapshot = Option.getOrNull(shell.snapshot);
-    const threadParts: string[] = [];
+    let activeCount = 0;
+    let threadsHash = 0x811c9dc5;
     if (snapshot !== null) {
       for (const thread of snapshot.threads) {
         if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
-        threadParts.push(hotShellThreadTriggerPart(thread));
+        activeCount += 1;
+        threadsHash = fnv1aMixInt(threadsHash, hotShellThreadTriggerHash(thread));
       }
     }
-    parts.push(`s:${environmentId}:${shell.status}:${phase}:${threadParts.join(",")}`);
+    parts.push(`s:${environmentId}:${shell.status}:${phase}:${activeCount}:${threadsHash}`);
   }
   return parts.join("|");
 }).pipe(Atom.withLabel("mobile-hot-shell-persistence-trigger"));

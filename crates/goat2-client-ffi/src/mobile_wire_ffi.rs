@@ -4,6 +4,9 @@
 //! All exports are strictly synchronous, panic-free (zero `.unwrap()`/`.expect()` in production
 //! paths), and prefixed with `FfiWire*` / `wire_*` to avoid symbol collisions across the crate.
 
+use crate::rpc_ffi::{
+    FfiRemoteCommandBlock, FfiRemoteCommandGateFlags, FfiRoutedRpcEnvelope, FfiRoutedRpcError,
+};
 use goat2_client_core::contract_verify::{
     ContractValidationResult, validate_pen_http_request, validate_phone_client_frame,
     validate_phone_http_route,
@@ -21,6 +24,12 @@ use goat2_client_core::routing::{
     is_valid_host_environment_id, is_valid_pen_node_id, parse_remote_thread_id,
     resolve_expected_pool_owner_for_bot, resolve_pen_http_target, resolve_pen_relays,
     resolve_wire_machine_ref, resolve_wire_thread_target,
+};
+use goat2_client_core::rpc::{
+    ClientFrameMachineSupport, RemoteCommandGateFlags, RemoteGateCheckError,
+    build_routed_rpc_envelope, build_routed_rpc_envelope_with_gates,
+    check_remote_command_gate_json, classify_client_frame_machine_support,
+    method_supports_remote_machine,
 };
 use serde_json::Value;
 
@@ -715,6 +724,119 @@ pub fn wire_validate_phone_http_route(method: String, path: String) -> FfiWireCo
 #[uniffi::export]
 pub fn wire_validate_pen_http_request(request_json: String) -> FfiWireContractValidation {
     validate_pen_http_request(&request_json).into()
+}
+
+// ---------------------------------------------------------------------------
+// 4. Remote Command Gates & Routed RPC Envelope UniFFI Exports (`R-19A`)
+// ---------------------------------------------------------------------------
+
+/// Build the canonical routed Host WS RPC envelope via the `wire_*` namespace (`R-19A`).
+#[uniffi::export]
+pub fn wire_build_routed_rpc_envelope(
+    method: String,
+    params_json: String,
+    target_node_id: String,
+    transport_env_id: String,
+    req_id: String,
+    client_request_id: Option<String>,
+) -> Result<FfiRoutedRpcEnvelope, FfiRoutedRpcError> {
+    build_routed_rpc_envelope(
+        &method,
+        &params_json,
+        &target_node_id,
+        &transport_env_id,
+        &req_id,
+        client_request_id.as_deref(),
+    )
+    .map(Into::into)
+    .map_err(Into::into)
+}
+
+/// Build the canonical routed Host WS RPC envelope with optional machine display name and
+/// connected-host `host_status` capability gates (`R-19A`).
+#[allow(clippy::too_many_arguments)] // -- UniFFI export keeps explicit target/transport/gate parameters
+#[uniffi::export]
+pub fn wire_build_routed_rpc_envelope_with_gates(
+    method: String,
+    params_json: String,
+    target_node_id: String,
+    target_machine_name: Option<String>,
+    transport_env_id: String,
+    req_id: String,
+    client_request_id: Option<String>,
+    gate_flags: Option<FfiRemoteCommandGateFlags>,
+) -> Result<FfiRoutedRpcEnvelope, FfiRoutedRpcError> {
+    let core_flags: Option<RemoteCommandGateFlags> = gate_flags.map(Into::into);
+    build_routed_rpc_envelope_with_gates(
+        &method,
+        &params_json,
+        &target_node_id,
+        target_machine_name.as_deref(),
+        &transport_env_id,
+        &req_id,
+        client_request_id.as_deref(),
+        core_flags.as_ref(),
+    )
+    .map(Into::into)
+    .map_err(Into::into)
+}
+
+/// Evaluate `remoteCommandCapabilityBlock` (1:1 with TS `remoteCommandGates.ts`) before sending.
+#[uniffi::export]
+pub fn wire_check_remote_command_gate(
+    method: String,
+    params_json: String,
+    machine: Option<FfiWireMachineRef>,
+    gate_flags: FfiRemoteCommandGateFlags,
+) -> Result<Option<FfiRemoteCommandBlock>, FfiMobileWireError> {
+    let core_machine = machine.map(|m| WireMachineRef {
+        node_id: m.node_id,
+        name: m.name,
+    });
+    let core_flags: RemoteCommandGateFlags = gate_flags.into();
+    check_remote_command_gate_json(&method, &params_json, core_machine.as_ref(), &core_flags)
+        .map(|opt| opt.map(Into::into))
+        .map_err(|err| match err {
+            RemoteGateCheckError::Routing(routing) => routing.into(),
+            RemoteGateCheckError::InvalidJson(reason) => FfiMobileWireError::InvalidJson {
+                reason: reason.to_owned(),
+            },
+        })
+}
+
+/// Extract `FfiRemoteCommandGateFlags` from a raw `HostFrame::HostStatus` JSON frame (`R-19A`).
+#[uniffi::export]
+pub fn wire_parse_remote_gate_flags_json(
+    host_status_json: String,
+) -> Result<FfiRemoteCommandGateFlags, FfiMobileWireError> {
+    RemoteCommandGateFlags::from_host_status_json(&host_status_json)
+        .map(Into::into)
+        .map_err(|reason| FfiMobileWireError::InvalidJson {
+            reason: reason.to_owned(),
+        })
+}
+
+/// Returns `true` iff `method` is a known `ClientFrame` supporting remote `MachineRef` routing.
+#[uniffi::export]
+pub fn wire_method_supports_remote_machine(method: String) -> bool {
+    method_supports_remote_machine(&method)
+}
+
+/// Classify a `ClientFrame` method's remote machine support (`"optional_machine_ref"`,
+/// `"required_machine_ref"`, `"machine_scoped_but_refused"`, `"screen_relay_machine"`,
+/// `"local_only"`, or `None` for unknown methods).
+#[uniffi::export]
+pub fn wire_classify_client_frame_machine_support(method: String) -> Option<String> {
+    classify_client_frame_machine_support(&method).map(|support| {
+        match support {
+            ClientFrameMachineSupport::OptionalMachineRef => "optional_machine_ref",
+            ClientFrameMachineSupport::RequiredMachineRef => "required_machine_ref",
+            ClientFrameMachineSupport::MachineScopedButRefused => "machine_scoped_but_refused",
+            ClientFrameMachineSupport::ScreenRelayMachine => "screen_relay_machine",
+            ClientFrameMachineSupport::LocalOnly => "local_only",
+        }
+        .to_owned()
+    })
 }
 
 #[cfg(test)]

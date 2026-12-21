@@ -207,6 +207,7 @@ class LiveGoatCoreClient private constructor(
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
     private val streamingDeltaFlows = ConcurrentHashMap<String, MutableStateFlow<String>>()
     private val pushPolicySentSocketByEnv = ConcurrentHashMap<String, String>()
+    private val remoteProvidersSentSocketByKey = ConcurrentHashMap<String, String>()
     private val quiescedInBackground = AtomicBoolean(false)
     @Volatile private var bridgeLifecycleOwnedByDriver = false
     @Volatile private var bridgeMemoryOwnedByDriver = false
@@ -406,8 +407,10 @@ class LiveGoatCoreClient private constructor(
         }
         runtime.frames.onEnvironmentDisconnectedCallback = { envId ->
             pushPolicySentSocketByEnv.remove(envId)
+            remoteProvidersSentSocketByKey.keys.removeAll { it.startsWith("$envId::") }
             terminalsStore.onEnvironmentDisconnected(envId)
         }
+        runtime.outboxSync.onEnsureRemoteProviders = ::ensureRemoteProvidersSubscribed
         runtime.frames.onArtifactFrame = { envId, frame ->
             richContent.handleArtifactUpdatedFrame(envId, frame)
         }
@@ -456,6 +459,7 @@ class LiveGoatCoreClient private constructor(
             val surface = NativeClientSurface.Thread(scoped.environmentId, scoped.threadId)
             lastForegroundSurface = surface
             runCatching { bridge.setActiveSurface(surface, clockMs()) }
+            ensureRemoteProvidersForEnvironment(scoped.environmentId)
             runtime.ensureThreadSubscribed(scoped)
             runtime.setActiveThreadPresence(scoped.environmentId, scoped.threadId)
         }
@@ -472,7 +476,8 @@ class LiveGoatCoreClient private constructor(
 
     override suspend fun refreshWorkspace() = hostConnector.refreshWorkspace()
     override suspend fun submitPairingLink(rawLink: String) = pairingController.submitPairingLink(rawLink)
-    override suspend fun switchActiveHost(hostId: String) = hostConnector.switchActiveHost(hostId)
+    override suspend fun switchActiveHost(hostId: String): CoreActionResult =
+        hostConnector.switchActiveHost(hostId).also { ensureRemoteProvidersForEnvironment(hostId) }
     override suspend fun disconnectHost(hostId: String) = hostConnector.disconnectHost(hostId)
     override suspend fun removeHost(hostId: String) = hostConnector.removeHost(hostId)
     override suspend fun reconnectActiveHost(): CoreActionResult {
@@ -632,6 +637,38 @@ class LiveGoatCoreClient private constructor(
             activeEnvironmentId = runtime.activeEnvironmentId,
             pairedHostIds = pairingController.allHosts().map { it.environmentId },
         )
+
+    internal fun ensureRemoteProvidersSubscribed(transportEnvId: String, machineRef: JSONObject) {
+        val remoteNodeId = machineRef.optString("nodeId", "").trim()
+        if (transportEnvId.isBlank() || remoteNodeId.isEmpty() || remoteNodeId == transportEnvId) return
+        val attached = runtime.resolveAttachedSocket(transportEnvId) ?: return
+        val scopeId = "ws:providers:remote:$transportEnvId:$remoteNodeId"
+        val dedupKey = "$transportEnvId::$remoteNodeId"
+        if (remoteProvidersSentSocketByKey[dedupKey] == attached.socketId) return
+        if (runtime.rpcCoordinator.subscriptionIdForScope(transportEnvId, scopeId) != null) {
+            remoteProvidersSentSocketByKey[dedupKey] = attached.socketId
+            return
+        }
+        if (remoteProvidersSentSocketByKey.put(dedupKey, attached.socketId) == attached.socketId) return
+        val subscribed = runtime.subscribeOnHost(
+            scopeId = scopeId,
+            environmentId = transportEnvId,
+            topic = TOPIC_SUBSCRIBE_PROVIDERS,
+            params = JSONObject().put("machine", JSONObject(machineRef.toString())),
+        )
+        if (!subscribed) {
+            remoteProvidersSentSocketByKey.remove(dedupKey, attached.socketId)
+        }
+    }
+
+    private fun ensureRemoteProvidersForEnvironment(environmentId: String?) {
+        val target = environmentId?.trim().orEmpty()
+        if (target.isEmpty()) return
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(target)
+        if (transportEnv != null && machineRef != null) {
+            ensureRemoteProvidersSubscribed(transportEnv, machineRef)
+        }
+    }
 
     private fun maybeSendSetPushPolicy(environmentId: String) {
         val attached = runtime.resolveAttachedSocket(environmentId) ?: return

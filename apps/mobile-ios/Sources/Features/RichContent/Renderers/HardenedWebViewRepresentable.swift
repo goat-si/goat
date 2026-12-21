@@ -38,6 +38,14 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     private var lastFragment: String = ""
     private var lastIsFinal: Bool = true
     private var lastThemeSignature: String = ""
+    private var streamingPatchTask: Task<Void, Never>?
+    private var lastStreamingPatchAt: Date?
+    static let streamingPatchCoalesceIntervalMs: UInt64 = 64
+
+    func cancelPendingStreamingPatch() {
+        streamingPatchTask?.cancel()
+        streamingPatchTask = nil
+    }
 
     init(
         mode: LiveHtmlRenderMode,
@@ -124,6 +132,7 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             didFinishNavigation = false
             pendingFragmentPatch = nil
             pendingThemeUpdate = nil
+            cancelPendingStreamingPatch()
 
             let capturedFragment = fragment
             let capturedSourceURL = sourceURL
@@ -179,17 +188,14 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             return
         }
 
-        // Reload-free streaming fragment patch (queued if navigation is still in-flight).
+        // Reload-free streaming fragment patch (queued if navigation is still in-flight;
+        // coalesced while `!isFinal` so 60Hz token bursts don't thrash WKWebView DOM layout,
+        // and flushed immediately when `isFinal == true`).
         if (lastFragment != fragment || lastIsFinal != isFinal), sourceURL == nil {
             lastFragment = fragment
             lastIsFinal = isFinal
             if didFinishNavigation {
-                let patchScript = LiveHtmlDocumentBuilder.buildFragmentPatchScript(
-                    fragment: fragment,
-                    mode: mode,
-                    isFinal: isFinal
-                )
-                webView.evaluateJavaScript(patchScript, in: nil, in: .defaultClient)
+                applyOrCoalesceFragmentPatch(webView: webView, fragment: fragment, mode: mode, isFinal: isFinal)
             } else {
                 pendingFragmentPatch = (fragment, isFinal)
             }
@@ -204,6 +210,54 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             } else {
                 pendingThemeUpdate = (palette, colorScheme)
             }
+        }
+    }
+
+    private func applyOrCoalesceFragmentPatch(
+        webView: WKWebView,
+        fragment: String,
+        mode: LiveHtmlRenderMode,
+        isFinal: Bool
+    ) {
+        if isFinal {
+            cancelPendingStreamingPatch()
+            lastStreamingPatchAt = Date()
+            let patchScript = LiveHtmlDocumentBuilder.buildFragmentPatchScript(
+                fragment: fragment,
+                mode: mode,
+                isFinal: true
+            )
+            webView.evaluateJavaScript(patchScript, in: nil, in: .defaultClient)
+            return
+        }
+        let now = Date()
+        let interval = Double(Self.streamingPatchCoalesceIntervalMs) / 1_000.0
+        if let last = lastStreamingPatchAt, now.timeIntervalSince(last) < interval {
+            // Fixed-window throttle (no debounce starvation): reuse an already-scheduled trailing
+            // task which reads the latest `self.lastFragment` / `self.lastIsFinal` on wake.
+            guard streamingPatchTask == nil else { return }
+            let remainingNs = max(1_000_000, UInt64(((interval - now.timeIntervalSince(last)) * 1_000_000_000).rounded()))
+            streamingPatchTask = Task { @MainActor [weak self, weak webView] in
+                try? await Task.sleep(nanoseconds: remainingNs)
+                guard !Task.isCancelled, let self, let webView, self.didFinishNavigation else { return }
+                self.streamingPatchTask = nil
+                self.lastStreamingPatchAt = Date()
+                let script = LiveHtmlDocumentBuilder.buildFragmentPatchScript(
+                    fragment: self.lastFragment,
+                    mode: self.mode,
+                    isFinal: self.lastIsFinal
+                )
+                webView.evaluateJavaScript(script, in: nil, in: .defaultClient)
+            }
+        } else {
+            cancelPendingStreamingPatch()
+            lastStreamingPatchAt = now
+            let patchScript = LiveHtmlDocumentBuilder.buildFragmentPatchScript(
+                fragment: fragment,
+                mode: mode,
+                isFinal: false
+            )
+            webView.evaluateJavaScript(patchScript, in: nil, in: .defaultClient)
         }
     }
 
@@ -431,6 +485,7 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: LiveHtmlWebViewCoordinator) {
+        coordinator.cancelPendingStreamingPatch()
         cleanupHardenedWebView(webView, coordinator: coordinator)
     }
 }
@@ -515,6 +570,7 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: LiveHtmlWebViewCoordinator) {
+        coordinator.cancelPendingStreamingPatch()
         cleanupHardenedWebView(webView, coordinator: coordinator)
     }
 }

@@ -254,15 +254,17 @@ extension LiveGoatCoreClient {
             explicitEnvironmentID: nil,
             scopedOrRawThreadID: threadID
         )
-        var payload: [String: Any] = [
-            "threadId": target.wireThreadID,
-            "cols": 80,
-            "rows": 24,
-        ]
-        if let cwd, !cwd.isEmpty { payload["cwd"] = cwd }
-        if let remoteMachine = target.remoteMachine {
-            payload["machine"] = remoteMachine.wireObject
-        }
+        let effectiveTerminalID = nextTerminalIDForThread(target: target)
+        let location = resolveThreadTerminalOpenLocation(
+            for: target,
+            requestedTerminalID: nil,
+            explicitCwd: cwd
+        )
+        let payload = buildTerminalOpenPayload(
+            target: target,
+            terminalID: effectiveTerminalID,
+            location: location
+        )
         let raw = try await performCanonicalRPC(
             environmentID: target.transportEnvironmentID,
             method: "terminal_open",
@@ -274,8 +276,9 @@ extension LiveGoatCoreClient {
         guard let stored = projectStoredTerminalSession(
             obj,
             target: target,
-            fallbackID: UUID().uuidString,
-            fallbackCwd: cwd,
+            fallbackID: effectiveTerminalID,
+            fallbackCwd: location.cwd,
+            fallbackWorktreePath: location.worktreePath,
             fallbackTitle: title ?? "Terminal"
         ) else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a terminal summary.")
@@ -379,6 +382,7 @@ extension LiveGoatCoreClient {
             target: routeTarget,
             fallbackID: nil,
             fallbackCwd: existingItem?.cwd,
+            fallbackWorktreePath: existingItem?.worktreePath,
             fallbackTitle: existingItem?.metadata.title,
             reconnectGeneration: nextGen
         ) else {

@@ -92,7 +92,7 @@ public func managedWorktreeSourceFolder(_ workspaceRoot: String) -> String? {
     let count = segments.count
     guard count >= 4, segments[count - 3] == "worktrees" else { return nil }
     let hasGoatAncestor = segments[0..<(count - 3)].contains { $0.hasPrefix(".goat") }
-    return hasGoatAncestor ? segments[count - 2] : nil
+    return hasGoatAncestor ? ThreadProjectLabel.stripManagedBareRepoSuffix(segments[count - 2]) : nil
 }
 
 /// RN `workspaceFolderName` (`new-task-project-selection.ts:40-42`):
@@ -293,7 +293,6 @@ public enum NewTaskProjectPickerModel {
         }
 
         return sortedClusters.map { cluster in
-            let first = cluster.projects[0]
             let target = selectionTarget(
                 for: cluster.projects,
                 preferredEnvironmentId: preferredEnvironmentId,
@@ -316,7 +315,7 @@ public enum NewTaskProjectPickerModel {
 
             return NewTaskProjectPickerRow(
                 id: cluster.id,
-                title: first.title,
+                title: target.title,
                 projects: cluster.projects,
                 selectionTarget: target,
                 machines: machines,
@@ -466,16 +465,42 @@ public enum NewTaskProjectPickerModel {
         )
     }
 
-    /// RN `getProjectScopeSelectionTarget` (`new-task-project-selection.ts:20-37`).
+    /// RN `getProjectScopeSelectionTarget` (`new-task-project-selection.ts:20-37`), preferring non-auxiliary
+    /// main checkouts over review/shard/bare caches when a machine holds multiple clones of the same repo.
     private static func selectionTarget(
         for checkouts: [NewTaskProjectOption],
         preferredEnvironmentId: String?,
         connectedEnvironmentIds: Set<String>
     ) -> NewTaskProjectOption {
-        let ranked = checkouts.filter { $0.environmentId == preferredEnvironmentId }
-            + checkouts.filter { $0.environmentId != preferredEnvironmentId }
-        return ranked.first(where: { connectedEnvironmentIds.contains($0.environmentId) })
-            ?? ranked[0]
+        let ranked = checkouts.sorted { lhs, rhs in
+            let lhsConnected = connectedEnvironmentIds.contains(lhs.environmentId)
+            let rhsConnected = connectedEnvironmentIds.contains(rhs.environmentId)
+            if lhsConnected != rhsConnected { return lhsConnected }
+            let lhsPreferred = lhs.environmentId == preferredEnvironmentId
+            let rhsPreferred = rhs.environmentId == preferredEnvironmentId
+            if lhsPreferred != rhsPreferred { return lhsPreferred }
+            let lhsRank = checkoutRank(lhs)
+            let rhsRank = checkoutRank(rhs)
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            return false
+        }
+        return ranked[0]
+    }
+
+    private static func checkoutRank(_ project: NewTaskProjectOption) -> Int {
+        guard let leaf = newTaskWorkspaceFolderName(project.workspaceRoot)?.lowercased() else { return 2 }
+        if leaf.range(of: "--[0-9a-f]{12}(?:\\.git)?$", options: [.regularExpression, .caseInsensitive]) != nil {
+            return 3
+        }
+        let repoSlug = normalizedNewTaskRepositoryIdentity(project.repositoryIdentity)?
+            .split(separator: "/")
+            .last
+            .map(String.init)
+        if let repoSlug, leaf == repoSlug { return 0 }
+        if leaf.range(of: "(?:^|[_-])(review|shard|devbuild|bare)$", options: [.regularExpression, .caseInsensitive]) != nil {
+            return 2
+        }
+        return 1
     }
 
     /// RN `pickerSubtitle` (`new-task-project-picker.ts:207-222`).

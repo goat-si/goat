@@ -3,6 +3,151 @@ import SwiftUI
 import UIKit
 #endif
 
+/// Resolved on-screen presence bundle emitted to both `SetClientPresence` RPCs (`S1-01`)
+/// and local `ForegroundPresenceStore` (`S5-02` foreground push suppression).
+public struct ResolvedOnScreenPresence: Sendable, Equatable {
+    public let presence: ClientPresenceState
+    public let foregroundSnapshot: ForegroundPresenceSnapshot
+
+    public init(presence: ClientPresenceState, foregroundSnapshot: ForegroundPresenceSnapshot) {
+        self.presence = presence
+        self.foregroundSnapshot = foregroundSnapshot
+    }
+}
+
+/// Pure resolver computing which thread or GOAT Bot session is actively visible on screen (`S1-01`)
+/// from scene phase, tab/settings state, navigation stack/modals, and hydrated bot roster items.
+public enum OnScreenPresenceResolver {
+    public static func resolve(
+        scenePhase: AppSceneLifecyclePhase,
+        selectedTab: WorkspaceTab,
+        isSettingsOpen: Bool,
+        path: [GoatRoute],
+        presentations: [GoatPresentedLayer],
+        bots: [BotRosterItem]
+    ) -> ResolvedOnScreenPresence {
+        let isActive = (scenePhase == .active)
+        let isVisible = (scenePhase != .background)
+        let mode = isSettingsOpen ? "settings" : selectedTab.rawValue
+
+        guard isVisible, !isSettingsOpen else {
+            let presence = ClientPresenceState(
+                focused: isActive,
+                visible: isVisible,
+                mode: mode,
+                activeThreadIDs: []
+            )
+            let snapshot = ForegroundPresenceSnapshot(
+                isAppActive: isActive,
+                isVisible: isVisible,
+                mode: mode,
+                activeThreadIDs: [],
+                activeBotID: nil,
+                activeEnvironmentID: nil
+            )
+            return ResolvedOnScreenPresence(presence: presence, foregroundSnapshot: snapshot)
+        }
+
+        let topRoute: GoatRoute? = {
+            if let topLayer = presentations.last {
+                return topLayer.path.last ?? topLayer.root
+            }
+            return path.last
+        }()
+
+        var activeThreads: [String] = []
+        var activeBotID: String?
+        var activeEnvironmentID: String?
+
+        switch topRoute {
+        case .thread(.existing(let ref)):
+            let scoped = hostScopedThreadID(threadID: ref.threadId, environmentID: ref.environmentId)
+            if !scoped.isEmpty {
+                activeThreads = [scoped]
+            }
+            activeEnvironmentID = ref.environmentId.isEmpty
+                ? HostScopedThreadID.environmentID(from: scoped)
+                : ref.environmentId
+
+        case .goatBot(let requestedBotID, let rosterEnvironmentID):
+            let matchedBot = resolveVisibleBot(
+                requestedBotID: requestedBotID,
+                rosterEnvironmentID: rosterEnvironmentID,
+                bots: bots
+            )
+            let resolvedBotID = matchedBot?.id ?? requestedBotID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedEnvID = matchedBot?.machineID ?? rosterEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            activeBotID = (resolvedBotID?.isEmpty == false) ? resolvedBotID : nil
+            activeEnvironmentID = (resolvedEnvID?.isEmpty == false) ? resolvedEnvID : nil
+            if let sessionThread = matchedBot?.activeThreadID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !sessionThread.isEmpty {
+                let scoped = hostScopedThreadID(threadID: sessionThread, environmentID: activeEnvironmentID ?? "")
+                if !scoped.isEmpty {
+                    activeThreads = [scoped]
+                }
+            }
+
+        default:
+            break
+        }
+
+        let presence = ClientPresenceState(
+            focused: isActive,
+            visible: isVisible,
+            mode: mode,
+            activeThreadIDs: activeThreads
+        )
+        let snapshot = ForegroundPresenceSnapshot(
+            isAppActive: isActive,
+            isVisible: isVisible,
+            mode: mode,
+            activeThreadIDs: activeThreads,
+            activeBotID: activeBotID,
+            activeEnvironmentID: activeEnvironmentID
+        )
+        return ResolvedOnScreenPresence(presence: presence, foregroundSnapshot: snapshot)
+    }
+
+    private static func resolveVisibleBot(
+        requestedBotID: String?,
+        rosterEnvironmentID: String?,
+        bots: [BotRosterItem]
+    ) -> BotRosterItem? {
+        let trimmedBot = requestedBotID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEnv = rosterEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasEnv = (trimmedEnv?.isEmpty == false)
+        if let trimmedBot, !trimmedBot.isEmpty {
+            if let trimmedEnv, hasEnv {
+                // Strictly require both botId and environmentId match to prevent cross-host collision.
+                return bots.first(where: { $0.id == trimmedBot && $0.machineID == trimmedEnv })
+            }
+            return bots.first(where: { $0.id == trimmedBot })
+        }
+        let pool: [BotRosterItem] = if let trimmedEnv, hasEnv {
+            bots.filter { $0.machineID == trimmedEnv }
+        } else {
+            bots
+        }
+        return pool.first(where: { Self.isMainBotID($0.id) }) ?? pool.first
+    }
+
+    private static func isMainBotID(_ id: String) -> Bool {
+        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "goat" || lower == "bot-main" || lower == "main"
+    }
+
+    private static func hostScopedThreadID(threadID: String, environmentID: String) -> String {
+        let trimmedThread = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedThread.isEmpty else { return "" }
+        if HostScopedThreadID.environmentID(from: trimmedThread) != nil {
+            return trimmedThread
+        }
+        let trimmedEnv = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedEnv.isEmpty else { return trimmedThread }
+        return HostScopedThreadID.format(environmentID: trimmedEnv, threadID: trimmedThread)
+    }
+}
+
 /// Debounces and serializes live-event refreshes WITHOUT cancelling an already in-flight refresh
 /// Task (preventing `CancellationError` from cancelling mid-flight `refreshSilently()` RPCs on send).
 @MainActor
@@ -69,15 +214,262 @@ public final class LiveRefreshCoalescer {
     }
 }
 
+/// Lazy root state holder created strictly once per mounted `GoatAppRootView` via `@StateObject`'s
+/// `@autoclosure`, preventing SwiftUI `WindowGroup` re-evaluations from eagerly allocating and leaking
+/// throwaway `WorkspaceViewModel` + `GoatNavigator` + destination registries on every frame.
+@MainActor
+private final class GoatAppRootContainer: ObservableObject {
+    let workspaceViewModel: WorkspaceViewModel
+    let draftLifecycleObserver: ComposerDraftLifecycleObserver
+
+    init(
+        client: any GoatCoreClientProtocol,
+        identity: GoatAppIdentity,
+        protectedDataGate: ProtectedDataGate?,
+        cutoverGate: BootstrapCutoverGate?,
+        migrator: LegacyExpoSecureStoreMigrator?,
+        draftStore: ComposerDraftStore,
+        hotShellStore: NativeHotShellSnapshotStore?
+    ) {
+        GoatAppRootView.rootContainerCreationCountForTesting &+= 1
+        self.workspaceViewModel = GoatAppRootView.makeWorkspaceViewModel(
+            client: client,
+            identity: identity,
+            protectedDataGate: protectedDataGate,
+            cutoverGate: cutoverGate,
+            migrator: migrator,
+            hotShellStore: hotShellStore
+        )
+        self.draftLifecycleObserver = ComposerDraftLifecycleObserver(store: draftStore)
+    }
+}
+
+/// `#6373` status-bar `scrollsToTop` policy (`B18-UX-01`): bottom-anchored chat feeds (Thread and
+/// GoatBot) must disable UIKit's status-bar scroll-to-top so accidental taps near the transparent
+/// header never yank a long chat back to its oldest row, while top-level list tabs keep it enabled.
+public enum GoatStatusBarScrollPolicy {
+    public static func shouldAllowStatusBarScrollToTop(activeRouteName: GoatRouteName?) -> Bool {
+        switch activeRouteName {
+        case .thread, .goatBot:
+            return false
+        default:
+            return true
+        }
+    }
+
+    @MainActor
+    public static func activeRouteName(in navigator: GoatNavigator) -> GoatRouteName? {
+        if let topPresentation = navigator.presentations.last {
+            return topPresentation.path.last?.name ?? topPresentation.root.name
+        }
+        return navigator.path.last?.name
+    }
+
+    @MainActor
+    public static func shouldAllowStatusBarScrollToTop(navigator: GoatNavigator) -> Bool {
+        shouldAllowStatusBarScrollToTop(activeRouteName: activeRouteName(in: navigator))
+    }
+}
+
+/// Reusable SwiftUI modifier setting `UIScrollView.scrollsToTop` on the nearest enclosing scroll view
+/// (for bottom-anchored chat feeds on iOS, `#6373`).
+public struct GoatScrollsToTopModifier: ViewModifier {
+    public let enabled: Bool
+
+    public init(enabled: Bool) {
+        self.enabled = enabled
+    }
+
+    public func body(content: Content) -> some View {
+        #if canImport(UIKit) && !os(watchOS)
+        content.background(
+            GoatScrollsToTopBridgeView(enabled: enabled, scope: .enclosingScrollView)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        )
+        #else
+        content
+        #endif
+    }
+}
+
+public extension View {
+    /// Controls iOS status-bar scroll-to-top on the enclosing `UIScrollView` (`#6373`).
+    func goatScrollsToTop(_ enabled: Bool) -> some View {
+        modifier(GoatScrollsToTopModifier(enabled: enabled))
+    }
+}
+
+#if canImport(UIKit) && !os(watchOS)
+private struct GoatScrollsToTopBridgeView: UIViewRepresentable {
+    enum Scope {
+        case enclosingScrollView
+        case windowScrollViews(usesColumns: Bool)
+    }
+
+    @MainActor
+    private enum ExplicitOptOutRegistry {
+        static let scrollViews = NSHashTable<UIScrollView>.weakObjects()
+    }
+
+    final class Coordinator {
+        private let disabledScrollViews = NSHashTable<UIScrollView>.weakObjects()
+        private var generation: UInt64 = 0
+        private var isDismantled: Bool = false
+
+        @MainActor
+        func scheduleApply(enabled: Bool, scope: Scope, from anchorView: UIView) {
+            guard !isDismantled else { return }
+            generation &+= 1
+            let token = generation
+            apply(enabled: enabled, scope: scope, from: anchorView)
+            // NavigationStack pushes and sheet presentations mount their UIScrollViews asynchronously;
+            // re-sweep across bounded post-transition checkpoints, guarded by generation and dismantle state.
+            let delaysMs: [Int] = enabled ? [0] : [0, 150, 350]
+            for delayMs in delaysMs {
+                let runBlock: @MainActor () -> Void = { [weak self, weak anchorView] in
+                    guard let self, !self.isDismantled, self.generation == token, let anchorView else { return }
+                    self.apply(enabled: enabled, scope: scope, from: anchorView)
+                }
+                if delayMs == 0 {
+                    DispatchQueue.main.async { MainActor.assumeIsolated(runBlock) }
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
+                        MainActor.assumeIsolated(runBlock)
+                    }
+                }
+            }
+        }
+
+        @MainActor
+        private func apply(enabled: Bool, scope: Scope, from anchorView: UIView) {
+            switch scope {
+            case .enclosingScrollView:
+                var cursor: UIView? = anchorView.superview
+                while let view = cursor {
+                    if let scrollView = view as? UIScrollView {
+                        scrollView.scrollsToTop = enabled
+                        if enabled {
+                            ExplicitOptOutRegistry.scrollViews.remove(scrollView)
+                        } else {
+                            ExplicitOptOutRegistry.scrollViews.add(scrollView)
+                        }
+                        return
+                    }
+                    cursor = view.superview
+                }
+            case .windowScrollViews(let usesColumns):
+                guard let window = anchorView.window else { return }
+                if !enabled {
+                    disableScrollViewsRecursively(in: window, window: window, usesColumns: usesColumns)
+                } else {
+                    restoreDisabledScrollViews()
+                }
+            }
+        }
+
+        @MainActor
+        private func disableScrollViewsRecursively(in root: UIView, window: UIWindow, usesColumns: Bool) {
+            if let scrollView = root as? UIScrollView, scrollView.scrollsToTop {
+                // On iPad split view (`usesColumns == true`), preserve the leading sidebar column's
+                // list scroll-to-top while disabling status-bar yank on the detail/presented chat column.
+                let frameInWindow = scrollView.convert(scrollView.bounds, to: window)
+                let isLeadingSidebar = usesColumns
+                    && frameInWindow.minX <= window.bounds.minX + 40
+                    && frameInWindow.width < window.bounds.width * 0.55
+                if !isLeadingSidebar {
+                    scrollView.scrollsToTop = false
+                    disabledScrollViews.add(scrollView)
+                }
+            }
+            for child in root.subviews {
+                disableScrollViewsRecursively(in: child, window: window, usesColumns: usesColumns)
+            }
+        }
+
+        @MainActor
+        func dismantle() {
+            isDismantled = true
+            generation &+= 1
+            restoreDisabledScrollViews()
+        }
+
+        @MainActor
+        func restoreDisabledScrollViews() {
+            for scrollView in disabledScrollViews.allObjects {
+                guard !ExplicitOptOutRegistry.scrollViews.contains(scrollView) else { continue }
+                scrollView.scrollsToTop = true
+            }
+            disabledScrollViews.removeAllObjects()
+        }
+    }
+
+    let enabled: Bool
+    let scope: Scope
+    let routeKey: String
+
+    init(enabled: Bool, scope: Scope, routeKey: String = "") {
+        self.enabled = enabled
+        self.scope = scope
+        self.routeKey = routeKey
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.scheduleApply(enabled: enabled, scope: scope, from: uiView)
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.dismantle()
+    }
+}
+#endif
+
 /// Root SwiftUI container connecting `GoatAppIdentity`, `ProtectedDataGate`, shared `BootstrapCutoverGate`,
 /// `GoatCoreClientProtocol`, and `WorkspaceShellView`.
 public struct GoatAppRootView: View {
+    @MainActor
+    internal static var rootContainerCreationCountForTesting: Int = 0
+
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
-    @State private var workspaceViewModel: WorkspaceViewModel
-    @State private var draftLifecycleObserver: ComposerDraftLifecycleObserver
+    @StateObject private var container: GoatAppRootContainer
     private let draftStore: ComposerDraftStore
     private let memoryPressureHandler: GoatMemoryPressureHandler?
+
+    private var workspaceViewModel: WorkspaceViewModel {
+        container.workspaceViewModel
+    }
+
+    @MainActor
+    internal static func makeWorkspaceViewModel(
+        client: any GoatCoreClientProtocol,
+        identity: GoatAppIdentity = .current(),
+        protectedDataGate: ProtectedDataGate? = nil,
+        cutoverGate: BootstrapCutoverGate? = nil,
+        migrator: LegacyExpoSecureStoreMigrator? = nil,
+        hotShellStore: NativeHotShellSnapshotStore? = nil
+    ) -> WorkspaceViewModel {
+        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
+        let resolvedHotShellStore = hotShellStore ?? resolvedGate?.hotShellStore
+        let workspace = WorkspaceViewModel(
+            client: client,
+            identity: identity,
+            protectedDataGate: protectedDataGate,
+            cutoverGate: resolvedGate,
+            hotShellStore: resolvedHotShellStore
+        )
+        GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
+        return workspace
+    }
 
     public init(
         client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient(),
@@ -86,20 +478,20 @@ public struct GoatAppRootView: View {
         cutoverGate: BootstrapCutoverGate? = nil,
         migrator: LegacyExpoSecureStoreMigrator? = nil,
         draftStore: ComposerDraftStore = .live,
-        memoryPressureHandler: GoatMemoryPressureHandler? = nil
+        memoryPressureHandler: GoatMemoryPressureHandler? = nil,
+        hotShellStore: NativeHotShellSnapshotStore? = nil
     ) {
-        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
-        let workspace = WorkspaceViewModel(
+        self.draftStore = draftStore
+        self.memoryPressureHandler = memoryPressureHandler
+        _container = StateObject(wrappedValue: GoatAppRootContainer(
             client: client,
             identity: identity,
             protectedDataGate: protectedDataGate,
-            cutoverGate: resolvedGate
-        )
-        GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
-        _workspaceViewModel = State(initialValue: workspace)
-        self.draftStore = draftStore
-        self.memoryPressureHandler = memoryPressureHandler
-        _draftLifecycleObserver = State(initialValue: ComposerDraftLifecycleObserver(store: draftStore))
+            cutoverGate: cutoverGate,
+            migrator: migrator,
+            draftStore: draftStore,
+            hotShellStore: hotShellStore
+        ))
     }
 
     public var body: some View {
@@ -136,16 +528,59 @@ public struct GoatAppRootView: View {
             }
             #endif
             .onChange(of: workspaceViewModel.selectedTab) { _, _ in
+                workspaceViewModel.markColdStartUserInteraction()
                 reportPresence(for: scenePhase)
             }
             .onChange(of: workspaceViewModel.selectedThreadID) { _, _ in
+                workspaceViewModel.markColdStartUserInteraction()
                 reportPresence(for: scenePhase)
             }
+            .onChange(of: workspaceViewModel.navigator.path) { _, _ in
+                reportPresence(for: scenePhase)
+            }
+            .onChange(of: workspaceViewModel.navigator.presentations) { _, _ in
+                reportPresence(for: scenePhase)
+            }
+            .onChange(of: workspaceViewModel.navigator.isSettingsOpen) { _, _ in
+                reportPresence(for: scenePhase)
+            }
+            .onChange(of: workspaceViewModel.bots) { _, _ in
+                reportPresence(for: scenePhase)
+            }
+            .onChange(of: workspaceViewModel.machines) { _, _ in
+                syncMultiHostBadge()
+            }
+            .onChange(of: workspaceViewModel.inboxItems) { _, _ in
+                syncMultiHostBadge()
+            }
+            .onChange(of: workspaceViewModel.loadPhase) { _, _ in
+                syncMultiHostBadge()
+                reportPresence(for: scenePhase)
+            }
+            .task {
+                await Task.yield()
+                workspaceViewModel.markColdStartFirstFrameRendered()
+            }
+            #if canImport(UIKit) && !os(watchOS)
+            .background(
+                GoatScrollsToTopBridgeView(
+                    enabled: GoatStatusBarScrollPolicy.shouldAllowStatusBarScrollToTop(
+                        navigator: workspaceViewModel.navigator
+                    ),
+                    scope: .windowScrollViews(usesColumns: workspaceViewModel.navigator.usesColumns),
+                    routeKey: "\(GoatStatusBarScrollPolicy.activeRouteName(in: workspaceViewModel.navigator)?.rawValue ?? "root")|\(workspaceViewModel.navigator.path.count)|\(workspaceViewModel.navigator.presentations.count)"
+                )
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            )
+            #endif
             .onAppear {
                 if let pending = PendingNotificationDeepLinkStore.shared.takePending() {
+                    workspaceViewModel.markColdStartUserInteraction()
                     _ = workspaceViewModel.navigator.open(pending)
                 }
                 reportPresence(for: scenePhase)
+                syncMultiHostBadge()
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatNotificationDeepLinkDidReceive)
@@ -153,12 +588,14 @@ public struct GoatAppRootView: View {
             ) { notification in
                 if let link = PendingNotificationDeepLinkStore.shared.takePending()
                     ?? (notification.userInfo?["link"] as? GoatDeepLink) {
+                    workspaceViewModel.markColdStartUserInteraction()
                     _ = workspaceViewModel.navigator.open(link)
                 }
             }
             // RN app links (`App.tsx:231-257`): goat2://inbox, goat2://threads/<machine>/<thread>, settings/...,
             // plus Pen pairing links routed via `#6695` + `#6705` (`navigator.open(url:)`).
             .onOpenURL { url in
+                workspaceViewModel.markColdStartUserInteraction()
                 _ = workspaceViewModel.navigator.open(url: url)
             }
             .onReceive(
@@ -176,17 +613,31 @@ public struct GoatAppRootView: View {
     }
 
     private func reportPresence(for phase: ScenePhase) {
-        let activeThreads = workspaceViewModel.selectedThreadID.map { [$0] } ?? []
-        let mode: String = workspaceViewModel.navigator.isSettingsOpen
-            ? "settings"
-            : workspaceViewModel.selectedTab.rawValue
-        let presence = ClientPresenceState(
-            focused: phase == .active,
-            visible: phase != .background,
-            mode: mode,
-            activeThreadIDs: activeThreads
+        let lifecyclePhase: AppSceneLifecyclePhase = switch phase {
+        case .active: .active
+        case .inactive: .inactive
+        case .background: .background
+        @unknown default: .inactive
+        }
+        let resolved = OnScreenPresenceResolver.resolve(
+            scenePhase: lifecyclePhase,
+            selectedTab: workspaceViewModel.selectedTab,
+            isSettingsOpen: workspaceViewModel.navigator.isSettingsOpen,
+            path: workspaceViewModel.navigator.path,
+            presentations: workspaceViewModel.navigator.presentations,
+            bots: workspaceViewModel.bots
         )
-        (workspaceViewModel.client as? any LivePresenceAndPushClient)?.updateClientPresence(presence)
+        ForegroundPresenceStore.shared.update(resolved.foregroundSnapshot)
+        (workspaceViewModel.client as? any LivePresenceAndPushClient)?.updateClientPresence(resolved.presence)
+    }
+
+    private func syncMultiHostBadge() {
+        let isLiveLoaded = (workspaceViewModel.loadPhase == .loaded) && !workspaceViewModel.didHydrateFromHotShell
+        _ = MultiHostBadgeCoordinator.shared.syncWorkspaceHosts(
+            machines: workspaceViewModel.machines,
+            inboxItems: workspaceViewModel.inboxItems,
+            isLiveWorkspaceLoaded: isLiveLoaded
+        )
     }
 }
 

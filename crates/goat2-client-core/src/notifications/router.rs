@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 use crate::links::{DeepLinkTarget, validate_target};
 use crate::preferences::NotificationPrivacyMode;
 
+pub use super::push_normalizer::{
+    CanonicalPushRoute, MAX_PUSH_PAYLOAD_BYTES, NormalizedPushNotification,
+    normalize_push_payload_json, normalize_push_payload_map,
+};
+
 use super::{
     DismissDirective, IncomingNotification, LiveActivityInput, NotificationActionKind,
     NotificationCategory, NotificationDecision, NotificationDecisionReason, NotificationError,
@@ -492,22 +497,41 @@ impl NotificationCoordinator {
     }
 }
 
-fn canonicalize_id(field: &str, raw: &str) -> Result<String, NotificationError> {
+pub(super) fn canonicalize_id(field: &str, raw: &str) -> Result<String, NotificationError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 256 {
         return Err(NotificationError::InvalidPayload {
             reason: format!("`{field}` must be 1..=256 bytes"),
         });
     }
-    if trimmed.chars().any(char::is_control)
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed == "."
+    if trimmed.chars().any(|c| {
+        c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '&' | '=' | '%')
+    }) || trimmed == "."
         || trimmed == ".."
+        || has_residual_path_escape(trimmed)
     {
         return Err(NotificationError::InvalidPayload {
             reason: format!("`{field}` contains forbidden characters"),
         });
     }
     Ok(trimmed.to_owned())
+}
+
+pub(super) fn has_residual_path_escape(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            let decoded = ((hi << 4) | lo) as u8;
+            if decoded < 0x20 || decoded == 0x7f || matches!(decoded, b'.' | b'/' | b'\\' | b'%') {
+                return true;
+            }
+        }
+    }
+    false
 }

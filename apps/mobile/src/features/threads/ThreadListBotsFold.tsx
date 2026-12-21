@@ -68,11 +68,12 @@ function BotsFoldRows(props: {
   readonly onSelectThread: SelectThread;
 }) {
   const threads = useAtomValueWhileVisible(environmentThreadShells.quietThreadShellsAtom, props.visible);
+  const threadsByKey = new Map(threads.map((entry) => [rowKey(entry), entry]));
   const roster = useMobileBotRoster();
   const bots = roster.listedBots ?? [];
   const main = bots.find((bot) => bot.role === "main" || bot.botId === "main");
   return <>{props.running.map((thread) => {
-        const bot = dispatchingBot(thread, threads, bots, "none");
+        const bot = dispatchingBot(thread, threads, bots, "none", threadsByKey);
         const label = bot?.name ?? main?.name ?? "GOAT";
         const { title, machine } = botsFoldRowLabel(thread);
         return (

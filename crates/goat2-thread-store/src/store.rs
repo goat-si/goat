@@ -552,6 +552,8 @@ struct Replayed {
     fold: Fold,
     health: Health,
     tail: Tail,
+    /// Log sequence of the checkpoint that populated `card`'s repository identity (0 if none).
+    identity_checkpoint_seq: u64,
     /// The identity of the hot log the fold was read from (None when it could not be read).
     identity: Option<FileId>,
     /// What a read-only store left unrepaired.
@@ -600,7 +602,6 @@ fn strip_wire_only(card: &mut ThreadCard) {
     card.machine = None;
     card.fenced = None;
     card.provider_wait = None;
-    card.repository_key = None;
     card.woke_at = None;
     card.start_hold = None;
     card.run_stop = None;

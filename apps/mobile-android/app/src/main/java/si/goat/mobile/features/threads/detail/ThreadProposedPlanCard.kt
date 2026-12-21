@@ -1,0 +1,514 @@
+package si.goat.mobile.features.threads.detail
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.util.UUID
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.designsystem.components.GoatCard
+import si.goat.mobile.designsystem.components.GoatPillButton
+import si.goat.mobile.designsystem.components.GoatPrimaryButton
+import si.goat.mobile.designsystem.components.GoatTextField
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+
+private val HEADING_REGEX = Regex("""^ {0,3}#{1,6}([ \t].*)?$""")
+private val TRAILING_HASH_REGEX = Regex("""[ \t]#+[ \t]*$""")
+private val FENCE_OPENER_REGEX = Regex("""^ {0,3}(`{3,}|~{3,})(.*)$""")
+private val WINDOWS_DRIVE_PREFIX = Regex("""^[A-Za-z]:""")
+
+internal const val PROPOSED_PLAN_AUTHOR_LABEL = "Plan"
+
+/** True when [item] represents a `proposed_plan` turn item (`LiveGoatCoreClientItemParser.kt`). */
+fun isProposedPlanFeedItem(item: ThreadFeedItem): Boolean =
+    item.kind == ThreadMessageKind.ASSISTANT && item.authorLabel == PROPOSED_PLAN_AUTHOR_LABEL
+
+private fun headingTextOrNull(line: String): String? {
+    val m = HEADING_REGEX.matchEntire(line) ?: return null
+    val raw = m.groupValues[1]
+    return raw.replace(TRAILING_HASH_REGEX, "").trim()
+}
+
+/**
+ * Port of `packages/goat2-client/src/shared/proposedPlanText.ts:proposedPlanTitle`:
+ * extracts the first markdown heading outside fenced code blocks and HTML comments.
+ */
+fun extractProposedPlanTitle(planMarkdown: String): String {
+    var fence = ""
+    var inComment = false
+    for (line in planMarkdown.removePrefix("\uFEFF").split(Regex("""\r?\n"""))) {
+        val opener = FENCE_OPENER_REGEX.matchEntire(line)
+        val marker = opener?.groupValues?.get(1).orEmpty()
+        val info = opener?.groupValues?.get(2).orEmpty()
+        if (fence.isNotEmpty()) {
+            if (marker.isNotEmpty() && marker[0] == fence[0] && marker.length >= fence.length && info.isBlank()) {
+                fence = ""
+            }
+            continue
+        }
+        if (inComment || line.trimStart().startsWith("<!--")) {
+            inComment = !line.contains("-->")
+            continue
+        }
+        if (marker.isNotEmpty() && (marker[0] != '`' || !info.contains('`'))) {
+            fence = marker
+            continue
+        }
+        val heading = headingTextOrNull(line)
+        if (!heading.isNullOrEmpty()) return heading
+    }
+    return "Proposed plan"
+}
+
+/**
+ * Port of `packages/goat2-client/src/shared/proposedPlanText.ts:stripDisplayedPlanMarkdown`:
+ * removes the leading title heading (and optional `## Summary` header) already shown in the card chrome.
+ */
+fun stripDisplayedPlanMarkdown(planMarkdown: String): String {
+    val lines = planMarkdown.removePrefix("\uFEFF").trimEnd().split(Regex("""\r?\n"""))
+    var start = 0
+    var commentStart = -1
+    val preambleBlocks = mutableListOf<IntRange>()
+    while (start < lines.size) {
+        val line = lines[start]
+        if (commentStart < 0 && line.trimStart().startsWith("<!--")) commentStart = start
+        if (commentStart < 0 && line.isNotBlank() && headingTextOrNull(line) != "") break
+        val endIdx = if (commentStart >= 0) line.indexOf("-->") else -1
+        if (endIdx >= 0) {
+            if (preambleBlocks.isNotEmpty() || line.substring(endIdx + 3).isNotBlank()) {
+                preambleBlocks += commentStart..start
+            }
+            commentStart = -1
+        }
+        start += 1
+    }
+    val firstPreamble = preambleBlocks.firstOrNull()
+    if (!headingTextOrNull(lines.getOrNull(start).orEmpty()).isNullOrEmpty()) {
+        start += 1
+    } else if (firstPreamble != null) {
+        return lines.drop(firstPreamble.first).joinToString("\n")
+    }
+    while (start < lines.size && lines[start].isBlank()) start += 1
+    if (headingTextOrNull(lines.getOrNull(start).orEmpty())?.equals("summary", ignoreCase = true) == true) {
+        start += 1
+        while (start < lines.size && lines[start].isBlank()) start += 1
+    }
+    val body = lines.drop(start).joinToString("\n")
+    if (firstPreamble == null) return body
+    val preamble = preambleBlocks.joinToString("\n") { range ->
+        lines.subList(range.first, range.last + 1).joinToString("\n")
+    }
+    return if (body.isNotEmpty()) "$preamble\n\n$body" else preamble
+}
+
+/** Fail-closed relative path check matching `workspace_write_file` contract constraints. */
+fun validateWorkspaceRelativePath(raw: String): String? {
+    val trimmed = raw.trim().replace('\\', '/')
+    if (trimmed.isEmpty() || trimmed.length > 4096) return null
+    if (trimmed.startsWith("/") || WINDOWS_DRIVE_PREFIX.containsMatchIn(trimmed)) return null
+    if (trimmed.any { it == '\u0000' || it.isISOControl() }) return null
+    val segments = trimmed.split('/')
+    if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
+    return trimmed
+}
+
+/** Dispatches canonical `workspace_write_file` RPC for `ProposedPlanCard`'s "Save to workspace". */
+suspend fun saveProposedPlanToWorkspaceRpc(
+    coreClient: GoatCoreClient,
+    environmentId: String,
+    threadId: String,
+    workspaceRoot: String,
+    relativePath: String,
+    markdown: String,
+): CoreActionResult {
+    val safePath = validateWorkspaceRelativePath(relativePath)
+        ?: return CoreActionResult.Rejected("Enter a valid relative workspace path (no leading '/' or '..').")
+    val cleanRoot = workspaceRoot.trim()
+    if (cleanRoot.isEmpty()) return CoreActionResult.Rejected("Workspace path is unavailable.")
+    val rpc = coreClient as? LiveViewHostRpc
+        ?: return CoreActionResult.Unavailable("Saving files requires a connected host.")
+    val scoped = HostScopedThreadId.parse(threadId, environmentId)
+    val (transportEnv, machineRef) = ThreadRequestWireParser.resolveFleetTransportAndMachine(
+        coreClient = coreClient,
+        targetEnvironmentId = scoped.environmentId.ifBlank { environmentId },
+    )
+    val contents = markdown.trimEnd() + "\n"
+    val params = JSONObject()
+        .put("threadId", scoped.threadId)
+        .put("cwd", cleanRoot)
+        .put("relativePath", safePath)
+        .put("contents", contents)
+        .apply { machineRef?.let { put("machine", it) } }
+    return when (
+        val res = rpc.performLiveViewRpc(
+            environmentId = transportEnv,
+            method = "workspace_write_file",
+            params = params,
+            clientRequestId = "crq-${UUID.randomUUID()}",
+        )
+    ) {
+        is CoreValueResult.Success -> CoreActionResult.Accepted
+        is CoreValueResult.Failure -> if (res.isUnavailable) {
+            CoreActionResult.Unavailable(res.message)
+        } else {
+            CoreActionResult.Rejected(res.message)
+        }
+    }
+}
+
+/**
+ * Actionable `ProposedPlanCard` (`B18-DTL-02` / `S2-14`, matching RN `ProposedPlanCard.tsx:18`,
+ * web `ProposedPlanCard.tsx`, and iOS Build 17):
+ * - Header with monochrome `"Plan"` badge, parsed title, and Copy button.
+ * - Markdown body with collapse/expand for long plans (>900 chars or >20 lines).
+ * - **Approve & Proceed**, **Revise / Reject** (inline feedback editor), and **Save to workspace**
+ *   (path prompt + `workspace_write_file` RPC).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ThreadProposedPlanCard(
+    markdown: String,
+    canOperateThread: Boolean,
+    workspaceRoot: String?,
+    isStreaming: Boolean,
+    onApprove: suspend () -> CoreActionResult,
+    onRevise: suspend (feedback: String) -> CoreActionResult,
+    onSaveToWorkspace: suspend (relativePath: String) -> CoreActionResult,
+    onCopy: (String) -> Unit,
+    planKey: String = markdown,
+    onOpenThreadLink: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val scope = rememberCoroutineScope()
+    val title = remember(markdown) { extractProposedPlanTitle(markdown) }
+    val bodyMarkdown = remember(markdown) { stripDisplayedPlanMarkdown(markdown) }
+    val exportContents = remember(markdown) { markdown.trimEnd() + "\n" }
+    val lineCount = remember(markdown) { markdown.lines().size }
+    val canCollapse = markdown.length > 900 || lineCount > 20
+
+    var expanded by remember(planKey) { mutableStateOf(false) }
+    var showReviseEditor by remember(planKey) { mutableStateOf(false) }
+    var revisionFeedback by remember(planKey) { mutableStateOf("") }
+    var showSaveDialog by remember(planKey) { mutableStateOf(false) }
+    var savePath by remember(planKey) { mutableStateOf("plan.md") }
+    var saving by remember(planKey) { mutableStateOf(false) }
+    var submittingDecision by remember(planKey) { mutableStateOf(false) }
+    var actionStatus by remember(planKey) { mutableStateOf<String?>(null) }
+    var actionError by remember(planKey) { mutableStateOf<String?>(null) }
+    var saveDialogError by remember(planKey) { mutableStateOf<String?>(null) }
+    var decided by remember(planKey) { mutableStateOf(false) }
+
+    val actionsEnabled = canOperateThread && !isStreaming && !saving && !submittingDecision
+    val canSave = actionsEnabled && !workspaceRoot.isNullOrBlank()
+    val visibleMarkdown = if (canCollapse && !expanded) {
+        bodyMarkdown.lineSequence().take(10).joinToString("\n")
+    } else {
+        bodyMarkdown
+    }
+
+    GoatCard(radius = PendingCardRadius, modifier = modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.groupedCard)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "Plan",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.foregroundMuted,
+                    )
+                }
+                Text(
+                    text = title,
+                    style = PendingTitleStyle,
+                    color = colors.foreground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { heading() },
+                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .workLogPressable(onTap = { onCopy(exportContents) }, onLongPress = null)
+                        .semantics { contentDescription = "Copy plan" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = null,
+                        tint = colors.foregroundMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            if (visibleMarkdown.isNotBlank()) {
+                if (LocalRichContentScope.current != null) {
+                    RichMarkdownDocument(markdown = visibleMarkdown, streaming = isStreaming)
+                } else {
+                    MarkdownMessageBody(
+                        markdown = visibleMarkdown,
+                        onCopyCode = onCopy,
+                        onOpenThreadLink = onOpenThreadLink,
+                        inCardContainer = true,
+                    )
+                }
+            }
+
+            if (canCollapse) {
+                GoatPillButton(
+                    text = if (expanded) "Collapse plan" else "Expand plan",
+                    onClick = { expanded = !expanded },
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GoatPrimaryButton(
+                    text = when {
+                        submittingDecision -> "Sending…"
+                        decided -> "Approved"
+                        else -> "Approve & Proceed"
+                    },
+                    enabled = actionsEnabled && !decided,
+                    onClick = {
+                        if (submittingDecision || decided) return@GoatPrimaryButton
+                        submittingDecision = true
+                        showReviseEditor = false
+                        actionError = null
+                        scope.launch {
+                            val result = try {
+                                onApprove()
+                            } finally {
+                                submittingDecision = false
+                            }
+                            when (result) {
+                                CoreActionResult.Accepted -> {
+                                    decided = true
+                                    actionStatus = "Plan approved."
+                                }
+                                is CoreActionResult.QueuedOffline -> {
+                                    decided = true
+                                    actionStatus = result.message
+                                }
+                                is CoreActionResult.Rejected -> actionError = result.message
+                                is CoreActionResult.Unavailable -> actionError = result.reason
+                            }
+                        }
+                    },
+                )
+                GoatPillButton(
+                    text = "Revise / Reject",
+                    enabled = actionsEnabled,
+                    onClick = {
+                        showReviseEditor = !showReviseEditor
+                        actionError = null
+                    },
+                )
+                GoatPillButton(
+                    text = if (saving) "Saving…" else "Save to workspace",
+                    enabled = canSave,
+                    onClick = {
+                        actionError = null
+                        saveDialogError = null
+                        showSaveDialog = true
+                    },
+                )
+            }
+
+            if (showReviseEditor) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GoatTextField(
+                        value = revisionFeedback,
+                        onValueChange = { revisionFeedback = it },
+                        placeholder = "Describe changes or why to reject this plan",
+                        enabled = actionsEnabled,
+                        singleLine = false,
+                        minLines = 2,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GoatPrimaryButton(
+                            text = if (revisionFeedback.isBlank()) "Reject plan" else "Send revision",
+                            enabled = actionsEnabled,
+                            onClick = {
+                                if (submittingDecision) return@GoatPrimaryButton
+                                val text = revisionFeedback.trim()
+                                submittingDecision = true
+                                actionError = null
+                                scope.launch {
+                                    val result = try {
+                                        onRevise(text)
+                                    } finally {
+                                        submittingDecision = false
+                                    }
+                                    when (result) {
+                                        CoreActionResult.Accepted -> {
+                                            revisionFeedback = ""
+                                            showReviseEditor = false
+                                            actionStatus = if (text.isEmpty()) "Plan rejected." else "Revision requested."
+                                        }
+                                        is CoreActionResult.QueuedOffline -> {
+                                            revisionFeedback = ""
+                                            showReviseEditor = false
+                                            actionStatus = result.message
+                                        }
+                                        is CoreActionResult.Rejected -> actionError = result.message
+                                        is CoreActionResult.Unavailable -> actionError = result.reason
+                                    }
+                                }
+                            },
+                        )
+                        GoatPillButton(
+                            text = "Cancel",
+                            onClick = { showReviseEditor = false },
+                        )
+                    }
+                }
+            }
+
+            actionStatus?.let { status ->
+                Text(
+                    text = status,
+                    style = PendingNoteStyle,
+                    color = colors.foregroundMuted,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            actionError?.let { err ->
+                Text(
+                    text = err,
+                    style = PendingNoteStyle,
+                    color = colors.danger,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
+    }
+
+    if (showSaveDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!saving) showSaveDialog = false },
+            title = { Text("Save plan to workspace") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter a path relative to the thread's workspace. A file already at that path is replaced.",
+                        style = PendingNoteStyle,
+                        color = colors.foregroundMuted,
+                    )
+                    GoatTextField(
+                        value = savePath,
+                        onValueChange = {
+                            savePath = it
+                            saveDialogError = null
+                        },
+                        placeholder = "plan.md",
+                        enabled = !saving,
+                        singleLine = true,
+                    )
+                    saveDialogError?.let { err ->
+                        Text(
+                            text = err,
+                            style = PendingNoteStyle,
+                            color = colors.danger,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !saving && validateWorkspaceRelativePath(savePath) != null,
+                    onClick = {
+                        val targetPath = savePath.trim()
+                        saving = true
+                        saveDialogError = null
+                        scope.launch {
+                            val result = try {
+                                onSaveToWorkspace(targetPath)
+                            } finally {
+                                saving = false
+                            }
+                            when (result) {
+                                CoreActionResult.Accepted -> {
+                                    showSaveDialog = false
+                                    actionStatus = "Plan saved to workspace ($targetPath)."
+                                }
+                                is CoreActionResult.Rejected -> saveDialogError = result.message
+                                is CoreActionResult.Unavailable -> saveDialogError = result.reason
+                                is CoreActionResult.QueuedOffline -> {
+                                    showSaveDialog = false
+                                    actionStatus = result.message
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (saving) "Saving…" else "Save")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !saving, onClick = { showSaveDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}

@@ -8,22 +8,49 @@ import UIKit
 @Observable
 @MainActor
 final class GoatBotRouteState {
-    var isHomePresented = false
-    /// A Settings page asked for from Home, pushed over the chat once the sheet has gone so Back returns to this bot
-    /// (RN settingsOnDismiss, GoatBotScreen.tsx:705-720).
-    var settingsOnDismiss: GoatRoute?
+    enum PendingDismissAction: Equatable {
+        case pushOverChat(GoatRoute)
+        case openThread(String)
+    }
 
-    /// Closes Home and keeps the page for when the sheet has gone.
+    var isHomePresented = false
+    /// Action requested from inside the Bot Home sheet, executed ONLY after the sheet cleanly finishes
+    /// dismissing so SwiftUI/UIKit never hits a sheet-dismissal-vs-NavigationStack-push touch freeze.
+    var pendingActionOnDismiss: PendingDismissAction?
+
+    /// Back-compat accessor for callers inspecting scheduled tasks / settings queued over chat.
+    var settingsOnDismiss: GoatRoute? {
+        get {
+            if case .pushOverChat(let route) = pendingActionOnDismiss { return route }
+            return nil
+        }
+        set {
+            pendingActionOnDismiss = newValue.map { .pushOverChat($0) }
+        }
+    }
+
+    /// Closes Home and queues a Settings page to push over the chat once the sheet has gone.
     func openSettingsOverChat(_ page: GoatRoute) {
-        settingsOnDismiss = page
+        pendingActionOnDismiss = .pushOverChat(page)
         isHomePresented = false
     }
 
-    /// RN sheetGone: pushes the page Home asked for, once.
-    func homeDismissed(navigator: GoatNavigator?) {
-        guard let page = settingsOnDismiss else { return }
-        settingsOnDismiss = nil
-        navigator?.navigate(page)
+    /// Closes Home and queues opening a thread above `.goatBot` once the sheet has gone.
+    func openThreadAfterDismiss(_ threadID: String) {
+        pendingActionOnDismiss = .openThread(threadID)
+        isHomePresented = false
+    }
+
+    /// RN sheetGone: executes any queued Home sheet action once the sheet has cleanly dismissed.
+    func homeDismissed(navigator: GoatNavigator?, workspace: WorkspaceViewModel? = nil) {
+        guard let action = pendingActionOnDismiss else { return }
+        pendingActionOnDismiss = nil
+        switch action {
+        case .pushOverChat(let page):
+            navigator?.navigate(page)
+        case .openThread(let threadID):
+            workspace?.openThread(id: threadID)
+        }
     }
 }
 
@@ -46,8 +73,15 @@ public struct GoatBotRouteScreen: View {
             navigation: Self.navigation(workspace: workspace, state: state, openURL: Self.openExternal)
         )
         Self.request(route, on: model)
+        model.navigation = Self.navigation(
+            workspace: workspace,
+            state: state,
+            botMachineID: { [weak model] in model?.bot?.machineID ?? model?.requestedMachineID },
+            openURL: Self.openExternal
+        )
         model.deferHomeLoad = true
         model.seed(from: workspace.snapshot)
+        model.syncWorkspaceContext(from: workspace.snapshot)
         model.triggerSources = Self.triggerSources(workspace.snapshot)
         model.loadAvatar = { [client = workspace.client] env, path in
             if let botCalls = client as? any GoatBotClientCalls {
@@ -58,6 +92,7 @@ public struct GoatBotRouteScreen: View {
         model.onRetryWorkspaceRefresh = { [weak workspace] in
             await workspace?.refresh()
         }
+        model.liveVoiceClient = workspace.client as? any GoatCoreLiveVoiceProviding
         _viewModel = State(initialValue: model)
     }
 
@@ -114,8 +149,15 @@ public struct GoatBotRouteScreen: View {
     static func navigation(
         workspace: WorkspaceViewModel,
         state: GoatBotRouteState,
+        botMachineID: (@MainActor () -> String?)? = nil,
         openURL: @escaping @MainActor (URL) -> Void
     ) -> GoatBotFullNavigation {
+        let resolvedMemoryEnvID: @MainActor () -> String? = { [weak workspace] in
+            if let botEnv = botMachineID?()?.trimmingCharacters(in: .whitespacesAndNewlines), !botEnv.isEmpty {
+                return botEnv
+            }
+            return workspace?.snapshot?.activeMachine?.id
+        }
         var navigation = GoatBotFullNavigation(
             openArtifact: { [weak workspace] artifact in
                 // RN opens nothing without the chat's machine (environmentId === null).
@@ -128,17 +170,28 @@ public struct GoatBotRouteScreen: View {
                     version: artifact.version
                 )))
             },
-            openThread: { [weak workspace] threadID in workspace?.openThread(id: threadID) },
+            openThread: { [weak workspace, weak state] threadID in
+                if let state, state.isHomePresented {
+                    state.openThreadAfterDismiss(threadID)
+                } else {
+                    dismissKeyboard()
+                    workspace?.openThread(id: threadID)
+                }
+            },
             openURL: openURL,
             // RN puts the keyboard away before Home opens, so the sheet never opens over it (GoatBotScreen.tsx:344-351).
             openHome: { [weak state] in
                 dismissKeyboard()
                 state?.isHomePresented = true
             },
-            openChannels: { [weak workspace] in
+            openChannels: { [weak workspace, weak state] in
                 guard let navigator = workspace?.navigator, navigator.canOpen(.settingsChannels),
                       let route = GoatRoute.settingsPageRoute(.settingsChannels) else { return }
-                _ = navigator.openSettings(route)
+                if let state, state.isHomePresented {
+                    state.openSettingsOverChat(route)
+                } else {
+                    _ = navigator.openSettings(route)
+                }
             },
             channelsAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsChannels) ?? false },
             // R16-15: Edit closes Home and pushes Scheduled tasks over the chat (GoatBotScreen.tsx:1042-1049).
@@ -147,7 +200,56 @@ public struct GoatBotRouteScreen: View {
                       let page = GoatRoute.settingsPageRoute(.settingsScheduledTasks) else { return }
                 state.openSettingsOverChat(page)
             },
-            scheduledTasksAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsScheduledTasks) ?? false }
+            scheduledTasksAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsScheduledTasks) ?? false },
+            openBotSettings: { [weak workspace, weak state] in
+                guard let navigator = workspace?.navigator, navigator.canOpen(.settingsGoatBot),
+                      let page = GoatRoute.settingsPageRoute(.settingsGoatBot) else { return }
+                if let state, state.isHomePresented {
+                    state.openSettingsOverChat(page)
+                } else {
+                    _ = navigator.navigate(page)
+                }
+            },
+            botSettingsAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsGoatBot) ?? false },
+            openMemory: { [weak workspace, weak state] in
+                guard let workspace else { return }
+                let envID = resolvedMemoryEnvID()
+                let params: GoatRouteParams = envID.map { GoatRouteParams(["environmentId": $0]) } ?? .none
+                guard let page = GoatRoute.settingsPageRoute(.settingsMemory, params),
+                      workspace.navigator.registry.canDraw(page) else { return }
+                if let state, state.isHomePresented {
+                    state.openSettingsOverChat(page)
+                } else {
+                    _ = workspace.navigator.navigate(page)
+                }
+            },
+            memoryAvailable: { [weak workspace] in
+                guard let workspace else { return false }
+                let envID = resolvedMemoryEnvID()
+                let params: GoatRouteParams = envID.map { GoatRouteParams(["environmentId": $0]) } ?? .none
+                guard let page = GoatRoute.settingsPageRoute(.settingsMemory, params) else { return false }
+                return workspace.navigator.registry.canDraw(page)
+            },
+            openMachines: { [weak workspace, weak state] in
+                guard let navigator = workspace?.navigator, navigator.canOpen(.settingsEnvironments),
+                      let page = GoatRoute.settingsPageRoute(.settingsEnvironments) else { return }
+                if let state, state.isHomePresented {
+                    state.openSettingsOverChat(page)
+                } else {
+                    _ = navigator.navigate(page)
+                }
+            },
+            machinesAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsEnvironments) ?? false },
+            openPairMachine: { [weak workspace, weak state] in
+                guard let navigator = workspace?.navigator, navigator.canOpen(.settingsEnvironmentNew),
+                      let page = GoatRoute.settingsPageRoute(.settingsEnvironmentNew) else { return }
+                if let state, state.isHomePresented {
+                    state.openSettingsOverChat(page)
+                } else {
+                    _ = navigator.navigate(page)
+                }
+            },
+            pairMachineAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsEnvironmentNew) ?? false }
         )
         navigation.fileOpener = { [weak workspace] ref in
             guard let navigator = workspace?.navigator, navigator.canOpen(.threadFile) else { return nil }
@@ -196,15 +298,20 @@ public struct GoatBotRouteScreen: View {
 
     private var chat: some View {
         @Bindable var state = state
-        return GoatBotChatView(viewModel: viewModel)
+        return GoatBotChatView(viewModel: viewModel, isCoveredBySheet: state.isHomePresented)
             .onChange(of: workspace.snapshot?.threads) { _, _ in
                 viewModel.triggerSources = Self.triggerSources(workspace.snapshot)
+                viewModel.syncWorkspaceContext(from: workspace.snapshot)
             }
             .onChange(of: workspace.snapshot?.machines) { _, _ in
                 viewModel.triggerSources = Self.triggerSources(workspace.snapshot)
+                viewModel.syncWorkspaceContext(from: workspace.snapshot)
+            }
+            .onChange(of: viewModel.chatID) { _, _ in
+                viewModel.syncWorkspaceContext(from: workspace.snapshot)
             }
             .sheet(isPresented: $state.isHomePresented, onDismiss: { [weak workspace] in
-                state.homeDismissed(navigator: workspace?.navigator)
+                state.homeDismissed(navigator: workspace?.navigator, workspace: workspace)
             }) {
                 NavigationStack {
                     GoatBotRoutinesAndApprovalsView(viewModel: viewModel)

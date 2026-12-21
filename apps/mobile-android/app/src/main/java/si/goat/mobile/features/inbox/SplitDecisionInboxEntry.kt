@@ -32,9 +32,10 @@ internal fun SplitDecisionInboxEntry(client: GoatCoreClient) {
     val navigator = LocalGoatNavigator.current
     if (!navigator.canDraw(GoatRoute.Decisions)) return
     val snapshot by queue.inboxQueue.collectAsStateWithLifecycle()
-    val total = snapshot.items.size
+    val dedupedItems = InboxFleetFanInDedup.deduplicateQueueItems(snapshot.items)
+    val total = dedupedItems.size
     if (total == 0) return
-    val waiting = snapshot.items.count { !it.routedToAgent }
+    val waiting = dedupedItems.count { !it.routedToAgent }
     val label = when (waiting) {
         0 -> stringResource(R.string.inbox_queue_with_agents, total)
         1 -> stringResource(R.string.decisions_route_one_waiting)

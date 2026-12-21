@@ -33,6 +33,13 @@ public enum ComposerFocusSelectionResolver {
     }
 }
 
+/// Guards selection updates from focus hooks so active IME composition is never interrupted.
+public enum ComposerFocusHookPolicy {
+    public static func shouldApplySelection(acceptsInput: Bool, hasMarkedText: Bool) -> Bool {
+        acceptsInput && !hasMarkedText
+    }
+}
+
 extension ThreadDetailViewModel {
     /// Requests that the composer editor become first responder and place the caret per `selection`.
     public func requestComposerFocus(selection: ComposerFocusRequest.Selection = .end) {

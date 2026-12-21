@@ -1,7 +1,8 @@
 // FLEET-WIRE-3 (#4502): Home's rows for other machines' running and needs-you threads whose shell is not loaded here,
 // from the fleet feed's live heads, so an unlinked busy machine's work shows without opening its link. A tap opens the
 // remote thread as its loaded shell's row would; once that shell loads, the thread is listed by its own row only.
-import { getMobileFleetSnapshots, subscribeMobileFleetSnapshots } from "@goat2/client/fleet-interest";
+import { fleetLiveHeadsOf, fleetMachineOnline } from "@goat2/client";
+import { getMobileFleetSnapshots, subscribeMobileFleetSnapshots, type MobileFleetSnapshot } from "@goat2/client/fleet-interest";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { EnvironmentId } from "@goat2/contracts";
 import { memo, useMemo, useSyncExternalStore } from "react";
@@ -16,6 +17,41 @@ type ThreadRef = Pick<EnvironmentThreadShell, "environmentId" | "id">;
 
 const NO_SUBSCRIBE = () => () => {};
 
+function liveHeadsSignature(snapshots: ReadonlyArray<MobileFleetSnapshot>): string {
+  if (snapshots.length === 0) return "";
+  const parts: string[] = [];
+  for (const snap of snapshots) {
+    parts.push(`${snap.environmentId}\0${snap.localNodeId}`);
+    for (const machine of snap.machines) {
+      const online = fleetMachineOnline(machine.status);
+      const liveHeads = online && machine.cached !== true ? fleetLiveHeadsOf(machine) : undefined;
+      if (liveHeads === undefined) continue;
+      parts.push(
+        `${machine.status.machine.nodeId}:${machine.status.machine.name}:${
+          liveHeads.heads.length === 0 ? "0" : JSON.stringify(liveHeads.heads)
+        }`,
+      );
+    }
+  }
+  return parts.join("\0");
+}
+
+let cachedLiveHeadSnapshots: ReadonlyArray<MobileFleetSnapshot> = [];
+let cachedLiveHeadSignature = "";
+
+/**
+ * Projects fleet snapshots to ignore telemetry-only churn (`sample`, `lastSeenAt`) so
+ * `ThreadListLiveHeads` does not re-scan all threads on every host heartbeat.
+ */
+function getLiveHeadsRelevantSnapshots(): ReadonlyArray<MobileFleetSnapshot> {
+  const current = getMobileFleetSnapshots();
+  const nextSignature = liveHeadsSignature(current);
+  if (nextSignature === cachedLiveHeadSignature) return cachedLiveHeadSnapshots;
+  cachedLiveHeadSignature = nextSignature;
+  cachedLiveHeadSnapshots = current;
+  return current;
+}
+
 export const ThreadListLiveHeads = memo(function ThreadListLiveHeads(props: {
   readonly visible: boolean;
   readonly pane?: "screen" | "sidebar";
@@ -28,8 +64,8 @@ export const ThreadListLiveHeads = memo(function ThreadListLiveHeads(props: {
   // A hidden pane takes no fleet updates; it reads the latest snapshots when it shows again.
   const snapshots = useSyncExternalStore(
     props.visible ? subscribeMobileFleetSnapshots : NO_SUBSCRIBE,
-    getMobileFleetSnapshots,
-    getMobileFleetSnapshots,
+    getLiveHeadsRelevantSnapshots,
+    getLiveHeadsRelevantSnapshots,
   );
   const rows = useMemo(
     () => mobileLiveHeadRows(snapshots, props.threads, props.selectedEnvironmentId),

@@ -1,19 +1,30 @@
-import type { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId, ServerConfig, ThreadId, TurnItemId } from "@goat2/contracts";
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@goat2/shared/terminalOutput";
+import { Atom } from "effect/reactivity";
 import type React from "react";
 import { useMemo, useRef } from "react";
 import { ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { useServerConfigs } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 
 const FOLLOW_SLACK = 8;
+const EMPTY_SERVER_CONFIG_ATOM = Atom.make<ServerConfig | null>(null).pipe(
+  Atom.withLabel("mobile-command-output-server-config:empty"),
+);
+const selectCommandOutputStreaming = (config: ServerConfig | null): boolean =>
+  config?.environment.capabilities.commandOutputStreaming === true;
 
-export function useCommandOutputStreaming(environmentId: EnvironmentId): boolean {
-  return (
-    useServerConfigs().get(environmentId)?.environment.capabilities.commandOutputStreaming === true
+export function useCommandOutputStreaming(
+  environmentId: EnvironmentId,
+  enabled = true,
+): boolean {
+  return useAtomValue(
+    enabled ? serverEnvironment.configValueAtom(environmentId) : EMPTY_SERVER_CONFIG_ATOM,
+    selectCommandOutputStreaming,
   );
 }
 

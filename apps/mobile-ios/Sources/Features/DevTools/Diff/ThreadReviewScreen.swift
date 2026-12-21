@@ -339,17 +339,10 @@ public struct ThreadReviewScreen: View {
             navigator: navigator
         )
         let canOpenConfirm = navigator?.canOpen(.gitConfirm) == true
-        return ThreadGitChromeBridge.hasActionableGitMenuEntry(
-            isRepo: viewModel.isGitRepo,
-            quickActionDisabled: viewModel.quickGitAction.disabled,
-            canOpenQuickAction: viewModel.showsQuickGitAction(
-                canOpenPullRequest: canOpenPR,
-                canOpenGitConfirm: canOpenConfirm
-            ),
-            canOpenReview: true,
-            canOpenGitOverview: navigator?.canOpen(.gitOverview) == true,
-            mergeBackAvailable: false,
-            canMergeBack: false
+        return viewModel.showsGitControlsMenu(
+            canOpenPullRequest: canOpenPR,
+            canOpenGitConfirm: canOpenConfirm,
+            canOpenGitOverview: navigator?.canOpen(.gitOverview) == true
         )
     }
 
@@ -398,6 +391,16 @@ public struct ThreadReviewScreen: View {
                     Image(systemName: "text.bubble")
                 }
                 .disabled(!viewModel.isGitRepo)
+
+                if viewModel.mergeBackAvailable && viewModel.canMergeBack {
+                    Button {
+                        Task { await viewModel.runMergeBack() }
+                    } label: {
+                        Text("Merge back to source")
+                        Text("Bring this thread's latest turn into its source")
+                        Image(systemName: "arrow.triangle.merge")
+                    }
+                }
 
                 if navigator?.canOpen(.gitOverview) == true {
                     Button {

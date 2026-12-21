@@ -432,7 +432,29 @@ internal class LiveGoatCoreClientDevSurfaces(
         terminal.loadThreadsTerminals(workspace, connectedEnvironments)
     suspend fun selectTerminalSession(sessionId: String, fallbackEnvironmentId: String? = null, fallbackThreadId: String? = null) =
         terminal.selectTerminalSession(sessionId, fallbackEnvironmentId, fallbackThreadId)
-    suspend fun createTerminalSession(threadId: String?, cwd: String?, title: String?) = terminal.createTerminalSession(threadId, cwd, title)
+    suspend fun createTerminalSession(
+        threadId: String?,
+        cwd: String?,
+        title: String?,
+        worktreePath: String? = null,
+        terminalId: String? = null,
+        cols: Int = LiveGoatCoreClientDevSurfacesTerminal.DEFAULT_TERMINAL_COLS,
+        rows: Int = LiveGoatCoreClientDevSurfacesTerminal.DEFAULT_TERMINAL_ROWS,
+        threadDetailWorktreePath: String? = null,
+        activeSessionLocation: TerminalLocationLike? = null,
+        shell: List<String>? = null,
+    ) = terminal.createTerminalSession(
+        threadId = threadId,
+        cwd = cwd,
+        title = title,
+        worktreePath = worktreePath,
+        terminalId = terminalId,
+        cols = cols,
+        rows = rows,
+        threadDetailWorktreePath = threadDetailWorktreePath,
+        activeSessionLocation = activeSessionLocation,
+        shell = shell,
+    )
     suspend fun sendTerminalInput(sessionId: String, input: String) = terminal.sendTerminalInput(sessionId, input)
     suspend fun resizeTerminalSession(sessionId: String, cols: Int, rows: Int, threadId: String? = null) =
         terminal.resizeTerminalSession(sessionId, cols, rows, threadId)

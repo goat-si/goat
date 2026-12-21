@@ -301,18 +301,26 @@ pub(super) fn observe_socket_text_grant(
     }
 }
 
-/// Demultiplexes an inbound WebSocket binary frame across speech PCM16, `T1` (`terminal_ws.binary/1`),
-/// `Z1` (`client_ws.zstd/1`), and `GSB1` (SchemaBinary) with strict fail-closed close codes.
+/// Demultiplexes an inbound WebSocket binary frame across speech PCM16, `/ws/device-stream`
+/// image/control packets, `T1` (`terminal_ws.binary/1`), `Z1` (`client_ws.zstd/1`), and `GSB1`
+/// (SchemaBinary) with strict fail-closed close codes.
 pub(super) fn decode_inbound_binary_frame(
     neg: &mut SocketNegotiationState,
     term: &TerminalBinaryNegotiation,
     socket_id: &str,
     is_speech: bool,
+    is_device_stream: bool,
     payload: &[u8],
     processor: &dyn InboundBinaryProcessor,
 ) -> (InboundBinaryOutcome, Option<Vec<u8>>) {
     if is_speech {
         return neg.decode_inbound_binary(socket_id, true, payload, processor);
+    }
+    if is_device_stream {
+        return (
+            super::device_stream_binary::decode_device_stream_inbound_binary(payload),
+            None,
+        );
     }
     if is_terminal_binary_frame(payload) {
         if !term.is_granted() {
@@ -384,9 +392,11 @@ impl PenTransportManager {
                 });
             }
             let slot = self.lookup_active_slot(&socket_id)?;
-            if slot.is_speech {
+            if slot.is_speech || slot.is_device_stream {
                 return Err(PenTransportError::InvalidArgument {
-                    reason: "transport negotiation is not supported on speech sockets".into(),
+                    reason:
+                        "transport negotiation is not supported on speech or device-stream sockets"
+                            .into(),
                 });
             }
             let frame = {
@@ -448,9 +458,10 @@ impl PenTransportManager {
     ) -> Result<(), PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
             let slot = self.lookup_active_slot(&socket_id)?;
-            if slot.is_speech {
+            if slot.is_speech || slot.is_device_stream {
                 return Err(PenTransportError::InvalidArgument {
-                    reason: "terminal_input is not supported on speech sockets".into(),
+                    reason: "terminal_input is not supported on speech or device-stream sockets"
+                        .into(),
                 });
             }
             let frame = super::pen_encode_terminal_input_frame(
@@ -492,6 +503,7 @@ impl PenTransportManager {
             socket_id: socket_id.to_owned(),
             generation: 1,
             is_speech,
+            is_device_stream: false,
             listener,
             phase: Mutex::new(super::manager::SlotPhase::Active),
             path_kind: Mutex::new(super::PenPathKind::Direct),
@@ -502,6 +514,7 @@ impl PenTransportManager {
             cancel_tx,
             cancel_rx,
             outbound: Arc::new(goat2_mobile_transport::pen::client::BoundedOutboundQueue::new()),
+            outbound_write_lock: Mutex::new(()),
             negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
             terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
             relay: Mutex::new(None),

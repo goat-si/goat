@@ -1,4 +1,5 @@
 use super::*;
+use tokio::io::AsyncWriteExt;
 use tokio::net::UnixListener;
 
 const STATUS: &[&str] = &["auth", "status"];
@@ -50,6 +51,7 @@ with socket.socket(socket.AF_UNIX) as s:
         if control {
             let result =
                 probe_control_initialize_and_usage(&first, true, PROBE_TIMEOUT, None).await;
+            assert!(result.init.is_none());
             assert!(matches!(result.usage, Some(Err(UsageProbeError::TimedOut))));
         } else {
             let result = probe_with_usage(&first, &ProviderInstanceId::new("claudeAgent")).await;

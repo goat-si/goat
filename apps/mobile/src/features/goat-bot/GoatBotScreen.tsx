@@ -1214,7 +1214,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
               contentInsetStartAdjustment={feedTopOverlayOffset}
               scrollToOverflowEnabled={feedTopOverlayOffset > 0}
               contentContainerStyle={GOAT_BOT_LIST_CONTENT_STYLE}
-              scrollEventThrottle={16}
+              scrollEventThrottle={32}
               onScroll={handleFeedScroll}
               onScrollBeginDrag={earlierHistory.onScrollBeginDrag}
               onScrollEndDrag={earlierHistory.onScrollEndDrag}

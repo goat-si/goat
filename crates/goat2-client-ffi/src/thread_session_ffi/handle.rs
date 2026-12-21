@@ -10,7 +10,10 @@ use goat2_client_core::activity::{
 };
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use goat2_client_core::feed_projection::ThreadReplayBackfillStore;
+use goat2_client_core::ingest::{HostFrameRouteKind, parse_and_route_host_frame};
 use goat2_client_core::routing::WireMachineRef;
+
+use crate::internal_delivery_ffi::{FfiHostFrameParseError, FfiNormalizedHostFrame};
 
 use crate::thread_session_ffi::backfill_types::{
     FfiBackfillMachineRef, FfiHistoryBackfillApplyResult, FfiHistoryBackfillCommand,
@@ -601,6 +604,76 @@ impl ThreadSessionHandle {
     ) -> Result<bool, FfiActivityError> {
         let mut guard = self.lock_state()?;
         Ok(guard.backfill.clear_session(&environment_id, &thread_id))
+    }
+
+    /// Exhaustively routes any of the 85 `HostFrame` variants and synchronizes latest-first
+    /// `replayGap` / `history_backfill` state for `ThreadCaughtUp`, `HistoryBackfill`, and
+    /// `ThreadReset` frames under the session handle lock.
+    ///
+    /// Frames carrying a remote `machine.nodeId` are scoped to that machine's namespace so
+    /// forwarded remote frames can never clobber a local thread sharing the same `threadId`.
+    pub fn route_host_frame_json(
+        &self,
+        environment_id: String,
+        raw_json: String,
+    ) -> Result<FfiNormalizedHostFrame, FfiHostFrameParseError> {
+        match catch_unwind(AssertUnwindSafe(|| {
+            let env_trimmed = environment_id.trim();
+            if env_trimmed.is_empty() {
+                return Err(FfiHostFrameParseError::InvalidInput {
+                    reason: "environment_id must not be empty".to_owned(),
+                });
+            }
+            let routed =
+                parse_and_route_host_frame(&raw_json).map_err(FfiHostFrameParseError::from)?;
+            let effective_env = routed.machine_node_id.as_deref().unwrap_or(env_trimmed);
+            match routed.kind {
+                HostFrameRouteKind::ThreadCaughtUp => {
+                    let mut guard = self
+                        .lock_state()
+                        .map_err(|_| FfiHostFrameParseError::InternalError)?;
+                    guard
+                        .backfill
+                        .apply_thread_caught_up_json(effective_env, &raw_json)
+                        .map_err(|e| FfiHostFrameParseError::SyncFailed {
+                            reason: e.to_string(),
+                        })?;
+                }
+                HostFrameRouteKind::HistoryBackfill => {
+                    let mut guard = self
+                        .lock_state()
+                        .map_err(|_| FfiHostFrameParseError::InternalError)?;
+                    let target_env = if effective_env != env_trimmed
+                        && routed.thread_id.as_deref().is_some_and(|tid| {
+                            guard.backfill.state(effective_env, tid).is_none()
+                                && guard.backfill.state(env_trimmed, tid).is_some()
+                        }) {
+                        env_trimmed
+                    } else {
+                        effective_env
+                    };
+                    guard
+                        .backfill
+                        .apply_history_backfill_json(target_env, &raw_json)
+                        .map_err(|e| FfiHostFrameParseError::SyncFailed {
+                            reason: e.to_string(),
+                        })?;
+                }
+                HostFrameRouteKind::ThreadReset => {
+                    if let Some(ref thread_id) = routed.thread_id {
+                        let mut guard = self
+                            .lock_state()
+                            .map_err(|_| FfiHostFrameParseError::InternalError)?;
+                        guard.backfill.clear_session(effective_env, thread_id);
+                    }
+                }
+                _ => {}
+            }
+            Ok(routed.into())
+        })) {
+            Ok(result) => result,
+            Err(_) => Err(FfiHostFrameParseError::InternalError),
+        }
     }
 
     pub fn enqueue_session_delta(

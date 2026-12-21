@@ -83,14 +83,51 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                     instancesMap.getOrPut(slug) { LinkedHashSet() }.add(instanceId)
                     if (seenModels.add("$instanceId\u0000$slug")) {
                         val displayName = rawModel.optNonNullString("name").trim()
-                            .ifEmpty { rawModel.optNonNullString("displayName").trim() }.ifEmpty { slug }
-                        val supportsReasoning = rawModel.optJSONObject("capabilities")?.optBoolean("supportsReasoning", false)
+                            .ifEmpty { rawModel.optNonNullString("displayName").trim() }
+                            .ifEmpty { rawModel.optNonNullString("label").trim() }
+                            .ifEmpty { slug }
+                        val capsObj = rawModel.optJSONObject("capabilities")
+                        val descriptorArrays = listOfNotNull(
+                            capsObj?.optJSONArray("optionDescriptors"),
+                            rawModel.optJSONArray("options"),
+                        )
+                        val reasoningOpt = descriptorArrays.firstNotNullOfOrNull { arr ->
+                            (0 until arr.length()).firstNotNullOfOrNull { idx ->
+                                arr.optJSONObject(idx)?.takeIf { o ->
+                                    val role = o.optNonNullString("role")
+                                    val optId = o.optNonNullString("id")
+                                    role == "reasoning" || optId == "reasoningEffort" || optId == "effort"
+                                }
+                            }
+                        }
+                        val rawChoices = reasoningOpt?.optJSONArray("options") ?: reasoningOpt?.optJSONArray("values")
+                        val optionEfforts = rawChoices?.let { vals ->
+                            buildList(vals.length()) {
+                                for (v in 0 until vals.length()) {
+                                    val obj = vals.optJSONObject(v)
+                                    val label = if (obj != null) {
+                                        obj.optNonNullString("label").trim()
+                                            .ifEmpty { obj.optNonNullString("id").trim().replaceFirstChar { it.uppercaseChar() } }
+                                    } else {
+                                        (if (vals.isNull(v)) "" else vals.optString(v, "").trim())
+                                            .replaceFirstChar { it.uppercaseChar() }
+                                    }
+                                    if (label.isNotEmpty()) add(label)
+                                }
+                            }
+                        }.orEmpty()
+                        val supportsReasoning = capsObj?.optBoolean("supportsReasoning", false)
                             ?: rawModel.optBoolean("supportsReasoningEffort", false)
+                        val efforts = when {
+                            optionEfforts.isNotEmpty() -> optionEfforts
+                            supportsReasoning -> listOf("Low", "Medium", "High")
+                            else -> emptyList()
+                        }
                         modelOptions.add(
                             ComposerModelOption(
                                 id = slug, label = displayName, provider = providerLabel,
                                 providerInstanceId = instanceId,
-                                efforts = if (supportsReasoning) listOf("Low", "Medium", "High") else emptyList(),
+                                efforts = efforts,
                                 modes = listOf("Code", "Plan", "Auto"),
                             ),
                         )
@@ -194,9 +231,10 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         connectedEnvIds: Set<String>,
         fetchedLedgers: Map<String, JSONObject>,
     ): UsageSnapshotData {
+        val limitsSnapshot = synchronized(lock) { HashMap(limitGroupsByEnv) }
         val environments = targetHosts.map { host ->
             val envId = host.environmentId
-            val cachedLimits = synchronized(lock) { limitGroupsByEnv[envId].orEmpty() }
+            val cachedLimits = limitsSnapshot[envId].orEmpty()
             val configured = synchronized(lock) { configuredWidgetProvidersByEnv[envId].orEmpty() }
             val ledger = fetchedLedgers[envId] ?: synchronized(lock) { usageLedgerByEnv[envId] }
             parseLedgerToEnvironmentSummary(
@@ -210,7 +248,13 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                 configured = configured,
             )
         }
-        return UsageSnapshotData(window = window, environments = environments)
+        val fleetOverview = UsageFleetHydrator.buildDefaultFleetOverview(targetHosts, connectedEnvIds)
+        return UsageSnapshotData(
+            window = window,
+            environments = environments,
+            peers = emptyList(),
+            fleetOverview = fleetOverview,
+        )
     }
 
     /** Delegates fleet usage aggregation to Rust `usage_aggregate_fleet_json` (falling back to `UsageAndQueueOpsHandle`). */

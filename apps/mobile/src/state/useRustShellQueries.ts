@@ -9,7 +9,7 @@
 
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { EnvironmentId } from "@goat2/contracts";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   RUST_SHELL_DEFAULT_PAGE_LIMIT,
@@ -347,6 +347,7 @@ const EMPTY_THREAD_BY_KEY: ReadonlyMap<string, EnvironmentThreadShell> = new Map
  * and streaming `threadByKey` updates resolve synchronously in O(expanded_rows) without re-querying SQLite.
  */
 export function useRustShellExpandedLauncherChildren(input: {
+  readonly enabled?: boolean;
   readonly expandedRequests: ReadonlyArray<RustExpandedLauncherRequest>;
   readonly threadByKey: ReadonlyMap<string, EnvironmentThreadShell>;
 }): {
@@ -354,17 +355,18 @@ export function useRustShellExpandedLauncherChildren(input: {
   readonly hasMoreByLauncherKey: ReadonlyMap<string, boolean>;
   readonly isPending: boolean;
 } {
+  const enabled = input.enabled !== false;
   const { store, storeRevision } = useActiveRustShellStoreState();
   const requestsKey = useMemo(
     () =>
-      input.expandedRequests.length === 0
+      !enabled || input.expandedRequests.length === 0
         ? ""
         : JSON.stringify(
             [...input.expandedRequests]
               .sort((a, b) => (a.launcherKey < b.launcherKey ? -1 : a.launcherKey > b.launcherKey ? 1 : 0))
               .map((r) => [r.launcherKey, r.limit]),
           ),
-    [input.expandedRequests],
+    [enabled, input.expandedRequests],
   );
   const normalizedRequests = useMemo<ReadonlyArray<RustExpandedLauncherRequest>>(
     () =>
@@ -485,6 +487,7 @@ export function useRustShellExpandedLauncherChildren(input: {
  * - Returns `page: null, usedRust: false` strictly when native bindings are absent (`store === null`).
  */
 export function useRustShellThreadListQuery(input: {
+  readonly enabled?: boolean;
   readonly environmentId: EnvironmentId | null;
   readonly projectRefs?: ReadonlyArray<RustShellProjectScopeRef> | null;
   readonly searchQuery: string;
@@ -499,7 +502,13 @@ export function useRustShellThreadListQuery(input: {
   readonly hasMore: boolean;
   readonly loadMore: () => void;
 } {
+  const enabled = input.enabled !== false;
   const { environmentId, searchQuery, liveThreads, threadByKey } = input;
+  const threadByKeyRef = useRef(threadByKey);
+  // oxlint-disable-next-line goat/react-effect-budget -- mirrors latest threadByKey into a ref so SQLite page queries do not double-fire before storeRevision commits
+  useEffect(() => {
+    threadByKeyRef.current = threadByKey;
+  }, [threadByKey]);
   const projectRefsKey = JSON.stringify(input.projectRefs ?? null);
   const normalizedProjectRefs = useMemo<ReadonlyArray<RustShellProjectScopeRef> | null>(
     () =>
@@ -523,15 +532,15 @@ export function useRustShellThreadListQuery(input: {
   const effectiveLimit =
     extraBudget.scopeKey === scopeKey ? baseLimit + extraBudget.extra : baseLimit;
   const requestKey =
-    store === null || scopeKey === null
+    !enabled || store === null || scopeKey === null
       ? null
       : `${scopeKey}|${effectiveLimit}|${storeRevision}`;
 
   // Keep Rust's indexed view synchronized incrementally with live UI thread shells.
   useEffect(() => {
-    if (store === null || liveThreads === undefined) return;
+    if (!enabled || store === null || liveThreads === undefined) return;
     void syncLiveShellThreadsToRustIndex(store, liveThreads).catch(() => undefined);
-  }, [store, liveThreads, clearRevision]);
+  }, [enabled, store, liveThreads, clearRevision]);
 
   const [state, setState] = useState<{
     readonly key: string | null;
@@ -548,14 +557,14 @@ export function useRustShellThreadListQuery(input: {
   });
 
   useEffect(() => {
-    if (store === null || requestKey === null) return;
+    if (!enabled || store === null || requestKey === null) return;
     let cancelled = false;
     void queryRustShellThreadPage(store, {
       environmentId,
       projectRefs: normalizedProjectRefs,
       searchQuery: trimmedSearchQuery,
       limit: effectiveLimit,
-      threadByKey,
+      threadByKey: threadByKeyRef.current,
     })
       .then((page) => {
         if (!cancelled) {
@@ -577,6 +586,7 @@ export function useRustShellThreadListQuery(input: {
       cancelled = true;
     };
   }, [
+    enabled,
     store,
     requestKey,
     scopeKey,
@@ -584,7 +594,6 @@ export function useRustShellThreadListQuery(input: {
     normalizedProjectRefs,
     trimmedSearchQuery,
     effectiveLimit,
-    threadByKey,
   ]);
 
   const loadMore = useCallback(() => {
@@ -595,7 +604,37 @@ export function useRustShellThreadListQuery(input: {
     }));
   }, [store, scopeKey]);
 
-  if (store === null) {
+  const rawPage =
+    store === null
+      ? null
+      : state.store === store && state.key === requestKey && state.status !== "idle"
+        ? state.page
+        : state.store === store && state.scopeKey === scopeKey && state.status === "ready"
+          ? state.page
+          : EMPTY_RUST_THREAD_LIST_PAGE;
+
+  // Re-hydrate the current page's live thread shells synchronously in O(page.cards.length) without
+  // re-running SQLite when live thread objects update between store revisions.
+  const activePage = useMemo<RustThreadListQueryPage | null>(() => {
+    if (rawPage === null || rawPage.cards.length === 0) return rawPage;
+    let changed = false;
+    const nextThreads: Array<EnvironmentThreadShell> = [];
+    const seen = new Set<string>();
+    for (const card of rawPage.cards) {
+      const key = resolveRustCardShellKey(card);
+      if (seen.has(key)) continue;
+      const shell = threadByKey.get(key);
+      if (shell !== undefined) {
+        seen.add(key);
+        if (rawPage.pageThreads[nextThreads.length] !== shell) changed = true;
+        nextThreads.push(shell);
+      }
+    }
+    if (!changed && nextThreads.length === rawPage.pageThreads.length) return rawPage;
+    return { ...rawPage, pageThreads: nextThreads };
+  }, [rawPage, threadByKey]);
+
+  if (store === null || activePage === null) {
     return {
       page: null,
       isPending: false,
@@ -606,16 +645,9 @@ export function useRustShellThreadListQuery(input: {
     };
   }
   const settled = state.store === store && state.key === requestKey && state.status !== "idle";
-  const sameScopeValid =
-    state.store === store && state.scopeKey === scopeKey && state.status === "ready";
-  const activePage = settled
-    ? state.page
-    : sameScopeValid
-      ? state.page
-      : EMPTY_RUST_THREAD_LIST_PAGE;
   return {
     page: activePage,
-    isPending: !settled,
+    isPending: enabled && !settled,
     failed: settled && state.status === "error",
     usedRust: true,
     hasMore: activePage.hasMore,

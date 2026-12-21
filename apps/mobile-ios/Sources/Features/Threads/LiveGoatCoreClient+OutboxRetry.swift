@@ -215,8 +215,8 @@ extension LiveGoatCoreClient {
         environmentID envID: String, threadID: String?, payloadObj: [String: Any],
         fallbackPayloadJSON: String, entryID: String? = nil, expectedAttachmentPathCount: Int = 0
     ) async throws -> (paramsJSON: String, attachments: [ThreadMessageAttachment]) {
-        let docsURI = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.absoluteString
-        func rebase(_ uri: String) -> String { docsURI.map { ComposerDraftStore.rebaseAttachmentPath(uri, currentDocumentsURI: $0) } ?? uri }
+        let containerRoots = ComposerDraftStore.ContainerRoots.current()
+        func rebase(_ uri: String) -> String { ComposerDraftStore.rebaseAttachmentPath(uri, roots: containerRoots) }
 
         let rawList = payloadObj["attachments"] as? [[String: Any]] ?? []
         var alreadyWire: [[String: Any]] = [], sent: [ThreadMessageAttachment] = [], localToUpload: [ComposerAttachmentItem] = [], totalImgBytes: UInt64 = 0

@@ -26,7 +26,7 @@ import {
   type InboxPartial,
 } from "@goat2/client";
 import type { CardCursor, DecisionItem, MachineRef, Project, ThreadCard } from "@goat2/contracts-rs";
-import { Deferred, Effect, Exit, Queue, Stream } from "effect";
+import { Cause, Deferred, Effect, Exit, Queue, Stream } from "effect";
 import {
   applyGoat2BotChanged,
   applyGoat2BotRemoved,
@@ -67,6 +67,8 @@ import { launcherChange, makeLauncherOwnerIndex, type LauncherOwnerIndex } from 
 import {
   folderProjectIdOf,
   folderProjectShell,
+  indexOpenInboxByThreadId,
+  isActiveChildBackgroundCard,
   isFailedStartHold,
   indexActiveBackgroundChildren,
   projectThreadShell,
@@ -141,10 +143,12 @@ export interface Goat2ShellBaseline {
   readonly inbox?: ReadonlyArray<DecisionItem>;
 }
 
+export type Goat2ShellIncludeRemotePolicy = (environmentId: string) => boolean;
+
 export interface SubscribeGoat2ShellOptions {
   readonly cursorStore?: Goat2ShellCursorStore;
   readonly cardUpdateBatchMs?: number;
-  readonly includeRemote?: boolean;
+  readonly includeRemote?: boolean | "policy";
   readonly initialCards?: Goat2ShellBaseline;
   readonly loadCursor?: Goat2ShellCursorPersistence["loadCursor"];
   readonly saveCursor?: Goat2ShellCursorPersistence["saveCursor"];
@@ -169,11 +173,35 @@ export function retireGoat2ShellCursor(id: string): void {
   defaultShellCursorStore.delete(id);
 }
 let defaultShellCursorPersistence: Goat2ShellCursorPersistence | null = null;
+let shellIncludeRemotePolicy: Goat2ShellIncludeRemotePolicy | null = null;
+const shellIncludeRemoteListeners = new Set<() => void>();
 
 export function setDefaultGoat2ShellCursorPersistence(
   persistence: Goat2ShellCursorPersistence | null,
 ): void {
   defaultShellCursorPersistence = persistence;
+}
+
+/**
+ * Installs an optional policy deciding which environments request relayed remote cards
+ * (`includeRemote: true`) vs local-only cards (`includeRemote: false`) on `subscribeShell`.
+ * Mobile sets this so Socket #1 (Home/Hub) relays the fleet while Socket #2 (direct peer)
+ * subscribes local-only, avoiding 2x-3x fleet card relay floods.
+ */
+export function setGoat2ShellIncludeRemotePolicy(
+  policy: Goat2ShellIncludeRemotePolicy | null,
+): void {
+  shellIncludeRemotePolicy = policy;
+  notifyGoat2ShellIncludeRemotePolicyChanged();
+}
+
+/** Re-evaluates active policy-driven shell subscriptions after a Home/Hub change. */
+export function notifyGoat2ShellIncludeRemotePolicyChanged(): void {
+  for (const listener of shellIncludeRemoteListeners) listener();
+}
+
+function resolveShellIncludeRemote(envId: string): boolean {
+  return shellIncludeRemotePolicy === null ? true : shellIncludeRemotePolicy(envId);
 }
 
 export function clearDefaultGoat2ShellCursorStoreForTests(): void {
@@ -247,13 +275,17 @@ const projectCard = (
   localActiveChildren?: ReturnType<typeof indexActiveBackgroundChildren>,
   machineScope: RemoteMachineScope = makeRemoteMachineScope(byKey, inbox, { hostNodeId, environmentId: envId }),
   realProjects: Iterable<PlaceableProject> = [],
+  localInboxByThreadId?: ReadonlyMap<string, DecisionItem>,
 ): OrchestrationV2ThreadShell | null => {
   const activeChildren =
     localActiveChildren ?? indexActiveBackgroundChildren(byKey.values(), hostNodeId, machineScope.launchers, envId);
-  if (!card.machine) return projectThreadShell(card, byKey, inbox, activeChildren, hostNodeId, realProjects, envId);
+  if (!card.machine) {
+    return projectThreadShell(card, byKey, inbox, activeChildren, hostNodeId, realProjects, envId, localInboxByThreadId);
+  }
   const { machine, ...localView } = card;
   const scopedById = machineScope.cards(machine.nodeId);
   const scopedInbox = machineScope.inbox(machine.nodeId);
+  const scopedInboxByThreadId = machineScope.inboxByThreadId?.(machine.nodeId);
   const remoteParentKey = encodeRemoteMachineThreadId(machine.nodeId, localView.id);
   const remoteChildren = activeChildren.get(remoteParentKey) ?? [];
   const projected = projectThreadShell(
@@ -264,6 +296,7 @@ const projectCard = (
     hostNodeId,
     [],
     envId,
+    scopedInboxByThreadId,
   );
   if (projected === null) return null;
   const scopedThreadId = ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, projected.id));
@@ -353,17 +386,124 @@ export function subscribeGoat2Shell(
   input: OrchestrationV2SubscribeShellInput,
   options?: SubscribeGoat2ShellOptions,
 ): Stream.Stream<OrchestrationV2ShellStreamItem, unknown> {
-  // Claim on subscription, before Stream.callback forks its producer or loads persistence.
-  const claim = Effect.acquireRelease(
-    Effect.sync(() => {
-      beginGoat2BotsSync(wire);
-      return goat2HubRoster(wire).open();
-    }),
-    ({ answer }) => Effect.sync(() => {
-      answer.close();
+  if (options?.includeRemote === "policy") {
+    if (shellIncludeRemotePolicy === null) {
+      return subscribeGoat2ShellOnce(wire, input, { ...options, includeRemote: true });
+    }
+    let initialRosterReleased = false;
+    const releaseInitialRoster = (initialRoster: ReturnType<ReturnType<typeof goat2HubRoster>["open"]>) => {
+      if (initialRosterReleased) return;
+      initialRosterReleased = true;
+      initialRoster.answer.close();
       endGoat2BotsSync(wire);
-    }),
-  );
+    };
+    const outerClaim = Effect.acquireRelease(
+      Effect.sync(() => {
+        beginGoat2BotsSync(wire);
+        return goat2HubRoster(wire).open();
+      }),
+      (initialRoster) =>
+        Effect.sync(() => {
+          releaseInitialRoster(initialRoster);
+        }),
+    );
+    return Stream.unwrap(
+      Effect.flatMap(outerClaim, (initialRoster) =>
+        Effect.map(wire.hello, (hello) => {
+          const envId = hello.environmentId;
+          let generation = 0;
+          let usedInitialRoster = false;
+          let policyQueue: Queue.Queue<
+            readonly [generation: number, includeRemote: boolean],
+            Cause.Done
+          > | null = null;
+          const policyStream = Stream.callback<
+            readonly [generation: number, includeRemote: boolean]
+          >((queue) =>
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                policyQueue = queue;
+                let current = resolveShellIncludeRemote(envId);
+                Queue.offerUnsafe(queue, [generation, current] as const);
+                const listener = () => {
+                  const nextValue = resolveShellIncludeRemote(envId);
+                  if (nextValue === current) return;
+                  current = nextValue;
+                  generation += 1;
+                  // Tombstone with cursor:null on EVERY includeRemote transition (both promotion
+                  // false->true and demotion true->false) so generation N+1 bypasses both stale
+                  // in-memory cursors AND persisted local-only disk baselines, runs clearGoat2ThreadCards,
+                  // and performs a clean full resync for the new scope.
+                  (options.cursorStore ?? defaultShellCursorStore).set(envId, {
+                    cursor: null,
+                    cards: new Map(),
+                    realProjects: new Map(),
+                    inbox: [],
+                    lastSequence: 0,
+                  });
+                  Queue.offerUnsafe(queue, [generation, nextValue] as const);
+                };
+                shellIncludeRemoteListeners.add(listener);
+                return listener;
+              }),
+              (listener) =>
+                Effect.sync(() => {
+                  shellIncludeRemoteListeners.delete(listener);
+                  policyQueue = null;
+                }),
+            ),
+          );
+          return policyStream.pipe(
+            Stream.switchMap(([myGen, includeRemote]) => {
+              const reuseRoster = !usedInitialRoster ? initialRoster : undefined;
+              usedInitialRoster = true;
+              return subscribeGoat2ShellOnce(
+                wire,
+                input,
+                { ...options, includeRemote },
+                reuseRoster,
+                myGen > 0,
+              ).pipe(
+                Stream.ensuring(
+                  Effect.sync(() => {
+                    if (reuseRoster !== undefined) {
+                      releaseInitialRoster(reuseRoster);
+                    }
+                    if (myGen === generation && policyQueue !== null) {
+                      Queue.endUnsafe(policyQueue);
+                    }
+                  }),
+                ),
+              );
+            }),
+          );
+        }),
+      ),
+    );
+  }
+  return subscribeGoat2ShellOnce(wire, input, { ...options, includeRemote: options?.includeRemote ?? false });
+}
+
+function subscribeGoat2ShellOnce(
+  wire: Wire,
+  input: OrchestrationV2SubscribeShellInput,
+  options?: Omit<SubscribeGoat2ShellOptions, "includeRemote"> & { readonly includeRemote?: boolean },
+  preclaimedRoster?: ReturnType<ReturnType<typeof goat2HubRoster>["open"]>,
+  forceFullResync = false,
+): Stream.Stream<OrchestrationV2ShellStreamItem, unknown> {
+  // Claim on subscription, before Stream.callback forks its producer or loads persistence.
+  const claim = preclaimedRoster !== undefined
+    ? Effect.succeed(preclaimedRoster)
+    : Effect.acquireRelease(
+        Effect.sync(() => {
+          beginGoat2BotsSync(wire);
+          return goat2HubRoster(wire).open();
+        }),
+        ({ answer }) => Effect.sync(() => {
+          answer.close();
+          endGoat2BotsSync(wire);
+        }),
+      );
   return Stream.unwrap(Effect.map(claim, roster => Stream.callback<OrchestrationV2ShellStreamItem, unknown>(
     (queue) =>
       Effect.gen(function* () {
@@ -414,8 +554,9 @@ export function subscribeGoat2Shell(
         const saveBaselineHook = options?.saveBaseline ?? defaultShellCursorPersistence?.saveBaseline;
 
         if (retired()) return yield* Effect.interrupt;
-        const saved = cursorStore.get(envId);
+        const saved = forceFullResync ? undefined : cursorStore.get(envId);
         const exactResume =
+          !forceFullResync &&
           input.afterSequence !== undefined &&
           saved !== undefined &&
           saved.cursor !== null &&
@@ -424,13 +565,13 @@ export function subscribeGoat2Shell(
         // governor closes sockets cleanly (code 1000) and its shell state subscribes again without
         // afterSequence, and the persisted baseline is only a copy of this entry that the phone drops
         // past 512 KiB. The consumer still gets a full snapshot below; only the wire payload shrinks.
-        const memoryResume = !exactResume && saved !== undefined && saved.cursor !== null;
+        const memoryResume = !forceFullResync && !exactResume && saved !== undefined && saved.cursor !== null;
         const resumingWire = exactResume || memoryResume;
-        let candidateBaseline: Goat2ShellBaseline | undefined = options?.initialCards;
+        let candidateBaseline: Goat2ShellBaseline | undefined = forceFullResync ? undefined : options?.initialCards;
         // A null in-memory cursor invalidates the previous on-disk pair, even
         // while an asynchronous delete of that pair is still pending.
-        if (saved?.cursor === null) candidateBaseline = undefined;
-        if (saved === undefined && candidateBaseline === undefined && loadBaselineHook !== undefined) {
+        if (forceFullResync || saved?.cursor === null) candidateBaseline = undefined;
+        if (!forceFullResync && saved === undefined && candidateBaseline === undefined && loadBaselineHook !== undefined) {
           candidateBaseline = yield* Effect.tryPromise({
             try: async () => {
               const loaded = loadBaselineHook(envId);
@@ -471,10 +612,36 @@ export function subscribeGoat2Shell(
               : null;
 
         const cards = new Map<string, ThreadCard>();
+        const remoteCardsByNode = new Map<string, Map<string, ThreadCard>>();
+        const activeChildCards = new Map<string, ThreadCard>();
+        const trackCard = (key: string, card: ThreadCard) => {
+          if (card.machine) {
+            const { machine, ...localView } = card;
+            let scoped = remoteCardsByNode.get(machine.nodeId);
+            if (scoped === undefined) {
+              scoped = new Map();
+              remoteCardsByNode.set(machine.nodeId, scoped);
+            }
+            scoped.set(card.id, localView);
+          }
+          if (isActiveChildBackgroundCard(card)) activeChildCards.set(key, card);
+          else activeChildCards.delete(key);
+        };
+        const untrackCard = (key: string, previous: ThreadCard | undefined) => {
+          activeChildCards.delete(key);
+          if (previous?.machine) {
+            const scoped = remoteCardsByNode.get(previous.machine.nodeId);
+            if (scoped !== undefined) {
+              scoped.delete(previous.id);
+              if (scoped.size === 0) remoteCardsByNode.delete(previous.machine.nodeId);
+            }
+          }
+        };
         if (resumingWire && saved !== undefined) {
           for (const [key, savedCard] of saved.cards) {
             if (!includeRemote && savedCard.machine) continue;
             cards.set(key, savedCard);
+            trackCard(key, savedCard);
             recordGoat2ThreadCard(wire, savedCard);
             if (!savedCard.machine) recordGoat2ThreadCardMeta(wire, {
               threadId: savedCard.id, appliedSeq: savedCard.appliedSeq, cwd: savedCard.engine.cwd,
@@ -488,7 +655,9 @@ export function subscribeGoat2Shell(
             : (restoredBaseline.cards as ReadonlyMap<string, ThreadCard>).values();
           for (const restoredCard of restoredEntries) {
             if (!includeRemote && restoredCard.machine) continue;
-            cards.set(cardStoreKey(restoredCard.id, restoredCard.machine), restoredCard);
+            const restoredKey = cardStoreKey(restoredCard.id, restoredCard.machine);
+            cards.set(restoredKey, restoredCard);
+            trackCard(restoredKey, restoredCard);
             rememberRemoteMachine(wire, restoredCard.machine);
             recordGoat2ThreadCard(wire, restoredCard);
             if (!restoredCard.machine) {
@@ -524,6 +693,25 @@ export function subscribeGoat2Shell(
             : restoredBaseline?.inbox !== undefined
               ? [...restoredBaseline.inbox]
               : [];
+        const buildInboxIndex = (items: readonly DecisionItem[]) => {
+          const localByThreadId = indexOpenInboxByThreadId(items);
+          const byNode = new Map<string, Array<DecisionItem>>();
+          const byNodeThreadId = new Map<string, Map<string, DecisionItem>>();
+          for (const item of items) {
+            if (!item.machine) continue;
+            const { machine, ...local } = item;
+            let scoped = byNode.get(machine.nodeId);
+            if (scoped === undefined) byNode.set(machine.nodeId, (scoped = []));
+            scoped.push(local);
+            if (local.status === "open" && local.dock?.threadId && local.dock?.requestId) {
+              let byThread = byNodeThreadId.get(machine.nodeId);
+              if (byThread === undefined) byNodeThreadId.set(machine.nodeId, (byThread = new Map()));
+              if (!byThread.has(local.dock.threadId)) byThread.set(local.dock.threadId, local);
+            }
+          }
+          return { localByThreadId, byNode, byNodeThreadId };
+        };
+        let inboxIndex = buildInboxIndex(inbox);
         let docks = dockOf(inbox, includeRemote);
         let inboxPartial: InboxPartial | null = null;
         let lastCursor: CardCursor | null = subscribeAfter;
@@ -542,9 +730,17 @@ export function subscribeGoat2Shell(
         let launcherIndex: LauncherOwnerIndex | null = null;
         const launcherOwners = () =>
           (launcherIndex ??= makeLauncherOwnerIndex(cards.values(), { hostNodeId: wire.hostNodeId, environmentId: envId }));
-        // The per-flush index of remote machines, over the launcher index above instead of one built for each flush.
+        // The per-flush index of remote machines, over the incremental launcher/remote-card/inbox indexes.
         const machineScopeNow = () =>
-          makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId }, launcherOwners());
+          makeRemoteMachineScope(
+            cards,
+            inbox,
+            { hostNodeId: wire.hostNodeId, environmentId: envId },
+            launcherOwners(),
+            remoteCardsByNode,
+            inboxIndex.byNode,
+            inboxIndex.byNodeThreadId,
+          );
         // The copies last saved to the cursor store, each reused until its source changes: the host sends caught_up
         // ~50 ms after every change, and copying every card for each save cost O(cards) per frame. `cardsRevision`
         // counts every change of `cards`; `realProjects` and `inbox` are replaced whole, never changed in place.
@@ -697,7 +893,7 @@ export function subscribeGoat2Shell(
             computed !== undefined
               ? computed
               : card
-                ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values())
+                ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values(), inboxIndex.localByThreadId)
                 : null;
           if (shell) shells.set(key, shell);
           else shells.delete(key);
@@ -734,9 +930,9 @@ export function subscribeGoat2Shell(
           cardFolder.clear();
           folderShells.clear();
           const machineScope = machineScopeNow();
-          const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers, envId);
+          const localActiveChildren = indexActiveBackgroundChildren(activeChildCards.values(), wire.hostNodeId, machineScope.launchers, envId);
           for (const [key, card] of cards) {
-            const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values());
+            const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values(), inboxIndex.localByThreadId);
             if (shell) {
               shells.set(key, shell);
               const folderId = joinFolder(key, card);
@@ -753,7 +949,7 @@ export function subscribeGoat2Shell(
         ) => {
           if (ids.size === 0) return;
           const machineScope = machineScopeNow();
-          const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers, envId);
+          const localActiveChildren = indexActiveBackgroundChildren(activeChildCards.values(), wire.hostNodeId, machineScope.launchers, envId);
           const touchedFolders = new Set<string>();
           const computedShells = new Map<string, OrchestrationV2ThreadShell | null>();
           for (const key of ids) {
@@ -761,7 +957,7 @@ export function subscribeGoat2Shell(
             if (oldFolder) touchedFolders.add(oldFolder);
             const card = cards.get(key);
             const shell = card
-              ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values())
+              ? projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values(), inboxIndex.localByThreadId)
               : null;
             computedShells.set(key, shell);
             if (shell !== null && card !== undefined) {
@@ -889,6 +1085,7 @@ export function subscribeGoat2Shell(
             if (isStaleCardUpdate(previous, card) || (fromPage && previous?.cardSeq === card.cardSeq)) continue;
             if (!fromPage) pages.changed(card.id, card.machine?.nodeId);
             cards.set(key, card);
+            trackCard(key, card);
             cardsRevision += 1;
             rememberRemoteMachine(wire, card.machine);
             accepted.push(card);
@@ -993,6 +1190,7 @@ export function subscribeGoat2Shell(
                 // card projects again, so the pending batch keeps its timer and no per-flush index is built.
                 if (live && touched.size > 0) flushPendingCards();
                 inbox = nextInbox;
+                inboxIndex = buildInboxIndex(nextInbox);
                 docks = nextDocks;
                 if (live) {
                   if (touched.size === 0) {
@@ -1001,7 +1199,7 @@ export function subscribeGoat2Shell(
                     return;
                   }
                   const machineScope = machineScopeNow();
-                  const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers);
+                  const localActiveChildren = indexActiveBackgroundChildren(activeChildCards.values(), wire.hostNodeId, machineScope.launchers, envId);
                   for (const key of touched) {
                     if (cards.has(key)) reproject(key, out, true, undefined, localActiveChildren, machineScope);
                   }
@@ -1053,10 +1251,12 @@ export function subscribeGoat2Shell(
                   for (const existing of removedCards) {
                     const key = cardStoreKey(existing.id, existing.machine);
                     cards.delete(key);
+                    untrackCard(key, existing);
                     cardsRevision += 1;
                     removeGoat2ThreadCard(wire, existing.id, existing.machine);
                     launcherIndex?.remove(existing);
                   }
+                  remoteCardsByNode.delete(resetNodeId);
                   lastCursor = removeRemoteFromCardCursor(lastCursor, resetNodeId);
                   if (removedKeys.size > 0 && dirty !== null) {
                     for (const key of removedKeys) dirty.add(key);
@@ -1070,6 +1270,8 @@ export function subscribeGoat2Shell(
                 cancelCardFlush();
                 catchupDirtyCards.clear();
                 cards.clear();
+                remoteCardsByNode.clear();
+                activeChildCards.clear();
                 cardsRevision += 1;
                 launcherIndex = null;
                 shells.clear();
@@ -1131,6 +1333,7 @@ export function subscribeGoat2Shell(
                 const previous = cards.get(key);
                 if (!previous) return;
                 cards.delete(key);
+                untrackCard(key, previous);
                 cardsRevision += 1;
                 launcherIndex?.remove(previous);
                 removeGoat2ThreadCard(wire, f.threadId, f.machine);
@@ -1215,7 +1418,7 @@ export const registerGoat2Methods = () => ({
     return wire.command({ type: "resolve_request", ...wireThread(threadId, wire), requestId, outcome: "cancel" });
   },
   [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (wire: Wire, input: unknown) =>
-    subscribeGoat2Shell(wire, input as OrchestrationV2SubscribeShellInput, { includeRemote: true }),
+    subscribeGoat2Shell(wire, input as OrchestrationV2SubscribeShellInput, { includeRemote: "policy" }),
   [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (wire: Wire, input: unknown) =>
     withProjectSelection(wire, (input as OrchestrationV2SubscribeThreadInput).threadId,
       subscribeGoat2Thread(wire, input as OrchestrationV2SubscribeThreadInput)),

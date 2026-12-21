@@ -9,6 +9,7 @@
 pub mod backoff;
 pub mod catalog;
 pub mod coordinator;
+mod coordinator_failover;
 mod coordinator_transport;
 pub mod drain;
 pub mod events;
@@ -16,6 +17,8 @@ pub mod governor;
 mod governor_lifecycle;
 mod governor_slot_timers;
 mod governor_slots;
+pub mod hub_failover;
+pub mod machine_interest;
 pub mod route_race;
 pub mod types;
 
@@ -23,6 +26,10 @@ pub mod types;
 mod tests_catalog;
 #[cfg(test)]
 mod tests_governor;
+#[cfg(test)]
+mod tests_hub_failover;
+#[cfg(test)]
+mod tests_machine_interest;
 #[cfg(test)]
 mod tests_r2_regressions;
 #[cfg(test)]
@@ -45,6 +52,16 @@ pub use events::{
     SupervisorEventBatch, SupervisorStats,
 };
 pub use governor::ConnectionGovernor;
+pub use hub_failover::{
+    HUB_FAILBACK_PROBE_BASE_MS, HUB_FAILBACK_PROBE_MAX_MS, HUB_FAILBACK_STABLE_MS,
+    HUB_FAILOVER_GRACE_MS, HUB_FAILOVER_RETRY_BASE_MS, HUB_FAILOVER_RETRY_MAX_MS, HubCandidate,
+    HubFailoverConfig, HubFailoverMachine, HubFailoverReason, HubFailoverState, HubHealth,
+    hub_health_from_governor, order_hub_candidates,
+};
+pub use machine_interest::{
+    FoldedMachineInterest, FoldedMachineInterestPlan, MachineInterestInput, MachineInterestLevel,
+    MobileInterestTab, SocketTarget, SocketTargetReason, fold_machine_interest_levels,
+};
 pub use route_race::{PlannedRaceLeg, RaceWinOutcome, RouteRaceEngine, StickyWinner};
 pub use types::{
     BETTER_ROUTE_COOLDOWN_MS, CatalogDiff, CatalogHostEntry, CatalogMachineSummary,

@@ -29,8 +29,11 @@ pub mod types;
 
 pub use handle::NativeClientHandle;
 pub use types::{
-    FfiBoundaryMetrics, FfiNativeChangeBatch, FfiNativeClientChange, FfiNativeClientConfig,
+    FfiBoundaryMetrics, FfiManagedPassthroughFrame, FfiManagedPassthroughMode,
+    FfiManagedSocketCloseEvent, FfiManagedSocketInfo, FfiManagedSocketOpenEvent,
+    FfiManagedSocketOptions, FfiNativeChangeBatch, FfiNativeClientChange, FfiNativeClientConfig,
     FfiNativeClientError, FfiNativeIngestOutcome, FfiNativeLifecycleReport, FfiNativeListenerError,
-    FfiNativeQuiesceReport, FfiNativeTrimReport, FfiNativeWakeSignal, NativeClientWakeListener,
-    canonical_host_ws_method, default_native_client_config,
+    FfiNativeQuiesceReport, FfiNativeTrimReport, FfiNativeWakeSignal, FfiRootCardsPageQuery,
+    ManagedSocketListener, NativeClientWakeListener, canonical_host_ws_method,
+    default_managed_socket_options, default_native_client_config, default_root_cards_page_query,
 };

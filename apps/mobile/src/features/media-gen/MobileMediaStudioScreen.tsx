@@ -27,6 +27,9 @@ import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
+import { useScreenActive } from "../../lib/screenActivity";
+import { useFocusedForegroundInterval } from "../../lib/useForegroundInterval";
+import { useLiveClock } from "../../lib/useLiveClock";
 import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { openSettings } from "../settings/settings-navigation";
 import { sanitizeMobileMediaError } from "./displayFormat";
@@ -39,10 +42,12 @@ import { useMobileMediaStudio, type MobileMediaStudioController } from "./useMob
 
 function StudioShimmerOverlay({ active }: { readonly active: boolean }) {
   const reduceMotion = useReducedMotion();
+  const screenActive = useScreenActive();
+  const shouldAnimate = active && !reduceMotion && screenActive;
   const opacity = useSharedValue<number>(MEDIA_STUDIO_MOTION.shimmerMinOpacity);
 
   useEffect(() => {
-    if (!active || reduceMotion) {
+    if (!shouldAnimate) {
       cancelAnimation(opacity);
       opacity.set(MEDIA_STUDIO_MOTION.shimmerMinOpacity);
       return;
@@ -66,7 +71,7 @@ function StudioShimmerOverlay({ active }: { readonly active: boolean }) {
     return () => {
       cancelAnimation(opacity);
     };
-  }, [active, opacity, reduceMotion]);
+  }, [opacity, shouldAnimate]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
@@ -137,29 +142,36 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
   const [viewerId, setViewerId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
+  const screenActive = useScreenActive();
   const running = state.pending.some((job) => job.status === "running");
+  const [now] = useLiveClock(
+    running && screenActive && viewerId === null && !providersOpen,
+    Date.now,
+    1000,
+  );
 
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
+  const refreshGallery = useCallback(() => {
+    if (store.getState().status === "idle") void store.refresh();
+    else store.refreshIfStale();
+  }, [store]);
 
   useFocusEffect(
     useCallback(() => {
-      if (store.getState().status === "idle") void store.refresh();
-      else store.refreshIfStale();
+      refreshGallery();
       const subscription = AppState.addEventListener("change", (next) => {
         if (next === "active") store.refreshIfStale();
       });
-      // File links last an hour; an open gallery renews them before they lapse.
-      const timer = setInterval(() => store.refreshIfStale(), 60_000);
       return () => {
         subscription.remove();
-        clearInterval(timer);
       };
-    }, [store]),
+    }, [refreshGallery, store]),
+  );
+
+  // File links last an hour; an open gallery renews them before they lapse, only while focused and foregrounded.
+  useFocusedForegroundInterval(
+    useCallback(() => store.refreshIfStale(), [store]),
+    60_000,
+    true,
   );
 
   const columns = balanceMasonryColumns(state.items, 2, (item) =>

@@ -76,8 +76,9 @@ export function dispatchingBot(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   bots: ReadonlyArray<import("@goat2/contracts").BotProfile>,
   fallback: "main" | "none" = "main",
+  threadsByKey?: ReadonlyMap<string, EnvironmentThreadShell>,
 ): import("@goat2/contracts").BotProfile | null {
-  const byKey = new Map(threads.map((entry) => [rowKey(entry), entry]));
+  const byKey = threadsByKey ?? new Map(threads.map((entry) => [rowKey(entry), entry]));
   const seen = new Set<string>();
   const pending: Array<{ environment: string; id: string }> = [
     { environment: thread.environmentId, id: thread.id },

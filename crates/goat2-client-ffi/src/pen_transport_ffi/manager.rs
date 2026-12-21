@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::error::redact_error_message;
 
 use super::callback_dispatch::CallbackOrderGate;
-use super::codec::{Z1Processor, is_speech_route, parse_open_options};
+use super::codec::{Z1Processor, is_device_stream_route, is_speech_route, parse_open_options};
 use super::direct_hints::{CachedDial, PenDirectHintCache, pen_direct_hint_cache_open};
 use super::lifecycle::{finish_socket_once, finish_socket_once_async, run_socket_lifecycle};
 use super::terminal_binary::TerminalBinaryNegotiation;
@@ -45,6 +45,7 @@ pub(super) struct SocketSlot {
     pub(super) socket_id: String,
     pub(super) generation: u64,
     pub(super) is_speech: bool,
+    pub(super) is_device_stream: bool,
     pub(super) listener: Arc<dyn PenSocketListener>,
     pub(super) phase: Mutex<SlotPhase>,
     pub(super) path_kind: Mutex<PenPathKind>,
@@ -57,6 +58,8 @@ pub(super) struct SocketSlot {
     pub(super) cancel_tx: watch::Sender<bool>,
     pub(super) cancel_rx: watch::Receiver<bool>,
     pub(super) outbound: Arc<BoundedOutboundQueue>,
+    /// Serializes multi-frame outbound headroom checks and enqueues per socket.
+    pub(super) outbound_write_lock: Mutex<()>,
     pub(super) negotiation: Arc<Mutex<SocketNegotiationState>>,
     pub(super) terminal_binary: Mutex<TerminalBinaryNegotiation>,
     /// The relay that carries the socket (`None` before it opened or on a direct path).
@@ -223,9 +226,10 @@ impl PenTransportManager {
             });
         }
         let slot = self.lookup_active_slot(socket_id)?;
-        if slot.is_speech {
+        if slot.is_speech || slot.is_device_stream {
             return Err(PenTransportError::InvalidArgument {
-                reason: "client_ws.zstd/1 is not supported on speech sockets".into(),
+                reason: "client_ws.zstd/1 is not supported on speech or device-stream sockets"
+                    .into(),
             });
         }
         let frame = {
@@ -323,6 +327,16 @@ impl PenTransportManager {
 
     #[cfg(test)]
     pub(crate) fn insert_test_active_slot(&self, socket_id: &str, is_speech: bool) {
+        self.insert_test_slot_with_flags(socket_id, is_speech, false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_slot_with_flags(
+        &self,
+        socket_id: &str,
+        is_speech: bool,
+        is_device_stream: bool,
+    ) {
         struct NoopListener;
         impl PenSocketListener for NoopListener {
             fn on_open(
@@ -359,6 +373,7 @@ impl PenTransportManager {
             socket_id: socket_id.to_owned(),
             generation: 1,
             is_speech,
+            is_device_stream,
             listener: Arc::new(NoopListener),
             phase: Mutex::new(SlotPhase::Active),
             path_kind: Mutex::new(PenPathKind::Direct),
@@ -369,6 +384,7 @@ impl PenTransportManager {
             cancel_tx,
             cancel_rx,
             outbound: Arc::new(BoundedOutboundQueue::new()),
+            outbound_write_lock: Mutex::new(()),
             negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
             terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
             relay: Mutex::new(None),
@@ -475,12 +491,14 @@ impl PenTransportManager {
             let handle = self.inner.ensure_runtime_handle()?;
 
             let is_speech = is_speech_route(&options.ws_path);
+            let is_device_stream = is_device_stream_route(&options.ws_path);
             let (cancel_tx, cancel_rx) = watch::channel(false);
             let (redial_tx, redial_rx) = watch::channel(false);
             let slot = Arc::new(SocketSlot {
                 socket_id: options.socket_id.clone(),
                 generation: options.generation,
                 is_speech,
+                is_device_stream,
                 listener,
                 phase: Mutex::new(SlotPhase::Pending),
                 path_kind: Mutex::new(PenPathKind::Unknown),
@@ -491,6 +509,7 @@ impl PenTransportManager {
                 cancel_tx,
                 cancel_rx,
                 outbound: Arc::new(BoundedOutboundQueue::new()),
+                outbound_write_lock: Mutex::new(()),
                 negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
                 terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
                 relay: Mutex::new(None),
@@ -619,6 +638,10 @@ impl PenTransportManager {
                 });
             }
             let slot = self.lookup_active_slot(&socket_id)?;
+            let _write_guard = slot
+                .outbound_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             slot.outbound
                 .try_push(OutboundWsFrame::Text(text))
                 .map_err(|e| PenTransportError::QueueFull {
@@ -647,6 +670,10 @@ impl PenTransportManager {
                     reason: "invalid PCM16 speech frame".into(),
                 });
             }
+            let _write_guard = slot
+                .outbound_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             slot.outbound
                 .try_push(OutboundWsFrame::Binary(data))
                 .map_err(|e| PenTransportError::QueueFull {
@@ -664,6 +691,12 @@ impl PenTransportManager {
     ) -> Result<(), PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
             let slot = self.lookup_active_slot(&socket_id)?;
+            if slot.is_speech || slot.is_device_stream {
+                return Err(PenTransportError::InvalidArgument {
+                    reason: "SchemaBinary is not supported on speech or device-stream sockets"
+                        .into(),
+                });
+            }
             let frame = {
                 let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
                 let mut term = slot

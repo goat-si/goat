@@ -55,6 +55,66 @@ impl Store {
         Ok(Some(self.with_counts(slot.card.clone())))
     }
 
+    /// Persist the owning host's confirmed repository identity (`repository_key`, `root_commit_sha`,
+    /// `checkout`) onto the card cache (`card.json` + SQLite index) as one atomic generation without
+    /// mutating `goat.jsonl`, `applied_seq`, or `updated_at`.
+    ///
+    /// Enforces the store's standard write invariants (`ensure_ready`, `write_gate`, `sync_log`)
+    /// whenever an actual update is needed, while returning `Ok(false)` immediately without I/O
+    /// when the stored card already matches or is deleted.
+    pub fn update_repository_metadata(
+        &self,
+        id: &ThreadId,
+        repository_key: Option<String>,
+        root_commit_sha: Option<String>,
+        checkout: Option<CardCheckout>,
+    ) -> Result<bool> {
+        let Some(slot) = self.slot(id) else {
+            return Ok(false);
+        };
+        let mut slot = lock(&slot);
+        if slot.is_deleted() {
+            return Ok(false);
+        }
+        if slot.card.repository_key == repository_key
+            && slot.card.root_commit_sha == root_commit_sha
+            && slot.card.checkout == checkout
+        {
+            return Ok(false);
+        }
+        self.ensure_ready(&mut slot)?;
+        if slot.card.repository_key == repository_key
+            && slot.card.root_commit_sha == root_commit_sha
+            && slot.card.checkout == checkout
+        {
+            return Ok(false);
+        }
+        // Standard store write gates before changing any in-memory or cached card state.
+        self.write_gate(&mut slot)?;
+        self.sync_log(&mut slot)?;
+        let prev_key = slot.card.repository_key.clone();
+        let prev_sha = slot.card.root_commit_sha.clone();
+        let prev_checkout = slot.card.checkout.clone();
+        slot.card.repository_key = repository_key;
+        slot.card.root_commit_sha = root_commit_sha;
+        slot.card.checkout = checkout;
+        if let Err(e) = self.write_cache(&mut slot) {
+            slot.card.repository_key = prev_key;
+            slot.card.root_commit_sha = prev_sha;
+            slot.card.checkout = prev_checkout;
+            slot.stale = true;
+            slot.cache_error = Some(e.to_string());
+            self.want_flush();
+            return Err(e);
+        }
+        {
+            let slot = &mut *slot;
+            lock(&self.shared).put(&mut slot.card, &slot.fold, false);
+        }
+        self.want_flush();
+        Ok(true)
+    }
+
     /// The fold of one thread (queued / held inputs, active run, open requests), caught up like
     /// `card`.
     pub fn fold(&self, id: &ThreadId) -> Result<Option<Fold>> {

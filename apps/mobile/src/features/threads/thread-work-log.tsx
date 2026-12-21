@@ -7,6 +7,7 @@ import { WorkLogMicroGlyph } from "./WorkLogMicroGlyph";
 import { isSessionClearedEntryId, SessionClearedDividerRow } from "../../components/SessionClearedDividerRow";
 import { Button } from "../../components/ui/Button";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
+import { usePaneVisible } from "../../lib/paneVisibility";
 import { useWorkShimmerTurn } from "./work-shimmer-arbiter";
 import { ThreadWidgetVisibilityContext } from "./widgetWebViewLru";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -322,6 +323,7 @@ export function ShimmeringWorkContent(props: {
   const appIsActive = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const screenIsFocused = useIsFocused();
+  const paneVisible = usePaneVisible();
   const widgetVisibility = useContext(ThreadWidgetVisibilityContext);
   const rowVisible = widgetVisibility === null || widgetVisibility.visible;
   const progress = useAnimatedValue(0, { useNativeDriver: true });
@@ -331,7 +333,7 @@ export function ShimmeringWorkContent(props: {
     (props.showIcon ? SHIMMER_ICON_AND_GAP_WIDTH : 0) + Math.ceil(textWidth),
   );
   const animates = useWorkShimmerTurn(
-    contentWidth > 0 && !reducedMotion && appIsActive && screenIsFocused && rowVisible,
+    contentWidth > 0 && !reducedMotion && appIsActive && screenIsFocused && paneVisible && rowVisible,
   );
 
   useEffect(() => {
@@ -1011,9 +1013,10 @@ const ThreadWorkLogRow = memo(function ThreadWorkLogRow(
   const { row, expanded } = props;
   const openLinkedThread = useOpenLinkedThread();
   const navigation = useNavigation();
+  const isCommandExecution = row.projectedItem.item.type === "command_execution";
   const streamsOutput =
-    useCommandOutputStreaming(props.environmentId) &&
-    row.projectedItem.item.type === "command_execution";
+    useCommandOutputStreaming(props.environmentId, expanded && isCommandExecution) &&
+    isCommandExecution;
   const fetchedDetail = useTurnItemDetail(
     expanded && row.fetchesDetail && !streamsOutput
       ? { environmentId: props.environmentId, row: row.projectedItem }

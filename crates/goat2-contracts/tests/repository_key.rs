@@ -36,6 +36,29 @@ fn a_repository_key_round_trips_and_null_is_refused() {
     assert!(serde_json::from_value::<ThreadCard>(value).is_err());
 }
 
+/// `rootCommitSha` is absent-only and must be a lowercase 40-char hex commit SHA.
+#[test]
+fn root_commit_sha_round_trips_and_rejects_null_or_malformed_values() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let mut value = example();
+    value["rootCommitSha"] = sha.into();
+    let card: ThreadCard = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(card.root_commit_sha.as_deref(), Some(sha));
+    assert_eq!(serde_json::to_value(&card).unwrap()["rootCommitSha"], sha);
+
+    for bad in [
+        serde_json::Value::Null,
+        "".into(),
+        "0123456789abcdef".into(),
+        "0123456789ABCDEF0123456789abcdef01234567".into(),
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz".into(),
+    ] {
+        let mut invalid = example();
+        invalid["rootCommitSha"] = bad;
+        assert!(serde_json::from_value::<ThreadCard>(invalid).is_err());
+    }
+}
+
 /// The key a card carries is the one the sidebar groups projects by: origin.canonicalKey ?? canonicalKey.
 #[test]
 fn the_grouping_key_prefers_the_origin_key() {

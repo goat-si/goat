@@ -10,7 +10,8 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
     case pendingLoadError(String)
     case row(ThreadListRowModel)
     case launchGroup(ThreadListLaunchGroupModel)
-    case launchMore(parentID: String, depth: Int, hidden: Int)
+    case launchMore(parentID: String, machineID: String, depth: Int, hidden: Int, loadedCount: Int)
+    case launchStatus(parentID: String, machineID: String, depth: Int, state: ThreadListLaunchStatusState)
     case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
 
     var id: String {
@@ -22,7 +23,8 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
         case .pendingLoadError: return "pending-load-error"
         case .row(let row): return "row:\(row.id)"
         case .launchGroup(let group): return "launch-group:\(group.parentID)"
-        case .launchMore(let parentID, _, _): return "launch-more:\(parentID)"
+        case .launchMore(let parentID, _, _, _, _): return "launch-more:\(parentID)"
+        case .launchStatus(let parentID, _, _, _): return "launch-status:\(parentID)"
         case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
         }
     }
@@ -56,6 +58,7 @@ enum ThreadsListDisplayItems {
             }
         }
 
+        var groupMetaByParentID: [String: (machineID: String, loadedCount: Int)] = [:]
         for item in items {
             switch item {
             case .priorityHeader(let count):
@@ -69,9 +72,19 @@ enum ThreadsListDisplayItems {
             case .row(let row):
                 appendEntry(.row(row))
             case .launchGroup(let group):
+                groupMetaByParentID[group.parentID] = (group.machineID, group.loadedCount)
                 appendEntry(.launchGroup(group))
             case .launchMore(let parentID, let depth, let hidden):
-                appendEntry(.launchMore(parentID: parentID, depth: depth, hidden: hidden))
+                let meta = groupMetaByParentID[parentID]
+                appendEntry(.launchMore(
+                    parentID: parentID,
+                    machineID: meta?.machineID ?? "",
+                    depth: depth,
+                    hidden: hidden,
+                    loadedCount: meta?.loadedCount ?? 0
+                ))
+            case .launchStatus(let parentID, let machineID, let depth, let state):
+                appendEntry(.launchStatus(parentID: parentID, machineID: machineID, depth: depth, state: state))
             }
         }
 

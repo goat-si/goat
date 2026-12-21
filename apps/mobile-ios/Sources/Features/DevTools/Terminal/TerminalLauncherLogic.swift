@@ -439,7 +439,9 @@ public enum TerminalLauncherLogic: Sendable {
     }
 
     private static func folderLabel(_ path: String) -> String {
-        path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
+        ThreadProjectLabel.folderLabel(path, nil)
+            ?? path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+            ?? path
     }
 
     private static func searchKey(_ text: String) -> String {

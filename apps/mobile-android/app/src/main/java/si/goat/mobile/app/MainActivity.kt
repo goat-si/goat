@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -60,6 +61,9 @@ import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricOutcome
 import si.goat.mobile.features.threads.detail.ShareIntentIntake
 import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
+import si.goat.mobile.designsystem.components.GoatHapticEngine
+import si.goat.mobile.designsystem.components.LocalGoatHaptics
+import si.goat.mobile.designsystem.components.ProvideGoatHaptics
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatPaletteTheme
 import si.goat.mobile.designsystem.theme.GoatThemePaletteId
@@ -75,6 +79,9 @@ class MainActivity : FragmentActivity() {
      * debug builds launched with the demo extra (see DemoLaunch in src/debug and src/release).
      */
     internal lateinit var activeCoreClient: GoatCoreClient
+        private set
+
+    internal var activeRootHapticEngine: GoatHapticEngine? = null
         private set
 
     private val workspace: WorkspaceTabViewModelsHolder by viewModels()
@@ -169,27 +176,31 @@ class MainActivity : FragmentActivity() {
                 )
             }
             val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
-            when {
-                preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT) -> {
-                    GoatNativeTheme(
-                        darkTheme = darkTheme,
-                        dynamicColor = true,
-                        content = workspaceContent,
-                    )
-                }
-                resolvedPaletteId == GoatThemePaletteId.STOCK -> {
-                    GoatNativeTheme(
-                        darkTheme = darkTheme,
-                        dynamicColor = false,
-                        content = workspaceContent,
-                    )
-                }
-                else -> {
-                    GoatPaletteTheme(
-                        paletteId = resolvedPaletteId,
-                        darkTheme = darkTheme,
-                        content = workspaceContent,
-                    )
+            ProvideGoatHaptics {
+                val haptics = LocalGoatHaptics.current
+                SideEffect { activeRootHapticEngine = haptics }
+                when {
+                    preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT) -> {
+                        GoatNativeTheme(
+                            darkTheme = darkTheme,
+                            dynamicColor = true,
+                            content = workspaceContent,
+                        )
+                    }
+                    resolvedPaletteId == GoatThemePaletteId.STOCK -> {
+                        GoatNativeTheme(
+                            darkTheme = darkTheme,
+                            dynamicColor = false,
+                            content = workspaceContent,
+                        )
+                    }
+                    else -> {
+                        GoatPaletteTheme(
+                            paletteId = resolvedPaletteId,
+                            darkTheme = darkTheme,
+                            content = workspaceContent,
+                        )
+                    }
                 }
             }
         }

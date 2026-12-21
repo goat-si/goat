@@ -7,6 +7,7 @@ public final class SettingsThreadBehaviorPageModel {
     private let preferences: SettingsPreferences
     private let onOpen: (SettingsRouteRequest) -> Void
     private let hostSettings: (any SettingsThreadHostSettingsServing)?
+    public let modelFavorites: SettingsModelFavoritesViewModel?
     public private(set) var hostSnapshot: SettingsThreadHostSnapshot?
     public var projectSelected = false
     public let goatBotSubtitle = "List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device."
@@ -16,10 +17,12 @@ public final class SettingsThreadBehaviorPageModel {
     public init(
         preferences: SettingsPreferences,
         hostSettings: (any SettingsThreadHostSettingsServing)? = nil,
+        modelFavorites: SettingsModelFavoritesViewModel? = nil,
         onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }
     ) {
         self.preferences = preferences
         self.hostSettings = hostSettings
+        self.modelFavorites = modelFavorites
         self.onOpen = onOpen
     }
 
@@ -39,13 +42,50 @@ public final class SettingsThreadBehaviorPageModel {
     }
 
     public var toolCallChoices: [SettingsMarkedChoice] {
+        toolCallChoices(locale: nil)
+    }
+
+    public func toolCallChoices(locale: Locale? = nil) -> [SettingsMarkedChoice] {
+        let effectiveLocale = locale ?? GoatL10n.activeLocale
         let selected = preferences.document.resolvedToolCallVisibility.rawValue
         return [
-            SettingsMarkedChoice(id: "showAll", label: "Show all", isSelected: selected == "showAll"),
-            SettingsMarkedChoice(id: "hideSuccessful", label: "Hide successful", isSelected: selected == "hideSuccessful"),
-            SettingsMarkedChoice(id: "hideAll", label: "Hide all", isSelected: selected == "hideAll"),
-            SettingsMarkedChoice(id: "zen", label: "Zen", isSelected: selected == "zen"),
+            SettingsMarkedChoice(id: "showAll", label: SettingsL10n.pair(en: "Show all", ko: "모두 표시", locale: effectiveLocale), isSelected: selected == "showAll"),
+            SettingsMarkedChoice(id: "hideSuccessful", label: SettingsL10n.pair(en: "Hide successful", ko: "성공한 호출 숨기기", locale: effectiveLocale), isSelected: selected == "hideSuccessful"),
+            SettingsMarkedChoice(id: "hideAll", label: SettingsL10n.pair(en: "Hide all", ko: "모두 숨기기", locale: effectiveLocale), isSelected: selected == "hideAll"),
+            SettingsMarkedChoice(id: "zen", label: SettingsL10n.pair(en: "Zen", ko: "젠 모드", locale: effectiveLocale), isSelected: selected == "zen"),
         ]
+    }
+
+    public func localizedGoatBotSubtitle(locale: Locale) -> String {
+        SettingsL10n.pair(
+            en: goatBotSubtitle,
+            ko: "봇 대화와 봇이 작업 아래에서 관리하는 스레드를 목록에 표시합니다. 꺼 두어도 검색에서는 찾을 수 있으며 이 기기에만 적용됩니다.",
+            locale: locale
+        )
+    }
+
+    public func localizedWorkingFooter(locale: Locale) -> String {
+        SettingsL10n.pair(
+            en: workingFooter,
+            ko: "활성 스레드를 마지막 응답 시간순으로 정렬하며 실행 중인 작업은 상단의 우선순위 섹션에 유지됩니다. 이 옵션이 켜져 있으면 활성 스레드 순서를 직접 바꿀 수 없습니다.",
+            locale: locale
+        )
+    }
+
+    public func localizedToolCallFooter(locale: Locale) -> String {
+        SettingsL10n.pair(
+            en: toolCallFooter,
+            ko: "에이전트가 실행한 명령, 편집, 검색을 숨겨 스레드를 대화처럼 읽습니다. '성공한 호출 숨기기'는 실패한 호출만 남깁니다. '젠 모드'는 중간 메시지를 숨기고 최종 답변만 표시합니다. 승인, 질문, 오류는 항상 표시됩니다.",
+            locale: locale
+        )
+    }
+
+    public func localizedInactiveDaysLabel(locale: Locale) -> String? {
+        guard let days = inactiveDays else { return nil }
+        if GoatL10n.isKoreanLocale(locale) {
+            return "\(days)일"
+        }
+        return days == 1 ? "1 day" : String(days) + " days"
     }
 
     public func selectToolCall(_ id: String) {
@@ -79,11 +119,18 @@ public final class SettingsThreadBehaviorPageModel {
     public var autoSettleOnMerge: Bool { hostSnapshot?.autoSettleOnMerge ?? false }
 
     public func loadHostSettings() async {
+        async let favoritesLoad: Void = {
+            if let modelFavorites {
+                await modelFavorites.load()
+            }
+        }()
         guard let hostSettings else {
             hostSnapshot = nil
+            _ = await favoritesLoad
             return
         }
         hostSnapshot = await hostSettings.load()
+        _ = await favoritesLoad
     }
 
     public func setAutoResume(_ enabled: Bool) async { await mutate { $0.autoResumeLimitedThreads = enabled } }
@@ -129,7 +176,10 @@ public final class SettingsThreadBehaviorPageModel {
     /// RN alerts "Could not save settings" with one line per computer that refused (useSettingsWriter.ts:25-40).
     private func reportWriteFailure(_ hostSettings: any SettingsThreadHostSettingsServing) {
         if let message = hostSettings.lastWriteFailure {
-            hostError = SettingsThreadHostError(title: "Could not save settings", message: message)
+            hostError = SettingsThreadHostError(
+                title: SettingsL10n.pair(en: "Could not save settings", ko: "설정을 저장하지 못했습니다"),
+                message: message
+            )
         }
     }
 

@@ -72,8 +72,12 @@ public final class GoatKeyboardCommandsView: ExpoView {
     return commands
   }
 
+  private var pendingReclaim = false
+
   func setEnabledCommands(_ commands: [String]) {
-    enabledCommands = Set(commands)
+    let next = Set(commands)
+    guard next != enabledCommands else { return }
+    enabledCommands = next
     if isFirstResponder {
       resignFirstResponder()
     }
@@ -113,6 +117,18 @@ public final class GoatKeyboardCommandsView: ExpoView {
       name: UIApplication.didBecomeActiveNotification,
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(reclaimFirstResponderIfAvailable),
+      name: UIWindow.didBecomeKeyNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(reclaimFirstResponderIfAvailable),
+      name: UIResponder.keyboardDidHideNotification,
+      object: nil
+    )
   }
 
   deinit {
@@ -121,12 +137,9 @@ public final class GoatKeyboardCommandsView: ExpoView {
 
   public override func didMoveToWindow() {
     super.didMoveToWindow()
-    reclaimFirstResponderIfAvailable()
-  }
-
-  public override func layoutSubviews() {
-    super.layoutSubviews()
-    reclaimFirstResponderIfAvailable()
+    if window != nil {
+      reclaimFirstResponderIfAvailable()
+    }
   }
 
   private func command(
@@ -164,8 +177,14 @@ public final class GoatKeyboardCommandsView: ExpoView {
   }
 
   @objc private func reclaimFirstResponderIfAvailable() {
+    guard !pendingReclaim, window != nil, !isFirstResponder else { return }
+    pendingReclaim = true
     DispatchQueue.main.async { [weak self] in
-      guard let self, self.window?.goatFirstResponder == nil else { return }
+      guard let self else { return }
+      self.pendingReclaim = false
+      guard let window = self.window, !self.isFirstResponder, window.goatFirstResponder == nil else {
+        return
+      }
       self.becomeFirstResponder()
     }
   }

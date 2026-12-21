@@ -15,6 +15,7 @@ internal class LiveVisualPatchController(
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val chartRuntimeLoader: () -> String? = { null },
     private val processTerminatedMessage: String = "",
+    private val maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
     private val onEvaluateScript: (String) -> Unit,
 ) {
     var generation: Int = 0
@@ -29,11 +30,22 @@ internal class LiveVisualPatchController(
     private var crashCount: Int = 0
     private var runtimeInjectedGeneration: Int = -1
     private var lastInjectedThemeScript: String = ""
+    private var lastFlushedHtml: String? = null
+    private var lastFlushedIsFinal: Boolean = false
+    private var lastFlushedGeneration: Int = -1
     private var latestHtml: String = ""
     private var latestIsFinal: Boolean = false
     private var throttleJob: Job? = null
 
     fun updateContent(html: String, isFinal: Boolean) {
+        if (shellLoaded &&
+            lastFlushedGeneration == generation &&
+            lastFlushedHtml == html &&
+            lastFlushedIsFinal == isFinal &&
+            throttleJob == null
+        ) {
+            return
+        }
         latestHtml = html
         latestIsFinal = isFinal
         if (!shellLoaded) return
@@ -93,6 +105,9 @@ internal class LiveVisualPatchController(
         throttleJob = null
         shellLoaded = false
         lastInjectedThemeScript = ""
+        lastFlushedHtml = null
+        lastFlushedIsFinal = false
+        lastFlushedGeneration = -1
         generation += 1
         return null
     }
@@ -101,6 +116,9 @@ internal class LiveVisualPatchController(
         throttleJob?.cancel()
         throttleJob = null
         shellLoaded = false
+        lastFlushedHtml = null
+        lastFlushedIsFinal = false
+        lastFlushedGeneration = -1
     }
 
     private fun flushPatchNow() {
@@ -110,6 +128,12 @@ internal class LiveVisualPatchController(
 
         val rawHtml = latestHtml
         val isFinal = latestIsFinal
+        if (lastFlushedGeneration == generation &&
+            lastFlushedHtml == rawHtml &&
+            lastFlushedIsFinal == isFinal
+        ) {
+            return
+        }
         val needsChart = isFinal && needsChartRuntime(rawHtml)
         val html = if (needsChart) rewriteExternalChartScripts(rawHtml) else rawHtml
         val runtimeJs = if (needsChart && runtimeInjectedGeneration != generation) {
@@ -123,14 +147,18 @@ internal class LiveVisualPatchController(
         seq += 1
         hasInjectedPatch = true
         lastInjectedAtMs = nowMs()
+        lastFlushedHtml = rawHtml
+        lastFlushedIsFinal = isFinal
+        lastFlushedGeneration = generation
         onEvaluateScript(
             buildLiveVisualPatchScript(
-                LiveVisualPatchPayload(
+                payload = LiveVisualPatchPayload(
                     html = html,
                     isFinal = isFinal,
                     seq = seq,
                     runtimeJs = runtimeJs,
                 ),
+                maxBytes = maxBytes,
             ),
         )
     }
@@ -168,6 +196,12 @@ internal class LiveVisualHeightController(
     fun onReadyHeight(measuredHeight: Double, isFinal: Boolean) {
         if (!measuredHeight.isFinite() || measuredHeight <= 0.0) return
         val next = computeSteppedStreamHeight(currentHeight, measuredHeight, isFinal)
+        val pending = pendingHeight
+        if (isFinal || (pending != null && pending <= next)) {
+            debounceJob?.cancel()
+            debounceJob = null
+            pendingHeight = null
+        }
         if (next != currentHeight) {
             commitHeight(next)
         }
@@ -179,19 +213,21 @@ internal class LiveVisualHeightController(
             debounceJob = null
             pendingHeight = null
             val exact = computeSteppedStreamHeight(currentHeight, measuredHeight, isFinal = true)
-            commitHeight(exact)
+            if (exact != currentHeight || pool.getCachedHeight(currentId) != exact) {
+                commitHeight(exact)
+            }
             return
         }
         val stepped = computeSteppedStreamHeight(currentHeight, measuredHeight, isFinal = false)
         if (stepped == currentHeight) return
-        pendingHeight = stepped
+        pendingHeight = maxOf(pendingHeight ?: stepped, stepped)
         if (debounceJob == null) {
             debounceJob = scope.launch {
                 delay(LIVE_VISUAL_HEIGHT_DEBOUNCE_MS)
                 debounceJob = null
                 val pending = pendingHeight
                 pendingHeight = null
-                if (pending != null) {
+                if (pending != null && pending > currentHeight) {
                     commitHeight(pending)
                 }
             }

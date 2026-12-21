@@ -307,7 +307,8 @@ impl BoardHandle {
         handle
     }
 
-    /// Refill the in-memory window of recent events from the journal (after a snapshot load).
+    /// Refill the in-memory window of recent events from the journal (after a snapshot load),
+    /// and backfill `last_post_seq_by_member` for snapshots persisted before that index existed.
     fn fill_recent(&mut self, stats: &StatsCounters) -> BoardResult<()> {
         let high_water = self.state.high_water;
         if high_water == 0 {
@@ -319,6 +320,9 @@ impl BoardHandle {
             .max(1);
         let events = self.scan_journal(from, high_water, usize::MAX, stats, |_| true)?;
         self.state.recent_events = events.into();
+        if self.state.backfill_last_post_seq_from_recent() {
+            self.records_since_snapshot = self.records_since_snapshot.max(1);
+        }
         Ok(())
     }
 
@@ -451,7 +455,6 @@ impl BoardHandle {
             );
         }
         if let Some(id) = &author_member {
-            self.state.last_post_seq_by_member.insert(id.clone(), seq);
             if *auto_mute
                 && event.kind == BoardEventKind::Done
                 && Some(id) != self.owner_member.as_ref()

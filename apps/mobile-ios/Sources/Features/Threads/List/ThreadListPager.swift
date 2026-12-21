@@ -30,6 +30,9 @@ public final class ThreadListPager {
 
     public private(set) var scope: Scope?
     public private(set) var threads: [ThreadSummary] = []
+    /// Monotonic counter incremented on every `threads` assignment/clear so background projection
+    /// keys stay O(1) and 100% immune to malloc buffer-address ABA reuse.
+    public private(set) var threadsRevision: UInt64 = 0
     /// Rows the host query itself returned for the scope.
     public private(set) var hostCount = 0
     public private(set) var hasMore = false
@@ -68,7 +71,9 @@ public final class ThreadListPager {
 
     /// A refresh in the same scope keeps the last ready page on screen until the new one arrives; a new scope or
     /// a failed page shows none (RN `useRustShellThreadListQuery`, `useRustShellQueries.ts:443-450`).
-    public func load(scope: Scope, pageLimit: Int, fetch: Fetch) async {
+    /// Returns `true` strictly when this load committed fresh rows without cancellation, supersession, or failure.
+    @discardableResult
+    public func load(scope: Scope, pageLimit: Int, fetch: Fetch) async -> Bool {
         let sameScope = scope == self.scope
         if !sameScope {
             self.scope = scope
@@ -78,6 +83,7 @@ public final class ThreadListPager {
         let current = generation
         if !sameScope || failed {
             threads = []
+            threadsRevision &+= 1
             hostCount = 0
             hasMore = false
             totalCount = 0
@@ -89,30 +95,34 @@ public final class ThreadListPager {
         do {
             let page = try await fetchPage(scope: scope, runStates: nil, rootOnly: isBrowse, limit: limit, fetch: fetch)
             let active = isBrowse ? try await fetchActive(scope: scope, fetch: fetch) : []
-            guard current == generation else { return }
+            guard current == generation else { return false }
             // RN drops a cancelled response (`useRustShellQueries.ts:411-413`); the last page stays.
             guard !Task.isCancelled else {
                 isPending = false
-                return
+                return false
             }
             var seen = Set(page.items.map(\.id))
             threads = page.items + active.filter { seen.insert($0.id).inserted }
+            threadsRevision &+= 1
             hostCount = page.items.count
             hasMore = page.hasMore
             totalCount = page.totalCount
             isPending = false
+            return true
         } catch {
-            guard current == generation else { return }
+            guard current == generation else { return false }
             guard !Task.isCancelled else {
                 isPending = false
-                return
+                return false
             }
             threads = []
+            threadsRevision &+= 1
             hostCount = 0
             hasMore = false
             totalCount = 0
             isPending = false
             failed = true
+            return false
         }
     }
 

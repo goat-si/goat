@@ -12,7 +12,14 @@ enum class InboxApprovalRequestKind { COMMAND, FILE_READ, FILE_CHANGE, MCP_ELICI
 enum class InboxApprovalFullAccessOverride { ASK_RULE, PROVIDER_CHECK }
 
 data class InboxApprovalOption(val decision: String, val label: String, val warning: String? = null)
-data class InboxRequestRef(val itemId: String, val machineId: String, val environmentId: String, val threadId: String, val requestId: String)
+data class InboxRequestRef(
+    val itemId: String,
+    val machineId: String,
+    val environmentId: String,
+    val threadId: String,
+    val requestId: String,
+    val fromHost: String? = null,
+)
 data class InboxQuestionOption(val label: String, val value: String? = null, val description: String? = null)
 sealed interface InboxQuestionAnswer {
     data class Single(val value: String) : InboxQuestionAnswer
@@ -114,6 +121,8 @@ data class InboxQueueItem(
     val secretPrivacyNote: String? = null,
     /** Explicit sensitive/secret policy gate; routine approvals never force BiometricPrompt (RN InboxTabScreen.tsx:530). */
     val requiresBiometricApproval: Boolean = false,
+    /** Originating remote host (`from.host`) when Hub-forwarded (`#6417`); null for direct items. */
+    val fromHost: String? = null,
 ) {
     /** True only when an explicit sensitive/secret policy requires biometric verification before approval. */
     fun requiresBiometricPolicy(): Boolean = requiresBiometricApproval || kind == InboxQueueKind.SECRET
@@ -123,7 +132,8 @@ data class InboxQueueItem(
         val environment = environmentId?.takeIf { it.isNotBlank() } ?: return null
         val request = requestId?.takeIf { it.isNotBlank() } ?: return null
         if (id.isBlank() || machineId.isBlank() || threadId.isBlank()) return null
-        return InboxRequestRef(id, machineId, environment, threadId, request)
+        val resolvedFromHost = InboxFleetFanInDedup.forwardedRemoteHost(this)
+        return InboxRequestRef(id, machineId, environment, threadId, request, resolvedFromHost)
     }
 
     /** Grouped-row defaults; explicit empty options remain empty. RN InboxTabScreen.tsx:101-110, 1299. */

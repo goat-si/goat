@@ -150,7 +150,7 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
         let patch = ((root["settings"] as? [String: Any])?["notifications"] as? [String: Any]) ?? (root["notifications"] as? [String: Any]) ?? root
         return try lock.withLock {
             var current = (sectionsByEnv[envID]?[RustSettingsSection.notifications.rawValue] as? [String: Any]) ?? [
-                "turnCompleteMode": "unfocused", "phoneOnlyWhenAway": true, "awayAfterSecs": 60, "heldEscalationSecs": 30, "muteExemptNeedsYou": true,
+                "turnCompleteMode": "unfocused", "phoneOnlyWhenAway": true, "awayAfterSecs": 60, "heldEscalationSecs": 30, "muteExemptNeedsYou": true, "hidePreviews": false,
             ]
             for (k, v) in patch {
                 switch k {
@@ -167,6 +167,10 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
                     if v is NSNull { current.removeValue(forKey: k) }
                     else if let s = v as? String, AgentNotificationScope(rawValue: s) != nil { current[k] = s }
                     else { throw RustSettingsSuiteError.invalidInput(field: k, reason: "invalid") }
+                case "hidePreviews":
+                    if v is NSNull { current[k] = false }
+                    else if let b = v as? Bool { current[k] = b }
+                    else { throw RustSettingsSuiteError.invalidInput(field: k, reason: "bool") }
                 default:
                     if v is NSNull { current.removeValue(forKey: k) } else { current[k] = v }
                 }
@@ -368,7 +372,8 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
             awayAfterSecs: (obj["awayAfterSecs"] as? Int) ?? 60,
             heldEscalationSecs: (obj["heldEscalationSecs"] as? Int) ?? 30,
             muteExemptNeedsYou: (obj["muteExemptNeedsYou"] as? Bool) ?? true,
-            agentScope: (obj["agentScope"] as? String).flatMap(AgentNotificationScope.init(rawValue:))
+            agentScope: (obj["agentScope"] as? String).flatMap(AgentNotificationScope.init(rawValue:)),
+            hidePreviews: (obj["hidePreviews"] as? Bool) ?? false
         )
     }
 
@@ -379,7 +384,7 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
         if let snap = try? snapshotSectionJSON(environmentID: environmentID, section: .notifications),
            let root = try? JSONSerialization.jsonObject(with: Data(snap.payloadJSON.utf8)) as? [String: Any],
            let existing = root["data"] as? [String: Any] {
-            let known: Set<String> = ["agentScope", "quietHours", "turnCompleteMode", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou"]
+            let known: Set<String> = ["agentScope", "quietHours", "turnCompleteMode", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou", "hidePreviews"]
             for (k, v) in existing where !known.contains(k) { payload[k] = v }
         }
         payload["turnCompleteMode"] = settings.turnCompleteMode.rawValue
@@ -387,6 +392,7 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
         payload["awayAfterSecs"] = max(5, min(3600, settings.awayAfterSecs))
         payload["heldEscalationSecs"] = max(0, min(300, settings.heldEscalationSecs))
         payload["muteExemptNeedsYou"] = settings.muteExemptNeedsYou
+        payload["hidePreviews"] = settings.hidePreviews
         if let agentScope = settings.agentScope { payload["agentScope"] = agentScope.rawValue }
         if let quiet = settings.quietHours {
             var q: [String: Any] = ["enabled": quiet.enabled, "start": quiet.start.trimmingCharacters(in: .whitespacesAndNewlines), "end": quiet.end.trimmingCharacters(in: .whitespacesAndNewlines)]
@@ -401,7 +407,7 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
     public func hydrateConfirmedHostNotificationSettings(environmentID: String, settings: HostNotificationSettings, extraFromHost: [String: Any]? = nil) {
         var patch = buildHostNotificationPayload(environmentID: environmentID, settings: settings)
         if let extraFromHost {
-            let known: Set<String> = ["agentScope", "quietHours", "turnCompleteMode", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou"]
+            let known: Set<String> = ["agentScope", "quietHours", "turnCompleteMode", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou", "hidePreviews"]
             for (k, v) in extraFromHost where !known.contains(k) { patch[k] = v }
         }
         if settings.agentScope == nil { patch["agentScope"] = NSNull() }

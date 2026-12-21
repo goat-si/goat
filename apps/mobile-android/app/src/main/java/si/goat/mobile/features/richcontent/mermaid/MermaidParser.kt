@@ -118,16 +118,15 @@ object MermaidParser {
 
     private fun parseDirection(header: String): MermaidFlowDirection {
         val tokens = header.split(Regex("\\s+")).map { it.uppercase() }
-        if (tokens.size >= 2) {
-            return when (tokens[1]) {
-                "LR" -> MermaidFlowDirection.LEFT_RIGHT
-                "RL" -> MermaidFlowDirection.RIGHT_LEFT
-                "BT" -> MermaidFlowDirection.BOTTOM_TOP
-                "TD", "TB" -> MermaidFlowDirection.TOP_DOWN
-                else -> MermaidFlowDirection.TOP_DOWN
-            }
-        }
-        return MermaidFlowDirection.TOP_DOWN
+        return parseDirectionToken(tokens.getOrNull(1)) ?: MermaidFlowDirection.TOP_DOWN
+    }
+
+    private fun parseDirectionToken(token: String?): MermaidFlowDirection? = when (token) {
+        "LR" -> MermaidFlowDirection.LEFT_RIGHT
+        "RL" -> MermaidFlowDirection.RIGHT_LEFT
+        "BT" -> MermaidFlowDirection.BOTTOM_TOP
+        "TD", "TB" -> MermaidFlowDirection.TOP_DOWN
+        else -> null
     }
 
     private class MutableSequenceBlock(
@@ -416,6 +415,7 @@ object MermaidParser {
         rawSource: String,
         counters: MermaidParseCounters?,
     ): MermaidParseResult {
+        var direction = MermaidFlowDirection.TOP_DOWN
         val nodesById = LinkedHashMap<String, MermaidNode>()
         val edges = mutableListOf<MermaidEdge>()
 
@@ -433,7 +433,15 @@ object MermaidParser {
             return id
         }
 
-        for (line in lines) {
+        for (rawLine in lines) {
+            val line = MermaidFlowchartParser.stripInlineComment(rawLine)
+            if (line.isEmpty()) continue
+            val lower = line.lowercase()
+            if (lower.startsWith("direction ") || lower.startsWith("direction\t")) {
+                val dirToken = line.split(Regex("\\s+")).getOrNull(1)?.uppercase()
+                parseDirectionToken(dirToken)?.let { direction = it }
+                continue
+            }
             if (line.contains('{')) {
                 return MermaidParseResult.Error(R.string.mermaid_error_composite_state)
             }
@@ -445,7 +453,7 @@ object MermaidParser {
                 ?: return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
             val toId = registerState(match.groupValues[2])
                 ?: return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
-            val label = match.groupValues[3].trim().takeIf { it.isNotEmpty() }
+            val label = MermaidTextMeasure.normalizeLabel(match.groupValues[3]).takeIf { it.isNotEmpty() }
             edges.add(
                 MermaidEdge(
                     id = "state-${edges.size}",
@@ -464,6 +472,7 @@ object MermaidParser {
         return MermaidParseResult.Ready(
             ParsedMermaidDiagram(
                 diagramType = MermaidDiagramType.STATE,
+                direction = direction,
                 nodes = nodes,
                 edges = edges,
                 rawSource = rawSource,

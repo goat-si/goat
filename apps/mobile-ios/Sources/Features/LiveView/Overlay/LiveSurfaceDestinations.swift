@@ -128,8 +128,8 @@ public enum LiveSurfaceDestinations {
     public static func register(into registry: GoatDestinationRegistry, navigator: GoatNavigator, clients: LiveSurfaceClients) {
         let requests = requests(for: navigator)
         if let device = clients.device {
-            registry.register(.threadDevicePreview) { route in
-                if case .threadDevicePreview(let ref) = route {
+            registry.register(.threadDevicePreview) { [weak navigator] route in
+                if let navigator, case .threadDevicePreview(let ref) = route {
                     LivePreviewFocusedRoute(take: { requests.take(for: route, in: navigator) }) { focus in
                         LiveDevicePreviewRoute(
                             ref: ref, client: device, focus: focus, onClose: { navigator.dismissPresentation() }
@@ -139,8 +139,8 @@ public enum LiveSurfaceDestinations {
             }
         }
         if let browser = clients.browser {
-            registry.register(.threadBrowserPreview) { route in
-                if case .threadBrowserPreview(let ref) = route {
+            registry.register(.threadBrowserPreview) { [weak navigator] route in
+                if let navigator, case .threadBrowserPreview(let ref) = route {
                     LivePreviewFocusedRoute(take: { requests.take(for: route, in: navigator) }) { focus in
                         LiveBrowserPreviewRoute(
                             ref: ref, service: browser, focus: focus, onClose: { navigator.dismissPresentation() }

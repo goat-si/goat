@@ -104,6 +104,7 @@ public struct StreamingMessageTailView: View {
 ///   leading footer below when not streaming.
 public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatActiveThreadRef) private var activeThreadRef
     public let message: ThreadMessageItem
@@ -118,7 +119,13 @@ public struct ThreadMessageCardView: View, Equatable {
     public let onAnswerAsk: (String, String) -> Void
     /// Retries a queued message by its outbox id (RN offers Retry under a failed upload); nil hides Retry.
     public let onRetryQueued: ((String) -> Void)?
+    /// Lifted expansion state for folded automation / internal delivery rows (survives `LazyVStack` recycling).
+    public let isFoldedRowExpanded: Bool
+    public let onToggleFoldedRow: (() -> Void)?
+    /// Optional scheduled task title override; nil falls back to `RustSettingsSuiteStore` cache and 1st prompt line.
+    public let scheduledTaskTitle: String?
     private let hasRetryQueued: Bool
+    private let hasToggleFoldedRow: Bool
 
     public nonisolated static func == (lhs: ThreadMessageCardView, rhs: ThreadMessageCardView) -> Bool {
         guard lhs.message.askRequest == nil && rhs.message.askRequest == nil else {
@@ -130,6 +137,9 @@ public struct ThreadMessageCardView: View, Equatable {
             && lhs.showsAssistantMeta == rhs.showsAssistantMeta
             && lhs.canReadResponse == rhs.canReadResponse
             && lhs.hasRetryQueued == rhs.hasRetryQueued
+            && lhs.isFoldedRowExpanded == rhs.isFoldedRowExpanded
+            && lhs.hasToggleFoldedRow == rhs.hasToggleFoldedRow
+            && lhs.scheduledTaskTitle == rhs.scheduledTaskTitle
     }
 
     public init(
@@ -141,7 +151,10 @@ public struct ThreadMessageCardView: View, Equatable {
         canReadResponse: Bool = false,
         onResolveApproval: @escaping (String, InboxDecisionAction) -> Void,
         onAnswerAsk: @escaping (String, String) -> Void,
-        onRetryQueued: ((String) -> Void)? = nil
+        onRetryQueued: ((String) -> Void)? = nil,
+        isFoldedRowExpanded: Bool = false,
+        onToggleFoldedRow: (() -> Void)? = nil,
+        scheduledTaskTitle: String? = nil
     ) {
         self.message = message
         self.streamingTail = streamingTail
@@ -152,41 +165,87 @@ public struct ThreadMessageCardView: View, Equatable {
         self.onResolveApproval = onResolveApproval
         self.onAnswerAsk = onAnswerAsk
         self.onRetryQueued = onRetryQueued
+        self.isFoldedRowExpanded = isFoldedRowExpanded
+        self.onToggleFoldedRow = onToggleFoldedRow
+        self.scheduledTaskTitle = scheduledTaskTitle
         self.hasRetryQueued = (onRetryQueued != nil)
+        self.hasToggleFoldedRow = (onToggleFoldedRow != nil)
+    }
+
+    private var foldedRowExpandedBinding: Binding<Bool>? {
+        guard let onToggleFoldedRow else { return nil }
+        return Binding(
+            get: { isFoldedRowExpanded },
+            set: { _ in onToggleFoldedRow() }
+        )
+    }
+
+    private var resolvedScheduledTaskTitle: String? {
+        if let scheduledTaskTitle, !scheduledTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return scheduledTaskTitle
+        }
+        let taskID = message.scheduledTaskId ?? ThreadAutomationMessageClassifier.legacyScheduledTaskId(from: message.id)
+        return ThreadAutomationMessageClassifier.cachedScheduledTaskTitle(
+            taskID: taskID,
+            environmentID: activeThreadRef?.environmentId
+        )
     }
 
     public var body: some View {
         // RN `renderMessageEntry.tsx:178-280`: `<remote_reports>` and internal/cross-thread/bot
         // delivery notices render as neutral collapsible recessed cards, NEVER raw tags or bare text.
-        if (message.role == .system || message.role == .user),
-           let remoteReports = ThreadRemoteReportsParser.parse(message.body) {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        switch ThreadMessageClassificationCache.shared.classify(
+            message: message,
+            locale: effectiveLocale,
+            taskTitle: resolvedScheduledTaskTitle
+        ) {
+        case .remoteReports(let remoteReports):
             ThreadRemoteReportsCardView(parsed: remoteReports)
-        } else if message.role == .system,
-                  let delivery = ThreadInternalDeliveryClassifier.classify(message: message) {
+        case .prWatch(let prWatch):
+            ThreadPrWatchEventRowView(
+                wake: prWatch,
+                timestampLabel: ThreadMessageTimestamp.label(for: message)
+            )
+        case .boardWake(let boardWake):
+            ThreadBoardWakeEventRowView(
+                wake: boardWake,
+                timestampLabel: ThreadMessageTimestamp.label(for: message)
+            )
+        case .automation(let automation):
+            ThreadAutomationMessageRowView(
+                presentation: automation,
+                timestampLabel: ThreadMessageTimestamp.label(for: message),
+                attachments: message.attachments,
+                inlineAttachmentIDs: message.inlineAttachmentIDs,
+                expanded: foldedRowExpandedBinding
+            )
+        case .internalDelivery(let delivery):
             ThreadInternalDeliveryCardView(
                 presentation: delivery,
                 timestampLabel: ThreadMessageTimestamp.label(for: message),
                 attachments: message.attachments,
                 inlineAttachmentIDs: message.inlineAttachmentIDs,
-                threadRef: activeThreadRef
+                threadRef: activeThreadRef,
+                expanded: foldedRowExpandedBinding
             )
-        } else {
+        case .standard(let sanitizedBody):
             switch ThreadMessageSurfaceTier.tier(for: message.role) {
             case .l2UserBubble:
-                userBubbleBody
+                userBubbleBody(displayBody: sanitizedBody)
             case .l1FlatCanvas:
-                flatCanvasBody
+                flatCanvasBody(sanitizedBody: sanitizedBody)
             }
         }
     }
 
-    private var userBubbleBody: some View {
+    private func userBubbleBody(displayBody: String) -> some View {
         VStack(alignment: .trailing, spacing: 2) {
             UserBubbleShrinkWrapLayout(
                 maxWidthFraction: ThreadRNFeedStyle.userBubbleMaxWidthFraction,
                 fallbackMaxWidth: ThreadRNFeedStyle.userBubbleFallbackMaxWidth
             ) {
-                messageBodyContent(isMutedProse: false, insideBorderedSurface: true)
+                messageBodyContent(displayBody: displayBody, isMutedProse: false, insideBorderedSurface: true)
                     .threadMessageAttachments(
                         message.attachments,
                         threadRef: activeThreadRef,
@@ -215,12 +274,10 @@ public struct ThreadMessageCardView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
-    private var flatCanvasBody: some View {
-        let copyableBody = (message.role == .assistant || message.role == .system)
-            ? ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(message.body)
-            : message.body
-        return VStack(alignment: .leading, spacing: 10) {
+    private func flatCanvasBody(sanitizedBody: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             messageBodyContent(
+                displayBody: sanitizedBody,
                 isMutedProse: message.role == .system,
                 insideBorderedSurface: false
             )
@@ -235,9 +292,9 @@ public struct ThreadMessageCardView: View, Equatable {
             if !message.isStreaming, showsAssistantMeta {
                 ThreadMessageFooterView(
                     alignment: .leading,
-                    copyText: copyableBody,
+                    copyText: sanitizedBody,
                     timestampLabel: ThreadMessageTimestamp.label(for: message),
-                    readText: canReadResponse ? copyableBody : nil
+                    readText: canReadResponse ? sanitizedBody : nil
                 )
             }
         }
@@ -255,10 +312,7 @@ public struct ThreadMessageCardView: View, Equatable {
     }
 
     @ViewBuilder
-    private func messageBodyContent(isMutedProse: Bool, insideBorderedSurface: Bool) -> some View {
-        let displayBody = (message.role == .assistant || message.role == .system)
-            ? ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(message.body)
-            : message.body
+    private func messageBodyContent(displayBody: String, isMutedProse: Bool, insideBorderedSurface: Bool) -> some View {
         Group {
             if let streamingTail {
                 StreamingMessageTailView(

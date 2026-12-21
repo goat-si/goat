@@ -1,17 +1,16 @@
-//! Canonical Host WS wire method normalizer (`M1-INT`).
+//! Canonical Host WS wire method normalizer (`M1-INT`, updated `R-19A`).
 //!
-//! Translates logical M1-H2 domain RPC method names (`notes.*`, `memory.*`, `git.*`, `live_view.*`)
-//! onto the exact snake_case `ClientFrame` `type` tags defined by `goat2-contracts` so every
-//! outbound RPC sent through `NativeClientHandle::send_rpc_request` matches the host wire schema
-//! 1:1 while preserving 100% backward compatibility with individual domain store unit tests.
+//! Translates logical M1-H2 domain RPC method names (`memory.*`, `git.*`, `live_view.*`) onto the
+//! exact snake_case `ClientFrame` `type` tags defined by `goat2-contracts` so every outbound RPC
+//! sent through `NativeClientHandle::send_rpc_request` matches the host wire schema 1:1 while
+//! preserving 100% backward compatibility with individual domain store unit tests. Canonical
+//! `notes.*` RPC methods pass through unchanged (no legacy `*_bot_notes` remapping).
 
 /// Map a logical domain RPC method name onto the authoritative `goat2-contracts::ClientFrame`
-/// snake_case wire `type` tag. Already-canonical or unknown methods pass through unchanged.
+/// snake_case wire `type` tag. Canonical `notes.*`, already-canonical, or unknown methods pass
+/// through unchanged.
 pub fn canonical_host_ws_method(method: &str) -> &str {
     match method {
-        // Notes (`ClientFrame::{ListBotNotes, WriteBotNotes}`)
-        "notes.list" => "list_bot_notes",
-        "notes.create" | "notes.update" | "notes.write" => "write_bot_notes",
         // Memory (`ClientFrame::Memory*`)
         "memory.list" => "memory_list_files",
         "memory.read" => "memory_read_file",

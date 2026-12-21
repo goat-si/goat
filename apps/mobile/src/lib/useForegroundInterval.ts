@@ -2,6 +2,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useEffect } from "react";
 
 import { useAppForeground } from "./appState";
+import { usePaneVisible } from "./paneVisibility";
 
 export interface ForegroundIntervalOptions {
   /** Also call back at once each time the interval starts: on enable, focus and return to the app. */
@@ -35,7 +36,7 @@ export function useForegroundInterval(
   }, [active, callback, intervalMs, runOnStart]);
 }
 
-/** useForegroundInterval that also stops while its navigation screen is not focused. */
+/** useForegroundInterval that also stops while its navigation screen is not focused or its pane is hidden. */
 export function useFocusedForegroundInterval(
   callback: () => void,
   intervalMs: number,
@@ -43,7 +44,8 @@ export function useFocusedForegroundInterval(
   options?: ForegroundIntervalOptions,
 ) {
   const foreground = useAppForeground();
-  const active = enabled && foreground;
+  const paneVisible = usePaneVisible();
+  const active = enabled && foreground && paneVisible;
   const runOnStart = options?.runOnStart === true;
   useFocusEffect(
     useCallback(() => {

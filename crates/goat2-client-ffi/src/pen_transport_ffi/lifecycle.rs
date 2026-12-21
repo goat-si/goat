@@ -604,6 +604,7 @@ pub(super) async fn run_active_ws_session<S>(
                             &term,
                             &slot_r.socket_id,
                             slot_r.is_speech,
+                            slot_r.is_device_stream,
                             &bin,
                             proc_ref,
                         )

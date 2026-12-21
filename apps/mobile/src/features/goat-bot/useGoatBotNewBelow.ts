@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /** What the "new messages" pill counts: the bot's messages and the pages it made (html.render). */
 export function goatBotNewBelowIds(rows: ReadonlyArray<{ readonly kind: string; readonly id: string }>): string[] {
@@ -74,11 +74,17 @@ export function useGoatBotNewBelow(
   const base = state.scope === scope ? state : initialGoatBotNewBelow(scope, ids);
   const current = goatBotNewBelowReducer(base, { type: "messages", ids });
   if (current !== state) setState(current);
+  const atEndRef = useRef(current.atEnd);
+  // oxlint-disable-next-line goat/react-effect-budget -- mirrors latest atEnd (including scope resets) so 30-60Hz scroll ticks skip redundant setState calls
+  useEffect(() => {
+    atEndRef.current = current.atEnd;
+  }, [current.atEnd]);
   /** The list scrolled: whether it shows its end now. */
-  const onScroll = useCallback(
-    (atEnd: boolean) => setState((prev) => goatBotNewBelowReducer(prev, { type: "scroll", atEnd })),
-    [],
-  );
+  const onScroll = useCallback((atEnd: boolean) => {
+    if (atEndRef.current === atEnd) return;
+    atEndRef.current = atEnd;
+    setState((prev) => goatBotNewBelowReducer(prev, { type: "scroll", atEnd }));
+  }, []);
   const caughtUp = useCallback(
     () => setState((prev) => goatBotNewBelowReducer(prev, { type: "caught-up" })),
     [],

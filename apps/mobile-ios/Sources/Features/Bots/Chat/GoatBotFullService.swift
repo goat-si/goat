@@ -13,6 +13,9 @@ public protocol GoatBotFullServicing: Sendable {
     func resetSession(botID: String, chatID: String) async throws
     func resetBotMemory(botID: String) async throws
     func respondToApproval(botID: String, chatID: String, requestID: String, decision: GoatBotApprovalDecision) async throws
+    func answerQuestion(botID: String, chatID: String, requestID: String, answers: [String: ThreadUserInputAnswer]) async throws
+    func dismissQuestion(botID: String, chatID: String, requestID: String) async throws
+    func markChatRead(botID: String, chatID: String, visitedAt: Date?) async throws
     func openChat(botID: String) async throws -> GoatBotChat
     func closeChat(botID: String, chatID: String) async throws
     func dismissBriefing(botID: String, briefingID: String) async throws
@@ -28,6 +31,10 @@ public protocol GoatBotFullServicing: Sendable {
     func deleteRoutine(botID: String, routineID: String) async throws
     /// Updates the bot's (or chat tab's) active model / effort / runtime selection via `update_bot` or `change_thread`.
     func updateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState
+    func listProposals(botID: String) async throws -> [GoatBotProposal]
+    func resolveProposal(botID: String, proposalID: String, accept: Bool) async throws -> GoatBotProposalResolution
+    func listBotFiles(botID: String) async throws -> GoatBotFilesListing
+    func readBotFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview
     func isRosterSyncing(machineID: String?) async -> Bool
 }
 
@@ -35,6 +42,23 @@ public extension GoatBotFullServicing {
     func isRosterSyncing(machineID: String?) async -> Bool { false }
     func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
+    }
+    func answerQuestion(botID: String, chatID: String, requestID: String, answers: [String: ThreadUserInputAnswer]) async throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "answerQuestion")
+    }
+    func dismissQuestion(botID: String, chatID: String, requestID: String) async throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "dismissQuestion")
+    }
+    func markChatRead(botID: String, chatID: String, visitedAt: Date?) async throws {}
+    func listProposals(botID: String) async throws -> [GoatBotProposal] { [] }
+    func resolveProposal(botID: String, proposalID: String, accept: Bool) async throws -> GoatBotProposalResolution {
+        throw GoatCoreError.coreBindingNotAttached(operation: "resolveProposal")
+    }
+    func listBotFiles(botID: String) async throws -> GoatBotFilesListing {
+        GoatBotFilesListing(files: [], truncated: false, supported: false)
+    }
+    func readBotFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview {
+        throw GoatCoreError.coreBindingNotAttached(operation: "readBotFilePreview")
     }
 }
 
@@ -52,6 +76,7 @@ public extension GoatBotFullServicing {
 /// opens that member.
 public actor PreviewGoatBotFullService: GoatBotFullServicing {
     private var chats: [String: GoatBotChatSnapshot] = [:]
+    private var lastVisitedByChat: [String: Date] = [:]
     private var homes: [String: GoatBotHomeSnapshot] = [:]
     private var continuations: [String: (id: Int, continuation: AsyncThrowingStream<GoatBotStreamEvent, any Error>.Continuation)] = [:]
     private var nextStreamID = 0
@@ -199,11 +224,66 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
             chatID: chatID,
             rows: current.rows,
             approvals: remaining,
+            questions: current.questions,
             liveStatus: current.liveStatus,
             turnRunning: current.turnRunning,
-            briefing: current.briefing
+            briefing: current.briefing,
+            lastVisitedAt: lastVisitedByChat[Self.key(botID, chatID)] ?? current.lastVisitedAt,
+            hasUnreadAtOpen: current.hasUnreadAtOpen
         )
         emit(botID, chatID, .approvals(remaining))
+    }
+
+    public func answerQuestion(
+        botID: String,
+        chatID: String,
+        requestID: String,
+        answers: [String: ThreadUserInputAnswer]
+    ) async throws {
+        let current = snapshot(botID, chatID)
+        guard current.questions.contains(where: { $0.requestID == requestID }) else {
+            throw GoatBotServiceError.requestNoLongerOpen
+        }
+        let remaining = current.questions.filter { $0.requestID != requestID }
+        chats[Self.key(botID, chatID)] = GoatBotChatSnapshot(
+            botID: botID,
+            chatID: chatID,
+            rows: current.rows,
+            approvals: current.approvals,
+            questions: remaining,
+            liveStatus: current.liveStatus,
+            turnRunning: current.turnRunning,
+            briefing: current.briefing,
+            lastVisitedAt: lastVisitedByChat[Self.key(botID, chatID)] ?? current.lastVisitedAt,
+            hasUnreadAtOpen: current.hasUnreadAtOpen
+        )
+        emit(botID, chatID, .questions(remaining))
+    }
+
+    public func dismissQuestion(botID: String, chatID: String, requestID: String) async throws {
+        let current = snapshot(botID, chatID)
+        guard current.questions.contains(where: { $0.requestID == requestID }) else {
+            throw GoatBotServiceError.requestNoLongerOpen
+        }
+        let remaining = current.questions.filter { $0.requestID != requestID }
+        chats[Self.key(botID, chatID)] = GoatBotChatSnapshot(
+            botID: botID,
+            chatID: chatID,
+            rows: current.rows,
+            approvals: current.approvals,
+            questions: remaining,
+            liveStatus: current.liveStatus,
+            turnRunning: current.turnRunning,
+            briefing: current.briefing,
+            lastVisitedAt: lastVisitedByChat[Self.key(botID, chatID)] ?? current.lastVisitedAt,
+            hasUnreadAtOpen: current.hasUnreadAtOpen
+        )
+        emit(botID, chatID, .questions(remaining))
+    }
+
+    public func markChatRead(botID: String, chatID: String, visitedAt: Date?) async throws {
+        let key = Self.key(botID, chatID)
+        lastVisitedByChat[key] = visitedAt ?? Date()
     }
 
     public func openChat(botID: String) async throws -> GoatBotChat {
@@ -279,6 +359,45 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
             availableModels: models,
             canChange: true
         )
+    }
+
+    public func listProposals(botID: String) async throws -> [GoatBotProposal] { [] }
+
+    public func resolveProposal(
+        botID: String,
+        proposalID: String,
+        accept: Bool
+    ) async throws -> GoatBotProposalResolution {
+        GoatBotProposalResolution(
+            proposalID: proposalID,
+            status: accept ? .accepted : .dismissed,
+            createdBotID: accept ? "bot_proposal_\(proposalID)" : nil
+        )
+    }
+
+    public func listBotFiles(botID: String) async throws -> GoatBotFilesListing {
+        let now = GoatBotFullFixtures.referenceDate
+        return GoatBotFilesListing(
+            files: [
+                GoatBotArtifactFile(
+                    relativePath: "reports/release-checklist.md",
+                    sizeBytes: 3_482,
+                    modifiedAt: now.addingTimeInterval(-900),
+                    mimeType: "text/markdown",
+                    artifactID: GoatBotFullFixtures.artifact.artifactID,
+                    artifactKind: "markdown",
+                    latestVersion: 2
+                ),
+            ],
+            truncated: false,
+            supported: true,
+            machineLabel: home(botID).machineLabel
+        )
+    }
+
+    public func readBotFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview {
+        let sizeDetail = file.sizeLabel.map { " (\($0))" } ?? ""
+        return .text("# \(file.fileName)\nPreview from demo workspace\(sizeDetail).", truncated: false)
     }
 
     private func store(_ current: GoatBotHomeSnapshot, routines: [GoatBotRoutine]) {

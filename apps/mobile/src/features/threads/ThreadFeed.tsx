@@ -431,7 +431,11 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
     ? presentedFeed.findIndex((entry) => entry.type === "message" && entry.id === jumpToMessageId)
     : null;
   const followsEnd = endFollowEnabled && !jumpReady;
+  const landedListKeyRef = useRef<string | null>(landedListKey);
+  // oxlint-disable-next-line goat/react-effect-budget -- mirrors landedListKey into a ref so scroll skips duplicate getState/setState
+  useEffect(() => { landedListKeyRef.current = landedListKey; }, [landedListKey]);
   const reportLanding = (loaded: boolean) => {
+    if (landedListKeyRef.current === listMountKey) return;
     const state = listRef.current?.getState();
     if (
       state &&
@@ -443,6 +447,7 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
         jumping: !!jumpToMessageId,
       })
     ) {
+      landedListKeyRef.current = listMountKey;
       setLandedListKey(listMountKey);
       clearLandingFallback();
     }
@@ -905,7 +910,7 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
             onScrollEndDrag={handleScrollEndDrag}
             onMomentumScrollBegin={handleMomentumScrollBegin}
             onMomentumScrollEnd={handleMomentumScrollEnd}
-            scrollEventThrottle={16}
+            scrollEventThrottle={32}
             ListHeaderComponent={
               <View style={settling ? { opacity: 0 } : undefined}>
                 {usesNativeAutomaticInsets ? null : <View style={{ height: topContentInset }} />}

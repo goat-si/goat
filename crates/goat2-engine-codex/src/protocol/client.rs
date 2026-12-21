@@ -548,8 +548,8 @@ impl ThreadOptions {
         let mut config = Map::new();
         let mut injected_external = false;
         for server in &self.external_mcp {
-            // Defense in depth: reject empty, dotted (e.g. "goat.url"), or built-in "goat" keys.
-            if server.provider_name.is_empty()
+            // Defense in depth: reject blank, dotted (e.g. "goat.url"), or built-in "goat" keys.
+            if server.provider_name.trim().is_empty()
                 || server.provider_name.contains('.')
                 || server.provider_name.eq_ignore_ascii_case(GOAT_MCP_SERVER)
                 || server
@@ -560,7 +560,7 @@ impl ThreadOptions {
             }
             let entry = match &server.transport {
                 goat2_engine_api::ExternalMcpTransport::Stdio { command, args, env } => {
-                    let mut env_map = env.clone();
+                    let mut env_map = crate::protocol::mcp_headers::sanitize_stdio_env(env);
                     if let Some(thread_id) = &self.thread_id {
                         env_map.insert("GOAT_THREAD_ID".to_string(), thread_id.clone());
                         env_map.insert("T3CODE_THREAD_ID".to_string(), thread_id.clone());
@@ -572,9 +572,12 @@ impl ThreadOptions {
                     })
                 }
                 goat2_engine_api::ExternalMcpTransport::Http { url, headers } => {
+                    let sanitized = crate::protocol::mcp_headers::sanitize_http_mcp_headers(
+                        headers, None, None,
+                    );
                     serde_json::json!({
                         "url": url,
-                        "http_headers": headers,
+                        "http_headers": sanitized.http_headers,
                     })
                 }
             };

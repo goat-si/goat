@@ -6,7 +6,7 @@ import {
 } from "../../../native/useEnrichedLinkVariants";
 import { GOAT_CONTEXT_LINK_PROTOCOL } from "@goat2/contracts/legacyT3Names";
 import * as Haptics from "expo-haptics";
-import type { OrchestrationMessageContext, EnvironmentId } from "@goat2/contracts";
+import type { OrchestrationMessageContext, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { encodeComposerContextFragment } from "@goat2/shared/composerContextClipboard";
 import {
   parseComposerContextHref,
@@ -26,13 +26,13 @@ import {
 import { parseReviewCommentMessageSegments } from "../../review/reviewCommentSelection";
 import { ReviewCommentCard, type ReviewCommentColors } from "../../review/ReviewCommentCard";
 import { useLiveThreadLinkLabels, useContextChipIcons } from "../../../state/entities";
-import { useThreadSelection } from "../../../state/use-thread-selection";
 import { composerDocumentAttachmentRecord } from "../../../lib/composerContext";
 import { useOpenLinkedThread } from "../useOpenLinkedThread";
 
 type UserMessageContentProps = {
   readonly text: string;
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | null;
   readonly context?: OrchestrationMessageContext;
   readonly markdownStyles: MarkdownStyleSet;
   readonly reviewCommentColors: ReviewCommentColors;
@@ -45,7 +45,6 @@ export function UserMessageContent(props: UserMessageContentProps) {
   const [selected, setSelected] = useState<{ contextId: string; label: string } | null>(null);
   const navigation = useNavigation();
   const openLinkedThread = useOpenLinkedThread();
-  const { selectedThread } = useThreadSelection();
   const liveText = useLiveThreadLinkLabels(props.text, props.environmentId);
   const threadIcons = useContextChipIcons(props.environmentId, liveText, props.context?.records);
   const text = replaceComposerContextReferences(liveText, (ref) => {
@@ -73,7 +72,7 @@ export function UserMessageContent(props: UserMessageContentProps) {
     if (document) {
       navigation.navigate("ThreadAttachment", {
         environmentId: String(props.environmentId),
-        ...(selectedThread ? { threadId: String(selectedThread.id) } : {}),
+        ...(props.threadId ? { threadId: String(props.threadId) } : {}),
         attachmentId: document.attachmentId,
         name: document.name,
         mimeType: document.mimeType,

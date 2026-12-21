@@ -6,11 +6,15 @@
 
 mod convert;
 mod convert_events;
+mod convert_failover;
 mod handle;
 mod types;
+mod types_failover;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_failover;
 
 pub use goat2_client_core::supervisor::{MAX_ACTIVE_MOBILE_SOCKETS, SupervisorError};
 pub use handle::{SupervisorChangeListener, SupervisorHandle};
@@ -24,4 +28,9 @@ pub use types::{
     FfiSupervisorPeerReachability, FfiSupervisorRouteCandidate, FfiSupervisorRouteKind,
     FfiSupervisorRoutePreference, FfiSupervisorSocketEventDisposition, FfiSupervisorSocketRole,
     FfiSupervisorStats, FfiSupervisorSurface,
+};
+pub use types_failover::{
+    FfiFoldedMachineInterest, FfiFoldedMachineInterestPlan, FfiHubCandidate, FfiHubFailoverConfig,
+    FfiHubFailoverReason, FfiHubFailoverState, FfiHubHealth, FfiMachineInterestInput,
+    FfiMachineInterestLevel, FfiMobileInterestTab, FfiSocketTarget, FfiSocketTargetReason,
 };

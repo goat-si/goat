@@ -40,17 +40,28 @@ pub use direct_hints::{PenDirectHintCache, PenHintStoreError, pen_direct_hint_ca
 
 mod callback_dispatch;
 mod codec;
+pub(crate) mod device_stream_binary;
+mod device_stream_codec;
 mod lifecycle;
 mod manager;
 mod terminal_binary;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_device_stream_binary;
+#[cfg(test)]
 mod tests_dispatch;
 #[cfg(test)]
 mod tests_terminal_binary;
 
-pub use codec::{Z1Processor, is_speech_route};
+pub use codec::{Z1Processor, is_device_stream_route, is_live_voice_v2_route, is_speech_route};
+pub use device_stream_binary::{
+    FfiDeviceStreamBinaryFrame, FfiDeviceStreamButton, FfiDeviceStreamImageFormat,
+    FfiDeviceStreamInput, FfiDeviceStreamTouchPhase, pen_decode_device_stream_frame,
+    pen_encode_device_stream_frame, pen_encode_device_stream_input_json,
+    pen_is_device_stream_binary_frame, pen_is_device_stream_route, pen_is_live_voice_v2_route,
+    pen_normalize_device_stream_ws_path, pen_validate_live_voice_pcm16,
+};
 use manager::{ManagerInner, guard_ffi};
 
 pub const DEFAULT_MAX_ACTIVE_SOCKETS: u32 = 64;
@@ -694,6 +705,42 @@ impl PenTransportManager {
             machine_node_id,
             machine_name,
         )
+    }
+
+    /// Encodes and queues one simulator/emulator input JSON frame on an active `/ws/device-stream` socket.
+    pub fn send_device_stream_input(
+        &self,
+        socket_id: String,
+        input: FfiDeviceStreamInput,
+    ) -> Result<(), PenTransportError> {
+        self.send_device_stream_input_inner(socket_id, input)
+    }
+
+    /// Queues one tagged binary input frame (`0x03`/`0x04`/`0x06`/`0x07`) on an active `/ws/device-stream` socket.
+    pub fn send_device_stream_binary(
+        &self,
+        socket_id: String,
+        data: Vec<u8>,
+    ) -> Result<(), PenTransportError> {
+        self.send_device_stream_binary_inner(socket_id, data)
+    }
+
+    /// Validates and chunks PCM16 audio uplink (`<= 64 KiB`) into `<= 16 KiB` binary frames on `/ws/speech/*`.
+    pub fn send_live_voice_pcm16(
+        &self,
+        socket_id: String,
+        pcm16: Vec<u8>,
+    ) -> Result<u32, PenTransportError> {
+        self.send_live_voice_pcm16_inner(socket_id, pcm16)
+    }
+
+    /// Validates and queues a JSON control/barge-in frame (`<= 32 KiB`) on `/ws/speech/*`.
+    pub fn send_live_voice_control(
+        &self,
+        socket_id: String,
+        control_json: String,
+    ) -> Result<(), PenTransportError> {
+        self.send_live_voice_control_inner(socket_id, control_json)
     }
 
     /// Encodes `text` as a SchemaBinary S0 Control frame (GSB1) after SchemaBinary was granted

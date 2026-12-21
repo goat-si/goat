@@ -157,6 +157,7 @@ export function renderMessageEntry(
     return (
       <ThreadAutomationMessageRow
         environmentId={props.environmentId}
+        threadId={props.threadId}
         text={presentation.text}
         context={message.context}
         scheduledTaskId={presentation.scheduledTaskId}
@@ -216,6 +217,7 @@ export function renderMessageEntry(
                 <UserMessageContent
                   text={markdown}
                   environmentId={props.environmentId}
+                  threadId={props.threadId}
                   markdownStyles={markdownStyles.assistant}
                   reviewCommentColors={props.reviewCommentColors}
                   skills={props.skills}
@@ -279,6 +281,7 @@ export function renderMessageEntry(
             <UserMessageContent
               text={bodyText}
               environmentId={props.environmentId}
+              threadId={props.threadId}
               context={message.context}
               markdownStyles={markdownStyles.assistant}
               reviewCommentColors={props.reviewCommentColors}
@@ -512,6 +515,7 @@ export function renderMessageEntry(
                     <UserMessageContent
                       text={renderedText}
                       environmentId={props.environmentId}
+                      threadId={props.threadId}
                       context={message.context}
                       markdownStyles={styles}
                       reviewCommentColors={props.reviewCommentColors}

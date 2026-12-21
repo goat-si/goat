@@ -11,6 +11,7 @@ public struct NewTaskProjectScreen: View {
     private let onAddProject: (() -> Void)?
     /// The draft this picker was pushed from; nil when the shell opened it (then a pick opens a new draft).
     private let retargetDraftId: String??
+    private let scrollable: Bool
 
     @State private var searchText = ""
     @State private var isShowingFolderPrompt = false
@@ -29,12 +30,33 @@ public struct NewTaskProjectScreen: View {
         onAddProject: (() -> Void)? = nil,
         retargetDraftId: String?? = .none
     ) {
+        self.init(
+            flow: flow,
+            defaultMachine: defaultMachine,
+            onBack: onBack,
+            onOpenDraft: onOpenDraft,
+            onAddProject: onAddProject,
+            retargetDraftId: retargetDraftId,
+            scrollable: true
+        )
+    }
+
+    init(
+        flow: NewTaskFlowStore,
+        defaultMachine: Bool = false,
+        onBack: @escaping () -> Void,
+        onOpenDraft: @escaping (GoatRoute) -> Void,
+        onAddProject: (() -> Void)? = nil,
+        retargetDraftId: String?? = .none,
+        scrollable: Bool
+    ) {
         self.retargetDraftId = retargetDraftId
         self.flow = flow
         self.defaultMachine = defaultMachine
         self.onBack = onBack
         self.onOpenDraft = onOpenDraft
         self.onAddProject = onAddProject
+        self.scrollable = scrollable
     }
 
     private var pickerState: NewTaskProjectPickerState {
@@ -74,33 +96,29 @@ public struct NewTaskProjectScreen: View {
 
     public var body: some View {
         let state = pickerState
-        ScrollView {
-            VStack(spacing: GoatTokens.Layout.sectionSpacing) {
-                if state.showsSearchField {
-                    searchField
+        Group {
+            if scrollable {
+                ScrollView {
+                    contentStack(state: state)
                 }
-
-                if let startTarget = state.startTarget {
-                    startLocationsCard(machine: startTarget)
+                .scrollIndicators(.hidden)
+                #if os(iOS)
+                .scrollDismissesKeyboard(.interactively)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+            } else {
+                VStack(spacing: GoatTokens.Layout.sectionSpacing) {
+                    if let startTarget = state.startTarget {
+                        startLocationsCard(machine: startTarget)
+                    }
+                    if !state.visibleRows.isEmpty {
+                        projectsCard(rows: state.visibleRows)
+                    }
                 }
-
-                if state.allRows.isEmpty, let emptyState = state.emptyState {
-                    emptyCard(emptyState, showsAddProject: state.showsAddProject)
-                } else if state.visibleRows.isEmpty, let emptyState = state.emptyState {
-                    noSearchMatchView(emptyState)
-                } else if !state.visibleRows.isEmpty {
-                    projectsCard(rows: state.visibleRows)
-                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
         }
-        .scrollIndicators(.hidden)
-        #if os(iOS)
-        .scrollDismissesKeyboard(.interactively)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle("Choose project")
         .toolbar {
@@ -156,6 +174,32 @@ public struct NewTaskProjectScreen: View {
                 Text(message)
             }
         }
+    }
+
+    // MARK: - Content Stack
+
+    @ViewBuilder
+    private func contentStack(state: NewTaskProjectPickerState) -> some View {
+        VStack(spacing: GoatTokens.Layout.sectionSpacing) {
+            if state.showsSearchField {
+                searchField
+            }
+
+            if let startTarget = state.startTarget {
+                startLocationsCard(machine: startTarget)
+            }
+
+            if state.allRows.isEmpty, let emptyState = state.emptyState {
+                emptyCard(emptyState, showsAddProject: state.showsAddProject)
+            } else if state.visibleRows.isEmpty, let emptyState = state.emptyState {
+                noSearchMatchView(emptyState)
+            } else if !state.visibleRows.isEmpty {
+                projectsCard(rows: state.visibleRows)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 24)
     }
 
     // MARK: - Search Field

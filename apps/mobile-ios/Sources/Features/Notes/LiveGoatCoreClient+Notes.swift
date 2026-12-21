@@ -1,15 +1,38 @@
 import Foundation
 
-// MARK: - LiveGoatCoreClient Notes Relay
+// MARK: - LiveGoatCoreClient Notes Hub Relay
 
 extension LiveGoatCoreClient {
     private static let notesRootCwd = "~/.goat/notes"
     private static let maxNoteSubfolders = 32
 
-    /// The Rust host does not yet expose a standalone notes write `ClientFrame` (`workspace_write_file`
-    /// resolves `threadId` to a thread's git worktree, never `~/.goat/notes`). Keep live hosts strictly
-    /// read-only until a dedicated notes-write frame ships.
-    public var canEditNotes: Bool { false }
+    /// Canonical unmangled `snake_case` standalone Notes hub RPC method names (`P0-1`).
+    /// Never uses dot-case `"notes.list"` / `"notes.write"` / `"notes.update"`, which
+    /// `crates/goat2-client-core/src/pipeline/wire_map.rs` aliases onto Bot Notes (`list_bot_notes` / `write_bot_notes`).
+    enum NotesHubRPCMethod {
+        static let list = "notes_list"
+        static let read = "notes_read"
+        static let write = "notes_write"
+        static let update = "notes_update"
+        static let delete = "notes_delete"
+        static let workTargets = "notes_work_targets"
+        static let workTargetProjects = "notes_work_target_projects"
+        static let startWork = "notes_start_work"
+    }
+
+    /// True once a connected hub has confirmed live standalone Notes hub RPC writability.
+    public var canEditNotes: Bool {
+        NotesHubCapabilityRegistry.anyWritable(client: self)
+    }
+
+    /// Strict per-environment writability check (`P0-2`): Hub A confirming writable Notes
+    /// never leaks edit/delete controls onto a read-only or legacy Hub B.
+    public func canEditNotes(environmentID: String) -> Bool {
+        let trimmed = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let resolved = (try? resolveEnvironmentID(explicit: trimmed)) ?? trimmed
+        return NotesHubCapabilityRegistry.isWritable(client: self, environmentID: resolved) == true
+    }
 
     public var notesOutboxBackend: (any GoatNotesOutboxBackend)? {
         (bridge as? any NativeNotesOutboxBridge)?.notesOutboxBackend
@@ -48,12 +71,41 @@ extension LiveGoatCoreClient {
         return try GoatNotesOutboxStore.forClient(self).isRevokedEnv(environmentID: environmentID)
     }
 
+    // MARK: - List (`notes_list` -> legacy `~/.goat/notes` fallback)
+
     public func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
-        // Standalone `~/.goat/notes` reads are paired-hub only: `remote_panel` requires `threadId`
-        // and confines peer `workspace_list_entries` to a thread's workspace (`unary.rs:33-46`).
         let envID = try resolveEnvironmentID(explicit: environmentID)
         _ = try requireAttachedSocket(for: envID)
+        let botSnap = frames.botSettings.snapshot(for: envID)
+        let canOperate = botSnap.canOperate(connected: true)
 
+        // 1. Canonical standalone Notes Hub RPC (`notes_list`, unmangled by `wire_map.rs`).
+        do {
+            let raw = try await performCanonicalRPCWithStructuredError(
+                environmentID: envID,
+                method: NotesHubRPCMethod.list,
+                paramsJSON: "{}",
+                clientRequestID: UUID().uuidString
+            )
+            if let hubFeed = Self.parseNotesHubListResponse(rawJSON: raw, canOperate: canOperate) {
+                NotesHubCapabilityRegistry.setWritable(canOperate, client: self, environmentID: envID)
+                return hubFeed
+            }
+        } catch {
+            guard Self.isUnsupportedNotesRPCError(error) else {
+                throw Self.unwrapNotesRPCError(error)
+            }
+        }
+
+        // 2. Legacy host fallback: read-only `~/.goat/notes` 1-level directory listing.
+        NotesHubCapabilityRegistry.setWritable(false, client: self, environmentID: envID)
+        return try await loadLegacyWorkspaceNotesFeed(environmentID: envID, canOperate: canOperate)
+    }
+
+    private func loadLegacyWorkspaceNotesFeed(
+        environmentID envID: String,
+        canOperate: Bool
+    ) async throws -> GoatNoteFeedSnapshot {
         let rootListing = try await listNotesDirectory(environmentID: envID, directoryPath: "")
         var rows: [NotesListRow] = []
         var seenPaths = Set<String>()
@@ -96,13 +148,10 @@ extension LiveGoatCoreClient {
                     }
                 }
             } catch {
-                // Keep successfully listed folders visible while flagging partial listing.
                 truncated = true
             }
         }
 
-        let botSnap = frames.botSettings.snapshot(for: envID)
-        let canOperate = botSnap.canOperate(connected: true)
         return GoatNoteFeedSnapshot(
             notes: rows,
             truncated: truncated,
@@ -134,47 +183,34 @@ extension LiveGoatCoreClient {
         return (entries, truncated)
     }
 
-    private static func rawNoteEntryPath(_ item: [String: Any]) -> String {
-        ((item["path"] as? String) ?? (item["relativePath"] as? String) ?? (item["name"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func makeNoteListRow(
-        from item: [String: Any],
-        rawPath: String,
-        folderPrefix: String?
-    ) -> NotesListRow? {
-        let normalizedPath: String = {
-            if let folderPrefix, !folderPrefix.isEmpty, !rawPath.contains("/") {
-                return "\(folderPrefix)/\(rawPath)"
-            }
-            return rawPath
-        }()
-        guard normalizedPath.hasSuffix(".md") else { return nil }
-        let parts = normalizedPath.split(separator: "/").map(String.init)
-        guard parts.count == 1 || parts.count == 2 else { return nil }
-        let fileName = parts.last ?? normalizedPath
-        let stem = fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName
-        guard !stem.isEmpty, !fileName.hasPrefix(".") else { return nil }
-        let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? stem
-        let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
-        let status = GoatNoteStatus(wire: item["status"] as? String).label
-        let preview = (item["preview"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let pinned = (item["pinned"] as? Bool) ?? false
-        return NotesListRow(
-            path: normalizedPath,
-            title: title,
-            preview: preview,
-            folder: folder,
-            status: status,
-            pinned: pinned,
-            sync: .synced
-        )
-    }
+    // MARK: - Read (`notes_read` -> legacy `workspace_read_file` fallback)
 
     public func readNote(environmentID: String, path: String) async throws -> GoatNoteDocument {
         let envID = try resolveEnvironmentID(explicit: environmentID)
         _ = try requireAttachedSocket(for: envID)
+
+        do {
+            let raw = try await performCanonicalRPCWithStructuredError(
+                environmentID: envID,
+                method: NotesHubRPCMethod.read,
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["path": path]),
+                clientRequestID: UUID().uuidString
+            )
+            if let doc = Self.parseNotesHubDocumentIfPresent(environmentID: envID, fallbackPath: path, rawJSON: raw) {
+                if NotesHubCapabilityRegistry.isWritable(client: self, environmentID: envID) == nil {
+                    let canOperate = frames.botSettings.snapshot(for: envID).canOperate(connected: true)
+                    NotesHubCapabilityRegistry.setWritable(canOperate, client: self, environmentID: envID)
+                }
+                return doc
+            }
+        } catch {
+            guard Self.isUnsupportedNotesRPCError(error) else {
+                throw Self.unwrapNotesRPCError(error)
+            }
+        }
+
+        // P2-2: Legacy fallback confirms this hub does not expose standalone writable Notes RPCs.
+        NotesHubCapabilityRegistry.setWritable(false, client: self, environmentID: envID)
         let payload: [String: Any] = [
             "cwd": Self.notesRootCwd,
             "relativePath": path,
@@ -188,6 +224,8 @@ extension LiveGoatCoreClient {
         return Self.parseNoteDocument(environmentID: envID, path: path, rawJSON: raw)
     }
 
+    // MARK: - Write (`notes_write` — real hub CRUD with optimistic revision conflict handling)
+
     public func writeNote(
         environmentID: String,
         path: String,
@@ -195,21 +233,213 @@ extension LiveGoatCoreClient {
         status: GoatNoteStatus,
         baseRevision: String?
     ) async throws -> GoatNoteWriteOutcome {
-        _ = (environmentID, path, body, status, baseRevision)
-        // `ClientFrame::WorkspaceWriteFile` ignores `cwd` and writes into `threadId`'s git workspace;
-        // never hijack a thread workspace for standalone notes. Fail closed honestly until the host
-        // exposes a dedicated notes-write RPC.
-        throw GoatCoreError.rpcFailure(message: "Editing standalone notes is not supported by this host yet.")
+        let envID = try resolveEnvironmentID(explicit: environmentID)
+        _ = try requireAttachedSocket(for: envID)
+
+        let trimmedBase = baseRevision?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload: [String: Any] = [
+            "path": path,
+            "body": body,
+            "status": status.rawValue,
+            "baseRevision": (trimmedBase?.isEmpty == false ? trimmedBase! : NSNull()),
+        ]
+
+        do {
+            let raw = try await performCanonicalRPCWithStructuredError(
+                environmentID: envID,
+                method: NotesHubRPCMethod.write,
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+                clientRequestID: UUID().uuidString
+            )
+            let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+            let container = (root["result"] as? [String: Any]) ?? root
+
+            if Self.isNoteConflictPayload(container) {
+                if let currentObj = container["current"] as? [String: Any],
+                   let currentDoc = Self.parseNotesHubDocumentObject(
+                       environmentID: envID,
+                       fallbackPath: path,
+                       obj: currentObj
+                   ) {
+                    return .conflict(current: currentDoc)
+                }
+                let latest = try await readNote(environmentID: envID, path: path)
+                return .conflict(current: latest)
+            }
+
+            if (container["_tag"] as? String) == "NoteError" {
+                let reason = (container["reason"] as? String)?.lowercased() ?? ""
+                let msg = (container["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if reason == "exists", let latest = try? await readNote(environmentID: envID, path: path) {
+                    return .conflict(current: latest)
+                }
+                throw GoatCoreError.rpcFailure(
+                    message: (msg?.isEmpty == false ? msg! : "Could not save note (\(reason.isEmpty ? "error" : reason)).")
+                )
+            }
+
+            if let savedDoc = Self.parseNotesHubDocumentIfPresent(
+                environmentID: envID,
+                fallbackPath: path,
+                rawJSON: raw,
+                fallbackBody: body,
+                fallbackStatus: status
+            ) {
+                NotesHubCapabilityRegistry.setWritable(true, client: self, environmentID: envID)
+                return .saved(savedDoc)
+            }
+
+            NotesHubCapabilityRegistry.setWritable(false, client: self, environmentID: envID)
+            throw GoatCoreError.rpcFailure(message: "Editing standalone notes is not supported by this host yet.")
+        } catch {
+            if Self.isNoteConflictError(error) {
+                if let latest = try? await readNote(environmentID: envID, path: path) {
+                    return .conflict(current: latest)
+                }
+            }
+            if Self.isUnsupportedNotesRPCError(error) {
+                NotesHubCapabilityRegistry.setWritable(false, client: self, environmentID: envID)
+                throw GoatCoreError.rpcFailure(message: "Editing standalone notes is not supported by this host yet.")
+            }
+            throw Self.unwrapNotesRPCError(error)
+        }
     }
 
-    public func deleteNote(environmentID: String, path: String, baseRevision: String?) async throws {
-        _ = (environmentID, path, baseRevision)
-        throw GoatCoreError.rpcFailure(message: "Deleting notes is not supported by this host yet.")
+    // MARK: - Update (`notes_update` — pin/unpin metadata)
+
+    public func updateNote(
+        environmentID: String,
+        path: String,
+        pinned: Bool?
+    ) async throws -> GoatNoteDocument {
+        let envID = try resolveEnvironmentID(explicit: environmentID)
+        _ = try requireAttachedSocket(for: envID)
+        var payload: [String: Any] = ["path": path]
+        if let pinned { payload["pinned"] = pinned }
+        do {
+            let raw = try await performCanonicalRPCWithStructuredError(
+                environmentID: envID,
+                method: NotesHubRPCMethod.update,
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+                clientRequestID: UUID().uuidString
+            )
+            if let doc = Self.parseNotesHubDocumentIfPresent(environmentID: envID, fallbackPath: path, rawJSON: raw) {
+                NotesHubCapabilityRegistry.setWritable(true, client: self, environmentID: envID)
+                return doc
+            }
+            throw GoatCoreError.rpcFailure(message: "Updating note metadata is not supported by this host yet.")
+        } catch {
+            if Self.isUnsupportedNotesRPCError(error) {
+                throw GoatCoreError.rpcFailure(message: "Updating note metadata is not supported by this host yet.")
+            }
+            throw Self.unwrapNotesRPCError(error)
+        }
     }
+
+    // MARK: - Delete (`notes_delete` — optimistic revision delete)
+
+    public func deleteNote(environmentID: String, path: String, baseRevision: String?) async throws {
+        let envID = try resolveEnvironmentID(explicit: environmentID)
+        _ = try requireAttachedSocket(for: envID)
+
+        var resolvedRevision = baseRevision?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if resolvedRevision == nil || resolvedRevision?.isEmpty == true {
+            resolvedRevision = try? await readNote(environmentID: envID, path: path).revision?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // P1-4 (`packages/contracts/src/notes.ts:151-155`): `NotesDeleteInput` requires non-empty `baseRevision`.
+        guard let rev = resolvedRevision, !rev.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Reload this note before deleting (missing revision).")
+        }
+
+        let payload: [String: Any] = [
+            "path": path,
+            "baseRevision": rev,
+        ]
+
+        do {
+            let raw = try await performCanonicalRPCWithStructuredError(
+                environmentID: envID,
+                method: NotesHubRPCMethod.delete,
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+                clientRequestID: UUID().uuidString
+            )
+            let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+            let container = (root["result"] as? [String: Any]) ?? root
+
+            if Self.isNoteConflictPayload(container) {
+                let msg = (container["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw GoatCoreError.rpcFailure(
+                    message: (msg?.isEmpty == false ? msg! : "This note changed on the hub. Reload before deleting.")
+                )
+            }
+            if (container["_tag"] as? String) == "NoteError" {
+                let msg = (container["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw GoatCoreError.rpcFailure(message: (msg?.isEmpty == false ? msg! : "Could not delete note."))
+            }
+            let hasDeleteAck = (container["path"] as? String)?.isEmpty == false
+                || (container["deleted"] as? Bool) == true
+                || (container["ok"] as? Bool) == true
+            if hasDeleteAck {
+                return
+            }
+            throw GoatCoreError.rpcFailure(message: "Deleting notes is not supported by this host yet.")
+        } catch {
+            if Self.isUnsupportedNotesRPCError(error) {
+                throw GoatCoreError.rpcFailure(message: "Deleting notes is not supported by this host yet.")
+            }
+            throw Self.unwrapNotesRPCError(error)
+        }
+    }
+
+    // MARK: - Work Targets & Start Work (`notes_work_targets` / `notes_start_work` -> catalog fallback)
 
     public func loadNoteWorkTargets(environmentID: String) async throws -> GoatNoteWorkTargetsSnapshot {
         let envID = try resolveEnvironmentID(explicit: environmentID)
         let hubLabel = machineDisplayName(for: envID)
+        let allModels = frames.catalog.liveModelsByEnvironment()
+
+        if let raw = try? await performCanonicalRPCWithStructuredError(
+            environmentID: envID,
+            method: NotesHubRPCMethod.workTargets,
+            paramsJSON: "{}",
+            clientRequestID: UUID().uuidString
+        ), var parsed = Self.parseNotesWorkTargets(
+            rawJSON: raw,
+            hubEnvID: envID,
+            hubLabel: hubLabel,
+            allModels: allModels
+        ) {
+            // P1-4: Populate remote host projects via `notes_work_target_projects`, falling back to catalog.
+            var projectsByHost = parsed.projectsByHost
+            for host in parsed.hosts where !host.isHub {
+                if let remoteRaw = try? await performCanonicalRPCWithStructuredError(
+                    environmentID: envID,
+                    method: NotesHubRPCMethod.workTargetProjects,
+                    paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["host": host.id]),
+                    clientRequestID: UUID().uuidString
+                ), let remoteProjects = Self.parseNotesWorkTargetProjects(rawJSON: remoteRaw, hostID: host.id) {
+                    projectsByHost[host.id] = remoteProjects
+                } else {
+                    projectsByHost[host.id] = frames.catalog.liveProjects(environmentID: host.id)
+                        .filter { !$0.isArchived }
+                        .map {
+                            GoatNoteWorkProject(
+                                id: $0.id,
+                                environmentID: $0.environmentID,
+                                title: $0.title,
+                                workspaceRoot: $0.workspaceRoot
+                            )
+                        }
+                }
+            }
+            parsed = GoatNoteWorkTargetsSnapshot(
+                hosts: parsed.hosts,
+                projectsByHost: projectsByHost,
+                modelsByHost: parsed.modelsByHost
+            )
+            return parsed
+        }
+
         var hosts: [GoatNoteWorkHost] = [
             GoatNoteWorkHost(id: envID, label: "This hub (\(hubLabel))", isHub: true),
         ]
@@ -232,7 +462,6 @@ extension LiveGoatCoreClient {
                 }
             projectsByHost[host.id] = list
         }
-        let allModels = frames.catalog.liveModelsByEnvironment()
         var modelsByHost: [String: [GoatNoteWorkModelOption]] = [:]
         for host in hosts {
             // Strict per-host isolation: never fall back to another host's model catalog.
@@ -259,6 +488,63 @@ extension LiveGoatCoreClient {
         let hubEnvID = try resolveEnvironmentID(explicit: environmentID)
         let targetEnvID = targetEnvironmentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? hubEnvID : targetEnvironmentID
+        let project = frames.catalog.liveProjects(environmentID: targetEnvID).first(where: { $0.id == projectID })
+
+        // 1. Canonical `notes_start_work` hub RPC when supported.
+        let targetWire: [String: Any] = if targetEnvID == hubEnvID {
+            ["type": "hub", "projectId": projectID]
+        } else {
+            ["type": "host", "host": targetEnvID, "projectPath": project?.workspaceRoot ?? projectID]
+        }
+        var startWorkParams: [String: Any] = [
+            "path": path,
+            "requestId": clientRequestID,
+            "target": targetWire,
+        ]
+        if let modelID, !modelID.isEmpty, modelID != "default" {
+            let instanceID = frames.catalog.providerInstanceID(forModelID: modelID, environmentID: targetEnvID) ?? "default"
+            startWorkParams["modelSelection"] = [
+                "instanceId": instanceID,
+                "model": modelID,
+            ]
+        }
+        do {
+            let raw = try await performCanonicalRPCWithStructuredError(
+                environmentID: hubEnvID,
+                method: NotesHubRPCMethod.startWork,
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(startWorkParams),
+                clientRequestID: clientRequestID
+            )
+            let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+            let container = (root["result"] as? [String: Any]) ?? root
+            // P1-4: Surface JSON `NoteError` (especially `launch_ambiguous` / `launch_failed`) immediately;
+            // NEVER fall through to legacy `start_thread` which could create duplicate threads.
+            if (container["_tag"] as? String) == "NoteError" || (container["error"] as? String) == "NoteError" {
+                let reason = (container["reason"] as? String)?.lowercased() ?? ""
+                let msg = (container["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = reason == "launch_ambiguous"
+                    ? "Could not confirm whether remote work started. Check the host's threads before retrying."
+                    : "Could not start work from this note."
+                throw GoatCoreError.rpcFailure(message: (msg?.isEmpty == false ? msg! : fallback))
+            }
+            if let threadID = (container["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !threadID.isEmpty {
+                notifyWorkspaceChanged()
+                let resolvedTarget = (container["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalEnv = (resolvedTarget?.isEmpty == false ? resolvedTarget! : targetEnvID)
+                return GoatThreadRef(environmentId: finalEnv, threadId: threadID)
+            }
+            // Only fall back to legacy `start_thread` when the host returned an empty `{}` stub.
+            if !container.isEmpty {
+                throw GoatCoreError.rpcFailure(message: "Host did not return a created thread ID for note launch.")
+            }
+        } catch {
+            guard Self.isUnsupportedNotesRPCError(error) else {
+                throw Self.unwrapNotesRPCError(error)
+            }
+        }
+
+        // 2. Legacy host fallback: read note body (or local outbox draft) + `start_thread`.
         let noteBody: String
         do {
             noteBody = try await readNote(environmentID: hubEnvID, path: path).body
@@ -272,8 +558,6 @@ extension LiveGoatCoreClient {
         let prompt = noteBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Work on note `\(path)`."
             : "Start work from note `\(path)`:\n\n\(noteBody)"
-
-        let project = frames.catalog.liveProjects(environmentID: targetEnvID).first(where: { $0.id == projectID })
 
         let (transportEnvID, remoteMachine) = try resolveNewTaskTransport(for: targetEnvID)
         var params: [String: Any] = [
@@ -314,37 +598,5 @@ extension LiveGoatCoreClient {
         }
         notifyWorkspaceChanged()
         return GoatThreadRef(environmentId: targetEnvID, threadId: rawThreadID)
-    }
-
-    private static func parseNoteDocument(
-        environmentID: String,
-        path: String,
-        rawJSON: String?
-    ) -> GoatNoteDocument {
-        let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) ?? [:]
-        let fileObj = (root["workspaceFile"] as? [String: Any])
-            ?? (root["note"] as? [String: Any])
-            ?? root
-        let body = (fileObj["contents"] as? String)
-            ?? (fileObj["content"] as? String)
-            ?? (fileObj["body"] as? String)
-            ?? ""
-        let title = (fileObj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? GoatNoteDocument.defaultTitle(forPath: path)
-        let status = GoatNoteStatus(wire: fileObj["status"] as? String)
-        let pinned = (fileObj["pinned"] as? Bool) ?? false
-        let revision = (fileObj["version"] as? String)
-            ?? (fileObj["revision"] as? String)
-        let updatedAt = fileObj["updatedAt"] as? String
-        return GoatNoteDocument(
-            environmentID: environmentID,
-            path: path,
-            title: title,
-            body: body,
-            status: status,
-            pinned: pinned,
-            revision: revision,
-            updatedAt: updatedAt
-        )
     }
 }

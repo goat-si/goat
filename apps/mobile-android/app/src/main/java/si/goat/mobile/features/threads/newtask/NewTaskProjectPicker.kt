@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.newtask
 
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.features.threads.ThreadProjectLabel
 
 /**
  * One row of "Choose project" (RN ProjectPickerRow, new-task-project-picker.ts:17-25): one project however
@@ -28,12 +29,28 @@ fun displayWorkspacePath(workspaceRoot: String): String {
     return "~" + trimmed.substring(home.value.length).replace('\\', '/')
 }
 
+private val BARE_CACHE_REGEX = Regex("""--[0-9a-f]{12}(?:\.git)?$""", RegexOption.IGNORE_CASE)
+private val AUXILIARY_SUFFIX_REGEX = Regex("""(?:^|[_-])(review|shard|devbuild|bare)$""", RegexOption.IGNORE_CASE)
+
+private fun checkoutRank(project: NewTaskProject): Int {
+    val leaf = workspaceFolderName(project.workspaceRoot)?.lowercase() ?: return 2
+    val repoSlug = project.repositoryKey?.trim()?.split('/')?.lastOrNull { it.isNotEmpty() }?.lowercase()
+    if (BARE_CACHE_REGEX.containsMatchIn(leaf)) return 3
+    if (repoSlug != null && leaf == repoSlug) return 0
+    if (AUXILIARY_SUFFIX_REGEX.containsMatchIn(leaf)) return 2
+    return 1
+}
+
 /** RN `managedWorktreeSourceFolder`: a worktree the host made at <data dir>/worktrees/<source folder>/<name>. */
 fun managedWorktreeSourceFolder(workspaceRoot: String): String? {
     val segments = workspaceRoot.trim().split('/', '\\').filter { it.isNotEmpty() }
     val count = segments.size
     if (count < 4 || segments[count - 3] != "worktrees") return null
-    return if (segments.take(count - 3).any { it.startsWith(".goat") }) segments[count - 2] else null
+    return if (segments.take(count - 3).any { it.startsWith(".goat") }) {
+        ThreadProjectLabel.stripManagedBareRepoSuffix(segments[count - 2])
+    } else {
+        null
+    }
 }
 
 /** RN `workspaceFolderName`: empty and drive roots have no folder name. */
@@ -101,13 +118,14 @@ fun buildProjectPickerRows(
     return clusterOf.values.distinct().sortedBy { it.order }.map { cluster ->
         val first = cluster.bases.first()
         val checkouts = cluster.bases.flatMap { scope -> scope.filter { !isWorktree(it) } }
+            .sortedBy(::checkoutRank)
         val start = startsOn(checkouts)
         val ordered = checkouts.filter { it.environmentId == start } + checkouts.filter { it.environmentId != start }
         val machines = ordered.mapNotNull { environmentLabels[it.environmentId]?.trim()?.takeIf(String::isNotEmpty) }.distinct()
         ProjectPickerRow(
             key = first.first().scopeKey,
-            title = first.first().title,
-            projects = checkouts,
+            title = ordered.firstOrNull()?.title ?: first.first().title,
+            projects = ordered,
             machines = machines,
             subtitle = pickerSubtitle(ordered, machines),
         )

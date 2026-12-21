@@ -232,4 +232,26 @@ describe("splitGoatBotReply", () => {
       expect(splitGoatBotReply(text).at(-1)).toEqual({ kind: "prose", text: code });
     }
   });
+
+  it("skips multi-AST definition carrying while streaming:true without discarding detected tables", () => {
+    const text = [
+      "See [ref].",
+      "",
+      "| A | B |",
+      "| --- | --- |",
+      "| [ref] | 2 |",
+      "",
+      "[ref]: https://example.com",
+    ].join("\n");
+    // Streaming preserves the table part (so native fallback still detects "table") while skipping carryDefinitions.
+    const streaming = splitGoatBotReply(text, { streaming: true });
+    const streamingTable = streaming.find((part) => part.kind === "table");
+    expect(streamingTable?.kind).toBe("table");
+    expect(streamingTable?.definitions).toBeUndefined();
+    // Settled reply splits the table and carries definitions onto `part.definitions`.
+    const settled = splitGoatBotReply(text);
+    const settledTable = settled.find((part) => part.kind === "table");
+    expect(settledTable?.kind).toBe("table");
+    expect(settledTable?.definitions).toContain("[ref]: https://example.com");
+  });
 });

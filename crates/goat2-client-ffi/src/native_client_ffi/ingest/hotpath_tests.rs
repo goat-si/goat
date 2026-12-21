@@ -491,31 +491,36 @@ fn off_tokio_ingest_dispatches_shell_persist_async_preserving_fifo_and_quiesce_d
         summary.total, 1,
         "only the final post-reset card must exist after off-Tokio FIFO sequence"
     );
-    let shell_gen = handle.shell_cache().generation();
+    let conv_gen = handle.conversation_cache().generation();
     assert!(
         handle
-            .shell_cache()
-            .cards_get(
-                shell_gen,
+            .conversation_cache()
+            .get_shell_cards(
+                conv_gen,
                 CacheReadClass::Required,
-                "env-off".into(),
-                "thr-del-9".into(),
+                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                    machine_id: "env-off".into(),
+                    thread_id: "thr-del-9".into(),
+                }],
             )
-            .expect("cards_get del")
-            .is_none(),
+            .expect("get_shell_cards del")
+            .is_empty(),
         "deleted card must not resurrect"
     );
-    assert!(
+    assert_eq!(
         handle
-            .shell_cache()
-            .cards_get(
-                shell_gen,
+            .conversation_cache()
+            .get_shell_cards(
+                conv_gen,
                 CacheReadClass::Required,
-                "env-off".into(),
-                "thr-keep-9".into(),
+                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                    machine_id: "env-off".into(),
+                    thread_id: "thr-keep-9".into(),
+                }],
             )
-            .expect("cards_get keep")
-            .is_some(),
+            .expect("get_shell_cards keep")
+            .len(),
+        1,
         "post-reset card must survive"
     );
 
@@ -606,24 +611,28 @@ fn off_tokio_ingest_dispatches_shell_persist_async_preserving_fifo_and_quiesce_d
     assert_eq!(q_rep.total_open_connections_after, 0);
 
     let _ = handle.resume_writes(1_000).expect("resume_writes");
-    let gen_after = handle.shell_cache().generation();
+    let conv_gen_after = handle.conversation_cache().generation();
+    let shell_gen_after = handle.shell_cache().generation();
     let durable_card = handle
-        .shell_cache()
-        .cards_get(
-            gen_after,
+        .conversation_cache()
+        .get_shell_cards(
+            conv_gen_after,
             CacheReadClass::Required,
-            "env-off".into(),
-            "thr-durable".into(),
+            vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                machine_id: "env-off".into(),
+                thread_id: "thr-durable".into(),
+            }],
         )
-        .expect("cards_get durable");
-    assert!(
-        durable_card.is_some(),
-        "queued off-Tokio card_changed must be durably flushed on quiesce_and_close"
+        .expect("get_shell_cards durable");
+    assert_eq!(
+        durable_card.len(),
+        1,
+        "queued off-Tokio card_changed must be durably flushed to v3 shell_store on quiesce_and_close"
     );
     let durable_kv = handle
         .shell_cache()
         .kv_get(
-            gen_after,
+            shell_gen_after,
             CacheReadClass::Required,
             SHELL_SNAPSHOT_NAMESPACE.into(),
             "inbox:env-off".into(),

@@ -25,8 +25,7 @@ use goat2_contracts::{
     CONNECTORS_SNAPSHOT_PATH, CONNECTORS_STANDING_GRANT_REVOKE_PATH, CONNECTORS_UNINSTALL_PATH,
     CONNECTORS_UPDATE_PATH, CONNECTORS_VAULT_SECRET_PATH, ConnectorAccountRef,
     ConnectorApprovalDecisionRequest, ConnectorOnboardingState, ConnectorPlacement,
-    ForgeAuthStatus, ForgeGithubAppState, McpOAuthLoginRequest, McpOAuthPeerCompleteRequest,
-    McpOAuthRevokeRequest, is_valid_connector_account_id, is_valid_connector_id,
+    ForgeAuthStatus, ForgeGithubAppState, is_valid_connector_account_id, is_valid_connector_id,
 };
 use goat2_host_ports::connectors::ConnectorService;
 use goat2_host_ports::connectors::provenance::ApprovalActor;
@@ -41,6 +40,9 @@ use crate::account_http::{
 use crate::api::WsHost;
 use crate::http_guard::HttpGuard;
 use crate::peer_http_proxy::{PeerHttpRequest, proxy_peer_http, valid_machine_id};
+
+#[path = "connectors_oauth_http.rs"]
+mod oauth;
 
 pub const PEER_CONNECTORS_SNAPSHOT_PATH: &str = "/peer/connectors/snapshot";
 pub const CONNECTORS_BOTS_PATH: &str = "/api/connectors/bots";
@@ -178,12 +180,18 @@ pub fn phone_router_with_bound_port(
             post(post_revoke_bot_read_only_allow),
         )
         .route(CONNECTORS_VAULT_SECRET_PATH, post(post_vault_secret))
-        .route(CONNECTORS_OAUTH_LOGIN_PATH, post(post_phone_oauth_login))
+        .route(
+            CONNECTORS_OAUTH_LOGIN_PATH,
+            post(oauth::post_phone_oauth_login),
+        )
         .route(
             CONNECTORS_OAUTH_COMPLETE_PATH,
-            post(post_phone_oauth_complete),
+            post(oauth::post_phone_oauth_complete),
         )
-        .route(CONNECTORS_OAUTH_REVOKE_PATH, post(post_phone_oauth_revoke))
+        .route(
+            CONNECTORS_OAUTH_REVOKE_PATH,
+            post(oauth::post_phone_oauth_revoke),
+        )
         .with_state(state)
 }
 
@@ -1639,171 +1647,6 @@ async fn post_vault_secret(
             json!({ "stored": true, "connectorId": req.connector_id, "slotName": req.slot_name }),
         ),
     )
-}
-
-async fn post_phone_oauth_login(
-    State(s): State<ConnectorsHttpState>,
-    RawQuery(query): RawQuery,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
-        return *r;
-    }
-    let req: McpOAuthLoginRequest = match read_json(&s, &headers, body).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let Some(api) = s.host.mcp_oauth_api() else {
-        return finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({ "code": "oauth_unavailable", "message": "OAuth broker unavailable." }),
-            ),
-        );
-    };
-    let redirect = std::env::var("GOAT2_MCP_OAUTH_MOBILE_REDIRECT_URI")
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| v.starts_with("https://"))
-        .or_else(|| {
-            s.bound_port
-                .filter(|&port| port != 0)
-                .or_else(|| {
-                    s.http_guard
-                        .as_ref()
-                        .and_then(|g| g.config().bound_port)
-                        .filter(|&port| port != 0)
-                })
-                .or_else(|| {
-                    crate::ws::phone::live_host_bound_port(&s.data_dir, &s.host.ui_token())
-                        .filter(|&port| port != 0)
-                })
-                .map(|port| {
-                    format!(
-                        "http://127.0.0.1:{port}{}",
-                        goat2_contracts::MCP_OAUTH_CALLBACK_PATH
-                    )
-                })
-        });
-    let Some(redirect) = redirect else {
-        return finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::PRECONDITION_FAILED,
-                json!({
-                    "code": "mobile_oauth_redirect_unconfigured",
-                    "message": "Configure GOAT2_MCP_OAUTH_MOBILE_REDIRECT_URI or complete OAuth on desktop and use paste-callback completion."
-                }),
-            ),
-        );
-    };
-    match api.begin_login(req, &redirect).await {
-        Ok(res) => finish(&s, &headers, json_response(StatusCode::OK, json!(res))),
-        Err(err) => finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": err, "message": err.message() }),
-            ),
-        ),
-    }
-}
-
-async fn post_phone_oauth_complete(
-    State(s): State<ConnectorsHttpState>,
-    RawQuery(query): RawQuery,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
-        return *r;
-    }
-    let req: McpOAuthPeerCompleteRequest = match read_json(&s, &headers, body).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let Some(api) = s.host.mcp_oauth_api() else {
-        return finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({ "code": "oauth_unavailable", "message": "OAuth broker unavailable." }),
-            ),
-        );
-    };
-    let cb = goat2_host_ports::mcp_oauth::McpOAuthCallback {
-        state: req.state,
-        code: req.code,
-        iss: req.iss,
-        error: req.error,
-    };
-    match api.complete_login(cb).await {
-        Ok(server) => finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::OK,
-                json!({ "server": server, "connected": true }),
-            ),
-        ),
-        Err(err) => finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": err, "message": err.message() }),
-            ),
-        ),
-    }
-}
-
-async fn post_phone_oauth_revoke(
-    State(s): State<ConnectorsHttpState>,
-    RawQuery(query): RawQuery,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
-        return *r;
-    }
-    let req: McpOAuthRevokeRequest = match read_json(&s, &headers, body).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let Some(api) = s.host.mcp_oauth_api() else {
-        return finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({ "code": "oauth_unavailable", "message": "OAuth broker unavailable." }),
-            ),
-        );
-    };
-    match api
-        .revoke_account(&req.server, req.account_id.as_deref())
-        .await
-    {
-        Ok(()) => finish(
-            &s,
-            &headers,
-            json_response(StatusCode::OK, json!({ "revoked": true })),
-        ),
-        Err(err) => finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": err, "message": err.message() }),
-            ),
-        ),
-    }
 }
 
 #[cfg(test)]

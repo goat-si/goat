@@ -25,6 +25,7 @@ import si.goat.mobile.features.prs.data.PullRequestState
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.data.PullRequestUpdateInput
 import si.goat.mobile.features.prs.data.PullRequestUpdateMethod
+import si.goat.mobile.features.prs.list.PullRequestEnvironmentFallbackResolver
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
@@ -45,6 +46,7 @@ class PullRequestDetailViewModel(
 ) {
     private val _state = MutableStateFlow(PullRequestDetailUiState(target = target))
     val state: StateFlow<PullRequestDetailUiState> = _state.asStateFlow()
+    private val activeTarget: PullRequestTarget get() = _state.value.target
 
     private var draftStore: ThreadDraftStore = draftStore
     private val previousPrompts = mutableMapOf<String, String>()
@@ -58,7 +60,7 @@ class PullRequestDetailViewModel(
     init {
         loadAll(isRefresh = false)
         scope.launch(dispatcher) {
-            PullRequestRefreshSignals.changes(target).collect {
+            PullRequestRefreshSignals.changesFor { listOf(target, activeTarget) }.collect {
                 fetchAll(isRefresh = true)
                 _state.update { it.copy(refreshGeneration = it.refreshGeneration + 1) }
             }
@@ -89,7 +91,8 @@ class PullRequestDetailViewModel(
         scope.launch(dispatcher) {
             var completed = false
             try {
-                coreClient.invalidatePullRequests(target.environmentId, target.ref)
+                val cur = activeTarget
+                coreClient.invalidatePullRequests(cur.environmentId, cur.ref)
                 fetchAll(isRefresh = true)
                 completed = true
             } finally {
@@ -112,7 +115,7 @@ class PullRequestDetailViewModel(
                 delay(intervalMs)
                 val latest = _state.value
                 if (!latest.connected || latest.detail?.state != PullRequestState.OPEN) continue
-                when (val result = coreClient.loadPullRequestChecks(target.ref)) {
+                when (val result = coreClient.loadPullRequestChecks(latest.target.ref)) {
                     is CoreValueResult.Success -> _state.update { cur ->
                         cur.copy(detail = PullRequestChecksLogic.mergeChecks(cur.detail, result.value))
                     }
@@ -191,9 +194,10 @@ class PullRequestDetailViewModel(
         _state.update { it.copy(actionBusy = true) }
         scope.launch(dispatcher) {
             try {
+                val curTarget = activeTarget
                 val result = coreClient.runPullRequestAction(
                     PullRequestActionInput(
-                        ref = target.ref,
+                        ref = curTarget.ref,
                         action = action,
                         headSha = pr.headSha,
                         updateMethod = updateMethod,
@@ -207,7 +211,7 @@ class PullRequestDetailViewModel(
                         _state.update { it.copy(alert = PullRequestAlert(title, result.message.ifBlank { "Try again." })) }
                     }
                     // The detail re-reads through its own signal collector; the list re-reads too.
-                    is CoreValueResult.Success -> PullRequestRefreshSignals.changed(target)
+                    is CoreValueResult.Success -> PullRequestRefreshSignals.changed(curTarget)
                 }
             } finally {
                 _state.update { it.copy(actionBusy = false) }
@@ -222,16 +226,17 @@ class PullRequestDetailViewModel(
         _state.update { it.copy(mergeBusy = true) }
         scope.launch(dispatcher) {
             try {
+                val curTarget = activeTarget
                 val result = coreClient.runPullRequestAction(
                     PullRequestActionInput(
-                        ref = target.ref,
+                        ref = curTarget.ref,
                         action = action,
                         headSha = pr.headSha,
                         mergeMethod = if (action == PullRequestAction.DISABLE_AUTO_MERGE) null else method,
                     ),
                 )
                 _state.update { it.copy(mergeBusy = false) }
-                PullRequestRefreshSignals.changed(target)
+                PullRequestRefreshSignals.changed(curTarget)
                 if (result is CoreValueResult.Failure) {
                     _state.update {
                         it.copy(
@@ -265,7 +270,7 @@ class PullRequestDetailViewModel(
             var settled = false
             try {
                 val result = coreClient.updatePullRequest(
-                    PullRequestUpdateInput(ref = target.ref, maintainerCanModify = next),
+                    PullRequestUpdateInput(ref = activeTarget.ref, maintainerCanModify = next),
                 )
                 settled = true
                 when (result) {
@@ -315,7 +320,7 @@ class PullRequestDetailViewModel(
         scope.launch(dispatcher) {
             var settled = false
             try {
-                val result = coreClient.updatePullRequest(PullRequestUpdateInput(ref = target.ref, body = nextBody))
+                val result = coreClient.updatePullRequest(PullRequestUpdateInput(ref = activeTarget.ref, body = nextBody))
                 val saved = result is CoreValueResult.Success
                 settled = true
                 _state.update {
@@ -359,7 +364,7 @@ class PullRequestDetailViewModel(
             var settled = false
             try {
                 val result = coreClient.setPullRequestReaction(
-                    PullRequestReactionInput(ref = target.ref, content = content, reacted = reacted, subjectId = null),
+                    PullRequestReactionInput(ref = activeTarget.ref, content = content, reacted = reacted, subjectId = null),
                 )
                 settled = true
                 when (result) {
@@ -395,8 +400,9 @@ class PullRequestDetailViewModel(
         val actionSpec = PullRequestAgentLogic.actions(pr, s.canWatch).firstOrNull { it.task == task } ?: return null
         val thread = PullRequestAgentLogic.defaultThread(s.linkedThreads, threadId)
         if (threadId != null && threadId != "new" && thread == null) return null
+        val curTarget = s.target
         if (task == PullRequestAgentTask.ASK && thread != null && (!s.canAsk || thread.archivedAt != null)) {
-            return GoatThreadTarget.Existing(GoatThreadRef(target.environmentId, thread.id))
+            return GoatThreadTarget.Existing(GoatThreadRef(curTarget.environmentId, thread.id))
         }
         if (!s.canAsk || actionSpec.disabled) return null
 
@@ -410,7 +416,7 @@ class PullRequestDetailViewModel(
                 entry.copy(draftText = nextText, draftRevision = entry.draftRevision + 1L)
             }
             previousPrompts[targetThread.id] = promptText
-            return GoatThreadTarget.Existing(GoatThreadRef(target.environmentId, targetThread.id))
+            return GoatThreadTarget.Existing(GoatThreadRef(curTarget.environmentId, targetThread.id))
         }
 
         if (!s.canStartNewThread) return null
@@ -434,8 +440,8 @@ class PullRequestDetailViewModel(
         }
         return GoatThreadTarget.Draft(
             GoatThreadDraft(
-                environmentId = target.environmentId,
-                projectId = target.projectId,
+                environmentId = curTarget.environmentId,
+                projectId = curTarget.projectId,
                 extras = extras,
             ),
         )
@@ -454,55 +460,63 @@ class PullRequestDetailViewModel(
         scope.launch(dispatcher) { fetchAll(isRefresh) }
     }
 
+    private fun applyResolvedTarget(effectiveTarget: PullRequestTarget, env: si.goat.mobile.features.prs.data.PullRequestEnvironment?) {
+        _state.update { cur ->
+            val nextTab = if (env?.reviewGuidesEnabled != true && cur.selectedTab == PullRequestDetailTab.GUIDE) PullRequestDetailTab.OVERVIEW else cur.selectedTab
+            cur.copy(target = effectiveTarget, environment = env, selectedTab = nextTab)
+        }
+    }
+
     private suspend fun fetchAll(isRefresh: Boolean) {
         val read = detailReads.incrementAndGet()
         if (!isRefresh) _state.update { it.copy(isLoading = true, errorMessage = null, isUnavailable = false) }
         try {
-            val envResult = coreClient.loadPullRequestEnvironments()
-            val env = (envResult as? CoreValueResult.Success)?.value?.firstOrNull { it.id == target.environmentId }
+            val allEnvs = (coreClient.loadPullRequestEnvironments() as? CoreValueResult.Success)?.value.orEmpty()
+            var effectiveTarget = PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(
+                activeTarget, coreClient.newTaskCatalog.value, allEnvs,
+            ) ?: activeTarget
+            var env = allEnvs.firstOrNull { it.id == effectiveTarget.environmentId }
             if (read != detailReads.get()) return
-            _state.update { cur ->
-                val nextTab = if (env?.reviewGuidesEnabled != true && cur.selectedTab == PullRequestDetailTab.GUIDE) {
-                    PullRequestDetailTab.OVERVIEW
-                } else {
-                    cur.selectedTab
-                }
-                cur.copy(environment = env, selectedTab = nextTab)
-            }
+            applyResolvedTarget(effectiveTarget, env)
 
-            val detailResult = coreClient.loadPullRequestDetail(target.ref)
+            var detailResult = coreClient.loadPullRequestDetail(effectiveTarget.ref)
             if (read != detailReads.get()) return
-            when (detailResult) {
-                is CoreValueResult.Failure -> {
-                    _state.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = detailResult.message,
-                            isUnavailable = detailResult.isUnavailable,
-                        )
+            if (detailResult is CoreValueResult.Failure) {
+                val fallback = PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(
+                    effectiveTarget, coreClient.newTaskCatalog.value, allEnvs, treatRequestedAsFailed = true,
+                )
+                if (fallback != null && fallback != effectiveTarget) {
+                    val fallbackDetail = coreClient.loadPullRequestDetail(fallback.ref)
+                    if (read != detailReads.get()) return
+                    if (fallbackDetail is CoreValueResult.Success) {
+                        effectiveTarget = fallback
+                        env = allEnvs.firstOrNull { it.id == effectiveTarget.environmentId }
+                        applyResolvedTarget(effectiveTarget, env)
+                        detailResult = fallbackDetail
                     }
+                }
+            }
+            when (val resolvedResult = detailResult) {
+                is CoreValueResult.Failure -> {
+                    _state.update { it.copy(isLoading = false, errorMessage = resolvedResult.message, isUnavailable = resolvedResult.isUnavailable) }
                     return
                 }
                 is CoreValueResult.Success -> {
-                    val detail = detailResult.value
+                    val detail = resolvedResult.value
                     _state.update { cur ->
                         val nextVersion = cur.detailReadVersion + 1
                         cur.copy(
+                            target = effectiveTarget,
                             detail = detail,
                             detailReadVersion = nextVersion,
                             isLoading = false,
                             errorMessage = null,
                             isUnavailable = false,
                             maintainerEditsChoice = PullRequestEditingLogic.maintainerEditsInForce(
-                                cur.maintainerEditsChoice,
-                                detail.url,
-                                nextVersion,
-                                cur.maintainerEditsSaving,
+                                cur.maintainerEditsChoice, detail.url, nextVersion, cur.maintainerEditsSaving,
                             ),
                             descriptionDraft = PullRequestEditingLogic.descriptionDraftInForce(
-                                cur.descriptionDraft,
-                                detail.url,
-                                nextVersion,
+                                cur.descriptionDraft, detail.url, nextVersion,
                             ),
                         )
                     }
@@ -514,15 +528,13 @@ class PullRequestDetailViewModel(
                 }
             }
         } finally {
-            if (read == detailReads.get() && _state.value.isLoading) {
-                _state.update { it.copy(isLoading = false) }
-            }
+            if (read == detailReads.get() && _state.value.isLoading) _state.update { it.copy(isLoading = false) }
         }
     }
 
     private suspend fun reloadActivityOnly() {
         val read = activityReads.incrementAndGet()
-        val act = coreClient.loadPullRequestActivity(target.ref)
+        val act = coreClient.loadPullRequestActivity(activeTarget.ref)
         if (read != activityReads.get()) return
         when (act) {
             is CoreValueResult.Success -> _state.update { cur ->
@@ -541,7 +553,7 @@ class PullRequestDetailViewModel(
     private suspend fun loadLinkedThreads() {
         _state.update { it.copy(linkedThreadsLoading = true) }
         try {
-            when (val result = coreClient.loadPullRequestLinkedThreads(target.ref)) {
+            when (val result = coreClient.loadPullRequestLinkedThreads(activeTarget.ref)) {
                 is CoreValueResult.Success -> _state.update {
                     it.copy(linkedThreads = result.value, linkedThreadsLoading = false)
                 }
@@ -553,7 +565,7 @@ class PullRequestDetailViewModel(
     }
 
     private suspend fun loadStack() {
-        when (val result = coreClient.loadPullRequestStack(target.ref)) {
+        when (val result = coreClient.loadPullRequestStack(activeTarget.ref)) {
             is CoreValueResult.Success -> _state.update {
                 it.copy(stack = result.value, stackFresh = true, stackError = null)
             }

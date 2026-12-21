@@ -50,6 +50,14 @@ public struct SettingsMachineDetailPage: View {
                     computerUseSection(computerUse)
                 }
 
+                if model.showsServerControlEntries {
+                    serverControlsSection
+                }
+
+                if let skillsModel = model.skillsModel, model.isMachineOnline {
+                    SettingsSkillsSection(model: skillsModel)
+                }
+
                 if model.showsRoutes {
                     routesSection
                 }
@@ -485,6 +493,37 @@ public struct SettingsMachineDetailPage: View {
             .listRowBackground(palette.card.color)
         } header: {
             sectionHeader("Computer use")
+        }
+    }
+
+    private var serverControlsSection: some View {
+        Section {
+            ForEach(model.serverControlEntries, id: \.route) { item in
+                Button {
+                    model.openServerControl(item.route)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: item.symbol)
+                            .font(.body)
+                            .foregroundStyle(palette.icon.color)
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                        Text(item.route.title)
+                            .font(.body)
+                            .foregroundStyle(palette.foreground.color)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(palette.card.color)
+            }
+        } header: {
+            sectionHeader("Host controls")
         }
     }
 
