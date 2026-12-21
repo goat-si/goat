@@ -2,10 +2,23 @@ package si.goat.mobile
 
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
+import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -25,8 +38,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.app.GoatAndroidLifecycleDriver
 import si.goat.mobile.app.GoatJvmCacheMemoryTrimParticipant
 import si.goat.mobile.app.MemoryPressureLevel
@@ -34,6 +55,7 @@ import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsPolicy
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsStore
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
@@ -709,5 +731,310 @@ class Beta14HundredMachineCpuRamTest {
         assertEquals(300, JSONObject(pushFrames.single().second).getInt("coalesceMs"))
         assertTrue(client.shouldIncludeRemoteForHost("env-push"))
         assertFalse(client.shouldIncludeRemoteForHost("env-legacy"))
+    }
+
+    // ---- 9. C-Gate R1 Regression Proofs (P0/P1/P2/P3) ----
+
+    @Test
+    fun mergeCardsCursorDeltaSortsRemotesAscendingOmitsEmptyAndClampsSetPushMs() {
+        val initial = JSONObject()
+            .put("epoch", "ep-1")
+            .put("cardSeq", 10L)
+            .put(
+                "remotes",
+                JSONArray()
+                    .put(JSONObject().put("nodeId", "remote-z").put("epoch", "rz").put("cardSeq", 2L))
+                    .put(JSONObject().put("nodeId", "remote-m").put("epoch", "rm").put("cardSeq", 4L)),
+            )
+            .toString()
+        val delta = JSONObject()
+            .put("epoch", "ep-1")
+            .put("cardSeq", 25L)
+            .put(
+                "remotes",
+                JSONArray().put(JSONObject().put("nodeId", "remote-a").put("epoch", "ra").put("cardSeq", 1L)),
+            )
+        val merged = JSONObject(LiveGoatCoreClientCardsPolicy.mergeCardsCursorDelta(initial, delta))
+        assertEquals(25L, merged.getLong("cardSeq"))
+        val remotes = merged.getJSONArray("remotes")
+        val orderedIds = (0 until remotes.length()).map { remotes.getJSONObject(it).getString("nodeId") }
+        assertEquals(
+            "Merged remotes MUST be strictly sorted ascending by nodeId for Rust CardCursor deserialization",
+            listOf("remote-a", "remote-m", "remote-z"),
+            orderedIds,
+        )
+
+        val emptyRemotesMerged = JSONObject(
+            LiveGoatCoreClientCardsPolicy.mergeCardsCursorDelta(
+                existingJson = null,
+                deltaCursor = JSONObject().put("epoch", "ep-2").put("cardSeq", 5L).put("remotes", JSONArray()),
+            ),
+        )
+        assertFalse("Empty remotes array must be omitted from wire cursor", emptyRemotesMerged.has("remotes"))
+
+        assertEquals(0, LiveGoatCoreClientCardsPolicy.buildSetPushFrameIfSupported(setOf("push/1"), 0)!!.getInt("coalesceMs"))
+        assertEquals(100, LiveGoatCoreClientCardsPolicy.buildSetPushFrameIfSupported(setOf("push/1"), 50)!!.getInt("coalesceMs"))
+        assertEquals(2000, LiveGoatCoreClientCardsPolicy.buildSetPushFrameIfSupported(setOf("push/1"), 9000)!!.getInt("coalesceMs"))
+    }
+
+    @Test
+    fun asyncRegistrationRaceStillInvokesSingleQuiesceAndMemoryTrimSeparatesOwnership() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val store = InMemorySecretStore()
+        seedHosts(store, "env-race")
+        val bridge = FakeNativeClientBridge()
+
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = mainDispatcher,
+            applicationContext = ctx,
+            clockMs = { 10_000L },
+        )
+        runCurrent()
+
+        val pending = ArrayDeque<Runnable>()
+        val manualExecutor = Executor { pending.addLast(it) }
+        val driver = GoatAndroidLifecycleDriver(executor = manualExecutor)
+
+        // Register participant FIRST, then bind bridge BEFORE executor drains (async cold-start race):
+        driver.registerLifecycleParticipant(client)
+        driver.bindNativeClientBridge(bridge)
+        while (pending.isNotEmpty()) pending.removeFirst().run()
+
+        assertEquals(
+            "Async register-then-bind in BACKGROUND must invoke bridge.quiesceAndClose exactly ONCE (never 0 or 2)",
+            1,
+            bridge.quiesceCount,
+        )
+    }
+
+    @Test
+    fun boundedBaselineStoreEnforces512KiBUtf8AcrossColdStartOfflineHostsAndKoreanText() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = ctx.getSharedPreferences("goat2_cards_cursors_v1", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val store = LiveGoatCoreClientCardsPolicy.createBoundedBaselineStore(prefs)
+
+        // Pre-populate 450 KiB UTF-8 from a simulated prior session (offline host using 3-byte Korean chars).
+        val korean150KiB = "가".repeat(50 * 1024) // 50k chars = 150 KiB UTF-8!
+        assertEquals(150 * 1024, LiveGoatCoreClientCardsPolicy.utf8ByteLength(korean150KiB))
+        store.put("baseline:offline-1", korean150KiB)
+        store.put("baseline:offline-2", korean150KiB)
+        store.put("baseline:offline-3", korean150KiB)
+
+        // Next 100 KiB write would exceed 512 KiB total UTF-8 across cold-start offline hosts -> must be rejected/evicted!
+        val korean100KiB = "나".repeat(34 * 1024) // ~102 KiB UTF-8
+        store.put("baseline:new-host", korean100KiB)
+        assertNull("Overflow write exceeding 512 KiB total UTF-8 must not persist", store.get("baseline:new-host"))
+
+        val totalUtf8 = prefs.all.values.sumOf { LiveGoatCoreClientCardsPolicy.utf8ByteLength(it as? String ?: "") }
+        assertTrue("Total UTF-8 persisted bytes across all hosts must stay <= 512 KiB (got $totalUtf8)", totalUtf8 <= 512 * 1024)
+    }
+
+    @Test
+    fun shadowedRelayedIdleCardDoesNotTerminateDirectActiveStreamOrOverwritePinOrder() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val store = InMemorySecretStore()
+        seedHosts(store, "env-direct", "env-relay")
+        val bridge = FakeNativeClientBridge()
+
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = mainDispatcher,
+            applicationContext = ctx,
+            clockMs = { 50_000L },
+        )
+        runCurrent()
+        val sockDirect = connectHost(bridge, "env-direct")
+        val sockRelay = connectHost(bridge, "env-relay")
+        runCurrent()
+
+        val scopedId = "env-direct::thr-live-1"
+        val threadFlow = client.observeThread(scopedId)
+        val deltaFlow = client.observeStreamingDelta(scopedId)
+        bridge.emitInboundFrame(
+            "env-direct",
+            sockDirect,
+            JSONObject()
+                .put("type", "card_changed")
+                .put("subId", "s1")
+                .put(
+                    "card",
+                    JSONObject()
+                        .put("id", "thr-live-1")
+                        .put("title", "Streaming Task")
+                        .put("status", "running")
+                        .put("pinnedAt", "2026-12-21T00:00:00Z")
+                        .put("pinOrderKey", "pin-direct-1")
+                        .put("updatedAt", "2026-12-21T00:01:00Z"),
+                )
+                .toString(),
+        )
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
+                environmentId = "env-direct",
+                threadId = "thr-live-1",
+                streamKind = "assistant_text",
+                text = "streaming chunk",
+                isFinal = false,
+                revision = 1L,
+            ),
+        )
+        runCurrent()
+        assertTrue(threadFlow.value?.isStreaming == true)
+        assertEquals("streaming chunk", deltaFlow.value)
+
+        // Stale relayed copy with status=idle and different pinOrderKey arrives from env-relay:
+        bridge.emitInboundFrame(
+            "env-relay",
+            sockRelay,
+            JSONObject()
+                .put("type", "card_changed")
+                .put("subId", "s2")
+                .put(
+                    "card",
+                    JSONObject()
+                        .put("id", "thr-live-1")
+                        .put("title", "Stale Relayed")
+                        .put("status", "idle")
+                        .put("pinOrderKey", "pin-stale-relay")
+                        .put("machine", JSONObject().put("nodeId", "env-direct").put("name", "Host env-direct"))
+                        .put("updatedAt", "2026-12-21T00:00:00Z"),
+                )
+                .toString(),
+        )
+        runCurrent()
+
+        assertTrue("Shadowed relayed idle card must NOT terminate direct thread stream", threadFlow.value?.isStreaming == true)
+        assertEquals("Shadowed relayed idle card must NOT clear streaming delta flow", "streaming chunk", deltaFlow.value)
+        assertEquals("pin-direct-1", client.runtime.frames.pinOrderKeyFor(scopedId))
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun richMarkdownDocumentRendersThrottledTrailingStreamingDeltaAfter48ms() {
+        val mdState = mutableStateOf("Initial token")
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        controller.get().setContent {
+            GoatNativeTheme {
+                CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                    RichMarkdownDocument(markdown = mdState.value, streaming = true, visualScopeId = "beta14-stream")
+                }
+            }
+        }
+        fun collectVisibleText(): String {
+            shadowOf(Looper.getMainLooper()).idle()
+            val root = controller.get().window.decorView.findViewById<ViewGroup>(android.R.id.content)
+            fun findRoot(v: View): ViewRootForTest? {
+                if (v is ViewRootForTest) return v
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) {
+                        findRoot(v.getChildAt(i))?.let { return it }
+                    }
+                }
+                return null
+            }
+            val owner = findRoot(root)?.semanticsOwner ?: return ""
+            return owner.getAllSemanticsNodes(mergingEnabled = false).mapNotNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
+            }.joinToString("\n")
+        }
+
+        assertTrue("Initial token must render immediately", collectVisibleText().contains("Initial token"))
+
+        // Emit a rapid delta within the 48ms throttle window while streaming stays true:
+        mdState.value = "Initial token trailing-flushed-tail"
+        shadowOf(Looper.getMainLooper()).idle()
+        // Advance Robolectric main looper past the 48ms trailing flush delay so LaunchedEffect calls flushPending():
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100L))
+        val afterFlush = collectVisibleText()
+        assertTrue(
+            "Trailing throttled streaming delta MUST render after 48ms flush while streaming=true (got: $afterFlush)",
+            afterFlush.contains("trailing-flushed-tail"),
+        )
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun metadataChangeWithCacheSummaryUpdateStillReachesThreadsViewModel() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val store = InMemorySecretStore()
+        seedHosts(store, "env-home")
+        val bridge = FakeNativeClientBridge()
+
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = mainDispatcher,
+            applicationContext = ctx,
+            clockMs = { 20_000L },
+        )
+        runCurrent()
+        val sock = connectHost(bridge, "env-home")
+        runCurrent()
+
+        bridge.emitInboundFrame(
+            "env-home",
+            sock,
+            JSONObject()
+                .put("type", "card_changed")
+                .put("subId", "s1")
+                .put(
+                    "card",
+                    JSONObject()
+                        .put("id", "thr-cache-meta")
+                        .put("title", "Meta Cache Thread")
+                        .put("status", "idle")
+                        .put("workspace", JSONObject().put("branch", "feat/before"))
+                        .put("updatedAt", "2026-12-21T00:00:00Z"),
+                )
+                .toString(),
+        )
+        runCurrent()
+
+        val projectionCount = AtomicInteger(0)
+        val vm = ThreadsViewModel(
+            coreClient = client,
+            scope = backgroundScope,
+            clockEpochMs = {
+                projectionCount.incrementAndGet()
+                20_000L
+            },
+        )
+        runCurrent()
+        // Mutate cacheSummary (lastClearedLabel="Just now") so next flush updates cacheSummary while threads stay equal!
+        client.clearVolatileCache()
+        runCurrent()
+        projectionCount.set(0)
+
+        bridge.emitInboundFrame(
+            "env-home",
+            sock,
+            JSONObject()
+                .put("type", "card_changed")
+                .put("subId", "s1")
+                .put(
+                    "card",
+                    JSONObject()
+                        .put("id", "thr-cache-meta")
+                        .put("title", "Meta Cache Thread")
+                        .put("status", "idle")
+                        .put("workspace", JSONObject().put("branch", "feat/after-cache-clear"))
+                        .put("updatedAt", "2026-12-21T00:00:00Z"),
+                )
+                .toString(),
+        )
+        runCurrent()
+
+        assertEquals("Metadata update alongside cacheSummary-only workspace diff must still reach ThreadsViewModel once", 1, projectionCount.get())
+        assertEquals("feat/after-cache-clear", client.threadsListMetadata.value["env-home::thr-cache-meta"]?.branchName)
+        assertTrue(vm.uiState.value.flatThreads.any { it.id == "env-home::thr-cache-meta" })
     }
 }

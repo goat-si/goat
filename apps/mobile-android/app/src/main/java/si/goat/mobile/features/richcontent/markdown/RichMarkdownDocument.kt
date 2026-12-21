@@ -108,17 +108,17 @@ fun RichMarkdownDocument(
         onDispose { streamingParser.close() }
     }
     val document = if (streaming) {
-        var throttledDoc by remember(streamingParser) { mutableStateOf(streamingParser.updateThrottled(markdown)) }
+        var flushed by remember(streamingParser) { mutableStateOf<Pair<String, ParsedRichDocument>?>(null) }
         val immediateDoc = remember(markdown, streamingParser) {
-            streamingParser.updateThrottled(markdown).also { throttledDoc = it }
+            streamingParser.updateThrottled(markdown)
         }
         LaunchedEffect(markdown, streamingParser) {
             if (streamingParser.hasPendingProjection) {
                 delay(StreamingRichMarkdownParser.STREAMING_REPROJECT_THROTTLE_MS)
-                throttledDoc = streamingParser.flushPending()
+                flushed = markdown to streamingParser.flushPending()
             }
         }
-        if (streamingParser.hasPendingProjection) throttledDoc else immediateDoc
+        flushed?.takeIf { it.first == markdown }?.second ?: immediateDoc
     } else {
         remember(markdown, genUiBudget) { RichMarkdownBlockCache.getOrParse(markdown, genUiBudget) }
     }

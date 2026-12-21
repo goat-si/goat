@@ -7,34 +7,50 @@ import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.stateIn
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.shareIn
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * [StateFlow] backed by [SharingStarted.WhileSubscribed] so off-screen derived flows burn zero
- * background CPU when unsubscribed while synchronous `.value` callers still observe a fresh
- * on-demand snapshot.
+ * [StateFlow] backed by [SharingStarted.WhileSubscribed] with `replayExpirationMillis = 0L` so
+ * off-screen derived flows burn zero background CPU when unsubscribed, never flash stale
+ * `initialValue` on resubscribe, and still serve fresh on-demand snapshots from `.value`.
  */
 @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
 internal fun <T> Flow<T>.stateInWhileSubscribedOnDemand(
     scope: CoroutineScope,
-    initialValue: T,
+    @Suppress("UNUSED_PARAMETER") initialValue: T,
     stopTimeoutMillis: Long = DEFAULT_WHILE_SUBSCRIBED_STOP_TIMEOUT_MS,
     computeOnDemand: () -> T,
 ): StateFlow<T> {
     val activeCollectors = AtomicInteger(0)
-    val upstreamLive = AtomicBoolean(false)
+    val latestValue = AtomicReference<Any?>(UNSET_SENTINEL)
     val upstream = this
-        .onEach { upstreamLive.set(true) }
-        .onCompletion { upstreamLive.set(false) }
-        .stateIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis), initialValue)
+        .distinctUntilChanged()
+        .onEach { latestValue.set(it) }
+        .onCompletion { latestValue.set(UNSET_SENTINEL) }
+        .shareIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(
+                stopTimeoutMillis = stopTimeoutMillis,
+                replayExpirationMillis = 0L,
+            ),
+            replay = 1,
+        )
 
     return object : StateFlow<T> {
+        @Suppress("UNCHECKED_CAST")
         override val value: T
-            get() = if (activeCollectors.get() > 0 && upstreamLive.get()) upstream.value else computeOnDemand()
+            get() {
+                if (activeCollectors.get() > 0) {
+                    val cached = latestValue.get()
+                    if (cached !== UNSET_SENTINEL) return cached as T
+                }
+                return computeOnDemand()
+            }
 
         override val replayCache: List<T>
             get() = listOf(value)
@@ -75,4 +91,5 @@ internal class CoalescedSignalStateFlow<T>(
     }
 }
 
+private val UNSET_SENTINEL = Any()
 internal const val DEFAULT_WHILE_SUBSCRIBED_STOP_TIMEOUT_MS: Long = 5_000L

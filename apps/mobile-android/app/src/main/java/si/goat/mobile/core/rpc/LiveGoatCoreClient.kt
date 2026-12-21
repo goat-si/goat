@@ -206,6 +206,7 @@ class LiveGoatCoreClient private constructor(
     private val pushPolicySentSocketByEnv = ConcurrentHashMap<String, String>()
     private val quiescedInBackground = AtomicBoolean(false)
     @Volatile private var bridgeLifecycleOwnedByDriver = false
+    @Volatile private var bridgeMemoryOwnedByDriver = false
     @Volatile private var visible = true
     @Volatile private var pushRegisteredFlag = false
     @Volatile private var lastForegroundSurface: NativeClientSurface = NativeClientSurface.Workspace
@@ -214,6 +215,10 @@ class LiveGoatCoreClient private constructor(
 
     override fun setBridgeLifecycleOwnedByDriver(owned: Boolean) {
         bridgeLifecycleOwnedByDriver = owned
+    }
+
+    override fun setBridgeMemoryOwnedByDriver(owned: Boolean) {
+        bridgeMemoryOwnedByDriver = owned
     }
 
     private val alertPoster = (alertContext ?: applicationContext)?.let { context ->
@@ -265,7 +270,7 @@ class LiveGoatCoreClient private constructor(
         ioDispatcher = ioDispatcher,
         clockMs = clockMs,
         cardsCursorStore = applicationContext?.let { ctx ->
-            si.goat.mobile.core.transport.FleetPreferences(
+            LiveGoatCoreClientCardsPolicy.createBoundedBaselineStore(
                 ctx.applicationContext.getSharedPreferences(CARDS_CURSORS_PREFS_NAME, Context.MODE_PRIVATE),
             )
         },
@@ -615,14 +620,14 @@ class LiveGoatCoreClient private constructor(
         LiveGoatCoreClientCardsStore.shouldIncludeRemoteCards(
             environmentId = environmentId,
             activeEnvironmentId = runtime.activeEnvironmentId,
-            pairedHostIds = runtime.pairedHostIds(),
+            pairedHostIds = pairingController.allHosts().map { it.environmentId },
         )
 
     internal fun shouldSubscribeFullFleetForHost(environmentId: String): Boolean =
         LiveGoatCoreClientCardsStore.shouldSubscribeFullFleet(
             environmentId = environmentId,
             activeEnvironmentId = runtime.activeEnvironmentId,
-            pairedHostIds = runtime.pairedHostIds(),
+            pairedHostIds = pairingController.allHosts().map { it.environmentId },
         )
 
     private fun maybeSendSetPushPolicy(environmentId: String) {
@@ -682,7 +687,7 @@ class LiveGoatCoreClient private constructor(
 
     override fun onUiHidden() {
         runtime.evictIdleThreadFlowsIfNeeded()
-        if (!bridgeLifecycleOwnedByDriver) runCatching { bridge.trimMemory(keepActiveSurface = true) }
+        if (!bridgeMemoryOwnedByDriver) runCatching { bridge.trimMemory(keepActiveSurface = true) }
     }
 
     override fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel) {
@@ -690,7 +695,7 @@ class LiveGoatCoreClient private constructor(
         runtime.evictIdleThreadFlowsIfNeeded(maxEntries = targetCap)
         botAvatarCache.clearMemory()
         RichMarkdownBlockCache.clear()
-        if (!bridgeLifecycleOwnedByDriver) {
+        if (!bridgeMemoryOwnedByDriver) {
             runCatching { bridge.trimMemory(keepActiveSurface = severity != MemoryPressureLevel.CRITICAL) }
         }
     }
