@@ -309,6 +309,7 @@ final class SettingsBotChannelsModel {
         } catch {
             guard requestRevision == revision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
+            // Keep generic refresh fallback per SettingsBotRegressionTests.channelRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
             self.error = "The action could not be completed. Try again."
         }
         loading = false
@@ -405,12 +406,9 @@ final class SettingsBotConnectorsModel {
     /// goat2-native-dev connector returns; the client cannot tell an older host, so the button shows and the host's
     /// refusal is surfaced (hostRefusal).
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
-    /// RN runPost (useMobileConnectors.ts:358-376): the host's own message, else "Request failed.".
+    /// RN runPost (useMobileConnectors.ts:358-376): the host's own redacted message, else "Request failed.".
     static func hostRefusal(_ error: any Error) -> String {
-        if case let .rpcFailure(message) = error as? GoatCoreError, !message.trimmingCharacters(in: .whitespaces).isEmpty {
-            return message
-        }
-        return "Request failed."
+        SettingsBotErrorFormatter.message(error, fallback: "Request failed.")
     }
     var showsLoadedContent: Bool { snapshot != nil }
     var canStartOAuth: Bool { acceptsScheme(callbackScheme) }
@@ -478,6 +476,7 @@ final class SettingsBotConnectorsModel {
         } catch {
             guard revision == requestRevision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
+            // Keep generic refresh fallback per SettingsBotRegressionTests.connectorRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
             self.error = "The action could not be completed. Try again."
         }
         loading = false

@@ -3,6 +3,102 @@ import Foundation
 /// Active-work lifecycle tracking and read-receipt/protocol sanitization extracted from
 /// `GoatBotPageProjection+Helpers.swift` so every Chat source stays under the 600-line design-gate cap.
 extension GoatBotPageProjection {
+    struct CheckpointQueuedEntry {
+        let id: String
+        let text: String
+        let createdAt: Date
+    }
+
+    static func parseCheckpointQueuedEntry(
+        _ q: [String: Any],
+        fallbackDate: Date
+    ) -> CheckpointQueuedEntry? {
+        guard let qid = nonEmpty(q["inputId"]) else { return nil }
+        let rawText = ((q["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if isBotInternalNoticeText(rawText) { return nil }
+        let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(q["attachments"])
+        let displayText = rawText.isEmpty ? attachmentFallbackText(attachments) : rawText
+        guard !displayText.isEmpty else { return nil }
+        let (created, updated) = LiveGoatCoreClientProjections.parseDates(q)
+        return CheckpointQueuedEntry(id: qid, text: displayText, createdAt: created ?? updated ?? fallbackDate)
+    }
+
+    static func appendSynthesizedQueuedRows(
+        from checkpointEntries: [CheckpointQueuedEntry],
+        queuedInputIDs: Set<String>,
+        cancelledInputIDs: Set<String>,
+        emittedInputIDs: Set<String>,
+        coveredInputIDs: Set<String>,
+        suppressedInputIDs: Set<String>,
+        editedTextByInputID: [String: String],
+        rows: inout [GoatBotChatRow]
+    ) {
+        var existingIDs = Set(rows.map(\.id))
+        for entry in checkpointEntries {
+            guard queuedInputIDs.contains(entry.id),
+                  !cancelledInputIDs.contains(entry.id),
+                  !emittedInputIDs.contains(entry.id),
+                  !coveredInputIDs.contains(entry.id),
+                  !suppressedInputIDs.contains(entry.id),
+                  existingIDs.insert(entry.id).inserted else { continue }
+            let text = editedTextByInputID[entry.id] ?? entry.text
+            rows.append(GoatBotChatRow(
+                id: entry.id,
+                kind: .user,
+                text: text,
+                createdAt: entry.createdAt,
+                isStreaming: false,
+                delivery: .queued
+            ))
+        }
+    }
+
+    static func collectUserNotifiedPass2(
+        rawEntries: [[String: Any]],
+        resolvedDates: [Date],
+        hiddenCompletedIndices: Set<Int>
+    ) -> (completedAssistantTextsByRun: [String: [String]], userNotifiedEntries: [(index: Int, entry: UserNotifiedEntry)]) {
+        var completedAssistantTextsByRun: [String: [String]] = [:]
+        var userNotifiedEntries: [(index: Int, entry: UserNotifiedEntry)] = []
+        var currentRunForPass2: String?
+
+        for (index, entry) in rawEntries.enumerated() {
+            let tag = ((entry["type"] as? String) ?? "").lowercased()
+            let resolvedDate = resolvedDates[index]
+            if tag == "run.started", let rid = nonEmpty(entry["runId"]) {
+                currentRunForPass2 = rid
+            } else if tag == "run.finished" {
+                let rid = nonEmpty(entry["runId"])
+                if rid == nil || rid == currentRunForPass2 { currentRunForPass2 = nil }
+            } else if tag == "item.completed",
+                      !hiddenCompletedIndices.contains(index),
+                      let nested = entry["item"] as? [String: Any],
+                      ((nested["type"] as? String) ?? "").lowercased() == "assistant_message" {
+                let text = ((nested["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? currentRunForPass2
+                if let rid, !text.isEmpty, !isPlaceholder(text) {
+                    completedAssistantTextsByRun[rid, default: []].append(text)
+                }
+            } else if tag == "user.notified" {
+                let text = ((entry["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"]) ?? UInt64(index + 1)
+                userNotifiedEntries.append((
+                    index: index,
+                    entry: UserNotifiedEntry(
+                        seq: seq,
+                        runID: nonEmpty(entry["runId"]) ?? currentRunForPass2,
+                        kind: ((entry["kind"] as? String) ?? "result").lowercased(),
+                        source: nonEmpty(entry["source"])?.lowercased(),
+                        text: text,
+                        createdAt: resolvedDate
+                    )
+                ))
+            }
+        }
+        return (completedAssistantTextsByRun, userNotifiedEntries)
+    }
+
     static func updateActiveWork(
         id: String,
         title: String?,

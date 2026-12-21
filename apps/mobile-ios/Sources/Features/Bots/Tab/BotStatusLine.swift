@@ -166,13 +166,20 @@ public func goatBotPlainLine(_ markdown: String) -> String {
     return result
 }
 
-/// RN's replacements, in order. The patterns are constants, so compiling them cannot fail at run time.
+/// RN's replacements, in order, plus Markdown table separator / horizontal rule cleanup
+/// (Build 19 21-host soak QA seq 920: never leak "| --- | --- |" or "--- ---" into bot roster subtitles).
+/// The patterns are constants, so compiling them cannot fail at run time.
 private let goatBotPlainLineSteps: [(regex: NSRegularExpression, template: String)] = [
     (#"```[^\n]*\n?"#, " ", []),
+    (#"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$"#, " ", [.anchorsMatchLines]),
+    (#"^\s*(?:[-*_]\s*){3,}$"#, " ", [.anchorsMatchLines]),
+    (#"\|(?:\s*:?-{3,}:?\s*\|)+"#, " ", []),
     (#"!?\[([^\]]*)\]\([^)]*\)"#, "$1", []),
     (#"^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)"#, "", [.anchorsMatchLines]),
     (#"\*\*|__|~~|[*`]"#, "", []),
     (#"\|"#, " ", []),
+    (#"(?<!\S):?-{3,}:?(?:\s+:?-{3,}:?)+(?!\S)"#, " ", []),
+    (#"(?<!\S):-{3,}:?(?!\S)|(?<!\S):?-{3,}:(?!\S)"#, " ", []),
     (#"\s+"#, " ", []),
 ].map { (pattern: String, template: String, options: NSRegularExpression.Options) in
     // swiftlint:disable:next force_try

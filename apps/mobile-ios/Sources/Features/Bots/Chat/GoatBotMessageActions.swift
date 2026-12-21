@@ -188,6 +188,7 @@ extension GoatBotFullViewModel {
     }
 
     /// Cancels a queued user message (locally for `local-*` rows; via canonical `cancel_queued` RPC on the host).
+    /// Guards against concurrent double-taps on the same `rowID` (`P1-5`).
     public func cancelQueued(rowID: String) async {
         guard let row = rows.first(where: { $0.id == rowID }), row.delivery == .queued else { return }
         if rowID.hasPrefix("local-") {
@@ -195,6 +196,8 @@ extension GoatBotFullViewModel {
             return
         }
         guard chatCanSend, let bot, let chatID else { return }
+        guard modelSwitchState.queuedActionsInFlight.insert(rowID).inserted else { return }
+        defer { modelSwitchState.queuedActionsInFlight.remove(rowID) }
         let captured = generation
         let serviceBotID = canonicalServiceBotID(for: bot)
         do {
@@ -207,12 +210,24 @@ extension GoatBotFullViewModel {
         }
     }
 
-    /// Edits a failed/waiting or queued user message back into the composer.
-    /// For server-queued inputs, cancels the queued input on the host first so editing never causes duplicates.
+    /// Edits a failed/waiting or queued user message back into the composer without clobbering an
+    /// unsent draft (`P1-5`). For server-queued inputs, cancels on the host first (single-flight per `rowID`).
     public func editMessageAction(rowID: String) async {
         guard let row = rows.first(where: { $0.id == rowID }), canEditMessageAction(rowID: rowID) else { return }
+        if hasDraft {
+            let ko = GoatBotHomeL10n.isKorean(GoatL10n.activeLocale)
+            alert = GoatBotAlertMessage(
+                title: ko ? "작성 중인 초안이 있습니다" : "Unsent draft in composer",
+                message: ko
+                    ? "다른 메시지를 수정하기 전에 현재 초안을 보내거나 비워주세요."
+                    : "Send or clear your current draft before editing another message."
+            )
+            return
+        }
         if row.delivery == .queued && !rowID.hasPrefix("local-") {
             guard chatCanSend, let bot, let chatID else { return }
+            guard modelSwitchState.queuedActionsInFlight.insert(rowID).inserted else { return }
+            defer { modelSwitchState.queuedActionsInFlight.remove(rowID) }
             let captured = generation
             let originalText = row.text
             let serviceBotID = canonicalServiceBotID(for: bot)
@@ -314,11 +329,13 @@ private struct GoatBotMessageActionsModifier: ViewModifier {
                     }
                 }
             }
-            .modifier(GoatBotBubbleAccessibilityActions(
-                actions: actions,
-                locale: effectiveLocale,
-                onRun: run
-            ))
+            .accessibilityActions {
+                ForEach(actions, id: \.rawValue) { action in
+                    Button(action.title(locale: effectiveLocale)) {
+                        run(action)
+                    }
+                }
+            }
             .sheet(isPresented: Binding(get: { selection.text != nil }, set: { if !$0 { selection.close() } })) {
                 GoatBotSelectTextSheet(text: selection.text ?? "") { selection.close() }
             }
@@ -327,18 +344,6 @@ private struct GoatBotMessageActionsModifier: ViewModifier {
                 GoatBotShareSheet(text: selection.shareText ?? "")
             }
             #endif
-    }
-}
-
-private struct GoatBotBubbleAccessibilityActions: ViewModifier {
-    let actions: [GoatBotBubbleAction]
-    let locale: Locale
-    let onRun: (GoatBotBubbleAction) -> Void
-
-    func body(content: Content) -> some View {
-        actions.reduce(AnyView(content)) { view, action in
-            AnyView(view.accessibilityAction(named: action.title(locale: locale)) { onRun(action) })
-        }
     }
 }
 

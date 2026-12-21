@@ -15,6 +15,7 @@ final class GoatBotModelSwitchState {
     var lastCommittedAt: Date?
     var baselineBeforeChain: GoatBotModelState?
     var runningProviderInstanceID: String?
+    var queuedActionsInFlight: Set<String> = []
     @ObservationIgnored var chainTask: Task<Void, Never>?
 
     func reset() {
@@ -26,6 +27,7 @@ final class GoatBotModelSwitchState {
         lastCommittedAt = nil
         baselineBeforeChain = nil
         runningProviderInstanceID = nil
+        queuedActionsInFlight.removeAll()
     }
 }
 
@@ -56,6 +58,12 @@ extension GoatBotFullViewModel {
         modelSwitchState.reset()
     }
 
+    func recordAcceptedSnapshotModelState() {
+        let state = modelSwitchState
+        state.lastCommittedModelState = nil
+        state.lastCommittedAt = nil
+    }
+
     func shouldIgnoreSnapshotModelState(
         _ snapshotModel: GoatBotModelState?,
         startedModelSwitchSeq: UInt64?
@@ -66,12 +74,11 @@ extension GoatBotFullViewModel {
         if let startedModelSwitchSeq, startedModelSwitchSeq < state.requestSeq { return true }
         if let committed = state.lastCommittedModelState, let committedAt = state.lastCommittedAt {
             let matchesCommitted = snapshotModel.configuration.modelID == committed.configuration.modelID
-                && Self.normalizedProviderKey(
-                    instanceID: snapshotModel.configuration.providerInstanceID,
-                    providerID: snapshotModel.providerID
-                ) == Self.normalizedProviderKey(
-                    instanceID: committed.configuration.providerInstanceID,
-                    providerID: committed.providerID
+                && Self.sameProviderSelection(
+                    lhsInstanceID: snapshotModel.configuration.providerInstanceID,
+                    lhsProviderID: snapshotModel.providerID,
+                    rhsInstanceID: committed.configuration.providerInstanceID,
+                    rhsProviderID: committed.providerID
                 )
             if matchesCommitted {
                 state.lastCommittedAt = nil
@@ -106,23 +113,37 @@ extension GoatBotFullViewModel {
         }
     }
 
-    /// Non-nil while a turn is actively running on one provider and the bot's next-turn model targets
-    /// a different provider (`deferred_bot_switch`, RN `deferredProviderSwitch.ts:19-28`).
+    /// Non-nil while a turn is actively running on one provider instance and the bot's next-turn
+    /// model targets a different provider instance (`deferred_bot_switch`, RN `deferredProviderSwitch.ts:19-28`,
+    /// Host `actor/switch.rs:64`). Preserves distinct instances of the same provider family (`codex-work` vs `codex-personal`).
     public var deferredProviderSwitch: GoatBotDeferredSwitchInfo? {
         guard turnRunning, bot != nil, chatID != nil else { return nil }
-        guard let runningRaw = modelSwitchState.runningProviderInstanceID else { return nil }
+        guard let runningRaw = modelSwitchState.runningProviderInstanceID?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !runningRaw.isEmpty else { return nil }
         guard let targetState = activeModelState ?? bot?.modelState else { return nil }
-        let runningKey = Self.normalizedProviderKey(instanceID: runningRaw, providerID: runningRaw)
-        let targetKey = Self.normalizedProviderKey(
-            instanceID: targetState.configuration.providerInstanceID,
-            providerID: targetState.providerID
-        )
-        guard !runningKey.isEmpty, !targetKey.isEmpty, runningKey != targetKey else { return nil }
-        let labelSource = targetState.providerID ?? targetState.configuration.providerInstanceID ?? targetKey
+        let targetInst = targetState.configuration.providerInstanceID?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetProv = targetState.providerID?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !((targetInst ?? "").isEmpty && (targetProv ?? "").isEmpty) else { return nil }
+        guard !Self.sameProviderSelection(
+            lhsInstanceID: runningRaw,
+            lhsProviderID: runningRaw,
+            rhsInstanceID: targetInst,
+            rhsProviderID: targetProv
+        ) else { return nil }
+        let labelSource = (targetProv?.isEmpty == false ? targetProv : nil) ?? targetInst ?? runningRaw
         let kind = GoatProviderKind.resolve(labelSource)
-        let displayLabel = kind != .generic ? kind.displayName : labelSource
+        let runningKind = GoatProviderKind.resolve(runningRaw)
+        let displayLabel: String
+        if let targetInst, !targetInst.isEmpty, kind != .generic, kind == runningKind {
+            displayLabel = targetInst
+        } else {
+            displayLabel = kind != .generic ? kind.displayName : labelSource
+        }
         return GoatBotDeferredSwitchInfo(
-            targetProviderID: targetState.configuration.providerInstanceID ?? targetKey,
+            targetProviderID: (targetInst?.isEmpty == false ? targetInst : nil) ?? Self.normalizedProviderKey(instanceID: targetInst, providerID: targetProv),
             targetProviderLabel: displayLabel,
             targetModelID: targetState.configuration.modelID,
             targetModelLabel: targetState.configuration.modelLabel
@@ -143,6 +164,25 @@ extension GoatBotFullViewModel {
             stopPending = false
             if !(error is CancellationError) { banner = Self.message(for: error) }
         }
+    }
+
+    /// Compares two provider selections by exact case-insensitive `instanceId` whenever both sides
+    /// carry an `instanceId` (matching Host `switch.rs:64` & RN `deferredProviderSwitch.ts:26`),
+    /// falling back to canonical provider family only when either side lacks an `instanceId`.
+    static func sameProviderSelection(
+        lhsInstanceID: String?,
+        lhsProviderID: String?,
+        rhsInstanceID: String?,
+        rhsProviderID: String?
+    ) -> Bool {
+        let lhsInst = lhsInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhsInst = rhsInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let lhsInst, !lhsInst.isEmpty, let rhsInst, !rhsInst.isEmpty {
+            return lhsInst.caseInsensitiveCompare(rhsInst) == .orderedSame
+        }
+        let lhsKey = normalizedProviderKey(instanceID: lhsInstanceID, providerID: lhsProviderID)
+        let rhsKey = normalizedProviderKey(instanceID: rhsInstanceID, providerID: rhsProviderID)
+        return !lhsKey.isEmpty && lhsKey == rhsKey
     }
 
     static func normalizedProviderKey(instanceID: String?, providerID: String?) -> String {

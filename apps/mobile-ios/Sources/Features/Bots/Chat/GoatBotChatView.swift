@@ -258,10 +258,15 @@ public struct GoatBotChatView: View {
             ConversationFindBarView(
                 viewModel: findViewModel,
                 placeholder: "Find in conversation",
+                olderHistory: ConversationFindOlderHistory(
+                    hasMore: viewModel.hasOlderHistory,
+                    isLoading: viewModel.isLoadingOlderHistory
+                ),
                 onReveal: { match in
                     findRevealTargetID = match.entryId
                     findRevealRevision &+= 1
                 },
+                onLoadOlder: { Task { await viewModel.loadOlderHistory() } },
                 onClose: {
                     isFindOpen = false
                     findRevealTargetID = nil
@@ -279,6 +284,7 @@ public struct GoatBotChatView: View {
             syncFindEntries(viewModel.rows)
             findViewModel.open()
         } else {
+            findRevealTargetID = nil
             findViewModel.close()
         }
     }

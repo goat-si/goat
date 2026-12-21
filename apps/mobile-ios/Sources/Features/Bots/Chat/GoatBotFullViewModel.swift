@@ -545,6 +545,7 @@ public final class GoatBotFullViewModel {
            !shouldIgnoreSnapshotModelState(snapModel, startedModelSwitchSeq: startedModelSwitchSeq),
            activeModelState != snapModel {
             activeModelState = snapModel
+            recordAcceptedSnapshotModelState()
         }
         let incomingIDs = Set(snapshot.rows.map(\.id))
         let preservedEarlierRows = mergedRows.contains { row in

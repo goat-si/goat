@@ -485,7 +485,7 @@ struct GoatBotComposerBar: View {
                     )
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OpaqueComposerActionButtonStyle())
             .disabled(viewModel.stopPending)
             .accessibilityLabel(viewModel.stopPending ? GoatBotChatCopy.stopping(title) : GoatBotChatCopy.stop(title))
         case .stopAndSendDictation:

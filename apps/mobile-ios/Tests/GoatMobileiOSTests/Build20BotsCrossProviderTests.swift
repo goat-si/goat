@@ -931,6 +931,8 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         XCTAssertEqual(vm.banner, "Queue revision mismatch")
         XCTAssertTrue(vm.rows.contains(where: { $0.id == "inp-server-9" }))
 
+        // Clear quote draft so editMessageAction can proceed without triggering the unsent-draft guard.
+        vm.composerText = ""
         // Server cancel_queued success removes row and editMessageAction loads text into composer
         await service.setCancelQueuedError(nil)
         await vm.editMessageAction(rowID: "inp-server-9")
@@ -994,7 +996,256 @@ final class Build20BotsCrossProviderTests: XCTestCase {
                     4.5,
                     "Stop button contrast on \(preset.rawValue) dark=\(isDark) must be >= 4.5:1 (was \(contrast))"
                 )
+                let pendingContrast = style.stopForeground.contrastRatio(against: style.stopPendingBackground)
+                XCTAssertGreaterThanOrEqual(
+                    pendingContrast,
+                    4.5,
+                    "Stop button pending contrast on \(preset.rawValue) dark=\(isDark) must be >= 4.5:1 (was \(pendingContrast))"
+                )
             }
         }
+        XCTAssertTrue(
+            source.contains("OpaqueComposerActionButtonStyle()"),
+            "Stop button must use OpaqueComposerActionButtonStyle so disabled stopPending keeps WCAG contrast"
+        )
+    }
+
+    // MARK: - C-Gate R1 Regression Coverage (P1-1..P1-6, P2-1..P2-4) + Live QA Seq 920 Table Preview
+
+    func testCGateR1_P1_1_And_P1_2_DistinctSameFamilyInstancesDeferredSwitchAndExternalSnapshotRollback() async throws {
+        let models = [
+            ComposerModelOption(id: "gpt-5", displayName: "GPT-5 Work", providerLabel: "Codex", providerInstanceID: "codex-work"),
+            ComposerModelOption(id: "gpt-5", displayName: "GPT-5 Personal", providerLabel: "Codex", providerInstanceID: "codex-personal"),
+            ComposerModelOption(id: "claude-opus-4", displayName: "Claude Opus 4", providerLabel: "Claude", providerInstanceID: "claude"),
+        ]
+        let workState = GoatBotModelState(
+            providerID: "codex",
+            configuration: ComposerConfiguration(modelID: "gpt-5", modelLabel: "GPT-5 Work", providerInstanceID: "codex-work"),
+            availableModels: models
+        )
+        let personalConfig = ComposerConfiguration(modelID: "gpt-5", modelLabel: "GPT-5 Personal", providerInstanceID: "codex-personal")
+        let claudeState = GoatBotModelState(
+            providerID: "claude",
+            configuration: ComposerConfiguration(modelID: "claude-opus-4", modelLabel: "Claude Opus 4", providerInstanceID: "claude"),
+            availableModels: models
+        )
+        let bot = GoatBotFullBot(
+            id: "env::bot", name: "GOAT Bot", machineName: "Mac", machineID: "env",
+            isConnected: true, chats: [GoatBotChat(id: "thr-1", title: "GOAT Bot")], isMain: true, modelState: workState
+        )
+        let runningSnap = GoatBotChatSnapshot(
+            botID: bot.id, chatID: "thr-1", rows: [], turnRunning: true,
+            modelState: workState, activeTurnProviderInstanceID: "codex-work"
+        )
+        let service = SequencedModelSwitchService(bot: bot, initialSnapshot: runningSnap)
+        await service.setDelayUpdates(false)
+        let vm = GoatBotFullViewModel(service: service)
+        await vm.start()
+        await waitUntil { vm.loadPhase == .loaded }
+
+        // P1-1: switching codex-work -> codex-personal while running MUST show deferred switch banner
+        // AND must not snap back to codex-work on a stale snapshot carrying the same slug.
+        vm.updateModel(personalConfig)
+        await waitUntil { vm.modelSwitchState.inFlightCount == 0 && vm.deferredProviderSwitch != nil }
+        let deferred = try XCTUnwrap(vm.deferredProviderSwitch)
+        XCTAssertEqual(deferred.targetProviderID, "codex-personal")
+        XCTAssertEqual(deferred.targetProviderLabel, "codex-personal")
+        await service.yieldEvent(.snapshot(runningSnap))
+        await waitUntil(maxYields: 30) { false }
+        XCTAssertEqual(vm.activeModelState?.configuration.providerInstanceID, "codex-personal")
+
+        // P1-2: external snapshot changes active model to Claude; subsequent failing updateModel (incl. CancellationError)
+        // must roll back to Claude (currentState), NOT stale earlier codex-personal.
+        await service.yieldEvent(.turnRunning(false))
+        await waitUntil { !vm.turnRunning }
+        vm.modelSwitchState.lastCommittedAt = nil
+        await service.yieldEvent(.snapshot(GoatBotChatSnapshot(botID: bot.id, chatID: "thr-1", rows: [], modelState: claudeState)))
+        await waitUntil { vm.activeModelState?.configuration.modelID == "claude-opus-4" }
+
+        await service.setDelayUpdates(true)
+        vm.updateModel(workState.configuration)
+        await waitUntil { await service.hasPendingUpdate(for: "gpt-5") }
+        await service.finishUpdate(modelID: "gpt-5", result: .failure(CancellationError()))
+        await waitUntil { vm.modelSwitchState.inFlightCount == 0 }
+        XCTAssertEqual(
+            vm.activeModelState?.configuration.modelID,
+            "claude-opus-4",
+            "Non-chat-switch CancellationError must roll back to currentState (claude-opus-4), not stick on optimistic gpt-5 or stale codex-personal"
+        )
+        XCTAssertNil(vm.banner, "CancellationError rollback must not pop an error banner")
+    }
+
+    func testCGateR1_P1_3_And_P2_4_PageWrappedLinesAndSecondaryTabCardReconciliation() async throws {
+        let (client, bridge) = Self.makeClient()
+        let sock = try await Self.setupRemotePoolHubBot(client: client, bridge: bridge)
+
+        // P1-3: page-wrapped `read_page` response (`{"page":{"lines":[...]}}`) yields activeTurnProviderInstanceID.
+        let wrappedPageJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "page": [
+                "lines": [
+                    ["type": "thread.created", "engine": ["providerInstanceId": "codex", "modelSelection": ["instanceId": "codex", "model": "gpt-5"]]],
+                    ["type": "run.started", "runId": "run-42", "inputIds": []],
+                ],
+            ],
+        ])
+        bridge.rpcResponder = { method, _ in
+            if method == "read_page" { return (true, wrappedPageJSON, nil) }
+            return (true, "{}", nil)
+        }
+        let snap = try await client.goatBotLoadChat(botID: "hub-remote-1::bot-hub", chatID: "thr-hub-main")
+        XCTAssertEqual(snap.activeTurnProviderInstanceID, "codex")
+
+        // P2-4: secondary tab cache clears once card_changed advances past baseline.
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        _ = try await client.goatBotUpdateModel(
+            botID: "hub-remote-1::bot-hub",
+            chatID: "thr-hub-tab-2",
+            configuration: ComposerConfiguration(modelID: "claude-opus-4", modelLabel: "Claude Opus 4", providerInstanceID: "claude")
+        )
+        let cardFrame: [String: Any] = [
+            "type": "card_changed",
+            "card": [
+                "id": "thr-hub-tab-2",
+                "title": "Side Tab",
+                "machine": ["nodeId": "hub-remote-1", "name": "Mac Studio Hub"],
+                "engine": [
+                    "providerInstanceId": "codex",
+                    "modelSelection": ["instanceId": "codex", "model": "gpt-5"],
+                    "runtimeMode": "full-access",
+                ],
+            ],
+        ]
+        bridge.emitInboundFrame(
+            environmentID: "env-sec",
+            socketID: sock,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(cardFrame)
+        )
+        await client.waitForDrainIdle()
+        bridge.rpcResponder = { method, _ in
+            if method == "read_page" { return (true, #"{"lines":[]}"#, nil) }
+            return (true, "{}", nil)
+        }
+        let reloadedTab = try await client.goatBotLoadChat(botID: "hub-remote-1::bot-hub", chatID: "thr-hub-tab-2")
+        XCTAssertEqual(reloadedTab.modelState?.configuration.modelID, "gpt-5")
+        XCTAssertEqual(reloadedTab.modelState?.configuration.providerInstanceID, "codex")
+    }
+
+    func testCGateR1_P1_4_PageProjectionProjectsLiveQueuedEditedAndCheckpointQueuedInputs() {
+        let pageJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "lines": [
+                [
+                    "type": "checkpoint",
+                    "at": "2026-12-22T05:00:00Z",
+                    "fold": [
+                        "activeRunId": "run-1",
+                        "queuedInputs": [
+                            [
+                                "inputId": "inp-checkpoint",
+                                "text": "From checkpoint",
+                                "source": ["kind": "user"],
+                                "at": "2026-12-22T05:00:01Z",
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    "type": "input.accepted",
+                    "inputId": "inp-live",
+                    "text": "Original queued text",
+                    "source": ["kind": "user"],
+                    "at": "2026-12-22T05:00:02Z",
+                ],
+                [
+                    "type": "input.changed",
+                    "inputId": "inp-live",
+                    "text": "Edited queued text",
+                    "at": "2026-12-22T05:00:03Z",
+                ],
+                [
+                    "type": "input.accepted",
+                    "inputId": "inp-cancelled",
+                    "text": "Should disappear",
+                    "source": ["kind": "user"],
+                    "at": "2026-12-22T05:00:04Z",
+                ],
+                [
+                    "type": "input.changed",
+                    "inputId": "inp-cancelled",
+                    "cancelled": true,
+                    "at": "2026-12-22T05:00:05Z",
+                ],
+            ],
+        ])
+        let snap = GoatBotPageProjection.project(
+            pageJSON: pageJSON,
+            activeMarkdownOverride: nil,
+            botID: "env::bot",
+            chatID: "thr-1",
+            canOperate: true
+        )
+        let liveRow = snap.rows.first(where: { $0.id == "inp-live" })
+        XCTAssertEqual(liveRow?.delivery, .queued, "Live input.accepted without startsRun:true must project as .queued")
+        XCTAssertEqual(liveRow?.text, "Edited queued text", "input.changed {text} must update queued row text")
+        XCTAssertNil(snap.rows.first(where: { $0.id == "inp-cancelled" }), "Cancelled input must not project")
+        let cpRow = snap.rows.first(where: { $0.id == "inp-checkpoint" })
+        XCTAssertEqual(cpRow?.delivery, .queued, "Checkpoint fold.queuedInputs entry predating page must synthesize as .queued")
+        XCTAssertEqual(cpRow?.text, "From checkpoint")
+    }
+
+    func testCGateR1_P1_5_And_P1_6_And_P2_1_DraftGuardDoubleTapConnectorRedactionAndNoAnyView() async throws {
+        // P1-5: editMessageAction must NOT clobber unsent draft or cancel server queued input when hasDraft == true.
+        let queuedRow = GoatBotChatRow(id: "inp-q1", kind: .user, text: "Queued message", createdAt: Date(), delivery: .queued)
+        let bot = GoatBotFullBot(
+            id: "env::bot", name: "GOAT Bot", machineName: "Mac", machineID: "env",
+            isConnected: true, chats: [GoatBotChat(id: "thr-1", title: "GOAT Bot")], isMain: true
+        )
+        let service = SequencedModelSwitchService(bot: bot, initialSnapshot: GoatBotChatSnapshot(botID: bot.id, chatID: "thr-1", rows: [queuedRow]))
+        let vm = GoatBotFullViewModel(service: service)
+        await vm.start()
+        await waitUntil { vm.loadPhase == .loaded }
+
+        vm.composerText = "Important unsent draft"
+        await vm.editMessageAction(rowID: "inp-q1")
+        let cancels = await service.cancelQueuedCalls
+        XCTAssertTrue(cancels.isEmpty, "editMessageAction with unsent draft must NOT cancel server queued input")
+        XCTAssertEqual(vm.composerText, "Important unsent draft", "Unsent draft must be preserved")
+        XCTAssertNotNil(vm.alert, "Unsent draft guard must surface an alert")
+
+        // P1-6: SettingsBotConnectorsModel.hostRefusal redacts secrets.
+        let connectorErr = SettingsBotConnectorsModel.hostRefusal(
+            GoatCoreError.rpcFailure(message: "Failed with bearer xoxb-9999999-secret")
+        )
+        XCTAssertFalse(connectorErr.contains("xoxb-9999999-secret"))
+
+        // P2-1: No nested AnyView wrapping in GoatBotMessageActions.swift.
+        let actionsSource = try Self.readSource("Features/Bots/Chat/GoatBotMessageActions.swift")
+        XCTAssertFalse(actionsSource.contains("AnyView("), "Message actions must use native .accessibilityActions without AnyView")
+    }
+
+    func testLiveQASeq920_BotListPreviewStripsMarkdownTableSeparatorsENAndKO() {
+        BotStatusLinePlainLineCache.clear()
+        // Korean table observed on bot "아이린"
+        let koTable = """
+        | 항목 | 상태 |
+        | --- | --- |
+        | 빌드 19 | 완료 |
+        """
+        let koPreview = BotStatusLine.sanitizedRosterExcerpt(koTable)
+        XCTAssertEqual(koPreview, "항목 상태 빌드 19 완료")
+        XCTAssertFalse(koPreview?.contains("---") == true)
+
+        // Pre-flattened wire excerpt with "--- ---" and alignment colons
+        let flattened = "상태 요약 | --- | --- | :----: | ---: | 정상 동작 중"
+        let flatPreview = BotStatusLine.sanitizedRosterExcerpt(flattened)
+        XCTAssertEqual(flatPreview, "상태 요약 정상 동작 중")
+
+        // English table with alignment markers
+        let enTable = "| Service | Result |\n| :--- | ---: |\n| Build | Passing |"
+        let enPreview = BotStatusLine.sanitizedRosterExcerpt(enTable)
+        XCTAssertEqual(enPreview, "Service Result Build Passing")
+
+        // Separator-only excerpt must return nil so row falls back cleanly instead of rendering "--- ---"
+        XCTAssertNil(BotStatusLine.sanitizedRosterExcerpt("| --- | --- |"))
+        XCTAssertNil(BotStatusLine.sanitizedRosterExcerpt("--- --- ---"))
     }
 }

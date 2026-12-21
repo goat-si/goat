@@ -20,10 +20,24 @@ extension LiveGoatCoreClient {
         }
 
         let catalogModels = resolvedBotModels(for: transportEnv)
+        let scoped = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: chatID)
+        let priorEngine = frames.threadCardMetadata(
+            environmentID: transportEnv,
+            rawThreadID: chatID,
+            remoteMachineNodeID: target.remoteMachine?.nodeID
+        )?.engine
         let existingSelection = target.profile["defaultModelSelection"] as? [String: Any]
-        let existingInstanceID = (existingSelection?["instanceId"] as? String)?
+        let profileInstanceID = (existingSelection?["instanceId"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .nonEmptyValue
+        let existingInstanceID: String? = if chatID != target.sessionThreadID {
+            lock.withLock { composerConfigByScopedThread[scoped]?.providerInstanceID }?
+                .trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+                ?? priorEngine?.providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
+                ?? profileInstanceID
+        } else {
+            profileInstanceID
+        }
         let instanceID = Self.resolveBotModelInstanceID(
             requestedModelID: configuration.modelID,
             requestedProviderInstanceID: configuration.providerInstanceID,
@@ -36,11 +50,23 @@ extension LiveGoatCoreClient {
             modelID: configuration.modelID,
             providerInstanceID: instanceID
         )
+        let isCrossProvider = existingInstanceID.map {
+            $0.caseInsensitiveCompare(instanceID) != .orderedSame
+        } ?? false
 
         var enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: catalogModels)
         enriched.providerInstanceID = instanceID
         var selection: [String: Any] = ["instanceId": instanceID, "model": enriched.modelID]
-        let wireOpts = LiveThreadEngineConfig.wireOptions(for: enriched, matchedModel: matchedModel)
+        let expectedOptions = LiveThreadEngineConfig.resolvedOptionSelections(
+            for: enriched,
+            matchedModel: matchedModel,
+            droppingUnverifiedOnSwitch: isCrossProvider
+        )
+        let wireOpts = LiveThreadEngineConfig.wireOptions(
+            for: enriched,
+            matchedModel: matchedModel,
+            droppingUnverifiedOnSwitch: isCrossProvider
+        )
         if !wireOpts.isEmpty { selection["options"] = wireOpts }
 
         if chatID != target.sessionThreadID {
@@ -60,10 +86,18 @@ extension LiveGoatCoreClient {
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
             )
-            let scoped = HostScopedThreadID.format(environmentID: transportEnv, threadID: chatID)
-            let priorEngine = frames.threadCardMetadata(environmentID: transportEnv, rawThreadID: chatID)?.engine
-            lock.withLock { composerConfigByScopedThread[scoped] = enriched }
-            frames.catalog.setComposerConfigBaseline(priorEngine, forScopedThread: scoped)
+            let postWriteEngine = frames.threadCardMetadata(
+                environmentID: transportEnv,
+                rawThreadID: chatID,
+                remoteMachineNodeID: target.remoteMachine?.nodeID
+            )?.engine
+            if postWriteEngine?.matchesConfiguration(enriched, expectedOptions: expectedOptions) == true {
+                lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
+                frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+            } else {
+                lock.withLock { composerConfigByScopedThread[scoped] = enriched }
+                frames.catalog.setComposerConfigBaseline(postWriteEngine ?? priorEngine, forScopedThread: scoped)
+            }
         } else {
             var params: [String: Any] = ["botId": target.rawBotID, "defaultModelSelection": selection]
             if let machine = target.remoteMachine?.wireObject {
@@ -206,7 +240,10 @@ extension LiveGoatCoreClient {
                 : decodedFace
             let modelState = buildModelState(
                 profile: profile, chatThreadID: thread, sessionThreadID: thread,
-                transportEnvironmentID: transportEnvironmentID, catalogModels: catalogModels,
+                botEnvironmentID: botEnvironmentID,
+                transportEnvironmentID: transportEnvironmentID,
+                remoteMachineNodeID: isRemoteHub ? botEnvironmentID : nil,
+                catalogModels: catalogModels,
                 modelChoices: envSnap.modelChoices, canChange: canChangeModel, canUpdateRuntime: !isRemoteHub && canChangeModel
             )
             return GoatBotFullBot(
@@ -327,15 +364,19 @@ extension LiveGoatCoreClient {
         guard turnRunning else { return nil }
         if let cardProvider = frames.threadCardMetadata(
             environmentID: confirmed.transportEnvironmentID,
-            rawThreadID: chatID
+            rawThreadID: chatID,
+            remoteMachineNodeID: confirmed.remoteMachine?.nodeID
         )?.engine?.providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue {
             return cardProvider
         }
-        if let root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON),
-           let lines = root["lines"] as? [[String: Any]],
-           let extracted = LiveThreadEngineConfig.extractFromLogLines(lines)?
-            .providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue {
-            return extracted
+        if let root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON) {
+            let lines = ((root["page"] as? [String: Any])?["lines"] as? [[String: Any]])
+                ?? (root["lines"] as? [[String: Any]])
+            if let lines,
+               let extracted = LiveThreadEngineConfig.extractFromLogLines(lines)?
+                .providerInstanceID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue {
+                return extracted
+            }
         }
         return nil
     }
@@ -406,17 +447,27 @@ extension LiveGoatCoreClient {
         profile: [String: Any],
         chatThreadID: String,
         sessionThreadID: String,
+        botEnvironmentID: String? = nil,
         transportEnvironmentID: String,
+        remoteMachineNodeID: String? = nil,
         catalogModels: [ComposerModelOption],
         modelChoices: [SettingsBotModelChoice],
         canChange: Bool,
         canUpdateRuntime: Bool
     ) -> GoatBotModelState {
-        let scoped = HostScopedThreadID.format(environmentID: transportEnvironmentID, threadID: chatThreadID)
-        let cardEngine = frames.threadCardMetadata(environmentID: transportEnvironmentID, rawThreadID: chatThreadID)?.engine
+        let logicalEnv = botEnvironmentID ?? remoteMachineNodeID ?? transportEnvironmentID
+        let scoped = HostScopedThreadID.format(environmentID: logicalEnv, threadID: chatThreadID)
+        let cardEngine = frames.threadCardMetadata(
+            environmentID: transportEnvironmentID,
+            rawThreadID: chatThreadID,
+            remoteMachineNodeID: remoteMachineNodeID
+        )?.engine
 
         if chatThreadID != sessionThreadID {
-            if let stored = lock.withLock({ composerConfigByScopedThread[scoped] }) {
+            let stored = lock.withLock { composerConfigByScopedThread[scoped] }
+            let baseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
+            let cardAdvanced = cardEngine != nil && cardEngine != baseline
+            if let stored, !cardAdvanced {
                 var enriched = LiveThreadEngineConfig.enrichLabel(for: stored, availableModels: catalogModels)
                 let resolvedInstance = enriched.providerInstanceID
                     ?? cardEngine?.providerInstanceID
@@ -428,6 +479,10 @@ extension LiveGoatCoreClient {
                     modelChoices: modelChoices
                 )
                 return GoatBotModelState(providerID: providerID, configuration: enriched, availableModels: Self.ensuringSelectedModel(enriched, providerID: providerID, in: catalogModels), canChange: canChange, canUpdateRuntime: canUpdateRuntime)
+            }
+            if stored != nil && cardAdvanced {
+                lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
+                frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
             }
             if let cardEngine {
                 let cfg = cardEngine.toComposerConfiguration(availableModels: catalogModels)

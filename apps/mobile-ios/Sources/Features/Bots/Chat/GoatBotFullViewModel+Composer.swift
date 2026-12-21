@@ -96,7 +96,8 @@ extension GoatBotFullViewModel {
         let switchState = modelSwitchState
         let currentState = activeModelState ?? bot.modelState
         if switchState.inFlightCount == 0 {
-            switchState.baselineBeforeChain = switchState.lastCommittedModelState ?? currentState
+            switchState.baselineBeforeChain = currentState
+            switchState.lastCommittedModelState = nil
         }
         if turnRunning, switchState.runningProviderInstanceID == nil {
             syncRunningProviderState(turnRunning: true, snapshotProviderInstanceID: nil)
@@ -153,10 +154,11 @@ extension GoatBotFullViewModel {
             } catch {
                 guard captured == self.generation else { return }
                 state.inFlightCount = max(0, state.inFlightCount - 1)
-                guard !(error is CancellationError) else { return }
                 if seq == state.requestSeq {
                     self.activeModelState = state.lastCommittedModelState ?? state.baselineBeforeChain
-                    self.banner = Self.message(for: error)
+                    if !(error is CancellationError) {
+                        self.banner = Self.message(for: error)
+                    }
                 }
             }
         }

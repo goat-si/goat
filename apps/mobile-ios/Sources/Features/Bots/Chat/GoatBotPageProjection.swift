@@ -28,6 +28,9 @@ enum GoatBotPageProjection {
         // Pass 1: track run lifecycle, person vs non-person inputs, and result watermarks in log order.
         var nonPersonInputIDs: Set<String> = []
         var queuedInputIDs: Set<String> = []
+        var cancelledInputIDs: Set<String> = []
+        var editedTextByInputID: [String: String] = [:]
+        var checkpointQueuedEntries: [CheckpointQueuedEntry] = []
         var readAtByInputID: [String: Date] = [:]
         var knownRunIDs: Set<String> = []
         var runWatermarks: [String: RunWatermarks] = [:]
@@ -68,6 +71,9 @@ enum GoatBotPageProjection {
                     for q in queued {
                         if let qid = nonEmpty(q["inputId"]), !nonPersonInputIDs.contains(qid) {
                             queuedInputIDs.insert(qid)
+                            if let parsed = parseCheckpointQueuedEntry(q, fallbackDate: resolvedDates[index]) {
+                                checkpointQueuedEntries.append(parsed)
+                            }
                         }
                     }
                     if let rid = nonEmpty(fold["activeRunId"]) {
@@ -87,7 +93,13 @@ enum GoatBotPageProjection {
                 }
             case "input.accepted":
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"]) ?? ""
-                if !inputID.isEmpty, !isPersonInput(entry) { nonPersonInputIDs.insert(inputID) }
+                if !inputID.isEmpty {
+                    if !isPersonInput(entry) {
+                        nonPersonInputIDs.insert(inputID)
+                    } else if (entry["startsRun"] as? Bool) != true {
+                        queuedInputIDs.insert(inputID)
+                    }
+                }
             case "run.started":
                 sawRunLifecycle = true
                 if let rid = nonEmpty(entry["runId"]) {
@@ -100,9 +112,18 @@ enum GoatBotPageProjection {
                     }
                 }
             case "input.changed":
-                if let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"]),
-                   (entry["cancelled"] as? Bool) == true {
-                    queuedInputIDs.remove(inputID)
+                if let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"]) {
+                    if (entry["cancelled"] as? Bool) == true {
+                        queuedInputIDs.remove(inputID)
+                        cancelledInputIDs.insert(inputID)
+                    } else {
+                        if let edited = nonEmpty(entry["text"]) {
+                            editedTextByInputID[inputID] = edited
+                        }
+                        if (entry["startsRun"] as? Bool) == false, !nonPersonInputIDs.contains(inputID) {
+                            queuedInputIDs.insert(inputID)
+                        }
+                    }
                 }
             case "run.finished":
                 sawRunLifecycle = true
@@ -154,44 +175,11 @@ enum GoatBotPageProjection {
         }
 
         // Pass 2: collect visible completed assistant messages per run for user.notified mirror dedup.
-        var completedAssistantTextsByRun: [String: [String]] = [:]
-        var userNotifiedEntries: [(index: Int, entry: UserNotifiedEntry)] = []
-        var currentRunForPass2: String?
-
-        for (index, entry) in rawEntries.enumerated() {
-            let tag = ((entry["type"] as? String) ?? "").lowercased()
-            let resolvedDate = resolvedDates[index]
-            if tag == "run.started", let rid = nonEmpty(entry["runId"]) {
-                currentRunForPass2 = rid
-            } else if tag == "run.finished" {
-                let rid = nonEmpty(entry["runId"])
-                if rid == nil || rid == currentRunForPass2 { currentRunForPass2 = nil }
-            } else if tag == "item.completed",
-                      !hiddenCompletedIndices.contains(index),
-                      let nested = entry["item"] as? [String: Any],
-                      ((nested["type"] as? String) ?? "").lowercased() == "assistant_message" {
-                let text = ((nested["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? currentRunForPass2
-                if let rid, !text.isEmpty, !isPlaceholder(text) {
-                    completedAssistantTextsByRun[rid, default: []].append(text)
-                }
-            } else if tag == "user.notified" {
-                let text = ((entry["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"]) ?? UInt64(index + 1)
-                userNotifiedEntries.append((
-                    index: index,
-                    entry: UserNotifiedEntry(
-                        seq: seq,
-                        runID: nonEmpty(entry["runId"]) ?? currentRunForPass2,
-                        kind: ((entry["kind"] as? String) ?? "result").lowercased(),
-                        source: nonEmpty(entry["source"])?.lowercased(),
-                        text: text,
-                        createdAt: resolvedDate
-                    )
-                ))
-            }
-        }
+        let (completedAssistantTextsByRun, userNotifiedEntries) = collectUserNotifiedPass2(
+            rawEntries: rawEntries,
+            resolvedDates: resolvedDates,
+            hiddenCompletedIndices: hiddenCompletedIndices
+        )
 
         let trimmedStreamingOverride = activeMarkdownOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeStreamingTexts: [String] = {
@@ -230,6 +218,7 @@ enum GoatBotPageProjection {
         var activePhaseHint: GoatBotLivePhase = .working
         var rowRunIDByRowID: [String: String] = [:]
         var unacceptedUserRowIDs: Set<String> = []
+        var emittedInputIDs: Set<String> = []
         var activeWorkByID: [String: GoatBotActiveWorkItem] = [:]
         var activeWorkOrder: [String] = []
         var stepsBuilder = GoatBotActivityStretchBuilder()
@@ -352,23 +341,22 @@ enum GoatBotPageProjection {
                 }
             case "input.accepted":
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"])
-                if let inputID, coveredInputIDs.contains(inputID) || suppressedInputIDs.contains(inputID) { continue }
+                if let inputID, coveredInputIDs.contains(inputID) || suppressedInputIDs.contains(inputID) || cancelledInputIDs.contains(inputID) { continue }
                 guard isPersonInput(entry) else { continue }
-                let text = ((entry["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawText = inputID.flatMap({ editedTextByInputID[$0] }) ?? (entry["text"] as? String) ?? ""
+                let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if isBotInternalNoticeText(text) { continue }
                 let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
                 let displayText = text.isEmpty ? attachmentFallbackText(attachments) : text
                 guard !displayText.isEmpty else { continue }
+                if let inputID { emittedInputIDs.insert(inputID) }
                 let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
                 let baseID = inputID ?? seq.map { "seq-\($0)" } ?? "in-\(index)"
                 let rowID = uniqueRowID(baseID, seq: seq, index: index)
                 let delivery: GoatBotDelivery = inputID.flatMap({ readAtByInputID[$0] }).map { .read(at: $0) }
                     ?? ((inputID.map { queuedInputIDs.contains($0) } == true) ? .queued : .sent)
                 if let rid = nonEmpty(entry["runId"]) ?? pass3RunID { rowRunIDByRowID[rowID] = rid }
-                rows.append(GoatBotChatRow(
-                    id: rowID, kind: .user,
-                    text: displayText, createdAt: resolvedDate, isStreaming: false, delivery: delivery
-                ))
+                rows.append(GoatBotChatRow(id: rowID, kind: .user, text: displayText, createdAt: resolvedDate, isStreaming: false, delivery: delivery))
             case "user.notified":
                 guard selectedUserNotifiedIndices.contains(index) else { continue }
                 let text = ((entry["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -409,14 +397,18 @@ enum GoatBotPageProjection {
                 case "user_message":
                     let msgID = nonEmpty(nested["messageId"]) ?? itemID
                     if !isPersonInput(nested)
-                        || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID) {
+                        || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID)
+                        || cancelledInputIDs.contains(msgID) || cancelledInputIDs.contains(itemID) {
                         continue
                     }
-                    let text = ((nested["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rawText = editedTextByInputID[msgID] ?? editedTextByInputID[itemID] ?? (nested["text"] as? String) ?? ""
+                    let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if isBotInternalNoticeText(text) { continue }
                     let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(nested["attachments"])
                     let displayText = text.isEmpty ? attachmentFallbackText(attachments) : text
                     guard !displayText.isEmpty else { continue }
+                    emittedInputIDs.insert(msgID)
+                    emittedInputIDs.insert(itemID)
                     let rowID = uniqueRowID(msgID, seq: seq, index: index)
                     let explicitReadAt = (nested["readAt"] as? String).flatMap(RFC3339FastParser.parseDate)
                     let inputIntent = ((nested["inputIntent"] as? String) ?? "").lowercased()
@@ -563,6 +555,17 @@ enum GoatBotPageProjection {
                 ))
             }
         }
+
+        appendSynthesizedQueuedRows(
+            from: checkpointQueuedEntries,
+            queuedInputIDs: queuedInputIDs,
+            cancelledInputIDs: cancelledInputIDs,
+            emittedInputIDs: emittedInputIDs,
+            coveredInputIDs: coveredInputIDs,
+            suppressedInputIDs: suppressedInputIDs,
+            editedTextByInputID: editedTextByInputID,
+            rows: &rows
+        )
 
         // RN `rows.ts:1011-1033` backward-pass read-receipt correlation.
         correlateUserReadReceipts(
