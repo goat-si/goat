@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::time::{Instant, timeout_at};
 
-use super::{LaunchOptions, select};
+use super::LaunchOptions;
 
 type Gates = BTreeMap<PathBuf, Weak<AsyncMutex<()>>>;
 
@@ -24,14 +24,8 @@ pub(super) async fn acquire(
     deadline: Instant,
 ) -> Option<OwnedMutexGuard<()>> {
     static GATES: Mutex<Gates> = Mutex::new(BTreeMap::new());
-    let dir = select::lookup_env(options, "CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-            select::lookup_env(options, key).map(|home| PathBuf::from(home).join(".claude"))
-        })
-        .unwrap_or_default();
+    let dir =
+        crate::launch::parse::resolve_claude_config_dir(&options.env, None).unwrap_or_default();
     let key = timeout_at(deadline, tokio::fs::canonicalize(&dir))
         .await
         .ok()?

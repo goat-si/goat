@@ -6,13 +6,31 @@ import si.goat.mobile.R
  * Pure-Kotlin offline Mermaid parser ported from iOS
  * `apps/mobile-ios/Sources/Features/RichRenderers/MermaidDiagramView.swift`.
  *
- * Supports flowchart/graph (delegated to [MermaidFlowchartParser]), sequence, state, class, ER,
- * and xychart diagrams. Reports a descriptive [MermaidParseResult.Error] for unknown types,
- * malformed syntax, unsupported block constructs, or sources over [MAX_MERMAID_SOURCE_CHARACTERS].
+ * Supports flowchart/graph (with `subgraph ... end`, delegated to [MermaidFlowchartParser]),
+ * sequence (with `alt`/`else`/`opt`/`loop`/`par`/`rect`/`critical`/`end` and `note`),
+ * state, class, ER, and xychart diagrams. Reports a descriptive [MermaidParseResult.Error]
+ * for unknown types, malformed syntax, or sources over [MAX_MERMAID_SOURCE_CHARACTERS].
  */
 object MermaidParser {
     private val SEQUENCE_MSG_REGEX =
-        Regex("""^([^:\-\s]+)\s*(-->>|->>|-->|->)\s*([^:\-\s]+)\s*:\s*(.+)$""")
+        Regex("""^([^:\-\s]+)\s*(-->>|->>|-->|->|--x|-x|--\)|-\))[+-]?\s*([^:\-\s]+)\s*:\s*(.+)$""")
+
+    private val SEQUENCE_NOTE_REGEX =
+        Regex("""^note\s+(left\s+of|right\s+of|over)\s+([^:]+?)(?:\s*:\s*(.*))?$""", RegexOption.IGNORE_CASE)
+
+    private val SEQUENCE_BLOCK_OPENERS = setOf("alt", "opt", "loop", "par", "rect", "critical", "break")
+    private val SEQUENCE_BLOCK_DIVIDERS = setOf("else", "and", "option")
+    private val SEQUENCE_IGNORED_PREFIXES = listOf(
+        "autonumber",
+        "activate ",
+        "deactivate ",
+        "destroy ",
+        "title ",
+        "link ",
+        "links ",
+        "box ",
+        "box\t",
+    )
 
     private val STATE_EDGE_REGEX =
         Regex("""^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.+))?$""")
@@ -100,17 +118,33 @@ object MermaidParser {
 
     private fun parseDirection(header: String): MermaidFlowDirection {
         val tokens = header.split(Regex("\\s+")).map { it.uppercase() }
-        if (tokens.size >= 2) {
-            return when (tokens[1]) {
-                "LR" -> MermaidFlowDirection.LEFT_RIGHT
-                "RL" -> MermaidFlowDirection.RIGHT_LEFT
-                "BT" -> MermaidFlowDirection.BOTTOM_TOP
-                "TD", "TB" -> MermaidFlowDirection.TOP_DOWN
-                else -> MermaidFlowDirection.TOP_DOWN
-            }
-        }
-        return MermaidFlowDirection.TOP_DOWN
+        return parseDirectionToken(tokens.getOrNull(1)) ?: MermaidFlowDirection.TOP_DOWN
     }
+
+    private fun parseDirectionToken(token: String?): MermaidFlowDirection? = when (token) {
+        "LR" -> MermaidFlowDirection.LEFT_RIGHT
+        "RL" -> MermaidFlowDirection.RIGHT_LEFT
+        "BT" -> MermaidFlowDirection.BOTTOM_TOP
+        "TD", "TB" -> MermaidFlowDirection.TOP_DOWN
+        else -> null
+    }
+
+    private class MutableSequenceBlock(
+        val id: String,
+        val kind: String,
+        val label: String,
+        val startMessageIndex: Int,
+        val depth: Int,
+        val dividers: MutableList<MermaidSequenceBlockDivider> = mutableListOf(),
+    )
+
+    private class PendingMultilineNote(
+        val placement: String,
+        val participants: List<String>,
+        val messageIndex: Int,
+        val blockId: String?,
+        val lines: MutableList<String> = mutableListOf(),
+    )
 
     private fun parseSequence(
         lines: List<String>,
@@ -119,6 +153,12 @@ object MermaidParser {
     ): MermaidParseResult {
         val participants = LinkedHashSet<String>()
         val messages = mutableListOf<MermaidSequenceMessage>()
+        val blocks = mutableListOf<MermaidSequenceBlock>()
+        val notes = mutableListOf<MermaidSequenceNote>()
+        val events = mutableListOf<MermaidSequenceEvent>()
+        val blockStack = ArrayDeque<MutableSequenceBlock>()
+        var blockCounter = 0
+        var pendingNote: PendingMultilineNote? = null
 
         fun addParticipant(name: String): Boolean {
             val cleaned = name.trim()
@@ -129,18 +169,148 @@ object MermaidParser {
             return true
         }
 
-        for (line in lines) {
+        for (rawLine in lines) {
+            val line = MermaidFlowchartParser.stripInlineComment(rawLine)
+            if (line.isEmpty()) continue
             val lower = line.lowercase()
-            if (
-                lower.startsWith("alt ") || lower.startsWith("opt ") ||
-                lower.startsWith("loop ") || lower.startsWith("par ") ||
-                lower.startsWith("rect ") || lower.startsWith("critical ")
-            ) {
-                return MermaidParseResult.Error(
-                    R.string.mermaid_error_unsupported_sequence_block,
-                    listOf(line),
-                )
+
+            val activeNote = pendingNote
+            if (activeNote != null) {
+                if (lower == "end note") {
+                    val text = MermaidTextMeasure.normalizeLabel(activeNote.lines.joinToString("\n"))
+                    if (text.isNotEmpty() && notes.size < MAX_MERMAID_EDGES) {
+                        notes.add(
+                            MermaidSequenceNote(
+                                id = "note-${notes.size}",
+                                placement = activeNote.placement,
+                                participants = activeNote.participants,
+                                text = text,
+                                messageIndex = activeNote.messageIndex,
+                                blockId = activeNote.blockId,
+                            ),
+                        )
+                        events.add(MermaidSequenceEvent.Note(notes.lastIndex))
+                    }
+                    pendingNote = null
+                } else {
+                    activeNote.lines.add(line)
+                }
+                continue
             }
+
+            val firstWord = lower.split(Regex("\\s+"), limit = 2).firstOrNull().orEmpty()
+
+            if (firstWord in SEQUENCE_BLOCK_OPENERS) {
+                if (blockCounter >= MAX_MERMAID_SUBGRAPHS || blockStack.size >= MAX_MERMAID_SUBGRAPH_DEPTH) {
+                    return MermaidParseResult.Error(
+                        R.string.mermaid_error_node_limit,
+                        listOf(MAX_MERMAID_NODES),
+                    )
+                }
+                val label = line.drop(firstWord.length).trim()
+                val blockId = "seq-block-${blockCounter++}"
+                blockStack.addLast(
+                    MutableSequenceBlock(
+                        id = blockId,
+                        kind = firstWord,
+                        label = MermaidTextMeasure.normalizeLabel(label),
+                        startMessageIndex = messages.size,
+                        depth = blockStack.size,
+                    ),
+                )
+                events.add(MermaidSequenceEvent.BlockOpen(blockId))
+                continue
+            }
+
+            if (firstWord in SEQUENCE_BLOCK_DIVIDERS) {
+                val activeBlock = blockStack.lastOrNull()
+                if (activeBlock != null) {
+                    val label = line.drop(firstWord.length).trim()
+                    activeBlock.dividers.add(
+                        MermaidSequenceBlockDivider(
+                            kind = firstWord,
+                            label = MermaidTextMeasure.normalizeLabel(label),
+                            messageIndex = messages.size,
+                        ),
+                    )
+                    events.add(MermaidSequenceEvent.BlockDivider(activeBlock.id, activeBlock.dividers.lastIndex))
+                }
+                continue
+            }
+
+            if (lower == "end") {
+                val closed = blockStack.removeLastOrNull()
+                if (closed != null) {
+                    blocks.add(
+                        MermaidSequenceBlock(
+                            id = closed.id,
+                            kind = closed.kind,
+                            label = closed.label,
+                            startMessageIndex = closed.startMessageIndex,
+                            endMessageIndex = messages.size,
+                            depth = closed.depth,
+                            dividers = closed.dividers.toList(),
+                        ),
+                    )
+                    events.add(MermaidSequenceEvent.BlockClose(closed.id))
+                }
+                continue
+            }
+
+            val noteMatch = SEQUENCE_NOTE_REGEX.matchEntire(line)
+            if (noteMatch != null) {
+                val placement = noteMatch.groupValues[1].lowercase().replace(Regex("\\s+"), " ")
+                val noteTargets = noteMatch.groupValues[2]
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                for (target in noteTargets) {
+                    if (!addParticipant(target)) {
+                        return MermaidParseResult.Error(
+                            R.string.mermaid_error_participant_limit,
+                            listOf(MAX_MERMAID_NODES),
+                        )
+                    }
+                }
+                val hasColon = line.contains(':')
+                if (hasColon) {
+                    val text = MermaidTextMeasure.normalizeLabel(noteMatch.groupValues[3])
+                    if (text.isNotEmpty() && notes.size < MAX_MERMAID_EDGES) {
+                        notes.add(
+                            MermaidSequenceNote(
+                                id = "note-${notes.size}",
+                                placement = placement,
+                                participants = noteTargets,
+                                text = text,
+                                messageIndex = messages.size,
+                                blockId = blockStack.lastOrNull()?.id,
+                            ),
+                        )
+                        events.add(MermaidSequenceEvent.Note(notes.lastIndex))
+                    }
+                } else {
+                    pendingNote = PendingMultilineNote(
+                        placement = placement,
+                        participants = noteTargets,
+                        messageIndex = messages.size,
+                        blockId = blockStack.lastOrNull()?.id,
+                    )
+                }
+                continue
+            }
+
+            if (lower.startsWith("create participant ") || lower.startsWith("create actor ")) {
+                val rest = line.split(Regex("\\s+"), limit = 3).getOrNull(2).orEmpty()
+                val aliasFirst = rest.split(" as ", ignoreCase = true).firstOrNull().orEmpty()
+                if (!addParticipant(aliasFirst.ifEmpty { rest })) {
+                    return MermaidParseResult.Error(
+                        R.string.mermaid_error_participant_limit,
+                        listOf(MAX_MERMAID_NODES),
+                    )
+                }
+                continue
+            }
+
             if (lower.startsWith("participant ") || lower.startsWith("actor ")) {
                 val rest = line.split(Regex("\\s+"), limit = 2).getOrNull(1).orEmpty()
                 val aliasFirst = rest.split(" as ", ignoreCase = true).firstOrNull().orEmpty()
@@ -152,6 +322,11 @@ object MermaidParser {
                 }
                 continue
             }
+
+            if (SEQUENCE_IGNORED_PREFIXES.any { lower == it.trim() || lower.startsWith(it) }) {
+                continue
+            }
+
             val match = SEQUENCE_MSG_REGEX.matchEntire(line)
             if (match != null) {
                 if (exceedsEdgeBudget(messages.size, leftGroupSize = 1, rightGroupSize = 1)) {
@@ -163,7 +338,7 @@ object MermaidParser {
                 val sender = match.groupValues[1].trim()
                 val op = match.groupValues[2]
                 val receiver = match.groupValues[3].trim()
-                val label = match.groupValues[4].trim()
+                val label = MermaidTextMeasure.normalizeLabel(match.groupValues[4])
                 if (!addParticipant(sender) || !addParticipant(receiver)) {
                     return MermaidParseResult.Error(
                         R.string.mermaid_error_participant_limit,
@@ -179,11 +354,47 @@ object MermaidParser {
                         isDashed = op.startsWith("--"),
                     ),
                 )
+                events.add(MermaidSequenceEvent.Message(messages.lastIndex))
                 counters?.let { it.edgesAllocated++ }
             }
         }
 
-        if (participants.isEmpty() && messages.isEmpty()) {
+        // Gracefully flush any unclosed multiline note at EOF.
+        pendingNote?.let { unclosedNote ->
+            val text = MermaidTextMeasure.normalizeLabel(unclosedNote.lines.joinToString("\n"))
+            if (text.isNotEmpty() && notes.size < MAX_MERMAID_EDGES) {
+                notes.add(
+                    MermaidSequenceNote(
+                        id = "note-${notes.size}",
+                        placement = unclosedNote.placement,
+                        participants = unclosedNote.participants,
+                        text = text,
+                        messageIndex = unclosedNote.messageIndex,
+                        blockId = unclosedNote.blockId,
+                    ),
+                )
+                events.add(MermaidSequenceEvent.Note(notes.lastIndex))
+            }
+        }
+
+        // Gracefully close any unclosed blocks at EOF.
+        while (blockStack.isNotEmpty()) {
+            val unclosed = blockStack.removeLast()
+            blocks.add(
+                MermaidSequenceBlock(
+                    id = unclosed.id,
+                    kind = unclosed.kind,
+                    label = unclosed.label,
+                    startMessageIndex = unclosed.startMessageIndex,
+                    endMessageIndex = messages.size,
+                    depth = unclosed.depth,
+                    dividers = unclosed.dividers.toList(),
+                ),
+            )
+            events.add(MermaidSequenceEvent.BlockClose(unclosed.id))
+        }
+
+        if (participants.isEmpty() && messages.isEmpty() && notes.isEmpty()) {
             return MermaidParseResult.Error(R.string.mermaid_error_empty_sequence)
         }
         return MermaidParseResult.Ready(
@@ -191,6 +402,9 @@ object MermaidParser {
                 diagramType = MermaidDiagramType.SEQUENCE,
                 participants = participants.toList(),
                 sequenceMessages = messages,
+                sequenceBlocks = blocks.sortedBy { it.depth },
+                sequenceNotes = notes,
+                sequenceEvents = events,
                 rawSource = rawSource,
             ),
         )
@@ -201,6 +415,7 @@ object MermaidParser {
         rawSource: String,
         counters: MermaidParseCounters?,
     ): MermaidParseResult {
+        var direction = MermaidFlowDirection.TOP_DOWN
         val nodesById = LinkedHashMap<String, MermaidNode>()
         val edges = mutableListOf<MermaidEdge>()
 
@@ -218,7 +433,15 @@ object MermaidParser {
             return id
         }
 
-        for (line in lines) {
+        for (rawLine in lines) {
+            val line = MermaidFlowchartParser.stripInlineComment(rawLine)
+            if (line.isEmpty()) continue
+            val lower = line.lowercase()
+            if (lower.startsWith("direction ") || lower.startsWith("direction\t")) {
+                val dirToken = line.split(Regex("\\s+")).getOrNull(1)?.uppercase()
+                parseDirectionToken(dirToken)?.let { direction = it }
+                continue
+            }
             if (line.contains('{')) {
                 return MermaidParseResult.Error(R.string.mermaid_error_composite_state)
             }
@@ -230,7 +453,7 @@ object MermaidParser {
                 ?: return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
             val toId = registerState(match.groupValues[2])
                 ?: return MermaidParseResult.Error(R.string.mermaid_error_node_limit, listOf(MAX_MERMAID_NODES))
-            val label = match.groupValues[3].trim().takeIf { it.isNotEmpty() }
+            val label = MermaidTextMeasure.normalizeLabel(match.groupValues[3]).takeIf { it.isNotEmpty() }
             edges.add(
                 MermaidEdge(
                     id = "state-${edges.size}",
@@ -249,6 +472,7 @@ object MermaidParser {
         return MermaidParseResult.Ready(
             ParsedMermaidDiagram(
                 diagramType = MermaidDiagramType.STATE,
+                direction = direction,
                 nodes = nodes,
                 edges = edges,
                 rawSource = rawSource,

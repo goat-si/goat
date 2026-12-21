@@ -75,6 +75,18 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                     error = ui.hostDeliveryError?.let(copy::errorText),
                 ),
             )
+            // Host push/desktop preview redaction (PR #6886, HostNotificationSettings.hidePreviews).
+            add(
+                section(
+                    toggle(
+                        SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS,
+                        "Hide notification previews",
+                        prefs.hidePreviews,
+                        "Hide message snippets in push and desktop notifications, showing a generic update instead.",
+                    ).gated(),
+                    title = "Privacy",
+                ),
+            )
             add(
                 section(
                     choice(
@@ -267,8 +279,13 @@ title = "Tab order"
 )),
 )
 
+/** Whether Live Voice (BYOK) (`PR #6862` parity) is available on Settings > Microphone. */
+internal fun liveVoiceByokAvailable(snapshot: SettingsSuiteSnapshot): Boolean =
+    snapshot.environments.any { it.connected }
+
 /**
- * Microphone page (RN SettingsMicrophoneRouteScreen.tsx:109-133, VoiceEnvironmentSettings.tsx:123-368).
+ * Microphone page (RN SettingsMicrophoneRouteScreen.tsx:109-133, VoiceEnvironmentSettings.tsx:123-368,
+ * LiveVoiceSettingsSection.tsx). Interactive BYOK controls are rendered by [SettingsMicrophoneScreen].
  */
 internal fun microphone(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = SettingsPageUi()): SettingsPage {
     val selectedEnvId = ui.selectedVoiceEnvironmentId

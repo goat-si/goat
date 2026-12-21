@@ -19,6 +19,11 @@ struct BotsRosterColumn: View {
     let onPin: (BotRosterEntry) -> Void
     let onUnpin: (BotRosterEntry) -> Void
     let onToggleMore: () -> Void
+    var hiddenOpen: Bool = false
+    var onToggleHidden: (() -> Void)? = nil
+    var onHide: ((BotRosterEntry) -> Void)? = nil
+    var onUnhide: ((BotRosterEntry) -> Void)? = nil
+    @State private var pendingHideEntry: BotRosterEntry?
 
     var body: some View {
         let machineNamesByID: [String: String] = precomputedMachineNamesByID ?? Dictionary(
@@ -52,6 +57,13 @@ struct BotsRosterColumn: View {
                             onPin: { onPin(entry) }
                         )
                         .equatable()
+                        .simultaneousGesture(
+                            LongPressGesture().onEnded { _ in
+                                if entry.kind == .member, onHide != nil {
+                                    pendingHideEntry = entry
+                                }
+                            }
+                        )
                     }
                 }
                 if sections.collapsible {
@@ -59,6 +71,99 @@ struct BotsRosterColumn: View {
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
                         .padding(.bottom, 16)
+                }
+            }
+            if !sections.hidden.isEmpty {
+                let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                hiddenBotsSection(
+                    hidden: sections.hidden,
+                    machineNamesByID: machineNamesByID,
+                    locale: effectiveLocale
+                )
+            }
+        }
+        .confirmationDialog(
+            pendingHideEntry.flatMap { botsByID[$0.id]?.name } ?? "",
+            isPresented: Binding(
+                get: { pendingHideEntry != nil },
+                set: { if !$0 { pendingHideEntry = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            if let entry = pendingHideEntry, let onHide {
+                Button(GoatBotHomeL10n.hideBotAction(locale: effectiveLocale)) {
+                    pendingHideEntry = nil
+                    onHide(entry)
+                }
+            }
+            Button(GoatBotHomeL10n.cancel(locale: effectiveLocale), role: .cancel) {
+                pendingHideEntry = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hiddenBotsSection(
+        hidden: [BotRosterEntry],
+        machineNamesByID: [String: String],
+        locale: Locale
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.snappy(duration: 0.18)) {
+                    onToggleHidden?()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(GoatBotHomeL10n.hiddenBotsTitle(count: hidden.count, locale: locale))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    Image(systemName: hiddenOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(hiddenOpen ? "Expanded" : "Collapsed")
+
+            if hiddenOpen {
+                ForEach(hidden) { entry in
+                    if let bot = botsByID[entry.id] {
+                        HStack(spacing: 0) {
+                            BotRosterRow(
+                                bot: bot,
+                                isMain: false,
+                                status: status(bot, isMain: false, machineNamesByID: machineNamesByID),
+                                canPin: false,
+                                showsPin: false,
+                                isHiddenBot: true,
+                                loadAvatar: loadAvatar,
+                                onOpen: { onOpen(entry) },
+                                onPin: {}
+                            )
+                            .equatable()
+                            if let onUnhide {
+                                Button {
+                                    onUnhide(entry)
+                                } label: {
+                                    Image(systemName: "eye")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(palette.iconMuted.color)
+                                        .frame(width: 48, height: 48)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.trailing, 12)
+                                .accessibilityLabel("\(GoatBotHomeL10n.unhideBotAction(locale: locale)) \(bot.name)")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -111,6 +216,13 @@ struct BotsRosterColumn: View {
                                     loadAvatar: loadAvatar,
                                     onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
                                     onOpen: { onOpen(entry) }
+                                )
+                                .simultaneousGesture(
+                                    LongPressGesture().onEnded { _ in
+                                        if entry.kind == .member, onHide != nil {
+                                            pendingHideEntry = entry
+                                        }
+                                    }
                                 )
                                 Spacer(minLength: 0)
                             }
@@ -206,11 +318,13 @@ struct PinnedBotFace: View {
 
 struct BotRosterRow: View, Equatable {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let bot: BotRosterItem
     var isMain: Bool = false
     let status: BotStatusLine
     let canPin: Bool
     let showsPin: Bool
+    var isHiddenBot: Bool = false
     var loadAvatar: BotAvatarImageLoader? = nil
     let onOpen: () -> Void
     let onPin: () -> Void
@@ -221,6 +335,7 @@ struct BotRosterRow: View, Equatable {
             && lhs.status == rhs.status
             && lhs.canPin == rhs.canPin
             && lhs.showsPin == rhs.showsPin
+            && lhs.isHiddenBot == rhs.isHiddenBot
     }
 
     var body: some View {
@@ -229,10 +344,17 @@ struct BotRosterRow: View, Equatable {
                 HStack(spacing: 14) {
                     BotFaceMark(bot: bot, isMain: isMain, status: status, size: 34, dot: 10, loadAvatar: loadAvatar)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(bot.name)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(palette.foreground.color)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(bot.name)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(isHiddenBot ? palette.foregroundMuted.color : palette.foreground.color)
+                                .lineLimit(1)
+                            if isHiddenBot {
+                                Text(GoatBotHomeL10n.hiddenBadge(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                            }
+                        }
                         statusLine
                     }
                     Spacer(minLength: 0)

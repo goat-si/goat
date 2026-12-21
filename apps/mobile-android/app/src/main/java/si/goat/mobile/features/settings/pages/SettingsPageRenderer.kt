@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -46,7 +47,7 @@ import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.localizedSettingsText
 
 @Composable
-internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: LocalNotifications? = null) {
+internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: LocalNotifications? = null, routeEnvironmentId: String? = null) {
     if (page.route == SettingsRoute.ACCOUNT) {
         SettingsAccountScreen(viewModel = viewModel, actions = actions)
         return
@@ -63,6 +64,27 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
         SettingsAppearanceScreen(viewModel = viewModel)
         return
     }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val loadedSnapshot = (uiState.loadState as? si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded)?.snapshot
+    if (page.route == SettingsRoute.MICROPHONE && loadedSnapshot != null) {
+        SettingsMicrophoneScreen(page = page, snapshot = loadedSnapshot, viewModel = viewModel, actions = actions)
+        return
+    }
+    if (page.route in setOf(
+            SettingsRoute.NEW_THREADS,
+            SettingsRoute.SOURCE_CONTROL,
+            SettingsRoute.AGENT_BEHAVIOR,
+            SettingsRoute.MAINTENANCE,
+        ) && loadedSnapshot != null
+    ) {
+        SettingsServerControlsScreen(
+            route = page.route,
+            snapshot = loadedSnapshot,
+            viewModel = viewModel,
+            routeEnvironmentId = routeEnvironmentId,
+        )
+        return
+    }
     val colors = GoatTheme.colors
     LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         if (shouldShowEmptyState(page)) item {
@@ -71,7 +93,7 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
                 page.emptyDetail?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
             }
         }
-        renderedSections(page, actions).forEach { (section, controls) ->
+        renderedSections(page, actions).forEachIndexed { sectionIndex, (section, controls) ->
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     section.title?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 8.dp)) }
@@ -92,6 +114,15 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
                         }
                     }
                     section.footer?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+                }
+            }
+            // Mount host-synced Favorite models section right after "New threads" (PR #6344, matching iOS SettingsThreadBehaviorPage).
+            if (page.route == SettingsRoute.THREAD_BEHAVIOR && sectionIndex == 0) {
+                item(key = "settings-model-favorites") {
+                    SettingsModelFavoritesSection(
+                        controller = viewModel.modelFavorites,
+                        scope = uiState.effectiveScope,
+                    )
                 }
             }
         }
@@ -157,6 +188,10 @@ internal fun visibleControls(section: SettingsPageSection, actions: SettingsActi
     }
 
 internal const val ENVIRONMENT_DETAIL_EXTERNAL_PREFIX = "environment:"
+
+@Composable
+internal fun SettingsControlRowBridge(control: SettingsControl, sectionTitle: String?, vm: SettingsSuiteViewModel, actions: SettingsActions) =
+    SettingsControlRow(control, sectionTitle, vm, actions, null)
 
 @Composable
 private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, vm: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: LocalNotifications?) {

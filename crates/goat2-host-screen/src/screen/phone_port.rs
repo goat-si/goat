@@ -441,6 +441,20 @@ pub trait PhoneAccessPolicy: Send + Sync {
     async fn resolve_device_alias(&self, _requested: &str) -> Option<String> {
         None
     }
+
+    /// Returns `true` when `thread` holds an open `DeviceSession` for `device_id` (or when the
+    /// policy does not track device sessions, e.g. isolated unit-test policies).
+    async fn has_open_session(&self, _thread: &ThreadId, _device_id: &str) -> bool {
+        true
+    }
+
+    /// Returns `true` when an existing daemon control lease held by `owner` on `device_id` is
+    /// known to be stale/idle (e.g. an owed idle `physical-ios-service` lease or a closed/dead
+    /// `screen-cell:<other-thread>` with no open session) and safe to release via CAS without
+    /// ever preempting an active human touch or paused/emergency-stopped device.
+    async fn can_reclaim_stale_lease(&self, _device_id: &str, _owner: &str) -> bool {
+        false
+    }
 }
 
 /// Fail-closed default [`PhoneAccessPolicy`] used until the host attaches its live policy.
@@ -539,6 +553,11 @@ pub trait PhoneEngine: Send + Sync {
 
     /// Propagates a host-side control-disabled / read-only toggle (revoking control).
     async fn revoke_device_control(&self, _device_id: &str) {}
+
+    /// Releases a thread's `screen-cell:<thread_id>` control lease on `device_id` if that thread
+    /// currently owns it (called on `device.close` / thread shutdown; never touches another
+    /// owner's lease).
+    async fn release_thread_control(&self, _device_id: &str, _thread_id: &str) {}
 
     /// Clears only ephemeral transition pause state after an emulator/simulator session closes or
     /// shuts down (#6793), never clearing operator pause, human takeover, or emergency stop.

@@ -199,6 +199,88 @@ extension LiveGoatCoreClientFrames {
         )
     }
 
+    /// Resolves `LiveThreadCardMetadata` for direct and hub-relayed remote fleet peer threads across
+    /// both transport-bucket (`cardsByEnv[transportEnv]`) and logical-scoped (`<peerNode>::<raw>`) keys.
+    func threadCardMetadata(
+        environmentID: String,
+        rawThreadID: String,
+        remoteMachineNodeID: String? = nil
+    ) -> LiveThreadCardMetadata? {
+        let trimmedEnv = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRaw = rawThreadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRaw.isEmpty else { return nil }
+
+        let parsedScoped = HostScopedThreadID.parse(trimmedRaw)
+        let innerThread = parsedScoped?.threadID ?? trimmedRaw
+        let parsedRemote = LiveGoatCoreClient.parseRemoteThreadID(innerThread)
+        let pureRaw = parsedRemote?.rawThreadID ?? innerThread
+
+        let parsedEnvKey = TerminalLauncherLogic.parseRemoteMachineKey(trimmedEnv)
+        let transportEnv = parsedEnvKey?.environmentId ?? trimmedEnv
+        let explicitRemote = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+        let logicalEnv = explicitRemote
+            ?? parsedRemote?.nodeID
+            ?? parsedEnvKey?.nodeId
+            ?? parsedScoped?.environmentID
+            ?? transportEnv
+
+        let canonicalLogical = catalog.transportEnvironmentID(forLocalNodeID: logicalEnv) ?? logicalEnv
+        let canonicalTransport = catalog.transportEnvironmentID(forLocalNodeID: transportEnv) ?? transportEnv
+        let logicalScoped = HostScopedThreadID.format(environmentID: canonicalLogical, threadID: pureRaw)
+        let rawLogicalScoped = (logicalEnv != canonicalLogical)
+            ? HostScopedThreadID.format(environmentID: logicalEnv, threadID: pureRaw)
+            : nil
+
+        return lock.withLock {
+            if let direct = cardsByEnv[canonicalLogical]?[logicalScoped], direct.isDirect {
+                return direct.metadata
+            }
+            var best: CardEntry?
+            for envCards in cardsByEnv.values {
+                if let candidate = envCards[logicalScoped] {
+                    if let current = best {
+                        if Self.shouldPreferCard(candidate, over: current) { best = candidate }
+                    } else {
+                        best = candidate
+                    }
+                }
+                if let rawLogicalScoped, let candidate = envCards[rawLogicalScoped] {
+                    if let current = best {
+                        if Self.shouldPreferCard(candidate, over: current) { best = candidate }
+                    } else {
+                        best = candidate
+                    }
+                }
+            }
+            if let best { return best.metadata }
+
+            // Fallback ONLY when caller supplied a transport environment and bare raw thread ID
+            // without targeting a specific peer (`remoteMachineNodeID`, `goat2-remote:`,
+            // `goat2-fleet-remote:`, or scoped `<peer>::<raw>`). Fail closed if multiple peers match.
+            guard explicitRemote == nil, parsedRemote == nil, parsedEnvKey == nil, parsedScoped == nil else {
+                return nil
+            }
+            let candidateBuckets = canonicalTransport == transportEnv
+                ? [transportEnv]
+                : [transportEnv, canonicalTransport]
+            var matchedMachines = Set<String>()
+            for bucket in candidateBuckets {
+                guard let envCards = cardsByEnv[bucket] else { continue }
+                for (scopedKey, candidate) in envCards where HostScopedThreadID.rawThreadID(from: scopedKey) == pureRaw {
+                    let owner = candidate.summary.machineID.isEmpty ? bucket : candidate.summary.machineID
+                    matchedMachines.insert(owner)
+                    if matchedMachines.count > 1 { return nil }
+                    if let current = best {
+                        if Self.shouldPreferCard(candidate, over: current) { best = candidate }
+                    } else {
+                        best = candidate
+                    }
+                }
+            }
+            return best?.metadata
+        }
+    }
+
     /// Rejects raw UUID project IDs (RN `projectFolderLabel` in `contracts-rs/src/folderPlacement.ts:55-77`).
     static func looksLikeUUID(_ value: String) -> Bool {
         UUID(uuidString: value) != nil

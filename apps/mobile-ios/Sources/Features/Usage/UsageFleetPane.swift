@@ -65,27 +65,53 @@ struct UsageFleetPane: View {
                 } else {
                     HStack {
                         stat(GoatL10n.string(.botsStatusRunning, locale: effectiveLocale), running)
-                        stat("Need you", attention)
+                        stat(GoatL10n.string(.inboxNeedsYou, locale: effectiveLocale), attention)
                         stat(GoatL10n.string(.machinesTitle, locale: effectiveLocale), machines.count)
                     }
                     .padding(16)
                     .background(palette.card.color)
                     .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(running) threads running, \(attention) need you, on \(machines.count) machines")
+                    .accessibilityLabel("\(running) \(GoatL10n.string(.botsStatusRunning, locale: effectiveLocale)), \(attention) \(GoatL10n.string(.inboxNeedsYou, locale: effectiveLocale)), \(machines.count) \(GoatL10n.string(.machinesTitle, locale: effectiveLocale))")
 
-                    VStack(spacing: 12) {
+                    let runningLabel = GoatL10n.string(.botsStatusRunning, locale: effectiveLocale)
+                    let idleLabel = GoatL10n.string(.botsStatusIdle, locale: effectiveLocale)
+                    let needsYouLabel = GoatL10n.string(.inboxNeedsYou, locale: effectiveLocale)
+                    let tokensLabel = GoatL10n.string(.usageTokens, locale: effectiveLocale)
+                    LazyVStack(spacing: 12) {
                         ForEach(machines) { machine in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(machine.name)
-                                    .font(.headline)
-                                    .foregroundStyle(palette.foreground.color)
-                                Text(machine.runningCount > 0 ? "\(machine.runningCount) running" : "Idle")
-                                    .font(GoatTokens.Typography.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                Text(machine.statusLabel)
-                                    .font(GoatTokens.Typography.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
+                            let ledgerTotals = machineLedgerTotals(for: machine.id)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(machine.name)
+                                        .font(.headline)
+                                        .foregroundStyle(palette.foreground.color)
+                                    Spacer(minLength: 8)
+                                    if machine.needsAttention > 0 {
+                                        Text("\(machine.needsAttention) \(needsYouLabel)")
+                                            .font(GoatTokens.Typography.caption)
+                                            .foregroundStyle(palette.attention.color)
+                                            .monospacedDigit()
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    Text(machine.runningCount > 0 ? "\(machine.runningCount) \(runningLabel)" : idleLabel)
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                        .monospacedDigit()
+                                    Text("·")
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                    Text(machine.statusLabel)
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                }
+                                if let ledgerTotals, ledgerTotals.totalTokens > 0 || ledgerTotals.costUsd > 0 {
+                                    Text("\(UsageFormatting.formatTokens(ledgerTotals.totalTokens)) \(tokensLabel) · \(UsageFormatting.formatUsd(ledgerTotals.costUsd))")
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                        .monospacedDigit()
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
@@ -101,6 +127,20 @@ struct UsageFleetPane: View {
         }
         .background(palette.screen.color)
         .refreshable { await viewModel.refresh() }
+    }
+
+    private func machineLedgerTotals(for machineID: String) -> UsageTotals? {
+        if let env = viewModel.snapshot.environments.first(where: { $0.id == machineID }), env.hasSavedTotals {
+            return env.totals
+        }
+        if let row = viewModel.snapshot.fleetLedgerMachines.first(where: { $0.id == machineID }),
+           row.status == .reporting {
+            return row.totals
+        }
+        if let peerLedger = viewModel.snapshot.peerLedgers[machineID], peerLedger.hasSavedTotals {
+            return peerLedger.totals
+        }
+        return nil
     }
 
     private func stat(_ label: String, _ value: Int) -> some View {

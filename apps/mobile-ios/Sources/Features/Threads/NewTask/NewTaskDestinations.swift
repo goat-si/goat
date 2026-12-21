@@ -49,9 +49,11 @@ final class NewTaskDraftModelCache {
         flow.activeDraftId.flatMap { id in flow.store.record(id) == nil ? nil : models[id] }
     }
 
-    /// Drops a discarded draft's view model.
+    /// Drops a discarded draft's view model and cleans up any uploaded server draft attachments (`delete_attachment_upload`).
     func evict(_ draftId: String) {
-        models.removeValue(forKey: draftId)
+        if let model = models.removeValue(forKey: draftId) {
+            model.cleanupUploadedAttachmentsOnDiscard()
+        }
     }
 
     /// Reads the live in-memory send/upload state of an open draft view model (P14C-10).

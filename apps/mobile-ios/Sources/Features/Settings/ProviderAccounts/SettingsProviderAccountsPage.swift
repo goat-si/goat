@@ -29,6 +29,7 @@ private struct ProviderTargetState: Equatable {
 /// RN apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:57-207, origin/goat2.
 struct SettingsProviderAccountsPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsProviderAccountsPageModel
     @State private var scrolledToken: String?
     @State private var retryGeneration = 0
@@ -54,24 +55,46 @@ struct SettingsProviderAccountsPage: View {
     }
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         ScrollViewReader { proxy in
             List {
                 if model.environmentMissing {
-                    Section { state("Machine not connected", "Connect this environment to finish provider setup.") }
+                    Section {
+                        state(
+                            SettingsL10n.pair(en: "Machine not connected", ko: "기기가 연결되지 않음", locale: effectiveLocale),
+                            SettingsL10n.pair(en: "Connect this environment to finish provider setup.", ko: "공급자 설정을 완료하려면 이 환경에 연결하세요.", locale: effectiveLocale)
+                        )
+                    }
                 }
                 if model.orderedIDs.isEmpty {
-                    Section { state("No connected environment", "Select a connected environment.") }
+                    Section {
+                        state(
+                            SettingsL10n.pair(en: "No connected environment", ko: "연결된 환경 없음", locale: effectiveLocale),
+                            SettingsL10n.pair(en: "Select a connected environment.", ko: "연결된 환경을 선택하세요.", locale: effectiveLocale)
+                        )
+                    }
                 }
                 if model.loading && !model.orderedIDs.contains(where: { id in model.environments.contains(where: { $0.id == id }) }) { Section { ProgressView() } }
                 if let error = model.errorMessage {
-                    Section { SettingsProviderErrorLine(text: error); Button("Try again") { retryGeneration += 1; Task { await model.load() } } }
+                    Section {
+                        SettingsProviderErrorLine(text: error)
+                        if GoatL10n.isKoreanLocale(effectiveLocale) {
+                            Button("다시 시도") { retryGeneration += 1; Task { await model.load() } }
+                        } else {
+                            Button("Try again") { retryGeneration += 1; Task { await model.load() } }
+                        }
+                    }
                 }
                 ForEach(model.orderedIDs.compactMap { id in model.environments.first { $0.id == id } }) { environment in
                     Section(environment.label) {
                         if !environment.canManageProviders {
                             VStack(alignment: .leading) {
-                                Text("Limited permissions")
-                                Text("This session can view \(environment.label)'s providers but can't change their settings.")
+                                Text(SettingsL10n.pair(en: "Limited permissions", ko: "제한된 권한", locale: effectiveLocale))
+                                Text(SettingsL10n.pair(
+                                    en: "This session can view \(environment.label)'s providers but can't change their settings.",
+                                    ko: "이 세션에서는 \(environment.label)의 공급자를 볼 수 있지만 설정을 변경할 수 없습니다.",
+                                    locale: effectiveLocale
+                                ))
                                     .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
                             }
                         } else {
@@ -90,7 +113,7 @@ struct SettingsProviderAccountsPage: View {
             .scrollContentBackground(.hidden)
             .background(palette.screen.color)
             .foregroundStyle(palette.foreground.color)
-            .navigationTitle(SettingsRouteName.settingsProviderAccounts.title)
+            .navigationTitle(SettingsRouteName.settingsProviderAccounts.localizedTitle(locale: effectiveLocale))
             .toolbar {
                 if let scope { ToolbarItem(placement: .primaryAction) { scope.menu() } }
             }
@@ -164,7 +187,11 @@ struct SettingsProviderAccountsPage: View {
         }
         SettingsAddClaudeAccount(environment: environment, client: client, onChange: { await model.load() })
         if selected.isEmpty && !applies {
-            Text("Other providers can be configured in web or desktop Settings.").foregroundStyle(palette.foregroundMuted.color)
+            Text(SettingsL10n.pair(
+                en: "Other providers can be configured in web or desktop Settings.",
+                ko: "다른 공급자는 웹 또는 데스크톱 설정에서 구성할 수 있습니다.",
+                locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            )).foregroundStyle(palette.foregroundMuted.color)
         }
     }
 }

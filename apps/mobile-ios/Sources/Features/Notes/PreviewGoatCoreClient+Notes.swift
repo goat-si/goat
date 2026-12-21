@@ -82,9 +82,15 @@ extension PreviewGoatCoreClient {
         if let forcedError { throw forcedError }
         return notesBacking.lock.withLock {
             var map = notesBacking.ensureSeeded(environmentID: environmentID)
-            if let existing = map[path], let expected = baseRevision,
-               let currentRev = existing.revision, currentRev != expected {
-                return .conflict(current: existing)
+            if let existing = map[path] {
+                if baseRevision == nil {
+                    // P2-2 (`NotesWriteInput`): `baseRevision == nil` creates only and refuses if path exists.
+                    return .conflict(current: existing)
+                }
+                if let expected = baseRevision,
+                   let currentRev = existing.revision, currentRev != expected {
+                    return .conflict(current: existing)
+                }
             }
             let rev = "rev-\(notesBacking.nextRev)"
             notesBacking.nextRev += 1
@@ -101,6 +107,29 @@ extension PreviewGoatCoreClient {
             map[path] = saved
             notesBacking.notesByEnv[environmentID] = map
             return .saved(saved)
+        }
+    }
+
+    public func updateNote(environmentID: String, path: String, pinned: Bool?) async throws -> GoatNoteDocument {
+        if let forcedError { throw forcedError }
+        return try notesBacking.lock.withLock {
+            var map = notesBacking.ensureSeeded(environmentID: environmentID)
+            guard let existing = map[path] else {
+                throw GoatCoreError.rpcFailure(message: "Note '\(path)' was not found.")
+            }
+            let updated = GoatNoteDocument(
+                environmentID: existing.environmentID,
+                path: existing.path,
+                title: existing.title,
+                body: existing.body,
+                status: existing.status,
+                pinned: pinned ?? existing.pinned,
+                revision: existing.revision,
+                updatedAt: existing.updatedAt
+            )
+            map[path] = updated
+            notesBacking.notesByEnv[environmentID] = map
+            return updated
         }
     }
 

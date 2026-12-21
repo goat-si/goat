@@ -4,6 +4,14 @@ package si.goat.mobile.features.inbox
 enum class InboxDisplayMode { GROUPED, FOCUS }
 enum class InboxCountKind { LOADED, NEED_YOU, WITH_AGENTS }
 
+/**
+ * Actionable Inbox badge count mirroring RN `liveInboxBadgeCount` / `inboxQueueWaitingCount`
+ * (`apps/mobile/src/features/workspace/InboxTabScreen.tsx:355`, `features/decisions/inboxBadge.ts:16-31`).
+ * Excludes items routed to a parent agent (`routedToAgent == true`) so only person-actionable items count.
+ */
+fun inboxActionableBadgeCount(snapshot: InboxQueueSnapshot): Int =
+    InboxFleetFanInDedup.deduplicateQueueItems(snapshot.items).count { !it.routedToAgent }
+
 fun inboxShowsFilters(queueCount: Int, machineCount: Int) = queueCount > 1 || machineCount > 1
 
 /** RN features/workspace/InboxTabScreen.tsx:740-768, 920-948. */
@@ -20,8 +28,12 @@ data class InboxQueueState(
     val expandedId: String? = null,
     val mode: InboxDisplayMode = InboxDisplayMode.GROUPED,
 ) {
-    val showModeSwitch: Boolean get() = items.isNotEmpty()
-    val filteredItems: List<InboxQueueItem> get() = items.filter {
+    val deduplicatedItems: List<InboxQueueItem> by lazy(LazyThreadSafetyMode.NONE) {
+        InboxFleetFanInDedup.deduplicateQueueItems(items)
+    }
+
+    val showModeSwitch: Boolean get() = deduplicatedItems.isNotEmpty()
+    val filteredItems: List<InboxQueueItem> get() = deduplicatedItems.filter {
         (selectedMachineId == null || it.machineId == selectedMachineId) &&
             (selectedKind == null || it.kind == selectedKind)
     }
@@ -32,11 +44,12 @@ data class InboxQueueState(
     }
 
     val count: Pair<InboxCountKind, Int>? get() {
-        val waiting = waitingCount ?: items.count { !it.routedToAgent }
+        val deduped = deduplicatedItems
+        val waiting = waitingCount ?: deduped.count { !it.routedToAgent }
         return when {
-            isLoading && items.isNotEmpty() -> InboxCountKind.LOADED to items.size
+            isLoading && deduped.isNotEmpty() -> InboxCountKind.LOADED to deduped.size
             waiting > 0 -> InboxCountKind.NEED_YOU to waiting
-            items.isNotEmpty() -> InboxCountKind.WITH_AGENTS to items.size
+            deduped.isNotEmpty() -> InboxCountKind.WITH_AGENTS to deduped.size
             else -> null
         }
     }

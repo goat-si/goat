@@ -187,6 +187,19 @@ impl Actor {
                     _ => {}
                 }
             }
+            Notification::ThreadArchived { thread_id } => {
+                self.terminals.forget_thread(&thread_id);
+                self.subagent_allowances.remove(&thread_id);
+                if let Some(emit) = self.subagents.archive(&thread_id) {
+                    self.emit_subagent(emit);
+                }
+            }
+            Notification::ThreadUnarchived { thread_id } => {
+                self.subagents.unarchive(&thread_id);
+            }
+            Notification::ThreadClosed { thread_id } => {
+                self.terminals.forget_thread(&thread_id);
+            }
             // A child thread's status never changes this thread's.
             _ => {}
         }

@@ -29,6 +29,8 @@ const screenSession = vi.hoisted(() => ({
   draftScope: undefined as undefined | { account: string; owner: string; logicalBot: string },
   activity: null as GoatBotActivity | null,
   liveStatus: null as MobileBotLiveStatus | null,
+  activeWork: [] as ReadonlyArray<unknown>,
+  workBack: null as null | (() => void),
   faceShell: null as unknown,
   rows: [] as GoatBotRow[],
   supportsTaskThreads: false,
@@ -252,6 +254,7 @@ vi.mock("./MobileBotWork", () => ({
     onEditBot?: () => void;
     onDismissed?: () => void;
     onOpenSettings?: (page: string) => void;
+    onBack?: () => void;
     chatWork?: unknown;
   }) => {
     screenSession.workTaskId = props.taskId;
@@ -262,6 +265,7 @@ vi.mock("./MobileBotWork", () => ({
     screenSession.editBot = props.onEditBot ?? null;
     screenSession.homeGone = props.onDismissed ?? null;
     screenSession.openSettings = props.onOpenSettings ?? null;
+    screenSession.workBack = props.onBack ?? null;
     return (
       <section aria-label="Task header">
         {props.heroFace}
@@ -800,6 +804,7 @@ vi.mock("react-native-reanimated", () => {
       return shared;
     },
     withTiming: <T,>(target: T) => target,
+    withSequence: <T,>(...values: T[]) => values[0],
     withRepeat: <T,>(target: T) => target,
     cancelAnimation: () => {},
     runOnJS:
@@ -831,6 +836,7 @@ vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => 
 vi.mock("./useMobileBotAvatarUri", () => ({ useMobileBotAvatarUri: () => null }));
 vi.mock("../settings/SettingsMemoryEntryPoints", () => ({ MemoryReportLink: () => null }));
 vi.mock("../workspace/useSelectWorkspaceDetail", () => ({
+  startOpeningDetail: vi.fn(),
   useSelectWorkspaceDetail: () => workspaceDetail.select,
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
@@ -978,23 +984,7 @@ export async function render(element: ReactNode) {
 }
 
 export {
-  a11y,
-  backHandlers,
-  triggers,
-  appearance,
-  botEditing,
-  chatFiles,
-  composer,
-  device,
-  keyboard,
-  layouts,
-  list,
-  models,
-  navigation,
-  picker,
-  remote,
-  screenSession,
-  threadReads,
-  touches,
-  workspaceDetail,
+  a11y, backHandlers, triggers, appearance, botEditing, chatFiles, composer, device,
+  keyboard, layouts, list, models, navigation, picker, remote, screenSession, threadReads,
+  touches, workspaceDetail,
 };

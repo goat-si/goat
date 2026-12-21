@@ -318,6 +318,9 @@ pub enum FfiSupervisorEvent {
         reason: FfiSupervisorFreezeReason,
     },
     SubscriptionsUnfrozen,
+    HubFailoverChanged {
+        state: super::types_failover::FfiHubFailoverState,
+    },
     FullResyncRequired {
         dropped_count: u64,
         latest_revision: u64,

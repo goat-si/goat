@@ -496,6 +496,13 @@ val contactSheetTestPatterns = listOf(
 // wedged so later Compose tests never recompose. Run these classes with one JVM per class automatically
 // as part of test<Variant>UnitTest (unless a CLI --tests filter targets specific tests directly).
 val isolatedComposeRobolectricPatterns = listOf(
+    "si.goat.mobile.Beta15PrBoardBotParityTest",
+    "si.goat.mobile.Beta16BotsThreadsListTest",
+    "si.goat.mobile.Beta17BootPerfHapticsTest",
+    "si.goat.mobile.Beta17DetailP0WorktreeAutoTest",
+    "si.goat.mobile.Beta17GateScriptNestedSubthreadsTest",
+    "si.goat.mobile.features.bots.chat.Beta17BotChatCleanViewTest",
+    "si.goat.mobile.features.richcontent.livehtml.Beta17HtmlRenderLiveFlashTest",
     "si.goat.mobile.LiveTF3AndroidGoatBotParityTest",
     "si.goat.mobile.Wave12FHeadlessEvidenceRenderTest",
     "si.goat.mobile.Wave12GDecisionHistoryTest",

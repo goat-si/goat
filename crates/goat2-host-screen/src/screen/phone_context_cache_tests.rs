@@ -581,3 +581,65 @@ fn screenshot_cache_put_if_generation_blocks_concurrent_eviction_race() {
     assert!(stored_fresh);
     assert_eq!(cache.len(), 1);
 }
+
+#[test]
+fn partial_pre_capture_context_with_null_bundle_preserves_image_ref_while_real_mismatch_withholds()
+{
+    let clear = CurtainSnapshot {
+        active: false,
+        epoch: 1,
+    };
+    // Physical iOS probe may carry orientation without foregroundBundle (null bundle).
+    // That partial pre-context must NOT spuriously trip contextMismatch and strip imageRef.
+    let partial_pre = ScreenContext {
+        width_px: None,
+        height_px: None,
+        orientation: Some(ScreenOrientation::Portrait),
+        foreground_bundle: None,
+        active_window: None,
+    };
+    let mut reply = observe_reply_with_png(32, 64, "portrait", "si.goat.goat2.native", "Main");
+    observe_image::attach_observe_image_with_context(
+        &mut reply,
+        true,
+        clear,
+        clear,
+        2 * 1024 * 1024,
+        Some(&partial_pre),
+    )
+    .unwrap();
+    assert!(
+        reply.image.is_some(),
+        "image must be preserved: {:?}",
+        reply.value
+    );
+    assert_eq!(reply.value["imageIncluded"], json!(true));
+    assert!(reply.value["imageRef"].as_str().is_some());
+    assert!(reply.value.get("contextMismatch").is_none());
+
+    // Conversely, when pre-context DID name an app and post-context lost it, fail closed.
+    let known_pre = ScreenContext {
+        width_px: None,
+        height_px: None,
+        orientation: Some(ScreenOrientation::Portrait),
+        foreground_bundle: Some("si.goat.goat2.native".into()),
+        active_window: None,
+    };
+    let mut lost_fg = observe_reply_with_png(32, 64, "portrait", "", "Main");
+    observe_image::attach_observe_image_with_context(
+        &mut lost_fg,
+        true,
+        clear,
+        clear,
+        2 * 1024 * 1024,
+        Some(&known_pre),
+    )
+    .unwrap();
+    assert!(lost_fg.image.is_none());
+    assert_eq!(lost_fg.value["imageIncluded"], json!(false));
+    assert_eq!(lost_fg.value["contextMismatch"], json!(true));
+    assert_eq!(
+        lost_fg.value["contextMismatchReason"],
+        json!("foreground_app_changed")
+    );
+}

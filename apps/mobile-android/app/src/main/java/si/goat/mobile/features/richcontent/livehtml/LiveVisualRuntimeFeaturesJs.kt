@@ -417,10 +417,12 @@ if(window.ResizeObserver&&root){
 internal fun buildLiveVisualRuntimeScript(
     encodedSecret: String,
     encodedContrastFallbacks: String,
+    maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
 ): String =
     SANDBOX_EGRESS_LOCKDOWN_SNIPPET +
         buildLiveVisualRuntimeCoreJs(
             encodedSecret = encodedSecret,
             encodedContrastFallbacks = encodedContrastFallbacks,
+            maxBytes = maxBytes,
         ) +
         LIVE_VISUAL_RUNTIME_FEATURES_JS

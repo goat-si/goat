@@ -317,7 +317,8 @@ async fn issue_6587_read_only_observe_recovers_from_single_transient_transport_e
 }
 
 #[tokio::test]
-async fn issue_6590_safe_fill_focus_point_rejects_higher_window_layer_cover_refusal() {
+async fn issue_6590_safe_fill_focus_point_allows_non_secure_cover_refusals_and_blocks_secure_targets()
+ {
     let (_tmp, sock, server) = spawn_mock_sidecar(move |method, id, _params| {
         if method == "observe" {
             return Some(json!({
@@ -344,6 +345,14 @@ async fn issue_6590_safe_fill_focus_point_rejects_higher_window_layer_cover_refu
                                 "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 },
                                 "enabled": true,
                                 "isSecure": false
+                            },
+                            {
+                                "elementRef": { "snapshotId": "snap-6590-layer", "refId": "@e3" },
+                                "role": "secureTextField",
+                                "label": "Password",
+                                "bounds": { "x": 16.0, "y": 540.0, "width": 360.0, "height": 60.0 },
+                                "enabled": true,
+                                "isSecure": true
                             }
                         ]
                     }
@@ -358,17 +367,17 @@ async fn issue_6590_safe_fill_focus_point_rejects_higher_window_layer_cover_refu
     assert_eq!(obs.verdict, CommandVerdict::Confirmed);
     let snap = obs.snapshot_id.as_ref();
 
-    // Higher-window-layer overlay refusal MUST return None (never tap through another window).
-    assert_eq!(
-        adapter.safe_fill_focus_point(
-            "ios-sim-layer",
-            "@e2",
-            snap,
-            &json!({ "reason": "target is obscured by a higher window layer" }),
-        ),
-        None
+    // Non-secure cover refusals (both same-layer and higher-layer heuristics) find a safe point.
+    assert!(
+        adapter
+            .safe_fill_focus_point(
+                "ios-sim-layer",
+                "@e2",
+                snap,
+                &json!({ "reason": "target is obscured by a higher window layer" }),
+            )
+            .is_some()
     );
-    // Same-layer overlap refusal returns a safe point.
     assert!(
         adapter
             .safe_fill_focus_point(
@@ -378,6 +387,16 @@ async fn issue_6590_safe_fill_focus_point_rejects_higher_window_layer_cover_refu
                 &json!({ "reason": "target center point is obscured by an overlapping UI element" }),
             )
             .is_some()
+    );
+    // Secure targets MUST still fail closed (`None`).
+    assert_eq!(
+        adapter.safe_fill_focus_point(
+            "ios-sim-layer",
+            "@e3",
+            snap,
+            &json!({ "reason": "target center point is obscured by an overlapping UI element" }),
+        ),
+        None
     );
 
     server.abort();

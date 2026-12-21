@@ -31,6 +31,10 @@ extension LiveGoatCoreClient {
             if let existingFlight {
                 return await existingFlight.value
             }
+            let flightID: UInt64 = lock.withLock {
+                inFlightWorkspaceSnapshotFlightID &+= 1
+                return inFlightWorkspaceSnapshotFlightID
+            }
             let task = Task<WorkspaceSnapshot, Never> { [weak self] in
                 guard let self else {
                     return WorkspaceSnapshot(
@@ -45,19 +49,22 @@ extension LiveGoatCoreClient {
                 }
                 let built = await self.computeWorkspaceSnapshotAsync(shellCards: nil)
                 self.lock.withLock {
-                    if self.currentWorkspaceSnapshotCacheKeyLocked() == cacheKey {
+                    if !Task.isCancelled && self.currentWorkspaceSnapshotCacheKeyLocked() == cacheKey {
                         self.cachedWorkspaceSnapshotKey = cacheKey
                         self.cachedWorkspaceSnapshot = built
                     }
-                    if self.inFlightWorkspaceSnapshotTask?.key == cacheKey {
+                    if self.inFlightWorkspaceSnapshotTask?.id == flightID {
                         self.inFlightWorkspaceSnapshotTask = nil
                     }
                 }
                 return built
             }
-            lock.withLock {
-                inFlightWorkspaceSnapshotTask = (key: cacheKey, task: task)
+            let superseded: Task<WorkspaceSnapshot, Never>? = lock.withLock {
+                let prev = inFlightWorkspaceSnapshotTask?.task
+                inFlightWorkspaceSnapshotTask = (id: flightID, key: cacheKey, task: task)
+                return prev
             }
+            superseded?.cancel()
             return await task.value
         }
         return await computeWorkspaceSnapshotAsync(shellCards: shellCards)

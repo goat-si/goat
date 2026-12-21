@@ -11,8 +11,10 @@ import kotlinx.coroutines.flow.collect
 import si.goat.mobile.features.bots.BotCreationProfile
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotRosterPersistence
+import si.goat.mobile.features.bots.BotRosterPhase
 import si.goat.mobile.features.bots.BotRosterSnapshot
 import si.goat.mobile.features.bots.BotTapAction
+import si.goat.mobile.features.bots.chat.GoatBotVisitStore
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.FleetKeyValueStore
@@ -20,6 +22,7 @@ import si.goat.mobile.core.transport.FleetSelectionStore
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.bots.NewBotAction
+import si.goat.mobile.features.bots.PoolBotCreationTarget
 import si.goat.mobile.features.bots.RosterSections
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.bots.botTapAction
@@ -56,6 +59,7 @@ internal class BotsTabState(
     var creating by mutableStateOf(false)
     var refreshError by mutableStateOf<String?>(null)
     var showAll by mutableStateOf(false)
+    var hiddenOpen by mutableStateOf(false)
     var revision by mutableIntStateOf(0); private set
     private var onBotsTab = false
     private var navigationRevision = 0L
@@ -69,6 +73,7 @@ internal class BotsTabState(
 
     init {
         BotRosterPersistence.shared.attachStore(storage)
+        GoatBotVisitStore.attachStore(storage)
         synchronizeSelection(client.workspace.value)
     }
     suspend fun observeFleet() {
@@ -107,7 +112,7 @@ internal class BotsTabState(
             else -> Unit
         }
         synchronizedMachineId = id
-        fleet.select(id); fleetState = fleet.state; showAll = false; selectionRevision++
+        fleet.select(id); fleetState = fleet.state; showAll = false; hiddenOpen = false; selectionRevision++
     }
     fun toggleMachinePin(id: String) { fleet.togglePin(id); fleetState = fleet.state }
     fun sections(computer: String, entries: List<BotRosterEntry>): RosterSections =
@@ -127,11 +132,30 @@ internal class BotsTabState(
         }
     }
     fun openNewBot(snapshot: WorkspaceSnapshot, roster: BotRosterSnapshot) {
-        when (val action = newBotAction(snapshot.hosts.isEmpty() && (snapshot.isLoading || roster.catalogLoading), snapshot.hosts.isNotEmpty(), newBotUnavailable(roster))) {
+        val catalogLoading = snapshot.hosts.isEmpty() && (snapshot.isLoading || roster.catalogLoading)
+        val availability = roster.environmentId?.let { rosterClient?.botCreationAvailability(it) }
+        val openHubSheet = !catalogLoading &&
+            snapshot.hosts.isNotEmpty() &&
+            roster.environmentId != null &&
+            roster.phase != BotRosterPhase.PENDING &&
+            !roster.displayOnlyRefresh &&
+            availability != null &&
+            availability.poolTarget !is PoolBotCreationTarget.Standalone
+        if (openHubSheet) {
+            sheetRevision++; lastCreate = null; creating = false; sheetError = null
+            newBotOrigin = roster.environmentId
+            newBotOn = availability!!.targetEnvironmentId ?: roster.environmentId
+            return
+        }
+        when (val action = newBotAction(catalogLoading, snapshot.hosts.isNotEmpty(), newBotUnavailable(roster))) {
             NewBotAction.NoOp -> Unit
             NewBotAction.Pair -> if (canPair()) onOpenPairing()
             is NewBotAction.Alert -> alert = BotsAlert.NewBot(roster)
-            NewBotAction.OpenSheet -> { sheetRevision++; lastCreate = null; creating = false; sheetError = null; newBotOrigin = roster.environmentId; newBotOn = roster.environmentId }
+            NewBotAction.OpenSheet -> {
+                sheetRevision++; lastCreate = null; creating = false; sheetError = null
+                newBotOrigin = roster.environmentId
+                newBotOn = availability?.targetEnvironmentId ?: roster.environmentId
+            }
         }
     }
     fun retry() { scope.launch {
@@ -148,9 +172,10 @@ internal class BotsTabState(
     } }
     fun create(name: String, purpose: String, avatar: String) = createProfile(BotCreationProfile(name, purpose, avatar))
     fun createProfile(profile: BotCreationProfile) {
-        val environment = newBotOn ?: return
+        val rawEnvironment = newBotOn ?: return
         val service = rosterClient ?: return
         if (creating) return
+        val environment = service.botCreationAvailability(rawEnvironment).targetEnvironmentId ?: rawEnvironment
         creating = true; sheetError = null
         val routeAtTap = navigationRevision
         val selectionAtTap = selectionRevision

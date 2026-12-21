@@ -52,6 +52,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Phone is read-only; claim control before mutating.",
             "Call phone.claimControl() before mutating.",
         ),
+        "control_lock_denied" => (
+            "control_lock_denied",
+            "Phone control lock is currently held by another owner or unavailable; nothing was sent.",
+            goat2_phone::recovery_next_step("control_lock_denied").unwrap_or(
+                "Call device.open for this device first, wait for the current holder or call phone.releaseControl() from the owning thread, then retry phone.claimControl().",
+            ),
+        ),
         "control_paused" | "device_paused" => (
             "control_paused",
             "Phone is paused (operator pause, human takeover, or emergency stop); nothing was sent.",
@@ -202,15 +209,45 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             goat2_phone::recovery_next_step("screen_context_mismatch")
                 .unwrap_or("Call phone.observe() again."),
         ),
-        "secure_screen_detected" | "secure_screen_active" | "secure_element_blocked" => (
+        "secure_screen_detected" | "secure_screen_active" => (
             "secure_screen_detected",
             "Phone Use cannot interact with this protected screen or element.",
             "Ask the person to complete the protected step on the phone, then call phone.observe() on the next screen.",
         ),
+        "secure_element_blocked" => (
+            "secure_element_blocked",
+            "Target or gesture intersects a secure element (password/passcode field); nothing was sent.",
+            goat2_phone::recovery_next_step("secure_element_blocked").unwrap_or(
+                "Use phone.fillSecret() for password fields, avoid secure elements in gestures, or ask the person to handle it.",
+            ),
+        ),
         "secure_field_requires_fill_secret" => (
             "secure_field_requires_fill_secret",
-            "A secure field requires a secret handle.",
-            "Call phone.observe() and use phone.fillSecret with the secure field's ref. Never type the secret as text.",
+            "A secure field requires phone.fillSecret() instead of phone.type(); nothing was sent.",
+            goat2_phone::recovery_next_step("secure_field_requires_fill_secret").unwrap_or(
+                "Call phone.observe() and use phone.fillSecret() with the secure field's ref. Never type the secret as text.",
+            ),
+        ),
+        "target_covered" => (
+            "target_covered",
+            "The target element is covered by another UI element, overlay, sheet, or keyboard; nothing was sent.",
+            goat2_phone::recovery_next_step("target_covered").unwrap_or(
+                "Call phone.observe() to inspect what covers the target, dismiss the covering overlay or keyboard, or tap visible coordinates directly.",
+            ),
+        ),
+        "target_disabled" => (
+            "target_disabled",
+            "The target element is disabled and cannot be activated; nothing was sent.",
+            goat2_phone::recovery_next_step("target_disabled").unwrap_or(
+                "Call phone.observe() to check what prerequisite input or toggle enables this control before retrying.",
+            ),
+        ),
+        "screen_not_readable" => (
+            "screen_not_readable",
+            "The live screen tree could not be fully read to verify secure elements; nothing was sent.",
+            goat2_phone::recovery_next_step("screen_not_readable").unwrap_or(
+                "Call phone.observe() to verify the screen is readable and retry.",
+            ),
         ),
         "foreground_app_unknown" | "foreground_unknown" => (
             "foreground_app_unknown",
@@ -330,13 +367,6 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Phone accessibility query timed out; nothing was sent.",
             goat2_phone::recovery_next_step("ax_timeout")
                 .unwrap_or("Wait briefly and retry phone.observe()."),
-        ),
-        "target_covered" => (
-            "target_covered",
-            "Another UI element covers the target; nothing was sent.",
-            goat2_phone::recovery_next_step("target_covered").unwrap_or(
-                "Dismiss the overlapping overlay or call phone.observe() and target a clear element.",
-            ),
         ),
         "protected_surface" => (
             "protected_surface",
@@ -625,8 +655,13 @@ pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> P
         AdapterError::TaintedSession { .. } => "tainted_session",
         AdapterError::StaleSnapshot { .. } => "stale_snapshot",
         AdapterError::PolicyDenied { code, .. } if code == "launch_rejected" => "launch_rejected",
-        AdapterError::PolicyDenied { code, .. } => {
-            goat2_phone::secure_fill_refusal_code(code).unwrap_or_else(|| policy_code(code))
+        AdapterError::PolicyDenied { code, reason } => {
+            if code == "policy_denied" {
+                goat2_phone::extract_embedded_policy_subcode(&json!({ "reason": reason }))
+                    .unwrap_or("policy_denied")
+            } else {
+                goat2_phone::secure_fill_refusal_code(code).unwrap_or_else(|| policy_code(code))
+            }
         }
         AdapterError::Busy { code, .. } => {
             goat2_phone::transient_busy_code(code).unwrap_or("device_busy")

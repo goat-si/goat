@@ -222,6 +222,7 @@ impl Actor {
                 // is adopted into this run instead of being killed as an unsolicited orphan.
                 self.owned = Some(Owned {
                     model: None,
+                    active_settings: None,
                     turn_id: host_turn.clone(),
                     host_turn: host_turn.clone(),
                     hold: Some((TurnOutcome::Done, far_future())),
@@ -536,6 +537,11 @@ impl Actor {
         if let Inbound::Notification(notification) = &inbound {
             if let Some(thread) = notification_thread(notification)
                 && thread != self.codex_thread
+                && !matches!(
+                    notification,
+                    Notification::ThreadArchived { .. } | Notification::ThreadClosed { .. }
+                )
+                && !self.subagents.is_archived(thread)
             {
                 self.terminals.note_thread(thread);
             }

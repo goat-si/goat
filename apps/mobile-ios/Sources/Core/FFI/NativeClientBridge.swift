@@ -109,9 +109,21 @@ public struct NativeLifecycleReport: Sendable, Equatable {
 
 public struct NativeTrimReport: Sendable, Equatable {
     public let freedBytes: UInt64
+    public let trimmedCacheEntries: UInt64
+    public let reclaimedVolatileBytes: UInt64
 
-    public init(freedBytes: UInt64) {
+    public init(
+        freedBytes: UInt64,
+        trimmedCacheEntries: UInt64 = 0,
+        reclaimedVolatileBytes: UInt64 = 0
+    ) {
         self.freedBytes = freedBytes
+        self.trimmedCacheEntries = trimmedCacheEntries
+        self.reclaimedVolatileBytes = reclaimedVolatileBytes
+    }
+
+    public var totalReclaimedBytes: UInt64 {
+        max(freedBytes, reclaimedVolatileBytes)
     }
 }
 

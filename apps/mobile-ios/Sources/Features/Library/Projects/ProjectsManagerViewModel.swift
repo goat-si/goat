@@ -73,8 +73,12 @@ public final class ProjectsManagerViewModel {
             guard token == generation else { return }
             projects = loadedProjects
             environments = loadedEnvironments
-            if selectedEnvironmentID == nil {
-                selectedEnvironmentID = loadedEnvironments.first?.id
+            if let current = selectedEnvironmentID,
+               let existing = loadedEnvironments.first(where: { $0.id == current }),
+               existing.isConnected || !loadedEnvironments.contains(where: \.isConnected) {
+                selectedEnvironmentID = existing.id
+            } else {
+                selectedEnvironmentID = loadedEnvironments.first(where: \.isConnected)?.id ?? loadedEnvironments.first?.id
             }
         } catch {
             guard token == generation else { return }

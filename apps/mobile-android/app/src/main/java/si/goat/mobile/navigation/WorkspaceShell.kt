@@ -55,6 +55,7 @@ import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.inbox.InboxQueueClient
+import si.goat.mobile.features.inbox.inboxActionableBadgeCount
 import si.goat.mobile.core.models.LibrarySectionId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
@@ -317,13 +318,13 @@ private fun WorkspaceAdaptiveShell(
 ) {
     val inboxBadgeCount by remember(coreClient) {
         if (coreClient is InboxQueueClient) {
-            coreClient.inboxQueue.map { it.items.size }.distinctUntilChanged()
+            coreClient.inboxQueue.map(::inboxActionableBadgeCount).distinctUntilChanged()
         } else {
             coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
         }
     }.collectAsStateWithLifecycle(
         initialValue = if (coreClient is InboxQueueClient) {
-            coreClient.inboxQueue.value.items.size
+            inboxActionableBadgeCount(coreClient.inboxQueue.value)
         } else {
             coreClient.workspace.value.needsYouCount
         },
@@ -536,13 +537,13 @@ private fun BotsScopedHeaderTitle(
 private fun InboxScopedHeaderTitle(coreClient: GoatCoreClient) {
     val inboxCount by remember(coreClient) {
         if (coreClient is InboxQueueClient) {
-            coreClient.inboxQueue.map { it.items.size }.distinctUntilChanged()
+            coreClient.inboxQueue.map(::inboxActionableBadgeCount).distinctUntilChanged()
         } else {
             coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
         }
     }.collectAsStateWithLifecycle(
         initialValue = if (coreClient is InboxQueueClient) {
-            coreClient.inboxQueue.value.items.size
+            inboxActionableBadgeCount(coreClient.inboxQueue.value)
         } else {
             coreClient.workspace.value.needsYouCount
         },
@@ -690,13 +691,13 @@ private fun WorkspaceScopedPhoneDock(
 ) {
     val needsYouCount by remember(coreClient) {
         if (coreClient is InboxQueueClient) {
-            coreClient.inboxQueue.map { it.items.size }.distinctUntilChanged()
+            coreClient.inboxQueue.map(::inboxActionableBadgeCount).distinctUntilChanged()
         } else {
             coreClient.workspace.map { it.needsYouCount }.distinctUntilChanged()
         }
     }.collectAsStateWithLifecycle(
         initialValue = if (coreClient is InboxQueueClient) {
-            coreClient.inboxQueue.value.items.size
+            inboxActionableBadgeCount(coreClient.inboxQueue.value)
         } else {
             coreClient.workspace.value.needsYouCount
         },

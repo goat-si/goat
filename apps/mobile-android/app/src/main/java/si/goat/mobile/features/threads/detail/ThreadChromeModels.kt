@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
+
 /**
  * Presentation models for the thread header chrome (RN `ThreadHeader.tsx`, `ThreadRouteScreen.tsx`,
  * `useSideChatHeader.ts`, `threadContentPresentation.ts`, `threadBoardEntry.ts`), mirrored from
@@ -92,5 +96,24 @@ data class ThreadChromeSnapshot(
             }
             return if (roles.isEmpty()) name else "$name (${roles.joinToString(", ")})"
         }
+    }
+}
+
+/**
+ * Status label for a side chat's parent thread (RN `sideChatParentStatus`,
+ * `apps/mobile/src/features/threads/sideChatMarker.ts:53-81`).
+ */
+internal fun sideChatParentStatusLabel(
+    parent: ThreadSummary,
+    metadata: ThreadListItemMetadata? = null,
+): String {
+    val status = metadata?.status ?: parent.threadStatus
+    return when {
+        status == ThreadListStatus.APPROVAL -> "Needs approval"
+        status == ThreadListStatus.INPUT || status == ThreadListStatus.REQUEST -> "Needs input"
+        status == ThreadListStatus.WAITING -> "Starting"
+        status == ThreadListStatus.WORKING || metadata?.hasActiveRun == true || parent.isRunning -> "Working"
+        status == ThreadListStatus.FAILED -> "Failed"
+        else -> "Idle"
     }
 }

@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.bots.chat.GoatBotActiveWorkItem
 import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
@@ -19,8 +20,10 @@ import si.goat.mobile.features.bots.chat.GoatBotProactiveDraftChallenge
 import si.goat.mobile.features.bots.chat.GoatBotProactiveState
 import si.goat.mobile.features.bots.chat.GoatBotProposal
 import si.goat.mobile.features.bots.chat.GoatBotProposalStatus
+import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
 import si.goat.mobile.features.bots.chat.GoatBotRoutine
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
+import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
@@ -285,9 +288,11 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.ASSISTANT -> {
-                    val sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body)
-                    if (sanitized.isNotBlank()) {
-                        projected.add(GoatBotEntry.Bot(item.id, sanitized, ts, tone = GoatBotBotTone.REPLY))
+                    if (!GoatBotReplySanitizer.isSuppressedBotReply(item.body)) {
+                        val sanitized = GoatBotReplySanitizer.sanitizeBotAssistantText(item.body, streaming = false)
+                        if (sanitized.isNotBlank()) {
+                            projected.add(GoatBotEntry.Bot(item.id, sanitized, ts, tone = GoatBotBotTone.REPLY))
+                        }
                     }
                     for (art in item.artifacts) {
                         if (seenArtifactIds.add(art.artifactId)) {
@@ -310,6 +315,7 @@ internal object LiveGoatBotFullSupport {
                     val answerIndex = ask?.selectedAnswer?.let { selected ->
                         options.indexOfFirst { it.equals(selected, ignoreCase = true) }.takeIf { it >= 0 }
                     }
+                    val answeredText = ask?.selectedAnswer?.takeIf { answerIndex == null && it.isNotBlank() }
                     if (text.isNotBlank() || options.isNotEmpty()) {
                         projected.add(
                             GoatBotEntry.Bot(
@@ -321,6 +327,7 @@ internal object LiveGoatBotFullSupport {
                                 answerIndex = answerIndex,
                                 askId = ask?.askId,
                                 questionId = ask?.questionId,
+                                answeredText = answeredText,
                             ),
                         )
                     }
@@ -338,7 +345,15 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.SYSTEM -> {
-                    if (item.body.isNotBlank()) {
+                    if (GoatBotSessionCleared.isSessionClearedEntryId(item.id)) {
+                        projected.add(
+                            GoatBotEntry.Event(
+                                id = item.id,
+                                text = item.body.ifBlank { GoatBotSessionCleared.dividerLabel(item.id) },
+                                createdAtMillis = ts,
+                            ),
+                        )
+                    } else if (item.body.isNotBlank()) {
                         val classified = ThreadInternalDeliveryClassifier.classify(item)
                         val hidden = ThreadRemoteReportsParser.parse(item.body) != null ||
                             (classified != null && classified.kind != ThreadInternalDeliveryKind.DECISION) ||
@@ -450,7 +465,8 @@ internal object LiveGoatBotFullSupport {
             )
         }
         val streamingDelta = scopedKey?.let { runtime.streamingDeltaFlows[it]?.value }
-            ?.let(ThreadRemoteReportsParser::sanitizeLeakedProtocolTags)
+            ?.takeUnless(GoatBotReplySanitizer::couldBeSuppressedStreamingPrefix)
+            ?.let { GoatBotReplySanitizer.sanitizeBotAssistantText(it, streaming = true) }
             ?.takeIf { it.isNotBlank() }
         if (streamingDelta != null && rawTid != null) {
             projected.add(
@@ -482,6 +498,25 @@ internal object LiveGoatBotFullSupport {
             }
         }
     }
+
+    fun buildActiveWork(
+        workTasks: List<GoatBotWorkTask>,
+        workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>,
+        botKey: String,
+        activeRawThreadId: String?,
+        effectiveEnvId: String?,
+    ): List<GoatBotActiveWorkItem> = LiveGoatBotActiveWorkAndRoutines.buildActiveWork(
+        workTasks, workspaceThreads, botKey, activeRawThreadId, effectiveEnvId,
+    )
+
+    fun activeWorkSignature(
+        workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>,
+        botKey: String,
+        activeRawThreadId: String?,
+        effectiveEnvId: String?,
+    ): List<String> = LiveGoatBotActiveWorkAndRoutines.activeWorkSignature(
+        workspaceThreads, botKey, activeRawThreadId, effectiveEnvId,
+    )
 
     fun parseWorkTasks(rawJson: String, environmentId: String? = null): List<GoatBotWorkTask> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
@@ -568,6 +603,8 @@ internal object LiveGoatBotFullSupport {
                         threads = threads,
                         ownThread = threads.firstOrNull(),
                         activityPreview = activityPreview,
+                        summary = t.string("summary"),
+                        snoozed = t.optBoolean("snoozed", false) || stateStr == "snoozed",
                     ),
                 )
             }
@@ -615,10 +652,10 @@ internal object LiveGoatBotFullSupport {
         rawJson: String,
         sessionAdapter: RustWave2BotSessionAdapter = RustWave2BotSessionAdapter.create(),
         environmentId: String = "default",
-    ): List<GoatBotRoutine> =
-        RustWave2BotSessionAdapter.decodeRoutinesEnvelope(
-            sessionAdapter.ingestRoutinesJson(environmentId, rawJson),
-        )
+    ): List<GoatBotRoutine> = LiveGoatBotActiveWorkAndRoutines.overlayRawRoutineErrors(
+        rawJson,
+        RustWave2BotSessionAdapter.decodeRoutinesEnvelope(sessionAdapter.ingestRoutinesJson(environmentId, rawJson)),
+    )
 
     internal fun parseRoutineSchedule(obj: JSONObject?): GoatBotRoutineSchedule =
         RustWave2BotSessionAdapter.decodeRoutineSchedule(obj)

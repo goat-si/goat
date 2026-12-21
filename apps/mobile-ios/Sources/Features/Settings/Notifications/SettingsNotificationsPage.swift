@@ -13,7 +13,7 @@ public struct SettingsNotificationsPage: View {
 
     public var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        SettingsDeviceList(sections: model.sections) { id in
+        SettingsDeviceList(sections: model.sections(locale: effectiveLocale)) { id in
             Task { await model.perform(id) }
         }
         .settingsDeviceChrome(title: SettingsRouteName.settingsNotifications.localizedTitle(locale: effectiveLocale))

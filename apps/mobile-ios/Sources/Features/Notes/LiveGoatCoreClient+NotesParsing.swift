@@ -1,0 +1,333 @@
+import Foundation
+
+// MARK: - Notes Hub Capability Cache & Wire Parsers (`B18-ILP-03`)
+
+enum NotesHubCapabilityRegistry {
+    private final class EnvMapBox: NSObject {
+        var values: [String: Bool] = [:]
+    }
+
+    private final class Store: @unchecked Sendable {
+        private let lock = NSLock()
+        private let writableByClient = NSMapTable<LiveGoatCoreClient, EnvMapBox>.weakToStrongObjects()
+
+        func setWritable(_ writable: Bool, client: LiveGoatCoreClient, environmentID: String) {
+            lock.withLock {
+                let box = writableByClient.object(forKey: client) ?? {
+                    let created = EnvMapBox()
+                    writableByClient.setObject(created, forKey: client)
+                    return created
+                }()
+                box.values[environmentID] = writable
+            }
+        }
+
+        func anyWritable(client: LiveGoatCoreClient) -> Bool {
+            lock.withLock {
+                writableByClient.object(forKey: client)?.values.values.contains(true) == true
+            }
+        }
+
+        func isWritable(client: LiveGoatCoreClient, environmentID: String) -> Bool? {
+            lock.withLock {
+                writableByClient.object(forKey: client)?.values[environmentID]
+            }
+        }
+    }
+
+    private static let store = Store()
+
+    static func setWritable(_ writable: Bool, client: LiveGoatCoreClient, environmentID: String) {
+        store.setWritable(writable, client: client, environmentID: environmentID)
+    }
+
+    static func anyWritable(client: LiveGoatCoreClient) -> Bool {
+        store.anyWritable(client: client)
+    }
+
+    static func isWritable(client: LiveGoatCoreClient, environmentID: String) -> Bool? {
+        store.isWritable(client: client, environmentID: environmentID)
+    }
+}
+
+extension LiveGoatCoreClient {
+    static func parseNotesHubListResponse(
+        rawJSON: String?,
+        canOperate: Bool
+    ) -> GoatNoteFeedSnapshot? {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
+        let container = (root["result"] as? [String: Any])
+            ?? (root["notesList"] as? [String: Any])
+            ?? root
+        guard let rawNotes = container["notes"] as? [[String: Any]] else {
+            return nil
+        }
+        var rows: [NotesListRow] = []
+        var seen = Set<String>()
+        for entry in rawNotes {
+            let rawPath = rawNoteEntryPath(entry)
+            guard !rawPath.isEmpty else { continue }
+            let folder = (entry["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let row = makeNoteListRow(from: entry, rawPath: rawPath, folderPrefix: folder),
+               seen.insert(row.path).inserted {
+                rows.append(row)
+            }
+        }
+        let truncated = (container["truncated"] as? Bool) ?? false
+        return GoatNoteFeedSnapshot(
+            notes: rows,
+            truncated: truncated,
+            canEdit: canOperate,
+            canStartWork: canOperate
+        )
+    }
+
+    static func parseNotesHubDocumentIfPresent(
+        environmentID: String,
+        fallbackPath: String,
+        rawJSON: String?,
+        fallbackBody: String? = nil,
+        fallbackStatus: GoatNoteStatus? = nil
+    ) -> GoatNoteDocument? {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
+        let container = (root["result"] as? [String: Any])
+            ?? (root["note"] as? [String: Any])
+            ?? root
+        return parseNotesHubDocumentObject(
+            environmentID: environmentID,
+            fallbackPath: fallbackPath,
+            obj: container,
+            fallbackBody: fallbackBody,
+            fallbackStatus: fallbackStatus
+        )
+    }
+
+    static func parseNotesHubDocumentObject(
+        environmentID: String,
+        fallbackPath: String,
+        obj: [String: Any],
+        fallbackBody: String? = nil,
+        fallbackStatus: GoatNoteStatus? = nil
+    ) -> GoatNoteDocument? {
+        let hasSignal = obj["body"] != nil
+            || obj["contents"] != nil
+            || obj["content"] != nil
+            || obj["revision"] != nil
+            || obj["path"] != nil
+        guard hasSignal else { return nil }
+        let resolvedPath = (obj["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = (resolvedPath?.isEmpty == false ? resolvedPath! : fallbackPath)
+        let body = (obj["body"] as? String)
+            ?? (obj["contents"] as? String)
+            ?? (obj["content"] as? String)
+            ?? fallbackBody
+            ?? ""
+        let title = (obj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? GoatNoteDocument.defaultTitle(forPath: path)
+        let status = (obj["status"] as? String).map(GoatNoteStatus.init(wire:))
+            ?? fallbackStatus
+            ?? .idea
+        let pinned = (obj["pinned"] as? Bool) ?? false
+        let revision = (obj["revision"] as? String) ?? (obj["version"] as? String)
+        let updatedAt = obj["updatedAt"] as? String
+        return GoatNoteDocument(
+            environmentID: environmentID,
+            path: path,
+            title: title,
+            body: body,
+            status: status,
+            pinned: pinned,
+            revision: revision,
+            updatedAt: updatedAt
+        )
+    }
+
+    static func parseNotesWorkTargets(
+        rawJSON: String?,
+        hubEnvID: String,
+        hubLabel: String,
+        allModels: [String: NewTaskEnvironmentModels]
+    ) -> GoatNoteWorkTargetsSnapshot? {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
+        let container = (root["result"] as? [String: Any]) ?? root
+        guard let hubObj = container["hub"] as? [String: Any],
+              let rawHubProjects = hubObj["projects"] as? [[String: Any]] else {
+            return nil
+        }
+        var hosts: [GoatNoteWorkHost] = [
+            GoatNoteWorkHost(id: hubEnvID, label: "This hub (\(hubLabel))", isHub: true),
+        ]
+        var projectsByHost: [String: [GoatNoteWorkProject]] = [:]
+        projectsByHost[hubEnvID] = rawHubProjects.compactMap { entry in
+            guard let id = (entry["projectId"] as? String) ?? (entry["id"] as? String), !id.isEmpty else { return nil }
+            let rootPath = (entry["workspaceRoot"] as? String) ?? (entry["path"] as? String) ?? ""
+            let title = (entry["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id
+            return GoatNoteWorkProject(id: id, environmentID: hubEnvID, title: title, workspaceRoot: rootPath)
+        }
+        for hostEntry in (container["hosts"] as? [[String: Any]]) ?? [] {
+            guard let hostID = (hostEntry["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !hostID.isEmpty, hostID != hubEnvID else { continue }
+            let label = (hostEntry["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? hostID
+            hosts.append(GoatNoteWorkHost(id: hostID, label: label, isHub: false))
+            projectsByHost[hostID] = []
+        }
+        var modelsByHost: [String: [GoatNoteWorkModelOption]] = [:]
+        for host in hosts {
+            let catalog = allModels[host.id]
+            modelsByHost[host.id] = (catalog?.models ?? []).map {
+                GoatNoteWorkModelOption(id: $0.id, label: $0.displayName, providerLabel: $0.providerLabel)
+            }
+        }
+        return GoatNoteWorkTargetsSnapshot(hosts: hosts, projectsByHost: projectsByHost, modelsByHost: modelsByHost)
+    }
+
+    static func parseNotesWorkTargetProjects(
+        rawJSON: String?,
+        hostID: String
+    ) -> [GoatNoteWorkProject]? {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
+        let container = (root["result"] as? [String: Any]) ?? root
+        guard let rawProjects = container["projects"] as? [[String: Any]] else { return nil }
+        return rawProjects.compactMap { entry in
+            let path = (entry["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? (entry["workspaceRoot"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? ""
+            guard !path.isEmpty else { return nil }
+            let id = (entry["projectId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? path
+            let title = (entry["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? path.split(separator: "/").last.map(String.init)
+                ?? path
+            return GoatNoteWorkProject(id: id, environmentID: hostID, title: title, workspaceRoot: path)
+        }
+    }
+
+    static func isNoteConflictPayload(_ obj: [String: Any]) -> Bool {
+        if (obj["_tag"] as? String) == "NoteConflictError" { return true }
+        if (obj["error"] as? String) == "NoteConflictError" { return true }
+        if (obj["conflict"] as? Bool) == true { return true }
+        return false
+    }
+
+    static func isNoteConflictError(_ error: any Error) -> Bool {
+        if let structured = error as? LiveStructuredRPCError {
+            let reason = structured.reason.lowercased()
+            if reason == "conflict" || reason == "note_conflict" || reason == "changed_on_disk" || reason == "exists" {
+                return true
+            }
+        }
+        let lower = error.localizedDescription.lowercased()
+        return lower.contains("noteconflicterror") || lower.contains("changed on the hub") || lower.contains("changed_on_disk")
+    }
+
+    static func isUnsupportedNotesRPCError(_ error: any Error) -> Bool {
+        if let structured = error as? LiveStructuredRPCError {
+            let reason = structured.reason.lowercased()
+            let msg = structured.message.lowercased()
+            if reason == "bad_frame"
+                || reason == "unsupported"
+                || reason == "unknown_method"
+                || reason == "method_not_found"
+                || reason == "not_implemented" {
+                return true
+            }
+            if (reason == "invalid_request" || reason == "invalid_params")
+                && (msg.contains("not a valid client frame")
+                    || msg.contains("unknown variant")
+                    || msg.contains("unknown method")
+                    || msg.contains("method not found")
+                    || msg.contains("not supported")
+                    || msg.contains("missing field `botid`")) {
+                return true
+            }
+            return msg.contains("not a valid client frame")
+                || msg.contains("unknown variant")
+                || msg.contains("unknown method")
+                || msg.contains("method not found")
+                || msg.contains("not supported")
+        }
+        let desc = error.localizedDescription.lowercased()
+        return desc.contains("not a valid client frame")
+            || desc.contains("unknown variant")
+            || desc.contains("unknown method")
+            || desc.contains("method not found")
+    }
+
+    static func unwrapNotesRPCError(_ error: any Error) -> any Error {
+        if let structured = error as? LiveStructuredRPCError {
+            return GoatCoreError.rpcFailure(message: structured.message)
+        }
+        return error
+    }
+
+    static func rawNoteEntryPath(_ item: [String: Any]) -> String {
+        ((item["path"] as? String) ?? (item["relativePath"] as? String) ?? (item["name"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func makeNoteListRow(
+        from item: [String: Any],
+        rawPath: String,
+        folderPrefix: String?
+    ) -> NotesListRow? {
+        let normalizedPath: String = {
+            if let folderPrefix, !folderPrefix.isEmpty, !rawPath.contains("/") {
+                return "\(folderPrefix)/\(rawPath)"
+            }
+            return rawPath
+        }()
+        guard normalizedPath.hasSuffix(".md") else { return nil }
+        let parts = normalizedPath.split(separator: "/").map(String.init)
+        guard parts.count == 1 || parts.count == 2 else { return nil }
+        let fileName = parts.last ?? normalizedPath
+        let stem = fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName
+        guard !stem.isEmpty, !fileName.hasPrefix(".") else { return nil }
+        let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? stem
+        let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
+        let status = GoatNoteStatus(wire: item["status"] as? String).label
+        let preview = (item["preview"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let pinned = (item["pinned"] as? Bool) ?? false
+        return NotesListRow(
+            path: normalizedPath,
+            title: title,
+            preview: preview,
+            folder: folder,
+            status: status,
+            pinned: pinned,
+            sync: .synced
+        )
+    }
+
+    static func parseNoteDocument(
+        environmentID: String,
+        path: String,
+        rawJSON: String?
+    ) -> GoatNoteDocument {
+        let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) ?? [:]
+        let fileObj = (root["workspaceFile"] as? [String: Any])
+            ?? (root["note"] as? [String: Any])
+            ?? root
+        let body = (fileObj["contents"] as? String)
+            ?? (fileObj["content"] as? String)
+            ?? (fileObj["body"] as? String)
+            ?? ""
+        let title = (fileObj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? GoatNoteDocument.defaultTitle(forPath: path)
+        let status = GoatNoteStatus(wire: fileObj["status"] as? String)
+        let pinned = (fileObj["pinned"] as? Bool) ?? false
+        let revision = (fileObj["version"] as? String)
+            ?? (fileObj["revision"] as? String)
+        let updatedAt = fileObj["updatedAt"] as? String
+        return GoatNoteDocument(
+            environmentID: environmentID,
+            path: path,
+            title: title,
+            body: body,
+            status: status,
+            pinned: pinned,
+            revision: revision,
+            updatedAt: updatedAt
+        )
+    }
+}

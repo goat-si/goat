@@ -3,15 +3,75 @@ import Foundation
 /// M4-A Developer Surface implementations (`Diff`, `Files`, `Terminal`, `Pull Requests`)
 /// for `LiveGoatCoreClient`, aligned strictly with `crates/goat2-contracts` closed `ClientFrame` schemas.
 extension LiveGoatCoreClient {
+    // MARK: - Remote Peer Route Resolution
+
+    struct DevSurfaceThreadRoute: Sendable {
+        let transportEnvID: String
+        let logicalEnvID: String
+        let rawThreadID: String
+        let remoteMachine: RemoteMachineWireTarget?
+    }
+
+    func resolveDevSurfaceThreadRoute(
+        scopedOrRawThreadID: String?,
+        explicitEnvironmentID: String? = nil
+    ) throws -> DevSurfaceThreadRoute {
+        let trimmedThread = scopedOrRawThreadID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedExplicit = explicitEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedThread.isEmpty {
+            let parsedEnv = HostScopedThreadID.environmentID(from: trimmedThread)
+            let candidateEnv = trimmedExplicit.isEmpty ? parsedEnv : trimmedExplicit
+            let resolved = try resolveTerminalRouteTarget(
+                explicitEnvironmentID: candidateEnv,
+                scopedOrRawThreadID: trimmedThread
+            )
+            let logicalEnv = resolved.remoteMachine?.nodeID ?? resolved.transportEnvironmentID
+            let raw = resolved.wireThreadID.isEmpty ? HostScopedThreadID.rawThreadID(from: trimmedThread) : resolved.wireThreadID
+            return DevSurfaceThreadRoute(
+                transportEnvID: resolved.transportEnvironmentID,
+                logicalEnvID: logicalEnv,
+                rawThreadID: raw,
+                remoteMachine: resolved.remoteMachine
+            )
+        }
+        let panel = try resolveActivePanelTransport(explicitEnvironmentID: trimmedExplicit.isEmpty ? nil : trimmedExplicit)
+        return DevSurfaceThreadRoute(
+            transportEnvID: panel.transportEnvironmentID,
+            logicalEnvID: panel.logicalEnvironmentID,
+            rawThreadID: "",
+            remoteMachine: panel.remoteMachine
+        )
+    }
+
+    func resolveActivePanelTransport(explicitEnvironmentID: String? = nil) throws -> PanelTransportContext {
+        if let explicit = explicitEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return try resolvePanelTransport(for: explicit)
+        }
+        let (active, isPaired, connected) = lock.withLock {
+            let act = activeMachineID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (act, act.map { pairedMachines[$0] != nil } ?? false, Set(socketIDByEnv.keys))
+        }
+        if let active, !active.isEmpty {
+            if isPaired || frames.catalog.fleetPeer(nodeID: active, connectedTransports: connected) != nil {
+                return try resolvePanelTransport(for: active)
+            }
+        }
+        return try resolvePanelTransport(for: nil)
+    }
+
     // MARK: - Diff Viewer
 
     public func loadDiffSnapshot(threadID: String?, scope: DiffScope) async throws -> DiffSnapshot {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let envID = route.logicalEnvID
+        let rawThreadID = route.rawThreadID
+        var payload: [String: Any] = [
             "threadId": rawThreadID,
             "scope": Self.wireDiffScope(scope),
-        ])
-        let raw = try await performCanonicalRPC(environmentID: envID, method: "vcs_diff", paramsJSON: params)
+        ]
+        if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+        let raw = try await performCanonicalRPC(environmentID: route.transportEnvID, method: "vcs_diff", paramsJSON: params)
         let diffObj = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["diff"])
         let fromRef = (diffObj?["from"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let toRef = (diffObj?["to"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -93,7 +153,9 @@ extension LiveGoatCoreClient {
     }
 
     public func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let envID = route.logicalEnvID
+        let rawThreadID = route.rawThreadID
         let refKey = "\(envID)::\(rawThreadID)::\(scope.rawValue)"
         let fileMetaKey = "\(refKey)::\(path)"
         let (cachedRefs, cachedFileMeta) = lock.withLock {
@@ -101,15 +163,17 @@ extension LiveGoatCoreClient {
         }
         let fromRef = cachedRefs?.from ?? (scope == .branchBase ? "merge-base" : (scope == .staged ? "HEAD" : "INDEX"))
         let toRef = cachedRefs?.to ?? (scope == .staged ? "INDEX" : "WORKTREE")
-        let params = LiveGoatCoreClientProjections.encodeJSON([
+        var payload: [String: Any] = [
             "threadId": rawThreadID,
             "from": fromRef,
             "to": toRef,
             "oldPath": cachedFileMeta?.oldPath ?? path,
             "newPath": path,
             "changeType": cachedFileMeta?.changeType ?? "change",
-        ])
-        let raw = try await performCanonicalRPC(environmentID: envID, method: "vcs_diff_file_contents", paramsJSON: params)
+        ]
+        if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+        let raw = try await performCanonicalRPC(environmentID: route.transportEnvID, method: "vcs_diff_file_contents", paramsJSON: params)
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
         let contentsObj = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["contents"])
         let hunksArr = (contentsObj?["hunks"] as? [[String: Any]]) ?? (root?["hunks"] as? [[String: Any]])
@@ -165,13 +229,15 @@ extension LiveGoatCoreClient {
     }
 
     public func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let nextState = toggleReviewedDiffFileState(key: "\(envID)::\(scope.rawValue)::\(path)")
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let nextState = toggleReviewedDiffFileState(key: "\(route.logicalEnvID)::\(scope.rawValue)::\(path)")
         if let prRef = firstKnownPullRequestRef(),
            let prNum = LiveGoatCoreClientProjections.uint64Value(prRef["number"]), prNum > 0,
-           let cwd = try? resolveAbsoluteWorkspaceCwd(environmentID: envID, rawThreadID: rawThreadID.isEmpty ? nil : rawThreadID) {
-            let params = LiveGoatCoreClientProjections.encodeJSON(["cwd": cwd, "pullRequest": prRef, "input": ["path": path, "viewed": nextState]])
-            _ = try? await performCanonicalRPC(environmentID: envID, method: "pull_request_set_file_viewed", paramsJSON: params, clientRequestID: UUID().uuidString)
+           let cwd = try? resolveAbsoluteWorkspaceCwd(route: route) {
+            var payload: [String: Any] = ["cwd": cwd, "pullRequest": prRef, "input": ["path": path, "viewed": nextState]]
+            if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
+            let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+            _ = try? await performCanonicalRPC(environmentID: route.transportEnvID, method: "pull_request_set_file_viewed", paramsJSON: params, clientRequestID: UUID().uuidString)
         }
         return nextState
     }
@@ -184,14 +250,14 @@ extension LiveGoatCoreClient {
     // MARK: - Files Browser
 
     public func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let scope = FilesScope(environmentId: envID, threadId: rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID))
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let scope = FilesScope(environmentId: route.logicalEnvID, threadId: route.rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: route.logicalEnvID, threadID: route.rawThreadID))
         return try await loadFilesSnapshot(scope: scope, dirPath: dirPath)
     }
 
     public func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let scope = FilesScope(environmentId: envID, threadId: rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID))
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let scope = FilesScope(environmentId: route.logicalEnvID, threadId: route.rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: route.logicalEnvID, threadID: route.rawThreadID))
         return try await setDirectoryExpanded(scope: scope, dirPath: dirPath, expanded: expanded)
     }
 
@@ -201,12 +267,13 @@ extension LiveGoatCoreClient {
         startLine: Int,
         endLine: Int
     ) async throws -> FilePreviewResult {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let cwd = try resolveAbsoluteWorkspaceCwd(environmentID: envID, rawThreadID: rawThreadID.isEmpty ? nil : rawThreadID)
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let cwd = try resolveAbsoluteWorkspaceCwd(route: route)
         var payload: [String: Any] = ["cwd": cwd, "relativePath": path]
-        if !rawThreadID.isEmpty { payload["threadId"] = rawThreadID }
+        if !route.rawThreadID.isEmpty { payload["threadId"] = route.rawThreadID }
+        if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
         let params = LiveGoatCoreClientProjections.encodeJSON(payload)
-        let raw = try await performCanonicalRPC(environmentID: envID, method: "workspace_read_file", paramsJSON: params, clientRequestID: UUID().uuidString)
+        let raw = try await performCanonicalRPC(environmentID: route.transportEnvID, method: "workspace_read_file", paramsJSON: params, clientRequestID: UUID().uuidString)
         let fileObj = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["workspaceFile"])
         let content = (fileObj?["contents"] as? String)
             ?? (fileObj?["content"] as? String)
@@ -244,10 +311,13 @@ extension LiveGoatCoreClient {
     }
 
     public func searchFiles(threadID: String?, query: String, limit: Int) async throws -> [FileSearchMatchItem] {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let cwd = try resolveAbsoluteWorkspaceCwd(environmentID: envID, rawThreadID: rawThreadID.isEmpty ? nil : rawThreadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["input": ["cwd": cwd, "query": query, "limit": max(1, limit)]])
-        let raw = try await performCanonicalRPC(environmentID: envID, method: "workspace_search_entries", paramsJSON: params, clientRequestID: UUID().uuidString)
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let cwd = try resolveAbsoluteWorkspaceCwd(route: route)
+        var payload: [String: Any] = ["input": ["cwd": cwd, "query": query, "limit": max(1, limit)]]
+        if !route.rawThreadID.isEmpty { payload["threadId"] = route.rawThreadID }
+        if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+        let raw = try await performCanonicalRPC(environmentID: route.transportEnvID, method: "workspace_search_entries", paramsJSON: params, clientRequestID: UUID().uuidString)
         let container = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["workspaceSearchEntries"])
         let matches = (container?["entries"] as? [[String: Any]]) ?? (container?["matches"] as? [[String: Any]]) ?? []
         return matches.compactMap { dict in
@@ -262,16 +332,20 @@ extension LiveGoatCoreClient {
     }
 
     public func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let scope = FilesScope(environmentId: envID, threadId: rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID))
+        let route = try resolveDevSurfaceThreadRoute(scopedOrRawThreadID: threadID)
+        let scope = FilesScope(environmentId: route.logicalEnvID, threadId: route.rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: route.logicalEnvID, threadID: route.rawThreadID))
         return try await invalidateFilePath(scope: scope, path: path)
     }
 
     // MARK: - Pull Requests
 
     public func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot {
-        let envID = try resolveEnvironmentID(explicit: nil)
-        let cwd = try resolveAbsoluteWorkspaceCwd(environmentID: envID, rawThreadID: nil)
+        let panel = try resolveActivePanelTransport()
+        let cwd = try resolveAbsoluteWorkspaceCwd(
+            transportEnvID: panel.transportEnvironmentID,
+            logicalEnvID: panel.logicalEnvironmentID,
+            rawThreadID: nil
+        )
         let stateStr: String
         switch filter.state {
         case .open, .draft: stateStr = "open"
@@ -279,14 +353,16 @@ extension LiveGoatCoreClient {
         case .merged: stateStr = "merged"
         case nil: stateStr = "all"
         }
-        let params = LiveGoatCoreClientProjections.encodeJSON([
+        var payload: [String: Any] = [
             "cwd": cwd,
             "state": stateStr,
             "involvement": "all",
             "limit": 50,
-        ])
+        ]
+        if let remote = panel.remoteMachine { payload["machine"] = remote.wireObject }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         let raw = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: panel.transportEnvironmentID,
             method: "pull_request_list",
             paramsJSON: params,
             clientRequestID: UUID().uuidString
@@ -311,15 +387,21 @@ extension LiveGoatCoreClient {
     }
 
     public func loadPullRequestDetail(prID: String) async throws -> PrDetailItem {
-        let envID = try resolveEnvironmentID(explicit: nil)
-        let cwd = try resolveAbsoluteWorkspaceCwd(environmentID: envID, rawThreadID: nil)
+        let panel = try resolveActivePanelTransport()
+        let cwd = try resolveAbsoluteWorkspaceCwd(
+            transportEnvID: panel.transportEnvironmentID,
+            logicalEnvID: panel.logicalEnvironmentID,
+            rawThreadID: nil
+        )
         let prRef = try requireValidPullRequestWireRef(for: prID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
+        var payload: [String: Any] = [
             "cwd": cwd,
             "pullRequest": prRef,
-        ])
+        ]
+        if let remote = panel.remoteMachine { payload["machine"] = remote.wireObject }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         let raw = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: panel.transportEnvironmentID,
             method: "pull_request_get",
             paramsJSON: params,
             clientRequestID: UUID().uuidString
@@ -356,15 +438,17 @@ extension LiveGoatCoreClient {
     }
 
     public func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: nil)
+        let panel = try resolveActivePanelTransport()
         let prRef = try requireValidPullRequestWireRef(for: prID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
+        var payload: [String: Any] = [
+            "threadId": "",
             "pullRequest": prRef,
             "watching": watched,
-        ])
+        ]
+        if let remote = panel.remoteMachine { payload["machine"] = remote.wireObject }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: panel.transportEnvironmentID,
             method: "watch_thread_pull_request",
             paramsJSON: params,
             clientRequestID: UUID().uuidString
@@ -388,8 +472,12 @@ extension LiveGoatCoreClient {
     }
 
     public func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem {
-        let envID = try resolveEnvironmentID(explicit: nil)
-        let cwd = try resolveAbsoluteWorkspaceCwd(environmentID: envID, rawThreadID: nil)
+        let panel = try resolveActivePanelTransport()
+        let cwd = try resolveAbsoluteWorkspaceCwd(
+            transportEnvID: panel.transportEnvironmentID,
+            logicalEnvID: panel.logicalEnvironmentID,
+            rawThreadID: nil
+        )
         let prRef = try requireValidPullRequestWireRef(for: prID)
         let method: String
         let input: [String: Any]
@@ -411,13 +499,15 @@ extension LiveGoatCoreClient {
             method = "pull_request_submit_review"
             input = ["verdict": "request-changes", "body": body, "comments": [], "expectedHeadSha": headSHA]
         }
-        let params = LiveGoatCoreClientProjections.encodeJSON([
+        var payload: [String: Any] = [
             "cwd": cwd,
             "pullRequest": prRef,
             "input": input,
-        ])
+        ]
+        if let remote = panel.remoteMachine { payload["machine"] = remote.wireObject }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: panel.transportEnvironmentID,
             method: method,
             paramsJSON: params,
             clientRequestID: UUID().uuidString
@@ -427,9 +517,21 @@ extension LiveGoatCoreClient {
 
     // MARK: - Private M4-A Helpers
 
+    private func resolveAbsoluteWorkspaceCwd(route: DevSurfaceThreadRoute) throws -> String {
+        try resolveAbsoluteWorkspaceCwd(
+            transportEnvID: route.transportEnvID,
+            logicalEnvID: route.logicalEnvID,
+            rawThreadID: route.rawThreadID.isEmpty ? nil : route.rawThreadID
+        )
+    }
+
     /// Resolves a canonical absolute workspace root for the given environment/thread (`P0-24`).
     /// Rust `forge/ws.rs` and `files/paths.rs` reject relative paths like `"."` with `RootNotAbsolute`.
-    private func resolveAbsoluteWorkspaceCwd(environmentID envID: String, rawThreadID: String?) throws -> String {
+    private func resolveAbsoluteWorkspaceCwd(
+        transportEnvID: String,
+        logicalEnvID: String,
+        rawThreadID: String?
+    ) throws -> String {
         func isAbsolutePath(_ candidate: String?) -> String? {
             guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !trimmed.isEmpty, trimmed != "." else { return nil }
@@ -442,24 +544,38 @@ extension LiveGoatCoreClient {
             }
             return nil
         }
+        let remoteNode = logicalEnvID != transportEnvID ? logicalEnvID : nil
         if let rawThreadID, !rawThreadID.isEmpty {
-            if let root = isAbsolutePath(frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)?.workspaceRoot) {
+            if let root = isAbsolutePath(
+                frames.threadCardMetadata(
+                    environmentID: transportEnvID,
+                    rawThreadID: rawThreadID,
+                    remoteMachineNodeID: remoteNode
+                )?.workspaceRoot
+            ) {
                 return root
             }
-            let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
-            if let thread = frames.liveThreads(environmentID: envID).first(where: { $0.id == scoped }) {
+            let scoped = HostScopedThreadID.format(environmentID: logicalEnvID, threadID: rawThreadID)
+            if let thread = frames.liveThreads().first(where: { $0.id == scoped }) {
                 if let root = isAbsolutePath(thread.projectWorkspaceRoot) { return root }
                 if !thread.projectID.isEmpty,
-                   let proj = frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == thread.projectID }),
+                   let proj = frames.catalog.liveProjects(environmentID: logicalEnvID).first(where: { $0.id == thread.projectID }),
                    let root = isAbsolutePath(proj.workspaceRoot) {
                     return root
                 }
             }
         }
-        if let projRoot = frames.catalog.liveProjects(environmentID: envID).compactMap({ isAbsolutePath($0.workspaceRoot) }).first {
+        if let projRoot = frames.catalog.liveProjects(environmentID: logicalEnvID).compactMap({ isAbsolutePath($0.workspaceRoot) }).first {
             return projRoot
         }
-        if let threadRoot = frames.liveThreads(environmentID: envID).compactMap({ isAbsolutePath($0.projectWorkspaceRoot) }).first {
+        if let threadRoot = frames.liveThreads()
+            .filter({ $0.machineID == logicalEnvID })
+            .compactMap({ isAbsolutePath($0.projectWorkspaceRoot) })
+            .first {
+            return threadRoot
+        }
+        if remoteNode == nil,
+           let threadRoot = frames.liveThreads(environmentID: transportEnvID).compactMap({ isAbsolutePath($0.projectWorkspaceRoot) }).first {
             return threadRoot
         }
         throw GoatCoreError.rpcFailure(message: "No absolute workspace folder is available on this computer.")

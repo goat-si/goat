@@ -39,6 +39,9 @@ public final class TerminalViewModel {
     /// self-recovery (never invokes destructive `terminal_restart`).
     public private(set) var isTransportReconnecting: Bool = false
     public private(set) var bannerMessage: String?
+    public private(set) var threadProjectTitle: String?
+    public private(set) var threadBranch: String?
+    public private(set) var threadWorktreePath: String?
     public func showOutputError(_ message: String) { bannerMessage = message }
 
     private var loadGeneration: UInt64 = 0
@@ -135,6 +138,16 @@ public final class TerminalViewModel {
         return threadID
     }
 
+    private func refreshThreadHeaderContext() async {
+        guard let live = await LiveGoatCoreClient.resolveLiveClient(from: client),
+              let ctx = live.terminalHeaderContext(environmentID: environmentID, threadID: clientThreadID ?? threadID) else {
+            return
+        }
+        threadProjectTitle = ctx.projectTitle
+        threadBranch = ctx.branch
+        threadWorktreePath = ctx.worktreePath
+    }
+
     public func load() async {
         loadGeneration &+= 1
         let gen = loadGeneration
@@ -142,6 +155,7 @@ public final class TerminalViewModel {
         bannerMessage = nil
         stagedLaunch = nil
         didCommitStagedLaunch = false
+        await refreshThreadHeaderContext()
         do {
             let next = try await client.loadTerminalSnapshot(threadID: clientThreadID)
             guard gen == loadGeneration else { return }
@@ -156,6 +170,7 @@ public final class TerminalViewModel {
 
     /// RN ThreadTerminalRouteScreen.tsx:117-140 resolves a no-ID route from the first list.
     public func loadRoute() async {
+        await refreshThreadHeaderContext()
         guard let environmentID, let target = routeTarget else {
             await load()
             guard let id = activeSession?.environmentID else { return }
@@ -186,13 +201,26 @@ public final class TerminalViewModel {
                         didCommitStagedLaunch = false
                     }
                     if let staged = stagedLaunch, staged.terminalID == id {
-                        result = try await client.openTerminal(
-                            environmentID: environmentID,
-                            threadID: threadID,
-                            terminalID: id,
-                            cwd: staged.launch.cwd,
-                            initialInput: staged.launch.initialInput
-                        )
+                        if let stagedWt = staged.launch.worktreePath,
+                           !stagedWt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           let live = await LiveGoatCoreClient.resolveLiveClient(from: client) {
+                            result = try await live.openTerminal(
+                                environmentID: environmentID,
+                                threadID: threadID,
+                                terminalID: id,
+                                cwd: staged.launch.cwd,
+                                worktreePath: stagedWt,
+                                initialInput: staged.launch.initialInput
+                            )
+                        } else {
+                            result = try await client.openTerminal(
+                                environmentID: environmentID,
+                                threadID: threadID,
+                                terminalID: id,
+                                cwd: staged.launch.cwd,
+                                initialInput: staged.launch.initialInput
+                            )
+                        }
                         // P2-7: Host-assigned terminal ID (e.g. `t7`) replaces the client-generated launch ID (`term-1-uuid`),
                         // so rebind `stagedLaunch` to the returned active session when non-nil so `onOpened` commits cleanly.
                         if let assignedID = result.activeSessionID, !assignedID.isEmpty {
@@ -373,6 +401,7 @@ public final class TerminalViewModel {
             environmentID: session.environmentID,
             threadID: session.threadID,
             cwd: session.cwd,
+            worktreePath: session.worktreePath,
             status: status ?? session.status,
             exitCode: exitCode ?? session.exitCode,
             dimensions: dimensions ?? session.dimensions,
@@ -574,8 +603,29 @@ public final class TerminalViewModel {
     private func replaceSession(_ updated: TerminalSessionItem, replacingSessionID: String? = nil) {
         guard case .loaded(let snap) = loadState else { return }
         let matchID = replacingSessionID ?? updated.sessionID
-        guard snap.sessions.contains(where: { $0.sessionID == matchID }) else { return }
-        let clamped = Self.clampedSession(updated)
+        guard let existing = snap.sessions.first(where: { $0.sessionID == matchID }) else { return }
+        let merged: TerminalSessionItem
+        if updated.worktreePath == nil,
+           let preservedWorktree = existing.worktreePath,
+           LiveGoatCoreClient.normalizedTerminalPath(updated.cwd) == LiveGoatCoreClient.normalizedTerminalPath(existing.cwd) {
+            merged = TerminalSessionItem(
+                sessionID: updated.sessionID,
+                environmentID: updated.environmentID,
+                threadID: updated.threadID,
+                cwd: updated.cwd,
+                worktreePath: preservedWorktree,
+                status: updated.status,
+                exitCode: updated.exitCode,
+                dimensions: updated.dimensions,
+                metadata: updated.metadata,
+                reconnectGeneration: updated.reconnectGeneration,
+                cursor: updated.cursor,
+                outputLines: updated.outputLines
+            )
+        } else {
+            merged = updated
+        }
+        let clamped = Self.clampedSession(merged)
         let replaced = snap.sessions.map { $0.sessionID == matchID ? clamped : $0 }
         let nextActiveID: String? = {
             if let currentActive = snap.activeSessionID {
@@ -631,6 +681,7 @@ public final class TerminalViewModel {
             environmentID: session.environmentID,
             threadID: session.threadID,
             cwd: session.cwd,
+            worktreePath: session.worktreePath,
             status: session.status,
             exitCode: session.exitCode,
             dimensions: session.dimensions,

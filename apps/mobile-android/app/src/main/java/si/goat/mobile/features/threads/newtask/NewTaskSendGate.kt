@@ -26,13 +26,29 @@ internal fun NewTaskDraftState.resolveEffectiveSelection(projectRef: NewTaskProj
     return offered ?: defaultSelection?.takeIf { current -> loaded.any { it.id == current.modelId } }
 }
 
+/**
+ * PR `#6872` (`#6591`, RN `composerSendPresentation.ts:isComposerDeliveryDeferred`):
+ * fleet-machine New Task drafts start immediately on that machine and are NEVER deferred to the
+ * local offline outbox.
+ */
+fun isNewTaskDeliveryDeferred(isFleetTarget: Boolean, connected: Boolean): Boolean =
+    !isFleetTarget && !connected
+
 fun newTaskSendGate(state: NewTaskDraftState, project: NewTaskProject, catalog: NewTaskCatalog): NewTaskSendGate {
-    val reason = newTaskSetupBlockReason(state.submitting, state.workspaceMode, state.effectiveBranch.takeIf { project.isGitRepo }, project.isGitRepo)
+    val setupReason = newTaskSetupBlockReason(state.submitting, state.workspaceMode, state.effectiveBranch.takeIf { project.isGitRepo }, project.isGitRepo)
+    val environment = catalog.environment(project.environmentId)
+    val isFleet = environment?.fleet != null
     // A fleet machine's draft talks to the paired host that relays it: that host's connection and scopes apply.
-    val connection = catalog.connectionOf(catalog.environment(project.environmentId))
+    val connection = catalog.connectionOf(environment)
     val connected = connection?.phase == NewTaskConnectionPhase.CONNECTED
-    // RN: (canOperateThread || not connected); an offline draft still queues.
-    val mayOperate = !connected || connection?.canOperate != false
+    val fleetOfflineReason = if (isFleet && (!connected || environment?.fleet?.status?.selectable == false)) {
+        "Reconnect to start a thread on ${environment?.label ?: "this machine"}."
+    } else {
+        null
+    }
+    val reason = setupReason ?: fleetOfflineReason
+    // RN: (canOperateThread || not connected); an offline local draft still queues, whereas a fleet draft never defers.
+    val mayOperate = if (isFleet) connected && connection?.canOperate != false else !connected || connection?.canOperate != false
     // RN start needs a model resolved against the current project's loaded models.
     val selection = state.resolveEffectiveSelection(project.ref)
     // RN modelUnavailable: a connected machine that cannot run or turned off the selected model.

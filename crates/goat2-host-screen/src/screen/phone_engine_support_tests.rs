@@ -713,13 +713,79 @@ fn confirmed_observe_receipt_preserves_structured_diagnostic_fields() {
 }
 
 #[test]
+fn policy_denied_subcodes_and_tier2_refusals_never_collapse_to_opaque_policy_denied() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "secure_field_requires_fill_secret",
+            "secure_field_requires_fill_secret",
+            "fillSecret",
+        ),
+        (
+            "secure_element_blocked",
+            "secure_element_blocked",
+            "fillSecret",
+        ),
+        ("blocked_bundle", "hard_denied_app", "person"),
+        ("control_disabled", "control_disabled", "claimControl"),
+        ("screen_not_readable", "screen_not_readable", "observe"),
+        ("target_covered", "target_covered", "observe"),
+        ("target_disabled", "target_disabled", "observe"),
+        ("incoming_call_active", "incoming_call_active", "call"),
+    ];
+
+    for &(raw_code, expected_code, expected_step_token) in cases {
+        let detail = json!({ "code": raw_code, "reason": "private runtime reason" });
+        let embedded_adapter = AdapterError::PolicyDenied {
+            code: "policy_denied".into(),
+            reason: format!("policy denied ({raw_code}): private runtime reason"),
+        };
+        let embedded_receipt = receipt(
+            "policy_denied",
+            json!({ "error": format!("policy denied ({raw_code}): private runtime reason") }),
+        );
+        for err in [
+            map_adapter_error(&denied(raw_code), Effect::NotSent),
+            map_adapter_error(&embedded_adapter, Effect::NotSent),
+            map_receipt(receipt(raw_code, detail.clone()), true).unwrap_err(),
+            map_receipt(receipt("policy_denied", detail), true).unwrap_err(),
+            map_receipt(embedded_receipt, true).unwrap_err(),
+        ] {
+            assert_eq!(
+                err.code(),
+                expected_code,
+                "code mismatch for {raw_code}: {err:?}"
+            );
+            assert_ne!(err.code(), "policy_denied", "{raw_code} collapsed");
+            assert_ne!(err.code(), "phone_refused", "{raw_code} collapsed");
+            assert_eq!(err.effect(), Effect::NotSent);
+            assert!(err.nothing_sent());
+            let step = err.next_step().unwrap_or("");
+            assert!(
+                step.contains(expected_step_token),
+                "expected {raw_code} next_step to mention {expected_step_token:?}, got {step:?}"
+            );
+            if matches!(raw_code, "target_covered" | "target_disabled") {
+                assert!(
+                    !step.contains("Stop and ask the person"),
+                    "recoverable Tier-2 refusal {raw_code} must not tell the agent to stop and ask the person: {step:?}"
+                );
+            }
+            assert!(
+                !format!("{err:?}").contains("private"),
+                "leaked private runtime text for {raw_code}: {err:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn issue_6686_and_6588_policy_denied_embedded_subcodes_preserve_actionable_codes() {
     for (subcode, expected_code) in [
         ("protected_surface", "protected_surface"),
         ("approval_prompt_blocked", "approval_prompt_blocked"),
         ("target_covered", "target_covered"),
         ("window_offscreen_transition", "window_offscreen_transition"),
-        ("secure_element_blocked", "secure_screen_detected"),
+        ("secure_element_blocked", "secure_element_blocked"),
     ] {
         let rec = CommandReceipt {
             verdict: CommandVerdict::Refused,

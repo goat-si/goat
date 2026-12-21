@@ -1,6 +1,6 @@
 import "./goatBotNativeModules.testkit";
 import "./mobileBotWorkSafeArea.testkit";
-import { act, useEffect, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
+import { act, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { BotThreadRow } from "@goat2/contracts";
@@ -85,8 +85,22 @@ vi.mock("react-native", () => ({
     return <div>{children}</div>;
   },
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  Modal: ({ children, visible }: { children?: ReactNode; visible: boolean }) =>
-    visible ? <section aria-label="Work sheet">{children}</section> : null,
+  Modal: function Modal({
+    children,
+    visible,
+    onDismiss,
+  }: {
+    children?: ReactNode;
+    visible: boolean;
+    onDismiss?: () => void;
+  }) {
+    const shown = useRef(visible);
+    useEffect(() => {
+      if (shown.current && !visible) onDismiss?.();
+      shown.current = visible;
+    }, [visible, onDismiss]);
+    return visible ? <section aria-label="Work sheet">{children}</section> : null;
+  },
   Alert: { alert: vi.fn() },
   Switch: () => null,
   Text: ({ children, className }: { children?: ReactNode; className?: string }) => (

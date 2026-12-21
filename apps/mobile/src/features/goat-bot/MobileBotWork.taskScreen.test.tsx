@@ -2,7 +2,7 @@ vi.mock("../board", () => ({ MobileBoardHandoff: () => null }));
 import "./goatBotNativeModules.testkit";
 import "./mobileBotWorkSafeArea.testkit";
 import { useState } from "react";
-import React, { act, type ReactNode } from "react";
+import React, { act, useEffect, useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 // Home lists the phone's saved and fleet computers; these tests do not look at them.
@@ -69,8 +69,22 @@ vi.mock("react-native", () => ({
   TextInput: (props: { accessibilityLabel?: string }) => (
     <input aria-label={props.accessibilityLabel} />
   ),
-  Modal: ({ children, visible }: { children?: ReactNode; visible: boolean }) =>
-    visible ? <div data-modal>{children}</div> : null,
+  Modal: function Modal({
+    children,
+    visible,
+    onDismiss,
+  }: {
+    children?: ReactNode;
+    visible: boolean;
+    onDismiss?: () => void;
+  }) {
+    const shown = useRef(visible);
+    useEffect(() => {
+      if (shown.current && !visible && nativePlatform.OS === "ios") onDismiss?.();
+      shown.current = visible;
+    }, [visible, onDismiss]);
+    return visible ? <div data-modal>{children}</div> : null;
+  },
   Alert: { alert: vi.fn() },
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Pressable: ({
@@ -352,12 +366,12 @@ const scout = {
   name: "Scout",
   defaultModelSelection: null,
 };
-async function show(taskId: string, member?: typeof scout) {
+async function show(taskId: string, member?: typeof scout, visible = true) {
   if (!root) root = createRoot(container);
   await act(async () =>
     root?.render(
       <WorkWithChip
-        visible
+        visible={visible}
         taskId={ChannelTaskId.make(taskId)}
         {...(member ? { member } : {})}
         onOpenTask={() => {}}
@@ -848,6 +862,11 @@ it.each(["ios", "android"] as const)("protects the %s chore controls when the pa
   }
   await press("Details");
   expect(state.openThread).toHaveBeenCalledWith({ environmentId: "env", id: "guide-worker" });
+  if (os === "ios") {
+    // Returning from Details (blur -> focus) restores the direct timeline cleanly.
+    await show("task-a", undefined, false);
+    await show("task-a");
+  }
   await press("‹ Back");
   expect(button("Details")).toBeUndefined();
 });

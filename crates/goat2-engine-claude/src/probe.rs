@@ -8,7 +8,6 @@
 //! `data/model-manifest.claudeAgent.json`), filtered by each model's `claudeCode.minVersion`.
 
 use std::collections::BTreeMap;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
@@ -17,9 +16,10 @@ use goat2_contracts::{
     ServerProviderSlashCommandInput, ServerProviderState,
 };
 use goat2_engine_api::ProbeUsageUpdate;
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 
 use crate::launch::LaunchOptions;
 use crate::models::{merge_reported_models, parse_reported_models};
@@ -32,6 +32,7 @@ use crate::util;
 
 mod auth_status;
 mod child;
+mod control;
 mod rotation;
 mod select;
 mod version;
@@ -44,6 +45,7 @@ pub use auth_status::parse_auth_status;
 use auth_status::*;
 use child::*;
 pub(crate) use child::{run, run_output};
+use control::*;
 pub use version::manifest_models;
 pub(crate) use version::parse_version;
 
@@ -74,7 +76,7 @@ pub(crate) fn probe_args(managed_mcp_config: bool) -> Vec<&'static str> {
         "stream-json",
         "--no-session-persistence",
         "--mcp-config",
-        "{\"mcpServers\":{}}",
+        crate::launch::EMPTY_MCP_CONFIG_JSON,
     ];
     if !managed_mcp_config {
         args.push("--strict-mcp-config");
@@ -172,21 +174,23 @@ pub(crate) fn skill_discovery_options(
         env_value(options, "HOME"),
         env_value(options, "USERPROFILE"),
     )?;
-    let config_override =
-        env_value(options, "CLAUDE_CONFIG_DIR").filter(|value| !value.trim().is_empty());
     let base = cwd
         .map(std::path::Path::to_path_buf)
         .or_else(|| std::env::current_dir().ok())?;
+    let (removed, _) = cli_env(options);
+    let inherited_config_dir = (!removed.iter().any(|k| {
+        goat2_engine_api::process::env_name_matches(&k.to_string_lossy(), "CLAUDE_CONFIG_DIR")
+    }))
+    .then(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
+    .flatten();
+    let config_override = crate::launch::parse::resolve_claude_config_dir_override_with_inherited(
+        &options.env,
+        inherited_config_dir.as_deref(),
+        Some(&home),
+        Some(&base),
+    );
     let config = config_override
-        .as_ref()
-        .map(|v| {
-            let path = std::path::PathBuf::from(v.trim());
-            if path.is_absolute() {
-                path
-            } else {
-                base.join(path)
-            }
-        })
+        .clone()
         .unwrap_or_else(|| home.join(".claude"));
     let mut discovery = crate::skills::DiscoveryOptions::new(home, config.clone());
     discovery.private_config = config_override.is_some();
@@ -286,44 +290,48 @@ async fn discover_skills(
     .ok()
 }
 
-async fn probe_core(options: &mut LaunchOptions) -> (ProviderProbeResult, bool) {
-    let checked_at = util::now_rfc3339();
-    let result = select::select_version(options, true).await;
-    let binary_path = {
-        let display = options.binary.display().to_string();
-        let trimmed = display.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    };
-    let version = match result {
-        Ok(version) => version,
-        Err(error) => {
-            let installed = !matches!(error, ProbeRunError::NotFound(_));
-            return (
-                ProviderProbeResult {
-                    slash_commands: None,
-                    skills: None,
-                    installed,
-                    version: None,
-                    installed_version: None,
-                    cli: Some(if installed {
-                        ServerProviderCli::Present
-                    } else {
-                        ServerProviderCli::Missing
-                    }),
-                    binary_path,
-                    status: ServerProviderState::Error,
-                    auth: auth(ServerProviderAuthStatus::Unknown),
-                    models: Vec::new(),
-                    catalog_freshness: None,
-                    catalog_fetched_at: None,
-                    checked_at,
-                    message: Some(error.startup_message()),
-                },
-                false,
-            );
-        }
-    };
-    let meta = match run(options, &["auth", "status"]).await {
+fn binary_path_display(options: &LaunchOptions) -> Option<String> {
+    let display = options.binary.display().to_string();
+    let trimmed = display.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn version_error_probe(
+    options: &LaunchOptions,
+    checked_at: String,
+    error: ProbeRunError,
+) -> ProviderProbeResult {
+    let installed = !matches!(error, ProbeRunError::NotFound(_));
+    ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
+        installed,
+        version: None,
+        installed_version: None,
+        cli: Some(if installed {
+            ServerProviderCli::Present
+        } else {
+            ServerProviderCli::Missing
+        }),
+        binary_path: binary_path_display(options),
+        status: ServerProviderState::Error,
+        auth: auth(ServerProviderAuthStatus::Unknown),
+        models: Vec::new(),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
+        checked_at,
+        message: Some(error.startup_message()),
+    }
+}
+
+fn build_probe_after_version(
+    options: &LaunchOptions,
+    checked_at: String,
+    version: Option<String>,
+    auth_result: Result<(bool, String), String>,
+    skills: Option<Vec<goat2_contracts::ServerProviderSkill>>,
+) -> (ProviderProbeResult, bool) {
+    let meta = match auth_result {
         Ok((_, stdout)) => parse_auth_status_with_meta(&stdout),
         Err(_) => AuthProbeStatus {
             auth: auth(ServerProviderAuthStatus::Unknown),
@@ -349,12 +357,13 @@ async fn probe_core(options: &mut LaunchOptions) -> (ProviderProbeResult, bool) 
     {
         auth.can_logout = Some(false);
     }
+    let config_dir = instance_config_dir(options);
     let (status, message) = match auth.status {
         ServerProviderAuthStatus::Authenticated => (ServerProviderState::Ready, None),
         ServerProviderAuthStatus::Unauthenticated => (
             ServerProviderState::Error,
             Some(signed_out_probe_message(
-                instance_config_dir(options),
+                config_dir.as_deref(),
                 env_value(options, if cfg!(windows) { "USERPROFILE" } else { "HOME" }).as_deref(),
                 cfg!(windows),
             )),
@@ -367,7 +376,7 @@ async fn probe_core(options: &mut LaunchOptions) -> (ProviderProbeResult, bool) 
     (
         ProviderProbeResult {
             slash_commands: Some(parse_initialization_commands(&Value::Null)),
-            skills: discover_skills(options, None).await,
+            skills,
             installed: true,
             models: manifest_models(version.as_deref()),
             catalog_freshness: Some(goat2_contracts::CatalogFreshness::CuratedFallback),
@@ -375,7 +384,7 @@ async fn probe_core(options: &mut LaunchOptions) -> (ProviderProbeResult, bool) 
             version,
             installed_version: None,
             cli: Some(ServerProviderCli::Present),
-            binary_path,
+            binary_path: binary_path_display(options),
             status,
             auth,
             checked_at,
@@ -385,19 +394,22 @@ async fn probe_core(options: &mut LaunchOptions) -> (ProviderProbeResult, bool) 
     )
 }
 
+async fn probe_core(options: &mut LaunchOptions) -> (ProviderProbeResult, bool) {
+    let checked_at = util::now_rfc3339();
+    let version = match select::select_version(options, true).await {
+        Ok(version) => version,
+        Err(error) => return (version_error_probe(options, checked_at, error), false),
+    };
+    let (auth_result, skills) = tokio::join!(
+        run(options, &["auth", "status"]),
+        discover_skills(options, None),
+    );
+    build_probe_after_version(options, checked_at, version, auth_result, skills)
+}
+
 /// Probe the CLI (`--version` + `auth status`).
 pub async fn probe(options: &LaunchOptions) -> ProviderProbeResult {
     probe_core(&mut options.clone()).await.0
-}
-
-enum UsageProbeError {
-    TimedOut,
-    Failed,
-}
-
-struct ControlProbeResult {
-    init: Option<Value>,
-    usage: Option<Result<Value, UsageProbeError>>,
 }
 
 fn parse_initialization_commands(init: &Value) -> Vec<ServerProviderSlashCommand> {
@@ -466,14 +478,12 @@ pub async fn probe_workspace(
     let init = if missing || preflight(&mut pinned).await.is_err() {
         None
     } else {
-        probe_control_initialize_and_usage(
+        probe_initialize_only(
             &pinned,
-            false,
             MAX_CONTROL_BUDGET.saturating_sub(started.elapsed()),
             Some(path),
         )
         .await
-        .init
     };
     goat2_engine_api::WorkspaceProbeResult {
         slash_commands: Some(parse_initialization_commands(
@@ -486,225 +496,6 @@ pub async fn probe_workspace(
             discover_skills(options, Some(path)).await
         },
         checked_at: util::now_rfc3339(),
-    }
-}
-
-/// Short-lived stdio control probe: `initialize` (to read live `models` and `account`) and, when
-/// `include_usage` is true, `get_usage { skip_behaviors: true }` over the SAME isolated child
-/// (v1 `probeClaudeCapabilities`, `ClaudeProvider.ts:539-610`). Runs isolated in `temp_dir`, in
-/// its own process group with RAII kill-on-drop, and reads stdout with strict byte caps.
-async fn probe_control_initialize_and_usage(
-    options: &LaunchOptions,
-    include_usage: bool,
-    timeout: Duration,
-    cwd: Option<&std::path::Path>,
-) -> ControlProbeResult {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let Some(permit) = rotation::acquire(options, deadline).await else {
-        return ControlProbeResult {
-            init: None,
-            usage: include_usage.then_some(Err(UsageProbeError::TimedOut)),
-        };
-    };
-    let options = options.clone();
-    let cwd = cwd.map(std::path::Path::to_path_buf);
-    tokio::spawn(async move {
-        run_control(&options, include_usage, deadline, cwd.as_deref(), permit).await
-    })
-    .await
-    .unwrap_or(ControlProbeResult {
-        init: None,
-        usage: include_usage.then_some(Err(UsageProbeError::Failed)),
-    })
-}
-
-async fn run_control(
-    options: &LaunchOptions,
-    include_usage: bool,
-    deadline: tokio::time::Instant,
-    cwd: Option<&std::path::Path>,
-    permit: tokio::sync::OwnedMutexGuard<()>,
-) -> ControlProbeResult {
-    let Ok((program, prefix)) = select::command_parts(options) else {
-        return ControlProbeResult {
-            init: None,
-            usage: include_usage.then_some(Err(UsageProbeError::Failed)),
-        };
-    };
-    let mut command = Command::new(program);
-    command.args(prefix);
-    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
-    command
-        .args(probe_args(crate::text_generation::has_managed_mcp_config()))
-        .current_dir(
-            cwd.map(std::path::Path::to_path_buf)
-                .unwrap_or_else(std::env::temp_dir),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    goat2_engine_api::process::scrub_inherited_env_for_provider(
-        command.as_std_mut(),
-        &crate::process::orphans::CLAUDE_CREDENTIAL_ENV,
-    );
-    let (removed, set) = cli_env(options);
-    for name in removed {
-        command.env_remove(name);
-    }
-    for (key, value) in set {
-        command.env(key, value);
-    }
-    // Applied after instance env so probe isolation cannot be defeated by instance variables.
-    command.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
-    command.env("CLAUDE_CODE_AUTO_CONNECT_IDE", "0");
-    command.env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
-    goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
-
-    let (child, tree) =
-        match goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut command, |cmd| {
-            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-        }) {
-            Ok(spawned) => spawned,
-            Err(_) => {
-                return ControlProbeResult {
-                    init: None,
-                    usage: include_usage.then_some(Err(UsageProbeError::Failed)),
-                };
-            }
-        };
-    let mut guard = ProbeChildGuard::new(child, tree);
-    let Some(mut stdin) = guard.child.stdin.take() else {
-        guard.cleanup().await;
-        return ControlProbeResult {
-            init: None,
-            usage: include_usage.then_some(Err(UsageProbeError::Failed)),
-        };
-    };
-    let Some(stdout) = guard.child.stdout.take() else {
-        drop(stdin);
-        guard.cleanup().await;
-        return ControlProbeResult {
-            init: None,
-            usage: include_usage.then_some(Err(UsageProbeError::Failed)),
-        };
-    };
-
-    // Kept outside the timeout future so a successful `initialize` payload is preserved even if a
-    // subsequent `get_usage` request fails or times out.
-    let mut reader = BufReader::new(stdout);
-    let mut init_response: Option<Value> = None;
-    let outcome = {
-        let init_slot = &mut init_response;
-        let exchange = async {
-            let mut total_read = 0usize;
-
-            let init_req =
-                protocol::control_request("probe_init", json!({"subtype": "initialize"}));
-            stdin
-                .write_all(format!("{init_req}\n").as_bytes())
-                .await
-                .map_err(|e| format!("write initialize: {e}"))?;
-            stdin
-                .flush()
-                .await
-                .map_err(|e| format!("flush initialize: {e}"))?;
-
-            loop {
-                let Some(line) = read_capped_line(
-                    &mut reader,
-                    &mut total_read,
-                    MAX_PROBE_LINE_BYTES,
-                    MAX_PROBE_TOTAL_BYTES,
-                )
-                .await?
-                else {
-                    return Err("claude probe exited before initialize".to_string());
-                };
-                if line.trim().is_empty() {
-                    continue;
-                }
-                if let Ok(Inbound::ControlResponse { request_id, result }) =
-                    protocol::parse_line(&line)
-                    && request_id == "probe_init"
-                {
-                    let init_val = result?;
-                    *init_slot = Some(init_val);
-                    break;
-                }
-            }
-
-            if !include_usage {
-                return Ok(None);
-            }
-
-            let usage_req = protocol::control_request(
-                "probe_usage",
-                json!({"subtype": "get_usage", "skip_behaviors": true}),
-            );
-            stdin
-                .write_all(format!("{usage_req}\n").as_bytes())
-                .await
-                .map_err(|e| format!("write get_usage: {e}"))?;
-            stdin
-                .flush()
-                .await
-                .map_err(|e| format!("flush get_usage: {e}"))?;
-
-            loop {
-                let Some(line) = read_capped_line(
-                    &mut reader,
-                    &mut total_read,
-                    MAX_PROBE_LINE_BYTES,
-                    MAX_PROBE_TOTAL_BYTES,
-                )
-                .await?
-                else {
-                    return Err("claude probe exited before get_usage".to_string());
-                };
-                if line.trim().is_empty() {
-                    continue;
-                }
-                if let Ok(Inbound::ControlResponse { request_id, result }) =
-                    protocol::parse_line(&line)
-                    && request_id == "probe_usage"
-                {
-                    return result.map(Some);
-                }
-            }
-        };
-
-        match tokio::time::timeout_at(deadline, exchange).await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(_)) => Err(UsageProbeError::Failed),
-            Err(_) => Err(UsageProbeError::TimedOut),
-        }
-    };
-    drop(stdin);
-    // EOF asks the CLI to finish. Keep draining even after a timeout so an
-    // in-flight refresh can persist before the next probe starts.
-    tokio::spawn(async move {
-        let _permit = permit;
-        let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
-        let _ = guard.child.wait().await;
-        guard.cleanup().await;
-    });
-
-    let usage = if include_usage {
-        match outcome {
-            Ok(Some(value)) => Some(Ok(value)),
-            Ok(None) => Some(Err(UsageProbeError::Failed)),
-            Err(err) => Some(Err(err)),
-        }
-    } else {
-        None
-    };
-
-    ControlProbeResult {
-        init: init_response,
-        usage,
     }
 }
 
@@ -773,16 +564,149 @@ pub async fn probe_with_usage(
     .await
 }
 
+fn apply_init_capabilities(
+    probe: &mut ProviderProbeResult,
+    supports_rate_limits: &mut bool,
+    init_response: Option<&Value>,
+) -> Option<BTreeMap<String, String>> {
+    let init_response = init_response?;
+    if apply_init_account(probe, init_response) {
+        *supports_rate_limits = false;
+    }
+    let reported = parse_reported_models(init_response);
+    if reported.is_empty() {
+        return Some(BTreeMap::new());
+    }
+    let base = std::mem::take(&mut probe.models);
+    let (mut merged, routes) = merge_reported_models(base, &reported);
+    // Keep manifest choices visible to sessions. Background generation needs positive evidence
+    // from this account, including routed and gateway IDs.
+    for info in &reported {
+        for id in [info.resolved_model.as_deref(), Some(info.value.as_str())]
+            .into_iter()
+            .flatten()
+        {
+            let id = crate::models::strip_context_window_suffix(id);
+            if id == "default" {
+                continue;
+            }
+            let canonical = crate::models::strip_claude_backend_decoration(id);
+            if let Some(slug) = crate::models::resolve_reported_model_slug(&merged, &canonical)
+                .or_else(|| crate::models::resolve_reported_model_slug(&merged, id))
+                .map(str::to_owned)
+                && let Some(m) = merged.iter_mut().find(|m| m.slug == slug)
+            {
+                m.supports_text_generation = Some(true);
+                probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::Live);
+                break;
+            }
+        }
+    }
+    probe.models = merged;
+    Some(routes)
+}
+
+fn usage_result_to_update(
+    instance_id: &ProviderInstanceId,
+    result: Result<Value, UsageProbeError>,
+) -> (ProbeUsageUpdate, Option<ClaudeScopedLimitNames>) {
+    match result {
+        Ok(response) => {
+            let checked_at = util::now_rfc3339();
+            match claude_usage_response_to_outcome(instance_id.clone(), &response, checked_at) {
+                ClaudeUsageProbeOutcome::Unsupported => (
+                    ProbeUsageUpdate::Clear,
+                    Some(ClaudeScopedLimitNames::default()),
+                ),
+                ClaudeUsageProbeOutcome::Snapshot { snapshot, names } => {
+                    (ProbeUsageUpdate::Snapshot(snapshot), Some(names))
+                }
+            }
+        }
+        Err(err) => {
+            let detail = match err {
+                UsageProbeError::TimedOut => Some("Claude rate-limits check timed out".to_owned()),
+                UsageProbeError::Failed => Some("Claude rate-limits check failed".to_owned()),
+            };
+            (
+                ProbeUsageUpdate::Snapshot(unavailable_usage_snapshot(
+                    instance_id.clone(),
+                    util::now_rfc3339(),
+                    detail,
+                )),
+                None,
+            )
+        }
+    }
+}
+
 pub(crate) async fn probe_with_usage_budget(
     options: &LaunchOptions,
     instance_id: &ProviderInstanceId,
     envelope: Duration,
     max_control_budget: Duration,
 ) -> ClaudeFullProbe {
+    let checked_at = util::now_rfc3339();
     let started = Instant::now();
+    let envelope_deadline = tokio::time::Instant::now() + envelope;
     let mut pinned = options.clone();
-    let (mut probe, mut supports_rate_limits) = probe_core(&mut pinned).await;
+
+    // Start the isolated `initialize` capabilities probe concurrently with `--version` whenever a
+    // single existing CLI binary is unambiguously resolved. If `--version` fails, cancel the
+    // speculative probe immediately before returning.
+    let speculative_candidate = (envelope >= MIN_CONTROL_BUDGET)
+        .then(|| select::single_existing_candidate(&pinned))
+        .flatten();
+    let (mut init_cancel_tx, mut init_handle) = if let Some(candidate) = speculative_candidate {
+        let mut candidate_opts = pinned.clone();
+        candidate_opts.binary = candidate;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let init_budget = envelope.min(max_control_budget);
+        let handle = control::spawn_initialize_probe(candidate_opts, init_budget, None, Some(rx));
+        (Some(tx), Some(handle))
+    } else {
+        (None, None)
+    };
+
+    let version = match select::select_version(&mut pinned, true).await {
+        Ok(version) => version,
+        Err(error) => {
+            if let Some(tx) = init_cancel_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(handle) = init_handle.take() {
+                let _ = handle.await;
+            }
+            return ClaudeFullProbe {
+                probe: version_error_probe(&pinned, checked_at, error),
+                usage: ProbeUsageUpdate::Clear,
+                scoped_limit_names: Some(ClaudeScopedLimitNames::default()),
+                model_routes: Some(BTreeMap::new()),
+            };
+        }
+    };
+
+    // Run `auth status` and local skill discovery while awaiting the speculative `initialize`
+    // probe; `auth status` and `initialize` share the per-home rotation lock so OAuth token
+    // refreshes stay strictly serialized.
+    let (auth_result, skills, init_outcome) = tokio::join!(
+        run(&pinned, &["auth", "status"]),
+        discover_skills(&pinned, None),
+        async {
+            match init_handle.take() {
+                Some(handle) => Some(handle.await.unwrap_or_default()),
+                None => None,
+            }
+        },
+    );
+
+    let (mut probe, mut supports_rate_limits) =
+        build_probe_after_version(&pinned, checked_at, version, auth_result, skills);
+
     if !probe.installed || probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
+        if let Some(child) = init_outcome.and_then(|o| o.child) {
+            child.close().await;
+        }
         return ClaudeFullProbe {
             probe,
             usage: ProbeUsageUpdate::Clear,
@@ -791,6 +715,9 @@ pub(crate) async fn probe_with_usage_budget(
         };
     }
     if probe.auth.status != ServerProviderAuthStatus::Authenticated {
+        if let Some(child) = init_outcome.and_then(|o| o.child) {
+            child.close().await;
+        }
         return ClaudeFullProbe {
             probe,
             usage: ProbeUsageUpdate::Unchanged,
@@ -798,106 +725,76 @@ pub(crate) async fn probe_with_usage_budget(
             model_routes: None,
         };
     }
-    let remaining = envelope.saturating_sub(started.elapsed());
-    if remaining < MIN_CONTROL_BUDGET {
-        return ClaudeFullProbe {
-            probe,
-            usage: if supports_rate_limits {
-                ProbeUsageUpdate::Unchanged
-            } else {
-                ProbeUsageUpdate::Clear
-            },
-            scoped_limit_names: (!supports_rate_limits).then(ClaudeScopedLimitNames::default),
-            model_routes: None,
-        };
-    }
-    let control_budget = remaining.min(max_control_budget);
-    let control =
-        probe_control_initialize_and_usage(&pinned, supports_rate_limits, control_budget, None)
-            .await;
-    probe.slash_commands = Some(parse_initialization_commands(
-        control.init.as_ref().unwrap_or(&Value::Null),
-    ));
-    let model_routes = if let Some(init_response) = &control.init {
-        if apply_init_account(&mut probe, init_response) {
-            supports_rate_limits = false;
-        }
-        let reported = parse_reported_models(init_response);
-        if !reported.is_empty() {
-            let base = std::mem::take(&mut probe.models);
-            let (mut merged, routes) = merge_reported_models(base, &reported);
-            // Keep manifest choices visible to sessions. Background generation needs
-            // positive evidence from this account, including routed and gateway IDs.
-            for info in &reported {
-                for id in [info.resolved_model.as_deref(), Some(info.value.as_str())]
-                    .into_iter()
-                    .flatten()
-                {
-                    let id = crate::models::strip_context_window_suffix(id);
-                    if id == "default" {
-                        continue;
-                    }
-                    let canonical = crate::models::strip_claude_backend_decoration(id);
-                    if let Some(slug) =
-                        crate::models::resolve_reported_model_slug(&merged, &canonical)
-                            .or_else(|| crate::models::resolve_reported_model_slug(&merged, id))
-                            .map(str::to_owned)
-                        && let Some(m) = merged.iter_mut().find(|m| m.slug == slug)
-                    {
-                        m.supports_text_generation = Some(true);
-                        probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::Live);
-                        break;
-                    }
-                }
+
+    let init_outcome = match init_outcome {
+        Some(outcome) => outcome,
+        None => {
+            let remaining = envelope.saturating_sub(started.elapsed());
+            if remaining < MIN_CONTROL_BUDGET {
+                return ClaudeFullProbe {
+                    probe,
+                    usage: if supports_rate_limits {
+                        ProbeUsageUpdate::Unchanged
+                    } else {
+                        ProbeUsageUpdate::Clear
+                    },
+                    scoped_limit_names: (!supports_rate_limits)
+                        .then(ClaudeScopedLimitNames::default),
+                    model_routes: None,
+                };
             }
-            probe.models = merged;
-            Some(routes)
-        } else {
-            Some(BTreeMap::new())
+            let init_budget = remaining.min(max_control_budget);
+            control::spawn_initialize_probe(pinned.clone(), init_budget, None, None)
+                .await
+                .unwrap_or_default()
         }
-    } else {
-        None
     };
+
+    let InitProbeOutcome {
+        init: init_response,
+        child: ready_child,
+        timed_out: init_timed_out,
+    } = init_outcome;
+
+    probe.slash_commands = Some(parse_initialization_commands(
+        init_response.as_ref().unwrap_or(&Value::Null),
+    ));
+    let model_routes = apply_init_capabilities(
+        &mut probe,
+        &mut supports_rate_limits,
+        init_response.as_ref(),
+    );
+
     let (usage, scoped_limit_names) = if !supports_rate_limits {
+        if let Some(child) = ready_child {
+            child.close().await;
+        }
         (
             ProbeUsageUpdate::Clear,
             Some(ClaudeScopedLimitNames::default()),
         )
     } else {
-        match control.usage {
-            Some(Ok(response)) => {
-                let checked_at = util::now_rfc3339();
-                match claude_usage_response_to_outcome(instance_id.clone(), &response, checked_at) {
-                    ClaudeUsageProbeOutcome::Unsupported => (
-                        ProbeUsageUpdate::Clear,
-                        Some(ClaudeScopedLimitNames::default()),
-                    ),
-                    ClaudeUsageProbeOutcome::Snapshot { snapshot, names } => {
-                        (ProbeUsageUpdate::Snapshot(snapshot), Some(names))
-                    }
-                }
+        // Run `get_usage` under an independent bounded deadline so a slow usage query never
+        // discards the already-completed `initialize`/capabilities discovery.
+        let usage_result = if let Some(child) = ready_child {
+            let remaining = envelope.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                child.close().await;
+                Err(UsageProbeError::TimedOut)
+            } else {
+                let usage_budget = max_control_budget
+                    .min(control::USAGE_PROBE_TIMEOUT)
+                    .min(remaining);
+                child.fetch_usage(usage_budget, envelope_deadline).await
             }
-            other => {
-                let detail = match other {
-                    Some(Err(UsageProbeError::TimedOut)) => {
-                        Some("Claude rate-limits check timed out".to_owned())
-                    }
-                    Some(Err(UsageProbeError::Failed)) | None => {
-                        Some("Claude rate-limits check failed".to_owned())
-                    }
-                    Some(Ok(_)) => unreachable!(),
-                };
-                (
-                    ProbeUsageUpdate::Snapshot(unavailable_usage_snapshot(
-                        instance_id.clone(),
-                        util::now_rfc3339(),
-                        detail,
-                    )),
-                    None,
-                )
-            }
-        }
+        } else if init_timed_out {
+            Err(UsageProbeError::TimedOut)
+        } else {
+            Err(UsageProbeError::Failed)
+        };
+        usage_result_to_update(instance_id, usage_result)
     };
+
     ClaudeFullProbe {
         probe,
         usage,

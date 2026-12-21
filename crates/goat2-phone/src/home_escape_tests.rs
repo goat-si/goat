@@ -190,7 +190,10 @@ async fn home_escape_also_covers_a_probe_that_names_no_app() {
 
 #[tokio::test]
 async fn other_input_on_a_hung_app_refuses_app_unresponsive_with_nothing_sent() {
-    let fake = spawn(hung(Some("unlocked")));
+    let fake = spawn(FakeState {
+        background_fails: true,
+        ..hung(Some("unlocked"))
+    });
     for cmd in [
         button("back"),
         PhoneCommand::PressKey {

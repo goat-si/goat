@@ -21,8 +21,11 @@ use super::{
 };
 use crate::{
     common::{
-        failures::{FailureSignal, failure_category, safe_failure},
-        items::error_item,
+        failures::{
+            FailureCategory, FailureSignal, extract_reset_at_from_text,
+            extract_reset_at_from_value, failure_category, safe_failure,
+        },
+        items::error_item_with_reset_at,
     },
     v1::{
         permissions::{child_permission_rules, parse_rules, permission_rules, rules_json},
@@ -373,6 +376,9 @@ impl Inner {
             }
             "message.part.delta" => self.part_delta(st, serial, properties),
             "session.status" if status_type(properties) != Some("idle") => {
+                if status_type(properties) == Some("retry") {
+                    self.record_status_retry(turn, properties);
+                }
                 turn.admission.idle = false;
                 if turn.usage_lookup.is_some() && !turn.interrupted {
                     turn.usage_lookup = None;
@@ -649,6 +655,53 @@ impl Inner {
         }
     }
 
+    /// Classify `session.status` retry frames for usage limits and retain any explicit reset time.
+    fn record_status_retry(&self, turn: &mut super::state::Turn, properties: &Value) {
+        let status = properties.get("status").unwrap_or(&Value::Null);
+        let status_code = status
+            .get("statusCode")
+            .or_else(|| status.get("status"))
+            .and_then(Value::as_u64)
+            .and_then(|code| u16::try_from(code).ok());
+        let kind = text(status, "code")
+            .or_else(|| text(status, "errorType"))
+            .or_else(|| status.get("error").and_then(|err| text(err, "type")))
+            .or_else(|| status.get("error").and_then(|err| text(err, "code")));
+        let name =
+            text(status, "name").or_else(|| status.get("error").and_then(|err| text(err, "name")));
+        let combined = [
+            text(status, "message"),
+            status.get("error").and_then(|err| text(err, "message")),
+            status
+                .get("error")
+                .and_then(|err| err.get("data"))
+                .and_then(|data| text(data, "message")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+        let category = failure_category(&FailureSignal {
+            status: status_code,
+            name,
+            kind,
+            text: (!combined.is_empty()).then_some(combined.as_str()),
+        });
+        if category == Some(FailureCategory::UsageLimit) {
+            let parsed_reset = extract_reset_at_from_value(status)
+                .or_else(|| extract_reset_at_from_text(&combined));
+            if let Some(reset_at) = parsed_reset {
+                turn.usage_limit_reset_at = Some(reset_at);
+            }
+            let (message, _, _) = safe_failure("OpenCode", FailureCategory::UsageLimit);
+            self.sink.usage_limited(
+                Some(&turn.id),
+                &message,
+                turn.usage_limit_reset_at.as_deref(),
+            );
+        }
+    }
+
     /// `session.ts:551-564`: a provider failure ends the turn with a fixed, classified message (the
     /// provider's own text is only classified, never shown); context overflow waits for idle.
     fn session_error(self: &Arc<Self>, st: &mut State, serial: u64, properties: &Value) {
@@ -662,13 +715,28 @@ impl Inner {
         let data = error.get("data").unwrap_or(&Value::Null);
         let status = data
             .get("statusCode")
+            .or_else(|| data.get("status"))
+            .or_else(|| error.get("statusCode"))
             .and_then(Value::as_u64)
             .and_then(|code| u16::try_from(code).ok());
+        let kind = text(data, "type")
+            .or_else(|| text(data, "code"))
+            .or_else(|| text(error, "type"))
+            .or_else(|| text(error, "code"));
+        let combined = [
+            text(data, "message"),
+            text(data, "responseBody"),
+            text(error, "message"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
         let classified = failure_category(&FailureSignal {
             status,
             name,
-            kind: None,
-            text: text(data, "message"),
+            kind,
+            text: (!combined.is_empty()).then_some(combined.as_str()),
         })
         .map(|category| safe_failure("OpenCode", category));
         let provider_auth = name == Some("ProviderAuthError");
@@ -693,9 +761,16 @@ impl Inner {
             || classified
                 .as_ref()
                 .is_some_and(|(_, class, _)| *class == "usage_limit");
+        let reset_at = if usage {
+            extract_reset_at_from_value(error)
+                .or_else(|| extract_reset_at_from_text(&combined))
+                .or_else(|| turn.usage_limit_reset_at.clone())
+        } else {
+            None
+        };
         let id = format!("{}:error", turn.id);
         let now = self.sink.now();
-        let value = error_item(
+        let value = error_item_with_reset_at(
             &self.base(&id, &turn.id, &now),
             &message,
             if usage {
@@ -703,6 +778,7 @@ impl Inner {
             } else {
                 "provider_error"
             },
+            reset_at.as_deref(),
         );
         self.completed(&turn.id, &turn.emitted, &id, value);
         self.finish(st, serial, TurnOutcome::Failed { reason: message });

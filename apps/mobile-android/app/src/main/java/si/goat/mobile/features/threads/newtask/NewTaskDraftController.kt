@@ -19,6 +19,8 @@ import si.goat.mobile.core.models.NewTaskRuntimeMode
 import si.goat.mobile.core.models.NewTaskStartRequest
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
 import si.goat.mobile.core.models.resolveNewTaskInteractionMode
+import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
+import si.goat.mobile.features.threads.detail.cancelWorktreeSetupRpc
 import si.goat.mobile.navigation.GoatThreadRef
 
 /** RN `PROVIDER_SEND_TURN_MAX_ATTACHMENTS` (packages/contracts/src/chatAttachment.ts:14). */
@@ -213,7 +215,47 @@ class NewTaskDraftController(
     }
 
     fun removeAttachment(requestId: String, attachmentId: String) {
+        val previous = store.get(requestId)
+        val removed = previous.attachments.firstOrNull { it.id == attachmentId }
         store.update(requestId) { state -> state.copy(attachments = state.attachments.filterNot { it.id == attachmentId }) }
+        if (removed != null) {
+            val envId = previous.project?.environmentId
+            scope.launch {
+                ThreadRequestWireParser.deleteAttachmentUploadBestEffort(coreClient, envId, removed)
+            }
+        }
+    }
+
+    /** PR `#6872` (`#6592`): deletes uploaded draft attachments before removing the discarded draft. */
+    fun discardDraft(requestId: String) {
+        val draft = store.get(requestId)
+        val envId = draft.project?.environmentId
+        val attachments = draft.attachments
+        store.remove(requestId)
+        if (attachments.isNotEmpty()) {
+            scope.launch {
+                attachments.forEach { attachment ->
+                    ThreadRequestWireParser.deleteAttachmentUploadBestEffort(coreClient, envId, attachment)
+                }
+            }
+        }
+    }
+
+    /**
+     * Cancels an in-progress worktree setup for this draft: cancels any active tracked `send` job
+     * in [NewTaskFlowStore], clears `submitting`, and dispatches `cancelWorktreeSetupRpc` when a
+     * thread id is known.
+     */
+    fun cancelWorktreeSetup(requestId: String, threadId: String? = null) {
+        store.cancelTracked(sendKey(requestId))
+        val draft = store.get(requestId)
+        val targetThreadId = threadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (draft.startResult as? NewTaskStartOutcome.Started)?.thread?.threadId
+        store.update(requestId) { it.copy(submitting = false) }
+        val envId = draft.project?.environmentId
+        if (!targetThreadId.isNullOrBlank()) {
+            scope.launch { cancelWorktreeSetupRpc(coreClient, envId, targetThreadId) }
+        }
     }
 
     fun consumeNotice(requestId: String) {
@@ -392,6 +434,15 @@ class NewTaskDraftController(
         return try {
             val fleet = environment?.fleet
             if (fleet != null) {
+                // PR #6872 (#6591): fleet drafts start immediately on the target machine and NEVER defer to local outbox.
+                if (!connected || !fleet.status.selectable) {
+                    val refused = NewTaskStartOutcome.Refused(
+                        "Could not start the thread on ${environment.label}",
+                        "Reconnect to start a thread on ${environment.label}.",
+                    )
+                    store.update(requestId) { it.copy(submitting = false, startResult = refused) }
+                    return refused
+                }
                 startOnFleetMachine(requestId, project, environment.label, fleet, selection, text, branch)
             } else {
                 val result = coreClient.startNewTask(

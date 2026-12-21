@@ -182,6 +182,7 @@ struct SpyPhoneEngine {
     resume_all_notify: Notify,
     revoked_devices: Mutex<Vec<String>>,
     revoke_notify: Notify,
+    released_threads: Mutex<Vec<(String, String)>>,
 }
 
 impl SpyPhoneEngine {
@@ -199,6 +200,7 @@ impl SpyPhoneEngine {
             resume_all_notify: Notify::new(),
             revoked_devices: Mutex::new(Vec::new()),
             revoke_notify: Notify::new(),
+            released_threads: Mutex::new(Vec::new()),
         }
     }
 
@@ -358,6 +360,16 @@ impl PhoneEngine for SpyPhoneEngine {
             .push(device_id.to_owned());
         self.revoke_notify.notify_waiters();
     }
+
+    async fn release_thread_control(&self, device_id: &str, thread_id: &str) {
+        self.inner
+            .release_thread_control(device_id, thread_id)
+            .await;
+        self.released_threads
+            .lock()
+            .unwrap()
+            .push((device_id.to_owned(), thread_id.to_owned()));
+    }
 }
 
 fn configure_input(
@@ -444,9 +456,15 @@ async fn host_phone_access_policy_enforces_device_support_project_access_and_phy
         PhoneReadiness::Ready
     );
 
-    // 4. Unknown device is denied fail-closed (never bypasses approval).
+    // 4. Unknown device is denied fail-closed (never bypasses approval) and names device.open.
     match policy.check_mutation(&t_allowed, "unknown-device-99").await {
-        PhoneAccessDecision::Denied { code, .. } => assert_eq!(code, "device_control_unapproved"),
+        PhoneAccessDecision::Denied { code, next_step } => {
+            assert_eq!(code, "device_control_unapproved");
+            assert!(
+                next_step.contains("device.open"),
+                "device_control_unapproved nextStep should name device.open: {next_step}"
+            );
+        }
         other => panic!("expected device_control_unapproved, got {other:?}"),
     }
 
@@ -940,6 +958,81 @@ async fn engine_originated_stop_notifies_device_service_sse_and_is_resumable_fro
     assert_eq!(
         policy.check_mutation(&thread, EMU).await,
         PhoneAccessDecision::Allowed
+    );
+
+    devices.shutdown_all().await;
+    drop(engine);
+    drop(spy);
+    watcher.abort();
+}
+
+#[tokio::test]
+async fn device_close_releases_thread_control_and_policy_tracks_open_sessions_for_reclaim() {
+    let tmp = tempfile::tempdir().unwrap();
+    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
+    let factory: PhysicalIosFactory = {
+        let phys = Arc::clone(&phys_service);
+        Arc::new(move || Ok(Arc::clone(&phys)))
+    };
+    let fake_host = FakeDeviceHost::new(vec![FakeHubDevice::ios("sim-01", "iPhone Sim").booted()]);
+    let devices = DeviceService::with_host_and_physical_ios(
+        tmp.path().to_path_buf(),
+        "test-token".into(),
+        fake_host,
+        DeviceIdleConfig::default(),
+        factory,
+    );
+    let (_cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
+    let policy = HostPhoneAccessPolicy::new(Arc::clone(&devices), cua_rx, Arc::new(|_| None));
+    let spy = Arc::new(SpyPhoneEngine::new());
+    let engine: Arc<dyn PhoneEngine> = spy.clone();
+    let watcher = spawn_device_event_watcher(&devices, &engine).expect("watcher spawned");
+
+    devices.list(false, None).await.unwrap();
+    let t1 = ThreadId::new("thr-open-1");
+    let t2 = ThreadId::new("thr-closed-2");
+
+    assert!(!policy.has_open_session(&t1, PHYS_UDID).await);
+
+    devices
+        .open(crate::device::DeviceOpenInput {
+            host_id: None,
+            thread_id: t1.as_str().to_owned(),
+            device_id: PHYS_UDID.to_owned(),
+            platform: crate::device::DevicePlatform::Ios,
+            boot: Some(false),
+        })
+        .await
+        .unwrap();
+    assert!(policy.has_open_session(&t1, PHYS_UDID).await);
+    assert!(
+        !policy
+            .can_reclaim_stale_lease(PHYS_UDID, "screen-cell:thr-open-1")
+            .await
+    );
+    assert!(
+        policy
+            .can_reclaim_stale_lease(PHYS_UDID, "screen-cell:thr-closed-2")
+            .await
+    );
+    assert!(!policy.has_open_session(&t2, PHYS_UDID).await);
+
+    devices
+        .close(crate::device::DeviceCloseInput {
+            host_id: None,
+            thread_id: t1.as_str().to_owned(),
+            device_id: Some(PHYS_UDID.to_owned()),
+            shutdown: Some(false),
+        })
+        .await
+        .unwrap();
+    assert!(!policy.has_open_session(&t1, PHYS_UDID).await);
+    assert!(
+        spy.released_threads
+            .lock()
+            .unwrap()
+            .contains(&(PHYS_UDID.to_owned(), t1.as_str().to_owned())),
+        "device.close must automatically release the thread's control lease"
     );
 
     devices.shutdown_all().await;

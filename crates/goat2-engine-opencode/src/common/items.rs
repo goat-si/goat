@@ -62,13 +62,29 @@ pub(crate) fn reasoning(base: &ItemBase<'_>, text: &str) -> Value {
 }
 /// apps/engine-helper/src/items.ts:111: an error item with a safe message.
 pub(crate) fn error_item(base: &ItemBase<'_>, message: &str, failure_class: &str) -> Value {
+    error_item_with_reset_at(base, message, failure_class, None)
+}
+
+/// An error item with a safe message and an optional RFC-3339 UTC `resetAt` timestamp.
+pub(crate) fn error_item_with_reset_at(
+    base: &ItemBase<'_>,
+    message: &str,
+    failure_class: &str,
+    reset_at: Option<&str>,
+) -> Value {
+    let mut failure = Map::from_iter([
+        (String::from("class"), json!(failure_class)),
+        (String::from("message"), json!(message)),
+        (String::from("code"), Value::Null),
+        (String::from("retryable"), Value::Null),
+    ]);
+    if let Some(reset_at) = reset_at {
+        failure.insert(String::from("resetAt"), json!(reset_at));
+    }
     item(
         base,
         "error",
-        serde_json::Map::from_iter([(
-            String::from("failure"),
-            json!({"class":failure_class,"message":message,"code":null,"retryable":null}),
-        )]),
+        serde_json::Map::from_iter([(String::from("failure"), Value::Object(failure))]),
     )
 }
 /// apps/engine-helper/src/items.ts:22,29: keep the entire JSON-encoded output or omit it.

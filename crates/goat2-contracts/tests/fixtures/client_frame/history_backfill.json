@@ -1,0 +1,9 @@
+{
+  "beforeSeq": 12,
+  "fromSeq": 5,
+  "limit": 50,
+  "maxBytes": 65536,
+  "reqId": "example",
+  "threadId": "example",
+  "type": "history_backfill"
+}

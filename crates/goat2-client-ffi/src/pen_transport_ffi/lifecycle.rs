@@ -33,6 +33,7 @@ use super::callback_dispatch::{
 };
 use super::direct_hints::CachedDial;
 use super::manager::{ManagerInner, SlotPhase, SocketSlot};
+use super::terminal_binary::{decode_inbound_binary_frame, observe_socket_text_grant};
 use super::{CLOSE_FLUSH_TIMEOUT, PenCloseEvent, PenPathKind};
 
 pub(super) async fn wait_watch_true(rx: &mut watch::Receiver<bool>) {
@@ -567,7 +568,11 @@ pub(super) async fn run_active_ws_session<S>(
                     // Apply any `transport_negotiated` grant synchronously BEFORE reading the next frame.
                     {
                         let mut neg = slot_r.negotiation.lock().unwrap_or_else(|e| e.into_inner());
-                        neg.observe_text_grant(&text);
+                        let mut term = slot_r
+                            .terminal_binary
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        observe_socket_text_grant(&mut neg, &mut term, &text);
                     }
                     match deliver_text_frame_callback(&inner_r, &slot_r, text).await {
                         FrameDelivery::Delivered => {}
@@ -590,7 +595,13 @@ pub(super) async fn run_active_ws_session<S>(
                         inner_r.binary_processor.as_deref().unwrap_or(&default_proc);
                     let (outcome, ack_frame) = {
                         let mut neg = slot_r.negotiation.lock().unwrap_or_else(|e| e.into_inner());
-                        neg.decode_inbound_binary(
+                        let term = slot_r
+                            .terminal_binary
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        decode_inbound_binary_frame(
+                            &mut neg,
+                            &term,
                             &slot_r.socket_id,
                             slot_r.is_speech,
                             &bin,

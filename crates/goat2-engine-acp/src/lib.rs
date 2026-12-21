@@ -30,6 +30,7 @@ pub mod text_generation;
 pub mod tool_redaction;
 pub mod usage_antigravity;
 pub mod usage_grok;
+pub mod usage_limit;
 mod wake;
 use goat2_engine_api::windows_shim;
 pub mod wire;

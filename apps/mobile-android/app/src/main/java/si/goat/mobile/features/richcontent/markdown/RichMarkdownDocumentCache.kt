@@ -14,7 +14,7 @@ internal data class ParsedRichDocument(
 
 /** Bounded cross-scroll LRU cache for settled [RichMarkdownDocument] parses. */
 internal object RichMarkdownBlockCache {
-    internal const val MAX_ENTRIES: Int = 256
+    internal const val MAX_ENTRIES: Int = 512
     internal const val MAX_CACHED_CHARS: Int = 65_536
 
     private data class CacheKey(val markdown: String, val genUiBudget: GenUiBudget)

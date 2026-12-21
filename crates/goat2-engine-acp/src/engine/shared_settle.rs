@@ -62,7 +62,9 @@ impl Shared {
                         .get("stopReason")
                         .and_then(Value::as_str)
                         .unwrap_or("end_turn");
-                    stop != "cancelled" && unfinished_stop_message(stop).is_none()
+                    stop != "cancelled"
+                        && stop != "rate_limit"
+                        && unfinished_stop_message(stop).is_none()
                 }
                 Err(_) => false,
             };
@@ -836,7 +838,7 @@ impl Shared {
             generation,
             mark_closing,
             detach,
-            usage_limit,
+            mut usage_limit,
         } = options;
         let mut out = Vec::new();
         let mut restart = false;
@@ -871,6 +873,13 @@ impl Shared {
                 );
             }
             let interrupted = turn.interrupted;
+            if let Ok(response) = &result
+                && let Some(usage_val) = response.get("usage")
+                && let Some(parsed) = prompt_usage::parse_acp_usage(usage_val, self.flavor.driver())
+            {
+                let existing = turn.pending_token_usage.take();
+                turn.pending_token_usage = Some(prompt_usage::merge_prompt_usage(existing, parsed));
+            }
             let (outcome, tool_status) = match &result {
                 Ok(response) => {
                     let stop = response
@@ -879,6 +888,19 @@ impl Shared {
                         .unwrap_or("end_turn");
                     if interrupted || stop == "cancelled" {
                         (TurnOutcome::Interrupted, TurnItemStatus::Interrupted)
+                    } else if stop == "rate_limit" {
+                        let (message, reset_at) = usage_limit.take().unwrap_or_else(|| {
+                            crate::usage_limit::resolve_rate_limit_stop(
+                                self.flavor.as_ref(),
+                                response,
+                                &self.extra_secrets,
+                            )
+                        });
+                        usage_limit = Some((message.clone(), reset_at));
+                        (
+                            TurnOutcome::Failed { reason: message },
+                            TurnItemStatus::Failed,
+                        )
                     } else if let Some(message) = unfinished_stop_message(stop) {
                         turn.projector.notice(message.to_owned(), true, &mut out);
                         (

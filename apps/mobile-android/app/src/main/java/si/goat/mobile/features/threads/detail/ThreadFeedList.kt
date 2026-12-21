@@ -26,9 +26,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.core.media.TurnArtifactTarget
@@ -60,6 +65,20 @@ data class ThreadFeedActions(
     val onMoveQueuedUp: ((outboxId: String) -> Unit)? = null,
     val onFork: ((messageId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
+    val onOpenBoard: (() -> Unit)? = null,
+    val onOpenAutomation: ((scheduledTaskId: String) -> Unit)? = null,
+    val onApprovePlan: (suspend (itemId: String) -> CoreActionResult)? = null,
+    val onRevisePlan: (suspend (itemId: String, feedback: String) -> CoreActionResult)? = null,
+    val onSavePlanToWorkspace: (suspend (relativePath: String, markdown: String) -> CoreActionResult)? = null,
+    val onRevertCheckpoint: ((runId: String, turnIndex: Int) -> Unit)? = null,
+    val checkpointTurnByRunId: Map<String, Int> = emptyMap(),
+    val canOperateThread: Boolean = true,
+    val workspaceRoot: String? = null,
+    val boardFlow: StateFlow<Wave11FBoardBinding?>? = null,
+    val workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
+    val currentEnvironmentId: String? = null,
+    val resolveDeliverySource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
+    val onRetryFileChangeDiff: ((rowId: String) -> Unit)? = null,
 )
 
 /** Optional test observer invoked on each [ThreadFeedList] composition; always null in production. */
@@ -125,7 +144,7 @@ internal fun ThreadFeedList(
         rows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
-    val keyedReversed = remember(rows) { deduplicateFeedRowKeys(rows.asReversed()) }
+    val keyedReversed = remember(rows) { deduplicateStableFeedRowKeys(rows.asReversed()) }
     val firstServerQueuedId = remember(rows) {
         rows.asSequence()
             .filterIsInstance<ThreadFeedRow.PendingMessage>()
@@ -141,7 +160,7 @@ internal fun ThreadFeedList(
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier.goatChatColumn().fillMaxSize().then(tapToDismiss),
     ) {
-        items(items = keyedReversed, key = { it.first }, contentType = { it.second::class }) { (_, row) ->
+        items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (_, row) ->
             ThreadFeedRowView(
                 row = row,
                 artifacts = if (row is ThreadFeedRow.Message) artifacts[row.message.item.id].orEmpty() else emptyList(),
@@ -170,25 +189,79 @@ private fun ThreadFeedRowView(
     onCopy: (String, String) -> Unit,
     onRead: (String) -> Unit,
 ) {
+    val plainUserRow = remember(row, firstServerQueuedId, actions) {
+        resolvePlainUserRowInput(row, firstServerQueuedId, actions)
+    }
+    if (plainUserRow != null) {
+        ThreadUserMessageRow(
+            item = plainUserRow.item,
+            footer = plainUserRow.footer,
+            onCopy = { onCopy(row.key, it) },
+            onOpenThreadLink = actions.onOpenThread,
+        )
+        return
+    }
     when (row) {
         is ThreadFeedRow.McpApp -> {
             val scope = LocalRichContentScope.current ?: return
             val threadId = scope.threadId ?: return
             ThreadMcpAppInline(scope.environmentId, threadId, threadId, row.itemId, row.revision, scope.host)
         }
+        is ThreadFeedRow.HtmlRender -> {
+            ThreadHtmlRenderRetainedCard(row = row)
+        }
         is ThreadFeedRow.Message -> {
             val item = row.message.item
+            val uriHandler = LocalUriHandler.current
             val remoteReports = if (item.kind == ThreadMessageKind.SYSTEM || item.kind == ThreadMessageKind.USER) {
                 remember(item.id, item.body) { ThreadRemoteReportsParser.parse(item.body) }
             } else null
-            val deliveryNotice = if (remoteReports == null && item.kind == ThreadMessageKind.SYSTEM) {
-                remember(item.id, item.body) { ThreadInternalDeliveryClassifier.classify(item) }
+            val prWatch = if (remoteReports == null && item.kind == ThreadMessageKind.SYSTEM) {
+                remember(item.id, item.body) { ThreadPrWatchParser.parse(item.body) }
+            } else null
+            val boardWake = if (remoteReports == null && prWatch == null && item.kind == ThreadMessageKind.SYSTEM) {
+                remember(item.id, item.body) { ThreadBoardWakeParser.parse(item.body) }
+            } else null
+            val deliveryNotice = if (remoteReports == null && prWatch == null && boardWake == null && item.kind == ThreadMessageKind.SYSTEM) {
+                remember(
+                    item.id,
+                    item.body,
+                    item.isInternalDelivery,
+                    item.deliverySenderLabel,
+                    item.deliverySenderThreadId,
+                ) { ThreadInternalDeliveryClassifier.classify(item) }
             } else null
             when {
                 remoteReports != null -> ThreadRemoteReportsCard(
                     parsed = remoteReports,
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
+                    workspaceFlow = actions.workspaceFlow,
+                    currentEnvironmentId = actions.currentEnvironmentId,
+                    resolveSource = actions.resolveDeliverySource,
+                    attachments = item.attachments,
+                )
+                prWatch != null -> ThreadPrWatchEventRow(
+                    id = item.id,
+                    wake = prWatch,
+                    timestampLabel = item.timestampLabel,
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenUrl = { url ->
+                        if (SAFE_EXTERNAL_URL_REGEX.matches(url)) {
+                            runCatching { uriHandler.openUri(url) }
+                        }
+                    },
+                    onOpenThreadLink = actions.onOpenThread,
+                    attachments = item.attachments,
+                )
+                boardWake != null -> ThreadBoardWakeEventRow(
+                    id = item.id,
+                    wake = boardWake,
+                    timestampLabel = item.timestampLabel,
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenThreadLink = actions.onOpenThread,
+                    onOpenBoard = actions.onOpenBoard,
+                    boardFlow = actions.boardFlow,
                     attachments = item.attachments,
                 )
                 deliveryNotice != null -> ThreadInternalDeliveryCard(
@@ -197,6 +270,27 @@ private fun ThreadFeedRowView(
                     timestampLabel = item.timestampLabel,
                     attachments = item.attachments,
                     onCopy = { onCopy(row.key, it) },
+                    onOpenThreadLink = actions.onOpenThread,
+                    workspaceFlow = actions.workspaceFlow,
+                    currentEnvironmentId = actions.currentEnvironmentId,
+                    resolveSource = actions.resolveDeliverySource,
+                )
+                item.kind == ThreadMessageKind.SYSTEM &&
+                    (item.authorLabel == SECRET_REQUEST_AUTHOR_LABEL || item.authorLabel == HANDOFF_REQUEST_AUTHOR_LABEL) -> {
+                    // Pending secret and handoff requests render in `ThreadPendingRequestSlot`.
+                    Text(
+                        text = "${item.authorLabel} · ${item.deliverySenderLabel?.ifBlank { item.body } ?: item.body}",
+                        style = PendingNoteStyle,
+                        color = GoatTheme.colors.foregroundMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                }
+                isAutomationFeedItem(item) -> ThreadAutomationMessageRow(
+                    item = item,
+                    scheduledTaskId = resolveAutomationScheduledTaskId(item),
+                    taskTitle = item.deliverySenderLabel,
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenAutomation = actions.onOpenAutomation,
                     onOpenThreadLink = actions.onOpenThread,
                 )
                 item.kind == ThreadMessageKind.USER -> ThreadUserMessageRow(
@@ -208,11 +302,32 @@ private fun ThreadFeedRowView(
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
                 )
+                isProposedPlanFeedItem(item) -> ThreadProposedPlanCard(
+                    markdown = item.body,
+                    canOperateThread = actions.canOperateThread,
+                    workspaceRoot = actions.workspaceRoot,
+                    isStreaming = item.isStreaming,
+                    planKey = item.id,
+                    onApprove = {
+                        actions.onApprovePlan?.invoke(item.id)
+                            ?: CoreActionResult.Unavailable("Approving plans requires a connected host.")
+                    },
+                    onRevise = { feedback ->
+                        actions.onRevisePlan?.invoke(item.id, feedback)
+                            ?: CoreActionResult.Unavailable("Revising plans requires a connected host.")
+                    },
+                    onSaveToWorkspace = { path ->
+                        actions.onSavePlanToWorkspace?.invoke(path, item.body)
+                            ?: CoreActionResult.Unavailable("Saving plans requires a connected host.")
+                    },
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenThreadLink = actions.onOpenThread,
+                )
                 else -> {
-                    val sanitizedResponse = remember(row.responseText) {
-                        ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText)
-                    }
                     val footer = if (row.showsAssistantMeta) {
+                        val sanitizedResponse = remember(row.responseText) {
+                            ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText)
+                        }
                         ThreadAssistantFooter(
                             onCopy = { onCopy(row.key, sanitizedResponse) },
                             onFork = actions.onFork?.let { fork -> { fork(item.id) } },
@@ -269,12 +384,18 @@ private fun ThreadFeedRowView(
                 onOpenThreadLink = actions.onOpenThread,
             )
         }
-        is ThreadFeedRow.RunFold -> ThreadRunFoldRow(
-            label = row.fold.label,
-            expanded = row.expanded,
-            lineCounts = row.checkpoint?.let { si.goat.mobile.features.threads.ThreadFeedLineCounts(it.additions, it.deletions) },
-            onToggle = { actions.onToggleRunFold(row.fold.runId) },
-        )
+        is ThreadFeedRow.RunFold -> {
+            val verifiedTurn = actions.checkpointTurnByRunId[row.fold.runId]
+            ThreadRunFoldRow(
+                label = row.fold.label,
+                expanded = row.expanded,
+                lineCounts = row.checkpoint?.let { si.goat.mobile.features.threads.ThreadFeedLineCounts(it.additions, it.deletions) },
+                onToggle = { actions.onToggleRunFold(row.fold.runId) },
+                onRevert = if (row.checkpoint != null && verifiedTurn != null && actions.onRevertCheckpoint != null) {
+                    { actions.onRevertCheckpoint.invoke(row.fold.runId, verifiedTurn) }
+                } else null,
+            )
+        }
         is ThreadFeedRow.Working -> ThreadWorkingRow(row.startedAt)
         is ThreadFeedRow.Thinking -> ThreadThinkingRow(row.label)
         is ThreadFeedRow.WorkGroup -> ThreadWorkGroupHeader(
@@ -309,6 +430,9 @@ private fun ThreadFeedRowView(
                     else -> null
                 },
                 onLongPress = { onCopy(row.key, row.activity.copyText) },
+                inlineDiffState = row.inlineDiffState,
+                onCopyDiff = { diffText -> onCopy(row.key, diffText) },
+                onRetryInlineDiff = actions.onRetryFileChangeDiff?.let { retry -> { retry(row.activity.id) } },
             )
         }
         is ThreadFeedRow.ErrorRow -> ThreadWorkErrorRow(

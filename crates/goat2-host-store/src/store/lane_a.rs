@@ -325,6 +325,19 @@ impl ThreadStore for LaneAStore {
         self.store.backfill_launched_by(id, launched_by)
     }
 
+    fn update_repository_metadata(
+        &self,
+        id: &ThreadId,
+        repository_key: Option<String>,
+        root_commit_sha: Option<String>,
+        checkout: Option<goat2_contracts::CardCheckout>,
+    ) -> StoreResult<bool> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store
+            .update_repository_metadata(id, repository_key, root_commit_sha, checkout)
+    }
+
     fn index_complete(&self) -> bool {
         self.store.index_complete()
     }

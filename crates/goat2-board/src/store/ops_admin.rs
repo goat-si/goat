@@ -801,6 +801,16 @@ impl BoardHandle {
             })
             .collect();
         members.sort_by(|a, b| (!a.is_owner, &a.member_id).cmp(&(!b.is_owner, &b.member_id)));
+        let mut resolved_by_event = std::collections::HashMap::new();
+        for event in &self.state.recent_events {
+            let resolved = self.state.resolved_receipts(&event.event_id);
+            if !resolved.is_empty() {
+                resolved_by_event.insert(
+                    event.event_id.clone(),
+                    resolved.into_iter().map(|r| r.member_id).collect(),
+                );
+            }
+        }
         let snapshot = crate::StallSnapshot {
             board_id: self.board_id.clone(),
             high_water: self.state.high_water,
@@ -809,6 +819,7 @@ impl BoardHandle {
             members,
             recent_events: self.state.recent_events.iter().cloned().collect(),
             plan_outcome_ids: self.plan.outcomes.iter().map(|o| o.id.clone()).collect(),
+            resolved_by_event,
         };
         (self.summary(), snapshot)
     }

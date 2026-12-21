@@ -152,6 +152,26 @@ pub fn managed_repo_path(data_dir: &Path, url: &HttpsRepoUrl) -> Result<PathBuf,
     Ok(path)
 }
 
+/// Strips GOAT's internal bare-repository cache suffix (`<repo>--<sha256_12>.git` or
+/// `<repo>--<sha256_12>`) for display labels only. Never alters actual paths or project IDs.
+pub fn strip_managed_bare_repo_suffix(segment: &str) -> &str {
+    let bytes = segment.as_bytes();
+    let without_git = if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".git")
+    {
+        &segment[..segment.len() - 4]
+    } else {
+        segment
+    };
+    let Some((stem, hash)) = without_git.rsplit_once("--") else {
+        return segment;
+    };
+    if !stem.is_empty() && hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        stem
+    } else {
+        segment
+    }
+}
+
 /// Canonicalize the nearest existing ancestor plus any non-existent normal tail segments.
 fn normalize_for_containment(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute()

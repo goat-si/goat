@@ -5,17 +5,19 @@ import SwiftUI
 /// Settings stack), so the hub and pages that list environments show the same menu.
 struct SettingsScopeMenu<Source: SettingsScopeMenuSource>: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let model: Source
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Menu {
-            Section(SettingsScopeSelection.menuTitle) {
+            Section(SettingsL10n.pair(en: SettingsScopeSelection.menuTitle, ko: "설정 범위", locale: effectiveLocale)) {
                 Menu(model.scope.environmentSummary(connected: model.connectedMachines.map(\.id))) {
                     Toggle(isOn: Binding(
                         get: { model.scope.selectedIDs == nil },
                         set: { _ in model.selectAllEnvironments() }
                     )) {
-                        Text(SettingsScopeSelection.allEnvironmentsActionTitle)
+                        Text(SettingsL10n.string("settings_all_environments", en: SettingsScopeSelection.allEnvironmentsActionTitle, ko: "모든 환경", locale: effectiveLocale))
                     }
                     ForEach(model.connectedMachines) { machine in
                         Toggle(isOn: Binding(
@@ -38,7 +40,7 @@ struct SettingsScopeMenu<Source: SettingsScopeMenuSource>: View {
                         get: { model.scope.selectedProjectKey == nil },
                         set: { _ in model.selectProject(nil) }
                     )) {
-                        Text(SettingsScopeSelection.allProjectsTitle)
+                        Text(SettingsL10n.pair(en: SettingsScopeSelection.allProjectsTitle, ko: "모든 프로젝트", locale: effectiveLocale))
                     }
                     ForEach(model.projectGroups) { group in
                         Toggle(isOn: Binding(
@@ -54,7 +56,7 @@ struct SettingsScopeMenu<Source: SettingsScopeMenuSource>: View {
             Image(systemName: model.scope.menuSymbol)
                 .foregroundStyle(palette.icon.color)
         }
-        .accessibilityLabel(SettingsScopeSelection.accessibilityLabel)
+        .accessibilityLabel(SettingsL10n.pair(en: SettingsScopeSelection.accessibilityLabel, ko: "설정 범위", locale: effectiveLocale))
     }
 }
 

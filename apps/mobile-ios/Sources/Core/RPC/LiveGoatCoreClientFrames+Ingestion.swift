@@ -20,6 +20,16 @@ extension LiveGoatCoreClientFrames {
             return
         }
         onInboundActivity?(environmentID)
+        if let stale = fleetPages.checkStaleCardsSubID(
+            frameType: frameType,
+            root: root,
+            environmentID: environmentID
+        ), stale.shouldIgnore {
+            if let subToUnsub = stale.subIDToUnsubscribe {
+                onFleetPageOneShotCompleted?(environmentID, socketID, subToUnsub)
+            }
+            return
+        }
         if frameType != "phone_hello" {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
@@ -50,6 +60,7 @@ extension LiveGoatCoreClientFrames {
                 phoneAlertsSupportedByEnv[environmentID] = capabilities.contains("phone_alerts/1")
                 pushCoalesceSupportedByEnv[environmentID] = supportsPush
             }
+            fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID)
             _ = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
             if let pushObj = root["push"] as? [String: Any],
                let baseURL = (pushObj["baseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
@@ -124,6 +135,7 @@ extension LiveGoatCoreClientFrames {
             let capsChanged = threadList.updateHostStatus(from: root, environmentID: environmentID)
             let poolChanged = catalog.updatePoolOwner(from: root, environmentID: environmentID)
             let tabsChanged = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            let fleetPagesChanged = fleetPages.updateCapabilitiesFromHostStatus(root, environmentID: environmentID)
             if (root["push"] as? Bool) == true {
                 lock.withLock { pushCoalesceSupportedByEnv[environmentID] = true }
                 onPushCapabilityAdvertised?(environmentID, socketID)
@@ -131,7 +143,7 @@ extension LiveGoatCoreClientFrames {
             if poolChanged {
                 onHostStatusPoolOwnerUpdated?(environmentID, catalog.poolOwner(for: environmentID))
             }
-            if capsChanged || poolChanged || tabsChanged {
+            if capsChanged || poolChanged || tabsChanged || fleetPagesChanged {
                 workspaceChanged = true
             }
 
@@ -149,6 +161,7 @@ extension LiveGoatCoreClientFrames {
                     baselineRawCardJSONByEnv.removeValue(forKey: environmentID)
                     baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
                     baselineOverflowedEnvs.remove(environmentID)
+                    cardsCaughtUpEnvs.remove(environmentID)
                 } else {
                     if let current = cardsByEnv[environmentID] {
                         removed = current.compactMap { ($0.value.summary.machineID == canonicalRemote || $0.value.summary.machineID == rawRemoteNode) ? $0.key : nil }
@@ -182,12 +195,14 @@ extension LiveGoatCoreClientFrames {
             }
             if canonicalRemote.isEmpty {
                 cardCursorStore.clear(environmentID: environmentID)
+                fleetPages.reset(environmentID: environmentID, nodeID: nil)
                 rpcSession.updateSubscriptionCursor(
                     environmentID: environmentID,
                     topic: "subscribe_cards",
                     cursor: nil
                 )
             } else {
+                fleetPages.reset(environmentID: environmentID, nodeID: rawRemoteNode)
                 let updatedCursor = cardCursorStore.removeRemote(
                     environmentID: environmentID,
                     remoteNodeID: rawRemoteNode,
@@ -265,16 +280,41 @@ extension LiveGoatCoreClientFrames {
                 workspaceChanged = true
             }
 
+        case "card_page":
+            let outcome = fleetPages.receiveCardPageFrame(root: root, environmentID: environmentID)
+            if outcome.becamePartial {
+                cardCursorStore.clear(environmentID: environmentID)
+                rpcSession.updateSubscriptionCursor(
+                    environmentID: environmentID,
+                    topic: "subscribe_cards",
+                    cursor: nil
+                )
+            }
+            if let completedSubID = outcome.completedOneShotSubID {
+                onFleetPageOneShotCompleted?(environmentID, socketID, completedSubID)
+            }
+            if outcome.changed {
+                workspaceChanged = true
+            }
+
         case "cards_caught_up":
-            let (count, rawBaselineCards): (Int, [String]?) = lock.withLock {
-                cardsCaughtUpEnvs.insert(environmentID)
+            let (count, rawBaselineCards, wasAlreadyCaughtUp): (Int, [String]?, Bool) = lock.withLock {
+                let inserted = cardsCaughtUpEnvs.insert(environmentID).inserted
                 let cardCount = cardsByEnv[environmentID]?.count ?? 0
                 let rawCards: [String]? = baselineOverflowedEnvs.contains(environmentID)
                     ? nil
                     : Array((baselineRawCardJSONByEnv[environmentID] ?? [:]).values)
-                return (cardCount, rawCards)
+                return (cardCount, rawCards, !inserted)
             }
-            if let cursorObj = root["cursor"] as? [String: Any] {
+            if fleetPages.hasPartialCoverage(for: environmentID) {
+                // RN `shellMethod.ts`: partial `card_page` coverage must never persist a full-sync cursor.
+                cardCursorStore.clear(environmentID: environmentID)
+                rpcSession.updateSubscriptionCursor(
+                    environmentID: environmentID,
+                    topic: "subscribe_cards",
+                    cursor: nil
+                )
+            } else if let cursorObj = root["cursor"] as? [String: Any] {
                 let isDelta = (root["delta"] as? Bool) == true
                 if let nextCursor = cardCursorStore.recordCaughtUp(
                     environmentID: environmentID,
@@ -289,11 +329,19 @@ extension LiveGoatCoreClientFrames {
                     )
                 }
             }
-            GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
-            onOfflineSummaryInvalidated?()
-            workspaceChanged = true
-            workspaceUrgent = true
-            cardsCaughtUpEnv = environmentID
+            // RN `shellMethod.ts:1076-1091` parity: under `push/1` (`set_push`), the host emits an
+            // incremental `cards_caught_up(delta: true)` after EVERY coalesced live batch (every 6-15s
+            // on 21-host traffic). Only the initial catch-up (or first catch-up after full `cards_reset`)
+            // logs, invalidates offline shell summary, and triggers an urgent workspace refresh;
+            // steady-state incremental catch-ups only advance the cursor so 0-change ticks never
+            // spam logs, bust `workspaceDataRevision`, or trigger 9,630-card rebuild storms.
+            if !wasAlreadyCaughtUp {
+                GoatCoreLog.info("Cards caught up env=\(environmentID) count=\(count)")
+                onOfflineSummaryInvalidated?()
+                workspaceChanged = true
+                workspaceUrgent = true
+                cardsCaughtUpEnv = environmentID
+            }
 
         case "inbox":
             if handleInboxFrame(root, environmentID: environmentID, machineNameLookup: machineNameLookup) {
@@ -343,6 +391,9 @@ extension LiveGoatCoreClientFrames {
             let msg = (root["message"] as? String) ?? ""
             let reqID = (root["reqId"] as? String) ?? ""
             let subID = (root["subId"] as? String) ?? ""
+            if !subID.isEmpty, fleetPages.removeOneShotRead(environmentID: environmentID, subID: subID) {
+                onFleetPageOneShotCompleted?(environmentID, socketID, subID)
+            }
             GoatCoreLog.warning("Host error frame env=\(environmentID) code=\(code) reqId=\(reqID) subId=\(subID) msg=\(msg)")
 
         default:

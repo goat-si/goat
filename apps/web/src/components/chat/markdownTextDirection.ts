@@ -70,3 +70,111 @@ export function rehypeTextDirection() {
     isolateInlineCode(tree);
   };
 }
+
+const IN_PROGRESS_MARKER = "[~]";
+
+function normalizeClassList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === "string" && item.length > 0);
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    return value.trim().split(/\s+/);
+  }
+  return [];
+}
+
+function addClass(node: HastNode, className: string): void {
+  const existing = normalizeClassList(node.properties?.className);
+  if (existing.includes(className)) return;
+  node.properties = {
+    ...node.properties,
+    className: [...existing, className],
+  };
+}
+
+function isHorizontalWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t";
+}
+
+function consumeLeadingInProgressMarker(children: HastNode[] | undefined): boolean {
+  if (!children || children.length === 0) return false;
+  let firstIndex = 0;
+  while (
+    firstIndex < children.length &&
+    children[firstIndex]?.type === "text" &&
+    (children[firstIndex]?.value === "\n" || children[firstIndex]?.value === "")
+  ) {
+    firstIndex += 1;
+  }
+  const first = children[firstIndex];
+  if (!first) return false;
+  if (first.type === "element" && first.tagName === "p") {
+    return consumeLeadingInProgressMarker(first.children);
+  }
+  if (first.type !== "text" || typeof first.value !== "string") return false;
+  if (!first.value.startsWith(IN_PROGRESS_MARKER)) return false;
+
+  const afterMarker = first.value.slice(IN_PROGRESS_MARKER.length);
+  let remainder: string;
+  if (afterMarker.length === 0) {
+    remainder = "";
+  } else if (isHorizontalWhitespace(afterMarker.charAt(0))) {
+    // Preserve one leading space after the indicator so label text aligns identically with GFM checkboxes.
+    remainder = ` ${afterMarker.slice(1)}`;
+  } else if (afterMarker.charAt(0) === "\n") {
+    remainder = afterMarker;
+  } else {
+    return false;
+  }
+
+  const indicatorNode: HastNode = {
+    type: "element",
+    tagName: "input",
+    properties: {
+      type: "checkbox",
+      disabled: true,
+      "data-task-state": "in-progress",
+    },
+    children: [],
+  };
+
+  if (remainder.length === 0) {
+    children.splice(firstIndex, 1, indicatorNode);
+  } else {
+    first.value = remainder;
+    children.splice(firstIndex, 0, indicatorNode);
+  }
+  return true;
+}
+
+/**
+ * Upgrades `- [~] ...` / `1. [~] ...` list items into styled in-progress checklist items
+ * matching GFM's `task-list-item` structure while leaving literal `[~]` outside list markers
+ * or inside inline code untouched.
+ */
+export function rehypeInProgressTaskList() {
+  return (tree: HastNode) => {
+    const visit = (node: HastNode, parentList: HastNode | null): void => {
+      if (node.type === "element" && (node.tagName === "ul" || node.tagName === "ol")) {
+        node.children?.forEach((child) => visit(child, node));
+        return;
+      }
+      if (node.type === "element" && node.tagName === "li") {
+        if (consumeLeadingInProgressMarker(node.children)) {
+          addClass(node, "task-list-item");
+          node.properties = {
+            ...node.properties,
+            "data-task-state": "in-progress",
+          };
+          if (parentList) {
+            addClass(parentList, "contains-task-list");
+          }
+        }
+        node.children?.forEach((child) => visit(child, null));
+        return;
+      }
+      node.children?.forEach((child) => visit(child, null));
+    };
+    visit(tree, null);
+  };
+}

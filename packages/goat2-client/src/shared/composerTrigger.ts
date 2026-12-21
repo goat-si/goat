@@ -1,3 +1,4 @@
+import { leadingRunEnd, trailingRunStart, type LinearScanMeter } from "./linearText.ts";
 import { parseMarkdownFileLink } from "./markdownLinks.ts";
 
 export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
@@ -93,8 +94,28 @@ export function isPathWord(
  * token regexes already refuse to render as skills, plus the punctuation prose puts after
  * one (`$10k.`, `($5)`).
  */
-export function isCurrencyAmountQuery(query: string): boolean {
-  return /^\.?[0-9][0-9,._]*(?:[kKmMbBtT]|[eE][0-9]+)?[.,;:!?)]*$/.test(query);
+export function isCurrencyAmountQuery(query: string, meter?: LinearScanMeter): boolean {
+  // /^\.?[0-9][0-9,._]*(?:[kKmMbBtT]|[eE][0-9]+)?[.,;:!?)]*$/ in one forward and one backward pass. After the
+  // first digit the text is A* S? P* (A = [0-9,._], S = a k/m/b/t or e-exponent suffix, P = [.,;:!?)]). A and P
+  // share "." and ",", so the regex retried every split; here the trailing P run fixes the earliest split point.
+  let at = query.charAt(0) === "." ? 1 : 0;
+  if (!isDigit(query.charAt(at))) return false;
+  at += 1;
+  const amountEnd = leadingRunEnd(query, AMOUNT_CHARS, at, meter);
+  const punctuationStart = trailingRunStart(query, TRAILING_PUNCTUATION, meter);
+  if (punctuationStart <= amountEnd) return true;
+  const suffix = query.charAt(amountEnd);
+  if ("kKmMbBtT".includes(suffix) && suffix !== "") return amountEnd + 1 >= punctuationStart;
+  if (suffix !== "e" && suffix !== "E") return false;
+  const exponentEnd = leadingRunEnd(query, isDigit, amountEnd + 1, meter);
+  return exponentEnd > amountEnd + 1 && exponentEnd >= punctuationStart;
+}
+
+const AMOUNT_CHARS = "0123456789,._";
+const TRAILING_PUNCTUATION = ".,;:!?)";
+
+function isDigit(ch: string): boolean {
+  return ch.length === 1 && ch >= "0" && ch <= "9";
 }
 
 export function detectComposerPullRequestTrigger(token: string, cursor: number) {

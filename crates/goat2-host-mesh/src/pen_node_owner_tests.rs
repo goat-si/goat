@@ -263,11 +263,11 @@ impl ServiceCommands for Cmds {
 
         let out = if line.starts_with("plutil -extract") {
             let cur = self.program.lock().unwrap().clone();
-            Ok(format!(r#"["{cur}","up","--foreground","--service"]"#))
-        } else if line.starts_with("plutil -replace ProgramArguments -json ") {
-            if let Some(start) = line.find("[\"")
-                && let Some(end) = line[start..].find(']')
-                && let Ok(words) = serde_json::from_str::<Vec<String>>(&line[start..=start + end])
+            Ok(serde_json::to_string(&[cur.as_str(), "up", "--foreground", "--service"]).unwrap())
+        } else if program == "plutil" && args.first().and_then(|a| a.to_str()) == Some("-replace") {
+            if let Some(pos) = args.iter().position(|a| a == "-json")
+                && let Some(json) = args.get(pos + 1).and_then(|a| a.to_str())
+                && let Ok(words) = serde_json::from_str::<Vec<String>>(json)
                 && let Some(first) = words.first()
             {
                 *self.program.lock().unwrap() = first.clone();
@@ -1174,4 +1174,42 @@ async fn rust_pen_auto_update_upgrades_stale_service_without_reverting_to_go() {
         new_rust_bin.to_string_lossy(),
         "auto-update must point service to vB goat2-pen-rust (never Go)"
     );
+}
+
+/// Regression: on Windows, `tempdir()` paths contain backslashes (`C:\Users\...\goat2-pen-rust`).
+/// After `plutil -replace` updates `Cmds.program` with an unescaped Windows path, a subsequent
+/// `plutil -extract` must still emit valid JSON so Phase 2 (`rust -> go`) succeeds on Windows too.
+#[tokio::test]
+async fn cmds_fake_plutil_round_trips_windows_backslash_paths() {
+    let win_rust = r"C:\Users\runner\AppData\Local\Temp\.tmp1234\goat2-pen-rust";
+    let cmds = Cmds::new("/Users/u/.local/bin/goat2-pen");
+    let json = serde_json::to_string(&[win_rust, "up", "--foreground", "--service"]).unwrap();
+    cmds.run(
+        "plutil",
+        vec![
+            OsString::from("-replace"),
+            OsString::from("ProgramArguments"),
+            OsString::from("-json"),
+            OsString::from(json),
+            OsString::from(r"C:\Users\runner\si.goat.goat2.pen.plist"),
+        ],
+    )
+    .await
+    .unwrap();
+    let extracted = cmds
+        .run(
+            "plutil",
+            vec![
+                OsString::from("-extract"),
+                OsString::from("ProgramArguments"),
+                OsString::from("json"),
+                OsString::from("-o"),
+                OsString::from("-"),
+                OsString::from(r"C:\Users\runner\si.goat.goat2.pen.plist"),
+            ],
+        )
+        .await
+        .unwrap();
+    let words: Vec<String> = serde_json::from_str(extracted.trim()).unwrap();
+    assert_eq!(words, [win_rust, "up", "--foreground", "--service"]);
 }

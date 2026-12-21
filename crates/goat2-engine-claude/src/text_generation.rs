@@ -141,21 +141,7 @@ fn launch_arg_settings(args: &[String], cwd: &Path) -> Result<Map<String, Value>
 }
 
 fn resolve_path(cwd: &Path, path: &str) -> PathBuf {
-    let expanded = match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
-            .map(|home| Path::new(&home).join(rest))
-            .unwrap_or_else(|| PathBuf::from(path)),
-        None => PathBuf::from(path),
-    };
-    if expanded.is_absolute() {
-        expanded
-    } else if cwd.as_os_str().is_empty() {
-        Path::new(".").join(expanded)
-    } else {
-        cwd.join(expanded)
-    }
+    crate::launch::parse::resolve_path(&cwd.to_string_lossy(), path)
 }
 
 /// Read at most [MAX_OUTPUT] bytes from stdout.
@@ -364,7 +350,11 @@ fn attempt_args(
         args.push(NO_SESSION_PERSISTENCE.into());
     }
     if !managed_mcp_config {
-        args.push("--strict-mcp-config".into());
+        args.extend([
+            "--mcp-config".into(),
+            crate::launch::EMPTY_MCP_CONFIG_JSON.into(),
+            "--strict-mcp-config".into(),
+        ]);
     }
     args.extend(["--permission-mode".into(), "dontAsk".into()]);
     args
@@ -406,13 +396,68 @@ fn disallowed_tool_patterns(words: &[String]) -> Vec<String> {
     out
 }
 
+/// Returns `true` only when `raw` parses as an explicit empty MCP config JSON object
+/// (`{"mcpServers":{}}`) with no extra keys.
+fn is_explicit_empty_mcp_config(raw: &str) -> bool {
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw.trim()) else {
+        return false;
+    };
+    root.len() == 1
+        && root
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty)
+}
+
+/// Returns `true` if any `--mcp-config` argument is missing a value, points to a file, contains
+/// malformed JSON, or declares any server/extra key (fail-closed). Explicit empty
+/// `--mcp-config '{"mcpServers":{}}'` arguments are permitted.
+fn has_non_empty_mcp_config(words: &[String]) -> bool {
+    let mut idx = 0;
+    while idx < words.len() {
+        let word = &words[idx];
+        idx += 1;
+        if let Some(val) = word.strip_prefix("--mcp-config=") {
+            if !is_explicit_empty_mcp_config(val) {
+                return true;
+            }
+            while let Some(next) = words.get(idx) {
+                if next.starts_with('-') {
+                    break;
+                }
+                idx += 1;
+                if !is_explicit_empty_mcp_config(next) {
+                    return true;
+                }
+            }
+        } else if word == "--mcp-config" {
+            let mut saw_value = false;
+            while let Some(next) = words.get(idx) {
+                if next.starts_with('-') {
+                    break;
+                }
+                idx += 1;
+                saw_value = true;
+                if !is_explicit_empty_mcp_config(next) {
+                    return true;
+                }
+            }
+            if !saw_value {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// What a text-generation launch with `args` can reach (GOAT Artifacts P3). Tools come from the
 /// `--tools` value (comma or space separated; an empty value is none, a missing flag is Claude's
-/// full default set); MCP servers load unless `--strict-mcp-config` is present with no
-/// `--mcp-config` AND `--disallowedTools` blocks `mcp__*` (closing built-in MCP tools excluded
-/// from `--strict-mcp-config` on newer CLI releases); files and commands are reachable only
-/// through tools. Hooks are off because [run] always writes `disableAllHooks: true` into the
-/// private settings it passes, and the working directory is [Scratch]'s new empty `work/` folder.
+/// full default set); MCP servers load unless `--strict-mcp-config` is present with either no
+/// `--mcp-config` or only explicit empty `--mcp-config '{"mcpServers":{}}'` AND `--disallowedTools`
+/// blocks `mcp__*` (closing built-in MCP tools excluded from `--strict-mcp-config` on newer CLI
+/// releases); files and commands are reachable only through tools. Hooks are off because [run]
+/// always writes `disableAllHooks: true` into the private settings it passes, and the working
+/// directory is [Scratch]'s new empty `work/` folder.
 pub(crate) fn isolation_of_args(args: &[OsString]) -> goat2_engine_api::TextCompletionIsolation {
     let words: Vec<String> = args
         .iter()
@@ -442,7 +487,9 @@ pub(crate) fn isolation_of_args(args: &[OsString]) -> goat2_engine_api::TextComp
         .any(|pattern| pattern == "mcp__*");
     let tool_access = !tools.is_empty();
     goat2_engine_api::TextCompletionIsolation {
-        mcp_servers: !has("--strict-mcp-config") || has("--mcp-config") || !blocks_all_mcp,
+        mcp_servers: !has("--strict-mcp-config")
+            || has_non_empty_mcp_config(&words)
+            || !blocks_all_mcp,
         file_access: tool_access || has("--add-dir"),
         shell: tool_access,
         hooks: false,
@@ -685,228 +732,5 @@ async fn run(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_request() -> TextGenerationRequest {
-        TextGenerationRequest {
-            thread_id: None,
-            model: "claude-sonnet".into(),
-            reasoning_effort: None,
-            prompt: "p".into(),
-            output_schema: json!({}),
-            cwd: PathBuf::new(),
-            timeout: Duration::from_secs(1),
-        }
-    }
-
-    #[test]
-    fn text_generation_launch_proves_it_is_tool_free_only_without_a_managed_mcp_config() {
-        let args = attempt_args(Path::new("s.json"), "{}", &sample_request(), true, false);
-        let isolation = isolation_of_args(&args);
-        assert!(isolation.is_tool_free(), "{isolation:?}");
-
-        // A managed MCP configuration (no --strict-mcp-config) may load servers: not tool-free.
-        let managed = attempt_args(Path::new("s.json"), "{}", &sample_request(), true, true);
-        let isolation = isolation_of_args(&managed);
-        assert!(isolation.mcp_servers);
-        assert!(!isolation.is_tool_free());
-    }
-
-    #[test]
-    fn isolation_reads_tools_and_mcp_flags_off_the_arguments() {
-        // The isolated path refuses at launch time when the launch it would make is not tool-free.
-        let managed = attempt_args(Path::new("s.json"), "{}", &sample_request(), true, true);
-        assert!(matches!(
-            admit_launch(&managed, true),
-            Err(EngineError::Unsupported(_))
-        ));
-        assert!(admit_launch(&managed, false).is_ok());
-        let strict = attempt_args(Path::new("s.json"), "{}", &sample_request(), false, false);
-        assert!(admit_launch(&strict, true).is_ok());
-        let words = |w: &[&str]| w.iter().map(OsString::from).collect::<Vec<_>>();
-        let with_tools = isolation_of_args(&words(&[
-            "-p",
-            "--tools",
-            "Bash,Read",
-            "--strict-mcp-config",
-        ]));
-        assert_eq!(with_tools.tools, vec!["Bash".to_owned(), "Read".to_owned()]);
-        assert!(with_tools.shell && with_tools.file_access && !with_tools.is_tool_free());
-        // No --tools flag at all is Claude's default tool set.
-        assert!(!isolation_of_args(&words(&["-p", "--strict-mcp-config"])).is_tool_free());
-        // An extra MCP config or added folder is refused even with no tools.
-        assert!(
-            !isolation_of_args(&words(&[
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--disallowedTools",
-                "Agent,Task,mcp__*",
-                "--mcp-config",
-                "x.json"
-            ]))
-            .is_tool_free()
-        );
-        assert!(
-            !isolation_of_args(&words(&[
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--disallowedTools",
-                "Agent,Task,mcp__*",
-                "--add-dir",
-                "/tmp"
-            ]))
-            .is_tool_free()
-        );
-    }
-
-    #[test]
-    fn strict_mcp_config_alone_is_not_tool_free_without_disallowed_mcp_wildcard() {
-        let words = |w: &[&str]| w.iter().map(OsString::from).collect::<Vec<_>>();
-        // Newer Claude CLI excludes built-in MCP tools from --strict-mcp-config; without
-        // --disallowedTools blocking mcp__*, isolation must fail closed.
-        let without_disallow =
-            isolation_of_args(&words(&["-p", "--tools", "", "--strict-mcp-config"]));
-        assert!(without_disallow.mcp_servers);
-        assert!(!without_disallow.is_tool_free());
-        assert!(matches!(
-            admit_launch(&words(&["-p", "--tools", "", "--strict-mcp-config"]), true),
-            Err(EngineError::Unsupported(_))
-        ));
-
-        // Disallowing only Agent,Task does not block built-in MCP tools.
-        assert!(
-            !isolation_of_args(&words(&[
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--disallowedTools",
-                "Agent,Task"
-            ]))
-            .is_tool_free()
-        );
-
-        // Missing value before next flag must fail closed.
-        assert!(
-            !isolation_of_args(&words(&[
-                "--tools",
-                "",
-                "--disallowedTools",
-                "--strict-mcp-config"
-            ]))
-            .is_tool_free()
-        );
-
-        // Equals form, kebab-case alias, and repeated flags are all recognized.
-        assert!(
-            isolation_of_args(&words(&[
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--disallowedTools=Agent,Task,mcp__*"
-            ]))
-            .is_tool_free()
-        );
-        assert!(
-            isolation_of_args(&words(&[
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--disallowed-tools",
-                "Agent",
-                "--disallowed-tools",
-                "mcp__*"
-            ]))
-            .is_tool_free()
-        );
-
-        // attempt_args itself must carry --disallowedTools containing mcp__*.
-        let args = attempt_args(Path::new("s.json"), "{}", &sample_request(), true, false);
-        let arg_strs: Vec<String> = args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        let idx = arg_strs
-            .iter()
-            .position(|a| a == "--disallowedTools")
-            .expect("attempt_args includes --disallowedTools");
-        assert!(
-            arg_strs[idx + 1].split(',').any(|t| t == "mcp__*"),
-            "attempt_args must disallow mcp__*: {:?}",
-            arg_strs[idx + 1]
-        );
-    }
-
-    #[test]
-    fn parses_single_envelope_and_message_array() {
-        let single =
-            r#"{"type":"result","structured_output":{"title":"Fix Bug","needsRefinement":false}}"#;
-        assert_eq!(
-            parse_claude_output(single).unwrap(),
-            json!({"title": "Fix Bug", "needsRefinement": false})
-        );
-        let array = r#"[
-            {"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"StructuredOutput","input":{"title":"Fix Bug"}}]}},
-            {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","is_error":false}]}},
-            {"type":"result","structured_output":{"title":"Fix Bug","needsRefinement":false}}
-        ]"#;
-        assert_eq!(
-            parse_claude_output(array).unwrap(),
-            json!({"title": "Fix Bug", "needsRefinement": false})
-        );
-    }
-
-    #[test]
-    fn rejects_non_structured_output_tool_attempts_and_permission_denials() {
-        let bash_tool = r#"[
-            {"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"ls"}}]}},
-            {"type":"result","structured_output":{"title":"X"}}
-        ]"#;
-        assert!(parse_claude_output(bash_tool).is_err());
-
-        let denial = r#"{"type":"result","permission_denials":[{"tool":"Bash"}],"structured_output":{"title":"X"}}"#;
-        assert!(parse_claude_output(denial).is_err());
-
-        let is_error = r#"{"type":"result","is_error":true,"result":"secret prompt leak"}"#;
-        let err = parse_claude_output(is_error).unwrap_err();
-        assert!(!err.to_string().contains("secret prompt leak"));
-    }
-
-    #[test]
-    fn enforce_text_generation_settings_hardens_malformed_and_existing_user_settings() {
-        // Non-object permissions/env from user --settings are replaced cleanly without panicking.
-        let mut malformed: Map<String, Value> = serde_json::from_value(json!({
-            "permissions": "invalid",
-            "env": ["invalid"]
-        }))
-        .unwrap();
-        enforce_text_generation_settings(&mut malformed);
-        assert_eq!(malformed["disableAllHooks"], json!(true));
-        assert_eq!(malformed["permissions"]["deny"], json!(["mcp__*"]));
-        assert_eq!(
-            malformed["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"],
-            json!("false")
-        );
-        assert_eq!(malformed["env"]["CLAUDE_CODE_AUTO_CONNECT_IDE"], json!("0"));
-        assert_eq!(
-            malformed["env"]["CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL"],
-            json!("1")
-        );
-
-        // Existing deny rules are preserved and mcp__* is deduplicated.
-        let mut existing: Map<String, Value> = serde_json::from_value(json!({
-            "permissions": { "deny": ["Bash", "mcp__*"] },
-            "env": { "ENABLE_CLAUDEAI_MCP_SERVERS": "true", "CUSTOM": "keep" }
-        }))
-        .unwrap();
-        enforce_text_generation_settings(&mut existing);
-        assert_eq!(existing["permissions"]["deny"], json!(["Bash", "mcp__*"]));
-        assert_eq!(
-            existing["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"],
-            json!("false")
-        );
-        assert_eq!(existing["env"]["CUSTOM"], json!("keep"));
-    }
-}
+#[path = "text_generation_tests.rs"]
+mod tests;

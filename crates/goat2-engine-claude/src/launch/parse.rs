@@ -22,13 +22,138 @@ pub(crate) fn valid_auto_compact_window(raw: &str) -> Option<u64> {
         .filter(|n| (100_000..=1_000_000).contains(n))
 }
 
-pub(super) fn resolve_path(cwd: &str, path: &str) -> PathBuf {
-    let expanded = match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .map(|home| Path::new(&home).join(rest))
-            .unwrap_or_else(|| PathBuf::from(path)),
-        None => PathBuf::from(path),
+/// Expand a leading `~`, `~/`, or `~\` against `home`. Leaves `~user/...`, absolute, and
+/// relative paths unchanged.
+pub(crate) fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
+    let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) else {
+        return PathBuf::from(path);
     };
+    if path == "~" {
+        return home.to_path_buf();
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        return if rest.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rest)
+        };
+    }
+    PathBuf::from(path)
+}
+
+fn lookup_env_with_override(instance_env: &[(String, String)], key: &str) -> Option<String> {
+    if let Some((_, val)) = instance_env
+        .iter()
+        .rev()
+        .find(|(k, _)| goat2_engine_api::process::env_name_matches(k, key))
+    {
+        return Some(val.clone());
+    }
+    std::env::var(key).ok()
+}
+
+pub(crate) fn host_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// Resolve the effective user home directory (`HOME`, falling back to `USERPROFILE`), respecting
+/// explicit instance environment overrides (including an empty `HOME` shadowing the host env).
+pub(crate) fn resolve_home_dir(instance_env: &[(String, String)]) -> Option<PathBuf> {
+    lookup_env_with_override(instance_env, "HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| lookup_env_with_override(instance_env, "USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// Expand tilde prefixes (`~`, `~/`, `~\`) for an instance-configured `CLAUDE_CONFIG_DIR`.
+pub(crate) fn expand_instance_config_dir(raw: &str, home: Option<&Path>) -> PathBuf {
+    expand_tilde(raw.trim(), home)
+}
+
+/// Resolve an explicit `CLAUDE_CONFIG_DIR` override.
+///
+/// Instance-configured `CLAUDE_CONFIG_DIR` values expand leading `~`, `~/`, and `~\` against
+/// `home` so `"~/.claude-alt"` is never treated as relative to `cwd`; an explicit empty value
+/// clears any inherited override. Inherited host `CLAUDE_CONFIG_DIR` values stay literal (no
+/// tilde expansion) so platform keychain login keys remain intact.
+pub(crate) fn resolve_claude_config_dir_override_with_inherited(
+    instance_env: &[(String, String)],
+    inherited_config_dir: Option<&str>,
+    home: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    let resolve_relative = |path: PathBuf| {
+        if path.is_absolute() {
+            path
+        } else if let Some(base) = cwd.filter(|p| !p.as_os_str().is_empty()) {
+            base.join(path)
+        } else {
+            path
+        }
+    };
+    if let Some((_, raw)) = instance_env
+        .iter()
+        .rev()
+        .find(|(k, _)| goat2_engine_api::process::env_name_matches(k, "CLAUDE_CONFIG_DIR"))
+    {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        return Some(resolve_relative(expand_instance_config_dir(trimmed, home)));
+    }
+    let inherited = inherited_config_dir
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    Some(resolve_relative(PathBuf::from(inherited)))
+}
+
+pub(crate) fn resolve_claude_config_dir_override(
+    instance_env: &[(String, String)],
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    let inherited = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let home = resolve_home_dir(instance_env);
+    resolve_claude_config_dir_override_with_inherited(
+        instance_env,
+        inherited.as_deref(),
+        home.as_deref(),
+        cwd,
+    )
+}
+
+pub(crate) fn resolve_claude_config_dir_with_inherited(
+    instance_env: &[(String, String)],
+    inherited_config_dir: Option<&str>,
+    home: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    resolve_claude_config_dir_override_with_inherited(instance_env, inherited_config_dir, home, cwd)
+        .or_else(|| {
+            home.filter(|h| !h.as_os_str().is_empty())
+                .map(|h| h.join(".claude"))
+        })
+}
+
+pub(crate) fn resolve_claude_config_dir(
+    instance_env: &[(String, String)],
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    let inherited = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let home = resolve_home_dir(instance_env);
+    resolve_claude_config_dir_with_inherited(
+        instance_env,
+        inherited.as_deref(),
+        home.as_deref(),
+        cwd,
+    )
+}
+
+pub(crate) fn resolve_path(cwd: &str, path: &str) -> PathBuf {
+    let expanded = expand_tilde(path, host_home_dir().as_deref());
     if expanded.is_absolute() {
         expanded
     } else {
@@ -100,13 +225,11 @@ pub(super) fn resolve_tool_search(
             .env
             .iter()
             .rev()
-            .find(|(k, _)| k == name)
+            .find(|(k, _)| goat2_engine_api::process::env_name_matches(k, name))
             .map(|(_, v)| v.clone())
     };
-    let config_dir = launch_env("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")));
+    let cwd_path = (!cwd.is_empty()).then_some(Path::new(cwd));
+    let config_dir = resolve_claude_config_dir(&options.env, cwd_path);
     if let Some(config_dir) = config_dir {
         for file in crate::usage::settings_files(cwd, &config_dir) {
             let value = std::fs::read_to_string(&file)
@@ -209,4 +332,170 @@ pub(super) fn grouped_integer(text: &str) -> Option<String> {
             .iter()
             .all(|g| g.len() == 3 && g.chars().all(|c| c.is_ascii_digit()));
     valid.then(|| format!("{sign}{}", groups.concat()))
+}
+
+#[cfg(test)]
+mod config_dir_tests {
+    use super::*;
+
+    fn test_abs_path(unix: &str, windows: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(windows)
+        } else {
+            PathBuf::from(unix)
+        }
+    }
+
+    #[test]
+    fn expand_tilde_handles_bare_forward_backslash_and_non_tilde_paths() {
+        let home = test_abs_path("/users/alice", r"C:\Users\alice");
+        let abs = test_abs_path("/abs/claude", r"C:\abs\claude");
+        assert_eq!(expand_tilde("~", Some(&home)), home);
+        assert_eq!(expand_tilde("~/", Some(&home)), home);
+        assert_eq!(expand_tilde(r"~\", Some(&home)), home);
+        assert_eq!(
+            expand_tilde("~/.claude-alt", Some(&home)),
+            home.join(".claude-alt")
+        );
+        assert_eq!(
+            expand_tilde(r"~\.claude-alt", Some(&home)),
+            home.join(".claude-alt")
+        );
+        assert_eq!(expand_tilde(&abs.to_string_lossy(), Some(&home)), abs);
+        assert_eq!(
+            expand_tilde("~other/.claude", Some(&home)),
+            PathBuf::from("~other/.claude")
+        );
+        assert_eq!(
+            expand_tilde("~/.claude-alt", None),
+            PathBuf::from("~/.claude-alt")
+        );
+    }
+
+    #[test]
+    fn config_dir_resolution_expands_instance_tilde_and_keeps_inherited_literal() {
+        let home = test_abs_path("/users/alice", r"C:\Users\alice");
+        let cwd = test_abs_path("/work/repo", r"C:\work\repo");
+        let abs_cfg = test_abs_path("/abs/cfg", r"C:\abs\cfg");
+        let abs_cfg_str = abs_cfg.to_string_lossy().into_owned();
+        let inherited_ignored = test_abs_path("/inherited/ignored", r"C:\inherited\ignored");
+        let inherited_ignored_str = inherited_ignored.to_string_lossy().into_owned();
+        let inherited_claude = test_abs_path("/inherited/claude", r"C:\inherited\claude");
+        let inherited_claude_str = inherited_claude.to_string_lossy().into_owned();
+
+        // Instance-configured bare `~`, `~/sub`, `~\sub`, and absolute paths.
+        for (raw, expected) in [
+            ("~", home.clone()),
+            ("~/sub", home.join("sub")),
+            (r"~\sub", home.join("sub")),
+            (abs_cfg_str.as_str(), abs_cfg.clone()),
+        ] {
+            let instance_env = vec![("CLAUDE_CONFIG_DIR".into(), raw.into())];
+            assert_eq!(
+                resolve_claude_config_dir_with_inherited(
+                    &instance_env,
+                    Some(&inherited_ignored_str),
+                    Some(&home),
+                    Some(&cwd),
+                ),
+                Some(expected),
+                "instance CLAUDE_CONFIG_DIR={raw}"
+            );
+        }
+
+        // Inherited host CLAUDE_CONFIG_DIR stays literal (never tilde-expanded) so keychain keys stay intact.
+        assert_eq!(
+            resolve_claude_config_dir_with_inherited(
+                &[],
+                Some("~/.claude-keychain"),
+                Some(&home),
+                None,
+            ),
+            Some(PathBuf::from("~/.claude-keychain"))
+        );
+        assert_eq!(
+            resolve_claude_config_dir_with_inherited(
+                &[],
+                Some(&inherited_claude_str),
+                Some(&home),
+                Some(&cwd),
+            ),
+            Some(inherited_claude.clone())
+        );
+
+        // Explicit empty instance CLAUDE_CONFIG_DIR clears inherited and falls back to <home>/.claude.
+        let cleared = vec![("CLAUDE_CONFIG_DIR".into(), String::new())];
+        assert_eq!(
+            resolve_claude_config_dir_with_inherited(
+                &cleared,
+                Some(&inherited_claude_str),
+                Some(&home),
+                Some(&cwd),
+            ),
+            Some(home.join(".claude"))
+        );
+    }
+
+    #[test]
+    fn resolve_home_dir_falls_back_to_userprofile_when_home_empty() {
+        let env = vec![
+            ("HOME".into(), String::new()),
+            ("USERPROFILE".into(), r"C:\Users\Alice".into()),
+        ];
+        assert_eq!(
+            resolve_home_dir(&env),
+            Some(PathBuf::from(r"C:\Users\Alice"))
+        );
+    }
+
+    #[test]
+    fn cli_overrides_expands_instance_config_dir_and_leaves_unset_inherited_untouched() {
+        let home = test_abs_path("/users/alice", r"C:\Users\alice");
+        let expected_tilde = home.join(".claude-alt").to_string_lossy().into_owned();
+        let opts_tilde = LaunchOptions {
+            env: vec![
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+                ("CLAUDE_CONFIG_DIR".into(), "~/.claude-alt".into()),
+            ],
+            ..LaunchOptions::default()
+        };
+        let overrides = opts_tilde.cli_overrides();
+        assert!(
+            overrides
+                .iter()
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == &expected_tilde),
+            "{overrides:?}"
+        );
+
+        let win_home = test_abs_path("/users/win", r"C:\Users\win");
+        let expected_win = win_home.join(".claude-win").to_string_lossy().into_owned();
+        let opts_backslash = LaunchOptions {
+            env: vec![
+                ("HOME".into(), String::new()),
+                (
+                    "USERPROFILE".into(),
+                    win_home.to_string_lossy().into_owned(),
+                ),
+                ("CLAUDE_CONFIG_DIR".into(), r"~\.claude-win".into()),
+            ],
+            ..LaunchOptions::default()
+        };
+        let overrides = opts_backslash.cli_overrides();
+        assert!(
+            overrides
+                .iter()
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == &expected_win),
+            "{overrides:?}"
+        );
+
+        // Without an instance-configured CLAUDE_CONFIG_DIR, cli_overrides does not inject or
+        // rewrite any inherited host CLAUDE_CONFIG_DIR.
+        let opts_inherited = LaunchOptions::default();
+        assert!(
+            !opts_inherited
+                .cli_overrides()
+                .iter()
+                .any(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        );
+    }
 }

@@ -193,6 +193,13 @@ pub fn apply(
             settings.insert("disabledMcpjsonServers".into(), Value::Array(list));
         }
         ProjectMcpGate::Strict => {
+            let has_mcp_config = passthrough
+                .iter()
+                .any(|a| a == "--mcp-config" || a.starts_with("--mcp-config="));
+            if !has_mcp_config {
+                passthrough.push("--mcp-config".into());
+                passthrough.push(crate::launch::EMPTY_MCP_CONFIG_JSON.into());
+            }
             if !passthrough.iter().any(|a| a == "--strict-mcp-config") {
                 passthrough.push("--strict-mcp-config".into());
             }

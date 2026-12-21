@@ -30,13 +30,15 @@ extension LiveGoatCoreClientFeedProjection {
             let userMsgID = (item["messageId"] as? String)?.feedTrimmedNonEmpty ?? id
             guard seenEntryIDs.insert(userMsgID).inserted else { return }
             let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[id]
-            let resolvedRole = LiveGoatCoreClientProjections.resolveInputRole(entry: item, inherited: inherited)
+            let resolved = LiveGoatCoreClientProjections.resolveInputAttribution(entry: item, inherited: inherited)
+            let resolvedRole = resolved.role
+            let authorLabel = resolved.attribution == .automation ? "Automation" : (resolvedRole == .user ? "You" : "System")
             let decodedAtts = LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"])
             let effectiveAtts = decodedAtts.isEmpty
                 ? (inputAttachmentsByID[userMsgID] ?? inputAttachmentsByID[id] ?? [])
                 : decodedAtts
             let itemMsg = messagesByID[userMsgID] ?? ThreadMessageItem(
-                id: userMsgID, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
+                id: userMsgID, role: resolvedRole, authorLabel: authorLabel,
                 body: (item["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                 createdAt: createdAt, updatedAt: updatedAt,
                 attachments: effectiveAtts,
@@ -44,7 +46,9 @@ extension LiveGoatCoreClientFeedProjection {
                     text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "",
                     context: item["context"],
                     contextRecords: item["contextRecords"] ?? contextRecordsByInputID[userMsgID] ?? contextRecordsByInputID[id]
-                )
+                ),
+                inputAttribution: resolved.attribution,
+                scheduledTaskId: resolved.scheduledTaskId
             )
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             let intent = Self.projectedUserIntent(item["inputIntent"] as? String ?? item["intent"] as? String)
@@ -65,10 +69,14 @@ extension LiveGoatCoreClientFeedProjection {
                     ? existingMsg.replacing(isStreaming: false)
                     : existingMsg
             } else {
+                let planCard: ThreadProposedPlanCard? = bodyType == "proposed_plan"
+                    ? ThreadProposedPlanCard(planID: id, markdown: text, status: .pending)
+                    : nil
                 itemMsg = ThreadMessageItem(
                     id: id, role: .assistant, authorLabel: bodyType == "proposed_plan" ? "Plan" : "GOAT",
                     body: text, timestampLabel: "", isStreaming: effectiveStreaming,
                     createdAt: createdAt, updatedAt: updatedAt,
+                    proposedPlan: planCard,
                     attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"]),
                     inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "", context: item["context"])
                 )

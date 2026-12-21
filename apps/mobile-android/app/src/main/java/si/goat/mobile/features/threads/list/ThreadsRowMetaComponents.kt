@@ -305,6 +305,7 @@ internal fun ThreadListV2PendingRow(
     onDiscardDraft: (() -> Unit)? = null,
     swipeRevealed: Boolean = false,
     onSwipeRevealedChange: (Boolean) -> Unit = {},
+    unsentCount: Int = 0,
 ) {
     val colors = GoatTheme.colors
     val draft = entry.draft
@@ -354,7 +355,7 @@ internal fun ThreadListV2PendingRow(
             .background(colors.screen),
     ) {
         if (entry.showPendingDivider) {
-            GoatListSectionHeader(label = "Unsent")
+            GoatListSectionHeader(label = if (unsentCount > 0) "Unsent ($unsentCount)" else "Unsent")
         }
         GoatSwipeActionRow(
             enabled = deleteSwipe != null,

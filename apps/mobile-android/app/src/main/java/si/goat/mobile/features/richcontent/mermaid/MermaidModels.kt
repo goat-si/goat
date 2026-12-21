@@ -24,6 +24,12 @@ const val MAX_MERMAID_EDGES: Int = 500
  */
 const val MAX_MERMAID_NODES: Int = 1_000
 
+/** Maximum flowchart subgraphs or sequence control blocks per diagram. */
+const val MAX_MERMAID_SUBGRAPHS: Int = 128
+
+/** Maximum nesting depth for flowchart subgraphs or sequence control blocks. */
+const val MAX_MERMAID_SUBGRAPH_DEPTH: Int = 16
+
 /** Maximum graph layers produced by [MermaidLayoutEngine] so layered layout stays bounded. */
 const val MAX_MERMAID_LAYOUT_LAYERS: Int = 128
 
@@ -90,6 +96,17 @@ enum class MermaidFlowDirection(val code: String) {
 
     val isHorizontal: Boolean
         get() = this == LEFT_RIGHT || this == RIGHT_LEFT
+
+    /**
+     * Maps horizontal flow directions to vertical equivalents for narrow portrait phone viewports
+     * (`LEFT_RIGHT -> TOP_DOWN`, `RIGHT_LEFT -> BOTTOM_TOP`) while keeping vertical directions unchanged.
+     */
+    fun reflowForPortraitVertical(): MermaidFlowDirection = when (this) {
+        LEFT_RIGHT -> TOP_DOWN
+        RIGHT_LEFT -> BOTTOM_TOP
+        TOP_DOWN -> TOP_DOWN
+        BOTTOM_TOP -> BOTTOM_TOP
+    }
 }
 
 /** Node shape hint parsed from Mermaid flowchart/state node syntax. */
@@ -99,6 +116,8 @@ enum class MermaidNodeShape {
     DIAMOND,
     CIRCLE,
     STADIUM,
+    CYLINDER,
+    HEXAGON,
 }
 
 data class MermaidNode(
@@ -113,6 +132,16 @@ data class MermaidEdge(
     val toId: String,
     val label: String? = null,
     val isDashed: Boolean = false,
+    val isThick: Boolean = false,
+    val hasArrowhead: Boolean = true,
+)
+
+data class MermaidSubgraph(
+    val id: String,
+    val title: String,
+    val parentId: String? = null,
+    val direction: MermaidFlowDirection? = null,
+    val nodeIds: List<String> = emptyList(),
 )
 
 data class MermaidSequenceMessage(
@@ -122,6 +151,39 @@ data class MermaidSequenceMessage(
     val label: String,
     val isDashed: Boolean = false,
 )
+
+data class MermaidSequenceBlockDivider(
+    val kind: String,
+    val label: String,
+    val messageIndex: Int,
+)
+
+data class MermaidSequenceBlock(
+    val id: String,
+    val kind: String,
+    val label: String,
+    val startMessageIndex: Int,
+    val endMessageIndex: Int,
+    val depth: Int = 0,
+    val dividers: List<MermaidSequenceBlockDivider> = emptyList(),
+)
+
+data class MermaidSequenceNote(
+    val id: String,
+    val placement: String,
+    val participants: List<String>,
+    val text: String,
+    val messageIndex: Int,
+    val blockId: String? = null,
+)
+
+sealed interface MermaidSequenceEvent {
+    data class BlockOpen(val blockId: String) : MermaidSequenceEvent
+    data class BlockDivider(val blockId: String, val dividerIndex: Int) : MermaidSequenceEvent
+    data class BlockClose(val blockId: String) : MermaidSequenceEvent
+    data class Note(val noteIndex: Int) : MermaidSequenceEvent
+    data class Message(val messageIndex: Int) : MermaidSequenceEvent
+}
 
 enum class MermaidXYSeriesKind {
     BAR,
@@ -140,8 +202,12 @@ data class ParsedMermaidDiagram(
     val title: String? = null,
     val nodes: List<MermaidNode> = emptyList(),
     val edges: List<MermaidEdge> = emptyList(),
+    val subgraphs: List<MermaidSubgraph> = emptyList(),
     val participants: List<String> = emptyList(),
     val sequenceMessages: List<MermaidSequenceMessage> = emptyList(),
+    val sequenceBlocks: List<MermaidSequenceBlock> = emptyList(),
+    val sequenceNotes: List<MermaidSequenceNote> = emptyList(),
+    val sequenceEvents: List<MermaidSequenceEvent> = emptyList(),
     val xyLabels: List<String> = emptyList(),
     val xySeries: List<MermaidXYSeries> = emptyList(),
     val rawSource: String,
@@ -220,11 +286,23 @@ data class MermaidRect(
     val height: Float get() = bottom - top
     val centerX: Float get() = (left + right) / 2f
     val centerY: Float get() = (top + bottom) / 2f
+
+    fun offsetBy(dx: Float, dy: Float): MermaidRect =
+        MermaidRect(left + dx, top + dy, right + dx, bottom + dy)
 }
 
 data class PositionedNode(
     val node: MermaidNode,
     val rect: MermaidRect,
+    val wrappedLines: List<String> = emptyList(),
+)
+
+data class PositionedSubgraph(
+    val subgraph: MermaidSubgraph,
+    val rect: MermaidRect,
+    val titlePos: MermaidPoint,
+    val titleLines: List<String> = emptyList(),
+    val depth: Int = 0,
 )
 
 data class PositionedEdge(
@@ -248,6 +326,24 @@ data class PositionedSequenceMessage(
     val toX: Float,
     val y: Float,
     val isSelf: Boolean,
+)
+
+data class PositionedSequenceBlockDivider(
+    val kind: String,
+    val label: String,
+    val y: Float,
+)
+
+data class PositionedSequenceBlock(
+    val block: MermaidSequenceBlock,
+    val rect: MermaidRect,
+    val dividers: List<PositionedSequenceBlockDivider> = emptyList(),
+)
+
+data class PositionedSequenceNote(
+    val note: MermaidSequenceNote,
+    val rect: MermaidRect,
+    val wrappedLines: List<String> = emptyList(),
 )
 
 data class PositionedXYBar(
@@ -275,6 +371,7 @@ sealed interface MermaidLayout {
         val direction: MermaidFlowDirection,
         val nodes: List<PositionedNode>,
         val edges: List<PositionedEdge>,
+        val subgraphs: List<PositionedSubgraph> = emptyList(),
     ) : MermaidLayout
 
     data class SequenceLayout(
@@ -282,6 +379,8 @@ sealed interface MermaidLayout {
         override val height: Float,
         val participants: List<PositionedParticipant>,
         val messages: List<PositionedSequenceMessage>,
+        val blocks: List<PositionedSequenceBlock> = emptyList(),
+        val notes: List<PositionedSequenceNote> = emptyList(),
     ) : MermaidLayout
 
     data class XYChartLayout(

@@ -56,6 +56,60 @@ enum SelectableMarkdownSizing {
         return CGSize(width: targetWidth, height: baseHeight)
     }
 
+    static func widthBucket(
+        proposal: ProposedViewSize,
+        fallbackWidth: CGFloat = 390
+    ) -> (bucket: Int, finiteTargetWidth: CGFloat?) {
+        let safeFallback = (fallbackWidth.isFinite && fallbackWidth > 0)
+            ? min(maxMeasureWidth, max(1, fallbackWidth))
+            : 390
+        let fallbackQuarterPt = max(1, Int((safeFallback * 4).rounded()))
+        guard let proposedWidth = proposal.width, !proposedWidth.isNaN else {
+            return (-fallbackQuarterPt, nil)
+        }
+        if proposedWidth <= 0 {
+            return (-10_000_000 - fallbackQuarterPt, nil)
+        }
+        if !proposedWidth.isFinite {
+            return (Int.max, nil)
+        }
+        let targetWidth = min(maxMeasureWidth, max(1, proposedWidth))
+        let bucket = max(1, Int((targetWidth * 4).rounded()))
+        return (bucket, targetWidth)
+    }
+
+    @MainActor
+    static func resolveSizeCached(
+        cacheKey: ThreadMarkdownProseCacheKey,
+        proposal: ProposedViewSize,
+        fallbackWidth: CGFloat = 390,
+        shrinkWrapsWidth: Bool,
+        cache: SelectableMarkdownSizeCache = .shared,
+        measure: (CGFloat) -> CGSize
+    ) -> CGSize {
+        let (bucket, finiteTargetWidth) = widthBucket(proposal: proposal, fallbackWidth: fallbackWidth)
+        let key = SelectableMarkdownSizeCacheKey(
+            proseCacheKey: cacheKey,
+            widthBucket: bucket,
+            shrinkWrapsWidth: shrinkWrapsWidth
+        )
+        if let cached = cache.get(key) {
+            if let targetWidth = finiteTargetWidth {
+                let resolvedWidth = shrinkWrapsWidth ? min(targetWidth, cached.width) : targetWidth
+                return CGSize(width: resolvedWidth, height: cached.height)
+            }
+            return cached
+        }
+        let computed = resolveSize(
+            proposal: proposal,
+            fallbackWidth: fallbackWidth,
+            shrinkWrapsWidth: shrinkWrapsWidth,
+            measure: measure
+        )
+        cache.set(key, value: computed)
+        return computed
+    }
+
     private static func finiteCeil(_ value: CGFloat) -> CGFloat {
         (value.isFinite && value >= 0) ? ceil(value) : 0
     }
@@ -159,7 +213,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> GoatSelectableProseUITextView {
+    private static func makeConfiguredTextView() -> GoatSelectableProseUITextView {
         let view = GoatSelectableProseUITextView()
         view.isEditable = false
         view.isSelectable = true
@@ -176,10 +230,52 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.showsVerticalScrollIndicator = false
         view.showsHorizontalScrollIndicator = false
         view.adjustsFontForContentSizeCategory = false
-        view.delegate = context.coordinator
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.required, for: .vertical)
         return view
+    }
+
+    func makeUIView(context: Context) -> GoatSelectableProseUITextView {
+        let view = GoatSelectableProseUITextViewPool.shared.dequeueOrCreate {
+            Self.makeConfiguredTextView()
+        }
+        view.delegate = context.coordinator
+        return view
+    }
+
+    static func dismantleUIView(_ uiView: GoatSelectableProseUITextView, coordinator: Coordinator) {
+        resetForReuse(uiView, coordinator: coordinator)
+        // Defer pooling to the next main-runloop turn so an outgoing LazyVStack PlatformViewHost
+        // finishes detaching `uiView` before another row can dequeue and reparent it (C-Gate P1-2).
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard uiView.superview == nil else { return }
+                GoatSelectableProseUITextViewPool.shared.recycle(uiView)
+            }
+        }
+    }
+
+    static func resetForReuse(_ uiView: GoatSelectableProseUITextView, coordinator: Coordinator) {
+        if uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        }
+        uiView.delegate = nil
+        uiView.selectedTextRange = nil
+        uiView.attributedText = nil
+        uiView.quoteFillColor = .clear
+        uiView.quoteBorderColor = .clear
+        uiView.contentOffset = .zero
+        // Resetting frame to .zero forces SwiftUI placement to transition bounds.size on reuse
+        // so UIKit's `widthTracksTextView` always syncs `textContainer.size.width` (C-Gate P1-1).
+        uiView.frame = .zero
+        uiView.textContainer.size = CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        uiView.invalidateIntrinsicContentSize()
+        uiView.setNeedsLayout()
+        coordinator.lastAppliedCacheKey = nil
+        coordinator.menusByKey = [:]
+        coordinator.menuOnlyLinks = []
+        coordinator.onOpenURL = { _ in }
+        coordinator.onPerformMenuAction = { _ in }
     }
 
     func updateUIView(_ view: GoatSelectableProseUITextView, context: Context) {
@@ -199,41 +295,65 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         if context.coordinator.lastAppliedCacheKey != result.cacheKey {
             view.attributedText = result.attributedString
             context.coordinator.lastAppliedCacheKey = result.cacheKey
+            if view.textContainer.size.width <= 0, view.bounds.width > 0 {
+                view.textContainer.size = CGSize(width: view.bounds.width, height: .greatestFiniteMagnitude)
+            }
             view.invalidateIntrinsicContentSize()
             view.setNeedsDisplay()
         }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: GoatSelectableProseUITextView, context: Context) -> CGSize? {
-        if context.coordinator.lastAppliedCacheKey != result.cacheKey {
-            uiView.attributedText = result.attributedString
-            context.coordinator.lastAppliedCacheKey = result.cacheKey
-            uiView.setNeedsDisplay()
-        }
         let fallbackWidth = uiView.window?.windowScene?.screen.bounds.width ?? 390
-        return SelectableMarkdownSizing.resolveSize(
+        return SelectableMarkdownSizing.resolveSizeCached(
+            cacheKey: result.cacheKey,
             proposal: proposal,
             fallbackWidth: fallbackWidth,
             shrinkWrapsWidth: shrinkWrapsWidth
         ) { measureWidth in
+            if context.coordinator.lastAppliedCacheKey != result.cacheKey {
+                uiView.attributedText = result.attributedString
+                context.coordinator.lastAppliedCacheKey = result.cacheKey
+                uiView.setNeedsDisplay()
+            }
             let savedSize = uiView.textContainer.size
             uiView.textContainer.size = CGSize(width: measureWidth, height: .greatestFiniteMagnitude)
-            let fit = uiView.sizeThatFits(CGSize(width: measureWidth, height: .greatestFiniteMagnitude))
-            var height = fit.height
+            let measuredWidth: CGFloat
+            var height: CGFloat
             if let textLayoutManager = uiView.textLayoutManager {
                 textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
-                let layoutHeight = ceil(textLayoutManager.usageBoundsForTextContainer.maxY)
-                if layoutHeight.isFinite && layoutHeight > height {
+                let usage = textLayoutManager.usageBoundsForTextContainer
+                let layoutHeight = ceil(usage.maxY)
+                let layoutWidth = ceil(max(usage.width, usage.maxX))
+                let hasValidLayout = layoutHeight.isFinite && layoutHeight > 0
+                    && (!shrinkWrapsWidth || (layoutWidth.isFinite && layoutWidth > 0))
+                if hasValidLayout {
+                    measuredWidth = layoutWidth
                     height = layoutHeight
+                } else {
+                    let fit = uiView.sizeThatFits(CGSize(width: measureWidth, height: .greatestFiniteMagnitude))
+                    measuredWidth = fit.width
+                    height = max(fit.height, layoutHeight.isFinite ? layoutHeight : 0)
                 }
+            } else {
+                let fit = uiView.sizeThatFits(CGSize(width: measureWidth, height: .greatestFiniteMagnitude))
+                measuredWidth = fit.width
+                height = fit.height
             }
             if let attr = uiView.attributedText, attr.length > 0,
                (attr.attribute(.goatBlockquoteSurface, at: attr.length - 1, effectiveRange: nil) as? Bool) == true
             {
                 height += 6
             }
-            uiView.textContainer.size = savedSize
-            return CGSize(width: fit.width, height: height)
+            // Never restore a zero container width (TextKit 2 treats width == 0 as unconstrained/unwrapped, C-Gate P1-1).
+            if savedSize.width > 0 {
+                uiView.textContainer.size = savedSize
+            } else if uiView.bounds.width > 0 {
+                uiView.textContainer.size = CGSize(width: uiView.bounds.width, height: .greatestFiniteMagnitude)
+            } else {
+                uiView.textContainer.size = CGSize(width: measureWidth, height: .greatestFiniteMagnitude)
+            }
+            return CGSize(width: measuredWidth, height: height)
         }
     }
 

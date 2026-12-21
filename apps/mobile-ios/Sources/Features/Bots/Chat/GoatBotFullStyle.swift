@@ -14,6 +14,13 @@ enum GoatBotFullMetrics {
     static let userBubbleRadius: CGFloat = 18
     static let userBubblePadding = EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
     static let userBubbleMaxFraction: CGFloat = 0.82
+    /// RN GoatBotCard (GoatBotMessageParts.tsx:96-125): 18pt radius, 6pt inner-left grouped corner, 88% prose max-width.
+    static let botBubbleRadius: CGFloat = 18
+    static let botGroupedInnerRadius: CGFloat = 6
+    static let botBubblePadding = EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+    static let botBubbleMaxFraction: CGFloat = 0.88
+    /// Trailing feed items materialized eagerly inside `LazyVStack` so live thinking/streaming never blanks the bottom viewport.
+    static let eagerTrailingItemCount: Int = 12
     static let pendingOpacity: Double = 0.6
     /// TurnArtifactChip.tsx:24 (min-h 44, rounded-xl, px-3 py-2).
     static let artifactRadius: CGFloat = 12
@@ -55,6 +62,65 @@ struct GoatBotPersonMessageColors {
         } else {
             fillHex = GoatHexColor(hex: 0x15171B)
             inkHex = GoatHexColor(hex: 0xFBFCFD)
+        }
+    }
+}
+
+/// RN bot-message surface (`GoatBotCard`, `GoatBotMessageParts.tsx:96-125`):
+/// quiet tactile monochrome card surface with hairline rim so consecutive bot replies read as distinct bubbles.
+struct GoatBotAssistantMessageColors {
+    let fill: Color
+    let border: Color
+
+    init(palette: GoatColorPalette, isFailure: Bool = false) {
+        if palette.isDark {
+            fill = palette.card.color
+            border = isFailure ? palette.danger.color.opacity(0.45) : palette.border.color
+        } else {
+            fill = GoatHexColor(hex: 0xF5F6F8).color
+            border = isFailure ? palette.danger.color.opacity(0.40) : palette.border.color
+        }
+    }
+}
+
+extension GoatBotGroupPosition {
+    /// RN `goatBotGroupedCornerStyle`: softens touching inner-left corners (6pt) for consecutive grouped bot bubbles.
+    func assistantBubbleShape() -> UnevenRoundedRectangle {
+        let outer = GoatBotFullMetrics.botBubbleRadius
+        let inner = GoatBotFullMetrics.botGroupedInnerRadius
+        switch self {
+        case .single:
+            return UnevenRoundedRectangle(
+                topLeadingRadius: outer,
+                bottomLeadingRadius: outer,
+                bottomTrailingRadius: outer,
+                topTrailingRadius: outer,
+                style: .continuous
+            )
+        case .first:
+            return UnevenRoundedRectangle(
+                topLeadingRadius: outer,
+                bottomLeadingRadius: inner,
+                bottomTrailingRadius: outer,
+                topTrailingRadius: outer,
+                style: .continuous
+            )
+        case .middle:
+            return UnevenRoundedRectangle(
+                topLeadingRadius: inner,
+                bottomLeadingRadius: inner,
+                bottomTrailingRadius: outer,
+                topTrailingRadius: outer,
+                style: .continuous
+            )
+        case .last:
+            return UnevenRoundedRectangle(
+                topLeadingRadius: inner,
+                bottomLeadingRadius: outer,
+                bottomTrailingRadius: outer,
+                topTrailingRadius: outer,
+                style: .continuous
+            )
         }
     }
 }

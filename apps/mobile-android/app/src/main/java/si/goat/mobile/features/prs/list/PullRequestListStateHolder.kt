@@ -138,6 +138,14 @@ class PullRequestListStateHolder(
         reloadForCurrentScope(resetPages = true)
     }
 
+    fun resolveOpenTarget(target: si.goat.mobile.features.prs.data.PullRequestTarget): si.goat.mobile.features.prs.data.PullRequestTarget =
+        PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(
+            target = target,
+            catalog = coreClient.newTaskCatalog.value,
+            prEnvironments = environments,
+            extraProjects = knownProjects.values.toList(),
+        ) ?: target
+
     fun setEnvironmentId(environmentId: String?) {
         scope.launch(dispatcher) {
             preferencesStore.updateListFilters { it.copy(environmentId = environmentId) }

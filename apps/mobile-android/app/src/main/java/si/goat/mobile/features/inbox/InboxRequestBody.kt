@@ -62,10 +62,9 @@ fun InboxRequestBody(
                     if (expanded) Text(inboxFullAccessExplanation(reason), style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted)
                 }
-                val capability = if (focus) item.responseCapability == InboxResponseCapability.LIVE
-                    else item.responseCapability in listOf(null, InboxResponseCapability.LIVE)
+                val capability = InboxFleetFanInDedup.isApprovalResumable(item, grouped = !focus)
                 val options = if (focus) inboxFocusApprovalOptions(item) else item.groupedApprovalOptions
-                if (focus && !capability) Text(stringResource(R.string.inbox_queue_not_resumable),
+                if (!capability) Text(stringResource(R.string.inbox_queue_not_resumable),
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 if (focus) options.firstNotNullOfOrNull { it.warning }?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = colors.attention)
@@ -83,8 +82,8 @@ fun InboxRequestBody(
             }
             InboxQueueKind.QUESTION -> {
                 if (focus) Text(stringResource(if (decisionsRoute) R.string.decisions_route_fill else R.string.inbox_queue_answer_continue), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                val canAnswer = enabled && item.responseCapability != InboxResponseCapability.NOT_RESUMABLE
-                if (item.responseCapability == InboxResponseCapability.NOT_RESUMABLE) Text(
+                val canAnswer = enabled && InboxFleetFanInDedup.isQuestionResumable(item)
+                if (!InboxFleetFanInDedup.isQuestionResumable(item)) Text(
                     stringResource(R.string.inbox_queue_not_resumable), style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted)
                 item.questions.forEach { question ->
@@ -109,55 +108,35 @@ fun InboxRequestBody(
             InboxQueueKind.DECISION -> {
                 Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
+                val resumable = InboxFleetFanInDedup.isDecisionResumable(item)
+                val canAnswerDecision = enabled && resumable
+                if (!resumable) Text(
+                    stringResource(R.string.inbox_queue_not_resumable),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                )
                 if (!item.canOperate && !item.paused) Text(stringResource(R.string.inbox_decision_unavailable),
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 val choice = actions.decisionChoice(item)
                 item.decisionOptions.forEach { option ->
                     GoatInboxActionPill(option.label + if (option.id == item.decisionRecommended) stringResource(R.string.inbox_decision_recommended) else "",
-                        primary = choice == option.id, enabled = enabled, modifier = Modifier.fillMaxWidth()) { actions.chooseDecision(item, option.id) }
+                        primary = choice == option.id, enabled = canAnswerDecision, modifier = Modifier.fillMaxWidth()) { actions.chooseDecision(item, option.id) }
                 }
                 item.decisionOptions.find { it.id == choice }?.consequence?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 }
                 GoatInboxActionPill(stringResource(if (busy) R.string.inbox_decision_waiting else R.string.inbox_decision_submit),
-                    primary = true, enabled = enabled && item.decisionOptions.any { it.id == choice }, modifier = Modifier.fillMaxWidth()) {
+                    primary = true, enabled = canAnswerDecision && item.decisionOptions.any { it.id == choice }, modifier = Modifier.fillMaxWidth()) {
                     choice?.let { actions.answerDecision(item, it) }
                 }
             }
-            InboxQueueKind.HANDOFF -> {
-                Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
-                if (item.handoffStateLabel != null) {
-                    val meta = if (item.desktopHandoff) stringResource(R.string.inbox_queue_desktop_state, item.handoffStateLabel)
-                        else "${item.handoffKindLabel ?: stringResource(R.string.inbox_queue_handoff)} · ${item.handoffStateLabel}"
-                    Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                }
-                if (item.paused) Text(stringResource(R.string.inbox_handoff_reconnect), color = colors.foregroundMuted)
-                if (item.handoffOpened && item.canOperate && !item.paused) {
-                    item.handoffLocation?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foreground) }
-                } else if (!item.handoffOpened && (item.desktopHandoff || item.handoffKind == InboxHandoffKind.BROWSER)) {
-                    Text(stringResource(if (item.desktopHandoff) R.string.inbox_handoff_desktop else R.string.inbox_handoff_browser),
-                        style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                }
-                InboxHandoffAction.entries.filter(item::showsHandoff).forEach { action ->
-                    val label = when (action) {
-                        InboxHandoffAction.OPENED -> stringResource(R.string.inbox_handoff_review)
-                        InboxHandoffAction.COMPLETED -> stringResource(when (item.handoffKind) {
-                            InboxHandoffKind.SSH_KEY -> R.string.inbox_handoff_key
-                            InboxHandoffKind.UPDATE -> R.string.inbox_handoff_update
-                            InboxHandoffKind.APPROVAL, InboxHandoffKind.TRUST_HOST -> R.string.inbox_approve
-                            else -> R.string.inbox_handoff_completed
-                        })
-                        InboxHandoffAction.ALLOW_SESSION -> stringResource(R.string.inbox_handoff_session)
-                        InboxHandoffAction.ALLOW_ALWAYS -> stringResource(R.string.inbox_handoff_always, item.handoffApps.joinToString(", "))
-                        InboxHandoffAction.DECLINED -> stringResource(R.string.inbox_queue_decline)
-                        InboxHandoffAction.CANCELLED -> stringResource(if (item.handoffKind == InboxHandoffKind.UPDATE)
-                            R.string.inbox_handoff_cancel_update else R.string.inbox_handoff_cancel)
-                    }
-                    GoatInboxActionPill(label, primary = action !in setOf(InboxHandoffAction.DECLINED, InboxHandoffAction.CANCELLED),
-                        enabled = enabled && item.allowsHandoff(action), modifier = Modifier.fillMaxWidth()) { actions.handoff(item, action) }
-                }
-            }
+            InboxQueueKind.HANDOFF -> InboxHandoffBody(
+                item = item,
+                enabled = enabled,
+                busy = busy,
+                openedHuman = item.handoffHuman ?: state.openedHandoffs[item.id],
+                actions = actions,
+            )
             InboxQueueKind.SECRET -> InboxSecretBody(item, enabled && item.secretCanAnswer, actions)
         }
         state.errors[item.id]?.let { GoatInboxError(it) }

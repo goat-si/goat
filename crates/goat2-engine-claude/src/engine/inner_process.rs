@@ -23,11 +23,10 @@ impl Inner {
                 state.launch_settings.clone(),
             )
         };
-        let config_dir = self
-            .launch_env("CLAUDE_CONFIG_DIR")
-            .filter(|dir| !dir.trim().is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))?;
+        let config_dir = crate::launch::parse::resolve_claude_config_dir(
+            &self.launch.env,
+            (!self.cwd.is_empty()).then_some(std::path::Path::new(&self.cwd)),
+        )?;
         let files = usage::settings_files(&self.cwd, &config_dir);
         usage::resolve_auto_compact_window(&model, &launch_settings, &files, &|name| {
             self.launch_env(name)

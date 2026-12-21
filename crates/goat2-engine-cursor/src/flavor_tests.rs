@@ -165,3 +165,56 @@ fn plan_mode_prefers_plan_then_ask_and_leaves_normal_mode_unchanged() {
         Some("agent")
     );
 }
+
+#[test]
+fn prompt_usage_limit_classifies_quota_and_rate_limit_errors_with_optional_reset_at() {
+    let flavor = Cursor::default();
+
+    let with_utc = PromptError {
+        code: 429,
+        message: "Rate limit exceeded".into(),
+        data: Some(json!({"resetAt": "2026-12-21T16:45:00Z"})),
+    };
+    let (msg, reset_at) = flavor
+        .prompt_usage_limit(&with_utc, &[])
+        .expect("429 rate limit maps to UsageLimited");
+    assert!(msg.contains("Cursor"));
+    assert_eq!(reset_at.as_deref(), Some("2026-12-21T16:45:00Z"));
+
+    let with_offset = PromptError {
+        code: -32603,
+        message: "Monthly limit reached. Try again after 2026-12-22T09:00:00+09:00".into(),
+        data: None,
+    };
+    let (_, offset_reset) = flavor
+        .prompt_usage_limit(&with_offset, &[])
+        .expect("monthly limit maps to UsageLimited");
+    assert_eq!(offset_reset.as_deref(), Some("2026-12-22T09:00:00+09:00"));
+
+    // Naive timestamp without UTC/offset is dropped.
+    let naive = PromptError {
+        code: -32603,
+        message: "Usage limit reached; resets at 2026-12-22T09:00:00".into(),
+        data: None,
+    };
+    let (_, naive_reset) = flavor
+        .prompt_usage_limit(&naive, &[])
+        .expect("usage limit maps to UsageLimited");
+    assert_eq!(naive_reset, None);
+
+    // Auth errors take priority over usage-limit classification.
+    let auth_err = PromptError {
+        code: 401,
+        message: "Not logged in (rate limit check)".into(),
+        data: None,
+    };
+    assert!(flavor.is_prompt_auth_error(&auth_err).is_some());
+    assert!(flavor.prompt_usage_limit(&auth_err, &[]).is_none());
+
+    let unrelated = PromptError {
+        code: -32603,
+        message: "Workspace path does not exist".into(),
+        data: None,
+    };
+    assert!(flavor.prompt_usage_limit(&unrelated, &[]).is_none());
+}

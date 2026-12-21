@@ -94,6 +94,10 @@ fn versions() {
         Some("0.167.0".into())
     );
     assert_eq!(
+        version_from_cli_output("codex-cli 0.179.0\n"),
+        Some("0.179.0".into())
+    );
+    assert_eq!(
         version_from_cli_output("codex-cli 0.167.0\n"),
         Some("0.167.0".into())
     );
@@ -102,25 +106,36 @@ fn versions() {
         Some("0.160.0-alpha.1".into())
     );
     assert_eq!(
-        version_from_cli_output("0.1.4161006"),
-        Some("0.1.4161006".into())
+        version_from_cli_output("codex v0.168.0-rc.1+build-7"),
+        Some("0.168.0-rc.1+build-7".into())
     );
-    assert_eq!(version_from_cli_output("no version here"), None);
-    // v1's pattern: non-empty suffixes of [0-9A-Za-z.-] only.
+    assert_eq!(
+        version_from_cli_output("  CODEX-CLI   0.179.0-beta.2+meta.1 \r\n"),
+        Some("0.179.0-beta.2+meta.1".into())
+    );
+    // Strict Codex identity: reject bare versions, other tools, trailing tokens, and multi-line banners.
     for bad in [
+        "no version here",
+        "0.1.4161006",
+        "other-tool v1.2.3",
+        "node v24.1.0",
+        "codex v0.168.0-rc.1+build-7 extra",
+        "codex-cli 0.179.0\nextra line",
+        "other-tool v1.0.0\ncodex-cli 0.179.0",
+        "codex-cli 0.179.0\r\nwarning: update available",
+        "codex-cli 1.2.3-",
+        "codex-cli 1.2.3+",
+        "codex-cli 1.2.3-a_b",
+        "codex-cli 1.2.3+x+y",
+        "codex-cli 1.2.3-a+",
+        "codex-cli 1.2",
         "1.2.3-",
-        "1.2.3+",
-        "1.2.3-a_b",
-        "1.2.3+x+y",
-        "1.2.3-a+",
         "1.2",
+        "",
+        "   ",
     ] {
         assert_eq!(version_from_cli_output(bad), None, "{bad}");
     }
-    assert_eq!(
-        version_from_cli_output("codex v0.168.0-rc.1+build-7 extra"),
-        Some("0.168.0-rc.1+build-7".into())
-    );
 }
 
 #[test]
@@ -576,7 +591,7 @@ except BrokenPipeError:
 import signal, sys
 signal.signal(signal.SIGPIPE, signal.SIG_IGN)
 try:
-    sys.stdout.write("codex-cli 0.167.0\n" + ("x" * (96 * 1024)))
+    sys.stdout.write("codex-cli 0.167.0" + (" " * (96 * 1024)) + "\n")
     sys.stdout.flush()
 except BrokenPipeError:
     pass

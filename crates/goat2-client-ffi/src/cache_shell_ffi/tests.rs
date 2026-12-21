@@ -614,3 +614,355 @@ fn run_serialized_sync_marks_in_flight_so_clear_queued_cannot_wake_waiters_early
     assert!(queue.wait_idle_until(Instant::now() + Duration::from_secs(1)));
     assert!(queue.wait_drained_until_while(Instant::now() + Duration::from_secs(1), || true));
 }
+
+#[test]
+fn shell_write_queue_coalesces_consecutive_upsert_cards_and_preserves_fifo_barriers() {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = CacheShellHandle::new(
+        dir.path()
+            .join("shell_coalesce.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+        default_cache_shell_config(),
+    )
+    .expect("handle");
+    let queue = handle.shell_write_queue();
+    let generation = handle.generation();
+
+    // Hold the worker busy on an in-flight barrier so subsequent UpsertCards & barriers queue up.
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let g_worker = Arc::clone(&gate);
+    queue.enqueue(move || {
+        let (m, cv) = &*g_worker;
+        let mut st = m.lock().expect("gate");
+        st.0 = true;
+        cv.notify_all();
+        while !st.1 {
+            let (next, _) = cv.wait_timeout(st, Duration::from_secs(5)).expect("wait");
+            st = next;
+        }
+    });
+    {
+        let (m, cv) = &*gate;
+        let mut st = m.lock().expect("gate");
+        while !st.0 {
+            st = cv.wait(st).expect("wait busy");
+        }
+    }
+
+    // Track exact execution order and coalesced batch sizes.
+    let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+    // Phase 1: Three consecutive UpsertCards / UpsertCard calls with repeated (env, thread) keys.
+    // Must coalesce into ONE batch containing (env-1, t1)=v3, (env-1, t2)=v2, (env-2, t3)=v1.
+    let h1 = Arc::clone(&handle);
+    let l1 = Arc::clone(&log);
+    queue.enqueue_upsert_cards(
+        vec![
+            make_ffi_card("env-1", "t1", "t1-v1", 100),
+            make_ffi_card("env-1", "t2", "t2-v1", 110),
+            make_ffi_card("env-1", "t1", "t1-v2", 120),
+        ],
+        move |batch| {
+            l1.lock()
+                .expect("log")
+                .push(format!("upsert_pre:{}", batch.len()));
+            h1.cards_upsert(generation, CacheWriteClass::Essential, batch)
+                .expect("upsert pre");
+        },
+    );
+
+    let h2 = Arc::clone(&handle);
+    let l2 = Arc::clone(&log);
+    queue.enqueue_upsert_card(make_ffi_card("env-1", "t1", "t1-v3", 130), move |batch| {
+        l2.lock()
+            .expect("log")
+            .push(format!("upsert_pre:{}", batch.len()));
+        h2.cards_upsert(generation, CacheWriteClass::Essential, batch)
+            .expect("upsert pre");
+    });
+
+    let h3 = Arc::clone(&handle);
+    let l3 = Arc::clone(&log);
+    queue.enqueue_upsert_cards(
+        vec![
+            make_ffi_card("env-1", "t2", "t2-v2", 140),
+            make_ffi_card("env-2", "t3", "t3-v1", 150),
+        ],
+        move |batch| {
+            l3.lock()
+                .expect("log")
+                .push(format!("upsert_pre:{}", batch.len()));
+            h3.cards_upsert(generation, CacheWriteClass::Essential, batch)
+                .expect("upsert pre");
+        },
+    );
+
+    // Phase 2: FIFO DeleteCard barrier for (env-1, t1) — must run AFTER Phase 1 so t1 is deleted
+    // and never resurrected by Phase 1.
+    let h_del = Arc::clone(&handle);
+    let l_del = Arc::clone(&log);
+    queue.enqueue(move || {
+        l_del.lock().expect("log").push("delete:t1".into());
+        assert!(
+            h_del
+                .cards_delete(
+                    generation,
+                    CacheWriteClass::Essential,
+                    "env-1".into(),
+                    "t1".into(),
+                )
+                .expect("delete t1")
+        );
+    });
+
+    // Phase 3: Post-delete UpsertCards — must NOT coalesce with Phase 1 across DeleteCard barrier!
+    // Must coalesce with each other into ONE post-delete batch.
+    let h4 = Arc::clone(&handle);
+    let l4 = Arc::clone(&log);
+    queue.enqueue_upsert_card(make_ffi_card("env-1", "t4", "t4-v1", 200), move |batch| {
+        l4.lock()
+            .expect("log")
+            .push(format!("upsert_post_del:{}", batch.len()));
+        h4.cards_upsert(generation, CacheWriteClass::Essential, batch)
+            .expect("upsert post del");
+    });
+    let h5 = Arc::clone(&handle);
+    let l5 = Arc::clone(&log);
+    queue.enqueue_upsert_cards(
+        vec![make_ffi_card("env-1", "t4", "t4-v2", 210)],
+        move |batch| {
+            l5.lock()
+                .expect("log")
+                .push(format!("upsert_post_del:{}", batch.len()));
+            h5.cards_upsert(generation, CacheWriteClass::Essential, batch)
+                .expect("upsert post del");
+        },
+    );
+
+    // Phase 4: FIFO CardsReset / SyncEnvironmentCards barrier for env-1 (replaces all env-1 cards
+    // with only t5). Must run AFTER Phase 3 so t2 and t4 are pruned and never resurrected.
+    let h_sync = Arc::clone(&handle);
+    let l_sync = Arc::clone(&log);
+    queue.enqueue(move || {
+        l_sync.lock().expect("log").push("cards_reset:env-1".into());
+        h_sync
+            .cards_sync_environment(
+                generation,
+                CacheWriteClass::Essential,
+                "env-1".into(),
+                None,
+                vec![make_ffi_card("env-1", "t5", "t5-sync", 300)],
+            )
+            .expect("sync env-1");
+    });
+
+    // Phase 5: Post-reset UpsertCards (updating t5 and re-creating t1 after reset).
+    let h6 = Arc::clone(&handle);
+    let l6 = Arc::clone(&log);
+    queue.enqueue_upsert_card(
+        make_ffi_card("env-1", "t5", "t5-post-reset", 310),
+        move |batch| {
+            l6.lock()
+                .expect("log")
+                .push(format!("upsert_post_reset:{}", batch.len()));
+            h6.cards_upsert(generation, CacheWriteClass::Essential, batch)
+                .expect("upsert post reset");
+        },
+    );
+    let h7 = Arc::clone(&handle);
+    let l7 = Arc::clone(&log);
+    queue.enqueue_upsert_card(
+        make_ffi_card("env-1", "t1", "t1-reborn", 320),
+        move |batch| {
+            l7.lock()
+                .expect("log")
+                .push(format!("upsert_post_reset:{}", batch.len()));
+            h7.cards_upsert(generation, CacheWriteClass::Essential, batch)
+                .expect("upsert post reset");
+        },
+    );
+
+    // Release gate and drain through a synchronous flush barrier (`run_serialized_sync`).
+    {
+        let (m, cv) = &*gate;
+        let mut st = m.lock().expect("gate");
+        st.1 = true;
+        cv.notify_all();
+    }
+    let l_flush = Arc::clone(&log);
+    queue.run_serialized_sync(move || {
+        l_flush.lock().expect("log").push("flush_barrier".into());
+    });
+    assert!(queue.wait_drained_until_while(Instant::now() + Duration::from_secs(2), || true));
+
+    // Verify exact coalesced batch counts and strict FIFO barrier ordering.
+    let recorded = log.lock().expect("log").clone();
+    assert_eq!(
+        recorded,
+        vec![
+            "upsert_pre:3",
+            "delete:t1",
+            "upsert_post_del:1",
+            "cards_reset:env-1",
+            "upsert_post_reset:2",
+            "flush_barrier",
+        ]
+    );
+
+    // Verify final SQLite state reflects newest coalesced values and every FIFO barrier.
+    assert_eq!(
+        handle
+            .cards_get(
+                generation,
+                CacheReadClass::Required,
+                "env-1".into(),
+                "t1".into()
+            )
+            .expect("get t1")
+            .expect("t1 reborn")
+            .title,
+        "t1-reborn"
+    );
+    assert!(
+        handle
+            .cards_get(
+                generation,
+                CacheReadClass::Required,
+                "env-1".into(),
+                "t2".into()
+            )
+            .expect("get t2")
+            .is_none(),
+        "t2 must remain pruned by cards_reset barrier"
+    );
+    assert!(
+        handle
+            .cards_get(
+                generation,
+                CacheReadClass::Required,
+                "env-1".into(),
+                "t4".into()
+            )
+            .expect("get t4")
+            .is_none(),
+        "t4 must remain pruned by cards_reset barrier"
+    );
+    assert_eq!(
+        handle
+            .cards_get(
+                generation,
+                CacheReadClass::Required,
+                "env-1".into(),
+                "t5".into()
+            )
+            .expect("get t5")
+            .expect("t5 exists")
+            .title,
+        "t5-post-reset"
+    );
+    assert_eq!(
+        handle
+            .cards_get(
+                generation,
+                CacheReadClass::Required,
+                "env-2".into(),
+                "t3".into()
+            )
+            .expect("get t3")
+            .expect("t3 exists")
+            .title,
+        "t3-v1"
+    );
+}
+
+#[test]
+fn shell_write_queue_caps_coalesced_batch_at_max_ops_without_dropping_cards() {
+    use goat2_client_cache::shell_cards::MAX_SHELL_CARD_BATCH_OPS;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = CacheShellHandle::new(
+        dir.path()
+            .join("shell_coalesce_cap.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+        default_cache_shell_config(),
+    )
+    .expect("handle");
+    let queue = handle.shell_write_queue();
+
+    // Hold worker busy so batches queue up.
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let g_worker = Arc::clone(&gate);
+    queue.enqueue(move || {
+        let (m, cv) = &*g_worker;
+        let mut st = m.lock().expect("gate");
+        st.0 = true;
+        cv.notify_all();
+        while !st.1 {
+            let (next, _) = cv.wait_timeout(st, Duration::from_secs(5)).expect("wait");
+            st = next;
+        }
+    });
+    {
+        let (m, cv) = &*gate;
+        let mut st = m.lock().expect("gate");
+        while !st.0 {
+            st = cv.wait(st).expect("wait busy");
+        }
+    }
+
+    let seen_batches: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+
+    // Fill tail batch right up to MAX_SHELL_CARD_BATCH_OPS (2,000).
+    let full_batch: Vec<FfiShellCard> = (0..MAX_SHELL_CARD_BATCH_OPS)
+        .map(|i| make_ffi_card("env-1", &format!("t-{i}"), "v1", i as i64))
+        .collect();
+    let s1 = Arc::clone(&seen_batches);
+    queue.enqueue_upsert_cards(full_batch, move |batch| {
+        s1.lock().expect("seen").push(batch.len());
+    });
+
+    // Updating an already-present key MUST still coalesce in-place without spilling a second batch.
+    let s2 = Arc::clone(&seen_batches);
+    queue.enqueue_upsert_card(make_ffi_card("env-1", "t-0", "v2", 9_999), move |batch| {
+        assert_eq!(
+            batch.iter().find(|c| c.thread_id == "t-0").unwrap().title,
+            "v2"
+        );
+        s2.lock().expect("seen").push(batch.len());
+    });
+
+    // Adding a brand-new 2,001st distinct key MUST spill cleanly into a second batch <= MAX_SHELL_CARD_BATCH_OPS.
+    let s3 = Arc::clone(&seen_batches);
+    queue.enqueue_upsert_card(
+        make_ffi_card("env-1", "t-overflow", "overflow", 10_000),
+        move |batch| {
+            s3.lock().expect("seen").push(batch.len());
+        },
+    );
+
+    // Empty batch is ignored as a no-op.
+    let s4 = Arc::clone(&seen_batches);
+    queue.enqueue_upsert_cards(Vec::new(), move |batch| {
+        s4.lock().expect("seen").push(batch.len());
+    });
+
+    {
+        let (m, cv) = &*gate;
+        let mut st = m.lock().expect("gate");
+        st.1 = true;
+        cv.notify_all();
+    }
+    queue.run_serialized_sync(|| ());
+
+    assert_eq!(
+        *seen_batches.lock().expect("seen"),
+        vec![MAX_SHELL_CARD_BATCH_OPS, 1]
+    );
+}

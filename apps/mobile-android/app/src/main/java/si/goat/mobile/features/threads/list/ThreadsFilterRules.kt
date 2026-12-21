@@ -190,16 +190,29 @@ internal fun buildThreadProjectOptions(
         .filter { !it.archived && (selectedMachineId == null || it.environmentId == selectedMachineId) }
         .forEach { project ->
             val rawTitle = project.title.trim()
-            val isScratch = rawTitle.isEmpty() || project.id == SCRATCH_PROJECT_KEY
-            val key = if (isScratch) SCRATCH_PROJECT_KEY else normalizeProjectKey(rawTitle)
-            val label = if (isScratch) "No project" else rawTitle
+            val canonicalKey = canonicalRepositoryIdentity(
+                workspaceRoot = project.workspaceRoot,
+                projectName = rawTitle,
+            )
+            val isScratch = canonicalKey == null || canonicalKey == SCRATCH_PROJECT_KEY || project.id == SCRATCH_PROJECT_KEY
+            val key = if (isScratch) SCRATCH_PROJECT_KEY else canonicalKey!!
+            val label = if (isScratch) {
+                "No project"
+            } else {
+                canonicalRepositoryDisplayLabel(
+                    workspaceRoot = project.workspaceRoot,
+                    projectName = rawTitle,
+                ) ?: rawTitle
+            }
             val acc = byKey.getOrPut(key) { Accumulator(key = key, label = label, scratch = isScratch) }
             hostLabelsById[project.environmentId]?.takeIf { it.isNotBlank() }?.let(acc.machineNames::add)
         }
 
     activeThreads.forEach { thread ->
-        val rawTitle = thread.projectName.trim()
-        val key = if (rawTitle.isEmpty()) SCRATCH_PROJECT_KEY else normalizeProjectKey(rawTitle)
+        val key = canonicalRepositoryIdentity(
+            workspaceRoot = thread.workspaceRoot ?: thread.threadCwd,
+            projectName = thread.projectName,
+        ) ?: SCRATCH_PROJECT_KEY
         val acc = byKey[key] ?: return@forEach
         if (thread.updatedEpochMs > acc.latestEpochMs) acc.latestEpochMs = thread.updatedEpochMs
     }
@@ -230,7 +243,11 @@ internal fun buildThreadProjectOptions(
 
 internal const val SCRATCH_PROJECT_KEY = "__scratch__"
 
-internal fun normalizeProjectKey(projectName: String): String = projectName.trim().lowercase()
+internal fun normalizeProjectKey(projectName: String): String {
+    val trimmed = projectName.trim()
+    if (trimmed == SCRATCH_PROJECT_KEY) return SCRATCH_PROJECT_KEY
+    return stripManagedBareRepoSuffix(trimmed).lowercase()
+}
 
 internal fun threadMatchesMachine(
     thread: ThreadSummary,
@@ -245,7 +262,9 @@ internal fun threadMatchesMachine(
 
 internal fun threadMatchesProject(thread: ThreadSummary, selectedProjectKey: String?): Boolean {
     if (selectedProjectKey == null) return true
-    val rawTitle = thread.projectName.trim()
-    val key = if (rawTitle.isEmpty()) SCRATCH_PROJECT_KEY else normalizeProjectKey(rawTitle)
+    val key = canonicalRepositoryIdentity(
+        workspaceRoot = thread.workspaceRoot ?: thread.threadCwd,
+        projectName = thread.projectName,
+    ) ?: SCRATCH_PROJECT_KEY
     return key == normalizeProjectKey(selectedProjectKey)
 }

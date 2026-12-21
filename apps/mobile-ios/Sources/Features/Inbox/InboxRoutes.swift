@@ -29,6 +29,7 @@ public struct InboxSecretSubmission: Sendable, Equatable {
 
 public enum InboxHandoffResponse: String, Sendable, Equatable {
     case review
+    case complete
     case decline
     case cancel
 }
@@ -54,6 +55,9 @@ public struct InboxRoutes {
     /// Nil until the client can answer a secret request (RN SecretRequestCard.tsx:106). The fields, Save securely
     /// and Decline are shown only when it is set.
     public var answerSecretRequest: (@MainActor (String, InboxSecretSubmission) async throws -> Void)?
+    /// Nil until the client can open a handoff and return `HandoffHuman` instructions
+    /// (RN `serverEnvironment.openHandoff`, HumanHandoffCard.tsx:218).
+    public var openHandoff: (@MainActor (String) async throws -> InboxHandoffHuman)?
     /// Nil until the client can respond to a handoff (RN HumanHandoffCard.tsx:337,432,440). Review request, Decline
     /// and Cancel request are shown only when it is set.
     public var respondHandoff: (@MainActor (String, InboxHandoffResponse) async throws -> Void)?
@@ -66,7 +70,8 @@ public struct InboxRoutes {
         machineFilterID: @escaping @MainActor () -> String?,
         answerUserInput: (@MainActor (String, [String: ThreadUserInputAnswer]) async throws -> Void)?,
         answerSecretRequest: (@MainActor (String, InboxSecretSubmission) async throws -> Void)?,
-        respondHandoff: (@MainActor (String, InboxHandoffResponse) async throws -> Void)?
+        respondHandoff: (@MainActor (String, InboxHandoffResponse) async throws -> Void)?,
+        openHandoff: (@MainActor (String) async throws -> InboxHandoffHuman)? = nil
     ) {
         self.openDecisionInbox = openDecisionInbox
         self.openMachines = openMachines
@@ -76,6 +81,7 @@ public struct InboxRoutes {
         self.answerUserInput = answerUserInput
         self.answerSecretRequest = answerSecretRequest
         self.respondHandoff = respondHandoff
+        self.openHandoff = openHandoff
     }
 
     /// Routes through the app navigator; a route opens only once its screen is registered (`GoatNavigator.canOpen`):
@@ -117,6 +123,9 @@ public struct InboxRoutes {
             },
             respondHandoff: { decisionID, response in
                 try await workspace.client.respondHandoff(decisionID: decisionID, response: response)
+            },
+            openHandoff: { decisionID in
+                try await workspace.client.openHandoff(decisionID: decisionID)
             }
         )
         routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }

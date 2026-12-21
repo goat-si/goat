@@ -665,6 +665,14 @@ impl AntigravityAccounts {
             };
             let meta_covered = observe_meta_thinking_levels(&mut p.thinking, options, None, false);
             observe_thinking_levels(&mut p.thinking, options, &meta_covered, false);
+            let has_model_select = options.iter().any(|o| {
+                (o.get("id").and_then(Value::as_str) == Some("model")
+                    || o.get("category").and_then(Value::as_str) == Some("model"))
+                    && o.get("type").and_then(Value::as_str) == Some("select")
+            });
+            if !has_model_select {
+                return;
+            }
             let next = build_models_with_runtime(
                 options,
                 None,

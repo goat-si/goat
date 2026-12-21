@@ -87,6 +87,8 @@ public struct BotRosterSections: Sendable, Equatable {
     public let hiddenCount: Int
     public let canPinMore: Bool
     public let collapsible: Bool
+    /// Hidden member bots folded behind the `"Hidden bots (N)"` toggle (RN `MobileBotRosterView.tsx:270-296`).
+    public let hidden: [BotRosterEntry]
 
     public init(
         defaultPinnedIds: [String],
@@ -95,7 +97,8 @@ public struct BotRosterSections: Sendable, Equatable {
         visibleUnpinned: [BotRosterEntry],
         hiddenCount: Int,
         canPinMore: Bool,
-        collapsible: Bool
+        collapsible: Bool,
+        hidden: [BotRosterEntry] = []
     ) {
         self.defaultPinnedIds = defaultPinnedIds
         self.pinned = pinned
@@ -104,22 +107,27 @@ public struct BotRosterSections: Sendable, Equatable {
         self.hiddenCount = hiddenCount
         self.canPinMore = canPinMore
         self.collapsible = collapsible
+        self.hidden = hidden
     }
 
     public static func resolve(
         entries: [BotRosterEntry],
         customPinnedIds: [String]?,
-        showAll: Bool
+        showAll: Bool,
+        hiddenIDs: Set<String> = []
     ) -> BotRosterSections {
-        let defaultPinnedIds = entries.prefix(min(defaultPinnedBots, entries.count)).map(\.id)
+        let hidden = entries.filter { $0.kind == .member && hiddenIDs.contains($0.id) }
+        let hiddenSet = Set(hidden.map(\.id))
+        let visibleEntries = entries.filter { !hiddenSet.contains($0.id) }
+        let defaultPinnedIds = visibleEntries.prefix(min(defaultPinnedBots, visibleEntries.count)).map(\.id)
         let active = Set(customPinnedIds ?? defaultPinnedIds)
-        let matched = entries.filter { $0.kind == .main || active.contains($0.id) }
+        let matched = visibleEntries.filter { $0.kind == .main || active.contains($0.id) }
         let pinned = Array(
             (matched.filter { $0.kind == .main } + matched.filter { $0.kind != .main })
                 .prefix(maxPinnedBots)
         )
         let pinnedIDs = Set(pinned.map(\.id))
-        let unpinned = entries.filter { !pinnedIDs.contains($0.id) }
+        let unpinned = visibleEntries.filter { !pinnedIDs.contains($0.id) }
         let visibleUnpinned = showAll ? unpinned : Array(unpinned.prefix(collapsedUnpinnedBots))
         return BotRosterSections(
             defaultPinnedIds: defaultPinnedIds,
@@ -128,7 +136,8 @@ public struct BotRosterSections: Sendable, Equatable {
             visibleUnpinned: visibleUnpinned,
             hiddenCount: max(0, unpinned.count - visibleUnpinned.count),
             canPinMore: pinned.count < maxPinnedBots,
-            collapsible: unpinned.count > collapsedUnpinnedBots
+            collapsible: unpinned.count > collapsedUnpinnedBots,
+            hidden: hidden
         )
     }
 }

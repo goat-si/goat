@@ -787,3 +787,88 @@ async fn the_server_password_is_redacted_across_reasoning_deltas_by_the_core_sin
     assert!(!format!("{seen:?}").contains(password));
     session.shutdown().await;
 }
+
+#[tokio::test]
+async fn usage_limit_retry_carries_explicit_reset_at_to_terminal_failure_and_ignores_naive_times() {
+    let h = start().await;
+    h.turn("hold").await;
+    h.busy().await;
+    h.send(
+        "session.status",
+        json!({
+            "sessionID": h.engine_ref(),
+            "status": {
+                "type": "retry",
+                "attempt": 1,
+                "message": "account_rate_limit: try again at 2026-12-21T17:30:00+02:00 SECRET123"
+            }
+        }),
+    )
+    .await;
+    h.send(
+        "session.error",
+        json!({
+            "sessionID": h.engine_ref(),
+            "error": {
+                "name": "APIError",
+                "data": {
+                    "statusCode": 429,
+                    "message": "free_tier_limit without timestamp SECRET123"
+                }
+            }
+        }),
+    )
+    .await;
+    let outcome = h.sink.finished().await;
+    assert!(matches!(outcome, TurnOutcome::Failed { .. }));
+    let retry_limited: Vec<Option<String>> = h
+        .sink
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Ev::UsageLimited { reset_at, .. } => Some(reset_at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retry_limited, vec![Some("2026-12-21T15:30:00.000Z".into())]);
+    let failure = &h.sink.items("error")[0]["failure"];
+    assert_eq!(failure["class"], "usage_limit");
+    assert_eq!(failure["resetAt"], "2026-12-21T15:30:00.000Z");
+    assert!(!format!("{:?}", h.sink.events()).contains("SECRET123"));
+    h.shutdown().await;
+
+    // Naive local timestamp without UTC or numeric offset must not populate resetAt.
+    let h2 = start().await;
+    h2.turn("hold").await;
+    h2.busy().await;
+    h2.send(
+        "session.status",
+        json!({
+            "sessionID": h2.engine_ref(),
+            "status": {
+                "type": "retry",
+                "attempt": 1,
+                "message": "account_rate_limit: resets at 2026-12-21T17:30:00"
+            }
+        }),
+    )
+    .await;
+    h2.send(
+        "session.error",
+        json!({
+            "sessionID": h2.engine_ref(),
+            "error": {
+                "name": "UnknownError",
+                "data": {
+                    "message": "free_tier_limit: resets at 2026-12-21 17:30:00"
+                }
+            }
+        }),
+    )
+    .await;
+    h2.sink.finished().await;
+    let failure = &h2.sink.items("error")[0]["failure"];
+    assert_eq!(failure["class"], "usage_limit");
+    assert!(failure.get("resetAt").is_none());
+    h2.shutdown().await;
+}

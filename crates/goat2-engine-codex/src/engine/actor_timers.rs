@@ -37,12 +37,20 @@ impl Actor {
                     // GOAT stopped this start before Codex answered: the turn is stopping from
                     // the moment it is known, so it is never announced (review r1 P1).
                     let interrupt = std::mem::take(&mut self.interrupt_pending);
+                    let active_settings =
+                        self.dispatch.as_ref().filter(|d| !d.compact).map(|d| {
+                            ActiveTurnSettings::from_selection(&d.settings.model_selection)
+                        });
+                    if let Some(active) = active_settings.clone() {
+                        self.last_turn_settings = Some(active);
+                    }
                     self.owned = Some(Owned {
                         model: self
                             .dispatch
                             .as_ref()
                             .filter(|d| !d.compact)
                             .map(|d| d.settings.model_selection.model.clone()),
+                        active_settings,
                         turn_id: turn.to_string(),
                         host_turn: turn.to_string(),
                         hold: None,

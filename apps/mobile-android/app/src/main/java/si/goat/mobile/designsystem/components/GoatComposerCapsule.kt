@@ -23,6 +23,8 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +37,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -379,15 +382,36 @@ fun GoatComposerFieldText(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     onTextLayout: (TextLayoutResult) -> Unit = {},
+    externalRevision: Long = 0L,
+    resetKey: Any? = null,
 ) {
     val colors = GoatTheme.colors
-    val textStyle = GoatType.Input.copy(
-        color = if (enabled) colors.foreground else colors.iconMuted,
+    val textColor = if (enabled) colors.foreground else colors.iconMuted
+    val textStyle = remember(textColor) { GoatType.Input.copy(color = textColor) }
+    val cursorBrush = remember(colors.focus) { SolidColor(colors.focus) }
+    val sync = remember(resetKey) {
+        ComposerTextFieldSynchronizer(
+            initialText = value,
+            initialExternalRevision = externalRevision,
+        )
+    }
+    val currentValue: TextFieldValue = sync.previewExternal(
+        externalText = value,
+        externalRevision = externalRevision,
     )
+    SideEffect {
+        sync.commitExternal(
+            externalText = value,
+            externalRevision = externalRevision,
+        )
+    }
 
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = currentValue,
+        onValueChange = { next ->
+            val changedText = sync.onLocalChange(next)
+            if (changedText != null) onValueChange(changedText)
+        },
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = GoatLayout.MinTouchTarget)
@@ -395,7 +419,7 @@ fun GoatComposerFieldText(
         enabled = enabled,
         textStyle = textStyle,
         maxLines = maxLines.coerceAtLeast(1),
-        cursorBrush = SolidColor(colors.focus),
+        cursorBrush = cursorBrush,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         onTextLayout = onTextLayout,
@@ -406,7 +430,7 @@ fun GoatComposerFieldText(
                     .padding(vertical = ComposerFieldVerticalPadding),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (value.isEmpty()) {
+                if (currentValue.text.isEmpty()) {
                     Text(
                         text = placeholder,
                         style = GoatType.Input,

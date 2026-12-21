@@ -93,6 +93,7 @@ public enum ThreadInlineMarkdownRenderer {
     public static func trimMemory() {
         attributedCache.trimMemory()
         RustRichMarkdownBridge.trimMemory()
+        ThreadMarkdownLinkIcons.trimMemory()
     }
 
     /// Posted when a `goat-thread://` reference is tapped without an explicit SwiftUI closure,
@@ -203,22 +204,39 @@ public enum ThreadInlineMarkdownRenderer {
 
             case .link(let label, let urlString), .boldLink(let label, let urlString):
                 let isBoldLink: Bool = if case .boldLink = span { true } else { false }
-                var part = AttributedString(label)
-                part.font = isBoldLink ? baseFont.weight(.semibold) : baseFont
                 // A file link needs its screen; a media link needs its preview and never falls back to the file screen or the
                 // browser.
-                let inertFile: Bool = switch ThreadFeedLink.classify(urlString) {
+                let classified = ThreadFeedLink.classify(urlString)
+                let inertFile: Bool = switch classified {
                 case .file(let path, let line):
                     ThreadFeedLinkTarget.resolve(path: path, line: line, canOpenFile: canOpenFeedFile, canLoadMedia: canOpenFeedMedia) == .inert
                 case .web(let url): ThreadFeedLinkTarget.web(url) == .inert
                 case .unsupported: false
                 }
-                part.foregroundColor = inertFile ? resolvedBaseColor : palette.focus.color
-                if !inertFile { part.underlineStyle = .single }
-                if !inertFile, let url = URL(string: urlString) {
-                    part.link = url
+                if !inertFile, case .file(let path, let line) = classified {
+                    let displayLabel = ThreadMarkdownLinkIcons.fileDisplayLabel(
+                        authoredLabel: label,
+                        path: path,
+                        line: line
+                    )
+                    var part = AttributedString("\u{00A0}\(displayLabel)\u{00A0}")
+                    part.font = baseFont.weight(isBoldLink ? .semibold : .medium)
+                    part.foregroundColor = ThreadMarkdownLinkIcons.fileChipHexColor(for: palette).color
+                    part.backgroundColor = palette.groupedCard.color
+                    if let url = URL(string: urlString) {
+                        part.link = url
+                    }
+                    result.append(part)
+                } else {
+                    var part = AttributedString(label)
+                    part.font = isBoldLink ? baseFont.weight(.semibold) : baseFont
+                    part.foregroundColor = inertFile ? resolvedBaseColor : palette.focus.color
+                    if !inertFile { part.underlineStyle = .single }
+                    if !inertFile, let url = URL(string: urlString) {
+                        part.link = url
+                    }
+                    result.append(part)
                 }
-                result.append(part)
 
             case .threadReference(let label, let urlString):
                 // INLINE-THREAD-REF-01: Neutral monochrome inline chip (never blue underlined link)
@@ -427,9 +445,22 @@ struct ThreadInlineProseView: View {
             }
         } else if let selectable = selectableProse(spans) {
             selectable
-        } else if spans.contains(where: { if case .threadReference = $0 { return true } else { return false } }) {
-            // Mixed prose + inline thread ref: single inline flowing Text with monochrome text.bubble icon (zero duplication)
-            buildInlineTextWithThreadIcons(from: spans)
+        } else if ThreadMarkdownInlineAttachments.spansRequireInlineSwiftUIIcons(
+            spans,
+            canOpenFeedFile: openFeedFile != nil,
+            canOpenFeedMedia: workspaceMediaLoader != nil
+        ) {
+            // Mixed prose + inline thread ref / source-control link / file chip icons
+            ThreadMarkdownInlineAttachments.buildSwiftUIInlineTextWithIcons(
+                from: spans,
+                palette: palette,
+                baseFont: baseFont,
+                baseColor: baseColor,
+                inlineCodeBackground: resolvedInlineCodeBackground,
+                chipBackground: insideBorderedSurface ? palette.card.color : palette.groupedCard.color,
+                canOpenFeedFile: openFeedFile != nil,
+                canOpenFeedMedia: workspaceMediaLoader != nil
+            )
                 .lineSpacing(lineSpacing)
                 .textSelection(.enabled)
                 .environment(\.openURL, OpenURLAction { url in
@@ -480,7 +511,7 @@ struct ThreadInlineProseView: View {
         let menus = linkMenus(spans)
         guard !menus.isEmpty else { return nil }
         let menuLinks = Set(menus.map { ThreadFeedLinkMenu.lookupKey($0.id) })
-        let text = ThreadInlineMarkdownRenderer.uiAttributedString(
+        let text = ThreadMarkdownInlineAttachments.buildSingleParagraphUIAttributedString(
             from: spans, font: font, menuLinks: menuLinks, palette: palette, baseColor: baseColor,
             inlineCodeBackground: resolvedInlineCodeBackground,
             chipBackground: insideBorderedSurface ? palette.card.color : palette.groupedCard.color, lineSpacing: lineSpacing,
@@ -594,47 +625,6 @@ struct ThreadInlineProseView: View {
             }
         }
         return refs.isEmpty ? nil : refs
-    }
-
-    private func buildInlineTextWithThreadIcons(from spans: [MarkdownInlineSpan]) -> Text {
-        var combined = Text("")
-        var buffer: [MarkdownInlineSpan] = []
-
-        func flushBuffer() {
-            guard !buffer.isEmpty else { return }
-            let attr = ThreadInlineMarkdownRenderer.attributedString(
-                from: buffer,
-                palette: palette,
-                baseFont: baseFont,
-                baseColor: baseColor,
-                inlineCodeBackground: resolvedInlineCodeBackground,
-                canOpenFeedFile: openFeedFile != nil,
-                canOpenFeedMedia: workspaceMediaLoader != nil
-            )
-            combined = combined + Text(attr)
-            buffer.removeAll(keepingCapacity: true)
-        }
-
-        for span in spans {
-            if case .threadReference(let label, let urlString) = span {
-                flushBuffer()
-                let iconText = Text(Image(systemName: "text.bubble"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.iconMuted.color)
-                var labelAttr = AttributedString("\u{00A0}\(label)\u{00A0}")
-                labelAttr.font = GoatTokens.Typography.pill
-                labelAttr.foregroundColor = palette.foreground.color
-                labelAttr.backgroundColor = insideBorderedSurface ? palette.card.color : palette.groupedCard.color
-                if let url = URL(string: urlString) {
-                    labelAttr.link = url
-                }
-                combined = combined + iconText + Text(labelAttr)
-            } else {
-                buffer.append(span)
-            }
-        }
-        flushBuffer()
-        return combined
     }
 }
 

@@ -249,7 +249,11 @@ struct InboxExpandedBody: View {
                     title: waitingTitle(idle: "Submit answers"),
                     isEnabled: hasAnswer && !questionControlsDisabled
                 ) {
-                    Task { _ = await viewModel.submitAnswers(item: item, routes: routes) }
+                    Task {
+                        if await viewModel.submitAnswers(item: item, routes: routes) {
+                            await onRefresh()
+                        }
+                    }
                 }
                 cannotOperateNote("This connection cannot submit answers.")
             }
@@ -332,10 +336,14 @@ struct InboxExpandedBody: View {
                 .disabled(secretDisabled)
             // RN disables Save securely until the reply is complete (SecretRequestCard.tsx:288-304).
             InboxSubmitPill(
-                title: "Save securely",
+                title: waitingTitle(idle: "Save securely", busy: "Saving…"),
                 isEnabled: viewModel.canSaveSecret(item) && !secretDisabled
             ) {
-                Task { _ = await viewModel.submitSecret(item: item, routes: routes, declined: false) }
+                Task {
+                    if await viewModel.submitSecret(item: item, routes: routes, declined: false) {
+                        await onRefresh()
+                    }
+                }
             }
             // RN footer row: shield + privacy note, then the text Decline button (SecretRequestCard.tsx:321-344).
             HStack(spacing: 8) {
@@ -351,7 +359,11 @@ struct InboxExpandedBody: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
-                    Task { _ = await viewModel.submitSecret(item: item, routes: routes, declined: true) }
+                    Task {
+                        if await viewModel.submitSecret(item: item, routes: routes, declined: true) {
+                            await onRefresh()
+                        }
+                    }
                 } label: {
                     Text("Decline")
                         .font(.system(size: 14, weight: .medium))
@@ -390,23 +402,53 @@ struct InboxExpandedBody: View {
                 .foregroundStyle(palette.foregroundMuted.color)
             // The hint and the three actions appear only when the handoff response call exists (P4S3-08).
             if routes.respondHandoff != nil {
-            if handoff?.target == .desktop || handoff?.target == .browser {
-                Text(handoff?.target == .desktop
-                    ? "Finish this step on the computer running GOAT, then confirm below."
-                    : "Finish this step in the agent's browser tab, then confirm below.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.foregroundMuted.color)
-            }
-            InboxSubmitPill(title: "Review request", isEnabled: !handoffDisabled) {
-                Task { _ = await viewModel.respondHandoff(item: item, response: .review, routes: routes) }
+            if let human = viewModel.openedHandoffs[item.id] {
+                InboxHandoffOpenedDetailsView(
+                    human: human,
+                    handoff: handoff,
+                    isDisabled: handoffDisabled,
+                    isBusy: viewModel.inFlightItemIDs.contains(item.id),
+                    onOpenURLFailed: { message in
+                        viewModel.reportItemError(message, for: item.id)
+                    },
+                    onComplete: {
+                        Task {
+                            if await viewModel.respondHandoff(item: item, response: .complete, routes: routes) {
+                                await onRefresh()
+                            }
+                        }
+                    }
+                )
+            } else {
+                if handoff?.target == .desktop || handoff?.target == .browser {
+                    Text(handoff?.target == .desktop
+                        ? "Finish this step on the computer running GOAT, then confirm below."
+                        : "Finish this step in the agent's browser tab, then confirm below.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+                InboxSubmitPill(
+                    title: waitingTitle(idle: "Review request", busy: "Opening…"),
+                    isEnabled: !handoffDisabled
+                ) {
+                    Task { _ = await viewModel.openHandoff(item: item, routes: routes) }
+                }
             }
             // RN renders Decline and Cancel request as primary buttons too (HumanHandoffCard.tsx:429-446).
             InboxSubmitPill(title: "Decline", isEnabled: !handoffDisabled) {
-                Task { _ = await viewModel.respondHandoff(item: item, response: .decline, routes: routes) }
+                Task {
+                    if await viewModel.respondHandoff(item: item, response: .decline, routes: routes) {
+                        await onRefresh()
+                    }
+                }
             }
             if handoff?.canCancel == true {
                 InboxSubmitPill(title: "Cancel request", isEnabled: !handoffDisabled) {
-                    Task { _ = await viewModel.respondHandoff(item: item, response: .cancel, routes: routes) }
+                    Task {
+                        if await viewModel.respondHandoff(item: item, response: .cancel, routes: routes) {
+                            await onRefresh()
+                        }
+                    }
                 }
             }
             cannotOperateNote("This connection cannot respond to handoffs.")

@@ -10,6 +10,9 @@ public enum MermaidParser {
     private static let maxSourceBytes = 640 * 1024
     static let maxSequenceParticipants = 64
     static let maxSequenceMessages = 256
+    static let maxSequenceBlocks = 64
+    static let maxSequenceNotes = 128
+    static let maxSequenceDividers = 128
 
     public static func parse(_ rawSource: String) -> ParsedMermaidDiagram {
         guard rawSource.utf8.count <= maxSourceBytes else {
@@ -46,19 +49,22 @@ public enum MermaidParser {
                 direction: direction,
                 nodes: parsed.nodes,
                 edges: parsed.edges,
+                subgraphs: parsed.subgraphs,
                 rawSource: rawSource,
-                isFallback: parsed.hasUnsupportedBlock || (parsed.nodes.isEmpty && parsed.edges.isEmpty)
+                isFallback: parsed.hasUnsupportedBlock || (parsed.nodes.isEmpty && parsed.edges.isEmpty && parsed.subgraphs.isEmpty)
             )
         }
 
         if headerLower.hasPrefix("sequencediagram") {
-            let (participants, messages, unsupported) = parseSequence(lines: bodyLines)
+            let parsed = parseSequence(lines: bodyLines)
             return ParsedMermaidDiagram(
                 diagramType: .sequence,
-                participants: participants,
-                sequenceMessages: messages,
+                participants: parsed.participants,
+                sequenceMessages: parsed.messages,
+                sequenceBlocks: parsed.blocks,
+                sequenceNotes: parsed.notes,
                 rawSource: rawSource,
-                isFallback: unsupported || (participants.isEmpty && messages.isEmpty)
+                isFallback: parsed.exceededBudget || (parsed.participants.isEmpty && parsed.messages.isEmpty && parsed.notes.isEmpty)
             )
         }
 
@@ -172,11 +178,40 @@ public enum MermaidParser {
         pattern: #"^([A-Za-z0-9_-]+)\s+([|o}\]{]+[\-\.]+[|o}\]{]+)\s+([A-Za-z0-9_-]+)(?:\s*:\s*(.+))?$"#
     )
 
-    private static func parseSequence(lines: [String]) -> ([String], [MermaidSequenceMessage], Bool) {
+    private struct SequenceParseResult {
+        let participants: [String]
+        let messages: [MermaidSequenceMessage]
+        let blocks: [MermaidSequenceBlock]
+        let notes: [MermaidSequenceNote]
+        let exceededBudget: Bool
+    }
+
+    private struct OpenSequenceBlock {
+        let id: String
+        let kind: String
+        let label: String
+        let startMessageIndex: Int
+        let startTimelineIndex: Int
+        let depth: Int
+        var dividers: [MermaidSequenceBlockDivider]
+    }
+
+    private static let sequenceBlockOpeners = ["alt", "opt", "loop", "par", "rect", "critical", "break"]
+    private static let sequenceBlockDividers = ["else", "and", "option"]
+
+    private static func parseSequence(lines: [String]) -> SequenceParseResult {
         var participants: [String] = []
         var participantSet: Set<String> = []
         var messages: [MermaidSequenceMessage] = []
-        var hasUnsupportedBlock = false
+        var openBlocks: [OpenSequenceBlock] = []
+        var completedBlocks: [MermaidSequenceBlock] = []
+        var notes: [MermaidSequenceNote] = []
+        var totalDividers = 0
+        var timelineCount = 0
+
+        func budgetExceeded() -> SequenceParseResult {
+            SequenceParseResult(participants: [], messages: [], blocks: [], notes: [], exceededBudget: true)
+        }
 
         func addParticipant(_ name: String) -> Bool {
             let trimmed = name.trimmingCharacters(in: .whitespaces)
@@ -190,31 +225,115 @@ public enum MermaidParser {
 
         for line in lines {
             let lower = line.lowercased()
-            if lower.hasPrefix("alt ") || lower.hasPrefix("opt ") || lower.hasPrefix("loop ") || lower.hasPrefix("par ") || lower.hasPrefix("rect ") || lower.hasPrefix("critical ") {
-                hasUnsupportedBlock = true
+
+            if let opener = matchingSequenceKeyword(lower, keywords: sequenceBlockOpeners) {
+                guard openBlocks.count + completedBlocks.count < maxSequenceBlocks else {
+                    return budgetExceeded()
+                }
+                let rawLabel = String(line.dropFirst(opener.count)).trimmingCharacters(in: .whitespaces)
+                let label = MermaidGraphParser.normalizeBrTags(in: rawLabel)
+                openBlocks.append(
+                    OpenSequenceBlock(
+                        id: "seq-block-\(openBlocks.count + completedBlocks.count)",
+                        kind: opener,
+                        label: label,
+                        startMessageIndex: messages.count,
+                        startTimelineIndex: timelineCount,
+                        depth: openBlocks.count,
+                        dividers: []
+                    )
+                )
+                timelineCount += 1
                 continue
             }
+
+            if let divider = matchingSequenceKeyword(lower, keywords: sequenceBlockDividers) {
+                if !openBlocks.isEmpty {
+                    guard totalDividers < maxSequenceDividers else {
+                        return budgetExceeded()
+                    }
+                    totalDividers += 1
+                    let rawLabel = String(line.dropFirst(divider.count)).trimmingCharacters(in: .whitespaces)
+                    let label = MermaidGraphParser.normalizeBrTags(in: rawLabel)
+                    openBlocks[openBlocks.count - 1].dividers.append(
+                        MermaidSequenceBlockDivider(
+                            kind: divider,
+                            label: label,
+                            beforeMessageIndex: messages.count,
+                            beforeTimelineIndex: timelineCount
+                        )
+                    )
+                    timelineCount += 1
+                }
+                continue
+            }
+
+            if lower == "end" {
+                if let closing = openBlocks.popLast() {
+                    completedBlocks.append(
+                        MermaidSequenceBlock(
+                            id: closing.id,
+                            kind: closing.kind,
+                            label: closing.label,
+                            startMessageIndex: closing.startMessageIndex,
+                            endMessageIndex: messages.count,
+                            startTimelineIndex: closing.startTimelineIndex,
+                            endTimelineIndex: timelineCount,
+                            depth: closing.depth,
+                            dividers: closing.dividers
+                        )
+                    )
+                    timelineCount += 1
+                }
+                continue
+            }
+
+            if lower.hasPrefix("note ") || lower.hasPrefix("note\t") {
+                if let parsedNote = parseSequenceNote(
+                    line: line,
+                    index: notes.count,
+                    beforeMessageIndex: messages.count,
+                    timelineIndex: timelineCount
+                ) {
+                    guard notes.count < maxSequenceNotes else { return budgetExceeded() }
+                    for target in parsedNote.participants {
+                        guard addParticipant(target) else { return budgetExceeded() }
+                    }
+                    notes.append(parsedNote)
+                    timelineCount += 1
+                }
+                continue
+            }
+
+            if lower == "autonumber"
+                || lower.hasPrefix("activate ") || lower.hasPrefix("deactivate ")
+                || lower.hasPrefix("box ") || lower.hasPrefix("title ") {
+                continue
+            }
+
             if lower.hasPrefix("participant ") || lower.hasPrefix("actor ") {
                 let rest = line.split(maxSplits: 1, whereSeparator: \.isWhitespace).dropFirst().first.map(String.init) ?? ""
                 let aliasParts = rest.components(separatedBy: " as ")
                 if !addParticipant(aliasParts.first ?? rest) {
-                    return ([], [], true)
+                    return budgetExceeded()
                 }
                 continue
             }
+
+            let normalizedLine = stripSequenceActivationMarker(in: line)
             // ^([^:\-\s]+)\s*(-->>|->>|-->|->)\s*([^:\-\s]+)\s*:\s*(.+)$ as a scan: the regex ran out of ICU's
             // backtracking stack on a long line and dropped the message.
             var counter = MarkdownScanCounter()
-            if let match = RichLineScanners.sequenceMessage(in: line, counter: &counter) {
+            if let match = RichLineScanners.sequenceMessage(in: normalizedLine, counter: &counter) {
                 guard messages.count < maxSequenceMessages else {
-                    return ([], [], true)
+                    return budgetExceeded()
                 }
                 let sender = match.sender.trimmingCharacters(in: .whitespaces)
                 let op = match.arrow
                 let receiver = match.receiver.trimmingCharacters(in: .whitespaces)
-                let label = match.label.trimmingCharacters(in: .whitespaces)
+                let label = MermaidGraphParser.normalizeBrTags(in: match.label.trimmingCharacters(in: .whitespaces))
                 guard addParticipant(sender), addParticipant(receiver) else {
-                    return ([], [], true)
+                    return budgetExceeded()
                 }
                 messages.append(
                     MermaidSequenceMessage(
@@ -222,13 +341,117 @@ public enum MermaidParser {
                         sender: sender,
                         receiver: receiver,
                         label: label,
-                        isDashed: op.hasPrefix("--")
+                        isDashed: op.hasPrefix("--"),
+                        timelineIndex: timelineCount
                     )
                 )
+                timelineCount += 1
             }
         }
 
-        return (participants, messages, hasUnsupportedBlock)
+        while let unclosed = openBlocks.popLast() {
+            completedBlocks.append(
+                MermaidSequenceBlock(
+                    id: unclosed.id,
+                    kind: unclosed.kind,
+                    label: unclosed.label,
+                    startMessageIndex: unclosed.startMessageIndex,
+                    endMessageIndex: messages.count,
+                    startTimelineIndex: unclosed.startTimelineIndex,
+                    endTimelineIndex: timelineCount,
+                    depth: unclosed.depth,
+                    dividers: unclosed.dividers
+                )
+            )
+            timelineCount += 1
+        }
+
+        let orderedBlocks = completedBlocks.sorted { lhs, rhs in
+            if lhs.depth != rhs.depth { return lhs.depth < rhs.depth }
+            return lhs.startTimelineIndex < rhs.startTimelineIndex
+        }
+        return SequenceParseResult(
+            participants: participants,
+            messages: messages,
+            blocks: orderedBlocks,
+            notes: notes,
+            exceededBudget: false
+        )
+    }
+
+    private static func matchingSequenceKeyword(_ lower: String, keywords: [String]) -> String? {
+        for kw in keywords {
+            if lower == kw || lower.hasPrefix(kw + " ") || lower.hasPrefix(kw + "\t") {
+                return kw
+            }
+        }
+        return nil
+    }
+
+    private static func parseSequenceNote(
+        line: String,
+        index: Int,
+        beforeMessageIndex: Int,
+        timelineIndex: Int
+    ) -> MermaidSequenceNote? {
+        guard let colonIdx = line.firstIndex(of: ":") else { return nil }
+        let header = String(line[..<colonIdx]).trimmingCharacters(in: .whitespaces)
+        let body = MermaidGraphParser.normalizeBrTags(
+            in: String(line[line.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+        )
+        guard !body.isEmpty else { return nil }
+
+        let afterNote = String(header.dropFirst("note".count)).trimmingCharacters(in: .whitespaces)
+        let lowerAfter = afterNote.lowercased()
+        let position: MermaidSequenceNotePosition
+        let targetSpec: String
+
+        if lowerAfter.hasPrefix("over ") || lowerAfter.hasPrefix("over\t") {
+            position = .over
+            targetSpec = String(afterNote.dropFirst("over".count))
+        } else if lowerAfter.hasPrefix("left of ") || lowerAfter.hasPrefix("left of\t") {
+            position = .leftOf
+            targetSpec = String(afterNote.dropFirst("left of".count))
+        } else if lowerAfter.hasPrefix("right of ") || lowerAfter.hasPrefix("right of\t") {
+            position = .rightOf
+            targetSpec = String(afterNote.dropFirst("right of".count))
+        } else {
+            return nil
+        }
+
+        let targets = targetSpec
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !targets.isEmpty else { return nil }
+
+        return MermaidSequenceNote(
+            id: "seq-note-\(index)",
+            position: position,
+            participants: targets,
+            text: body,
+            beforeMessageIndex: beforeMessageIndex,
+            timelineIndex: timelineIndex
+        )
+    }
+
+    /// Strips optional Mermaid sequence activation markers (`+`/`-`) immediately after an arrow
+    /// (e.g. `A->>+B: msg` -> `A->>B: msg`) without altering message labels.
+    private static func stripSequenceActivationMarker(in line: String) -> String {
+        for arrow in ["-->>", "->>", "-->", "->"] {
+            for marker in ["+", "-"] {
+                let pattern = arrow + marker
+                if let range = line.range(of: pattern) {
+                    let colonIndex = line.firstIndex(of: ":")
+                    if colonIndex == nil || range.lowerBound < colonIndex! {
+                        var copy = line
+                        copy.replaceSubrange(range, with: arrow)
+                        return copy
+                    }
+                }
+            }
+        }
+        return line
     }
 
     private static func parseStateDiagram(lines: [String]) -> (MermaidFlowDirection, [MermaidNode], [MermaidEdge], Bool) {

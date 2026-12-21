@@ -1,3 +1,5 @@
+import { isJsWhitespace, leadingRunEnd, trailingRunStart, type LinearScanMeter } from "@goat2/client/linear-text";
+
 /** Shared ranking keeps command palettes and MCP thread search consistent across surfaces. */
 
 import type { OrchestrationV2ThreadOpens } from "@goat2/contracts";
@@ -135,11 +137,30 @@ function prepareSearchField(source: string): SearchField {
 }
 
 // Quotes around a pasted query: "fix sidebar".
-const WRAPPING_QUOTES = /^\s*["'`“”‘’]+|["'`“”‘’]+\s*$/g;
+const WRAPPING_QUOTE_CHARS = "\"'`“”‘’";
+
+/**
+ * query.replace(/^\s*["'`“”‘’]+|["'`“”‘’]+\s*$/g, "") in linear time: the leading whitespace and quotes go
+ * when quotes follow the whitespace, and the last quote run goes with the whitespace after it when that run ends
+ * the text (and starts after the leading removal). Each end is read once.
+ */
+export function stripWrappingQuotes(query: string, meter?: LinearScanMeter): string {
+  const leadSpace = leadingRunEnd(query, isJsWhitespace, 0, meter);
+  const leadQuotes = leadingRunEnd(query, WRAPPING_QUOTE_CHARS, leadSpace, meter);
+  const start = leadQuotes > leadSpace ? leadQuotes : 0;
+  const trailSpace = trailingRunStart(query, isJsWhitespace, meter);
+  let trailQuotes = trailSpace;
+  while (trailQuotes > start && WRAPPING_QUOTE_CHARS.includes(query.charAt(trailQuotes - 1))) {
+    if (meter) meter.steps += 1;
+    trailQuotes -= 1;
+  }
+  const end = trailQuotes < trailSpace ? trailQuotes : query.length;
+  return start === 0 && end === query.length ? query : query.slice(start, end);
+}
 
 /** Folded, whitespace-collapsed query; empty when there is nothing to match. */
 export function foldSearchQuery(query: string): string {
-  return foldInPlace(query.replace(WRAPPING_QUOTES, "").normalize("NFC"))
+  return foldInPlace(stripWrappingQuotes(query).normalize("NFC"))
     .split(/\s+/)
     .filter((token) => token.length > 0)
     .join(" ");
@@ -473,8 +494,7 @@ export function messageSearchTokens(query: string): {
   /** Every token, in the order typed. */
   readonly words: ReadonlyArray<string>;
 } {
-  const tokens = query
-    .replace(WRAPPING_QUOTES, "")
+  const tokens = stripWrappingQuotes(query)
     // The index stores apostrophes straight, as `indexedMessageText` writes them.
     .replace(CURLY_APOSTROPHES, "'")
     .normalize("NFC")

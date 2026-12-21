@@ -3,6 +3,7 @@
 //! or `id` + `error`.
 
 pub mod client;
+pub(crate) mod mcp_headers;
 pub mod server;
 
 use serde::{Deserialize, Serialize};
@@ -190,6 +191,8 @@ pub mod methods {
     pub const THREAD_STARTED: &str = "thread/started";
     pub const THREAD_STATUS_CHANGED: &str = "thread/status/changed";
     pub const THREAD_CLOSED: &str = "thread/closed";
+    pub const THREAD_ARCHIVED: &str = "thread/archived";
+    pub const THREAD_UNARCHIVED: &str = "thread/unarchived";
     pub const TURN_STARTED: &str = "turn/started";
     pub const TURN_COMPLETED: &str = "turn/completed";
     pub const TURN_PLAN_UPDATED: &str = "turn/plan/updated";

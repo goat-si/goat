@@ -28,6 +28,14 @@ pub(super) fn context_usage(step: &Value) -> Option<Value> {
     if input_tokens > MAX_SAFE_INTEGER || used_tokens > MAX_SAFE_INTEGER {
         return None;
     }
+    let has_positive_cost = step
+        .get("cost")
+        .or_else(|| tokens.get("cost"))
+        .and_then(Value::as_f64)
+        .is_some_and(|amount| amount.is_finite() && amount > 0.0);
+    if used_tokens == 0 && reasoning == 0 && !has_positive_cost {
+        return None;
+    }
     Some(
         json!({"usedTokens": used_tokens, "inputTokens": input_tokens,
         "cachedInputTokens": read, "outputTokens": output, "reasoningOutputTokens": reasoning}),

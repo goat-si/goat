@@ -793,6 +793,7 @@ describe("notification preferences (P5-N)", () => {
         awayAfterSecs: 60,
         heldEscalationSecs: 30,
         muteExemptNeedsYou: true,
+        hidePreviews: false,
       },
       hostNotificationsOnHost: false,
     });

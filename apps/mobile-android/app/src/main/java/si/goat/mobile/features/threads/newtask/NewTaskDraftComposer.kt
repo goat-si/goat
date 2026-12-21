@@ -66,6 +66,8 @@ internal fun NewTaskDraftComposerBar(
     onRemoveAttachment: (String) -> Unit,
     onOpenModelPicker: () -> Unit,
     onSend: () -> Unit,
+    isFleetTarget: Boolean = false,
+    uploadEnvironmentId: String = environmentId,
 ) {
     val expanded = attachments.isNotEmpty() || text.contains('\n')
     // Drafts have no saved thread persistence toggle; keep file capability queries real while hiding Persistence mode.
@@ -87,7 +89,7 @@ internal fun NewTaskDraftComposerBar(
             leading = {
                 ComposerAttachmentMenuButton(
                     threadId = "draft:$requestId",
-                    environmentId = environmentId,
+                    environmentId = uploadEnvironmentId,
                     coreClient = coreClient,
                     existingAttachmentCount = attachments.size,
                     onAttachmentsAdded = onAttachmentsAdded,
@@ -130,12 +132,13 @@ internal fun NewTaskDraftComposerBar(
                 }
             },
             action = {
+                val deferred = isNewTaskDeliveryDeferred(isFleetTarget = isFleetTarget, connected = connected)
                 GoatComposerSendButton(
                     canSend = canSend,
                     isRunning = false,
                     onSend = onSend,
                     onStop = {},
-                    sendContentDescription = sendBlockedReason ?: if (!connected) "Queue message" else "Send message",
+                    sendContentDescription = sendBlockedReason ?: if (deferred) "Queue message" else "Send message",
                 )
             },
         )

@@ -441,3 +441,259 @@ fn directed_owner_updates_keep_delivery_priority_after_reopen_without_escalating
         }
     }
 }
+
+#[test]
+fn pre_update_snapshot_backfills_last_post_seq_and_suppresses_false_unanswered_alert() {
+    use goat2_board::diagnose_stall;
+    use goat2_board::store::snapshot;
+
+    let mut f = fixture();
+    let (worker, worker_member) = f.child("thr_worker");
+    let owner = f.owner_caller();
+    let owner_id = owner_member(&f, &f.board);
+
+    // Events seq 3..5 so the ask is seq 6 and the owner's replyTo answer is seq 7 (exact #6931).
+    f.post(&owner, "setup 3", "s3").unwrap();
+    f.post(&worker, "setup 4", "s4").unwrap();
+    f.post(&owner, "setup 5", "s5").unwrap();
+
+    let mut ask_in = f.input(BoardEventKind::Ask, "need decision", "ask-6");
+    ask_in.to = vec![owner_id.clone()];
+    ask_in.urgent = true;
+    let ask = f.post_input(&worker, ask_in).unwrap().result.event;
+    assert_eq!(ask.seq, 6);
+
+    let mut answer_in = f.input(BoardEventKind::Answer, "approved", "ans-7");
+    answer_in.reply_to = Some(ask.event_id.clone());
+    let answer = f.post_input(&owner, answer_in).unwrap().result.event;
+    assert_eq!(answer.seq, 7);
+
+    // Owner reads up to seq 7, then flush snapshot.
+    let _ = f.read_all(&owner);
+    f.store.flush().unwrap();
+
+    // Simulate pre-#6822 state.json where `lastPostSeqByMember` did not exist yet.
+    let state_path = f.dir.path().join("thr_owner/board/state.json");
+    let mut raw: serde_json::Value = snapshot::read(&state_path).unwrap();
+    raw["state"]
+        .as_object_mut()
+        .unwrap()
+        .remove("lastPostSeqByMember");
+    snapshot::write(&state_path, &raw).unwrap();
+
+    f.reopen();
+    let (_, snap) = f.store.stall_snapshot(&f.board).unwrap();
+    let owner_info = snap
+        .members
+        .iter()
+        .find(|m| m.member_id == owner_id)
+        .unwrap();
+    let worker_info = snap
+        .members
+        .iter()
+        .find(|m| m.member_id == worker_member.member_id)
+        .unwrap();
+    assert_eq!(
+        owner_info.last_post_seq,
+        Some(7),
+        "owner last_post_seq must be backfilled from retained events on load"
+    );
+    assert_eq!(
+        worker_info.last_post_seq,
+        Some(6),
+        "worker last_post_seq must be backfilled from retained events on load"
+    );
+    let diagnosis = diagnose_stall(&snap);
+    assert!(
+        !diagnosis.stalled,
+        "pre-update board with seq 6 ask + seq 7 replyTo answer must not stall: {diagnosis:?}"
+    );
+
+    // Flushing persists the backfilled `lastPostSeqByMember` to state.json for future opens.
+    f.store.flush().unwrap();
+    let persisted: serde_json::Value = snapshot::read(&state_path).unwrap();
+    assert_eq!(
+        persisted["state"]["lastPostSeqByMember"][owner_id.as_str()].as_u64(),
+        Some(7)
+    );
+    assert_eq!(
+        persisted["state"]["lastPostSeqByMember"][worker_member.member_id.as_str()].as_u64(),
+        Some(6)
+    );
+}
+
+#[test]
+fn resolved_ack_clears_class_c_unanswered_addressed_stall_alert() {
+    use goat2_board::diagnose_stall;
+    use goat2_contracts::BoardStallClass;
+
+    let mut f = fixture();
+    let (worker, worker_member) = f.child("thr_worker");
+    let owner = f.owner_caller();
+    let owner_id = owner_member(&f, &f.board);
+
+    // Worker asks owner directly; owner reads without posting a reply -> class (c) stall.
+    let mut ask_in = f.input(BoardEventKind::Ask, "can we ship?", "ack-ask-1");
+    ask_in.to = vec![owner_id.clone()];
+    ask_in.urgent = true;
+    let ask = f.post_input(&worker, ask_in).unwrap().result.event;
+    let _ = f.read_all(&owner);
+
+    let (_, snap_before) = f.store.stall_snapshot(&f.board).unwrap();
+    let d_before = diagnose_stall(&snap_before);
+    assert!(d_before.stalled);
+    assert_eq!(d_before.class, Some(BoardStallClass::UnansweredAddressed));
+    assert_eq!(d_before.target_member_id, Some(owner_id.clone()));
+
+    // A `Read` ack alone does NOT resolve the ask.
+    f.store
+        .ack(
+            &owner,
+            &BoardAckInput {
+                board_id: f.board.clone(),
+                event_id: ask.event_id.clone(),
+                state: BoardDeliveryState::Read,
+            },
+        )
+        .unwrap();
+    let (_, snap_read) = f.store.stall_snapshot(&f.board).unwrap();
+    assert!(
+        diagnose_stall(&snap_read).stalled,
+        "read ack must not clear unanswered ask"
+    );
+
+    // A `Resolved` ack from the target clears class (c) stall.
+    f.store
+        .ack(
+            &owner,
+            &BoardAckInput {
+                board_id: f.board.clone(),
+                event_id: ask.event_id.clone(),
+                state: BoardDeliveryState::Resolved,
+            },
+        )
+        .unwrap();
+    let (_, snap_resolved) = f.store.stall_snapshot(&f.board).unwrap();
+    let d_resolved = diagnose_stall(&snap_resolved);
+    assert!(
+        !d_resolved.stalled,
+        "resolved ack from target must clear class (c) stall: {d_resolved:?}"
+    );
+
+    // Person-resolved ack also clears class (c) for owner across reopen.
+    let mut ask2_in = f.input(BoardEventKind::Ask, "person ok?", "ack-ask-person");
+    ask2_in.to = vec![owner_id.clone()];
+    let ask2 = f.post_input(&worker, ask2_in).unwrap().result.event;
+    let _ = f.read_all(&owner);
+    assert_eq!(
+        diagnose_stall(&f.store.stall_snapshot(&f.board).unwrap().1).class,
+        Some(BoardStallClass::UnansweredAddressed)
+    );
+    f.store
+        .ack(
+            &AuthenticatedPrincipal::Person,
+            &BoardAckInput {
+                board_id: f.board.clone(),
+                event_id: ask2.event_id.clone(),
+                state: BoardDeliveryState::Resolved,
+            },
+        )
+        .unwrap();
+    f.reopen();
+    assert!(
+        !diagnose_stall(&f.store.stall_snapshot(&f.board).unwrap().1).stalled,
+        "person resolved ack must clear class (c) for owner across reopen"
+    );
+
+    // Worker-resolved ack clears class (c) for an owner-addressed instruction across reopen.
+    let mut instr_in = f.input(BoardEventKind::Instruction, "run checks", "ack-instr-2");
+    instr_in.to = vec![worker_member.member_id.clone()];
+    let instr = f.post_input(&owner, instr_in).unwrap().result.event;
+    let _ = f.read_all(&worker);
+    let (_, snap_w_before) = f.store.stall_snapshot(&f.board).unwrap();
+    assert_eq!(
+        diagnose_stall(&snap_w_before).class,
+        Some(BoardStallClass::UnansweredAddressed)
+    );
+    f.store
+        .ack(
+            &worker,
+            &BoardAckInput {
+                board_id: f.board.clone(),
+                event_id: instr.event_id.clone(),
+                state: BoardDeliveryState::Resolved,
+            },
+        )
+        .unwrap();
+    f.reopen();
+    let (_, snap_w_after) = f.store.stall_snapshot(&f.board).unwrap();
+    assert!(
+        !diagnose_stall(&snap_w_after).stalled,
+        "worker resolved ack must persist across reopen and clear class (c)"
+    );
+}
+
+#[test]
+fn stall_tracker_persists_cap_and_dormancy_across_store_reopen() {
+    use goat2_board::{BoardStallTracker, StallDecision, StallMonitorConfig};
+
+    let mut f = fixture();
+    let (worker, worker_member) = f.child("thr_worker");
+    let owner = f.owner_caller();
+
+    let mut instr_in = f.input(BoardEventKind::Instruction, "do task", "cap-i1");
+    instr_in.to = vec![worker_member.member_id.clone()];
+    f.post_input(&owner, instr_in).unwrap();
+    let _ = f.read_all(&worker);
+
+    let cfg = StallMonitorConfig {
+        grace_ms: 100,
+        alert_interval_ms: 200,
+        max_alerts_per_signature: 3,
+        dormant_after_ms: 60_000,
+    };
+
+    let (summary, snap) = f.store.stall_snapshot(&f.board).unwrap();
+    {
+        let mut tracker = BoardStallTracker::open(f.dir.path().to_path_buf(), cfg);
+        tracker.on_board_post(&f.board, summary.high_water, 1_000);
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_050),
+            StallDecision::Pending { alerts_sent: 0, .. }
+        ));
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_150),
+            StallDecision::EmitWake { alerts_sent: 1, .. }
+        ));
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_400),
+            StallDecision::EmitWake { alerts_sent: 2, .. }
+        ));
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_650),
+            StallDecision::EmitWake { alerts_sent: 3, .. }
+        ));
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_900),
+            StallDecision::Capped { alerts_sent: 3, .. }
+        ));
+    }
+
+    // Reopen both FileBoardStore and BoardStallTracker (full host restart).
+    f.reopen();
+    let (summary2, snap2) = f.store.stall_snapshot(&f.board).unwrap();
+    let mut tracker2 = BoardStallTracker::open(f.dir.path().to_path_buf(), cfg);
+    tracker2.on_board_post(&f.board, summary2.high_water, 5_000);
+    assert!(
+        tracker2.active_boards().is_empty(),
+        "capped board must not re-arm on reload"
+    );
+    assert_eq!(
+        tracker2.state_for_high_water(&f.board, summary2.high_water),
+        (3, true)
+    );
+    assert!(matches!(
+        tracker2.evaluate(&snap2, 5_500),
+        StallDecision::Dormant { alerts_sent: 3, .. }
+    ));
+}

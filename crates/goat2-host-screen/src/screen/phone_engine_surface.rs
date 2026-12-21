@@ -38,12 +38,15 @@ impl Goat2PhoneEngine {
     /// Never triggers unsolicited sidecar provisioning or spawning when no sidecar is active.
     pub async fn sync_device_paused(&self, device_id: &str) {
         self.screenshot_cache.evict_device(device_id);
-        // Record operator pause provenance unconditionally (no sidecar spawn) so pre-sidecar or
-        // post-SidecarTransition operator pauses immediately upgrade to `PauseSource::Operator`.
-        self.adapter.record_operator_pause(device_id);
-        if !self.adapter.has_local_device(device_id).await
-            && !self.adapter.has_active_sidecar().await
-        {
+        let has_local = self.adapter.has_local_device(device_id).await;
+        let has_sidecar = self.adapter.has_active_sidecar().await;
+        // Upgrade any existing engine/sidecar pause provenance (e.g. SidecarTransition ->
+        // Operator) or record operator pause on an active local/sidecar engine without
+        // fabricating a phantom stop latch for an idle device managed externally.
+        if has_local || has_sidecar || self.adapter.is_device_stopped(device_id) {
+            self.adapter.record_operator_pause(device_id);
+        }
+        if !has_local && !has_sidecar {
             return;
         }
         let _ = self.adapter.revoke_control(device_id).await;

@@ -203,6 +203,7 @@ public final class RustTerminalStoreBridge: @unchecked Sendable {
     ) -> TerminalSessionItem {
         TerminalSessionItem(
             sessionID: s.sessionID, environmentID: s.environmentID, threadID: s.threadID, cwd: s.cwd,
+            worktreePath: s.worktreePath,
             status: status ?? s.status, exitCode: exitCode ?? s.exitCode,
             dimensions: dimensions ?? s.dimensions, metadata: s.metadata,
             reconnectGeneration: reconnectGeneration ?? s.reconnectGeneration,

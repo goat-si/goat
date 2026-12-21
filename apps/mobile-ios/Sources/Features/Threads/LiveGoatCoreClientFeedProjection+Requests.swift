@@ -2,10 +2,13 @@ import Foundation
 
 /// Request lifecycle (`request.opened` + `request.resolved`) projection helpers for `LiveGoatCoreClientFeedProjection`.
 /// Projects settled questions (`user_input_request`) into standalone answered summary rows and settled approvals
-/// (`approval_request`) into visible outcome rows, while suppressing pending requests (shown above the composer)
-/// and non-approval/non-question request kinds (`usage_limit`, `secret`, `handoff`).
+/// (`approval_request`) into visible outcome rows, while routing dedicated interactive card kinds (`usage_limit`,
+/// `secret`, `handoff`) to their first-class Thread Detail cards (`ThreadPageProjection+ParityCards`) so they
+/// never leak into approval work-log rows.
 extension LiveGoatCoreClientFeedProjection {
-    private static let suppressedRequestKinds: Set<String> = ["usage_limit", "secret", "handoff"]
+    /// Request kinds handled by dedicated Thread Detail interactive cards (`SecretRequestCard`,
+    /// `HumanHandoffCard`, `UsageLimitRecoveryCard`) rather than approval work-log rows.
+    private static let dedicatedCardRequestKinds: Set<String> = ["usage_limit", "secret", "handoff"]
 
     struct OpenedRequestMeta {
         let requestID: String
@@ -162,7 +165,7 @@ extension LiveGoatCoreClientFeedProjection {
     ) {
         guard let reqID = (entry["requestId"] as? String)?.feedTrimmedNonEmpty else { return }
         let opened = requestLookup.openedByID[reqID]
-        if let kind = opened?.kind, suppressedRequestKinds.contains(kind) { return }
+        if let kind = opened?.kind, dedicatedCardRequestKinds.contains(kind) { return }
         let resolved = requestLookup.resolvedByID[reqID] ?? ResolvedRequestMeta(
             requestID: reqID,
             outcome: ((entry["outcome"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
@@ -232,7 +235,7 @@ extension LiveGoatCoreClientFeedProjection {
         opened: OpenedRequestMeta?,
         resolved: ResolvedRequestMeta?
     ) -> ThreadFeedActivity? {
-        if let kind = opened?.kind, suppressedRequestKinds.contains(kind) { return nil }
+        if let kind = opened?.kind, dedicatedCardRequestKinds.contains(kind) { return nil }
         let inlineAnswerObj = item?["questionAnswer"] as? [String: Any]
         let itemStatus = ((item?["status"] as? String) ?? "").lowercased()
         let isItemSettled = ["completed", "cancelled", "canceled", "declined", "expired", "stopped"].contains(itemStatus)
@@ -344,8 +347,8 @@ extension LiveGoatCoreClientFeedProjection {
         opened: OpenedRequestMeta?,
         resolved: ResolvedRequestMeta?
     ) -> ThreadFeedActivity? {
-        if let kind = opened?.kind, suppressedRequestKinds.contains(kind) { return nil }
-        if let itemKind = (item?["requestKind"] as? String)?.lowercased(), suppressedRequestKinds.contains(itemKind) {
+        if let kind = opened?.kind, dedicatedCardRequestKinds.contains(kind) { return nil }
+        if let itemKind = (item?["requestKind"] as? String)?.lowercased(), dedicatedCardRequestKinds.contains(itemKind) {
             return nil
         }
         let itemStatus = ((item?["status"] as? String) ?? "").lowercased()

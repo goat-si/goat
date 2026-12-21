@@ -49,7 +49,7 @@ public struct ThreadsTabView: View {
     /// RN: enabled and connected environments (`ThreadsTerminalsView.tsx:30-40`).
     var connectedMachineIDs: Set<String> { Set(machines.filter { $0.status.countsAsOnline }.map(\.id)) }
 
-    /// RN's Unsent drafts, under the list's machine, project and search filters (`useThreadListV2.ts:350-367`).
+    /// RN's Unsent drafts, under the list's machine, project (including PR #6936 unified repo grouping) and search filters.
     private func pendingDrafts(projectOptions: [ThreadProjectOption]) -> [NewTaskPendingDraft] {
         let projectScope = viewModel.showsTerminals
             ? nil
@@ -58,30 +58,22 @@ public struct ThreadsTabView: View {
             workspace.pendingNewTaskDrafts?.drafts ?? [],
             machineID: viewModel.selectedMachineID,
             scopedProjectKey: projectScope,
-            searchQuery: viewModel.isSearchPresented ? viewModel.searchQuery : ""
+            searchQuery: viewModel.isSearchPresented ? viewModel.searchQuery : "",
+            catalog: viewModel.projectRepositoryCatalog
         )
     }
 
-    /// Filters unsent drafts under the resolved Threads filter scope, translating `ThreadProjectOption.noProjectKey`
-    /// to scratch drafts (`newTaskNoProjectStartLocationID`) and falling back cleanly when a stale key resolves to nil.
     static func filteredPendingDrafts(
         _ drafts: [NewTaskPendingDraft],
         machineID: String?,
         scopedProjectKey: String?,
-        searchQuery: String
+        searchQuery: String,
+        catalog: ThreadProjectRepositoryCatalog = .empty
     ) -> [NewTaskPendingDraft] {
-        if scopedProjectKey == ThreadProjectOption.noProjectKey {
-            return NewTaskPendingDrafts.filtered(
-                drafts,
-                machineID: machineID,
-                projectKey: nil,
-                searchQuery: searchQuery
-            ).filter { $0.projectId == newTaskNoProjectStartLocationID }
-        }
-        return NewTaskPendingDrafts.filtered(
+        catalog.filteredPendingDrafts(
             drafts,
             machineID: machineID,
-            projectKey: scopedProjectKey,
+            scopedProjectKey: scopedProjectKey,
             searchQuery: searchQuery
         )
     }
@@ -95,38 +87,22 @@ public struct ThreadsTabView: View {
     }
 
     private func resolveRenderSnapshot(active: Bool) -> ThreadsViewModel.ActiveRenderSnapshot {
-        if active {
-            let resolvedThreads = threads
-            let resolvedMachines = machines
-            let resolvedBots = workspace.bots
-            let botSessionIDs = viewModel.knownBotSessionThreadIDs(bots: resolvedBots, threads: workspace.threads)
-            let projectOptions = viewModel.projectOptions(from: resolvedThreads)
-            let layout = viewModel.layout(
-                threads: resolvedThreads,
-                selectedThreadID: workspace.selectedThreadID,
-                knownBotSessionThreadIDs: botSessionIDs
+        guard active else {
+            return viewModel.resolveRenderSnapshot(
+                active: false,
+                workspaceThreads: nil,
+                machines: [],
+                bots: [],
+                selectedThreadID: nil
             )
-            let snap = ThreadsViewModel.ActiveRenderSnapshot(
-                threads: resolvedThreads,
-                machines: resolvedMachines,
-                bots: resolvedBots,
-                botSessionIDs: botSessionIDs,
-                projectOptions: projectOptions,
-                layout: layout
-            )
-            viewModel.lastActiveRenderSnapshot = snap
-            return snap
         }
-        if let frozen = viewModel.lastActiveRenderSnapshot {
-            return frozen
-        }
-        return ThreadsViewModel.ActiveRenderSnapshot(
-            threads: [],
-            machines: [],
-            bots: [],
-            botSessionIDs: [],
-            projectOptions: [],
-            layout: viewModel.layout(threads: [], selectedThreadID: nil, knownBotSessionThreadIDs: [])
+        let liveBots = workspace.bots
+        return viewModel.resolveRenderSnapshot(
+            active: true,
+            workspaceThreads: workspace.loadPhase == .loaded ? workspace.threads : nil,
+            machines: machines,
+            bots: liveBots,
+            selectedThreadID: workspace.selectedThreadID
         )
     }
 
@@ -474,16 +450,29 @@ public struct ThreadsTabView: View {
                     withAnimation(.snappy(duration: 0.2)) {
                         viewModel.toggleLaunchGroup(
                             parentID: group.parentID,
+                            machineID: group.machineID,
                             isExpanded: group.expanded,
                             onRoute: group.onRoute,
-                            selectedThreadID: workspace.selectedThreadID
+                            selectedThreadID: workspace.selectedThreadID,
+                            loadedCount: group.loadedCount,
+                            summaryCount: group.summary.count,
+                            client: workspace.client
                         )
                     }
                 }
             )
-        case .launchMore(let parentID, let depth, let hidden):
+        case .launchMore(let parentID, let machineID, let depth, let hidden, let loadedCount):
             ThreadLaunchMoreRowView(hidden: hidden, depth: depth) {
-                viewModel.showMoreLaunchChildren(parentID: parentID)
+                viewModel.showMoreLaunchChildren(
+                    parentID: parentID,
+                    machineID: machineID,
+                    loadedCount: loadedCount,
+                    client: workspace.client
+                )
+            }
+        case .launchStatus(let parentID, let machineID, let depth, let state):
+            ThreadLaunchGroupStatusRowView(depth: depth, state: state) {
+                viewModel.loadLaunchPage(parentID: parentID, machineID: machineID, client: workspace.client)
             }
         }
     }
@@ -498,7 +487,11 @@ public struct ThreadsTabView: View {
             canOpenArrangement: destinations.arrangeThreads != nil,
             canStartThreadOnBranch: destinations.newThreadOnBranch != nil
         )
-        let wake = row.lifecycle.snoozedUntil.map { snoozeWakeLabel(until: $0, now: Date(), calendar: .current) }
+        // OPT-19 P2: expanded launch children (`depth > 0`) derive snoozeWakeLabel inside `ThreadRowView`
+        // under their own visibility-gated minute clock so offscreen rows skip minute-tick re-renders.
+        let wake = row.depth == 0
+            ? row.lifecycle.snoozedUntil.map { snoozeWakeLabel(until: $0, now: Date(), calendar: .current) }
+            : nil
         return ThreadRowView(
             row: row,
             swipe: ThreadRowActionResolver.swipe(context),
@@ -654,13 +647,23 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onChange(of: layout.launchRevealParentIDs, initial: true) { _, ids in
                 if !ids.isEmpty { viewModel.revealLaunchGroups(ids) }
             }
+            .onChange(of: viewModel.launchGroupInitialReadKey(active: isTabActive, layout: layout), initial: true) { _, key in
+                if !key.isEmpty && key != "inactive" {
+                    viewModel.triggerPendingLaunchGroupInitialReads(visible: isTabActive, layout: layout, client: workspace.client)
+                }
+            }
             .onChange(of: workspace.selectedThreadID) { _, selectedID in
                 viewModel.noteSelectedThread(selectedID)
             }
-            .onChange(of: isTabActive ? workspace.threads : [], initial: true) { _, nextThreads in
+            .onChange(
+                of: isTabActive
+                    ? viewModel.workspaceThreadsRevision(for: workspace.loadPhase == .loaded ? workspace.threads : nil)
+                    : 0,
+                initial: true
+            ) { _, _ in
                 guard isTabActive else { return }
                 let loaded = workspace.loadPhase == .loaded
-                viewModel.noteWorkspaceThreads(loaded ? nextThreads : nil)
+                viewModel.noteWorkspaceThreads(loaded ? workspace.threads : nil)
             }
             .onChange(of: workspace.loadPhase) { _, nextPhase in
                 guard isTabActive else { return }
@@ -681,6 +684,12 @@ private struct ThreadsLiveObservers: ViewModifier {
             ) { _ in
                 viewModel.noteTerminalsChanged()
             }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatVolatileCachesShouldTrim)
+                    .receive(on: DispatchQueue.main)
+            ) { _ in
+                viewModel.trimVolatileCaches()
+            }
 
         withWorkspaceSignals
             .task(id: destinations.openTerminal != nil) {
@@ -692,10 +701,15 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onChange(of: machines.map(\.id)) { _, ids in viewModel.invalidateForMachineChange(validMachineIDs: Set(ids)) }
             .task(id: isTabActive ? viewModel.rowDataKey(threads: threads) : "inactive") {
                 guard isTabActive else { return }
+                await viewModel.waitForBackTransitionSettleIfNeeded()
+                guard !Task.isCancelled else { return }
+                await viewModel.loadProjectRepositoryCatalog(client: workspace.client)
                 await viewModel.loadLifecycle(threads: threads, client: workspace.client)
             }
             .task(id: isTabActive ? viewModel.pullRequestsDataKey(threads: threads) : "inactive") {
                 guard isTabActive else { return }
+                await viewModel.waitForBackTransitionSettleIfNeeded()
+                guard !Task.isCancelled else { return }
                 await viewModel.loadLinkedPullRequests(threads: threads, client: workspace.client)
             }
             .onChange(of: viewModel.pageWindowScope) { _, _ in viewModel.syncPageWindow() }
@@ -704,7 +718,7 @@ private struct ThreadsLiveObservers: ViewModifier {
             }
             .task(id: isTabActive ? viewModel.pageRequestKey : "inactive") {
                 guard isTabActive else { return }
-                await viewModel.loadPage(fetch: hostFetch)
+                await viewModel.loadPageIfNeeded(fetch: hostFetch)
             }
             .task(id: isTabActive ? viewModel.nextSnoozeWake(threads: threads) : nil) {
                 // RN arms a timer for the earliest snooze so the row wakes on time (`HomeScreen.tsx:525-540`).
@@ -714,15 +728,21 @@ private struct ThreadsLiveObservers: ViewModifier {
             }
             .task(id: isTabActive ? terminalsRefreshKey : "inactive") {
                 guard isTabActive else { return }
+                await viewModel.waitForBackTransitionSettleIfNeeded()
+                guard !Task.isCancelled else { return }
                 await viewModel.loadTerminals(client: workspace.client)
             }
             .task(id: isTabActive ? pendingMachineStatusKey : "inactive") {
                 guard isTabActive else { return }
+                await viewModel.waitForBackTransitionSettleIfNeeded()
+                guard !Task.isCancelled else { return }
                 await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
                 await workspace.pendingNewTaskDrafts?.loadMissingBranches()
             }
             .task(id: isTabActive ? pendingMissingBranchKey : "inactive") {
                 guard isTabActive else { return }
+                await viewModel.waitForBackTransitionSettleIfNeeded()
+                guard !Task.isCancelled else { return }
                 await workspace.pendingNewTaskDrafts?.loadMissingBranches()
             }
     }

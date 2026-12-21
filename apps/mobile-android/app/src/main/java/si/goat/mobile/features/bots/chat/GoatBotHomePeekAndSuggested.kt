@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -50,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -64,6 +66,8 @@ internal fun GoatBotHomeTabBody(
     onCustomize: (() -> Unit)?,
     onRoutineEdit: (() -> Unit)? = null,
     onPairComputer: (() -> Unit)?,
+    onManageComputers: (() -> Unit)? = null,
+    onOpenLibrary: () -> Unit = { viewModel.selectHomeTab(GoatBotHomeTab.LIBRARY) },
     canOpenThread: (environmentId: String, threadId: String) -> Boolean,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
 ) {
@@ -101,7 +105,7 @@ internal fun GoatBotHomeTabBody(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Routines",
+                    text = stringResource(R.string.bot_home_routines_heading),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                     modifier = Modifier.weight(1f).semantics { heading() },
@@ -112,7 +116,7 @@ internal fun GoatBotHomeTabBody(
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
                         Text(
-                            text = "New routine",
+                            text = stringResource(R.string.bot_home_new_routine),
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.foreground,
                         )
@@ -126,6 +130,14 @@ internal fun GoatBotHomeTabBody(
                 onRoutineEdit = onRoutineEdit,
             )
         }
+        GoatBotHomeSettingsAndComputers(
+            snapshot = state.snapshot,
+            botName = botName,
+            onOpenSettings = onCustomize,
+            onOpenLibrary = onOpenLibrary,
+            onPairComputer = onPairComputer,
+            onManageComputers = onManageComputers,
+        )
     }
 }
 
@@ -144,7 +156,7 @@ internal fun GoatBotHomeSuggestedSection(
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "Suggested",
+            text = stringResource(R.string.bot_home_suggested_heading),
             style = MaterialTheme.typography.titleMedium,
             color = colors.foreground,
             modifier = Modifier.semantics { heading() },
@@ -220,7 +232,7 @@ internal fun GoatBotHomeSuggestedSection(
                             contentAlignment = Alignment.CenterEnd,
                         ) {
                             Text(
-                                text = "Hide",
+                                text = stringResource(R.string.bot_home_hide),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -328,6 +340,15 @@ internal fun GoatBotTaskPeekOverlay(
                     }
                 }
             }
+            val activityLines = activity.mapNotNull { item ->
+                when (item) {
+                    is GoatBotPeekActivityItem.WorkFold -> item.headingLabel()
+                    is GoatBotPeekActivityItem.Message -> item.text.takeIf { it.isNotBlank() }
+                }
+            }
+            if (activityLines.isNotEmpty()) {
+                GoatBotTaskActivityDisclosure(entries = activityLines)
+            }
         }
 
         if (threads.isNotEmpty()) {
@@ -386,7 +407,7 @@ internal fun GoatBotTaskPeekOverlay(
                     .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget),
             ) {
-                Text(text = "Go to thread", style = MaterialTheme.typography.labelLarge)
+                Text(text = stringResource(R.string.bot_home_go_to_thread), style = MaterialTheme.typography.labelLarge)
             }
         }
     }

@@ -1700,6 +1700,15 @@ async fn managed_outbox_partial_chunk_ambiguous_500_never_replays_delivered_chun
                             }
                         }
                         "/v1/channels/telegram/send" => {
+                            // Ignore active-turn typing (`sendChatAction`) and inline Stop status control calls.
+                            if b["method"].as_str() != Some("sendMessage")
+                                || b["payload"].get("reply_markup").is_some()
+                            {
+                                return (
+                                    StatusCode::OK,
+                                    Json(json!({"ok":true,"messageId":"100"})),
+                                );
+                            }
                             let text = b["payload"]["text"].as_str().unwrap_or("");
                             if text.contains("CHUNK_ONE") {
                                 tc1.fetch_add(1, Ordering::SeqCst);

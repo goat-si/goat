@@ -189,6 +189,21 @@ pub fn event_byte_cost(event: &SupervisorEvent) -> u64 {
             .len()
             .saturating_add(socket_id.len())
             .saturating_add(32),
+        SupervisorEvent::HubFailoverChanged { state } => {
+            let standbys: usize = state
+                .standby_candidates
+                .iter()
+                .map(|id| id.len().saturating_add(8))
+                .sum();
+            state
+                .preferred_hub_id
+                .as_ref()
+                .map_or(0, String::len)
+                .saturating_add(state.active_hub_id.as_ref().map_or(0, String::len))
+                .saturating_add(state.failback_probe_id.as_ref().map_or(0, String::len))
+                .saturating_add(standbys)
+                .saturating_add(64)
+        }
         SupervisorEvent::SubscriptionsFrozen { .. }
         | SupervisorEvent::SubscriptionsUnfrozen
         | SupervisorEvent::FullResyncRequired { .. } => 32,
