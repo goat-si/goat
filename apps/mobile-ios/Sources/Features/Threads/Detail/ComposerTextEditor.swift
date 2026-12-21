@@ -585,13 +585,12 @@ final class ComposerKeyTextView: UITextView {
                 super.paste(sender)
                 return
             }
-            let onPaste = onPasteImages
-            Task.detached(priority: .userInitiated) {
-                let payloads = Self.encodeClipboardImagesOffMain(rawInputs)
+            Task { @MainActor [weak self] in
+                let payloads = await Task.detached(priority: .userInitiated) {
+                    Self.encodeClipboardImagesOffMain(rawInputs)
+                }.value
                 guard !payloads.isEmpty else { return }
-                await MainActor.run {
-                    onPaste?(payloads)
-                }
+                self?.onPasteImages?(payloads)
             }
             return
         }
