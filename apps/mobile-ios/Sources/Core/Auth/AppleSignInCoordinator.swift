@@ -280,6 +280,7 @@ struct AppleSignInCoordinator: Sendable {
 @MainActor
 final class SystemAppleSignInAuthorizer: NSObject, AppleSignInAuthorizing, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
     private var controller: ASAuthorizationController?
+    private var activeControllerID: ObjectIdentifier?
     private var pending: CheckedContinuation<AppleSignInCredential, any Error>?
 
     #if canImport(UIKit)
@@ -327,6 +328,9 @@ final class SystemAppleSignInAuthorizer: NSObject, AppleSignInAuthorizing, ASAut
 
     func authorize(request: AppleSignInRequest) async throws -> AppleSignInCredential {
         try Task.checkCancellation()
+        guard pending == nil, controller == nil else {
+            throw MobileLoginError.alreadyInProgress
+        }
         #if canImport(UIKit)
         guard preferredPresentationWindow() != nil else {
             throw MobileLoginError.browserPresentationUnavailable
@@ -345,6 +349,7 @@ final class SystemAppleSignInAuthorizer: NSObject, AppleSignInAuthorizing, ASAut
                 authController.delegate = self
                 authController.presentationContextProvider = self
                 controller = authController
+                activeControllerID = ObjectIdentifier(authController)
                 authController.performRequests()
             }
         } onCancel: {
@@ -353,14 +358,19 @@ final class SystemAppleSignInAuthorizer: NSObject, AppleSignInAuthorizing, ASAut
     }
 
     func cancel() {
+        let activeController = controller
         controller = nil
+        activeControllerID = nil
         let continuation = pending
         pending = nil
+        activeController?.cancel()
         continuation?.resume(throwing: CancellationError())
     }
 
-    private func finish(outcome: AppleSignInAuthorizationOutcome) {
+    private func finish(outcome: AppleSignInAuthorizationOutcome, from sourceControllerID: ObjectIdentifier) {
+        guard activeControllerID == sourceControllerID else { return }
         controller = nil
+        activeControllerID = nil
         let continuation = pending
         pending = nil
         switch outcome {
@@ -377,17 +387,18 @@ final class SystemAppleSignInAuthorizer: NSObject, AppleSignInAuthorizing, ASAut
         controller: ASAuthorizationController,
         didCompleteWithAuthorization authorization: ASAuthorization
     ) {
+        let sourceID = ObjectIdentifier(controller)
         guard let appleCredential = authorization.credential as? ASAuthorizationAppleIDCredential,
               let tokenData = appleCredential.identityToken,
               let identityToken = String(data: tokenData, encoding: .utf8),
               !identityToken.isEmpty else {
-            Task { @MainActor in self.finish(outcome: .failure(.refused)) }
+            Task { @MainActor in self.finish(outcome: .failure(.refused), from: sourceID) }
             return
         }
         let authorizationCode: String
         if let codeData = appleCredential.authorizationCode {
             guard let decoded = String(data: codeData, encoding: .utf8) else {
-                Task { @MainActor in self.finish(outcome: .failure(.refused)) }
+                Task { @MainActor in self.finish(outcome: .failure(.refused), from: sourceID) }
                 return
             }
             authorizationCode = decoded
@@ -401,15 +412,16 @@ final class SystemAppleSignInAuthorizer: NSObject, AppleSignInAuthorizing, ASAut
             userIdentifier: appleCredential.user,
             email: appleCredential.email
         )
-        Task { @MainActor in self.finish(outcome: .success(credential)) }
+        Task { @MainActor in self.finish(outcome: .success(credential), from: sourceID) }
     }
 
     nonisolated func authorizationController(
         controller: ASAuthorizationController,
         didCompleteWithError error: any Error
     ) {
+        let sourceID = ObjectIdentifier(controller)
         let outcome = AppleSignInAuthorizationOutcome.classifyError(error)
-        Task { @MainActor in self.finish(outcome: outcome) }
+        Task { @MainActor in self.finish(outcome: outcome, from: sourceID) }
     }
 }
 
