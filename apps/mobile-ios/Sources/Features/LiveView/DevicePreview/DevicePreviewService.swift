@@ -442,6 +442,21 @@ public enum DeviceHubProxyEndpoints {
         }
     }
 
+    /// Unified text-JSON device-stream WebSocket path (`/ws/device-stream`) compatible with
+    /// `PenTransportManager.sendText` / `onTextFrame` on non-speech sockets (no raw binary frames).
+    public static func unifiedDeviceStreamWebSocketPath(
+        platform: DevicePreviewPlatform,
+        deviceId: String,
+        hostId: String? = nil
+    ) -> String {
+        appendQuery(
+            path: "/ws/device-stream",
+            deviceId: deviceId,
+            hostId: hostId,
+            extra: [("platform", platform.rawValue)]
+        )
+    }
+
     public static func phoneRelayInputBody(
         hostId: String?,
         deviceId: String,

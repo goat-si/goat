@@ -32,8 +32,15 @@ public struct DevicePreviewScreenView: View {
     /// sits at `barTopInset(safeAreaTop:)` from the physical screen edge without ever entering the
     /// Dynamic Island or notch cutout.
     public nonisolated static func barSafeAreaTopPadding(safeAreaTop: CGFloat) -> CGFloat {
-        let clampedSafeTop = safeAreaTop.isFinite ? max(0, safeAreaTop) : 0
-        return max(0, barTopInset(safeAreaTop: clampedSafeTop) - clampedSafeTop)
+        barSafeAreaTopPadding(safeAreaTop: safeAreaTop, globalMinY: safeAreaTop)
+    }
+
+    /// Computes exact additional top padding when the container's own global origin `globalMinY` may
+    /// differ from `safeAreaTop` (e.g., `fullScreenCover` already inset by ancestor vs direct root).
+    public nonisolated static func barSafeAreaTopPadding(safeAreaTop: CGFloat, globalMinY: CGFloat) -> CGFloat {
+        let originY = globalMinY.isFinite ? max(0, globalMinY) : 0
+        let effectiveTop = effectiveSafeAreaTop(safeAreaTop: safeAreaTop, globalMinY: originY)
+        return max(0, barTopInset(safeAreaTop: effectiveTop) - originY)
     }
 
     /// Resolves the effective top safe-area inset from a non-ignoring `GeometryProxy` (accounting for
@@ -84,11 +91,11 @@ public struct DevicePreviewScreenView: View {
             // `.ignoresSafeArea(edges: .top)` outside it, which zeroes `proxy.safeAreaInsets.top` and pushes the
             // floating bar straight into the Dynamic Island / front camera cutout).
             GeometryReader { proxy in
-                let effectiveTop = Self.effectiveSafeAreaTop(
+                let topPadding = Self.barSafeAreaTopPadding(
                     safeAreaTop: proxy.safeAreaInsets.top,
                     globalMinY: proxy.frame(in: .global).minY
                 )
-                controlsLayer(topPadding: Self.barSafeAreaTopPadding(safeAreaTop: effectiveTop))
+                controlsLayer(topPadding: topPadding)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
@@ -221,7 +228,7 @@ public struct DevicePreviewScreenView: View {
                         .accessibilityIdentifier("device-preview-controls-backdrop")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { viewModel.hideControls() }
-                        .accessibilitySortPriority(1)
+                        .accessibilitySortPriority(0)
                         .zIndex(0)
                 }
                 HStack(spacing: 4) {
@@ -243,7 +250,7 @@ public struct DevicePreviewScreenView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, topPadding)
                 .accessibilityIdentifier("device-preview-controls-bar")
-                .accessibilitySortPriority(0)
+                .accessibilitySortPriority(1)
                 .zIndex(1)
             }
             .transition(.opacity)
