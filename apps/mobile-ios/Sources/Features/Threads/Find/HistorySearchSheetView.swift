@@ -5,6 +5,7 @@ import SwiftUI
 /// capsule scope chips ("This thread" / "Subtree" / "All chats"), status notices, and scrollable hit rows.
 public struct HistorySearchSheetView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     @Bindable public var viewModel: HistorySearchViewModel
     public let onClose: () -> Void
@@ -47,9 +48,13 @@ public struct HistorySearchSheetView: View {
         }
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
-            Text("Search history")
+            Text(FindL10n.searchHistory(locale: effectiveLocale))
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
                 .accessibilityAddTraits(.isHeader)
@@ -62,20 +67,21 @@ public struct HistorySearchSheetView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close")
+            .accessibilityLabel(FindL10n.close(locale: effectiveLocale))
         }
     }
 
     @ViewBuilder
     private var searchField: some View {
+        let placeholder = FindL10n.searchPastMessages(locale: effectiveLocale)
         Group {
             if staticRendering {
-                Text(viewModel.query.isEmpty ? "Search past messages" : viewModel.query)
+                Text(viewModel.query.isEmpty ? placeholder : viewModel.query)
                     .foregroundStyle(viewModel.query.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 TextField(
-                    "Search past messages",
+                    placeholder,
                     text: Binding(
                         get: { viewModel.query },
                         set: { viewModel.updateQuery($0) }
@@ -103,19 +109,20 @@ public struct HistorySearchSheetView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
         )
-        .accessibilityLabel("Search past messages")
+        .accessibilityLabel(placeholder)
     }
 
     private var scopeBar: some View {
-        HStack(spacing: 8) {
+        let isKo = FindL10n.isKorean(effectiveLocale)
+        return HStack(spacing: 8) {
             ForEach(HistorySearchScope.allCases) { scope in
                 let selected = viewModel.scope == scope
-                let label = scope.label(thisLabel: viewModel.thisLabel)
+                let label = scope.label(thisLabel: viewModel.thisLabel, locale: effectiveLocale)
                 Button {
                     viewModel.selectScope(scope)
                 } label: {
                     Text(label)
-                        .font(.system(size: 14, weight: selected ? .semibold : .medium))
+                        .font(.system(size: 14, weight: selected || isKo ? .semibold : .medium))
                         .foregroundStyle(selected ? palette.primaryForeground.color : palette.foreground.color)
                         .lineLimit(1)
                         .padding(.horizontal, 14)
@@ -144,7 +151,7 @@ public struct HistorySearchSheetView: View {
     @ViewBuilder
     private var statusNotices: some View {
         if viewModel.localOnly && viewModel.status == .done {
-            Text("Searched this computer only.")
+            Text(FindL10n.searchedThisComputerOnly(locale: effectiveLocale))
                 .font(.system(size: 14))
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -152,14 +159,14 @@ public struct HistorySearchSheetView: View {
         case .idle:
             EmptyView()
         case .searching:
-            Text("Searching…")
+            Text(FindL10n.searching(locale: effectiveLocale))
                 .font(.system(size: 14))
                 .foregroundStyle(palette.foregroundMuted.color)
         case .failed:
             Button {
                 viewModel.retry()
             } label: {
-                Text("Couldn't search history. Try again")
+                Text(FindL10n.searchHistoryFailed(locale: effectiveLocale))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
@@ -167,7 +174,7 @@ public struct HistorySearchSheetView: View {
             }
             .buttonStyle(.plain)
         case .done where viewModel.hits.isEmpty:
-            Text("No results")
+            Text(FindL10n.noResults(locale: effectiveLocale))
                 .font(.system(size: 14))
                 .foregroundStyle(palette.foregroundMuted.color)
         case .done:
@@ -189,7 +196,8 @@ public struct HistorySearchSheetView: View {
 
     private func hitRow(_ hit: HistorySearchHit) -> some View {
         let timestamp = HistorySearchWire.formattedTimestamp(hit.messageCreatedAt)
-        let meta = timestamp.map { "\(hit.source.displayLabel) · \($0)" } ?? hit.source.displayLabel
+        let sourceLabel = hit.source.displayLabel(locale: effectiveLocale)
+        let meta = timestamp.map { "\(sourceLabel) · \($0)" } ?? sourceLabel
         return Button {
             onOpenHit(hit, viewModel.trimmedQuery)
         } label: {

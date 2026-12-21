@@ -155,14 +155,18 @@ public enum MediaStudioBuildIssue: String, Sendable, Equatable {
     case r2vResolutionCap = "r2v_resolution_cap"
     case invalidOutputPath = "invalid_output_path"
 
-    /// Inline capsule hint copy (`MobileMediaPromptCapsule.tsx:131-137`).
+    /// Inline capsule hint copy (`MobileMediaPromptCapsule.tsx:131-137`), localized EN/KO.
     public var capsuleHint: String? {
+        capsuleHint(locale: GoatL10n.activeLocale)
+    }
+
+    public func capsuleHint(locale: Locale) -> String? {
         switch self {
         case .emptyPrompt: return nil
-        case .needsSource: return "Pick an image"
-        case .noModel: return "No enabled models"
-        case .tooManyReferences: return "Too many reference images"
-        case .sunsetModel, .r2vResolutionCap, .invalidOutputPath: return "Generation failed"
+        case .needsSource: return MediaL10n.pickAnImage(locale: locale)
+        case .noModel: return MediaL10n.noEnabledModels(locale: locale)
+        case .tooManyReferences: return MediaL10n.tooManyReferences(locale: locale)
+        case .sunsetModel, .r2vResolutionCap, .invalidOutputPath: return MediaL10n.generationFailed(locale: locale)
         }
     }
 }

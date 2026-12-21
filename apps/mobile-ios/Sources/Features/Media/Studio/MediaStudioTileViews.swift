@@ -41,6 +41,7 @@ public struct MediaStudioShimmerOverlay: View {
 /// Asymmetric 2-column loading skeleton matching RN `StudioSkeletonGrid` (`MobileMediaStudioScreen.tsx:84-105`).
 public struct MediaStudioSkeletonGrid: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
 
     public init() {}
 
@@ -59,7 +60,7 @@ public struct MediaStudioSkeletonGrid: View {
             .frame(maxWidth: .infinity)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Loading library")
+        .accessibilityLabel(MediaL10n.loadingLibrary(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
     }
 
     private func skeletonTile(height: CGFloat) -> some View {
@@ -261,6 +262,7 @@ public struct MediaStudioPlatformImage: View {
 /// Masonry library tile matching RN `MobileMediaTile` (`MobileMediaTile.tsx:19-102`).
 public struct MediaStudioTile: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let item: MediaLibraryItem
     public let urlGeneration: UInt64
     public let resolveURL: (@MainActor (String) async -> URL?)?
@@ -303,20 +305,21 @@ public struct MediaStudioTile: View {
                 .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(MediaStudioPressScaleButtonStyle(pressedScale: 0.975))
-        .accessibilityLabel(item.prompt.isEmpty ? "Media" : item.prompt)
+        .accessibilityLabel(item.prompt.isEmpty ? MediaL10n.title(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : item.prompt)
         .accessibilityIdentifier("media-tile-\(item.id)")
     }
 
     private var videoOverlay: some View {
-        ZStack {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return ZStack {
             palette.recessedTray.color.opacity(0.65)
             VStack(spacing: 4) {
                 Image(systemName: "play")
                     .font(.system(size: 28, weight: .regular))
                     .foregroundStyle(palette.icon.color)
                 if let durationMs = item.durationMs {
-                    Text("\(Int((Double(durationMs) / 1000.0).rounded()))s")
-                        .font(.system(size: 12, weight: .medium))
+                    Text(MediaL10n.seconds(Int((Double(durationMs) / 1000.0).rounded()), locale: effectiveLocale))
+                        .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                         .goatTabularDigits()
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 8)
@@ -343,7 +346,12 @@ public struct MediaStudioTile: View {
 /// In-flight or failed generation tile matching RN `PendingTile` (`MobileMediaStudioScreen.tsx:375-447`).
 public struct MediaStudioPendingTile: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let job: MediaPendingJob
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
     public let nowMs: Int64
     public let onCancel: () -> Void
     public let onRetry: () -> Void
@@ -388,7 +396,7 @@ public struct MediaStudioPendingTile: View {
 
     private func headerRow(isRunning: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            Text(isRunning ? "Generating" : "Generation failed")
+            Text(isRunning ? MediaL10n.generating(locale: effectiveLocale) : MediaL10n.generationFailed(locale: effectiveLocale))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
                 .lineLimit(1)
@@ -407,7 +415,7 @@ public struct MediaStudioPendingTile: View {
                 }
                 .buttonStyle(.plain)
                 .frame(width: 28, height: 28)
-                .accessibilityLabel("Cancel")
+                .accessibilityLabel(MediaL10n.cancel(locale: effectiveLocale))
             }
         }
     }
@@ -416,7 +424,7 @@ public struct MediaStudioPendingTile: View {
     private func footerSection(isRunning: Bool) -> some View {
         if isRunning {
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(job.elapsedSeconds(nowMs: nowMs))s")
+                Text(MediaL10n.seconds(job.elapsedSeconds(nowMs: nowMs), locale: effectiveLocale))
                     .font(.system(size: 14, weight: .semibold))
                     .goatTabularDigits()
                     .foregroundStyle(palette.foreground.color)
@@ -428,14 +436,20 @@ public struct MediaStudioPendingTile: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                Text(MediaStudioLogic.sanitizeError(job.error, fallback: "Generation failed"))
+                Text(
+                    MediaStudioLogic.sanitizeError(
+                        job.error,
+                        fallback: MediaL10n.generationFailed(locale: effectiveLocale),
+                        locale: effectiveLocale
+                    )
+                )
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(2)
 
                 HStack(spacing: 8) {
-                    pendingActionButton(title: "Retry", action: onRetry)
-                    pendingActionButton(title: "Dismiss", action: onDismiss)
+                    pendingActionButton(title: MediaL10n.retry(locale: effectiveLocale), action: onRetry)
+                    pendingActionButton(title: MediaL10n.dismiss(locale: effectiveLocale), action: onDismiss)
                 }
             }
         }
@@ -444,7 +458,7 @@ public struct MediaStudioPendingTile: View {
     private func pendingActionButton(title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                 .foregroundStyle(palette.foreground.color)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)

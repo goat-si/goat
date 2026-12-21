@@ -79,9 +79,9 @@ final class ThreadMediaLoader: ObservableObject {
         }
     }
 
-    /// RN's failed-image text (`MarkdownImage.tsx:233-237`).
-    static func unavailableLabel(retrying: Bool) -> String {
-        retrying ? "Retrying image…" : "Image unavailable · Tap to retry"
+    /// RN's failed-image text (`MarkdownImage.tsx:233-237`), localized for EN/KO.
+    static func unavailableLabel(retrying: Bool, locale: Locale = GoatL10n.activeLocale) -> String {
+        retrying ? MediaL10n.retryingImage(locale: locale) : MediaL10n.imageUnavailableTapRetry(locale: locale)
     }
 
     /// RN adds `retry=<time>-<revision>` to an http(s) URL, keeping its fragment, so the retry is not served from cache
@@ -114,11 +114,99 @@ struct ThreadMediaContext {
     var openFile: (@MainActor @Sendable (String, Int?) -> Void)?
 }
 
+/// Pure, deterministic zoom & pan-while-zoomed physics for `ThreadMediaViewer` (`S2-P1-4`).
+public struct ThreadMediaZoomState: Sendable, Equatable {
+    public static let minScale: CGFloat = 1.0
+    public static let maxScale: CGFloat = 6.0
+    public static let doubleTapScale: CGFloat = 2.5
+    public static let zoomEpsilon: CGFloat = 0.01
+
+    public private(set) var scale: CGFloat = minScale
+    public private(set) var panOffset: CGSize = .zero
+
+    public init(scale: CGFloat = minScale, panOffset: CGSize = .zero) {
+        self.scale = Self.clampedScale(scale)
+        self.panOffset = self.scale > Self.minScale + Self.zoomEpsilon ? panOffset : .zero
+    }
+
+    public var isZoomed: Bool {
+        scale > Self.minScale + Self.zoomEpsilon
+    }
+
+    public static func clampedScale(_ raw: CGFloat) -> CGFloat {
+        guard raw.isFinite else { return minScale }
+        return min(max(raw, minScale), maxScale)
+    }
+
+    public static func clampedOffset(
+        _ raw: CGSize,
+        scale: CGFloat,
+        viewportSize: CGSize
+    ) -> CGSize {
+        let clamped = clampedScale(scale)
+        guard clamped > minScale + zoomEpsilon,
+              viewportSize.width > 0, viewportSize.height > 0,
+              raw.width.isFinite, raw.height.isFinite else {
+            return .zero
+        }
+        let maxX = max(0, (viewportSize.width * (clamped - 1)) * 0.5)
+        let maxY = max(0, (viewportSize.height * (clamped - 1)) * 0.5)
+        return CGSize(
+            width: min(max(raw.width, -maxX), maxX),
+            height: min(max(raw.height, -maxY), maxY)
+        )
+    }
+
+    public mutating func applyMagnification(
+        _ magnification: CGFloat,
+        baseScale: CGFloat,
+        viewportSize: CGSize
+    ) {
+        guard magnification.isFinite, baseScale.isFinite else {
+            reset()
+            return
+        }
+        scale = Self.clampedScale(baseScale * magnification)
+        panOffset = Self.clampedOffset(panOffset, scale: scale, viewportSize: viewportSize)
+    }
+
+    public mutating func applyPan(
+        translation: CGSize,
+        baseOffset: CGSize,
+        viewportSize: CGSize
+    ) {
+        guard isZoomed else {
+            panOffset = .zero
+            return
+        }
+        let proposed = CGSize(
+            width: baseOffset.width + translation.width,
+            height: baseOffset.height + translation.height
+        )
+        panOffset = Self.clampedOffset(proposed, scale: scale, viewportSize: viewportSize)
+    }
+
+    public mutating func toggleDoubleTap() {
+        if isZoomed {
+            reset()
+        } else {
+            scale = Self.doubleTapScale
+            panOffset = .zero
+        }
+    }
+
+    public mutating func reset() {
+        scale = Self.minScale
+        panOffset = .zero
+    }
+}
+
 /// RN `MediaImagePreview` (`apps/mobile/src/components/MediaImagePreview.tsx`): full screen on black, the gallery paged,
 /// a header with the title, "n / total" when there are several, the media actions, Close and the source caption; double
-/// tap zooms and a downward swipe closes.
+/// tap zooms, dragging pans while zoomed, and a downward swipe closes at 1x.
 struct ThreadMediaViewer: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     let items: [ThreadMediaItem]
     @State var index: Int
     @ObservedObject var loader: ThreadMediaLoader
@@ -136,6 +224,7 @@ struct ThreadMediaViewer: View {
             }
             #if os(iOS)
             .tabViewStyle(.page(indexDisplayMode: .never))
+            .scrollDisabled(zoomed)
             #endif
             .offset(y: dragOffset)
             .simultaneousGesture(
@@ -149,6 +238,10 @@ struct ThreadMediaViewer: View {
                         if !zoomed, current?.scrollsItself != true, abs(value.translation.height) > 120 { dismiss() } else { withAnimation(.snappy) { dragOffset = 0 } }
                     }
             )
+            .onChange(of: index) { _, _ in
+                zoomed = false
+                dragOffset = 0
+            }
             ThreadMediaViewerHeader(
                 items: items, index: index, url: current.flatMap { loader.actionURL(for: $0) }, context: context, onClose: { dismiss() }
             )
@@ -159,6 +252,7 @@ struct ThreadMediaViewer: View {
 
     @ViewBuilder
     private func page(_ item: ThreadMediaItem) -> some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
             if item.page != .image && item.page != .video {
                 // The Files lane's viewers (#6651) on the app's surface, as RN's file preview shows them.
@@ -178,21 +272,27 @@ struct ThreadMediaViewer: View {
                 )
                 #endif
             } else if let url = loader.url(for: item) {
-                ThreadZoomableImage(url: url, title: item.title, zoomed: $zoomed, onLoaded: { loader.markLoaded(item) })
+                ThreadZoomableImage(
+                    url: url,
+                    title: item.title,
+                    isCurrentPage: item.id == index,
+                    zoomed: $zoomed,
+                    onLoaded: { loader.markLoaded(item) }
+                )
             } else if loader.hasFailed(item) {
                 if item.kind == .video {
                     VStack(spacing: 12) {
-                        Text("Video unavailable")
+                        Text(MediaL10n.videoUnavailable(locale: effectiveLocale))
                             .foregroundStyle(.white.opacity(0.8))
-                        Button("Retry") {
+                        Button(MediaL10n.retry(locale: effectiveLocale)) {
                             Task { await loader.retry(item) }
                         }
                         .foregroundStyle(.white)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                        .accessibilityLabel("Retry video")
+                        .accessibilityLabel(MediaL10n.retryVideo(locale: effectiveLocale))
                     }
                 } else {
-                    Text("Image unavailable").foregroundStyle(.white.opacity(0.7))
+                    Text(MediaL10n.imageUnavailable(locale: effectiveLocale)).foregroundStyle(.white.opacity(0.7))
                 }
             } else {
                 ProgressView().tint(.white)
@@ -207,6 +307,7 @@ struct ThreadMediaViewer: View {
 /// Close, then the source caption (RN `MediaSourceCaption`: selectable, at most 88pt tall). RN scrolls a longer caption;
 /// here it stops at five caption lines (about 88pt) with the middle elided, which keeps the file name visible.
 struct ThreadMediaViewerHeader: View {
+    @Environment(\.locale) private var locale
     let items: [ThreadMediaItem]
     let index: Int
     let url: URL?
@@ -215,11 +316,10 @@ struct ThreadMediaViewerHeader: View {
 
     private var current: ThreadMediaItem? { items.first { $0.id == index } }
 
-    private var defaultMediaTitle: String {
-        current?.kind == .video ? "Video" : "Image"
-    }
-
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let isVideo = current?.kind == .video
+        let defaultMediaTitle = MediaL10n.defaultMediaTitle(isVideo: isVideo, locale: effectiveLocale)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(current.map { $0.title.isEmpty ? defaultMediaTitle : $0.title } ?? defaultMediaTitle)
@@ -235,7 +335,14 @@ struct ThreadMediaViewerHeader: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Capsule().fill(.black.opacity(0.6)))
-                        .accessibilityLabel("\(defaultMediaTitle) \(position + 1) of \(items.count)")
+                        .accessibilityLabel(
+                            MediaL10n.imagePositionOf(
+                                position: position + 1,
+                                total: items.count,
+                                isVideo: isVideo,
+                                locale: effectiveLocale
+                            )
+                        )
                 }
                 if let current {
                     ThreadMediaActionsMenu(item: current, url: url, context: context, onOpenFile: onClose)
@@ -245,7 +352,7 @@ struct ThreadMediaViewerHeader: View {
                     Image(systemName: "xmark").font(.system(size: 20)).foregroundStyle(.white).frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(current?.kind == .video ? "Close video" : "Close image")
+                .accessibilityLabel(MediaL10n.closeMedia(isVideo: isVideo, locale: effectiveLocale))
             }
             .padding(.horizontal, 12)
             if let caption = current?.caption(workspaceRoot: context.workspaceRoot) {
@@ -269,6 +376,7 @@ struct ThreadMediaViewerHeader: View {
 /// when retry refreshes the authenticated URL (including identical `.localExport`/`pen.invalid` URLs
 /// keyed by `revision` + `localRetryCount`), and clears `ThreadMediaLoader.retrying` on load/failure.
 private struct ThreadVideoPage: View {
+    @Environment(\.locale) private var locale
     private struct LoadKey: Hashable {
         let url: URL
         let revision: Int
@@ -293,12 +401,13 @@ private struct ThreadVideoPage: View {
     }
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
             if playbackFailed {
                 VStack(spacing: 12) {
-                    Text("Video unavailable")
+                    Text(MediaL10n.videoUnavailable(locale: effectiveLocale))
                         .foregroundStyle(.white.opacity(0.8))
-                    Button(isRetrying ? "Retrying…" : "Retry") {
+                    Button(isRetrying ? MediaL10n.retrying(locale: effectiveLocale) : MediaL10n.retry(locale: effectiveLocale)) {
                         playbackFailed = false
                         loadedKey = nil
                         localRetryCount &+= 1
@@ -307,11 +416,11 @@ private struct ThreadVideoPage: View {
                     .foregroundStyle(.white)
                     .disabled(isRetrying)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .accessibilityLabel("Retry video")
+                    .accessibilityLabel(MediaL10n.retryVideo(locale: effectiveLocale))
                 }
             } else if let player {
                 VideoPlayer(player: player)
-                    .accessibilityLabel(title.isEmpty ? "Video" : title)
+                    .accessibilityLabel(title.isEmpty ? MediaL10n.defaultMediaTitle(isVideo: true, locale: effectiveLocale) : title)
             } else {
                 ProgressView().tint(.white)
             }
@@ -361,35 +470,122 @@ private struct ThreadVideoPage: View {
 }
 #endif
 
-/// One page of the viewer: fitted, pinch and double tap to zoom.
+/// One page of the viewer: fitted, pinch and double tap to zoom, and pan clamped to viewport bounds while zoomed (`S2-P1-4`).
 private struct ThreadZoomableImage: View {
+    @Environment(\.locale) private var locale
     let url: URL
     let title: String
+    let isCurrentPage: Bool
     @Binding var zoomed: Bool
     var onLoaded: () -> Void = {}
-    @State private var scale: CGFloat = 1
-    @GestureState private var pinch: CGFloat = 1
+    @State private var zoomState = ThreadMediaZoomState()
+    @State private var baseScale: CGFloat = ThreadMediaZoomState.minScale
+    @State private var basePan: CGSize = .zero
+    @State private var isPinching = false
+    @State private var isPanning = false
+    @GestureState private var isPinchActive = false
+    @GestureState private var isDragActive = false
 
     var body: some View {
-        AsyncImage(url: url) { phase in
-            if case .success(let loaded) = phase {
-                loaded.resizable().scaledToFit()
-                    .scaleEffect(min(max(scale * pinch, 1), 6))
-                    .gesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
-                        .onEnded { value in
-                            scale = min(max(scale * value.magnification, 1), 6)
-                            zoomed = scale > 1
-                        })
-                    .onTapGesture(count: 2) {
-                        withAnimation(.snappy) { scale = scale > 1 ? 1 : 2.5 }
-                        zoomed = scale > 1
-                    }
-                    .onAppear(perform: onLoaded)
-                    .accessibilityLabel(title.isEmpty ? "Image" : title)
-            } else if case .failure = phase {
-                Text("Image unavailable").foregroundStyle(.white.opacity(0.7))
-            } else {
-                ProgressView().tint(.white)
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        GeometryReader { geo in
+            let viewportSize = geo.size
+            AsyncImage(url: url) { phase in
+                if case .success(let loaded) = phase {
+                    loaded.resizable().scaledToFit()
+                        .scaleEffect(zoomState.scale)
+                        .offset(zoomState.panOffset)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            MagnifyGesture()
+                                .updating($isPinchActive) { _, active, _ in active = true }
+                                .onChanged { value in
+                                    if !isPinching {
+                                        isPinching = true
+                                        baseScale = zoomState.scale
+                                    }
+                                    zoomState.applyMagnification(
+                                        value.magnification,
+                                        baseScale: baseScale,
+                                        viewportSize: viewportSize
+                                    )
+                                    zoomed = zoomState.isZoomed
+                                }
+                                .onEnded { _ in
+                                    isPinching = false
+                                    baseScale = zoomState.scale
+                                    basePan = zoomState.panOffset
+                                    if !zoomState.isZoomed {
+                                        withAnimation(.snappy) { zoomState.reset() }
+                                    }
+                                    zoomed = zoomState.isZoomed
+                                }
+                        )
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 8)
+                                .updating($isDragActive) { _, active, _ in active = true }
+                                .onChanged { value in
+                                    guard zoomState.isZoomed else { return }
+                                    if !isPanning {
+                                        isPanning = true
+                                        basePan = zoomState.panOffset
+                                    }
+                                    zoomState.applyPan(
+                                        translation: value.translation,
+                                        baseOffset: basePan,
+                                        viewportSize: viewportSize
+                                    )
+                                }
+                                .onEnded { _ in
+                                    if isPanning {
+                                        isPanning = false
+                                        basePan = zoomState.panOffset
+                                    }
+                                }
+                        )
+                        .onTapGesture(count: 2) {
+                            withAnimation(.snappy) {
+                                zoomState.toggleDoubleTap()
+                                baseScale = zoomState.scale
+                                basePan = zoomState.panOffset
+                                zoomed = zoomState.isZoomed
+                            }
+                        }
+                        .onAppear(perform: onLoaded)
+                        .accessibilityLabel(title.isEmpty ? MediaL10n.defaultMediaTitle(isVideo: false, locale: effectiveLocale) : title)
+                } else if case .failure = phase {
+                    Text(MediaL10n.imageUnavailable(locale: effectiveLocale))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ProgressView()
+                        .tint(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .onChange(of: isCurrentPage) { _, active in
+                if !active {
+                    zoomState.reset()
+                    baseScale = ThreadMediaZoomState.minScale
+                    basePan = .zero
+                    isPinching = false
+                    isPanning = false
+                }
+            }
+            .onChange(of: isPinchActive) { _, active in
+                guard !active && isPinching else { return }
+                isPinching = false
+                baseScale = zoomState.scale
+                if !zoomState.isZoomed {
+                    withAnimation(.snappy) { zoomState.reset() }
+                }
+                zoomed = zoomState.isZoomed
+            }
+            .onChange(of: isDragActive) { _, active in
+                guard !active && isPanning else { return }
+                isPanning = false
+                basePan = zoomState.panOffset
             }
         }
     }
@@ -424,12 +620,14 @@ extension View {
 /// PDFs in Quick Look on iOS (`components/FilePreview.ios.tsx`); the web view draws Office files with the same system engine.
 private struct ThreadDocumentPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let item: ThreadMediaItem
     let url: URL?
     let failed: Bool
     let onRetry: () -> Void
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
             if item.page == .audio {
                 FileAudioPreview(url: failed ? nil : url, onRetry: onRetry)
@@ -441,11 +639,11 @@ private struct ThreadDocumentPage: View {
                 }
             } else if failed {
                 VStack(spacing: 8) {
-                    Text("Preview failed").bold()
-                    Button("Retry", action: onRetry)
+                    Text(MediaL10n.previewFailed(locale: effectiveLocale)).bold()
+                    Button(MediaL10n.retry(locale: effectiveLocale), action: onRetry)
                 }
             } else {
-                ProgressView("Preparing preview…")
+                ProgressView(MediaL10n.preparingPreview(locale: effectiveLocale))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -458,6 +656,7 @@ private struct ThreadDocumentPage: View {
 /// row and column limits (the Files screen reads the same first megabyte).
 private struct ThreadDelimitedTablePage: View {
     static let byteLimit = 1_048_576
+    @Environment(\.locale) private var locale
     let url: URL
     let delimiter: Character
     @State private var contents: String?
@@ -465,16 +664,17 @@ private struct ThreadDelimitedTablePage: View {
     @State private var attempt = 0
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
             if let contents {
                 DelimitedTableView(contents: contents, delimiter: delimiter)
             } else if failed {
                 VStack(spacing: 8) {
-                    Text("Preview failed").bold()
-                    Button("Retry") { failed = false; attempt += 1 }
+                    Text(MediaL10n.previewFailed(locale: effectiveLocale)).bold()
+                    Button(MediaL10n.retry(locale: effectiveLocale)) { failed = false; attempt += 1 }
                 }
             } else {
-                ProgressView("Preparing preview…")
+                ProgressView(MediaL10n.preparingPreview(locale: effectiveLocale))
             }
         }
         .task(id: attempt) {

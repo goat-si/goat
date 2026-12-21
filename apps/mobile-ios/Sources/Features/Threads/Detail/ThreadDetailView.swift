@@ -738,9 +738,11 @@ public struct ThreadDetailView: View {
             }
             ConversationFindBarView(
                 viewModel: find,
-                placeholder: "Find in thread",
+                placeholder: FindL10n.findInThread(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                olderHistory: ConversationFindOlderHistory(hasMore: viewModel.hasMoreHistory, isLoading: viewModel.isLoadingOlderHistory),
                 // RN stops following the end for a find jump (ThreadFeed.tsx:430-433); the feed tells it apart by this count.
                 onReveal: { match in scrolledMessageID = match.entryId; viewModel.markFindReveal() },
+                onLoadOlder: { Task { _ = await viewModel.loadOlderHistory() } },
                 onSearchHistory: searchHistoryAction,
                 onClose: { chrome.closeFind() }
             )
