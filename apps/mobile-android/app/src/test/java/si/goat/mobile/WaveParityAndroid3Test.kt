@@ -325,14 +325,12 @@ class WaveParityAndroid3Test {
         assertEquals("dreaming", sentRuns.getString("kind"))
         assertFalse(sentRuns.has("machine"))
 
-        // Remote peer must be refused for 1-hop memory RPCs
-        var refused = false
-        try {
-            h.clients.memorySearch("peer-remote-1", "Rust host")
-        } catch (ex: MemoryClientException) {
-            refused = ex.code == "not_available"
-        }
-        assertTrue("Remote peer memory_search must throw not_available", refused)
+        // Remote peer routes memory_search via Hub with `machine` (Beta .18 P0-A2)
+        val remoteSearch = h.clients.memorySearch("peer-remote-1", "Rust host")
+        assertNotNull(remoteSearch.optJSONObject("memorySearch"))
+        val remoteMemSent = h.bridge.sentRpcs.last { it.method == "memory_search" }
+        assertEquals(h.envId, remoteMemSent.environmentId)
+        assertEquals("peer-remote-1", JSONObject(remoteMemSent.paramsJson).getJSONObject("machine").getString("nodeId"))
     }
 
     @Test
@@ -358,8 +356,12 @@ class WaveParityAndroid3Test {
         assertEquals("get_status", pParams.getJSONObject("action").getString("action"))
         assertFalse(pParams.has("machine"))
 
-        // phone_policy.rs:70-74: forge_providers on remote peer without threadId is LocalUiOnly -> refused
-        assertTrue(h.clients.listForgeProviders("peer-remote-1", cwd = "/work/repo", threadId = null) is CoreValueResult.Failure)
+        // Beta .18 P0-A1: threadless forge_providers on remote peer routes via Hub with machine (omitting cwd)
+        val remoteThreadlessForge = h.clients.listForgeProviders("peer-remote-1", cwd = "/work/repo", threadId = null)
+        assertTrue(remoteThreadlessForge is CoreValueResult.Success)
+        val threadlessForgeParams = JSONObject(h.bridge.sentRpcs.last { it.method == "forge_providers" }.paramsJson)
+        assertEquals("peer-remote-1", threadlessForgeParams.getJSONObject("machine").getString("nodeId"))
+        assertFalse(threadlessForgeParams.has("cwd"))
 
         val forge = h.clients.listForgeProviders("peer-remote-1", cwd = "/work/repo", threadId = "t1")
         assertTrue(forge is CoreValueResult.Success)
@@ -369,7 +371,7 @@ class WaveParityAndroid3Test {
         assertTrue(forgeList.single().configured)
         assertEquals("owner", forgeList.single().account)
         assertEquals("github.com", forgeList.single().host)
-        val forgeSent = h.bridge.sentRpcs.first { it.method == "forge_providers" }
+        val forgeSent = h.bridge.sentRpcs.last { it.method == "forge_providers" }
         assertEquals(h.envId, forgeSent.environmentId)
         val forgeParams = JSONObject(forgeSent.paramsJson)
         assertEquals("/work/repo", forgeParams.getString("cwd"))
@@ -443,8 +445,13 @@ class WaveParityAndroid3Test {
         val cuPerms = h.clients.computerUsePermissions(h.envId)
         assertTrue(cuPerms is CoreValueResult.Success)
         val permsParams = JSONObject(h.bridge.sentRpcs.first { it.method == "computer_use_permissions" }.paramsJson)
-        assertFalse("computer_use_permissions must be 1-hop on phone", permsParams.has("machine"))
-        assertTrue(h.clients.computerUsePermissions("peer-remote-1") is CoreValueResult.Failure)
+        assertFalse("direct computer_use_permissions must omit machine", permsParams.has("machine"))
+        assertTrue(h.clients.computerUsePermissions("peer-remote-1") is CoreValueResult.Success)
+        assertEquals(
+            "peer-remote-1",
+            JSONObject(h.bridge.sentRpcs.last { it.method == "computer_use_permissions" }.paramsJson)
+                .getJSONObject("machine").getString("nodeId"),
+        )
     }
 
     // ---- PAR-10: Artifacts Live Invalidation, Create/Update/Promote & 6-Format Export ----
@@ -486,8 +493,11 @@ class WaveParityAndroid3Test {
             }
         }
 
-        // subscribe_artifacts remains strictly 1-hop on phone; artifact_* writes route via Hub with machine ref (AND-18D)
-        assertNull(h.richHost.subscribeArtifacts("peer-remote-1"))
+        // Beta .18 P0-A2: subscribe_artifacts and artifact_* writes route via Hub with machine ref
+        val remoteSubId = h.richHost.subscribeArtifacts("peer-remote-1")
+        assertNotNull(remoteSubId)
+        val remoteArtSub = h.bridge.sentSubscriptions.last { it.topic == "subscribe_artifacts" }
+        assertEquals("peer-remote-1", JSONObject(remoteArtSub.paramsJson!!).getJSONObject("machine").getString("nodeId"))
         val remoteCreated = h.richHost.createArtifact("peer-remote-1", "Page", "html", "<p>hi</p>")
         assertTrue(remoteCreated is HostCallResult.Success)
         val remoteCreateParams = JSONObject(h.bridge.sentRpcs.last { it.method == "artifact_create" }.paramsJson)
@@ -496,7 +506,7 @@ class WaveParityAndroid3Test {
         // Subscribe live artifacts directly on attached host
         val subId = h.richHost.subscribeArtifacts(h.envId)
         assertNotNull(subId)
-        val sub = h.bridge.sentSubscriptions.first { it.topic == "subscribe_artifacts" }
+        val sub = h.bridge.sentSubscriptions.last { it.topic == "subscribe_artifacts" }
         assertEquals(h.envId, sub.environmentId)
         assertNull(sub.paramsJson)
 
@@ -835,8 +845,13 @@ class WaveParityAndroid3Test {
         assertEquals("att-test-1", (testedAttempt as CoreValueResult.Success).value.attemptId)
         assertTrue(testedAttempt.value.matched)
         assertTrue(h.clients.listComputerUseApps(h.envId, "thread-1") is CoreValueResult.Success)
-        // phone_policy.rs:750: resume_computer_use must be strictly 1-hop (never pivot via hub machine)
-        assertTrue(h.clients.resumeComputerUse("peer-remote-1") is CoreValueResult.Failure)
+        // Beta .18 P0-A1: resume_computer_use routes via Hub with machine for remote peers and omits machine on direct host
+        assertTrue(h.clients.resumeComputerUse("peer-remote-1") is CoreValueResult.Success)
+        assertEquals(
+            "peer-remote-1",
+            JSONObject(h.bridge.sentRpcs.last { it.method == "resume_computer_use" }.paramsJson)
+                .getJSONObject("machine").getString("nodeId"),
+        )
         assertTrue(h.clients.resumeComputerUse(h.envId) is CoreValueResult.Success)
         assertTrue(h.clients.revokeComputerUseApp(h.envId, "thread-1", "Notes") is CoreValueResult.Success)
         val skills = h.clients.rescanGlobalSkills(h.envId)
@@ -869,11 +884,16 @@ class WaveParityAndroid3Test {
         assertEquals("Notes", cuRevoke.getString("app"))
         assertFalse(cuRevoke.has("machine"))
 
-        val cuResume = JSONObject(h.bridge.sentRpcs.first { it.method == "resume_computer_use" }.paramsJson)
-        assertFalse("resume_computer_use must not attach machine", cuResume.has("machine"))
+        val cuResume = JSONObject(h.bridge.sentRpcs.last { it.method == "resume_computer_use" }.paramsJson)
+        assertFalse("direct resume_computer_use must not attach machine", cuResume.has("machine"))
 
-        // rescan_global_skills on remote peer without threadId is LocalUiOnly -> refused
-        assertTrue(h.clients.rescanGlobalSkills("peer-remote-1", threadId = null) is CoreValueResult.Failure)
+        // Beta .18 P0-A1: threadless rescan_global_skills on remote peer routes via Hub with machine (omitting cwd)
+        assertTrue(h.clients.rescanGlobalSkills("peer-remote-1", threadId = null) is CoreValueResult.Success)
+        assertEquals(
+            "peer-remote-1",
+            JSONObject(h.bridge.sentRpcs.last { it.method == "rescan_global_skills" }.paramsJson)
+                .getJSONObject("machine").getString("nodeId"),
+        )
 
         val botNotes = JSONObject(h.bridge.sentRpcs.first { it.method == "write_bot_notes" }.paramsJson)
         assertEquals("b", botNotes.getString("botId"))
