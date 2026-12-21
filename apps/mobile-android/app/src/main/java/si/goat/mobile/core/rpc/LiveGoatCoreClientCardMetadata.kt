@@ -86,7 +86,7 @@ internal object LiveGoatCoreClientCardMetadata {
         val isRemote = remoteMachine != null && cardEnvId != transportEnvironmentId
         val remoteName = remoteMachine?.optNonNullString("name")?.ifBlank { null }
 
-        val kindRaw = obj.optNonNullString("kind").lowercase()
+        val kindRaw = obj.optNonNullString("kind").trim().lowercase()
         val isSubagent = kindRaw == "subagent"
         val hasOrganizedParentKey = obj.has("organizedParentThreadId")
         val organizedParentId = if (hasOrganizedParentKey && !obj.isNull("organizedParentThreadId")) {
@@ -108,7 +108,14 @@ internal object LiveGoatCoreClientCardMetadata {
             null
         }
         val botWorkKind = obj.optNonNullString("botWorkKind").trim().lowercase().ifEmpty { null }
-        val isBotSession = obj.optBoolean("botSession", false)
+        // Matches `crates/goat2-contracts/src/card.rs:119` (`ThreadKind::Bot => "bot"`) &
+        // `packages/client-runtime/src/goat2/shellProjection.ts:393`, with legacy `botSession`
+        // fallback only when canonical `kind` is absent.
+        val isBotSession = when {
+            kindRaw == "bot" -> true
+            kindRaw.isNotEmpty() -> false
+            else -> obj.optBoolean("botSession", false)
+        }
         val sideChatOfThreadId = obj.optNonNullString("sideChatOf").trim().ifEmpty { null }
         val isRemoteDelegatedChild = !hasOrganizedParentKey &&
             !isSubagent &&

@@ -251,6 +251,32 @@ public struct SettingsAccountPage: View {
                             }
                             .buttonStyle(.settingsRowAction)
                         }
+                        if let liveAlert = web.liveAlert {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "exclamationmark.triangle")
+                                        .foregroundStyle(palette.danger.color)
+                                    Text("New temporary web session started")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.danger.color)
+                                }
+                                Text(liveAlert.origin)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(palette.foreground.color)
+                                if let detail = liveAlert.detail, !detail.isEmpty {
+                                    Text(detail)
+                                        .font(.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                }
+                                Button("Revoke now") {
+                                    Task { await model.revokeWebSession(liveAlert.sessionID) }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.danger.color)
+                                .buttonStyle(.settingsRowAction)
+                            }
+                            .padding(.vertical, 4)
+                        }
                         if let notice = web.notice { Text(notice).font(.caption).foregroundStyle(palette.foreground.color) }
                         if let pending = web.pendingNotice { Text(pending).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
                         if web.showsRevokeAll {

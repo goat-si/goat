@@ -367,6 +367,7 @@ internal class LiveGoatCoreClientCardsStore(
             onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
         }
         if (deferToPendingPublish) schedulePublishCards() else flushCardsNow(forceIfDirtyOnly = true)
+        if (pages.any { !it.parentThreadId.isNullOrBlank() }) _threadsListMetadata.notifyChanged()
     }
 
     fun handleProjectsFrame(environmentId: String, root: JSONObject) {
@@ -607,20 +608,21 @@ internal class LiveGoatCoreClientCardsStore(
         var changed = false
         val nowMs = clockMs()
         synchronized(cardsLock) {
-            val envCards = cardsByEnv[environmentId] ?: return
-            val existing = envCards[scopedId] ?: return
-            val updated = LiveGoatCoreClientCardsPolicy.applyThreadEventToCard(
-                existing = existing,
-                runningOverride = runningOverride,
-                excerptOverride = excerptOverride,
-                eventTsMs = eventTsMs,
-                nowMs = nowMs,
-            )
-            if (updated != existing) {
-                envCards[scopedId] = updated
-                cardsDirty = true
-                catchupGuard.recordMutation(environmentId)
-                changed = true
+            for ((bucketEnv, envCards) in cardsByEnv) {
+                val existing = envCards[scopedId] ?: continue
+                val updated = LiveGoatCoreClientCardsPolicy.applyThreadEventToCard(
+                    existing = existing,
+                    runningOverride = runningOverride,
+                    excerptOverride = excerptOverride,
+                    eventTsMs = eventTsMs,
+                    nowMs = nowMs,
+                )
+                if (updated != existing) {
+                    envCards[scopedId] = updated
+                    cardsDirty = true
+                    catchupGuard.recordMutation(bucketEnv)
+                    changed = true
+                }
             }
         }
         if (changed) schedulePublishCards()
@@ -629,9 +631,8 @@ internal class LiveGoatCoreClientCardsStore(
     fun applyNotificationDismissedToCard(environmentId: String, scopedId: String, reason: String, openAsks: Int) {
         var cardsChanged = false
         synchronized(cardsLock) {
-            val envCards = cardsByEnv[environmentId]
-            val existing = envCards?.get(scopedId)
-            if (existing != null) {
+            for ((bucketEnv, envCards) in cardsByEnv) {
+                val existing = envCards[scopedId] ?: continue
                 val updated = when (reason) {
                     "thread_read" -> existing.copy(unreadCount = 0)
                     "request_resolved" -> if (openAsks == 0) existing.copy(needsAttention = false) else existing
@@ -640,7 +641,7 @@ internal class LiveGoatCoreClientCardsStore(
                 if (updated != existing) {
                     envCards[scopedId] = updated
                     cardsDirty = true
-                    catchupGuard.recordMutation(environmentId)
+                    catchupGuard.recordMutation(bucketEnv)
                     cardsChanged = true
                 }
             }

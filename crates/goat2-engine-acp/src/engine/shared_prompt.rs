@@ -682,6 +682,28 @@ impl Shared {
         Ok(())
     }
 
+    /// Apply refreshed `configOptions` returned by `session/set_config_option` or
+    /// `session/set_model`, keeping session state, model selection, and flavor observers in sync.
+    fn apply_refreshed_config_options(&self, options: &[Value]) {
+        {
+            let mut state = self.state.lock().expect("state");
+            state.config_options = options.to_vec();
+            if let Some(current_model) = crate::wire::find_model_config_option(options)
+                .and_then(|o| text_field(o, "currentValue"))
+                && let Some(models) = state.setup.models.as_mut()
+            {
+                models.current_model_id = current_model;
+            }
+        }
+        self.advertised.send_modify(|n| *n += 1);
+        if self.probe || self.suppress_instance_notifications {
+            self.flavor.config_options_updated(options);
+        } else {
+            self.flavor
+                .config_options_updated_for_instance(&self.provider_instance_key, options);
+        }
+    }
+
     /// Run one [ModelWrite].
     pub(super) fn apply_model_write(&self, write: ModelWrite) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
@@ -701,15 +723,7 @@ impl Shared {
                             format!("session/set_config_option {config_id}={value}: {e}")
                         })?;
                     if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
-                        self.state.lock().expect("state").config_options = options.clone();
-                        if self.probe || self.suppress_instance_notifications {
-                            self.flavor.config_options_updated(options);
-                        } else {
-                            self.flavor.config_options_updated_for_instance(
-                                &self.provider_instance_key,
-                                options,
-                            );
-                        }
+                        self.apply_refreshed_config_options(options);
                     }
                 }
                 ModelWrite::SetModel { model_id, meta } => {
@@ -717,11 +731,15 @@ impl Shared {
                     if let Some(meta) = meta {
                         params["_meta"] = Value::Object(meta);
                     }
-                    self.request("session/set_model", params, self.timeouts.request)
+                    let response = self
+                        .request("session/set_model", params, self.timeouts.request)
                         .await
                         .map_err(|e| format!("session/set_model {model_id}: {e}"))?;
                     if let Some(models) = self.state.lock().expect("state").setup.models.as_mut() {
                         models.current_model_id = model_id;
+                    }
+                    if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+                        self.apply_refreshed_config_options(options);
                     }
                 }
                 ModelWrite::ConfigOptions(writes) => {
@@ -748,7 +766,9 @@ impl Shared {
                         .iter()
                         .find(|o| {
                             str_field(o, "type") == Some("select")
-                                && str_field(o, "category") == Some(category.as_str())
+                                && (str_field(o, "category") == Some(category.as_str())
+                                    || (category == "thought_level"
+                                        && crate::probe::models::is_thought_level_option(o)))
                         })
                         .cloned();
                     let Some(option) = option else {
@@ -842,15 +862,7 @@ impl Shared {
         {
             Ok(response) => {
                 if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
-                    self.state.lock().expect("state").config_options = options.clone();
-                    if self.probe || self.suppress_instance_notifications {
-                        self.flavor.config_options_updated(options);
-                    } else {
-                        self.flavor.config_options_updated_for_instance(
-                            &self.provider_instance_key,
-                            options,
-                        );
-                    }
+                    self.apply_refreshed_config_options(options);
                 }
                 Ok(())
             }

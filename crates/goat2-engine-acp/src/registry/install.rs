@@ -18,7 +18,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 
 use super::archive::{self, ArchiveKind};
 use super::command_path::{self, Environment};
@@ -116,6 +116,25 @@ pub type ByteStream = BoxStream<'static, Result<Vec<u8>, String>>;
 #[async_trait]
 pub trait ArchiveDownload: Send + Sync {
     async fn open(&self, url: &str) -> Result<ByteStream, String>;
+
+    /// Open `url` resuming from `offset` bytes when `offset > 0`. Defaults to a full download
+    /// via [`Self::open`] so non-resumable transports remain compatible.
+    async fn open_from(
+        &self,
+        url: &str,
+        offset: u64,
+    ) -> Result<super::download_resume::DownloadStream, super::download_resume::DownloadOpenError>
+    {
+        let _ = offset;
+        self.open(url)
+            .await
+            .map(|stream| super::download_resume::DownloadStream {
+                resumed: false,
+                total_bytes: None,
+                stream,
+            })
+            .map_err(super::download_resume::DownloadOpenError::Fatal)
+    }
 }
 
 /// HTTPS downloads; redirects must stay on HTTPS without credentials.
@@ -161,6 +180,20 @@ impl ArchiveDownload for HttpsDownload {
             return Err("ACP Registry URLs must use HTTPS without embedded credentials.".into());
         }
         http_stream(&self.client, url).await
+    }
+
+    async fn open_from(
+        &self,
+        url: &str,
+        offset: u64,
+    ) -> Result<super::download_resume::DownloadStream, super::download_resume::DownloadOpenError>
+    {
+        if !valid_https_url(url) {
+            return Err(super::download_resume::DownloadOpenError::Fatal(
+                "ACP Registry URLs must use HTTPS without embedded credentials.".into(),
+            ));
+        }
+        super::download_resume::http_stream_from(&self.client, url, offset).await
     }
 }
 
@@ -1362,92 +1395,21 @@ impl Installer {
         self.assert_executable_in_root(&paths.install_root, &paths.executable_path, false)
     }
 
-    /// v1 `AcpRegistrySupport.ts:1313-1380`: stream to disk while hashing, within 1 GiB.
+    /// Stream archive to a partial file with HTTP `Range` resume and backoff, verify SHA-256,
+    /// and atomically activate at `archive_path`.
     async fn download(
         &self,
         agent: &Agent,
         target: &BinaryTarget,
         archive_path: &Path,
     ) -> Result<(), Fault> {
-        let (id, version) = (&agent.id, &agent.version);
-        let mut stream = match tokio::time::timeout(
-            ARCHIVE_REQUEST_TIMEOUT,
-            self.download.open(&target.archive),
+        super::download_resume::download_archive(
+            self.download.as_ref(),
+            agent,
+            target,
+            archive_path,
         )
         .await
-        {
-            Err(_) => {
-                return Err(RegistryError::new(
-                    Reason::DownloadFailed,
-                    format!("Timed out downloading ACP Registry agent {id} {version}."),
-                )
-                .into());
-            }
-            Ok(Err(_)) => {
-                return Err(RegistryError::new(
-                    Reason::DownloadFailed,
-                    format!("Could not download ACP Registry agent {id} {version}."),
-                )
-                .into());
-            }
-            Ok(Ok(stream)) => stream,
-        };
-        let save_failed = || -> Fault {
-            RegistryError::new(
-                Reason::DownloadFailed,
-                format!("Could not save ACP Registry agent {id} {version}."),
-            )
-            .into()
-        };
-        let mut hash = Sha256::new();
-        let read = async {
-            let mut file = tokio::fs::File::create(archive_path)
-                .await
-                .map_err(|_| save_failed())?;
-            let mut downloaded: u64 = 0;
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(|_| save_failed())?;
-                if downloaded + chunk.len() as u64 > MAX_ARCHIVE_BYTES {
-                    return Err(RegistryError::new(
-                        Reason::ArchiveInvalid,
-                        format!(
-                            "ACP Registry agent {id} archive exceeds {MAX_ARCHIVE_BYTES} bytes."
-                        ),
-                    )
-                    .into());
-                }
-                downloaded += chunk.len() as u64;
-                hash.update(&chunk);
-                file.write_all(&chunk).await.map_err(|_| save_failed())?;
-            }
-            file.flush().await.map_err(|_| save_failed())?;
-            // Close the fd here, before the caller renames or extracts the file: `into_std`
-            // waits for tokio's in-flight blocking write, so the drop really closes it (a raw
-            // download is the agent executable itself; see process::retry_text_busy).
-            drop(file.into_std().await);
-            Ok::<(), Fault>(())
-        };
-        match tokio::time::timeout(ARCHIVE_REQUEST_TIMEOUT, read).await {
-            Err(_) => {
-                return Err(RegistryError::new(
-                    Reason::DownloadFailed,
-                    format!("Timed out reading ACP Registry agent {id} download."),
-                )
-                .into());
-            }
-            Ok(result) => result?,
-        }
-        if let Some(expected) = &target.sha256 {
-            let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            if actual != expected.to_lowercase() {
-                return Err(RegistryError::new(
-                    Reason::ChecksumMismatch,
-                    format!("ACP Registry agent {id} download did not match its declared SHA-256."),
-                )
-                .into());
-            }
-        }
-        Ok(())
     }
 
     /// v1 `AcpRegistrySupport.ts:229-318`: directories holding managed registry commands (package
@@ -1592,6 +1554,7 @@ fn dedupe(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn uri_components_and_numeric_version_order() {

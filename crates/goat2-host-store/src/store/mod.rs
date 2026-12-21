@@ -436,6 +436,18 @@ pub trait ThreadStore: Send + Sync + 'static {
     ) -> StoreResult<Option<ThreadCard>> {
         Ok(None)
     }
+    /// Persist the owning host's confirmed repository identity (`repository_key`, `root_commit_sha`,
+    /// `checkout`) onto the card cache (`card.json` + SQLite index) as one atomic generation without
+    /// mutating the thread log or `updated_at`.
+    fn update_repository_metadata(
+        &self,
+        _id: &ThreadId,
+        _repository_key: Option<String>,
+        _root_commit_sha: Option<String>,
+        _checkout: Option<goat2_contracts::CardCheckout>,
+    ) -> StoreResult<bool> {
+        Ok(false)
+    }
     /// True when the card index loaded every thread folder cleanly; false when one or more
     /// folders could not be indexed and must not be treated as deleted.
     fn index_complete(&self) -> bool {

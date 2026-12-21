@@ -702,6 +702,7 @@ mod idle;
 mod idle_resume;
 mod launch;
 mod outliving;
+mod prompt_usage;
 mod session;
 mod session_engine;
 mod signin;
@@ -728,6 +729,8 @@ use turn::*;
 mod external_mcp_redaction_tests;
 #[cfg(test)]
 mod outliving_tests;
+#[cfg(test)]
+mod prompt_usage_tests;
 #[cfg(test)]
 mod protocol_v2_tests;
 #[cfg(test)]

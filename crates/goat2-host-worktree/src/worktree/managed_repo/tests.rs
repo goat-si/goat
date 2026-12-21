@@ -1971,3 +1971,31 @@ async fn pinned_git_bounds_drain_reaps_descendant_and_handles_multibyte_utf8() {
         "hold_until_exit must NOT be dropped before waitpid confirms killed child exited"
     );
 }
+
+#[test]
+fn strip_managed_bare_repo_suffix_strips_exact_12_hex_cache_names() {
+    assert_eq!(
+        strip_managed_bare_repo_suffix("goat--daba010135ed.git"),
+        "goat"
+    );
+    assert_eq!(strip_managed_bare_repo_suffix("goat--DABA010135ED"), "goat");
+    assert_eq!(
+        strip_managed_bare_repo_suffix("my--repo--0123456789ab.git"),
+        "my--repo"
+    );
+    assert_eq!(
+        strip_managed_bare_repo_suffix("--0123456789ab.git"),
+        "--0123456789ab.git"
+    );
+    assert_eq!(
+        strip_managed_bare_repo_suffix("goat--short.git"),
+        "goat--short.git"
+    );
+    assert_eq!(
+        crate::worktree::prepare::project_title_for_root(
+            Path::new("/Users/dev/.goat2/repos/github.com/goat-si/goat--daba010135ed.git"),
+            "repo"
+        ),
+        "goat"
+    );
+}

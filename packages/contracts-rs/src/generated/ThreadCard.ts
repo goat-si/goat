@@ -114,16 +114,25 @@ runStop?: RunStopState,
  * folder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;
  * projectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as
  * `github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it
- * from the workspace root (else the engine cwd) and serves it in memory on every published
- * card, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card
- * index; the card is republished at the same cardSeq when it is first known. A client on
- * another machine matches it against its own projects' repository identities, since a
- * relayed card's `projectId` names a project on the owning machine. Absent when the folder
- * has no git remote, is not known yet, or the card comes from an older host; null is invalid.
+ * from the workspace root (else the engine cwd), serves it on every published card, and
+ * persists the last confirmed value in `card.json`, the card index, and checkpoints so
+ * deleted worktrees keep their repository identity across restarts. A client on another
+ * machine matches it against its own projects' repository identities, since a relayed card's
+ * `projectId` names a project on the owning machine. Absent when the folder has no git
+ * remote, is not known yet, or the card comes from an older host; null is invalid.
  */
 repositoryKey?: string,
 /**
- * Checkout read by the owning host and served in memory; never stored.
+ * Root commit SHA (`git rev-list --max-parents=0 --first-parent HEAD`, lowercase 40-hex) of
+ * the thread's non-shallow git repository, used as a guarded 2nd-tier grouping key when no
+ * remote identity is configured. Persisted alongside `repository_key` so deleted worktrees
+ * retain identity across restarts. Absent for shallow/unborn/non-git folders or older hosts;
+ * null and non-40-hex values are invalid.
+ */
+rootCommitSha?: string,
+/**
+ * Checkout read by the owning host and persisted with the card so deleted worktrees retain
+ * their last-known checkout placement across restarts.
  * An empty object means the folder exists outside a git work tree.
  */
 checkout?: CardCheckout,

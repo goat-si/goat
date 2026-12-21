@@ -35,10 +35,51 @@ internal object LiveThreadCardParser {
             remoteMachine?.optNonNullString("name").orEmpty().trim().ifEmpty { defaultEnvName }
         }
         val title = obj.optNonNullString("title").trim().ifEmpty { "Untitled thread" }
+        val workspaceObj = obj.optJSONObject("workspace")
+        val workspaceMode = workspaceObj?.optNonNullString("mode")?.trim()?.lowercase().orEmpty()
+        val workspacePreparation = workspaceObj?.optNonNullString("preparation")?.trim()?.lowercase().orEmpty()
+        val workspaceRootField = workspaceObj?.optNonNullString("root")?.trim()?.ifEmpty { null }
+        val worktreePathField = workspaceObj?.optNonNullString("worktreePath")?.trim()?.ifEmpty { null }
+        val checkoutMainRoot = obj.optJSONObject("checkout")?.optNonNullString("mainRoot")?.trim()?.ifEmpty { null }
+        val engineCwd = obj.optJSONObject("engine")?.optNonNullString("cwd")?.trim()?.ifEmpty { null }
+        val topEffectiveCwd = obj.optNonNullString("effectiveCwd").trim().ifEmpty { null }
+        val legacyCwd = obj.optNonNullString("cwd").trim().ifEmpty { null }
+        val legacyWorkspaceRoot = obj.optNonNullString("workspaceRoot").trim().ifEmpty { null }
+        val legacyWorktreePath = obj.optNonNullString("worktreePath").trim().ifEmpty { null }
+
+        // Matches `ThreadCard::resolved_cwd` in `crates/goat2-contracts/src/card.rs:1221-1255`:
+        // a preparing, failed, or pathless worktree never falls back to `workspace.root` or `engine.cwd`.
+        val isWorktreeMode = workspaceMode == "worktree"
+        val isWorktreeUnready = isWorktreeMode &&
+            (workspacePreparation == "preparing" || workspacePreparation == "failed")
+        val resolvedThreadCwd = when {
+            isWorktreeUnready -> null
+            isWorktreeMode -> worktreePathField ?: legacyWorktreePath ?: topEffectiveCwd
+            else -> worktreePathField
+                ?: topEffectiveCwd
+                ?: workspaceRootField
+                ?: engineCwd
+                ?: legacyWorktreePath
+                ?: legacyCwd
+        }
+        val resolvedWorkspaceRoot = workspaceRootField
+            ?: checkoutMainRoot
+            ?: legacyWorkspaceRoot
+            ?: resolvedThreadCwd
+            ?: engineCwd
+            ?: legacyCwd
+        val canOpenTerminal = resolveCanOpenTerminal(
+            obj = obj,
+            isWorktreeMode = isWorktreeMode,
+            isWorktreeUnready = isWorktreeUnready,
+            resolvedThreadCwd = resolvedThreadCwd,
+            resolvedWorkspaceRoot = resolvedWorkspaceRoot,
+        )
+
         val rawProjectId = obj.optNonNullString("projectId").trim().takeIf { it.isNotEmpty() }
         val resolvedProject = rawProjectId?.let { projectNames[it] }
             ?: obj.optNonNullString("projectName").trim().takeIf { it.isNotEmpty() && !LiveGoatCoreClientProjections.looksLikeUuid(it) }
-            ?: LiveGoatCoreClientProjections.lastPathSegment(obj.optNonNullString("effectiveCwd").ifBlank { obj.optNonNullString("cwd") })
+            ?: LiveGoatCoreClientProjections.lastPathSegment(resolvedWorkspaceRoot ?: resolvedThreadCwd.orEmpty())
             ?: rawProjectId?.takeIf { !LiveGoatCoreClientProjections.looksLikeUuid(it) }
             ?: ""
         val rawStatus = obj.optNonNullString("status").ifBlank { "idle" }.lowercase()
@@ -103,9 +144,9 @@ internal object LiveThreadCardParser {
             id = HostScopedThreadId.format(envId, rawId),
             title = title,
             projectName = resolvedProject,
-            threadCwd = obj.optNonNullString("effectiveCwd").ifBlank { obj.optNonNullString("cwd") }.ifBlank { null },
-            workspaceRoot = obj.optNonNullString("workspaceRoot").ifBlank { null },
-            canOpenTerminal = obj.optBoolean("canOpenTerminal", false),
+            threadCwd = resolvedThreadCwd,
+            workspaceRoot = resolvedWorkspaceRoot,
+            canOpenTerminal = canOpenTerminal,
             environmentName = envName,
             updatedRelativeLabel = LiveGoatCoreClientProjections.formatRelativeTime(updatedMs, nowMs),
             unreadCount = unreadCount,
@@ -173,6 +214,52 @@ internal object LiveThreadCardParser {
         return null to null
     }
 
+    private fun resolveCanOpenTerminal(
+        obj: JSONObject,
+        isWorktreeMode: Boolean,
+        isWorktreeUnready: Boolean,
+        resolvedThreadCwd: String?,
+        resolvedWorkspaceRoot: String?,
+    ): Boolean {
+        if (obj.has("canOpenTerminal") && !obj.isNull("canOpenTerminal")) {
+            return obj.optBoolean("canOpenTerminal", false)
+        }
+        if (obj.has("capabilities") && !obj.isNull("capabilities")) {
+            val capsObj = obj.optJSONObject("capabilities")
+            if (capsObj != null) {
+                if (capsObj.has("canOpenTerminal") && !capsObj.isNull("canOpenTerminal")) {
+                    return capsObj.optBoolean("canOpenTerminal", false)
+                }
+                if (capsObj.has("terminal") && !capsObj.isNull("terminal")) {
+                    return capsObj.optBoolean("terminal", false)
+                }
+                if (capsObj.has("terminals") && !capsObj.isNull("terminals")) {
+                    return capsObj.optBoolean("terminals", false)
+                }
+            }
+            val capsArr = obj.optJSONArray("capabilities")
+            if (capsArr != null) {
+                for (i in 0 until capsArr.length()) {
+                    val cap = capsArr.optString(i, "").trim().lowercase()
+                    if (cap in TERMINAL_CAPABILITY_NAMES) return true
+                }
+                return false
+            }
+        }
+        if (isWorktreeUnready) return false
+        if (isWorktreeMode) return resolvedThreadCwd != null
+        return resolvedThreadCwd != null || resolvedWorkspaceRoot != null
+    }
+
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
+
+    private val TERMINAL_CAPABILITY_NAMES: Set<String> = setOf(
+        "terminal",
+        "terminals",
+        "terminal_list",
+        "terminal_open",
+        "canopenterminal",
+        "can_open_terminal",
+    )
 }

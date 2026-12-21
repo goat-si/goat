@@ -167,6 +167,9 @@ impl From<SupervisorEvent> for FfiSupervisorEvent {
                 reason: reason.into(),
             },
             SupervisorEvent::SubscriptionsUnfrozen => Self::SubscriptionsUnfrozen,
+            SupervisorEvent::HubFailoverChanged { state } => Self::HubFailoverChanged {
+                state: state.into(),
+            },
             SupervisorEvent::FullResyncRequired {
                 dropped_count,
                 latest_revision,

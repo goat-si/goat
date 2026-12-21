@@ -126,10 +126,11 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
     val rawQueue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
-    // S3-02: Exclude stale items from offline, connecting, and auth-expired hosts.
+    // S3-02 + #6417: Exclude stale items from offline/connecting/auth-expired hosts and deduplicate fleet fan-in.
     val queue = remember(rawQueue, workspace.hosts) {
+        val liveItems = inboxLiveQueueItems(rawQueue.items, workspace.hosts)
         rawQueue.copy(
-            items = inboxLiveQueueItems(rawQueue.items, workspace.hosts),
+            items = InboxFleetFanInDedup.deduplicateQueueItems(liveItems),
             checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
         )
     }

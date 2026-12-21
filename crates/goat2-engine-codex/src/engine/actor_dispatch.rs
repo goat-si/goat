@@ -98,6 +98,9 @@ impl Actor {
             self.allowance_epoch += 1;
         }
         self.runtime_mode = settings.runtime_mode.clone();
+        self.configured_settings = Some(ActiveTurnSettings::from_selection(
+            &settings.model_selection,
+        ));
         self.next_attempt += 1;
         if inputs.len() != 1
             && inputs.iter().any(|input| {
@@ -430,6 +433,18 @@ impl Actor {
                         .into(),
                 });
             }
+            // `turn/steer` carries no model, effort, or service_tier fields, so do not adopt a
+            // running turn when the new start changes those settings relative to the previous turn.
+            Some(_)
+                if self.last_turn_settings.as_ref().is_some_and(|prev| {
+                    *prev != ActiveTurnSettings::from_selection(&dispatch.settings.model_selection)
+                }) =>
+            {
+                self.finish_dispatch(TurnStartResult::RefusedUnowned {
+                    reason: "Wait for the running turn to finish before changing model, effort, or service tier."
+                        .into(),
+                });
+            }
             // v1 CodexTurnStartGuard.ts:139-213: an ordinary start onto a turn GOAT never owned is
             // sent into it as a steer, and the run adopts that turn.
             Some(turn) => {
@@ -733,6 +748,18 @@ impl Actor {
         });
     }
 
+    fn steer_settings_mismatch(&self) -> Option<String> {
+        let active = self.owned.as_ref()?.active_settings.as_ref()?;
+        let configured = self.configured_settings.as_ref()?;
+        (active != configured).then(|| {
+            format!(
+                "Active turn settings ({}) differ from requested settings ({}); turn/steer cannot change model, effort, or service tier, so this message must wait for the next turn.",
+                active.summary(),
+                configured.summary(),
+            )
+        })
+    }
+
     pub(super) fn steer(
         &mut self,
         turn_id: String,
@@ -761,7 +788,12 @@ impl Actor {
                 return;
             }
             // The run's turn id reaches its current Codex turn (a goal continuation included).
-            Some(owned) if owned.turn_id == turn_id || owned.host_turn == turn_id => {}
+            Some(owned) if owned.turn_id == turn_id || owned.host_turn == turn_id => {
+                if let Some(reason) = self.steer_settings_mismatch() {
+                    let _ = reply.send(SteerResult::Declined { reason });
+                    return;
+                }
+            }
             Some(_) => {
                 let _ = reply.send(SteerResult::RefusedUnowned {
                     reason: format!("turn {turn_id} is not the turn GOAT is running"),
@@ -827,6 +859,14 @@ impl Actor {
     }
 
     fn send_steer_with_warm(&mut self, id: u64, warm: Option<(u64, String)>) {
+        if let Some(reason) = self.steer_settings_mismatch() {
+            if let Some(mut steer) = self.steers.remove(&id)
+                && let Some(reply) = steer.reply.take()
+            {
+                let _ = reply.send(SteerResult::Declined { reason });
+            }
+            return;
+        }
         let Some(steer) = self.steers.get_mut(&id) else {
             if let Some((ticket, model)) = warm {
                 self.warm_audio(ticket, model);

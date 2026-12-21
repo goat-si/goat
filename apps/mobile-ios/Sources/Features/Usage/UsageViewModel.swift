@@ -25,7 +25,9 @@ public final class UsageViewModel {
     private var choice: UsageTab?
     private var scopeIsFleet = false
     private var reloadGeneration = 0
+    private var peerReloadGeneration = 0
     @ObservationIgnored private var rangeReloadTask: Task<Void, Never>?
+    @ObservationIgnored private var peerReloadTask: Task<Void, Never>?
     @ObservationIgnored private var activeRangeReloadToken: UInt64?
     @ObservationIgnored private var nextRangeReloadToken: UInt64 = 0
     /// The time the current window was chosen. A range change or refresh reads the clock again, like RN's
@@ -210,13 +212,90 @@ public final class UsageViewModel {
     }
 
     public func selectPeer(_ peer: UsagePeer) {
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
+        // P1-7: When tapping a "By machine" row that belongs to a directly paired environment
+        // (passed with `viaEnvironmentID: ""`), switch to that environment instead of querying it as a peer.
+        if peer.viaEnvironmentID.isEmpty,
+           snapshot.environments.contains(where: { $0.id == peer.id }),
+           !snapshot.peers.contains(where: { $0.id == peer.id }) {
+            selectedPeer = nil
+            scopeIsFleet = false
+            selectedEnvironmentIDs = [peer.id]
+            return
+        }
+        // P1-7: Resolve missing `viaEnvironmentID` from known `snapshot.peers` before dispatching.
+        let resolvedPeer: UsagePeer = {
+            if !peer.viaEnvironmentID.isEmpty { return peer }
+            if let known = snapshot.peers.first(where: { $0.id == peer.id }) {
+                return known
+            }
+            return peer
+        }()
         selectedEnvironmentIDs = nil
         scopeIsFleet = false
-        selectedPeer = peer
+        selectedPeer = resolvedPeer
+        loadSelectedPeerIfNeeded(forceRefresh: false)
+    }
+
+    private func loadSelectedPeerIfNeeded(forceRefresh: Bool) {
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
+        guard let service, let peer = selectedPeer, peer.online, !peer.viaEnvironmentID.isEmpty else { return }
+        let existing = snapshot.peerLedgers[peer.id]
+        let needsDetail = forceRefresh
+            || existing == nil
+            || (existing?.daily.isEmpty == true && existing?.providers.isEmpty == true)
+        guard needsDetail else { return }
+        peerReloadGeneration += 1
+        let expectedPeerGen = peerReloadGeneration
+        let expectedReloadGen = reloadGeneration
+        let expectedWindow = window
+        peerReloadTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let outcome = await service.loadPeerUsage(peer: peer, window: expectedWindow, forceRefresh: forceRefresh)
+            guard !Task.isCancelled,
+                  self.selectedPeer?.id == peer.id,
+                  self.peerReloadGeneration == expectedPeerGen,
+                  self.reloadGeneration == expectedReloadGen,
+                  self.window == expectedWindow else {
+                return
+            }
+            var next = self.snapshot
+            switch outcome {
+            case .ready(let record):
+                next.peerLedgers[peer.id] = record
+                if let idx = next.fleetLedgerMachines.firstIndex(where: { $0.id == peer.id }) {
+                    next.fleetLedgerMachines[idx].status = .reporting
+                    next.fleetLedgerMachines[idx].totals = record.totals
+                }
+            case .unsupported:
+                next.peerLedgers.removeValue(forKey: peer.id)
+                if let idx = next.fleetLedgerMachines.firstIndex(where: { $0.id == peer.id }) {
+                    next.fleetLedgerMachines[idx].status = .unsupported
+                    next.fleetLedgerMachines[idx].totals = nil
+                } else {
+                    next.fleetLedgerMachines.append(UsageMachineLedgerRow(id: peer.id, name: peer.name, status: .unsupported))
+                }
+            case .unreachable:
+                next.peerLedgers.removeValue(forKey: peer.id)
+                if let idx = next.fleetLedgerMachines.firstIndex(where: { $0.id == peer.id }) {
+                    next.fleetLedgerMachines[idx].status = .offline
+                    next.fleetLedgerMachines[idx].totals = nil
+                } else {
+                    next.fleetLedgerMachines.append(UsageMachineLedgerRow(id: peer.id, name: peer.name, status: .offline))
+                }
+            case .failed:
+                if next.peerLedgers[peer.id] == nil {
+                    next.fleetLedgerStatus = .failed
+                }
+            }
+            self.snapshot = next
+        }
     }
 
     /// Selecting a range loads that window, like RN's windowSelection feeding useUsage. Cancels any superseded
-    /// range load task before starting the next. The returned task lets a caller await the load; views ignore it.
+    /// range or peer load task before starting the next. The returned task lets a caller await the load; views ignore it.
     @discardableResult
     public func selectRange(_ range: UsageRange) -> Task<Void, Never>? {
         self.range = range
@@ -224,6 +303,8 @@ public final class UsageViewModel {
         now = clock()
         rangeReloadTask?.cancel()
         rangeReloadTask = nil
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
         activeRangeReloadToken = nil
         guard let service else { return nil }
         nextRangeReloadToken &+= 1
@@ -243,10 +324,12 @@ public final class UsageViewModel {
         return task
     }
 
-    /// Cancels any in-flight range reload task (e.g. when the Usage screen disappears).
+    /// Cancels any in-flight range or peer reload task (e.g. when the Usage screen disappears).
     public func cancelPendingLoad() {
         rangeReloadTask?.cancel()
         rangeReloadTask = nil
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
         activeRangeReloadToken = nil
     }
 
@@ -280,6 +363,8 @@ public final class UsageViewModel {
 
     public func toggleEnvironment(_ id: String) {
         let scoped = scopeIsFleet || selectedPeer != nil
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
         selectedPeer = nil
         scopeIsFleet = false
         if !snapshot.peers.isEmpty && (selectedEnvironmentIDs == nil || scoped || selectedEnvironmentIDs == [id]) {
@@ -294,12 +379,16 @@ public final class UsageViewModel {
     }
 
     public func selectAllEnvironments() {
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
         selectedPeer = nil
         scopeIsFleet = false
         selectedEnvironmentIDs = nil
     }
 
     public func selectAllMachines() {
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
         selectedPeer = nil
         scopeIsFleet = true
         selectedEnvironmentIDs = nil
@@ -320,6 +409,8 @@ public final class UsageViewModel {
         guard let service else { return }
         rangeReloadTask?.cancel()
         rangeReloadTask = nil
+        peerReloadTask?.cancel()
+        peerReloadTask = nil
         activeRangeReloadToken = nil
         now = clock()
         await reload(service, refreshing: true)
@@ -357,6 +448,10 @@ public final class UsageViewModel {
             }
             snapshot = result
             loadError = nil
+            // P0-6: Re-fetch selected peer's full scoped ledger for the new window/refresh.
+            if selectedPeer != nil {
+                loadSelectedPeerIfNeeded(forceRefresh: refreshing)
+            }
         } catch is CancellationError {
             if generation == reloadGeneration {
                 isLoading = false

@@ -100,20 +100,50 @@ public final class SettingsAboutViewModel {
     }
 
     public var sections: [SettingsDeviceSection] {
+        sections(locale: nil)
+    }
+
+    public func sections(locale: Locale? = nil) -> [SettingsDeviceSection] {
+        let effectiveLocale = locale ?? GoatL10n.activeLocale
         var rows = [
-            SettingsDeviceRow(id: "storage", symbol: "internaldrive", title: "Storage on this device", kind: .button),
-            SettingsDeviceRow(id: "diagnostics", symbol: "stethoscope", title: "Diagnostics", kind: .button),
-            SettingsDeviceRow(id: "licenses", symbol: "doc.on.doc", title: "Open source licenses", kind: .button),
-            SettingsDeviceRow(id: "legal", symbol: "doc.text", title: "Legal", kind: .button),
-            SettingsDeviceRow(id: "version", symbol: "info.circle", title: "Version", trailing: build.versionValue, kind: .value),
+            SettingsDeviceRow(
+                id: "storage", symbol: "internaldrive",
+                title: SettingsRouteName.settingsClientStorage.localizedTitle(locale: effectiveLocale),
+                kind: .button
+            ),
+            SettingsDeviceRow(
+                id: "diagnostics", symbol: "stethoscope",
+                title: SettingsRouteName.settingsDiagnostics.localizedTitle(locale: effectiveLocale),
+                kind: .button
+            ),
+            SettingsDeviceRow(
+                id: "licenses", symbol: "doc.on.doc",
+                title: SettingsRouteName.settingsOpenSourceLicenses.localizedTitle(locale: effectiveLocale),
+                kind: .button
+            ),
+            SettingsDeviceRow(
+                id: "legal", symbol: "doc.text",
+                title: SettingsRouteName.settingsLegal.localizedTitle(locale: effectiveLocale),
+                kind: .button
+            ),
+            SettingsDeviceRow(
+                id: "version", symbol: "info.circle",
+                title: GoatL10n.string(.diagnosticsVersion, locale: effectiveLocale),
+                trailing: build.versionValue, kind: .value
+            ),
         ]
         if build.showsBetaBuilds {
             rows.append(SettingsDeviceRow(
-                id: "beta", symbol: "arrow.up.right", title: "Check beta builds",
+                id: "beta", symbol: "arrow.up.right",
+                title: SettingsL10n.pair(en: "Check beta builds", ko: "베타 빌드 확인", locale: effectiveLocale),
                 trailing: SettingsAboutBuildInfo.betaLabel, kind: .button
             ))
         }
-        return [SettingsDeviceSection(id: "app", title: "App", rows: rows)]
+        return [SettingsDeviceSection(
+            id: "app",
+            title: SettingsL10n.pair(en: "App", ko: "앱", locale: effectiveLocale),
+            rows: rows
+        )]
     }
 
     public func perform(_ id: String) async {
@@ -133,7 +163,10 @@ public final class SettingsAboutViewModel {
     private func openBeta() async {
         let url = SettingsAboutBuildInfo.betaURL
         if await onOpenURL(url) == false {
-            alert = SettingsDeviceAlert(title: "Could not open beta builds", message: url.absoluteString)
+            alert = SettingsDeviceAlert(
+                title: SettingsL10n.pair(en: "Could not open beta builds", ko: "베타 빌드를 열 수 없습니다"),
+                message: url.absoluteString
+            )
         }
     }
 }

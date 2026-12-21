@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.features.inbox.InboxHandoffAction
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.attach.QuestionAttachments
 import si.goat.mobile.features.adaptive.goatChatColumn
@@ -37,10 +38,14 @@ internal fun pendingRequestSlotMaxHeightDp(screenHeightDp: Int, bothPresent: Boo
 internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: ThreadFeedController, environmentId: String, hostCalls: ComposerAttachHostCalls, onStop: () -> Unit) {
     val approval = feed.approval
     val question = feed.question
-    if (approval == null && question == null) return
+    val secret = feed.secretRequest
+    val handoff = feed.handoffRequest
+    val usageLimit = feed.usageLimitRecovery
+    if (approval == null && question == null && secret == null && handoff == null && usageLimit == null) return
     val colors = GoatTheme.colors
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val bothPresent = approval != null && question != null
+    val presentCount = listOfNotNull(approval, question, secret, handoff, usageLimit).size
+    val bothPresent = presentCount > 1
     val maxSlotHeight = pendingRequestSlotMaxHeightDp(screenHeightDp, bothPresent).dp
     val maxQuestionHeight = maxSlotHeight
     Column(
@@ -117,6 +122,63 @@ internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: Threa
                     },
                 )
             }
+        }
+        if (secret != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ThreadPendingRequestPager(
+                    index = feed.secretIndex,
+                    count = feed.secretCount,
+                    label = "Pending secrets",
+                    onPrev = { controller.selectSecret(-1) },
+                    onNext = { controller.selectSecret(1) },
+                )
+                ThreadSecretRequestCard(
+                    request = secret,
+                    canOperateThread = feed.canOperateThread,
+                    responding = feed.respondingRequestId == secret.requestId,
+                    onSubmit = { reply -> controller.submitSecret(secret.requestId, reply) },
+                    onDecline = { controller.declineSecret(secret.requestId) },
+                    onMarkOpened = { controller.markSecretOpened(secret.requestId) },
+                )
+            }
+        }
+        if (handoff != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ThreadPendingRequestPager(
+                    index = feed.handoffIndex,
+                    count = feed.handoffCount,
+                    label = "Pending handoffs",
+                    onPrev = { controller.selectHandoff(-1) },
+                    onNext = { controller.selectHandoff(1) },
+                )
+                ThreadHumanHandoffCard(
+                    request = handoff,
+                    canOperateThread = feed.canOperateThread,
+                    isOffline = feed.isOffline,
+                    responding = feed.respondingRequestId == handoff.requestId,
+                    onReview = { controller.reviewHandoff(handoff.requestId) },
+                    onComplete = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.COMPLETED) },
+                    onDecline = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.DECLINED) },
+                    onCancel = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.CANCELLED) },
+                    onAllowAlways = if (handoff.isAppRequest) {
+                        { controller.respondHandoff(handoff.requestId, InboxHandoffAction.ALLOW_ALWAYS) }
+                    } else null,
+                )
+            }
+        }
+        if (usageLimit != null) {
+            ThreadUsageLimitRecoveryCard(
+                recovery = usageLimit,
+                canOperateThread = feed.canOperateThread,
+                responding = feed.respondingRequestId == usageLimit.requestId ||
+                    feed.respondingRequestId == "usage-retry:${usageLimit.runId}" ||
+                    feed.respondingRequestId == "usage-auto-resume:${usageLimit.runId ?: usageLimit.requestId}" ||
+                    feed.respondingRequestId == "usage-snooze:${usageLimit.runId ?: usageLimit.requestId}",
+                onRetry = { usageLimit.runId?.let(controller::retryUsageLimit) },
+                onDismiss = { controller.dismissUsageLimit(usageLimit.requestId, usageLimit.runId) },
+                onToggleAutoResume = if (usageLimit.canSchedule) controller::toggleUsageLimitAutoResume else null,
+                onToggleSnooze = if (usageLimit.canSchedule) controller::toggleUsageLimitSnooze else null,
+            )
         }
         feed.errorMessage?.let { Text(it, style = PendingNoteStyle, color = colors.danger) }
     }

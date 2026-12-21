@@ -2,6 +2,44 @@
 
 use super::*;
 
+type RepoIdentityTuple = (Option<String>, Option<String>, Option<CardCheckout>);
+
+fn has_repository_identity(card: &ThreadCard) -> bool {
+    card.repository_key.is_some() || card.root_commit_sha.is_some() || card.checkout.is_some()
+}
+
+fn take_repository_identity(card: &ThreadCard) -> RepoIdentityTuple {
+    (
+        card.repository_key.clone(),
+        card.root_commit_sha.clone(),
+        card.checkout.clone(),
+    )
+}
+
+fn set_repository_identity(card: &mut ThreadCard, identity: RepoIdentityTuple) {
+    card.repository_key = identity.0;
+    card.root_commit_sha = identity.1;
+    card.checkout = identity.2;
+}
+
+/// Preserves persisted repository identity (`repository_key`, `root_commit_sha`, `checkout`) as one
+/// atomic generation when a newer or equal-seq cached card holds non-log repository metadata that
+/// an older replay or checkpoint must not overwrite, never mixing fields across generations.
+fn reconcile_repository_identity(
+    target: &mut ThreadCard,
+    target_identity_seq: u64,
+    cached: RepoIdentityTuple,
+    cached_seq: u64,
+) {
+    let cached_present = cached.0.is_some() || cached.1.is_some() || cached.2.is_some();
+    if !cached_present {
+        return;
+    }
+    if !has_repository_identity(target) || cached_seq >= target_identity_seq {
+        set_repository_identity(target, cached);
+    }
+}
+
 impl Store {
     /// Seq of the first line of `goat.jsonl` (1 until the log is compacted), the end of its header,
     /// and the start offset of the line with seq `find`, if asked for and present.
@@ -161,6 +199,7 @@ impl Store {
         let len = checked.tail.len;
         let (header, header_end) = log::read_header(file, len).map_err(|e| tail_error(id, e))?;
         let mut state: Option<(ThreadCard, Fold)> = None;
+        let mut identity_checkpoint_seq: u64 = 0;
         let mut health = Health::Ready;
         // A compacted log starts with the checkpoint it was cut at instead of seq 1.
         let mut expected: Option<u64> = None;
@@ -194,6 +233,9 @@ impl Store {
                         // A checkpoint from an older build can lack a derived count.
                         let (mut card, fold) = (cp.card.clone(), cp.fold.clone());
                         strip_wire_only(&mut card);
+                        if has_repository_identity(&card) {
+                            identity_checkpoint_seq = line.seq;
+                        }
                         fold::refresh_counts(&mut card, &fold);
                         state = Some((card, fold));
                         Ok(true)
@@ -231,6 +273,7 @@ impl Store {
             card,
             fold,
             health,
+            identity_checkpoint_seq,
             identity,
             untouched,
             tail: checked.tail,
@@ -514,20 +557,32 @@ impl Store {
             report.removed_deleted.push(id.to_string());
             return Ok(());
         }
-        // Prefer card.json when it is newer than the index row.
+        // Prefer card.json when it is newer than the index row; at the same applied_seq, adopt any
+        // persisted repository identity metadata missing from the index row.
         if let Some(file) = read_card_file(&slot.dir)?
             && file.card.id == *id
             && file.card.epoch == slot.card.epoch
-            && file.card.applied_seq > slot.card.applied_seq
         {
-            let slot = &mut *slot;
-            let card_seq = slot.card.card_seq;
-            slot.card = file.card;
-            strip_wire_only(&mut slot.card);
-            slot.card.card_seq = card_seq;
-            slot.fold = file.fold;
-            slot.native_loaded = true;
-            fold::refresh_counts(&mut slot.card, &slot.fold);
+            if file.card.applied_seq > slot.card.applied_seq {
+                let slot = &mut *slot;
+                let prev_seq = slot.card.applied_seq;
+                let prev_identity = take_repository_identity(&slot.card);
+                let card_seq = slot.card.card_seq;
+                let file_seq = file.card.applied_seq;
+                slot.card = file.card;
+                strip_wire_only(&mut slot.card);
+                reconcile_repository_identity(&mut slot.card, file_seq, prev_identity, prev_seq);
+                slot.card.card_seq = card_seq;
+                slot.fold = file.fold;
+                slot.native_loaded = true;
+                fold::refresh_counts(&mut slot.card, &slot.fold);
+            } else if file.card.applied_seq == slot.card.applied_seq
+                && has_repository_identity(&file.card)
+            {
+                // `card.json` is written before the SQLite index row, so at equal `applied_seq`
+                // adopt `card.json`'s whole repository-identity generation atomically.
+                set_repository_identity(&mut slot.card, take_repository_identity(&file.card));
+            }
         }
         let before = slot.card.applied_seq;
         match self.verify_and_refold(&mut slot, report) {
@@ -641,9 +696,16 @@ impl Store {
                 Some(mut replayed) => {
                     if replayed.card.epoch == slot.card.epoch
                         && replayed.card.applied_seq >= slot.card.applied_seq
-                        && slot.card.has_delivered_conversation == Some(true)
                     {
-                        replayed.card.has_delivered_conversation = Some(true);
+                        if slot.card.has_delivered_conversation == Some(true) {
+                            replayed.card.has_delivered_conversation = Some(true);
+                        }
+                        reconcile_repository_identity(
+                            &mut replayed.card,
+                            replayed.identity_checkpoint_seq,
+                            take_repository_identity(&slot.card),
+                            slot.card.applied_seq,
+                        );
                     }
                     let card_seq = slot.card.card_seq;
                     slot.card = replayed.card;
@@ -731,11 +793,18 @@ impl Store {
             };
             if let LogEvent::Checkpoint(cp) = &line.event {
                 let card_seq = slot.card.card_seq;
-                let known_conversation = slot.card.epoch == cp.card.epoch
-                    && slot.card.has_delivered_conversation == Some(true);
+                let same_epoch = slot.card.epoch == cp.card.epoch;
+                let known_conversation =
+                    same_epoch && slot.card.has_delivered_conversation == Some(true);
+                let prev_seq = slot.card.applied_seq;
+                let prev_identity = same_epoch.then(|| take_repository_identity(&slot.card));
+                let cp_seq = cp.card.applied_seq;
                 slot.card = cp.card.clone();
                 if known_conversation {
                     slot.card.has_delivered_conversation = Some(true);
+                }
+                if let Some(prev_identity) = prev_identity {
+                    reconcile_repository_identity(&mut slot.card, cp_seq, prev_identity, prev_seq);
                 }
                 strip_wire_only(&mut slot.card);
                 slot.card.card_seq = card_seq;

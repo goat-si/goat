@@ -131,6 +131,22 @@ extension LiveGoatCoreClient {
         allowSyncShellSummaryFFI: Bool = true,
         prefetchedOfflineShellSummary: [String: NativeShellMachineCountRecord]? = nil
     ) -> WorkspaceSnapshot {
+        autoreleasepool {
+            buildWorkspaceSnapshotBody(
+                shellCards: shellCards,
+                allowSyncShellCardsFFI: allowSyncShellCardsFFI,
+                allowSyncShellSummaryFFI: allowSyncShellSummaryFFI,
+                prefetchedOfflineShellSummary: prefetchedOfflineShellSummary
+            )
+        }
+    }
+
+    private func buildWorkspaceSnapshotBody(
+        shellCards: [NativeShellCardRecord]? = nil,
+        allowSyncShellCardsFFI: Bool = true,
+        allowSyncShellSummaryFFI: Bool = true,
+        prefetchedOfflineShellSummary: [String: NativeShellMachineCountRecord]? = nil
+    ) -> WorkspaceSnapshot {
         let hotShell = lock.withLock { cachedHotShellSnapshot }
         let liveThreads = frames.liveThreads()
         let caughtUpEnvs = frames.caughtUpCardEnvironments()
@@ -535,8 +551,6 @@ extension LiveGoatCoreClient {
         remotePoolBots: [(hubNodeID: String, rawJSON: String)],
         inbox: [InboxDecisionItem]
     ) -> [BotRosterItem] {
-        // Single-pass O(N) cached lookup maps instead of O(M×N) per-machine thread scans & JSON re-parsing.
-        let threadIndex = frames.liveThreadsIndexForBots()
         let nodeIDByEnv: [String: String] = lock.withLock {
             var map: [String: String] = [:]
             for envID in envOrder {
@@ -546,14 +560,13 @@ extension LiveGoatCoreClient {
             }
             return map
         }
-        var result: [BotRosterItem] = []
-        var seenKeys = Set<String>()
-        var coveredEnvs = Set<String>()
-        var mainBotKeys = Set<String>()
+        // Pass 1: resolve cached ParsedBotProfiles and gather ONLY the ~5–30 thread IDs actually
+        // referenced by bots or open inbox asks so we never allocate an 18,600-entry full-fleet index.
+        var parsedByEnv: [(envID: String, profiles: [ParsedBotProfile])] = []
+        var neededRawIDsByEnv: [String: Set<String>] = [:]
+        var coveredEnvsForPlanning = Set<String>()
         for envID in envOrder {
             let botSnap = frames.botSettings.snapshot(for: envID)
-            // Secondary hosts relaying a remote Pool Hub do not own active local bots; skip their
-            // retired local `botsByID` so the authoritative Pool Owner's bots win (`P0-2`).
             if isRemotePoolSecondary(environmentID: envID, localNodeID: nodeIDByEnv[envID], botSnap: botSnap) {
                 continue
             }
@@ -566,35 +579,62 @@ extension LiveGoatCoreClient {
                 parsedProfiles = []
             }
             guard !parsedProfiles.isEmpty else { continue }
-            for profile in parsedProfiles where profile.isMain {
-                mainBotKeys.insert("\(envID)::\(profile.id)")
+            parsedByEnv.append((envID, parsedProfiles))
+            coveredEnvsForPlanning.insert(envID)
+            if let nodeID = nodeIDByEnv[envID] { coveredEnvsForPlanning.insert(nodeID) }
+            for profile in parsedProfiles {
+                for raw in profile.openRawThreadIDs {
+                    neededRawIDsByEnv[envID, default: []].insert(raw)
+                }
             }
-            let threadsByRaw = threadIndex.byMachineAndRaw[envID] ?? [:]
-            let metadataByRaw = threadIndex.metadataByEnvAndRaw[envID] ?? [:]
+        }
+        var parsedByRemoteHub: [(hubNodeID: String, profiles: [ParsedBotProfile])] = []
+        for entry in remotePoolBots where !coveredEnvsForPlanning.contains(entry.hubNodeID) {
+            let parsedProfiles = frames.parsedBotBundle(bundleKey: "hub:\(entry.hubNodeID)", rawJSON: entry.rawJSON)
+            guard !parsedProfiles.isEmpty else { continue }
+            parsedByRemoteHub.append((entry.hubNodeID, parsedProfiles))
+            for profile in parsedProfiles {
+                for raw in profile.openRawThreadIDs {
+                    neededRawIDsByEnv[entry.hubNodeID, default: []].insert(raw)
+                }
+            }
+        }
+        guard !parsedByEnv.isEmpty || !parsedByRemoteHub.isEmpty else { return [] }
+        for ask in inbox where !ask.routedToParent && !ask.machineID.isEmpty {
+            let raw = HostScopedThreadID.rawThreadID(from: ask.threadID)
+            if !raw.isEmpty {
+                neededRawIDsByEnv[ask.machineID, default: []].insert(raw)
+            }
+        }
+        let threadIndex = frames.liveThreadsAndMetadataForBots(rawIDsByEnv: neededRawIDsByEnv)
+
+        var result: [BotRosterItem] = []
+        var seenKeys = Set<String>()
+        var mainBotKeys = Set<String>()
+        for entry in parsedByEnv {
+            for profile in entry.profiles where profile.isMain {
+                mainBotKeys.insert("\(entry.envID)::\(profile.id)")
+            }
+            let threadsByRaw = threadIndex.byMachineAndRaw[entry.envID] ?? [:]
+            let metadataByRaw = threadIndex.metadataByEnvAndRaw[entry.envID] ?? [:]
             let envBots = LiveGoatCoreClientProjections.projectBots(
-                parsed: parsedProfiles,
-                environmentID: envID,
+                parsed: entry.profiles,
+                environmentID: entry.envID,
                 threadsByRawID: threadsByRaw,
                 metadataByRawID: metadataByRaw,
                 inboxItems: inbox
             )
-            if !envBots.isEmpty {
-                coveredEnvs.insert(envID)
-                if let nodeID = nodeIDByEnv[envID] { coveredEnvs.insert(nodeID) }
-            }
             for bot in envBots where seenKeys.insert("\(bot.machineID)::\(bot.id)").inserted {
                 result.append(bot)
             }
         }
-        for entry in remotePoolBots where !coveredEnvs.contains(entry.hubNodeID) {
-            let parsedProfiles = frames.parsedBotBundle(bundleKey: "hub:\(entry.hubNodeID)", rawJSON: entry.rawJSON)
-            guard !parsedProfiles.isEmpty else { continue }
-            for profile in parsedProfiles where profile.isMain {
+        for entry in parsedByRemoteHub {
+            for profile in entry.profiles where profile.isMain {
                 mainBotKeys.insert("\(entry.hubNodeID)::\(profile.id)")
             }
             let hubThreads = threadIndex.byMachineAndRaw[entry.hubNodeID] ?? [:]
             let hubBots = LiveGoatCoreClientProjections.projectBots(
-                parsed: parsedProfiles,
+                parsed: entry.profiles,
                 environmentID: entry.hubNodeID,
                 threadsByRawID: hubThreads,
                 metadataByRawID: [:],

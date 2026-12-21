@@ -28,6 +28,14 @@ sealed interface ThreadFeedRow {
         val checkpoint: ThreadFeedCheckpoint? = null,
     ) : ThreadFeedRow
     data class McpApp(override val key: String, val itemId: String, val revision: String?) : ThreadFeedRow
+    data class HtmlRender(
+        override val key: String,
+        val itemId: String,
+        val runId: String?,
+        val reference: ThreadHtmlRenderReference?,
+        val fallbackTitle: String,
+        val allowProbedNoRender: Boolean = false,
+    ) : ThreadFeedRow
     data class Working(override val key: String, val startedAt: Long?) : ThreadFeedRow
     data class WorkGroup(
         override val key: String,
@@ -47,6 +55,7 @@ sealed interface ThreadFeedRow {
         val standInGroupId: String? = null,
         val live: Boolean = false,
         val expanded: Boolean = false,
+        val inlineDiffState: FileChangeInlineDiffState? = null,
     ) : ThreadFeedRow {
         val canExpand: Boolean get() = activity.canExpand
         val failed: Boolean get() = activity.outcome == ThreadFeedActivityOutcome.FAILURE

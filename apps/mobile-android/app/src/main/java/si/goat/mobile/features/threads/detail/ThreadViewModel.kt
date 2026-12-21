@@ -498,12 +498,17 @@ class ThreadViewModel(
     }
 
     fun removeAttachment(attachmentId: String) {
+        var removed: ComposerAttachment? = null
         store.mutate(threadId) { current ->
+            removed = current.attachments.firstOrNull { it.id == attachmentId }
             current.copy(
                 attachments = current.attachments.filterNot { it.id == attachmentId },
                 draftRevision = current.draftRevision + 1L,
             )
         }
+        val target = removed ?: return
+        val envId = si.goat.mobile.core.models.HostScopedThreadId.parse(threadId).environmentId.ifBlank { null }
+        scope.launch { ThreadRequestWireParser.deleteAttachmentUploadBestEffort(coreClient, envId, target) }
     }
 
     private fun toggleDraftId(id: String, read: (ThreadDraftEntry) -> Set<String>, write: (ThreadDraftEntry, Set<String>) -> ThreadDraftEntry) {

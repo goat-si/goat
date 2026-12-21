@@ -322,11 +322,12 @@ extension LiveGoatCoreClient {
         cacheUpdatedBotFromRPCResponse(raw, environmentID: envID)
     }
 
-    /// Creates a new member bot on `request.machineID` via canonical `create_bot` RPC
-    /// (RN parity: `packages/client-runtime/src/goat2/botMethods.ts:1079-1114`).
+    /// Creates a new member bot via canonical `create_bot` RPC
+    /// (RN parity: `packages/client-runtime/src/goat2/botMethods.ts:1079-1114`, #6860 / #6827 Fleet Hub targeting).
     public func createBotProfile(_ request: NewBotRequest) async throws -> BotCreateResult {
+        let resolvedEnvID = try resolveCreateBotHubEnvironmentID(requestedMachineID: request.machineID)
         let envID = try requireOperableBotSettingsEnvironment(
-            request.machineID,
+            resolvedEnvID,
             message: "Permission required to create a bot."
         )
         let trimmedName = request.name.trimmingCharacters(in: .whitespacesAndNewlines)

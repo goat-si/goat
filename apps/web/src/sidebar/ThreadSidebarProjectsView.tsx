@@ -372,6 +372,7 @@ export function ThreadSidebarProjectsView({
       scope: machine?.nodeId ?? "",
       machineName: machine ? machine.name.trim() || machine.nodeId : undefined,
       repositoryKey: card?.repositoryKey?.trim() || null,
+      rootCommitSha: card?.rootCommitSha?.trim() || null,
       root: placement.root,
       cardFolder: card ? cardFolderOf(card) : undefined,
       physicalPaths: card ? cardPhysicalPathsOf(card) : undefined,

@@ -100,6 +100,7 @@ pub fn initial(
         start_hold: None,
         run_stop: None,
         repository_key: None,
+        root_commit_sha: None,
         checkout: None,
         handoff_pending: None,
         id: id.clone(),

@@ -1,12 +1,16 @@
 //! Rust-internal `PenSocketListener` bridge eliminating Pen -> Swift/Kotlin -> Rust FFI ping-pong.
 //!
-//! When a socket is opened via [`super::NativeClientHandle::open_managed_socket`], this bridge
-//! receives `on_open`, `on_text_frame`, `on_binary_frame`, and `on_close` directly on the
-//! internal `"goat-pen-rs"` Tokio runtime and pipes them straight into `SupervisorHandle`,
-//! `HostRpcClientHandle`, `ClientCoreEngine`, `WorkspaceHandle`, `ThreadSessionHandle`, SQLite
-//! caches, and `StreamingMarkdownSession` without crossing the FFI boundary.
+//! When a socket is opened via [`super::NativeClientHandle::open_managed_socket`] or
+//! [`super::NativeClientHandle::open_managed_socket_with_options`], this bridge receives
+//! `on_open`, `on_text_frame`, `on_binary_frame`, and `on_close` directly on the internal
+//! `"goat-pen-rs"` Tokio runtime and pipes them straight into `SupervisorHandle`,
+//! `HostRpcClientHandle`, `ClientCoreEngine`, `CardIndexes`, `WorkspaceHandle`,
+//! `ThreadSessionHandle`, SQLite caches, and `StreamingMarkdownSession` — handling inline
+//! `ping`->`pong`, zstd/GSB1 negotiation, winning `path`, Noise `refusal_reason`, and optional
+//! passthrough callbacks without unnecessary FFI round-trips.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,18 +19,67 @@ use crate::supervisor_ffi::{
     FfiSupervisorCommand, FfiSupervisorEvictionReason, FfiSupervisorFreezeReason,
 };
 
+use super::ingest::parser::peek_frame_envelope;
 use super::pipeline::MegazordInner;
+use super::types::{
+    FfiManagedPassthroughFrame, FfiManagedPassthroughMode, FfiManagedSocketCloseEvent,
+    FfiManagedSocketInfo, FfiManagedSocketOpenEvent, FfiManagedSocketOptions,
+    ManagedSocketListener,
+};
+
+#[cfg(test)]
+#[path = "pen_bridge_tests.rs"]
+mod tests;
+
+fn path_to_u8(path: PenPathKind) -> u8 {
+    match path {
+        PenPathKind::Direct => 1,
+        PenPathKind::Relay => 2,
+        PenPathKind::Unknown => 0,
+    }
+}
+
+fn path_from_u8(v: u8) -> PenPathKind {
+    match v {
+        1 => PenPathKind::Direct,
+        2 => PenPathKind::Relay,
+        _ => PenPathKind::Unknown,
+    }
+}
+
+/// Monotonic per-open token fencing `managed_socket_policies` against duplicate opens and
+/// delayed `on_close` callbacks when a `socket_id` is reused (`P1-3`).
+static NEXT_BRIDGE_POLICY_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_managed_socket_policy_token() -> u64 {
+    NEXT_BRIDGE_POLICY_TOKEN.fetch_add(1, Ordering::SeqCst)
+}
 
 /// Internal Rust implementation of [`PenSocketListener`] holding a `Weak<MegazordInner>` so
 /// dropping [`super::NativeClientHandle`] never leaks a reference cycle.
 pub(crate) struct InternalPenSocketBridge {
     inner: Weak<MegazordInner>,
     environment_id: String,
+    policy_token: u64,
     is_speech: bool,
+    include_schema_binary: bool,
+    auto_reply_ping: bool,
+    passthrough_mode: FfiManagedPassthroughMode,
+    listener: Option<Arc<dyn ManagedSocketListener>>,
     attachment_epoch: AtomicU64,
+    last_path: AtomicU8,
+    close_notified: AtomicBool,
     base_now_ms: u64,
     started_wall_ms: u64,
     last_observed_now_ms: AtomicU64,
+}
+
+impl Drop for InternalPenSocketBridge {
+    fn drop(&mut self) {
+        if let Some(listener) = self.listener.take() {
+            let _ = catch_unwind(AssertUnwindSafe(move || drop(listener)));
+        }
+    }
 }
 
 impl InternalPenSocketBridge {
@@ -36,36 +89,94 @@ impl InternalPenSocketBridge {
         environment_id: String,
         initial_now_ms: u64,
     ) -> Self {
-        Self::new_with_speech(inner, environment_id, initial_now_ms, false)
+        Self::new_with_options(
+            inner,
+            environment_id,
+            initial_now_ms,
+            false,
+            super::types::default_managed_socket_options(),
+            None,
+        )
     }
 
+    #[cfg(test)]
     pub(crate) fn new_with_speech(
         inner: Weak<MegazordInner>,
         environment_id: String,
         initial_now_ms: u64,
         is_speech: bool,
     ) -> Self {
-        Self::with_wall_clock(
+        Self::new_with_options(
             inner,
             environment_id,
             initial_now_ms,
-            Self::system_now_ms(),
             is_speech,
+            super::types::default_managed_socket_options(),
+            None,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_options(
+        inner: Weak<MegazordInner>,
+        environment_id: String,
+        initial_now_ms: u64,
+        is_speech: bool,
+        options: FfiManagedSocketOptions,
+        listener: Option<Arc<dyn ManagedSocketListener>>,
+    ) -> Self {
+        Self::new_with_options_and_token(
+            inner,
+            environment_id,
+            initial_now_ms,
+            next_managed_socket_policy_token(),
+            is_speech,
+            options,
+            listener,
+        )
+    }
+
+    pub(crate) fn new_with_options_and_token(
+        inner: Weak<MegazordInner>,
+        environment_id: String,
+        initial_now_ms: u64,
+        policy_token: u64,
+        is_speech: bool,
+        options: FfiManagedSocketOptions,
+        listener: Option<Arc<dyn ManagedSocketListener>>,
+    ) -> Self {
+        Self::with_wall_clock(
+            inner,
+            environment_id,
+            (initial_now_ms, Self::system_now_ms()),
+            policy_token,
+            is_speech,
+            options,
+            listener,
         )
     }
 
     fn with_wall_clock(
         inner: Weak<MegazordInner>,
         environment_id: String,
-        initial_now_ms: u64,
-        started_wall_ms: u64,
+        (initial_now_ms, started_wall_ms): (u64, u64),
+        policy_token: u64,
         is_speech: bool,
+        options: FfiManagedSocketOptions,
+        listener: Option<Arc<dyn ManagedSocketListener>>,
     ) -> Self {
         Self {
             inner,
             environment_id,
+            policy_token,
             is_speech,
+            include_schema_binary: options.include_schema_binary,
+            auto_reply_ping: options.auto_reply_ping,
+            passthrough_mode: options.passthrough_mode,
+            listener,
             attachment_epoch: AtomicU64::new(0),
+            last_path: AtomicU8::new(path_to_u8(PenPathKind::Unknown)),
+            close_notified: AtomicBool::new(false),
             base_now_ms: initial_now_ms,
             started_wall_ms,
             last_observed_now_ms: AtomicU64::new(initial_now_ms),
@@ -95,6 +206,79 @@ impl InternalPenSocketBridge {
             .fetch_max(candidate, Ordering::Relaxed);
         candidate.max(prev)
     }
+
+    fn handle_inbound_text(
+        &self,
+        inner: &MegazordInner,
+        socket_id: String,
+        generation: u64,
+        text: String,
+    ) {
+        let now_ms = self.current_ts_ms();
+        let epoch = self.attachment_epoch.load(Ordering::SeqCst);
+
+        // R1 P2-1: Peek ONCE per inbound frame — reuse the peeked envelope for both inline
+        // `ping` -> `pong` handling AND `ingest_raw_frame_with_peek` (never double-peek frames
+        // mentioning `"ping"`), and enforce stale-socket fencing on `ping` replies too.
+        let peek = peek_frame_envelope(&text);
+        if self.auto_reply_ping
+            && let Some(env) = peek.envelope.as_ref()
+            && let Some(pong_json) = env.build_pong_reply(now_ms)
+        {
+            if !inner.is_rpc_attachment_active(&self.environment_id, &socket_id, epoch) {
+                inner.metrics.inc_offscreen_suppressed();
+                return;
+            }
+            inner.metrics.inc_rust_internal_event();
+            let _ = inner.supervisor.on_socket_activity(
+                self.environment_id.clone(),
+                socket_id.clone(),
+                now_ms,
+            );
+            let _ = inner.send_managed_text_internal(socket_id, pong_json);
+            return;
+        }
+
+        let Ok(report) = inner.ingest_raw_frame_with_peek(
+            &self.environment_id,
+            &socket_id,
+            epoch,
+            &text,
+            &peek,
+            now_ms,
+        ) else {
+            return;
+        };
+
+        if report.stale_socket {
+            return;
+        }
+
+        let should_forward = match self.passthrough_mode {
+            FfiManagedPassthroughMode::None => false,
+            FfiManagedPassthroughMode::UnhandledOnly => !report.handled_by_rust,
+            FfiManagedPassthroughMode::AllNonPing => true,
+        };
+        if should_forward && let Some(ref listener) = self.listener {
+            let frame = FfiManagedPassthroughFrame {
+                environment_id: self.environment_id.clone(),
+                socket_id,
+                generation,
+                attachment_epoch: epoch,
+                frame_type: report.frame_type,
+                raw_json: text,
+            };
+            let listener = Arc::clone(listener);
+            let ok = matches!(
+                catch_unwind(AssertUnwindSafe(|| listener.on_passthrough_frame(frame))),
+                Ok(Ok(()))
+            );
+            let _ = catch_unwind(AssertUnwindSafe(move || drop(listener)));
+            if !ok {
+                inner.listener_failures.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 static NEXT_ZSTD_OFFER_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -104,27 +288,77 @@ impl PenSocketListener for InternalPenSocketBridge {
         &self,
         socket_id: String,
         generation: u64,
-        _path: PenPathKind,
+        path: PenPathKind,
     ) -> Result<(), PenListenerError> {
         let Some(inner) = self.inner.upgrade() else {
             return Ok(());
         };
-        // Offer `client_ws.zstd/1` (+ pinned dict) BEFORE `attach_socket_internal` publishes
-        // `SocketStateChanged { connected: true }` so `transport_negotiate` is deterministically
-        // frame #0 in `slot.outbound` even when `wake_armed == false` and a concurrent
-        // `drain_changes` immediately enqueues `subscribe_cards`.
+        self.last_path.store(path_to_u8(path), Ordering::SeqCst);
+
+        // Offer `client_ws.zstd/1` (+ pinned dict, and GSB1 when `include_schema_binary == true`)
+        // BEFORE `attach_socket_internal` publishes `SocketStateChanged { connected: true }` so
+        // `transport_negotiate` is deterministically frame #0 in `slot.outbound` even when
+        // `wake_armed == false` and a concurrent `drain_changes` immediately enqueues `subscribe_cards`.
         // Use a bounded `req_id` (`<= 48` bytes) so valid 128-byte `socket_id`s never trip
         // `record_zstd_offer`'s 128-byte `req_id` cap.
         if !self.is_speech {
             let seq = NEXT_ZSTD_OFFER_SEQ.fetch_add(1, Ordering::Relaxed);
             let req_id = format!("zstd-{generation}-{seq}");
-            let _ = inner.pen.offer_zstd_for_socket(&socket_id, req_id, false);
+            let _ = inner
+                .pen
+                .offer_zstd_for_socket(&socket_id, req_id, self.include_schema_binary);
         }
+        if let Ok(mut guard) = inner.lock_runtime() {
+            guard.upsert_managed_socket_policy_fenced(
+                socket_id.clone(),
+                self.policy_token,
+                self.include_schema_binary,
+                self.is_speech,
+            );
+        }
+        // R1 P1-4: Record `self.attachment_epoch` and `managed_socket_info` BEFORE delivering the
+        // `SocketStateChanged { connected: true }` wake so a wake listener calling
+        // `managed_socket_info(socket_id)` or closing re-entrantly always sees live open state!
         let now_ms = self.current_ts_ms();
-        match inner.attach_socket_internal(&self.environment_id, &socket_id, now_ms) {
-            Ok(outcome) => {
-                self.attachment_epoch
-                    .store(outcome.attachment_epoch, Ordering::SeqCst);
+        match inner.attach_socket_prepare(&self.environment_id, &socket_id, now_ms, |epoch| {
+            self.attachment_epoch.store(epoch, Ordering::SeqCst);
+            FfiManagedSocketInfo {
+                environment_id: self.environment_id.clone(),
+                socket_id: socket_id.clone(),
+                generation,
+                attachment_epoch: epoch,
+                connected: true,
+                path,
+                close_code: None,
+                close_reason: None,
+                clean: None,
+                refusal_reason: None,
+                error: None,
+                include_schema_binary: self.include_schema_binary,
+            }
+        }) {
+            Ok((outcome, pending_wake)) => {
+                if let Some(pending) = pending_wake {
+                    let _ = inner.deliver_wake(pending);
+                }
+                if let Some(ref listener) = self.listener {
+                    let event = FfiManagedSocketOpenEvent {
+                        environment_id: self.environment_id.clone(),
+                        socket_id,
+                        generation,
+                        attachment_epoch: outcome.attachment_epoch,
+                        path,
+                    };
+                    let listener = Arc::clone(listener);
+                    let ok = matches!(
+                        catch_unwind(AssertUnwindSafe(|| listener.on_open(event))),
+                        Ok(Ok(()))
+                    );
+                    let _ = catch_unwind(AssertUnwindSafe(move || drop(listener)));
+                    if !ok {
+                        inner.listener_failures.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 Ok(())
             }
             Err(_) => Err(PenListenerError::Failed {
@@ -136,23 +370,20 @@ impl PenSocketListener for InternalPenSocketBridge {
     fn on_text_frame(
         &self,
         socket_id: String,
-        _generation: u64,
+        generation: u64,
         text: String,
     ) -> Result<(), PenListenerError> {
         let Some(inner) = self.inner.upgrade() else {
             return Ok(());
         };
-        let epoch = self.attachment_epoch.load(Ordering::SeqCst);
-        let now_ms = self.current_ts_ms();
-        let _ =
-            inner.ingest_raw_frame_internal(&self.environment_id, &socket_id, epoch, text, now_ms);
+        self.handle_inbound_text(&inner, socket_id, generation, text);
         Ok(())
     }
 
     fn on_binary_frame(
         &self,
         socket_id: String,
-        _generation: u64,
+        generation: u64,
         data: Vec<u8>,
     ) -> Result<(), PenListenerError> {
         let Some(inner) = self.inner.upgrade() else {
@@ -160,15 +391,7 @@ impl PenSocketListener for InternalPenSocketBridge {
         };
         // Decode UTF-8 JSON payloads sent over binary frames without bouncing through foreign code.
         if let Ok(text) = String::from_utf8(data) {
-            let epoch = self.attachment_epoch.load(Ordering::SeqCst);
-            let now_ms = self.current_ts_ms();
-            let _ = inner.ingest_raw_frame_internal(
-                &self.environment_id,
-                &socket_id,
-                epoch,
-                text,
-                now_ms,
-            );
+            self.handle_inbound_text(&inner, socket_id, generation, text);
         }
         Ok(())
     }
@@ -178,15 +401,60 @@ impl PenSocketListener for InternalPenSocketBridge {
             return Ok(());
         };
         let epoch = self.attachment_epoch.load(Ordering::SeqCst);
+        let path = path_from_u8(self.last_path.load(Ordering::SeqCst));
         let now_ms = self.current_ts_ms();
+
+        if let Ok(mut guard) = inner.lock_runtime() {
+            guard.clear_managed_socket_policy_if_token(&event.socket_id, self.policy_token);
+            guard.upsert_managed_socket_info(FfiManagedSocketInfo {
+                environment_id: self.environment_id.clone(),
+                socket_id: event.socket_id.clone(),
+                generation: event.generation,
+                attachment_epoch: epoch,
+                connected: false,
+                path,
+                close_code: Some(event.code),
+                close_reason: Some(event.reason.clone()),
+                clean: Some(event.clean),
+                refusal_reason: event.refusal_reason.clone(),
+                error: event.error.clone(),
+                include_schema_binary: self.include_schema_binary,
+            });
+        }
+
         let _ = inner.on_socket_closed_internal(
             &self.environment_id,
             &event.socket_id,
             epoch,
             Some(event.code),
-            event.reason,
+            event.reason.clone(),
             now_ms,
         );
+
+        if let Some(ref listener) = self.listener
+            && !self.close_notified.swap(true, Ordering::SeqCst)
+        {
+            let close_event = FfiManagedSocketCloseEvent {
+                environment_id: self.environment_id.clone(),
+                socket_id: event.socket_id,
+                generation: event.generation,
+                attachment_epoch: epoch,
+                code: event.code,
+                reason: event.reason,
+                clean: event.clean,
+                refusal_reason: event.refusal_reason,
+                error: event.error,
+            };
+            let listener = Arc::clone(listener);
+            let ok = matches!(
+                catch_unwind(AssertUnwindSafe(|| listener.on_close(close_event))),
+                Ok(Ok(()))
+            );
+            let _ = catch_unwind(AssertUnwindSafe(move || drop(listener)));
+            if !ok {
+                inner.listener_failures.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         Ok(())
     }
 }
@@ -346,462 +614,4 @@ pub(crate) fn pump_supervisor_commands_internal(
         }
     }
     Ok(unhandled)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::native_client_ffi::types::default_native_client_config;
-
-    #[test]
-    fn pen_bridge_routes_open_text_close_with_zero_ffi_calls() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let conv_path = dir.path().join("conversations.sqlite");
-        let inner = MegazordInner::new(default_native_client_config(
-            conv_path.to_string_lossy().into_owned(),
-        ))
-        .expect("inner");
-        let bridge = InternalPenSocketBridge::new(Arc::downgrade(&inner), "env-pen".into(), 10_000);
-
-        bridge
-            .on_open("sock-pen-1".into(), 1, PenPathKind::Direct)
-            .expect("on_open");
-        let epoch = bridge.attachment_epoch.load(Ordering::SeqCst);
-        assert!(epoch >= 1);
-
-        let frame = serde_json::json!({
-            "type": "text_append",
-            "threadId": "thr-pen",
-            "itemId": "item-pen",
-            "offset": 0,
-            "text": "zero ping pong",
-            "isFinal": true
-        })
-        .to_string();
-        bridge
-            .on_text_frame("sock-pen-1".into(), 1, frame)
-            .expect("on_text_frame");
-
-        let metrics = inner.metrics.snapshot();
-        assert_eq!(metrics.rust_internal_events_total, 1);
-        assert_eq!(
-            metrics.ffi_calls_total, 0,
-            "Pen-internal ingress must incur ZERO FFI boundary calls"
-        );
-
-        bridge
-            .on_close(PenCloseEvent {
-                socket_id: "sock-pen-1".into(),
-                generation: 1,
-                code: 1000,
-                reason: "done".into(),
-                clean: true,
-                refusal_reason: None,
-                error: None,
-            })
-            .expect("on_close");
-
-        // Second duplicate close on the same epoch is idempotent and does not emit duplicate event.
-        bridge
-            .on_close(PenCloseEvent {
-                socket_id: "sock-pen-1".into(),
-                generation: 1,
-                code: 1000,
-                reason: "duplicate".into(),
-                clean: true,
-                refusal_reason: None,
-                error: None,
-            })
-            .expect("duplicate on_close");
-
-        let batch = inner.drain_changes_internal(0).expect("drain");
-        let close_events = batch
-            .changes
-            .iter()
-            .filter(|c| {
-                matches!(
-                    c,
-                    super::super::types::FfiNativeClientChange::SocketStateChanged {
-                        connected: false,
-                        ..
-                    }
-                )
-            })
-            .count();
-        assert_eq!(close_events, 1, "duplicate close must be deduplicated");
-    }
-
-    #[test]
-    fn r_p1_10_pump_quiesce_discards_stale_background_close_and_freeze_when_epoch_changes() {
-        use crate::supervisor_ffi::{
-            FfiSupervisorConnectionKind, FfiSupervisorDrainState, FfiSupervisorEvictionReason,
-            FfiSupervisorHostInput, FfiSupervisorHostRole, FfiSupervisorLifecyclePhase,
-            FfiSupervisorPeerReachability, FfiSupervisorRoutePreference,
-        };
-
-        struct BumpEpochOnWake {
-            inner: Weak<MegazordInner>,
-        }
-        impl super::super::types::NativeClientWakeListener for BumpEpochOnWake {
-            fn on_native_changes_available(
-                &self,
-                _signal: super::super::types::FfiNativeWakeSignal,
-            ) -> Result<(), super::super::types::FfiNativeListenerError> {
-                if let Some(inner) = self.inner.upgrade() {
-                    inner.lifecycle_epoch.fetch_add(1, Ordering::SeqCst);
-                }
-                Ok(())
-            }
-        }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let conv_path = dir.path().join("quiesce_race.sqlite");
-        let inner = MegazordInner::new(default_native_client_config(
-            conv_path.to_string_lossy().into_owned(),
-        ))
-        .expect("inner");
-
-        let make_host = |id: &str| FfiSupervisorHostInput {
-            environment_id: id.into(),
-            display_name: format!("Host {id}"),
-            role: FfiSupervisorHostRole::Linked,
-            connection_kind: FfiSupervisorConnectionKind::Pen,
-            is_hub: id == "env-trigger",
-            enabled: true,
-            reachability: FfiSupervisorPeerReachability::Reachable,
-            server_version: Some("0.2.0".into()),
-            drain_state: FfiSupervisorDrainState::Active,
-            route_preference: FfiSupervisorRoutePreference::Auto,
-            direct_addresses: vec![],
-            last_seen_ms: Some(1_000),
-        };
-        let _ = inner
-            .supervisor
-            .upsert_host(make_host("env-trigger"))
-            .expect("upsert trigger");
-        let _ = inner
-            .supervisor
-            .upsert_host(make_host("env-qrace"))
-            .expect("upsert qrace");
-        inner
-            .supervisor
-            .set_home_host(Some("env-trigger".into()))
-            .expect("home");
-
-        let trig_ids = inner
-            .supervisor
-            .request_connect("env-trigger".into(), vec![], 1_000)
-            .expect("dial trigger");
-        let _ = inner
-            .supervisor
-            .on_socket_connected("env-trigger".into(), trig_ids[0].clone(), Some(10), 1_050)
-            .expect("conn trigger");
-        let _ = inner
-            .supervisor
-            .request_connect("env-qrace".into(), vec![], 1_100)
-            .expect("dial qrace");
-        let _ = inner.supervisor.take_commands().expect("clear setup dials");
-
-        let _sub = inner
-            .subscribe_wake_internal(Arc::new(BumpEpochOnWake {
-                inner: Arc::downgrade(&inner),
-            }))
-            .expect("subscribe wake");
-
-        // 1. First command: CloseSocket(Replaced, env-trigger) runs while epoch_current == true,
-        //    fires deliver_wake -> bumps lifecycle_epoch mid-loop.
-        inner
-            .supervisor
-            .request_disconnect("env-trigger".into())
-            .expect("disc trigger");
-        // 2. Subsequent commands: FreezeSubscriptions(AppBackground) + CloseSocket(Background)
-        //    observe `!epoch_current` and MUST be discarded, NOT deferred.
-        inner
-            .supervisor
-            .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Background, 2_000)
-            .expect("bg");
-
-        let epoch = inner.lifecycle_epoch.load(Ordering::SeqCst);
-        pump_quiesce_close_commands_internal(&inner, epoch, 2_000).expect("pump quiesce");
-        assert_ne!(
-            inner.lifecycle_epoch.load(Ordering::SeqCst),
-            epoch,
-            "wake callback must have bumped lifecycle_epoch mid-loop"
-        );
-
-        let deferred = {
-            let guard = inner.lock_runtime().expect("runtime");
-            guard
-                .deferred_supervisor_commands
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        assert!(
-            !deferred.iter().any(|c| matches!(
-                c,
-                FfiSupervisorCommand::CloseSocket {
-                    reason: FfiSupervisorEvictionReason::Background,
-                    ..
-                }
-            )),
-            "stale Background CloseSocket must be discarded when !epoch_current, not deferred: {deferred:?}"
-        );
-        assert!(
-            !deferred
-                .iter()
-                .any(|c| matches!(c, FfiSupervisorCommand::FreezeSubscriptions { .. })),
-            "stale FreezeSubscriptions must be discarded when !epoch_current, not deferred: {deferred:?}"
-        );
-
-        // 3. Non-stale commands (e.g. UnfreezeSubscriptions) MUST still be deferred when `!epoch_current`.
-        //    Re-arm wake by draining runtime changes, queue CloseSocket(Replaced) + UnfreezeSubscriptions.
-        let _ = inner.drain_changes_internal(0).expect("rearm wake");
-        inner
-            .supervisor
-            .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Active, 3_000)
-            .expect("active");
-        let _ = inner.supervisor.take_commands().expect("clear active");
-        let t2 = inner
-            .supervisor
-            .request_connect("env-trigger".into(), vec![], 3_100)
-            .expect("dial trigger 2");
-        let _ = inner
-            .supervisor
-            .on_socket_connected("env-trigger".into(), t2[0].clone(), Some(10), 3_150)
-            .expect("conn trigger 2");
-        inner.supervisor.set_tab_visible(false).expect("hide tab");
-        let _ = inner.supervisor.take_commands().expect("clear hide");
-
-        // Queue CloseSocket(Replaced) (bumps epoch mid-loop) followed by UnfreezeSubscriptions!
-        inner
-            .supervisor
-            .request_disconnect("env-trigger".into())
-            .expect("disc trigger 2");
-        inner.supervisor.set_tab_visible(true).expect("show tab");
-
-        let epoch2 = inner.lifecycle_epoch.load(Ordering::SeqCst);
-        pump_quiesce_close_commands_internal(&inner, epoch2, 3_200).expect("pump quiesce 2");
-        assert_ne!(inner.lifecycle_epoch.load(Ordering::SeqCst), epoch2);
-
-        let deferred2 = {
-            let guard = inner.lock_runtime().expect("runtime");
-            guard
-                .deferred_supervisor_commands
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        assert!(
-            deferred2
-                .iter()
-                .any(|c| matches!(c, FfiSupervisorCommand::UnfreezeSubscriptions)),
-            "non-stale UnfreezeSubscriptions must still be deferred when !epoch_current: {deferred2:?}"
-        );
-
-        // 4. Non-background FreezeSubscriptions (HiddenTab) MUST also survive `!epoch_current`
-        //    so a hidden tab never loses its freeze directive across a quiesce/resume race.
-        let _ = inner.drain_changes_internal(0).expect("rearm wake 2");
-        {
-            let mut guard = inner.lock_runtime().expect("runtime");
-            guard.deferred_supervisor_commands.clear();
-        }
-        let t3 = inner
-            .supervisor
-            .request_connect("env-trigger".into(), vec![], 4_000)
-            .expect("dial trigger 3");
-        let _ = inner
-            .supervisor
-            .on_socket_connected("env-trigger".into(), t3[0].clone(), Some(10), 4_050)
-            .expect("conn trigger 3");
-        let _ = inner.supervisor.take_commands().expect("clear dial 3");
-        inner
-            .supervisor
-            .request_disconnect("env-trigger".into())
-            .expect("disc trigger 3");
-        inner.supervisor.set_tab_visible(false).expect("hide tab 2");
-
-        let epoch3 = inner.lifecycle_epoch.load(Ordering::SeqCst);
-        pump_quiesce_close_commands_internal(&inner, epoch3, 4_100).expect("pump quiesce 3");
-        assert_ne!(inner.lifecycle_epoch.load(Ordering::SeqCst), epoch3);
-
-        let deferred3 = {
-            let guard = inner.lock_runtime().expect("runtime");
-            guard
-                .deferred_supervisor_commands
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        assert!(
-            deferred3.iter().any(|c| matches!(
-                c,
-                FfiSupervisorCommand::FreezeSubscriptions {
-                    reason: FfiSupervisorFreezeReason::HiddenTab
-                }
-            )),
-            "HiddenTab FreezeSubscriptions must be preserved when !epoch_current: {deferred3:?}"
-        );
-    }
-
-    #[test]
-    fn r_p1_11_bridge_wall_clock_advances_across_sleep_and_clamps_ntp_backward_jumps() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let conv_path = dir.path().join("clock_drift.sqlite");
-        let inner = MegazordInner::new(default_native_client_config(
-            conv_path.to_string_lossy().into_owned(),
-        ))
-        .expect("inner");
-
-        let start_wall = 1_797_770_000_000u64;
-        let bridge = InternalPenSocketBridge::with_wall_clock(
-            Arc::downgrade(&inner),
-            "env-clock".into(),
-            start_wall,
-            start_wall,
-            false,
-        );
-
-        // Initial timestamp matches start_wall.
-        assert_eq!(bridge.current_ts_ms_at(start_wall), start_wall);
-
-        // OS sleep of 10 minutes: wall clock jumps +600_000ms -> bridge timestamp advances +600_000ms.
-        let after_sleep = start_wall + 600_000;
-        assert_eq!(bridge.current_ts_ms_at(after_sleep), after_sleep);
-
-        // NTP backward clock jump (-300_000ms or even < start_wall): strictly monotonic via fetch_max!
-        assert_eq!(bridge.current_ts_ms_at(after_sleep - 300_000), after_sleep);
-        assert_eq!(bridge.current_ts_ms_at(start_wall - 10_000), after_sleep);
-
-        // Subsequent forward wall-clock tick advances normally past the high-water mark.
-        assert_eq!(
-            bridge.current_ts_ms_at(after_sleep + 5_000),
-            after_sleep + 5_000
-        );
-    }
-
-    #[test]
-    fn internal_pen_bridge_on_open_auto_negotiates_zstd_on_non_speech_and_skips_speech() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let conv_path = dir.path().join("zstd_on_open.sqlite");
-        let inner = MegazordInner::new(default_native_client_config(
-            conv_path.to_string_lossy().into_owned(),
-        ))
-        .expect("inner");
-
-        // Register a wake listener that immediately queues a `subscribe_cards` frame on Pen when
-        // `SocketStateChanged { connected: true }` arrives — proving `transport_negotiate` is
-        // deterministically frame #0 BEFORE any wake-triggered subscription RPC.
-        struct SendSubOnWake {
-            inner: Weak<MegazordInner>,
-        }
-        impl super::super::types::NativeClientWakeListener for SendSubOnWake {
-            fn on_native_changes_available(
-                &self,
-                _signal: super::super::types::FfiNativeWakeSignal,
-            ) -> Result<(), super::super::types::FfiNativeListenerError> {
-                if let Some(inner) = self.inner.upgrade() {
-                    let batch = inner.drain_changes_internal(0).expect("drain");
-                    for change in batch.changes {
-                        if let super::super::types::FfiNativeClientChange::SocketStateChanged {
-                            socket_id,
-                            connected: true,
-                            ..
-                        } = change
-                        {
-                            let _ = inner.pen.send_text(
-                                socket_id,
-                                r#"{"type":"subscribe_cards","subId":"sub-1"}"#.into(),
-                            );
-                        }
-                    }
-                }
-                Ok(())
-            }
-        }
-        let _sub = inner
-            .subscribe_wake_internal(Arc::new(SendSubOnWake {
-                inner: Arc::downgrade(&inner),
-            }))
-            .expect("subscribe wake");
-
-        // 1. Non-speech machine socket MUST auto-negotiate `client_ws.zstd/1` (+ pinned dict) as
-        //    frame #0, strictly preceding the wake-triggered `subscribe_cards` frame!
-        inner.pen.insert_test_active_slot("sock-machine", false);
-        let bridge =
-            InternalPenSocketBridge::new(Arc::downgrade(&inner), "env-machine".into(), 10_000);
-        bridge
-            .on_open("sock-machine".into(), 7, PenPathKind::Direct)
-            .expect("on_open machine");
-
-        let frames = inner.pen.drain_test_outbound_text("sock-machine");
-        assert!(
-            frames.len() >= 2,
-            "expected transport_negotiate followed by subscribe_cards, got {frames:?}"
-        );
-        let first: serde_json::Value =
-            serde_json::from_str(&frames[0]).expect("parse first outbound frame");
-        assert_eq!(
-            first["type"], "transport_negotiate",
-            "frame #0 must be client_ws.zstd/1 transport_negotiate, got {frames:?}"
-        );
-        let offer: Vec<String> =
-            serde_json::from_value(first["offer"].clone()).expect("offer array");
-        assert!(
-            offer
-                .iter()
-                .any(|t| t == goat2_contracts::CLIENT_WS_ZSTD_CAP),
-            "offer must include client_ws.zstd/1: {offer:?}"
-        );
-        assert!(
-            offer
-                .iter()
-                .any(|t| t == goat2_contracts::CLIENT_WS_ZSTD_DICT_CAP),
-            "offer must include pinned zstd dict token: {offer:?}"
-        );
-        assert!(
-            frames[1].contains("subscribe_cards"),
-            "subscribe_cards must follow transport_negotiate: {frames:?}"
-        );
-
-        // 2. Speech socket MUST NOT offer `client_ws.zstd/1` (both via `is_speech` flag on
-        //    `InternalPenSocketBridge` AND defense-in-depth `slot.is_speech` guard in Pen).
-        inner.pen.insert_test_active_slot("sock-speech", true);
-        let speech_bridge = InternalPenSocketBridge::new_with_speech(
-            Arc::downgrade(&inner),
-            "env-speech".into(),
-            10_100,
-            true,
-        );
-        speech_bridge
-            .on_open("sock-speech".into(), 8, PenPathKind::Direct)
-            .expect("on_open speech");
-        let speech_frames = inner.pen.drain_test_outbound_text("sock-speech");
-        assert!(
-            !speech_frames
-                .iter()
-                .any(|f| f.contains("transport_negotiate")),
-            "speech socket must NEVER offer client_ws.zstd/1: {speech_frames:?}"
-        );
-
-        // 3. Max-length 128-byte `socket_id` must still negotiate `client_ws.zstd/1` cleanly
-        //    (bounded `req_id` never exceeds `record_zstd_offer`'s 128-byte limit).
-        let max_len_socket_id = "s".repeat(128);
-        inner.pen.insert_test_active_slot(&max_len_socket_id, false);
-        let long_bridge =
-            InternalPenSocketBridge::new(Arc::downgrade(&inner), "env-long".into(), 10_200);
-        long_bridge
-            .on_open(max_len_socket_id.clone(), 9, PenPathKind::Relay)
-            .expect("on_open 128-byte socket_id");
-        let long_frames = inner.pen.drain_test_outbound_text(&max_len_socket_id);
-        let long_first: serde_json::Value =
-            serde_json::from_str(long_frames.first().expect("zstd offer queued"))
-                .expect("parse long offer");
-        assert_eq!(long_first["type"], "transport_negotiate");
-        let req_id_str = long_first["reqId"].as_str().expect("reqId string");
-        assert!(
-            !req_id_str.is_empty() && req_id_str.len() <= 128,
-            "req_id must stay within 128-byte limit: {req_id_str:?}"
-        );
-    }
 }

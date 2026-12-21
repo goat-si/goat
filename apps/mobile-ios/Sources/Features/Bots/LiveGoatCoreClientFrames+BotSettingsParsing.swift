@@ -3,6 +3,48 @@ import Foundation
 /// Pure wire parsers and encoders for `LiveGoatCoreClientBotSettingsStore`
 /// (`phone_hello`, `settings.proactiveBot`, `settings.goatBotHome`, `host_status.poolBrain`, `providers`).
 extension LiveGoatCoreClientBotSettingsStore {
+    struct ParsedHostStatus {
+        let mobileRoutineCrud: Bool
+        let timeZone: String?
+        let botChannels: Bool
+        let slackChannel: Bool
+        let botModelPolicy: Bool
+        let botProposals: Bool
+        let artifactsSupported: Bool
+        let poolBrainSupported: Bool
+        let poolBrainPrimarySetNodeID: String?
+        let poolBrainPrimaryNodeID: String?
+        let poolBrainAnsweringNodeID: String?
+        let poolOwner: LiveBotPoolOwner?
+        /// True whenever `poolOwner` or `poolMain` is present (non-null) in `host_status`, even while `phase != "ready"`.
+        let poolPresent: Bool
+    }
+
+    static func parseHostStatus(_ root: [String: Any]) -> ParsedHostStatus {
+        let routineCapability = root["mobileRoutineCrud"] as? NSNumber
+        let mobileRoutineCrud = routineCapability.map {
+            CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
+        } ?? false
+        let poolObj = root["poolBrain"] as? [String: Any]
+        let hasPoolOwner = !isAbsentOrNull(root["poolOwner"])
+        let hasPoolMain = !isAbsentOrNull(root["poolMain"])
+        return ParsedHostStatus(
+            mobileRoutineCrud: mobileRoutineCrud,
+            timeZone: root["timeZone"] as? String,
+            botChannels: (root["botChannels"] as? Bool) ?? false,
+            slackChannel: (root["slackChannel"] as? Bool) ?? false,
+            botModelPolicy: (root["botModelPolicy"] as? Bool) ?? false,
+            botProposals: (root["botProposals"] as? Bool) ?? false,
+            artifactsSupported: (root["artifacts"] as? Bool) ?? false,
+            poolBrainSupported: poolObj != nil,
+            poolBrainPrimarySetNodeID: parseNodeID(poolObj?["primarySet"]),
+            poolBrainPrimaryNodeID: parseNodeID(poolObj?["primary"]),
+            poolBrainAnsweringNodeID: parseNodeID(poolObj?["answering"]),
+            poolOwner: LiveBotPoolOwner.parse(from: root),
+            poolPresent: hasPoolOwner || hasPoolMain
+        )
+    }
+
     struct ParsedHelloCapabilities {
         let hostMemory: Bool
         let botModelPolicy: Bool

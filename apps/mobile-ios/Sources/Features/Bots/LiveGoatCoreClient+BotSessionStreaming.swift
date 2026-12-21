@@ -32,14 +32,14 @@ extension LiveGoatCoreClient {
                 }
                 func recordSnapshot(_ snapshot: GoatBotChatSnapshot) {
                     lock.withLock {
-                        knownRowIDs = Set(snapshot.rows.map(\.id))
-                        if let streaming = snapshot.rows.last(where: { $0.kind == .bot && $0.isStreaming }) {
-                            activeRowID = streaming.id
-                            activeRowUTF16 = streaming.text.utf16.count
-                        } else {
-                            activeRowID = nil
-                            activeRowUTF16 = 0
-                        }
+                        let reconciled = LiveGoatCoreClient.reconcileStreamStateAfterSnapshot(
+                            currentActiveRowID: activeRowID,
+                            currentActiveRowUTF16: activeRowUTF16,
+                            snapshot: snapshot
+                        )
+                        knownRowIDs = reconciled.knownRowIDs
+                        activeRowID = reconciled.activeRowID
+                        activeRowUTF16 = reconciled.activeRowUTF16
                     }
                 }
                 func withState<T>(_ body: (StreamState) -> T) -> T { lock.withLock { body(self) } }
@@ -163,5 +163,36 @@ extension LiveGoatCoreClient {
             state.setObserver(token)
             continuation.onTermination = { _ in state.tearDown() }
         }
+    }
+
+    /// Reconciles streaming delta tracker state when a coalesced `.snapshot` arrives so a synthetic
+    /// `"streaming-tail"` row in `snapshot` never replaces an already-active real `item-*` delta row ID
+    /// (which would otherwise trigger `.removeRow("streaming-tail")` + `.insertRow(itemID)` -> `resync()` storms).
+    static func reconcileStreamStateAfterSnapshot(
+        currentActiveRowID: String?,
+        currentActiveRowUTF16: Int,
+        snapshot: GoatBotChatSnapshot
+    ) -> (knownRowIDs: Set<String>, activeRowID: String?, activeRowUTF16: Int) {
+        var nextKnown = Set(snapshot.rows.map(\.id))
+        if let streaming = snapshot.rows.last(where: { $0.kind == .bot && $0.isStreaming }) {
+            if streaming.id == "streaming-tail",
+               let existingActive = currentActiveRowID,
+               existingActive != "streaming-tail",
+               !nextKnown.contains(existingActive) {
+                nextKnown.remove("streaming-tail")
+                nextKnown.insert(existingActive)
+                return (
+                    knownRowIDs: nextKnown,
+                    activeRowID: existingActive,
+                    activeRowUTF16: max(currentActiveRowUTF16, streaming.text.utf16.count)
+                )
+            }
+            return (
+                knownRowIDs: nextKnown,
+                activeRowID: streaming.id,
+                activeRowUTF16: streaming.text.utf16.count
+            )
+        }
+        return (knownRowIDs: nextKnown, activeRowID: nil, activeRowUTF16: 0)
     }
 }

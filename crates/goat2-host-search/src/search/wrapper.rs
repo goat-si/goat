@@ -663,6 +663,17 @@ impl ThreadStore for SearchingStore {
         self.inner.backfill_launched_by(id, launched_by)
     }
 
+    fn update_repository_metadata(
+        &self,
+        id: &ThreadId,
+        repository_key: Option<String>,
+        root_commit_sha: Option<String>,
+        checkout: Option<goat2_contracts::CardCheckout>,
+    ) -> StoreResult<bool> {
+        self.inner
+            .update_repository_metadata(id, repository_key, root_commit_sha, checkout)
+    }
+
     fn index_complete(&self) -> bool {
         self.inner.index_complete()
     }

@@ -56,7 +56,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var workspaceStateGeneration: UInt64 = 0
     var cachedWorkspaceSnapshotKey: WorkspaceSnapshotCacheKey?
     var cachedWorkspaceSnapshot: WorkspaceSnapshot?
-    var inFlightWorkspaceSnapshotTask: (key: WorkspaceSnapshotCacheKey, task: Task<WorkspaceSnapshot, Never>)?
+    var inFlightWorkspaceSnapshotFlightID: UInt64 = 0
+    var inFlightWorkspaceSnapshotTask: (id: UInt64, key: WorkspaceSnapshotCacheKey, task: Task<WorkspaceSnapshot, Never>)?
     var hotShellLastPersistAt: Date = .distantPast
     var cachedOfflineShellSummary: (fetchedAt: Date, byMachine: [String: NativeShellMachineCountRecord])?
     var offlineShellSummaryGeneration: UInt64 = 0

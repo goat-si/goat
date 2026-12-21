@@ -3,9 +3,14 @@ import Foundation
 /// Includes the mounted route before its session list arrives (terminalMenu.ts:67-80,
 /// packages/goat2-client/src/shared/terminalLabels.ts:3-6,29-40).
 public func nextOpenTerminalId(listed: [String], active: String?) -> String {
-    var ids = listed.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    if let active, !active.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !ids.contains(active) {
-        ids.append(active)
+    var ids = listed
+        .map { LiveTerminalSessionID.rawTerminalIDValue(from: $0) }
+        .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    if let active {
+        let rawActive = LiveTerminalSessionID.rawTerminalIDValue(from: active)
+        if !rawActive.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !ids.contains(rawActive) {
+            ids.append(rawActive)
+        }
     }
     let expression = try! NSRegularExpression(pattern: "^term(?:inal)?-([0-9]+)(?:-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$", options: .caseInsensitive)
     let used = Set(ids.compactMap { id -> String? in
@@ -105,7 +110,9 @@ public func terminalRouteID(target: GoatTerminalTarget, sessions: [TerminalSessi
     case .projectScript: return nil
     case .new:
         let live = sessions?.filter { $0.status == .running || $0.status == .starting }
-        let preferred = live?.first { $0.sessionID == "term-1" } ?? live?.first
+        let preferred = live?.first {
+            $0.sessionID == "term-1" || LiveTerminalSessionID.rawTerminalIDValue(from: $0.sessionID) == "term-1"
+        } ?? live?.first
         return preferred?.sessionID ?? (!canOperate ? sessions?.first?.sessionID : nil) ?? "term-1"
     }
 }
@@ -134,16 +141,45 @@ public func previousLiveTerminalId(sessions: [TerminalSessionItem], exited: Stri
     return below.last ?? live.first
 }
 
-/// RN `ThreadTerminalRouteScreen.tsx:419` & `terminalMenu.ts`: shows the project title when available,
-/// otherwise the workspace folder basename (e.g. `goat-mobile-demo`), never the full raw filesystem path.
-public func terminalHeaderSubtitle(projectTitle: String?, cwd: String?) -> String? {
-    if let title = projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-        return title
-    }
-    guard let cwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty else {
+/// Extracts the folder basename from a POSIX or Windows path (RN `terminalMenu.ts` `basename`),
+/// rejecting empty strings and `"."` placeholders.
+public func terminalPathBasename(_ path: String?) -> String? {
+    guard let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !trimmed.isEmpty, trimmed != "." else {
         return nil
     }
-    let normalized = cwd.replacingOccurrences(of: "\\", with: "/")
+    let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
     let parts = normalized.split(separator: "/").map(String.init)
     return parts.last ?? normalized
+}
+
+/// RN `ThreadTerminalRouteScreen.tsx:419` & `terminalMenu.ts`: shows the project title when available,
+/// otherwise the workspace/worktree folder basename (e.g. `goat-mobile-demo`), never the full raw
+/// filesystem path; appends the active branch or worktree folder when distinct so branch/worktree
+/// shells are immediately identifiable in the header.
+public func terminalHeaderSubtitle(
+    projectTitle: String?,
+    cwd: String?,
+    branch: String? = nil,
+    worktreePath: String? = nil
+) -> String? {
+    let cleanTitle = projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    let cleanBranch = branch?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    let worktreeFolder = terminalPathBasename(worktreePath)
+    let cwdFolder = terminalPathBasename(cwd)
+    let primary = cleanTitle ?? worktreeFolder ?? cwdFolder
+    if let primary {
+        if let cleanBranch, cleanBranch != primary {
+            return "\(primary) · \(cleanBranch)"
+        }
+        if cleanBranch == nil, let worktreeFolder, let cleanTitle, worktreeFolder != cleanTitle {
+            return "\(cleanTitle) · \(worktreeFolder)"
+        }
+        return primary
+    }
+    return cleanBranch
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

@@ -172,9 +172,11 @@ pub(crate) mod stuck_probe {
 }
 
 mod remote;
+pub mod ssh_config;
 
 pub use remote::{
-    identity_from_git_output, identity_from_git_output_with_managed, strip_remote_credentials,
+    identity_from_git_output, identity_from_git_output_with_managed,
+    identity_from_git_output_with_ssh, repository_key_from_remote, strip_remote_credentials,
 };
 
 /// Why a read could not tell whether the folder has an identity (git missing, a timeout); the stored identity
@@ -488,12 +490,170 @@ pub async fn resolve_repository_identity_probed(
     } else {
         None
     };
-    Ok(identity_from_git_output_with_managed(
-        &remotes.stdout,
-        &config,
-        managed_canonical.as_deref(),
-        Some(&root),
-    ))
+    let remote_stdout = remotes.stdout;
+    let root_owned = root.clone();
+    tokio::task::spawn_blocking(move || {
+        identity_from_git_output_with_ssh(
+            &remote_stdout,
+            &config,
+            managed_canonical.as_deref(),
+            Some(&root_owned),
+            &ssh_config::resolve_ssh_host_alias,
+        )
+    })
+    .await
+    .map_err(|_| ResolveFailed)
+}
+
+/// Confirmed identity snapshot of an existing directory on disk (remote key, shallow-safe root
+/// commit SHA, and checkout placement) read as a single atomic generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderIdentity {
+    pub key: Option<String>,
+    pub root_commit_sha: Option<String>,
+    pub checkout: goat2_contracts::CardCheckout,
+}
+
+fn is_root_commit_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Reads the first-parent root commit SHA (`git rev-list --max-parents=0 --first-parent HEAD`) of
+/// a non-shallow repository. Returns `Ok(None)` for shallow clones, unborn branches, or non-git dirs.
+pub async fn resolve_root_commit_sha(
+    git: &Git,
+    cwd: &Path,
+) -> Result<Option<String>, ResolveFailed> {
+    let Workspace::GitOrPlain { has_head_marker } = probe_workspace(&PROBES, cwd).await? else {
+        return Ok(None);
+    };
+    let top = git
+        .run(
+            "repository_identity.root_commit_toplevel",
+            cwd,
+            &["rev-parse", "--show-toplevel"],
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: NON_INTERACTIVE_ENV
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| ResolveFailed)?;
+    let (root, is_bare) = if top.success() {
+        let root = top
+            .stdout
+            .strip_suffix('\n')
+            .unwrap_or(&top.stdout)
+            .to_owned();
+        if root.is_empty() {
+            return Ok(None);
+        }
+        (root, false)
+    } else if let Some(bare_root) = probe_bare_root(git, cwd, has_head_marker).await? {
+        (bare_root.to_str().ok_or(ResolveFailed)?.to_owned(), true)
+    } else {
+        return Ok(None);
+    };
+    resolve_root_commit_sha_in(git, Path::new(&root), is_bare).await
+}
+
+async fn resolve_root_commit_sha_in(
+    git: &Git,
+    root_dir: &Path,
+    is_bare: bool,
+) -> Result<Option<String>, ResolveFailed> {
+    let env: Vec<(String, String)> = NON_INTERACTIVE_ENV
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .chain(std::iter::once(("LC_ALL".into(), "C".into())))
+        .collect();
+    let shallow = git
+        .run(
+            "repository_identity.is_shallow",
+            root_dir,
+            if is_bare {
+                &["--git-dir=.", "rev-parse", "--is-shallow-repository"]
+            } else {
+                &["rev-parse", "--is-shallow-repository"]
+            },
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: env.clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| ResolveFailed)?;
+    if !shallow.success() || shallow.stdout.trim() == "true" {
+        return Ok(None);
+    }
+    let rev_list = git
+        .run(
+            "repository_identity.root_commit",
+            root_dir,
+            if is_bare {
+                &[
+                    "--git-dir=.",
+                    "rev-list",
+                    "--max-parents=0",
+                    "--first-parent",
+                    "HEAD",
+                ]
+            } else {
+                &["rev-list", "--max-parents=0", "--first-parent", "HEAD"]
+            },
+            GitOptions {
+                allow_non_zero_exit: true,
+                env,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| ResolveFailed)?;
+    if !rev_list.success() || rev_list.stdout_truncated || rev_list.stdout_unfinished {
+        return Ok(None);
+    }
+    let sha = rev_list
+        .stdout
+        .lines()
+        .map(str::trim)
+        .rfind(|line| is_root_commit_sha(line))
+        .map(str::to_owned);
+    Ok(sha)
+}
+
+/// Reads a folder's checkout, remote repository grouping key, and shallow-safe root commit SHA
+/// as one atomic generation. Returns `Ok(None)` when the folder does not exist on disk.
+pub async fn resolve_folder_identity(
+    git: &Git,
+    cwd: &Path,
+) -> Result<Option<FolderIdentity>, ResolveFailed> {
+    let Some(checkout) = resolve_main_checkout(git, cwd).await? else {
+        return Ok(None);
+    };
+    if checkout.main_root.is_none() {
+        return Ok(Some(FolderIdentity {
+            key: None,
+            root_commit_sha: None,
+            checkout,
+        }));
+    }
+    let key = resolve_repository_identity_probed(git, cwd)
+        .await?
+        .map(|identity| identity.grouping_key().to_owned());
+    let root_commit_sha = resolve_root_commit_sha(git, cwd).await?;
+    Ok(Some(FolderIdentity {
+        key,
+        root_commit_sha,
+        checkout,
+    }))
 }
 /// Keeps the repository identity of every live project filled while the host runs (v1
 /// `ProjectEnrichmentService`, which kept it in memory; GOAT 2 keeps it in `projects.json` so phones and peers read

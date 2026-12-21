@@ -15,6 +15,8 @@ struct LibrarySegmentContent: View {
     let onOpenArtifact: ((ArtifactViewerRoute) -> Void)?
     /// nil while Add Environment is unregistered: the pair card shows no button.
     let onAddEnvironment: (() -> Void)?
+    /// Opens the Notes screen when registered (`navigator.canOpen(.notes)`).
+    var onOpenNotes: (() -> Void)? = nil
 
     var body: some View {
         switch segment {
@@ -107,6 +109,23 @@ struct LibrarySegmentContent: View {
                 body: "Scan your desktop QR code to inspect workspace folders and files from your phone."
             )
         }
+        if let machine {
+            LibraryBotFilesSectionView(
+                machine: machine,
+                client: libraryClient,
+                connected: LibraryTabModel.isConnected(machine),
+                searchQuery: model.searchQuery,
+                onOpenArtifact: onOpenArtifact
+            )
+            .id("bot-files:\(machine.id)")
+
+            LibraryArchivedThreadsSectionView(
+                machine: machine,
+                client: libraryClient,
+                connected: LibraryTabModel.isConnected(machine)
+            )
+            .id("archived-threads:\(machine.id)")
+        }
     }
 
     // MARK: - Memory (`LibraryTabScreen.tsx:451-478,636-698`)
@@ -129,7 +148,8 @@ struct LibrarySegmentContent: View {
                     connected: connected,
                     supported: supported,
                     searchQuery: model.searchQuery,
-                    onBrowseFiles: { onSelectSegment(.files) }
+                    onBrowseFiles: { onSelectSegment(.files) },
+                    onOpenNotes: onOpenNotes
                 )
                 .id(machine.id)
             }
@@ -143,7 +163,13 @@ struct LibrarySegmentContent: View {
                 }
                 .accessibilityIdentifier("host-memory-unavailable")
                 if let machine {
-                    LibraryBotNotesFooterView(connected: LibraryTabModel.isConnected(machine))
+                    LibraryBotNotesFooterView(
+                        machineID: machine.id,
+                        client: libraryClient,
+                        connected: LibraryTabModel.isConnected(machine),
+                        onOpenNotes: onOpenNotes
+                    )
+                    .id("bot-notes:\(machine.id)")
                 }
             }
         }
@@ -174,10 +200,13 @@ struct LibrarySegmentContent: View {
 /// One memory browser per machine (RN `key={environmentId}`, `HostMemoryBrowser.tsx:126-128`).
 struct LibraryMemoryHost: View {
     @State private var model: HostMemoryBrowserModel
+    let machine: MachineSummary
+    let client: any GoatLibraryClientProtocol
     let connected: Bool
     let supported: Bool
     let searchQuery: String
     let onBrowseFiles: () -> Void
+    let onOpenNotes: (() -> Void)?
 
     init(
         machine: MachineSummary,
@@ -185,13 +214,17 @@ struct LibraryMemoryHost: View {
         connected: Bool,
         supported: Bool,
         searchQuery: String,
-        onBrowseFiles: @escaping () -> Void
+        onBrowseFiles: @escaping () -> Void,
+        onOpenNotes: (() -> Void)? = nil
     ) {
         _model = State(initialValue: HostMemoryBrowserModel(client: client, machineID: machine.id, machineLabel: machine.name))
+        self.machine = machine
+        self.client = client
         self.connected = connected
         self.supported = supported
         self.searchQuery = searchQuery
         self.onBrowseFiles = onBrowseFiles
+        self.onOpenNotes = onOpenNotes
     }
 
     var body: some View {
@@ -202,7 +235,12 @@ struct LibraryMemoryHost: View {
             searchQuery: searchQuery,
             onBrowseFiles: onBrowseFiles
         ) {
-            LibraryBotNotesFooterView(connected: connected)
+            LibraryBotNotesFooterView(
+                machineID: machine.id,
+                client: client,
+                connected: LibraryTabModel.isConnected(machine),
+                onOpenNotes: onOpenNotes
+            )
         }
     }
 }

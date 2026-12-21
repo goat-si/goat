@@ -110,20 +110,32 @@ final class ThreadMarkdownProseLRUCache {
     private var accessClock: UInt64 = 0
     private var hits: Int = 0
     private var misses: Int = 0
+    private var observerTokens: [CacheNotificationToken] = []
 
-    init(capacity: Int = 256) {
+    init(capacity: Int = 512) {
         self.capacity = max(32, capacity)
         #if canImport(UIKit)
-        _ = NotificationCenter.default.addObserver(
+        let memToken = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.trimMemory()
             }
         }
+        observerTokens.append(CacheNotificationToken(memToken))
         #endif
+        let trimToken = NotificationCenter.default.addObserver(
+            forName: .goatVolatileCachesShouldTrim,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.trimMemory()
+            }
+        }
+        observerTokens.append(CacheNotificationToken(trimToken))
     }
 
     func get(_ key: ThreadMarkdownProseCacheKey) -> ThreadMarkdownProseRenderResult? {
@@ -161,12 +173,93 @@ final class ThreadMarkdownProseLRUCache {
     }
 }
 
+/// Key for cached `SelectableMarkdownTextView` measured sizes across `LazyVStack` scroll-out/in cycles.
+struct SelectableMarkdownSizeCacheKey: Hashable, Sendable {
+    let proseCacheKey: ThreadMarkdownProseCacheKey
+    let widthBucket: Int
+    let shrinkWrapsWidth: Bool
+}
+
+/// Bounded `@MainActor` LRU cache for measured `SelectableMarkdownTextView` sizes (capacity 1,024)
+/// so SwiftUI layout probes and `LazyVStack` scroll-in return in O(1) without touching TextKit 2.
+@MainActor
+final class SelectableMarkdownSizeCache {
+    static let shared = SelectableMarkdownSizeCache(capacity: 1_024)
+
+    private let capacity: Int
+    private var storage: [SelectableMarkdownSizeCacheKey: (value: CGSize, stamp: UInt64)] = [:]
+    private var accessClock: UInt64 = 0
+    private var hits: Int = 0
+    private var misses: Int = 0
+    private var observerTokens: [CacheNotificationToken] = []
+
+    init(capacity: Int = 1_024) {
+        self.capacity = max(32, capacity)
+        #if canImport(UIKit)
+        let memToken = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.trimMemory()
+            }
+        }
+        observerTokens.append(CacheNotificationToken(memToken))
+        #endif
+        let trimToken = NotificationCenter.default.addObserver(
+            forName: .goatVolatileCachesShouldTrim,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.trimMemory()
+            }
+        }
+        observerTokens.append(CacheNotificationToken(trimToken))
+    }
+
+    func get(_ key: SelectableMarkdownSizeCacheKey) -> CGSize? {
+        guard let entry = storage[key] else {
+            misses += 1
+            return nil
+        }
+        hits += 1
+        accessClock &+= 1
+        storage[key] = (value: entry.value, stamp: accessClock)
+        return entry.value
+    }
+
+    func set(_ key: SelectableMarkdownSizeCacheKey, value: CGSize) {
+        accessClock &+= 1
+        storage[key] = (value: value, stamp: accessClock)
+        if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
+            storage.removeValue(forKey: evicted)
+        }
+    }
+
+    func stats() -> (hits: Int, misses: Int, count: Int) {
+        (hits, misses, storage.count)
+    }
+
+    func reset() {
+        storage.removeAll()
+        accessClock = 0
+        hits = 0
+        misses = 0
+    }
+
+    func trimMemory() {
+        storage.removeAll()
+    }
+}
+
 /// Groups consecutive text-selectable markdown blocks (`.heading`, `.paragraph`, `.bulletList`,
 /// `.orderedList`, `.nestedBulletList`, `.nestedOrderedList`, `.blockquote`) into one contiguous
 /// prose segment and caches unified `NSAttributedString` builds.
 enum ThreadMarkdownProseGroupBuilder {
     @MainActor
-    static let cache = ThreadMarkdownProseLRUCache(capacity: 256)
+    static let cache = ThreadMarkdownProseLRUCache(capacity: 512)
 
     @MainActor
     static func cacheStats() -> (hits: Int, misses: Int, count: Int) {
@@ -176,11 +269,19 @@ enum ThreadMarkdownProseGroupBuilder {
     @MainActor
     static func resetCacheForTesting() {
         cache.reset()
+        SelectableMarkdownSizeCache.shared.reset()
+        #if canImport(UIKit)
+        GoatSelectableProseUITextViewPool.shared.reset()
+        #endif
     }
 
     @MainActor
     static func trimMemory() {
         cache.trimMemory()
+        SelectableMarkdownSizeCache.shared.trimMemory()
+        #if canImport(UIKit)
+        GoatSelectableProseUITextViewPool.shared.trimMemory()
+        #endif
     }
 
     /// Collapses consecutive text-selectable blocks into `.proseGroup` segments while keeping

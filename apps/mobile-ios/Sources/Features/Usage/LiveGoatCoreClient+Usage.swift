@@ -225,8 +225,353 @@ public final class UsageRustBridge: @unchecked Sendable {
     #endif
 }
 
+enum UsageFleetLedgerQueryResult: Sendable {
+    case ready(record: UsageEnvironmentRecord, machines: [UsageMachineLedgerRow])
+    case unsupported
+    case failed
+}
+
+public enum UsagePeerLedgerQueryResult: Sendable, Equatable {
+    case ready(UsageEnvironmentRecord)
+    case unsupported
+    case unreachable
+    case failed
+}
+
+private enum UsageScopedLedgerCache {
+    private static let maxEntriesPerClient = 32
+
+    private final class EntryMapBox: NSObject {
+        var entries: [String: (fetchedAt: Date, rawJSON: String)] = [:]
+        var order: [String] = []
+
+        func get(key: String, ttl: TimeInterval, now: Date) -> String? {
+            guard let entry = entries[key] else { return nil }
+            guard now.timeIntervalSince(entry.fetchedAt) < ttl else {
+                entries.removeValue(forKey: key)
+                order.removeAll { $0 == key }
+                return nil
+            }
+            return entry.rawJSON
+        }
+
+        func set(key: String, rawJSON: String, now: Date) {
+            if entries[key] != nil {
+                order.removeAll { $0 == key }
+            }
+            entries[key] = (fetchedAt: now, rawJSON: rawJSON)
+            order.append(key)
+            while order.count > UsageScopedLedgerCache.maxEntriesPerClient {
+                let evicted = order.removeFirst()
+                entries.removeValue(forKey: evicted)
+            }
+        }
+
+        func remove(key: String) {
+            entries.removeValue(forKey: key)
+            order.removeAll { $0 == key }
+        }
+    }
+
+    private final class Store: @unchecked Sendable {
+        private let lock = NSLock()
+        private let entriesByClient = NSMapTable<LiveGoatCoreClient, EntryMapBox>.weakToStrongObjects()
+
+        func get(client: LiveGoatCoreClient, key: String, ttl: TimeInterval) -> String? {
+            let now = Date()
+            return lock.withLock {
+                entriesByClient.object(forKey: client)?.get(key: key, ttl: ttl, now: now)
+            }
+        }
+
+        func set(client: LiveGoatCoreClient, key: String, rawJSON: String) {
+            let now = Date()
+            lock.withLock {
+                let box = entriesByClient.object(forKey: client) ?? {
+                    let created = EntryMapBox()
+                    entriesByClient.setObject(created, forKey: client)
+                    return created
+                }()
+                box.set(key: key, rawJSON: rawJSON, now: now)
+            }
+        }
+
+        func remove(client: LiveGoatCoreClient, key: String) {
+            lock.withLock {
+                entriesByClient.object(forKey: client)?.remove(key: key)
+            }
+        }
+    }
+
+    private static let store = Store()
+
+    static func get(client: LiveGoatCoreClient, scopeKey: String, ttl: TimeInterval) -> String? {
+        store.get(client: client, key: scopeKey, ttl: ttl)
+    }
+
+    static func set(client: LiveGoatCoreClient, scopeKey: String, rawJSON: String) {
+        store.set(client: client, key: scopeKey, rawJSON: rawJSON)
+    }
+
+    static func remove(client: LiveGoatCoreClient, scopeKey: String) {
+        store.remove(client: client, key: scopeKey)
+    }
+}
+
 extension LiveGoatCoreClient {
     static let usageLedgerCacheTTLSeconds: TimeInterval = 60.0
+    /// RN `SCOPED_USAGE_LEDGER_TIMEOUT_MS` / `SCOPED_USAGE_LEDGER_REFRESH_TIMEOUT_MS` (`scopedUsageLedger.ts:16-20`).
+    static let scopedUsageLedgerTimeoutMs: UInt64 = 25_000
+    static let scopedUsageLedgerRefreshTimeoutMs: UInt64 = 30_000
+
+    func pairedEnvironmentIDsSnapshot() -> Set<String> {
+        lock.withLock { Set(pairedMachines.keys) }
+    }
+
+    /// Normalizes a fleet `usageLedgerScope` machine `nodeId` back to its directly paired
+    /// `environmentID` when that node is locally paired (`P1-3`).
+    func canonicalPairedEnvironmentID(forNodeID nodeID: String) -> String? {
+        let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let paired = lock.withLock({
+            pairedMachines[trimmed]?.environmentID
+                ?? pairedMachines.values.first(where: { $0.nodeID == trimmed })?.environmentID
+        }) {
+            return paired
+        }
+        return frames.catalog.transportEnvironmentID(forLocalNodeID: trimmed)
+    }
+
+    func liveUsageFleetPeers(excludingMachineIDs pairedEnvIDs: Set<String>) -> [UsagePeer] {
+        let connected = Set(connectedEnvironmentIDs())
+        guard !connected.isEmpty else { return [] }
+        let pairedNodeIDs: Set<String> = lock.withLock {
+            Set(pairedMachines.values.map(\.nodeID).filter { !$0.isEmpty })
+        }
+        var seen = Set<String>()
+        var result: [UsagePeer] = []
+        for peer in frames.catalog.liveFleetPeers(connectedTransports: connected) {
+            guard !peer.isHidden, peer.isEnabled else { continue }
+            let nodeID = peer.nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !nodeID.isEmpty else { continue }
+            if pairedEnvIDs.contains(nodeID) || pairedNodeIDs.contains(nodeID) { continue }
+            if let pairedEnv = frames.catalog.transportEnvironmentID(forLocalNodeID: nodeID),
+               pairedEnvIDs.contains(pairedEnv) {
+                continue
+            }
+            guard seen.insert(nodeID).inserted else { continue }
+            let name = peer.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(UsagePeer(
+                id: nodeID,
+                name: name.isEmpty ? nodeID : name,
+                viaEnvironmentID: peer.transportEnvironmentID,
+                online: peer.isOnline
+            ))
+        }
+        return result.sorted { lhs, rhs in
+            if lhs.online != rhs.online { return lhs.online }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    func queryFleetUsageLedger(
+        environmentID: String,
+        hostLabel: String,
+        window: UsageWindow,
+        forceRefresh: Bool = false
+    ) async -> UsageFleetLedgerQueryResult {
+        guard let envID = try? resolveEnvironmentID(explicit: environmentID) else {
+            return .failed
+        }
+        let cacheKey = "fleet::\(envID)"
+        let raw: String?
+        if !forceRefresh,
+           let cached = UsageScopedLedgerCache.get(client: self, scopeKey: cacheKey, ttl: Self.usageLedgerCacheTTLSeconds) {
+            raw = cached
+        } else {
+            if forceRefresh {
+                UsageScopedLedgerCache.remove(client: self, scopeKey: cacheKey)
+            }
+            var params: [String: Any] = ["fleet": true]
+            if forceRefresh { params["refresh"] = true }
+            do {
+                raw = try await performCanonicalRPCWithStructuredError(
+                    environmentID: envID,
+                    method: "query_usage",
+                    paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+                    timeoutMs: forceRefresh ? Self.scopedUsageLedgerRefreshTimeoutMs : Self.scopedUsageLedgerTimeoutMs
+                )
+            } catch {
+                return Self.isUnsupportedScopedUsageError(error) ? .unsupported : .failed
+            }
+        }
+        guard let raw,
+              let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
+            return .failed
+        }
+        let hasValidLedger = Self.isValidUsageLedgerObject(root["usageLedger"] as? [String: Any])
+        guard let scopeObj = root["usageLedgerScope"] as? [String: Any] else {
+            // RN `usageLedger.ts:109`: a valid `usageLedger` without `usageLedgerScope` came from an older
+            // host that dropped `fleet: true` and answered with its own ledger -> `.unsupported`;
+            // a malformed/empty payload without either is `.failed`.
+            return hasValidLedger ? .unsupported : .failed
+        }
+        guard hasValidLedger,
+              let machines = Self.parseUsageLedgerScopeMachines(scopeObj, window: window) else {
+            return .failed
+        }
+        UsageScopedLedgerCache.set(client: self, scopeKey: cacheKey, rawJSON: raw)
+        let record = projectUsageEnvironmentRecord(
+            rawJSON: raw,
+            environmentID: envID,
+            label: hostLabel,
+            window: window
+        )
+        return .ready(record: record, machines: machines)
+    }
+
+    func queryPeerUsageLedger(
+        viaEnvironmentID: String,
+        peer: UsagePeer,
+        window: UsageWindow,
+        forceRefresh: Bool = false
+    ) async -> UsagePeerLedgerQueryResult {
+        guard let envID = try? resolveEnvironmentID(explicit: viaEnvironmentID) else {
+            return .failed
+        }
+        let cacheKey = "peer::\(envID)::\(peer.id)"
+        let raw: String?
+        if !forceRefresh,
+           let cached = UsageScopedLedgerCache.get(client: self, scopeKey: cacheKey, ttl: Self.usageLedgerCacheTTLSeconds) {
+            raw = cached
+        } else {
+            if forceRefresh {
+                UsageScopedLedgerCache.remove(client: self, scopeKey: cacheKey)
+            }
+            var params: [String: Any] = [
+                "machine": [
+                    "nodeId": peer.id,
+                    "name": peer.name.isEmpty ? peer.id : peer.name,
+                ],
+            ]
+            if forceRefresh { params["refresh"] = true }
+            do {
+                raw = try await performCanonicalRPCWithStructuredError(
+                    environmentID: envID,
+                    method: "query_usage",
+                    paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+                    timeoutMs: forceRefresh ? Self.scopedUsageLedgerRefreshTimeoutMs : Self.scopedUsageLedgerTimeoutMs
+                )
+            } catch {
+                return Self.isUnsupportedScopedUsageError(error) ? .unsupported : .failed
+            }
+        }
+        guard let raw,
+              let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
+            return .failed
+        }
+        let hasValidLedger = Self.isValidUsageLedgerObject(root["usageLedger"] as? [String: Any])
+        guard let scopeObj = root["usageLedgerScope"] as? [String: Any] else {
+            return hasValidLedger ? .unsupported : .failed
+        }
+        guard hasValidLedger,
+              let machines = Self.parseUsageLedgerScopeMachines(scopeObj, window: window) else {
+            return .failed
+        }
+        // P0-5: Require the target peer's machine report to be `.reporting` — never cache or render
+        // a zeroed empty ledger when the host reported `status: "unreachable"` or `"unsupported"`.
+        let matched = machines.first(where: { $0.id == peer.id }) ?? (machines.count == 1 ? machines.first : nil)
+        guard let matched else {
+            return .failed
+        }
+        switch matched.status {
+        case .reporting:
+            UsageScopedLedgerCache.set(client: self, scopeKey: cacheKey, rawJSON: raw)
+            let record = projectUsageEnvironmentRecord(
+                rawJSON: raw,
+                environmentID: peer.id,
+                label: peer.name.isEmpty ? peer.id : peer.name,
+                window: window
+            )
+            return .ready(record)
+        case .unsupported:
+            return .unsupported
+        case .offline:
+            return .unreachable
+        }
+    }
+
+    private static func isValidUsageLedgerObject(_ ledger: [String: Any]?) -> Bool {
+        guard let ledger else { return false }
+        return ledger["today"] is [String: Any]
+            && ledger["week7d"] is [String: Any]
+            && ledger["month30d"] is [String: Any]
+            && ledger["all"] is [String: Any]
+    }
+
+    private static func isUnsupportedScopedUsageError(_ error: any Error) -> Bool {
+        if let structured = error as? LiveStructuredRPCError {
+            let reason = structured.reason.lowercased()
+            if ["unknown_frame", "not_available", "unsupported", "invalid_request", "bad_frame"].contains(reason) {
+                return true
+            }
+            let msg = structured.message.lowercased()
+            if msg.contains("unknown variant") || msg.contains("not supported") || msg.contains("not a valid client frame") {
+                return true
+            }
+        }
+        let desc = error.localizedDescription.lowercased()
+        return desc.contains("unknown_frame") || desc.contains("not_available") || desc.contains("unsupported")
+    }
+
+    static func parseUsageLedgerScopeMachines(
+        _ scopeObj: [String: Any],
+        window: UsageWindow
+    ) -> [UsageMachineLedgerRow]? {
+        guard let rawMachines = scopeObj["machines"] as? [[String: Any]] else {
+            return nil
+        }
+        let windowKey = selectUsageWindowKey(window: window)
+        return rawMachines.compactMap { entry -> UsageMachineLedgerRow? in
+            guard let machine = entry["machine"] as? [String: Any],
+                  let nodeID = (machine["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !nodeID.isEmpty else {
+                return nil
+            }
+            let name = (machine["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedName = (name?.isEmpty == false ? name! : nodeID)
+            let rawStatus = ((entry["status"] as? String) ?? "offline").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let status: UsageMachineLedgerStatus = switch rawStatus {
+            case "reporting", "ok", "online", "ready": .reporting
+            case "unsupported", "outdated": .unsupported
+            default: .offline
+            }
+            // P1-6: Strictly match the requested window key (never fall back `quarter90d` to `all`).
+            let totalsMap = entry["totals"] as? [String: Any]
+            let agg = totalsMap?[windowKey] as? [String: Any]
+            let totals = status == .reporting ? agg.map { parseUsageTotals($0, sessionCount: 0) } : nil
+            return UsageMachineLedgerRow(
+                id: nodeID,
+                name: resolvedName,
+                status: status,
+                totals: totals
+            )
+        }
+    }
+
+    private static func selectUsageWindowKey(window: UsageWindow) -> String {
+        if window.sinceDay == usageAllTimeSinceDay { return "all" }
+        if window.sinceDay == window.untilDay { return "today" }
+        let span: Int = {
+            guard let s = RFC3339FastParser.parseYMDToEpochDays(window.sinceDay),
+                  let u = RFC3339FastParser.parseYMDToEpochDays(window.untilDay) else { return 30 }
+            return max(1, Int(u - s) + 1)
+        }()
+        if span <= 7 { return "week7d" }
+        if span <= 31 { return "month30d" }
+        if span <= 92 { return "quarter90d" }
+        return "all"
+    }
 
     func queryUsageLedgerRecord(
         environmentID: String, label: String, window: UsageWindow, forceRefresh: Bool = false

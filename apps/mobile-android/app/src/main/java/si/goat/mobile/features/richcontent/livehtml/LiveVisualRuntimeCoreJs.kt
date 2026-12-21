@@ -28,10 +28,11 @@ internal val SANDBOX_EGRESS_LOCKDOWN_SNIPPET: String = listOf(
 internal fun buildLiveVisualRuntimeCoreJs(
     encodedSecret: String,
     encodedContrastFallbacks: String,
+    maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
 ): String = """(function(){
 var secret=$encodedSecret;
 var contrastFallbacks=$encodedContrastFallbacks;
-var MAX_BYTES=$WIDGET_STREAM_MAX_BYTES;
+var MAX_BYTES=${maxBytes.coerceAtLeast(WIDGET_STREAM_MAX_BYTES)};
 var MIN_H=24,MAX_H=20000,SLACK=4;
 
 var apply=Reflect.apply;

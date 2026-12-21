@@ -180,18 +180,24 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
             confirmButton = { TextButton(onClick = { state.alert = null }) { Text(stringResource(android.R.string.ok)) } })
     }
     state.newBotOn?.let { targetId ->
-        val target = machines.find { it.id == targetId }
         val availability = rosterClient?.botCreationAvailability(targetId)
+        val effectiveTargetId = availability?.targetEnvironmentId ?: targetId
+        val target = machines.find { it.id == effectiveTargetId }
+        val selectableMachines = availability?.selectableDirectEnvironmentIds?.let { allowed ->
+            machines.filter { it.id in allowed }
+        } ?: machines
+        val hubBlocked = availability?.poolTarget?.let(si.goat.mobile.features.bots.BotsHubTargetResolver::blockedMessage)
         val reason = when {
+            hubBlocked != null -> hubBlocked
             target == null -> stringResource(R.string.bot_roster_no_computer)
             target.status != FleetStatus.ONLINE -> stringResource(R.string.bot_roster_computer_offline, target.label)
-            availability?.canCreate == false && targetId == roster.environmentId -> localizedNewBotUnavailable(roster)
+            availability?.canCreate == false && effectiveTargetId == roster.environmentId -> localizedNewBotUnavailable(roster)
             else -> availability?.reason
         }
         BotsNewBotSheet(initialName = generatedBotName(roster.entries.map { it.name }),
             machineName = target?.label ?: roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer),
             busy = state.creating, error = state.sheetError, onClose = { state.newBotOn = null }, onCreate = state::create,
-            machines = machines, onSelectMachine = { state.newBotOn = it }, canSubmit = availability?.canCreate == true,
-            unavailableReason = reason, service = rosterClient, environmentId = targetId, mainName = if (targetId == roster.environmentId) roster.entries.firstOrNull { it.isMain }?.name ?: "GOAT Bot" else "GOAT Bot", onCreateProfile = state::createProfile)
+            machines = selectableMachines, onSelectMachine = { state.newBotOn = it }, canSubmit = availability?.canCreate == true,
+            unavailableReason = reason, service = rosterClient, environmentId = effectiveTargetId, mainName = if (effectiveTargetId == roster.environmentId) roster.entries.firstOrNull { it.isMain }?.name ?: "GOAT Bot" else "GOAT Bot", onCreateProfile = state::createProfile)
     }
 }

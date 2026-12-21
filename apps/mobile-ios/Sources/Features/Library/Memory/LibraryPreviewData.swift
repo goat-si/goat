@@ -9,6 +9,9 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
     private var memoryByMachine: [String: (status: HostMemoryStatusSnapshot, files: [HostMemoryFileEntry], contents: [String: String])]
     private var details: [String: ArtifactDetail]
     private var texts: [String: String]
+    private var botNotesByMachine: [String: BotNotesSnapshot]
+    private var botFilesByMachine: [String: [LibraryBotFileEntry]]
+    private var archivedThreadsByMachine: [String: [ThreadSummary]]
 
     /// The shared demo data used by `PreviewGoatCoreClient`.
     public static let demo = PreviewLibraryClient()
@@ -80,6 +83,39 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
             page.artifactId: "<!doctype html><html><body><h1>iOS beta</h1><p>All checks green.</p></body></html>",
             code.artifactId: "import Foundation\n\npublic func penRetryDelayMillis(attempt: Int) -> Int {\n    let clamped = max(0, min(attempt, 10))\n    return min(30_000, 250 * (1 << clamped))\n}\n",
         ]
+        botNotesByMachine = [
+            "mac-studio": BotNotesSnapshot(
+                revision: "preview-rev-1",
+                notes: [
+                    BotNoteEntry(index: 0, date: "2026-12-20", text: "Reply in Korean for chat, English for code."),
+                    BotNoteEntry(index: 1, date: "2026-12-21", text: "Keep PR summaries concise with exact commit SHAs."),
+                ],
+                truncated: false
+            ),
+        ]
+        botFilesByMachine = [
+            "mac-studio": [
+                LibraryBotFileEntry(relativePath: "reports/pen-latency-report.md", sizeBytes: 4_096, updatedAt: base, artifactID: report.artifactId),
+                LibraryBotFileEntry(relativePath: "charts/token-burn.png", sizeBytes: 64_512, updatedAt: base.addingTimeInterval(-900), artifactID: chart.artifactId),
+            ],
+        ]
+        archivedThreadsByMachine = [
+            "mac-studio": [
+                ThreadSummary(
+                    id: "mac-studio::thr-archived-demo",
+                    title: "Legacy Expo migration cleanup",
+                    projectName: "goat2",
+                    machineName: "Mac Studio",
+                    previewText: "Archived after Build 15 cutover",
+                    runState: .idle,
+                    unreadCount: 0,
+                    isPinned: false,
+                    isArchived: true,
+                    machineID: "mac-studio",
+                    updatedAt: base.addingTimeInterval(-3_600)
+                ),
+            ],
+        ]
     }
 
     // MARK: - Library
@@ -107,6 +143,27 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
                 throw HostMemoryLocalError.notFound
             }
             return HostMemoryFileDocument(path: path, content: memory.contents[path] ?? "", bytes: entry.bytes)
+        }
+    }
+
+    public func loadBotNotes(machineID: String, botID: String) async throws -> BotNotesSnapshot {
+        _ = botID
+        return lock.withLock { botNotesByMachine[machineID] ?? BotNotesSnapshot(revision: nil, notes: [], truncated: false) }
+    }
+
+    public func loadBotFiles(machineID: String) async throws -> [LibraryBotFileEntry] {
+        lock.withLock { botFilesByMachine[machineID] ?? [] }
+    }
+
+    public func loadArchivedThreads(machineID: String) async -> [ThreadSummary] {
+        lock.withLock { archivedThreadsByMachine[machineID] ?? [] }
+    }
+
+    public func deleteArchivedThread(machineID: String, threadID: String) async throws {
+        lock.withLock {
+            archivedThreadsByMachine[machineID]?.removeAll {
+                $0.id == threadID || HostScopedThreadID.rawThreadID(from: $0.id) == HostScopedThreadID.rawThreadID(from: threadID)
+            }
         }
     }
 
@@ -216,6 +273,22 @@ extension PreviewGoatCoreClient: GoatLibraryClientProtocol, GoatArtifactsClientP
 
     public func readHostMemoryFile(machineID: String, path: String) async throws -> HostMemoryFileDocument {
         try await PreviewLibraryClient.demo.readHostMemoryFile(machineID: machineID, path: path)
+    }
+
+    public func loadBotNotes(machineID: String, botID: String) async throws -> BotNotesSnapshot {
+        try await PreviewLibraryClient.demo.loadBotNotes(machineID: machineID, botID: botID)
+    }
+
+    public func loadBotFiles(machineID: String) async throws -> [LibraryBotFileEntry] {
+        try await PreviewLibraryClient.demo.loadBotFiles(machineID: machineID)
+    }
+
+    public func loadArchivedThreads(machineID: String) async -> [ThreadSummary] {
+        await PreviewLibraryClient.demo.loadArchivedThreads(machineID: machineID)
+    }
+
+    public func deleteArchivedThread(machineID: String, threadID: String) async throws {
+        try await PreviewLibraryClient.demo.deleteArchivedThread(machineID: machineID, threadID: threadID)
     }
 
     public func listArtifacts(machineID: String) async throws -> [ArtifactRecord] {

@@ -17,6 +17,8 @@ public final class ThreadReviewViewModel {
     public private(set) var storedSectionID: String?
     public private(set) var sections: [ThreadReviewSectionPayload] = []
     public private(set) var gitStatus: ThreadGitStatusSnapshot?
+    public private(set) var mergeBackAvailable: Bool = false
+    public private(set) var mergeBackTarget: ThreadMergeBackTarget?
     public private(set) var pendingReviewCommentCount: Int = 0
     public private(set) var isEnvironmentConnected: Bool = true
     public private(set) var environmentLabel: String = "Environment"
@@ -206,6 +208,33 @@ public final class ThreadReviewViewModel {
         gitStatus?.isRepo ?? true
     }
 
+    public var canMergeBack: Bool {
+        mergeBackAvailable
+            && mergeBackTarget != nil
+            && (client is any GoatThreadOpsControlClientProtocol)
+            && (gitStatus?.capabilities.canCreateWorktree ?? true)
+            && !isRunningGitAction
+    }
+
+    public func showsGitControlsMenu(
+        canOpenPullRequest: Bool,
+        canOpenGitConfirm: Bool,
+        canOpenGitOverview: Bool
+    ) -> Bool {
+        ThreadGitChromeBridge.hasActionableGitMenuEntry(
+            isRepo: isGitRepo,
+            quickActionDisabled: quickGitAction.disabled,
+            canOpenQuickAction: showsQuickGitAction(
+                canOpenPullRequest: canOpenPullRequest,
+                canOpenGitConfirm: canOpenGitConfirm
+            ),
+            canOpenReview: true,
+            canOpenGitOverview: canOpenGitOverview,
+            mergeBackAvailable: mergeBackAvailable,
+            canMergeBack: canMergeBack
+        )
+    }
+
     public var quickGitAction: GitSheetQuickAction {
         guard isGitRepo else {
             return GitSheetQuickAction(
@@ -309,6 +338,12 @@ public final class ThreadReviewViewModel {
 
     // MARK: - Loading & Refreshing
 
+    private var scopedThreadID: String {
+        HostScopedThreadID.parse(thread.threadId) != nil
+            ? thread.threadId
+            : HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId)
+    }
+
     public func load() async {
         storedSectionID = reviewSelection.selectedSectionID(for: thread)
         if !hasLoadedOnce {
@@ -341,11 +376,18 @@ public final class ThreadReviewViewModel {
             environmentLabel = snapshot.environmentLabel
             hasLoadedOnce = true
             errorMessage = nil
-            if resolvedProjectId == nil,
-               let chromeProjectId = try? await client.loadThreadChrome(threadID: thread.threadId).projectId?
-                   .trimmingCharacters(in: .whitespacesAndNewlines),
-               !chromeProjectId.isEmpty {
-                fallbackProjectId = chromeProjectId
+            if let chrome = try? await client.loadThreadChrome(threadID: scopedThreadID) {
+                guard !Task.isCancelled else { return }
+                if resolvedProjectId == nil,
+                   let chromeProjectId = chrome.projectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !chromeProjectId.isEmpty {
+                    fallbackProjectId = chromeProjectId
+                }
+                mergeBackAvailable = chrome.mergeBackAvailable
+                mergeBackTarget = chrome.mergeBackTarget
+            } else {
+                mergeBackAvailable = false
+                mergeBackTarget = nil
             }
         } catch is CancellationError {
             return
@@ -505,6 +547,39 @@ public final class ThreadReviewViewModel {
         alertTitle = "Unable to open \(terminology.shortLabel)"
         alertMessage = "The \(terminology.singular) could not be opened."
         isAlertPresented = true
+    }
+
+    public func runMergeBack() async {
+        guard canMergeBack,
+              let target = mergeBackTarget,
+              let opsClient = client as? any GoatThreadOpsControlClientProtocol else { return }
+        isRunningGitAction = true
+        let token = feedbackStore.beginRunning(label: "Merging back changes", for: thread)
+        defer { isRunningGitAction = false }
+        do {
+            let result = try await opsClient.mergeBackThread(
+                threadID: scopedThreadID,
+                targetThreadID: target.targetThreadID,
+                runID: target.runID
+            )
+            feedbackStore.recordSuccess(
+                title: result.accepted ? "Merged back to origin thread" : "Merge back queued",
+                description: nil,
+                prUrl: nil,
+                for: thread,
+                actionToken: token
+            )
+            await fetchSnapshot()
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+        } catch {
+            feedbackStore.recordFailure(
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
+                description: error.localizedDescription,
+                for: thread,
+                actionToken: token
+            )
+        }
     }
 
     public func runQuickGitAction(

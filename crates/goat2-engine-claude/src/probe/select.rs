@@ -42,6 +42,18 @@ pub(crate) fn command_parts(options: &LaunchOptions) -> std::io::Result<(PathBuf
     }
 }
 
+pub(super) fn single_existing_candidate(options: &LaunchOptions) -> Option<PathBuf> {
+    let mut paths = programs(options);
+    let first = paths.next()?;
+    if paths.next().is_some() {
+        return None;
+    }
+    if first.file_name() == Some(first.as_os_str()) {
+        return None;
+    }
+    first.is_file().then_some(first)
+}
+
 pub(super) async fn select_version(
     options: &mut LaunchOptions,
     force: bool,

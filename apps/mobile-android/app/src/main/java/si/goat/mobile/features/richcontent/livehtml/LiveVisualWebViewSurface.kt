@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +52,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.richcontent.Wave2NavigationDecision
 
@@ -72,11 +74,34 @@ internal fun loadOfflineChartRuntimeAsset(context: Context): String {
     return loaded
 }
 
+/**
+ * Resolves the opaque Android backing color for a live-HTML WebView surface so Chromium's
+ * compositor never flashes blinding white in Dark mode during initial mount, scroll recycle,
+ * crash recovery, or expand/collapse transitions.
+ */
+internal fun resolveLiveVisualSurfaceBackgroundColor(
+    colors: GoatColorTokens,
+    fullscreen: Boolean,
+): Int = (if (fullscreen) colors.screen else colors.card).toArgb()
+
+/** Updates [webView]'s backing canvas color in-place without triggering a reload. */
+internal fun applyLiveVisualWebViewBackground(
+    webView: WebView,
+    backgroundColorArgb: Int,
+) {
+    if (webView is LiveVisualPlatformWebView) {
+        if (webView.appliedBackgroundColorArgb == backgroundColorArgb) return
+        webView.appliedBackgroundColorArgb = backgroundColorArgb
+    }
+    webView.setBackgroundColor(backgroundColorArgb)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 internal fun configureLiveVisualWebViewSettings(
     webView: WebView,
     fullscreen: Boolean,
     overflowX: Boolean = false,
+    backgroundColorArgb: Int = AndroidColor.TRANSPARENT,
 ) {
     webView.settings.apply {
         javaScriptEnabled = true
@@ -100,7 +125,7 @@ internal fun configureLiveVisualWebViewSettings(
         cookieManager.setAcceptCookie(false)
         cookieManager.setAcceptThirdPartyCookies(webView, false)
     }
-    webView.setBackgroundColor(AndroidColor.TRANSPARENT)
+    applyLiveVisualWebViewBackground(webView, backgroundColorArgb)
     webView.overScrollMode = if (fullscreen) View.OVER_SCROLL_ALWAYS else View.OVER_SCROLL_NEVER
     webView.isVerticalScrollBarEnabled = fullscreen
     webView.isHorizontalScrollBarEnabled = fullscreen || overflowX
@@ -130,6 +155,7 @@ private class LiveVisualPlatformWebView(
 ) : WebView(context) {
     var overflowX: Boolean = false
     var lastTouchEndAtMs: Long = 0L
+    var appliedBackgroundColorArgb: Int? = null
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
@@ -232,12 +258,15 @@ internal fun LiveVisualWebViewSurface(
     fullscreen: Boolean,
     compact: Boolean,
     visible: Boolean,
+    maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
     onReady: ((Int) -> Unit)? = null,
     onHeightChange: ((Int, Boolean) -> Unit)? = null,
     onError: ((LiveVisualRuntimeError) -> Unit)? = null,
     onFollowUp: ((String, String?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val colors = GoatTheme.colors
+    val surfaceBackgroundArgb = resolveLiveVisualSurfaceBackgroundColor(colors, fullscreen = fullscreen)
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -245,15 +274,16 @@ internal fun LiveVisualWebViewSurface(
     val latestOnHeightChange by rememberUpdatedState(onHeightChange)
     val latestOnError by rememberUpdatedState(onError)
     val latestOnFollowUp by rememberUpdatedState(onFollowUp)
+    val latestTheme by rememberUpdatedState(theme)
 
+    var generation by remember { mutableIntStateOf(0) }
     val bridgeSecret = remember { generateBridgeSecret() }
-    val initialTheme = remember { createGoatVizThemePayload(theme) }
+    val initialTheme = remember(generation) { createGoatVizThemePayload(latestTheme) }
     val themeScript = remember(theme) { buildGoatVizThemeInjectScript(theme) }
     val visibilityScript = remember(visible) { buildLiveVisualVisibilityScript(visible) }
     val latestThemeScript by rememberUpdatedState(themeScript)
     val latestVisibilityScript by rememberUpdatedState(visibilityScript)
 
-    var generation by remember { mutableIntStateOf(0) }
     var ready by remember { mutableStateOf(false) }
     var overflowX by remember { mutableStateOf(false) }
     val webViewHolder = remember { arrayOfNulls<LiveVisualPlatformWebView>(1) }
@@ -295,35 +325,36 @@ internal fun LiveVisualWebViewSurface(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val patchController = remember(scope, context) {
+    val patchController = remember(scope, context, maxBytes) {
         LiveVisualPatchController(
             scope = scope,
             chartRuntimeLoader = { loadOfflineChartRuntimeAsset(context) },
             processTerminatedMessage = context.getString(R.string.rich_live_visual_process_terminated),
+            maxBytes = maxBytes,
             onEvaluateScript = { script ->
                 webViewHolder[0]?.evaluateJavascript(script, null)
             },
         )
     }
 
-    val shellHtml = remember(bridgeSecret, initialTheme, fullscreen, compact, generation) {
+    val shellHtml = remember(bridgeSecret, initialTheme, fullscreen, compact, maxBytes, generation) {
         buildLiveVisualBootstrapShell(
             bridgeSecret = bridgeSecret,
             initialTheme = initialTheme,
             fullscreen = fullscreen,
-            options = MobileLiveVisualShellOptions(compact = compact),
+            options = MobileLiveVisualShellOptions(compact = compact, maxBytes = maxBytes),
         )
     }
 
-    LaunchedEffect(html, isFinal) {
+    LaunchedEffect(patchController, html, isFinal) {
         patchController.updateContent(html = html, isFinal = isFinal)
     }
 
-    LaunchedEffect(themeScript) {
+    LaunchedEffect(patchController, themeScript) {
         patchController.updateThemeScript(themeScript)
     }
 
-    LaunchedEffect(visibilityScript) {
+    LaunchedEffect(patchController, visibilityScript) {
         patchController.updateVisibilityScript(visibilityScript)
     }
 
@@ -339,17 +370,22 @@ internal fun LiveVisualWebViewSurface(
 
     Box(modifier = Modifier.fillMaxSize()) {
         key(generation) {
-            var pendingRevealCancelled = remember(generation) { false }
+            val pendingRevealCancelled = remember(generation) { booleanArrayOf(false) }
+            val localWebViewHolder = remember(generation) { arrayOfNulls<LiveVisualPlatformWebView>(1) }
+            val localRendererGone = remember(generation) { booleanArrayOf(false) }
 
             DisposableEffect(generation) {
                 onDispose {
-                    pendingRevealCancelled = true
-                    val existing = webViewHolder[0]
-                    webViewHolder[0] = null
-                    webViewPaused[0] = false
+                    pendingRevealCancelled[0] = true
+                    val existing = localWebViewHolder[0]
+                    localWebViewHolder[0] = null
+                    if (existing != null && webViewHolder[0] === existing) {
+                        webViewHolder[0] = null
+                        webViewPaused[0] = false
+                    }
                     if (existing != null) {
                         runCatching {
-                            if (!rendererGone[0]) {
+                            if (!localRendererGone[0]) {
                                 existing.onPause()
                             }
                             existing.removeJavascriptInterface(LIVE_VISUAL_ANDROID_BRIDGE_NAME)
@@ -371,14 +407,23 @@ internal fun LiveVisualWebViewSurface(
                 factory = { viewContext ->
                     val webView = LiveVisualPlatformWebView(viewContext, fullscreenMode = fullscreen)
                     webView.contentDescription = title
-                    configureLiveVisualWebViewSettings(webView, fullscreen = fullscreen, overflowX = false)
+                    // Keep the native surface hidden and painted to the exact theme canvas before first frame
+                    // so Chromium's initial backing store never flashes white on Dark themes.
+                    webView.alpha = 0f
+                    configureLiveVisualWebViewSettings(
+                        webView = webView,
+                        fullscreen = fullscreen,
+                        overflowX = false,
+                        backgroundColorArgb = surfaceBackgroundArgb,
+                    )
 
                     fun scheduleDoubleFrameReveal() {
-                        if (ready || pendingRevealCancelled) return
+                        if (ready || pendingRevealCancelled[0]) return
                         webView.postOnAnimation {
-                            if (pendingRevealCancelled) return@postOnAnimation
+                            if (pendingRevealCancelled[0]) return@postOnAnimation
                             webView.postOnAnimation {
-                                if (!pendingRevealCancelled) {
+                                if (!pendingRevealCancelled[0]) {
+                                    webView.alpha = 1f
                                     ready = true
                                 }
                             }
@@ -513,12 +558,15 @@ internal fun LiveVisualWebViewSurface(
                             view: WebView,
                             detail: RenderProcessGoneDetail,
                         ): Boolean {
-                            rendererGone[0] = true
+                            localRendererGone[0] = true
+                            if (webViewHolder[0] === view) {
+                                rendererGone[0] = true
+                            }
                             val fatalError = patchController.onRenderProcessGone()
                             if (fatalError != null) {
                                 latestOnError?.invoke(fatalError)
                             } else {
-                                pendingRevealCancelled = true
+                                pendingRevealCancelled[0] = true
                                 ready = false
                                 overflowX = false
                                 generation = patchController.generation
@@ -527,7 +575,9 @@ internal fun LiveVisualWebViewSurface(
                         }
                     }
 
+                    localRendererGone[0] = false
                     rendererGone[0] = false
+                    localWebViewHolder[0] = webView
                     webViewHolder[0] = webView
                     val shouldPause = !latestVisible || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
                     webViewPaused[0] = shouldPause
@@ -547,6 +597,8 @@ internal fun LiveVisualWebViewSurface(
                     view.fullscreenMode = fullscreen
                     view.overflowX = overflowX
                     view.isHorizontalScrollBarEnabled = fullscreen || overflowX
+                    applyLiveVisualWebViewBackground(view, surfaceBackgroundArgb)
+                    view.alpha = if (ready) 1f else 0f
                 },
             )
         }

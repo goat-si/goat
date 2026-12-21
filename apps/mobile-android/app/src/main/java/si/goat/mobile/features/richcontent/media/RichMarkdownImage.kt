@@ -50,6 +50,7 @@ import si.goat.mobile.core.media.DirectDiskRichMediaHost
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.media.studio.markdownImageCacheKey
 import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.threads.attach.inferVideoMimeType
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import kotlin.math.min
@@ -80,6 +81,18 @@ fun RichMarkdownImage(
     gallery: List<MarkdownImageRef> = listOf(image),
 ) {
     val scope = LocalRichContentScope.current
+    if (isMarkdownVideoSource(image.source)) {
+        ThreadInlineMarkdownVideoCard(
+            source = image.source,
+            label = image.alt.trim().ifEmpty {
+                image.title?.trim().orEmpty().ifEmpty { videoFileNameFromSource(image.source) }
+            },
+            mimeType = inferVideoMimeType(image.source, null),
+            scope = scope,
+            modifier = modifier,
+        )
+        return
+    }
     val colors = GoatTheme.colors
     val defaultImageLabel = stringResource(R.string.media_studio_kind_image)
     val fallbackLabel = remember(image, defaultImageLabel) {

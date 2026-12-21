@@ -230,6 +230,18 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         byID: [String: ThreadSummary],
         byScopedKey: [String: ThreadSummary]
     ) -> ThreadSummary? {
+        rootLauncher(
+            for: child,
+            lookupByID: { byID[$0] },
+            lookupByScopedKey: { byScopedKey[$0] }
+        )
+    }
+
+    public static func rootLauncher(
+        for child: ThreadSummary,
+        lookupByID: (String) -> ThreadSummary?,
+        lookupByScopedKey: (String) -> ThreadSummary?
+    ) -> ThreadSummary? {
         guard !child.isTopLevelRoot else { return nil }
         var visited: Set<String> = [child.id]
         var current = child
@@ -268,10 +280,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
                 environmentID: parentEnv,
                 threadID: HostScopedThreadID.rawThreadID(from: parentRef)
             )
-            let directMatch = byID[parentRef].flatMap { candidate in
+            let directMatch = lookupByID(parentRef).flatMap { candidate in
                 (candidate.machineID == parentEnv || HostScopedThreadID.parse(parentRef) != nil) ? candidate : nil
             }
-            guard let parent = byScopedKey[scopedKey] ?? directMatch else {
+            guard let parent = lookupByScopedKey(scopedKey) ?? directMatch else {
                 return nil
             }
             guard visited.insert(parent.id).inserted else {

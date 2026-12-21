@@ -15,7 +15,7 @@ use crate::{
     capabilities::acp_base_capabilities,
     flavor::{
         AcpFlavor, AuthPolicy, BackgroundMutation, ExtRequest, FlavorEvent, LaunchCommand,
-        ModelWrite, PromptContext, SubagentEndNotice, SubagentUpdate, TerminalResume,
+        ModelWrite, PromptContext, PromptError, SubagentEndNotice, SubagentUpdate, TerminalResume,
     },
     items::ToolState,
     policy::{Disposition, PermissionChoice, RuntimePolicy, select_permission_option_id},
@@ -148,26 +148,53 @@ fn normalize_stop_reason(reason: Option<&str>) -> &'static str {
 }
 
 /// v1 `resolveXAiPromptCompletionFallback` with `xAiPromptFailure` (xaiAcpExtension.ts:1281-1301)
-/// and the adapter's `promptFailure` message choice (adapter.ts:433-446).
+/// and the adapter's `promptFailure` message choice (adapter.ts:433-446), mapping `rate_limit`
+/// stop reasons (and rate-limit error payloads) to `PromptUsageLimited` with optional `reset_at`.
 fn prompt_completion(
     session_id: &str,
     prompt_id: Option<String>,
     stop_reason: Option<&str>,
     agent_result: Option<&Value>,
+    payload: &Value,
 ) -> FlavorEvent {
     let session_id = session_id.to_owned();
     match stop_reason {
-        Some("rate_limit") => FlavorEvent::PromptFailed {
-            session_id,
-            prompt_id,
-            message: "Grok usage limit reached. Try again later.".into(),
-        },
-        Some("error") => FlavorEvent::PromptFailed {
-            session_id,
-            prompt_id,
-            message: grok_tools::non_empty(agent_result)
-                .unwrap_or_else(|| "Grok ended the turn with an error.".into()),
-        },
+        Some("rate_limit") => {
+            let text = grok_tools::non_empty(agent_result).unwrap_or_default();
+            let reset_at = crate::usage_limit::extract_reset_at(&text, Some(payload), &[]);
+            let message =
+                crate::usage_limit::format_usage_limit_message("Grok", reset_at.as_deref());
+            FlavorEvent::PromptUsageLimited {
+                session_id,
+                prompt_id,
+                message,
+                reset_at,
+            }
+        }
+        Some("error") => {
+            let text = grok_tools::non_empty(agent_result)
+                .unwrap_or_else(|| "Grok ended the turn with an error.".into());
+            let synthetic = PromptError {
+                code: -32603,
+                message: text.clone(),
+                data: Some(payload.clone()),
+            };
+            if let Some((message, reset_at)) =
+                crate::usage_limit::classify_prompt_usage_limit("Grok", &synthetic, &[])
+            {
+                return FlavorEvent::PromptUsageLimited {
+                    session_id,
+                    prompt_id,
+                    message,
+                    reset_at,
+                };
+            }
+            FlavorEvent::PromptFailed {
+                session_id,
+                prompt_id,
+                message: text,
+            }
+        }
         other => FlavorEvent::PromptComplete {
             session_id,
             prompt_id,
@@ -309,6 +336,7 @@ impl AcpFlavor for Grok {
         c.threads.can_read_thread_snapshot = true;
         c.threads.can_fork_thread = false;
         c.threads.can_fork_from_turn = false;
+        c.planning.emits_proposed_plan = true;
         c.tools.supports_mcp_tools = true;
         c.checkpointing.provider_can_read_conversation_snapshot = true;
         c.subagents.supports_subagents = true;
@@ -463,6 +491,20 @@ impl AcpFlavor for Grok {
         AuthPolicy::OnRequired {
             method_id: Some(grok_auth::auth_method_id(has_key).into()),
         }
+    }
+    fn is_prompt_auth_error(&self, error: &PromptError) -> Option<String> {
+        grok_auth::is_prompt_auth_error(error)
+            .then(|| "Sign in with Grok or configure XAI_API_KEY in provider settings.".into())
+    }
+    fn prompt_usage_limit(
+        &self,
+        error: &PromptError,
+        extra_secrets: &[String],
+    ) -> Option<(String, Option<String>)> {
+        if self.is_prompt_auth_error(error).is_some() {
+            return None;
+        }
+        crate::usage_limit::classify_prompt_usage_limit("Grok", error, extra_secrets)
     }
     /// v1 `GROK_ACP_INITIALIZE_META` (acpSupport.ts:187-194): `extension` clients get Auto-mode
     /// classifier refusals as prompts instead of silent denials.
@@ -631,6 +673,7 @@ impl AcpFlavor for Grok {
                     Some(prompt_id),
                     stop_reason.as_deref(),
                     agent_result.as_ref(),
+                    p,
                 ));
             }
             events.extend(grok_notifications::subagent_finished_event(p));
@@ -652,6 +695,7 @@ impl AcpFlavor for Grok {
                 prompt_id,
                 p.get("stopReason").and_then(Value::as_str),
                 p.get("agentResult"),
+                p,
             )];
         }
         grok_notifications::background_task_event(method, p)
@@ -1060,5 +1104,117 @@ mod tests {
             matches!(err, EngineError::NotAllowed(ref m) if m.contains(crate::mcp::ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED)),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn capabilities_advertise_proposed_plan_emission() {
+        let caps = Grok::default().capabilities();
+        assert!(caps.planning.emits_proposed_plan);
+    }
+
+    #[test]
+    fn rate_limit_stop_reason_and_rpc_errors_map_to_usage_limited() {
+        let g = Grok::default();
+        let events = g.ext_notification(
+            "_x.ai/session_notification",
+            &json!({
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "turn_completed",
+                    "prompt_id": "p-rl",
+                    "stop_reason": "rate_limit",
+                    "agent_result": "Rate limit reached; resets at 2026-12-21T18:00:00Z"
+                }
+            }),
+        );
+        assert_eq!(
+            events,
+            vec![FlavorEvent::PromptUsageLimited {
+                session_id: "s".into(),
+                prompt_id: Some("p-rl".into()),
+                message:
+                    "Grok usage limit reached (resets at 2026-12-21T18:00:00Z). Try again later."
+                        .into(),
+                reset_at: Some("2026-12-21T18:00:00Z".into()),
+            }]
+        );
+
+        let complete_events = g.ext_notification(
+            "_x.ai/session/prompt_complete",
+            &json!({
+                "sessionId": "s",
+                "promptId": "p-rl2",
+                "stopReason": "rate_limit",
+                "resetAt": "2026-12-21T20:00:00+09:00"
+            }),
+        );
+        assert!(matches!(
+            complete_events.as_slice(),
+            [FlavorEvent::PromptUsageLimited {
+                reset_at: Some(ts),
+                ..
+            }] if ts == "2026-12-21T20:00:00+09:00"
+        ));
+
+        let rpc_err = PromptError {
+            code: 429,
+            message: "HTTP 429 Too Many Requests".into(),
+            data: Some(json!({"reset_at": "2026-12-22T01:00:00Z"})),
+        };
+        let (msg, reset_at) = g
+            .prompt_usage_limit(&rpc_err, &[])
+            .expect("Grok RPC 429 maps to UsageLimited");
+        assert!(msg.contains("Grok"));
+        assert_eq!(reset_at.as_deref(), Some("2026-12-22T01:00:00Z"));
+
+        // Naive timestamps are dropped (reset_at stays None) while UsageLimited still fires.
+        let naive_err = PromptError {
+            code: -32603,
+            message: "Quota exceeded, resets at 2026-12-22T01:00:00".into(),
+            data: None,
+        };
+        let (_, naive_reset) = g
+            .prompt_usage_limit(&naive_err, &[])
+            .expect("quota exceeded maps to UsageLimited");
+        assert_eq!(naive_reset, None);
+    }
+
+    #[test]
+    fn mid_turn_auth_errors_trigger_auth_required_and_take_priority_over_usage_limit() {
+        let g = Grok::default();
+        for err in [
+            PromptError {
+                code: -32000,
+                message: "Authentication required".into(),
+                data: None,
+            },
+            PromptError {
+                code: 401,
+                message: "Invalid API key".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "HTTP 401 Unauthorized: token expired".into(),
+                data: None,
+            },
+        ] {
+            assert!(
+                g.is_prompt_auth_error(&err).is_some(),
+                "expected auth error for {err:?}"
+            );
+            assert!(
+                g.prompt_usage_limit(&err, &[]).is_none(),
+                "auth error must take priority over usage_limit for {err:?}"
+            );
+        }
+
+        let benign = PromptError {
+            code: -32603,
+            message: "Tool execution timed out".into(),
+            data: None,
+        };
+        assert!(g.is_prompt_auth_error(&benign).is_none());
+        assert!(g.prompt_usage_limit(&benign, &[]).is_none());
     }
 }

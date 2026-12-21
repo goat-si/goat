@@ -174,8 +174,8 @@ public struct ThreadChromeDestinations {
         case .followThread: return run(followThread)
         case .stopFollowing: return run(stopFollowing)
         case .startNewTask: return run(startNewTask)
-        // The thread screen runs these itself (ThreadChromeViewModel).
-        case .none, .gitQuickAction, .openBoard, .findInThread, .closeTerminals: return false
+        // The thread screen runs these itself (ThreadChromeViewModel / ThreadDetailView).
+        case .none, .gitQuickAction, .openBoard, .findInThread, .closeTerminals, .revertCheckpoint, .undoCheckpointRevert: return false
         }
     }
 

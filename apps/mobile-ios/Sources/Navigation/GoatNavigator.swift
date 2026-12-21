@@ -182,6 +182,30 @@ public final class GoatNavigator {
         return true
     }
 
+    /// Opens a thread route while preserving an originating `.goatBot` screen on iPhone (`!usesColumns`),
+    /// so tapping `< Back` or interactive swipe-back returns directly to the originating Bot Chat instead
+    /// of switching to the Threads tab. Falls back to `selectDetail` on iPad split columns and outside `.goatBot`.
+    @discardableResult
+    public func openThreadPreservingBotOrigin(_ route: GoatRoute) -> Bool {
+        guard !usesColumns,
+              route.name == .thread,
+              path.contains(where: { $0.name == .goatBot }) else {
+            return selectDetail(route)
+        }
+        guard ensureDrawable(route) else { return false }
+        if !presentations.isEmpty {
+            guard !removesGuardedRoute(path: path, presentations: [], from: path, presentations) else { return false }
+            presentations = []
+        }
+        if path.last == route { return true }
+        if path.count >= 2, path[path.count - 2] == route {
+            path.removeLast()
+            return true
+        }
+        isSettingsOpen = false
+        return navigate(route)
+    }
+
     /// Opens a Settings page (`settings-navigation.ts:121-127`).
     /// When `returnToOriginTab` is true on iPhone (`!usesColumns && !isSettingsOpen`, e.g. from the
     /// account drawer `Library -> G -> Devices`), keeps the originating tab as the root of the

@@ -51,7 +51,7 @@ extension WorkspaceViewModel {
         return true
     }
 
-    public func openThread(id: String, machineID: String? = nil) {
+    public func resolvedThreadRoute(id: String, machineID: String? = nil) -> GoatRoute {
         let machine: String?
         if let explicit = machineID, !explicit.isEmpty {
             if let snapshot, !snapshot.machines.contains(where: { $0.id == explicit }) {
@@ -67,14 +67,22 @@ extension WorkspaceViewModel {
                 machine = explicit
             }
         } else {
-            let inferred = snapshot?.threads.first(where: { $0.id == id })?.machineID
+            let parsedScope = HostScopedThreadID.parse(id)
+            let inferred = snapshot?.threads.first(where: {
+                $0.id == id || (parsedScope != nil && $0.machineID == parsedScope?.environmentID && HostScopedThreadID.rawThreadID(from: $0.id) == parsedScope?.threadID)
+            })?.machineID
+                ?? parsedScope?.environmentID
                 ?? snapshot?.activeMachine?.id
             machine = inferred.map(canonicalMachineID(for:))
         }
-        // RN's Bots, Threads and Inbox rows open a thread with `selectWorkspaceDetail`: it becomes the workspace
-        // page (phone push, iPad detail column) and Threads is selected underneath (`AdaptiveWorkspaceLayout.tsx:478-499`).
-        let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: machine ?? "", threadId: id)))
-        navigator.selectDetail(route)
+        return GoatRoute.thread(.existing(GoatThreadRef(environmentId: machine ?? "", threadId: id)))
+    }
+
+    public func openThread(id: String, machineID: String? = nil) {
+        // On iPhone inside `.goatBot`, push `.thread(...)` above `.goatBot` so `< Back` and swipe-back
+        // return directly to the originating Bot Chat; elsewhere (and iPad split columns) use `selectDetail`.
+        let route = resolvedThreadRoute(id: id, machineID: machineID)
+        navigator.openThreadPreservingBotOrigin(route)
     }
 
     /// Removes the selected thread (and anything pushed above it) from the workspace stack.

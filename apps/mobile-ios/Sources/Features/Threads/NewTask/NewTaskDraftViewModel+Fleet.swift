@@ -17,6 +17,9 @@ extension NewTaskDraftViewModel {
         let validIDs = Set(items.map(\.id))
 
         for id in Array(attachmentUploadStates.keys) where !validIDs.contains(id) {
+            if case .uploaded(let uploaded) = attachmentUploadStates[id] {
+                scheduleDeleteUploadedAttachment(uploaded)
+            }
             uploadTaskBag.remove(for: id)
             uploadGenerations[id] = (uploadGenerations[id] ?? 0) &+ 1
             attachmentUploadStates.removeValue(forKey: id)
@@ -26,6 +29,9 @@ extension NewTaskDraftViewModel {
             activeUploadTransportID = nil
             uploadTaskBag.cancelAll()
             for id in Array(attachmentUploadStates.keys) {
+                if case .uploaded(let uploaded) = attachmentUploadStates[id] {
+                    scheduleDeleteUploadedAttachment(uploaded)
+                }
                 uploadGenerations[id] = (uploadGenerations[id] ?? 0) &+ 1
                 attachmentUploadStates.removeValue(forKey: id)
             }
@@ -36,6 +42,9 @@ extension NewTaskDraftViewModel {
             activeUploadTransportID = target.transportEnvironmentId
             uploadTaskBag.cancelAll()
             for id in Array(attachmentUploadStates.keys) {
+                if case .uploaded(let uploaded) = attachmentUploadStates[id] {
+                    scheduleDeleteUploadedAttachment(uploaded)
+                }
                 uploadGenerations[id] = (uploadGenerations[id] ?? 0) &+ 1
                 attachmentUploadStates.removeValue(forKey: id)
             }
@@ -78,7 +87,17 @@ extension NewTaskDraftViewModel {
                         }
                     }
                 }
-                guard let self, !Task.isCancelled, self.uploadGenerations[attachmentId] == generation else { return }
+                guard let self else {
+                    try? await client.deleteAttachmentUpload(
+                        transportEnvironmentId: transportId,
+                        attachmentId: uploaded.uploadedAttachmentId
+                    )
+                    return
+                }
+                guard !Task.isCancelled, self.uploadGenerations[attachmentId] == generation else {
+                    self.scheduleDeleteUploadedAttachment(uploaded)
+                    return
+                }
                 self.attachmentUploadStates[attachmentId] = .uploaded(uploaded)
             } catch is CancellationError {
                 return
@@ -167,6 +186,35 @@ extension NewTaskDraftViewModel {
             fleetCreationMetadata = makeFleetCreationMetadata()
             alert = fleetFailureAlert(machine: target.machineLabel, error: error)
             return nil
+        }
+    }
+
+    /// Cancels in-flight uploads and deletes all uploaded server draft attachments when a draft is discarded (P1-7).
+    public func cleanupUploadedAttachmentsOnDiscard() {
+        uploadTaskBag.cancelAll()
+        let uploadedItems = attachmentUploadStates.values.compactMap { state -> NewTaskUploadedAttachment? in
+            if case .uploaded(let uploaded) = state { return uploaded }
+            return nil
+        }
+        for id in Array(attachmentUploadStates.keys) {
+            uploadGenerations[id] = (uploadGenerations[id] ?? 0) &+ 1
+        }
+        attachmentUploadStates.removeAll()
+        for uploaded in uploadedItems {
+            scheduleDeleteUploadedAttachment(uploaded)
+        }
+    }
+
+    /// Deletes an unused pending draft upload on the paired host (`delete_attachment_upload`, PR #6872 `#6592`).
+    func scheduleDeleteUploadedAttachment(_ uploaded: NewTaskUploadedAttachment) {
+        guard let fleetClient else { return }
+        let transportId = uploaded.transportEnvironmentId
+        let uploadedId = uploaded.uploadedAttachmentId
+        Task.detached(priority: .utility) {
+            try? await fleetClient.deleteAttachmentUpload(
+                transportEnvironmentId: transportId,
+                attachmentId: uploadedId
+            )
         }
     }
 

@@ -88,7 +88,10 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
             val available = machines.filter { it.status == FleetStatus.ONLINE }
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(stringResource(R.string.bot_roster_runs_on), color = GoatTheme.colors.foregroundMuted)
-                TextButton(onClick = { choosingMachine = !choosingMachine }, enabled = available.size > 1 && !effectiveBusy) { Text(machineName) }
+                TextButton(
+                    onClick = { choosingMachine = !choosingMachine },
+                    enabled = (available.size > 1 || (!canSubmit && available.isNotEmpty())) && !effectiveBusy,
+                ) { Text(machineName) }
             }
             if (choosingMachine) available.forEach { machine ->
                 TextButton(onClick = { onSelectMachine(machine.id); choosingMachine = false }) { Text(machine.label) }

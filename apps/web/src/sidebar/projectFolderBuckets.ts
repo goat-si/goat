@@ -36,6 +36,8 @@ export interface FolderMember {
   readonly scope: string;
   readonly machineName: string | undefined;
   readonly repositoryKey: string | null;
+  /** Optional shallow-safe 40-char lowercase hex root commit SHA for 2nd-tier grouping. */
+  readonly rootCommitSha?: string | null | undefined;
   readonly root: string;
   /** The card's own working folder (used in `repository_path` mode to compute its repo-relative path). */
   readonly cardFolder?: string | undefined;
@@ -150,6 +152,7 @@ export function expandBucket(
 }
 
 const AUXILIARY_CHECKOUT_RE = /(?:^|[_-])(review|shard|devbuild|bare)$|--[0-9a-f]{12}(?:\.git)?$/i;
+const ROOT_COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 
 function isAuxiliaryRoot(root: string): boolean {
   const leaf = root.split(/[\\/]+/).filter(Boolean).at(-1) ?? "";
@@ -183,9 +186,15 @@ export function repoRelativePathOf(folder: string, mainRoot: string): string | n
 
 interface MemberGroupingResolution {
   readonly repoKey: string | null;
+  readonly rootCommitSha: string | null;
   readonly separatedOverride: boolean;
   readonly bucketRoot: string;
   readonly bucketTitle: string;
+}
+
+function normalizedRootCommitSha(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  return ROOT_COMMIT_SHA_RE.test(trimmed) ? trimmed : null;
 }
 
 function resolveMemberGrouping(
@@ -202,27 +211,41 @@ function resolveMemberGrouping(
     ? (projectFolderLabel(bucketRoot) ?? stripManagedBareRepoSuffix(member.title))
     : member.title;
   const rawKey = member.repositoryKey;
-  if (rawKey === null || resolution.mode === "separate") {
-    return { repoKey: null, separatedOverride, bucketRoot, bucketTitle };
+  if (resolution.mode === "separate") {
+    return { repoKey: null, rootCommitSha: null, separatedOverride, bucketRoot, bucketTitle };
   }
   if (resolution.mode === "repository_path") {
-    if (!member.exact) return { repoKey: null, separatedOverride: false, bucketRoot, bucketTitle };
+    if (rawKey === null || !member.exact) {
+      return { repoKey: null, rootCommitSha: null, separatedOverride: false, bucketRoot, bucketTitle };
+    }
     const rel = repoRelativePathOf(member.cardFolder ?? member.root, member.root);
-    if (rel === null) return { repoKey: null, separatedOverride: false, bucketRoot, bucketTitle };
+    if (rel === null) {
+      return { repoKey: null, rootCommitSha: null, separatedOverride: false, bucketRoot, bucketTitle };
+    }
     return {
       repoKey: rel.length === 0 ? rawKey : `${rawKey}::${rel}`,
+      rootCommitSha: null,
       separatedOverride: false,
       bucketRoot,
       bucketTitle,
     };
   }
-  return { repoKey: rawKey, separatedOverride: false, bucketRoot, bucketTitle };
+  return {
+    repoKey: rawKey,
+    rootCommitSha: normalizedRootCommitSha(member.rootCommitSha),
+    separatedOverride: false,
+    bucketRoot,
+    bucketTitle,
+  };
 }
 
 /**
  * Folder buckets of project-less cards:
  * - In `repository` mode (default), cards sharing the same confirmed `repositoryKey` merge across
  *   machines into a single `folder:repo:<repositoryKey>` bucket.
+ * - As a guarded 2nd tier in `repository` mode, cards sharing a non-shallow `rootCommitSha` merge
+ *   via permutation-invariant connected-component analysis only when the connected component holds
+ *   at most one confirmed `repositoryKey` (never merging two distinct confirmed remote repos).
  * - In `repository_path` mode, cards merge only when both `repositoryKey` AND their exact repo-relative
  *   path under `checkout.mainRoot` match (`folder:repo:<repositoryKey>[::<relPath>]`).
  * - In `separate` mode (globally or via per-checkout `sidebarProjectGroupingOverrides`), cards group
@@ -245,6 +268,8 @@ export function folderBucketsOf(
   interface Node {
     up: Node | null;
     repoKey: string | null;
+    rootSha: string | null;
+    readonly memberRootSha: string | null;
     readonly separatedOverride: boolean;
     readonly bucketRoot: string;
     readonly bucketTitle: string;
@@ -260,14 +285,18 @@ export function folderBucketsOf(
     }
     return root;
   };
+  const minSha = (a: string | null, b: string | null): string | null =>
+    a === null ? b : b === null ? a : a < b ? a : b;
   const tryUnion = (left: Node, right: Node): void => {
     const a = top(left);
     const b = top(right);
     if (a === b) return;
     if (a.repoKey !== null && b.repoKey !== null && a.repoKey !== b.repoKey) return;
     const mergedKey = a.repoKey ?? b.repoKey;
+    const mergedSha = minSha(a.rootSha, b.rootSha);
     a.up = b;
     b.repoKey = mergedKey;
+    b.rootSha = mergedSha;
   };
 
   const nodes: Node[] = members.map((member) => {
@@ -275,6 +304,8 @@ export function folderBucketsOf(
     return {
       up: null,
       repoKey: resolved.repoKey,
+      rootSha: resolved.rootCommitSha,
+      memberRootSha: resolved.rootCommitSha,
       separatedOverride: resolved.separatedOverride,
       bucketRoot: resolved.bucketRoot,
       bucketTitle: resolved.bucketTitle,
@@ -290,6 +321,87 @@ export function folderBucketsOf(
     const first = firstByRepo.get(key);
     if (first === undefined) firstByRepo.set(key, node);
     else tryUnion(node, first);
+  }
+
+  // Pass 1b: permutation-invariant 2nd-tier Root Commit SHA union across Pass 1 components.
+  // Only cards whose effective grouping mode is `repository` carry a non-null `memberRootSha`.
+  const shasByComp = new Map<Node, Set<string>>();
+  const compsBySha = new Map<string, Set<Node>>();
+  for (const node of nodes) {
+    const sha = node.memberRootSha;
+    if (sha === null) continue;
+    const comp = top(node);
+    let compShas = shasByComp.get(comp);
+    if (!compShas) {
+      compShas = new Set();
+      shasByComp.set(comp, compShas);
+    }
+    compShas.add(sha);
+    let shaComps = compsBySha.get(sha);
+    if (!shaComps) {
+      shaComps = new Set();
+      compsBySha.set(sha, shaComps);
+    }
+    shaComps.add(comp);
+  }
+  const visitedComps = new Set<Node>();
+  const conflictedShas = new Set<string>();
+  for (const startComp of shasByComp.keys()) {
+    if (visitedComps.has(startComp)) continue;
+    const cc: Node[] = [];
+    const queue: Node[] = [startComp];
+    visitedComps.add(startComp);
+    for (let i = 0; i < queue.length; i += 1) {
+      const curr = queue[i];
+      if (!curr) continue;
+      cc.push(curr);
+      for (const sha of shasByComp.get(curr) ?? []) {
+        for (const neighbor of compsBySha.get(sha) ?? []) {
+          if (!visitedComps.has(neighbor)) {
+            visitedComps.add(neighbor);
+            queue.push(neighbor);
+          }
+        }
+      }
+    }
+    const distinctKeys = new Set<string>();
+    for (const comp of cc) {
+      if (comp.repoKey !== null) distinctKeys.add(comp.repoKey);
+    }
+    if (distinctKeys.size <= 1) {
+      const [first, ...rest] = cc;
+      if (first) for (const other of rest) tryUnion(other, first);
+    } else {
+      // Conflicting confirmed remotes share a root commit (e.g. template clones or distinct forks):
+      // never merge across distinct repoKeys, never share collapse aliases on these SHAs, and
+      // union only unkeyed components that share a SHA.
+      for (const comp of cc) {
+        for (const sha of shasByComp.get(comp) ?? []) conflictedShas.add(sha);
+      }
+      const unkeyedSet = new Set(cc.filter((comp) => comp.repoKey === null));
+      const seenUnkeyed = new Set<Node>();
+      for (const uStart of unkeyedSet) {
+        if (seenUnkeyed.has(uStart)) continue;
+        const sub: Node[] = [];
+        const uQueue: Node[] = [uStart];
+        seenUnkeyed.add(uStart);
+        for (let i = 0; i < uQueue.length; i += 1) {
+          const curr = uQueue[i];
+          if (!curr) continue;
+          sub.push(curr);
+          for (const sha of shasByComp.get(curr) ?? []) {
+            for (const neighbor of compsBySha.get(sha) ?? []) {
+              if (unkeyedSet.has(neighbor) && !seenUnkeyed.has(neighbor)) {
+                seenUnkeyed.add(neighbor);
+                uQueue.push(neighbor);
+              }
+            }
+          }
+        }
+        const [first, ...rest] = sub;
+        if (first) for (const other of rest) tryUnion(other, first);
+      }
+    }
   }
 
   // Pass 2: union cards at the exact same `(scope, bucketRoot)`, keeping explicitly separated checkouts
@@ -318,16 +430,19 @@ export function folderBucketsOf(
     }
   }
 
-  const groups = new Map<Node, { readonly repoKey: string | null; readonly nodes: Node[] }>();
+  const groups = new Map<
+    Node,
+    { readonly repoKey: string | null; readonly rootSha: string | null; readonly nodes: Node[] }
+  >();
   for (const node of nodes) {
     const root = top(node);
     const existing = groups.get(root);
     if (existing) existing.nodes.push(node);
-    else groups.set(root, { repoKey: root.repoKey, nodes: [node] });
+    else groups.set(root, { repoKey: root.repoKey, rootSha: root.rootSha, nodes: [node] });
   }
 
   const scopePrefix = (scope: string) => (scope === "" ? "" : `@${scope}:`);
-  const buckets = [...groups.values()].flatMap(({ repoKey, nodes: groupNodes }) => {
+  const buckets = [...groups.values()].flatMap(({ repoKey, rootSha, nodes: groupNodes }) => {
     const slug = repoSlugOf(repoKey);
     const [namedNode] = groupNodes.toSorted((a, b) => {
       const aClean = !isAuxiliaryRoot(a.bucketRoot);
@@ -351,12 +466,17 @@ export function folderBucketsOf(
     const key =
       repoKey !== null
         ? `folder:repo:${repoKey}`
-        : `folder:${scopePrefix(namedNode.member.scope)}${namedNode.bucketRoot}`;
+        : rootSha !== null
+          ? `folder:root:${rootSha}`
+          : `folder:${scopePrefix(namedNode.member.scope)}${namedNode.bucketRoot}`;
     const aliasSet = new Set<string>();
     for (const node of groupNodes) {
       const prefix = scopePrefix(node.member.scope);
       aliasSet.add(`folder:${prefix}${node.bucketRoot}`);
       if (repoKey !== null) aliasSet.add(`folder:${prefix}repo:${repoKey}`);
+      if (node.memberRootSha !== null && !conflictedShas.has(node.memberRootSha)) {
+        aliasSet.add(`folder:root:${node.memberRootSha}`);
+      }
     }
     aliasSet.delete(key);
     const displayName = stripManagedBareRepoSuffix(namedNode.bucketTitle);
@@ -364,9 +484,9 @@ export function folderBucketsOf(
       key,
       aliasKeys: [...aliasSet],
       repoKey,
-      // Keyed repository buckets collide globally by displayName (two distinct repos both named "goat"
-      // always show a hint); unkeyed folder buckets are already distinguished across machines by machineName.
-      disambiguationScope: repoKey !== null ? "repo" : (singleRemoteMachine ?? ""),
+      // Keyed repository and root-SHA buckets collide globally by displayName; unkeyed folder
+      // buckets are already distinguished across machines by machineName.
+      disambiguationScope: repoKey !== null ? "repo" : rootSha !== null ? "root" : (singleRemoteMachine ?? ""),
       root: namedNode.bucketRoot,
       displayName,
       machineName: singleRemoteMachine,

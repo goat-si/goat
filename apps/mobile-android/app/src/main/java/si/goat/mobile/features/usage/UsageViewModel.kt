@@ -328,7 +328,25 @@ class UsageViewModel(
                 if (gen != requestGeneration.get()) return@launch
                 when (result) {
                     is CoreValueResult.Success -> {
-                        val snap = result.value
+                        val rawSnap = result.value
+                        val fleetResult = if (
+                            rawSnap.environments.isNotEmpty() &&
+                            (rawSnap.fleetOverview.machines.isEmpty() || rawSnap.fleetOverview.machines.all { it.threads.isEmpty() })
+                        ) {
+                            when (val fleetRes = runCancellableValue("Fleet overview unavailable.") { coreClient.loadFleetUsageSnapshot() }) {
+                                is CoreValueResult.Success -> fleetRes.value
+                                is CoreValueResult.Failure -> null
+                            }
+                        } else {
+                            null
+                        }
+                        if (gen != requestGeneration.get()) return@launch
+                        val snap = UsageFleetHydrator.hydrateUsageSnapshot(
+                            base = rawSnap,
+                            fleetResult = fleetResult,
+                            workspace = coreClient.workspace.value,
+                            catalog = coreClient.newTaskCatalog.value,
+                        )
                         val pairedVisible = pairedFleetVisible(snap.environments)
                         val fleetVisible = showsFleetTab(snap.environments, snap.peers)
                         val tabs = if (fleetVisible) {

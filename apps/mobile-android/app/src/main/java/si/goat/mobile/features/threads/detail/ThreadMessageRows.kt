@@ -281,7 +281,10 @@ private fun Modifier.maxWidthFraction(fraction: Float): Modifier = layout { meas
 /** RN thread-feed/MessageAttachments.tsx:125-161. The shared viewer handles preview, collage and sharing. */
 @Composable
 internal fun ThreadAttachmentStrip(attachments: List<si.goat.mobile.features.threads.ComposerAttachment>) {
-    MessageAttachmentList(attachments.map {
-        MessageAttachmentRef(it.id, it.name, it.mimeType.orEmpty(), it.sizeBytes ?: 0L)
-    })
+    val refs = remember(attachments) {
+        attachments.map {
+            MessageAttachmentRef(it.id, it.name, it.mimeType.orEmpty(), it.sizeBytes ?: 0L)
+        }
+    }
+    MessageAttachmentList(refs)
 }

@@ -21,6 +21,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var botChannels = false
         var slackChannel = false
         var botModelPolicy = false
+        var botProposals = false
+        var artifactsSupported = false
         var helloBotModelPolicy = false
         var hostMemory = false
         var goatBotHomeCapability = false
@@ -31,6 +33,9 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var poolBrainAnsweringNodeID: String?
         /// Complete `host_status.poolOwner` (+ optional `poolMain`) for Pool-managed `send_input` & `update_bot`.
         var poolOwner: LiveBotPoolOwner?
+        /// Sticky per-connection flag set whenever `host_status` carries `poolOwner` or `poolMain`
+        /// (even while `phase == "waiting"` / `"recovering"`), matching RN `mobilePoolOwner.ts:95` (`P1-1`).
+        var poolMembershipObserved = false
         /// Cached remote Pool Hub bot profiles indexed by `(hubNodeID -> botID -> JSON)` when relaying via a secondary.
         var remoteHubBotsByNodeID: [String: [String: String]] = [:]
         /// Uploaded wire attachment JSON cached per `clientKey` so retries reuse identical attachment IDs.
@@ -578,32 +583,22 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             for waiter in waiters { waiter.resume(returning: true) }
             return true
         case "host_status":
-            let routineCapability = root["mobileRoutineCrud"] as? NSNumber
-            let mobileRoutineCrud = routineCapability.map {
-                CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
-            } ?? false
-            let botChannels = (root["botChannels"] as? Bool) ?? false
-            let slackChannel = (root["slackChannel"] as? Bool) ?? false
-            let botModelPolicy = (root["botModelPolicy"] as? Bool) ?? false
-            let poolObj = root["poolBrain"] as? [String: Any]
-            let poolBrainSupported = poolObj != nil
-            let poolBrainPrimarySetNodeID = Self.parseNodeID(poolObj?["primarySet"])
-            let poolBrainPrimaryNodeID = Self.parseNodeID(poolObj?["primary"])
-            let poolBrainAnsweringNodeID = Self.parseNodeID(poolObj?["answering"])
-            let parsedPoolOwner = LiveBotPoolOwner.parse(from: root)
+            let parsed = Self.parseHostStatus(root)
             let (waiters, tasks, changed): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>], Bool) = lock.withLock {
                 let didChange = mutateEnvLocked(environmentID) { entry -> Bool in
-                    let tz = root["timeZone"] as? String
-                    let mut = !entry.hostStatusReceived || entry.mobileRoutineCrud != mobileRoutineCrud || entry.timeZone != tz
-                        || entry.botChannels != botChannels || entry.slackChannel != slackChannel || entry.botModelPolicy != botModelPolicy
-                        || entry.poolBrainSupported != poolBrainSupported || entry.poolBrainPrimarySetNodeID != poolBrainPrimarySetNodeID
-                        || entry.poolBrainPrimaryNodeID != poolBrainPrimaryNodeID || entry.poolBrainAnsweringNodeID != poolBrainAnsweringNodeID
-                        || entry.poolOwner != parsedPoolOwner
-                    entry.hostStatusReceived = true; entry.mobileRoutineCrud = mobileRoutineCrud; entry.timeZone = tz
-                    entry.botChannels = botChannels; entry.slackChannel = slackChannel; entry.botModelPolicy = botModelPolicy
-                    entry.poolBrainSupported = poolBrainSupported; entry.poolBrainPrimarySetNodeID = poolBrainPrimarySetNodeID
-                    entry.poolBrainPrimaryNodeID = poolBrainPrimaryNodeID; entry.poolBrainAnsweringNodeID = poolBrainAnsweringNodeID
-                    entry.poolOwner = parsedPoolOwner
+                    let nextPoolObserved = entry.poolMembershipObserved || parsed.poolPresent
+                    let mut = !entry.hostStatusReceived || entry.mobileRoutineCrud != parsed.mobileRoutineCrud || entry.timeZone != parsed.timeZone
+                        || entry.botChannels != parsed.botChannels || entry.slackChannel != parsed.slackChannel || entry.botModelPolicy != parsed.botModelPolicy
+                        || entry.botProposals != parsed.botProposals || entry.artifactsSupported != parsed.artifactsSupported
+                        || entry.poolBrainSupported != parsed.poolBrainSupported || entry.poolBrainPrimarySetNodeID != parsed.poolBrainPrimarySetNodeID
+                        || entry.poolBrainPrimaryNodeID != parsed.poolBrainPrimaryNodeID || entry.poolBrainAnsweringNodeID != parsed.poolBrainAnsweringNodeID
+                        || entry.poolOwner != parsed.poolOwner || entry.poolMembershipObserved != nextPoolObserved
+                    entry.hostStatusReceived = true; entry.mobileRoutineCrud = parsed.mobileRoutineCrud; entry.timeZone = parsed.timeZone
+                    entry.botChannels = parsed.botChannels; entry.slackChannel = parsed.slackChannel; entry.botModelPolicy = parsed.botModelPolicy
+                    entry.botProposals = parsed.botProposals; entry.artifactsSupported = parsed.artifactsSupported
+                    entry.poolBrainSupported = parsed.poolBrainSupported; entry.poolBrainPrimarySetNodeID = parsed.poolBrainPrimarySetNodeID
+                    entry.poolBrainPrimaryNodeID = parsed.poolBrainPrimaryNodeID; entry.poolBrainAnsweringNodeID = parsed.poolBrainAnsweringNodeID
+                    entry.poolOwner = parsed.poolOwner; entry.poolMembershipObserved = nextPoolObserved
                     return mut
                 }
                 let drained = drainWaitersLocked(from: &hostStatusWaitersByEnv, environmentID: environmentID)

@@ -4,8 +4,9 @@
 //! time, and foreign [`NativeClientWakeListener`] callbacks and drops execute unlocked inside
 //! `catch_unwind`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 
@@ -25,6 +26,7 @@ use crate::domains_parity_ffi::{
     NotesStoreHandle,
 };
 use crate::engine::ClientCoreEngine;
+use crate::indexes::CardIndexes;
 use crate::markdown_ffi::StreamingMarkdownSession;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
 use crate::pen_transport_ffi::PenTransportManager;
@@ -37,12 +39,13 @@ pub(crate) const MAX_DIRTY_SHELL_CARDS: usize = 2_048;
 pub(crate) const MAX_KNOWN_SHELL_CARDS: usize = 4_096;
 pub(crate) const MAX_ENV_EPOCHS: usize = 256;
 pub(crate) const MAX_ACTIVE_MARKDOWN_SLOTS: usize = 64;
+const MAX_MANAGED_SOCKETS: usize = 256;
 const MAX_DEFERRED_SUPERVISOR_COMMANDS: usize = 64;
 const MAX_PENDING_DB_BASELINES: usize = 128;
 const MAX_TRACKED_BASELINE_SCOPES: usize = 512;
 
 use super::metrics::AtomicBoundaryMetrics;
-use super::types::{FfiNativeWakeSignal, NativeClientWakeListener};
+use super::types::{FfiManagedSocketInfo, FfiNativeWakeSignal, NativeClientWakeListener};
 
 mod db_persist;
 mod inner;
@@ -63,12 +66,19 @@ pub(crate) struct RuntimeState {
     pub(crate) wake_armed: bool,
     pub(crate) wake_generation: u64,
     touch_seq: u64,
-    pub(crate) dirty_shell_cards: BTreeMap<(String, String), (u64, FfiShellCard)>,
+    pub(crate) dirty_shell_cards: BTreeMap<(String, String), (u64, u64, FfiShellCard)>,
+    pub(crate) shell_flush_epoch: u64,
+    pub(crate) dirty_flush_enqueued: bool,
     pub(crate) known_shell_cards: BTreeMap<(String, String), (u64, bool, bool)>,
     stream_epochs: BTreeMap<(String, String), (u64, u64)>,
     env_min_epochs: BTreeMap<String, (u64, u64)>,
     global_min_epoch: u64,
     completed_items: BTreeMap<(String, String, String), (u64, u64)>,
+    managed_sockets: BTreeMap<String, (u64, FfiManagedSocketInfo)>,
+    managed_socket_policies: BTreeMap<String, (u64, u64, bool, bool)>,
+    active_attachments: BTreeMap<String, (String, u64)>,
+    pub(crate) failed_card_persist_envs: BTreeSet<String>,
+    pub(crate) global_card_persist_dirty: bool,
     pub(crate) deferred_supervisor_commands: VecDeque<FfiSupervisorCommand>,
 }
 
@@ -82,13 +92,188 @@ impl RuntimeState {
             wake_generation: 0,
             touch_seq: 0,
             dirty_shell_cards: BTreeMap::new(),
+            shell_flush_epoch: 0,
+            dirty_flush_enqueued: false,
             known_shell_cards: BTreeMap::new(),
             stream_epochs: BTreeMap::new(),
             env_min_epochs: BTreeMap::new(),
             global_min_epoch: 0,
             completed_items: BTreeMap::new(),
+            managed_sockets: BTreeMap::new(),
+            managed_socket_policies: BTreeMap::new(),
+            active_attachments: BTreeMap::new(),
+            failed_card_persist_envs: BTreeSet::new(),
+            global_card_persist_dirty: false,
             deferred_supervisor_commands: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn record_active_attachment(
+        &mut self,
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+    ) {
+        if !self.active_attachments.contains_key(&environment_id)
+            && self.active_attachments.len() >= MAX_ENV_EPOCHS
+            && let Some(first_key) = self.active_attachments.keys().next().cloned()
+        {
+            self.active_attachments.remove(&first_key);
+        }
+        self.active_attachments
+            .insert(environment_id, (socket_id, attachment_epoch));
+    }
+
+    pub(crate) fn clear_active_attachment(
+        &mut self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) {
+        if self
+            .active_attachments
+            .get(environment_id)
+            .is_some_and(|(s, e)| s == socket_id && *e == attachment_epoch)
+        {
+            self.active_attachments.remove(environment_id);
+        }
+    }
+
+    pub(crate) fn is_attachment_cached_active(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) -> bool {
+        self.active_attachments
+            .get(environment_id)
+            .is_some_and(|(s, e)| s == socket_id && *e == attachment_epoch)
+    }
+
+    pub(crate) fn upsert_managed_socket_info(&mut self, info: FfiManagedSocketInfo) {
+        let key = info.socket_id.clone();
+        if !self.managed_sockets.contains_key(&key)
+            && self.managed_sockets.len() >= MAX_MANAGED_SOCKETS
+            && let Some(oldest) = self
+                .managed_sockets
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.managed_sockets.remove(&oldest);
+        }
+        let touch = self.next_touch();
+        self.managed_sockets.insert(key, (touch, info));
+    }
+
+    pub(crate) fn managed_socket_info(&self, socket_id: &str) -> Option<FfiManagedSocketInfo> {
+        self.managed_sockets
+            .get(socket_id)
+            .map(|(_, info)| info.clone())
+    }
+
+    /// Insert per-socket policy ONLY if no entry currently exists for `socket_id`, preventing a
+    /// duplicate `open_managed_socket_with_options` call from clobbering a live socket's policy.
+    pub(crate) fn record_managed_socket_policy_if_absent(
+        &mut self,
+        socket_id: String,
+        token: u64,
+        include_schema_binary: bool,
+        is_speech: bool,
+    ) -> bool {
+        if self.managed_socket_policies.contains_key(&socket_id) {
+            return false;
+        }
+        if self.managed_socket_policies.len() >= MAX_MANAGED_SOCKETS
+            && let Some(oldest) = self
+                .managed_socket_policies
+                .iter()
+                .min_by_key(|(_, (t, _, _, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.managed_socket_policies.remove(&oldest);
+        }
+        let touch = self.next_touch();
+        self.managed_socket_policies
+            .insert(socket_id, (touch, token, include_schema_binary, is_speech));
+        true
+    }
+
+    /// Upsert per-socket policy fenced by monotonic `token` (never regresses a newer open).
+    pub(crate) fn upsert_managed_socket_policy_fenced(
+        &mut self,
+        socket_id: String,
+        token: u64,
+        include_schema_binary: bool,
+        is_speech: bool,
+    ) {
+        if let Some((_, existing_token, _, _)) = self.managed_socket_policies.get(&socket_id)
+            && *existing_token > token
+        {
+            return;
+        }
+        if !self.managed_socket_policies.contains_key(&socket_id)
+            && self.managed_socket_policies.len() >= MAX_MANAGED_SOCKETS
+            && let Some(oldest) = self
+                .managed_socket_policies
+                .iter()
+                .min_by_key(|(_, (t, _, _, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.managed_socket_policies.remove(&oldest);
+        }
+        let touch = self.next_touch();
+        self.managed_socket_policies
+            .insert(socket_id, (touch, token, include_schema_binary, is_speech));
+    }
+
+    /// Clear per-socket policy ONLY when its stored `token` matches `expected_token`, so a delayed
+    /// `on_close` or failed duplicate `open_socket` can never wipe a reused live socket's policy.
+    pub(crate) fn clear_managed_socket_policy_if_token(
+        &mut self,
+        socket_id: &str,
+        expected_token: u64,
+    ) {
+        if self
+            .managed_socket_policies
+            .get(socket_id)
+            .is_some_and(|(_, tok, _, _)| *tok == expected_token)
+        {
+            self.managed_socket_policies.remove(socket_id);
+        }
+    }
+
+    pub(crate) fn managed_socket_policy(&self, socket_id: &str) -> Option<(bool, bool)> {
+        self.managed_socket_policies
+            .get(socket_id)
+            .map(|(_, _, include_sb, is_speech)| (*include_sb, *is_speech))
+    }
+
+    pub(crate) fn mark_env_card_persist_failed(&mut self, environment_id: &str) {
+        if environment_id.is_empty() {
+            self.global_card_persist_dirty = true;
+            return;
+        }
+        if !self.failed_card_persist_envs.contains(environment_id)
+            && self.failed_card_persist_envs.len() >= MAX_ENV_EPOCHS
+        {
+            // Never silently lose a failure fence under cap pressure: escalate to global dirty.
+            self.global_card_persist_dirty = true;
+            return;
+        }
+        self.failed_card_persist_envs
+            .insert(environment_id.to_owned());
+    }
+
+    pub(crate) fn clear_env_card_persist_failed(&mut self, environment_id: &str) {
+        self.failed_card_persist_envs.remove(environment_id);
+        if self.failed_card_persist_envs.is_empty() {
+            self.global_card_persist_dirty = false;
+        }
+    }
+
+    pub(crate) fn is_env_card_persist_failed(&self, environment_id: &str) -> bool {
+        self.global_card_persist_dirty || self.failed_card_persist_envs.contains(environment_id)
     }
 
     fn next_touch(&mut self) -> u64 {
@@ -119,29 +304,40 @@ impl RuntimeState {
     }
 
     pub(crate) fn insert_dirty_shell_card(&mut self, key: (String, String), card: FfiShellCard) {
+        let epoch = self.shell_flush_epoch;
+        self.insert_dirty_shell_card_with_epoch(key, epoch, card);
+    }
+
+    pub(crate) fn insert_dirty_shell_card_with_epoch(
+        &mut self,
+        key: (String, String),
+        epoch: u64,
+        card: FfiShellCard,
+    ) {
         if !self.dirty_shell_cards.contains_key(&key)
             && self.dirty_shell_cards.len() >= MAX_DIRTY_SHELL_CARDS
             && let Some(oldest) = self
                 .dirty_shell_cards
                 .iter()
-                .min_by_key(|(_, (t, _))| *t)
+                .min_by_key(|(_, (t, _, _))| *t)
                 .map(|(k, _)| k.clone())
         {
             self.dirty_shell_cards.remove(&oldest);
         }
         let touch = self.next_touch();
-        self.dirty_shell_cards.insert(key, (touch, card));
+        self.dirty_shell_cards.insert(key, (touch, epoch, card));
     }
 
     pub(crate) fn requeue_dirty_shell_card_if_absent(
         &mut self,
         key: (String, String),
+        epoch: u64,
         card: FfiShellCard,
     ) {
         if self.dirty_shell_cards.contains_key(&key) {
             return;
         }
-        self.insert_dirty_shell_card(key, card);
+        self.insert_dirty_shell_card_with_epoch(key, epoch, card);
     }
 
     pub(crate) fn current_stream_epoch(&self, key: &(String, String)) -> u64 {
@@ -599,10 +795,9 @@ struct DbPersistQueue {
     /// Bounded coalesced conversation baseline writes (keyed by scope -> `(touch, submitted_gen, seq, payload)`).
     baselines: BTreeMap<String, (u64, u64, u64, Vec<u8>)>,
     /// Bounded monotonic high-water committed sequence per scope (`scope -> (touch, highest_seq)`),
-    /// preventing delayed offloaded writes from regressing newer synchronous writes.
+    /// preventing delayed offloaded writes from regressing newer writes.
     committed_seqs: BTreeMap<String, (u64, u64)>,
     touch_seq: u64,
-    flush_dirty_cards: bool,
     in_flight: bool,
     shutdown: bool,
 }
@@ -664,15 +859,15 @@ pub(crate) struct MegazordInner {
     pub(crate) shutdown_started: AtomicBool,
     /// Set only after both SQLite pools finish closing in `shutdown_internal`.
     pub(crate) shutdown_complete: AtomicBool,
-    /// Serializes sync and offloaded conversation baseline writes so stale offloaded sequences
-    /// can never overwrite a newer synchronous write for the same scope.
-    pub(crate) conv_write_serial: Mutex<()>,
     pub(crate) self_weak: Weak<MegazordInner>,
     pub(crate) db_worker: DbPersistWorker,
+    pub(crate) default_include_schema_binary: bool,
+    pub(crate) shell_store_path: PathBuf,
     pub(crate) pen: Arc<PenTransportManager>,
     pub(crate) supervisor: Arc<SupervisorHandle>,
     pub(crate) rpc: Arc<HostRpcClientHandle>,
     pub(crate) engine: Arc<ClientCoreEngine>,
+    pub(crate) card_indexes: Arc<CardIndexes>,
     pub(crate) workspace: Arc<WorkspaceHandle>,
     pub(crate) thread_session: Arc<ThreadSessionHandle>,
     pub(crate) composer_outbox: Arc<ComposerOutboxHandle>,
@@ -699,12 +894,14 @@ pub(crate) struct MegazordInner {
     pub(crate) metrics: AtomicBoundaryMetrics,
     pub(crate) listener_failures: AtomicU64,
     pub(crate) cache_writes_enabled: AtomicBool,
+    pub(crate) v2_migration_sealed: AtomicBool,
 }
 
 impl Drop for MegazordInner {
     fn drop(&mut self) {
         self.cache_writes_enabled.store(false, Ordering::SeqCst);
-        self.db_worker.shutdown();
+        self.db_worker.begin_shutdown();
+        self.db_worker.join_if_idle();
         // Extract any remaining foreign listener before dropping unlocked inside `catch_unwind`
         // so a panicking foreign destructor can never unwind across Rust drop paths.
         let listener = self

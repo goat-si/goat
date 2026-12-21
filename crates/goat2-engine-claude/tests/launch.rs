@@ -223,7 +223,7 @@ fn thinking_off_drops_summaries() {
         launch
             .env_set
             .iter()
-            .any(|(k, v)| k == "MCP_CONNECTION_NONBLOCKING" && v == "0")
+            .any(|(k, v)| k == "MCP_CONNECTION_NONBLOCKING" && v == "true")
     );
 }
 
@@ -831,6 +831,81 @@ fn task_list_id_persists_per_thread_and_adopts_legacy_session_tasks_on_resume() 
     }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fresh_and_resumed_launches_keep_mcp_nonblocking_unless_overridden() {
+    let model = model(None);
+    for identity in [
+        SessionIdentity::New("fresh-1".into()),
+        SessionIdentity::Resume("resume-1".into()),
+    ] {
+        let (launch, _, _) = build_launch(
+            &LaunchOptions::default(),
+            &LaunchRequest {
+                cwd: "/tmp",
+                model: &model,
+                permission_mode: PermissionMode::Default,
+                identity: &identity,
+                mcp_url: Some("http://127.0.0.1:4242/mcp"),
+                subagents: SubagentPolicy::Default,
+            },
+        )
+        .unwrap();
+        let argv = args(&launch);
+        match &identity {
+            SessionIdentity::New(id) => {
+                assert!(argv.contains(&format!("--session-id={id}")));
+                assert!(!argv.iter().any(|a| a.starts_with("--resume")));
+            }
+            SessionIdentity::Resume(id) => {
+                assert!(argv.contains(&format!("--resume={id}")));
+                assert!(!argv.iter().any(|a| a.starts_with("--session-id")));
+            }
+        }
+        assert!(
+            argv.windows(2)
+                .any(|w| w == ["--allowedTools", "mcp__goat__goat_describe"])
+        );
+        let nonblocking: Vec<_> = launch
+            .env_set
+            .iter()
+            .filter(|(k, _)| k == "MCP_CONNECTION_NONBLOCKING")
+            .map(|(_, v)| v.to_string_lossy().into_owned())
+            .collect();
+        if std::env::var_os("MCP_CONNECTION_NONBLOCKING").is_none() {
+            assert_eq!(nonblocking, vec!["true".to_string()], "{identity:?}");
+        }
+        assert!(
+            !nonblocking.iter().any(|v| v == "0"),
+            "must never force blocking MCP_CONNECTION_NONBLOCKING=0 by default: {identity:?}"
+        );
+
+        // Explicit instance override is preserved verbatim.
+        let opts = LaunchOptions {
+            env: vec![("MCP_CONNECTION_NONBLOCKING".into(), "0".into())],
+            ..LaunchOptions::default()
+        };
+        let (overridden, _, _) = build_launch(
+            &opts,
+            &LaunchRequest {
+                cwd: "/tmp",
+                model: &model,
+                permission_mode: PermissionMode::Default,
+                identity: &identity,
+                mcp_url: None,
+                subagents: SubagentPolicy::Default,
+            },
+        )
+        .unwrap();
+        let vals: Vec<_> = overridden
+            .env_set
+            .iter()
+            .filter(|(k, _)| k == "MCP_CONNECTION_NONBLOCKING")
+            .map(|(_, v)| v.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(vals, vec!["0".to_string()], "override for {identity:?}");
+    }
 }
 
 #[test]

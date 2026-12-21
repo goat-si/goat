@@ -13,6 +13,9 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotResetSession(botID: String, chatID: String) async throws
     func goatBotResetMemory(botID: String) async throws
     func goatBotRespondToApproval(botID: String, chatID: String, requestID: String, decision: GoatBotApprovalDecision) async throws
+    func goatBotAnswerQuestion(botID: String, chatID: String, requestID: String, answers: [String: ThreadUserInputAnswer]) async throws
+    func goatBotDismissQuestion(botID: String, chatID: String, requestID: String) async throws
+    func goatBotMarkRead(botID: String, chatID: String, visitedAt: Date?) async throws
     func goatBotOpenChat(botID: String) async throws -> GoatBotChat
     func goatBotCloseChat(botID: String, chatID: String) async throws
     func goatBotDismissBriefing(botID: String, briefingID: String) async throws
@@ -26,6 +29,11 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState
     func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data
     func goatBotIsSyncing(machineID: String?) -> Bool
+    func goatBotCreationHubTarget(machines: [MachineSummary], primaryMachineID: String?) -> BotHubTargetSnapshot
+    func goatBotListProposals(botID: String) async throws -> [GoatBotProposal]
+    func goatBotResolveProposal(botID: String, proposalID: String, accept: Bool) async throws -> GoatBotProposalResolution
+    func goatBotListFiles(botID: String) async throws -> GoatBotFilesListing
+    func goatBotReadFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview
 }
 
 private func unattached(_ operation: String) -> GoatCoreError { .coreBindingNotAttached(operation: operation) }
@@ -48,6 +56,13 @@ public extension GoatBotClientCalls {
     func goatBotRespondToApproval(botID: String, chatID: String, requestID: String, decision: GoatBotApprovalDecision) async throws {
         throw unattached("respondToApproval")
     }
+    func goatBotAnswerQuestion(botID: String, chatID: String, requestID: String, answers: [String: ThreadUserInputAnswer]) async throws {
+        throw unattached("answerQuestion")
+    }
+    func goatBotDismissQuestion(botID: String, chatID: String, requestID: String) async throws {
+        throw unattached("dismissQuestion")
+    }
+    func goatBotMarkRead(botID: String, chatID: String, visitedAt: Date?) async throws {}
     func goatBotOpenChat(botID: String) async throws -> GoatBotChat { throw unattached("openChat") }
     func goatBotCloseChat(botID: String, chatID: String) async throws { throw unattached("closeChat") }
     func goatBotDismissBriefing(botID: String, briefingID: String) async throws { throw unattached("dismissBriefing") }
@@ -71,6 +86,22 @@ public extension GoatBotClientCalls {
         throw unattached("loadBotAvatar")
     }
     func goatBotIsSyncing(machineID: String?) -> Bool { false }
+    func goatBotCreationHubTarget(machines: [MachineSummary], primaryMachineID: String?) -> BotHubTargetSnapshot {
+        let online = machines.filter { $0.status.countsAsOnline }.map {
+            NewBotSheetModel.MachineChoice(id: $0.id, name: $0.name)
+        }
+        return BotHubTargetSnapshot(target: .standalone, allowedMachines: online)
+    }
+    func goatBotListProposals(botID: String) async throws -> [GoatBotProposal] { [] }
+    func goatBotResolveProposal(botID: String, proposalID: String, accept: Bool) async throws -> GoatBotProposalResolution {
+        throw unattached("resolveBotProposal")
+    }
+    func goatBotListFiles(botID: String) async throws -> GoatBotFilesListing {
+        throw unattached("listBotArtifacts")
+    }
+    func goatBotReadFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview {
+        throw unattached("readBotArtifact")
+    }
 }
 
 /// Stands in for a client that has no bot calls: every call takes the failing default.
@@ -106,6 +137,15 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     public func respondToApproval(botID: String, chatID: String, requestID: String, decision: GoatBotApprovalDecision) async throws {
         try await calls.goatBotRespondToApproval(botID: botID, chatID: chatID, requestID: requestID, decision: decision)
     }
+    public func answerQuestion(botID: String, chatID: String, requestID: String, answers: [String: ThreadUserInputAnswer]) async throws {
+        try await calls.goatBotAnswerQuestion(botID: botID, chatID: chatID, requestID: requestID, answers: answers)
+    }
+    public func dismissQuestion(botID: String, chatID: String, requestID: String) async throws {
+        try await calls.goatBotDismissQuestion(botID: botID, chatID: chatID, requestID: requestID)
+    }
+    public func markChatRead(botID: String, chatID: String, visitedAt: Date?) async throws {
+        try await calls.goatBotMarkRead(botID: botID, chatID: chatID, visitedAt: visitedAt)
+    }
     public func openChat(botID: String) async throws -> GoatBotChat { try await calls.goatBotOpenChat(botID: botID) }
     public func closeChat(botID: String, chatID: String) async throws { try await calls.goatBotCloseChat(botID: botID, chatID: chatID) }
     public func dismissBriefing(botID: String, briefingID: String) async throws {
@@ -132,6 +172,18 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     }
     public func updateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
         try await calls.goatBotUpdateModel(botID: botID, chatID: chatID, configuration: configuration)
+    }
+    public func listProposals(botID: String) async throws -> [GoatBotProposal] {
+        try await calls.goatBotListProposals(botID: botID)
+    }
+    public func resolveProposal(botID: String, proposalID: String, accept: Bool) async throws -> GoatBotProposalResolution {
+        try await calls.goatBotResolveProposal(botID: botID, proposalID: proposalID, accept: accept)
+    }
+    public func listBotFiles(botID: String) async throws -> GoatBotFilesListing {
+        try await calls.goatBotListFiles(botID: botID)
+    }
+    public func readBotFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview {
+        try await calls.goatBotReadFilePreview(botID: botID, file: file)
     }
     public func isRosterSyncing(machineID: String?) async -> Bool {
         calls.goatBotIsSyncing(machineID: machineID)

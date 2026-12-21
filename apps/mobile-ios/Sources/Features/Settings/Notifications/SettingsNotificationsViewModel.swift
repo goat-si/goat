@@ -12,6 +12,7 @@ public final class SettingsNotificationsViewModel {
     public private(set) var alert: SettingsDeviceAlert?
     private var requesting = false
     private var testSent = false
+    private var alertOpensSystemSettings = false
     private var hostSnapshot: HostNotificationSettingsSnapshot?
     private var hostError: String?
     private var hostSaving = false
@@ -59,12 +60,18 @@ public final class SettingsNotificationsViewModel {
     }
 
     public var sections: [SettingsDeviceSection] {
-        var result = [goatBotSection]
+        sections(locale: nil)
+    }
+
+    public func sections(locale: Locale? = nil) -> [SettingsDeviceSection] {
+        let effectiveLocale = locale ?? GoatL10n.activeLocale
+        var result = [goatBotSection(locale: effectiveLocale)]
         if let hostSnapshot {
-            result.append(agentSection(hostSnapshot))
-            result.append(deliverySection(hostSnapshot))
-            result.append(turnsSection(hostSnapshot))
-            result.append(graceSection(hostSnapshot))
+            result.append(agentSection(hostSnapshot, locale: effectiveLocale))
+            result.append(deliverySection(hostSnapshot, locale: effectiveLocale))
+            result.append(privacySection(hostSnapshot, locale: effectiveLocale))
+            result.append(turnsSection(hostSnapshot, locale: effectiveLocale))
+            result.append(graceSection(hostSnapshot, locale: effectiveLocale))
         }
         return result
     }
@@ -90,6 +97,8 @@ public final class SettingsNotificationsViewModel {
             await save { $0.muteExemptNeedsYou.toggle() }
         case "phone-away":
             await save { $0.phoneOnlyWhenAway.toggle() }
+        case "hide-previews":
+            await save { $0.hidePreviews.toggle() }
         default:
             if id.hasPrefix("quiet-") {
                 let parts = id.dropFirst("quiet-".count).split(separator: "-", maxSplits: 1).map(String.init)
@@ -105,74 +114,83 @@ public final class SettingsNotificationsViewModel {
         }
     }
 
-    public func dismissAlert() { alert = nil }
+    public func dismissAlert() {
+        alert = nil
+        alertOpensSystemSettings = false
+    }
 
     public func acceptAlert() async {
-        let opensSettings = alert?.confirm == "Open settings"
+        let opensSettings = alertOpensSystemSettings || alert?.confirm == "Open settings"
         alert = nil
+        alertOpensSystemSettings = false
         if opensSettings { onOpenSystemSettings() }
     }
 
     private var currentSettings: HostNotificationSettings { hostSnapshot?.settings ?? HostNotificationSettings() }
 
-    private var goatBotSection: SettingsDeviceSection {
+    private func goatBotSection(locale: Locale) -> SettingsDeviceSection {
         var rows = [
             SettingsDeviceRow(
-                id: "bot-alerts", symbol: "bell.badge", title: "Bot alerts on this device",
-                subtitle: "Show alerts from paired computers while GOAT is running.",
+                id: "bot-alerts", symbol: "bell.badge",
+                title: SettingsL10n.string("notifications_bot_alerts_title", en: "Bot alerts on this device", ko: "이 기기에서 봇 알림", locale: locale),
+                subtitle: SettingsL10n.string("notifications_bot_alerts_subtitle", en: "Show alerts from paired computers while GOAT is running.", ko: "GOAT가 실행 중일 때 페어링된 컴퓨터의 알림을 표시합니다.", locale: locale),
                 isDisabled: botSwitchDisabled, kind: .toggle(isOn: botAlertsOn)
             ),
             // Always shown; RN disables it only while preferences load, and this store is synchronous.
             SettingsDeviceRow(
                 id: "lock-screen-privacy", symbol: "eye.slash",
-                title: GoatL10n.string(.notificationsLockScreenHideTitle),
-                subtitle: GoatL10n.string(.notificationsLockScreenHideDetail),
+                title: GoatL10n.string(.notificationsLockScreenHideTitle, locale: locale),
+                subtitle: GoatL10n.string(.notificationsLockScreenHideDetail, locale: locale),
                 kind: .toggle(isOn: preferences.document.resolvedGoatBotLockScreenPreview != .full)
             ),
         ]
         if permission == .undetermined {
             rows.append(SettingsDeviceRow(
-                id: "allow-notifications", symbol: "bell.badge", title: "Allow notifications",
-                subtitle: "GOAT has not asked for notification permission on this device yet.",
+                id: "allow-notifications", symbol: "bell.badge",
+                title: SettingsL10n.string("notifications_allow_title", en: "Allow notifications", ko: "알림 허용", locale: locale),
+                subtitle: SettingsL10n.string("notifications_allow_subtitle", en: "GOAT has not asked for notification permission on this device yet.", ko: "GOAT가 아직 이 기기에서 알림 권한을 요청하지 않았습니다.", locale: locale),
                 isDisabled: requesting, kind: .button
             ))
         }
         if permission == .disabled {
             rows.append(SettingsDeviceRow(
-                id: "open-system-settings", symbol: "gearshape", title: "Open system notification settings",
-                subtitle: "Notifications are off in system settings. Enable them there and return here to refresh automatically.",
+                id: "open-system-settings", symbol: "gearshape",
+                title: SettingsL10n.string("notifications_open_system_settings_title", en: "Open system notification settings", ko: "시스템 알림 설정 열기", locale: locale),
+                subtitle: SettingsL10n.string("notifications_open_system_settings_subtitle", en: "Notifications are off in system settings. Enable them there and return here to refresh automatically.", ko: "시스템 설정에서 알림이 꺼져 있습니다. 시스템 설정에서 켠 뒤 돌아오면 자동으로 새로고침됩니다.", locale: locale),
                 kind: .button
             ))
         }
         if botAlertsOn {
             rows.append(SettingsDeviceRow(
-                id: "send-test", symbol: "bolt", title: "Send test notification",
-                subtitle: testSent ? "Test notification sent." : nil, kind: .button
+                id: "send-test", symbol: "bolt",
+                title: SettingsL10n.string("notifications_send_test_title", en: "Send test notification", ko: "테스트 알림 보내기", locale: locale),
+                subtitle: testSent ? SettingsL10n.string("notifications_send_test_sent", en: "Test notification sent.", ko: "테스트 알림을 보냈습니다.", locale: locale) : nil,
+                kind: .button
             ))
         }
         return SettingsDeviceSection(id: "goat-bot", title: "GOAT Bot", rows: rows)
     }
 
     /// "Alerts from agents" (GoatBotLocalNotificationsSettings.tsx:129-148): a computer that omits the scope means all.
-    private func agentSection(_ snapshot: HostNotificationSettingsSnapshot) -> SettingsDeviceSection {
+    private func agentSection(_ snapshot: HostNotificationSettingsSnapshot, locale: Locale) -> SettingsDeviceSection {
         let scope = snapshot.settings.agentScope ?? .allAgents
         let disabled = !snapshot.canWrite || agentSaving
         let rows: [SettingsDeviceRow] = [
             SettingsDeviceRow(
                 id: "agent-scope-\(AgentNotificationScope.allAgents.rawValue)",
-                title: GoatL10n.string(.notificationsAgentScopeAll),
-                subtitle: GoatL10n.string(.notificationsAgentScopeAllDetail),
+                title: GoatL10n.string(.notificationsAgentScopeAll, locale: locale),
+                subtitle: GoatL10n.string(.notificationsAgentScopeAllDetail, locale: locale),
                 isDisabled: disabled, kind: .choice(selected: scope == .allAgents)
             ),
             SettingsDeviceRow(
                 id: "agent-scope-\(AgentNotificationScope.ownedAgentsOnly.rawValue)",
-                title: GoatL10n.string(.notificationsAgentScopeOwned),
-                subtitle: GoatL10n.string(.notificationsAgentScopeOwnedDetail),
+                title: GoatL10n.string(.notificationsAgentScopeOwned, locale: locale),
+                subtitle: GoatL10n.string(.notificationsAgentScopeOwnedDetail, locale: locale),
                 isDisabled: disabled, kind: .choice(selected: scope == .ownedAgentsOnly)
             ),
         ]
         return SettingsDeviceSection(
-            id: "agent-alerts", title: GoatL10n.string(.notificationsAgentAlertsTitle), banner: agentError, rows: rows
+            id: "agent-alerts", title: GoatL10n.string(.notificationsAgentAlertsTitle, locale: locale), banner: agentError, rows: rows
         )
     }
 
@@ -215,15 +233,17 @@ public final class SettingsNotificationsViewModel {
         }
     }
 
-    private func deliverySection(_ snapshot: HostNotificationSettingsSnapshot) -> SettingsDeviceSection {
+    private func deliverySection(_ snapshot: HostNotificationSettingsSnapshot, locale: Locale) -> SettingsDeviceSection {
         let quiet = snapshot.settings.resolvedQuietHours
         let disabled = !snapshot.canWrite || hostSaving
         let subtitle = quiet.enabled
             ? "\(quiet.start) \u{2013} \(quiet.end)"
-            : "Mute non-urgent alerts during your scheduled quiet window."
+            : SettingsL10n.string("notifications_quiet_hours_subtitle", en: "Mute non-urgent alerts during your scheduled quiet window.", ko: "설정한 방해 금지 시간 동안 긴급하지 않은 알림을 무음으로 전환합니다.", locale: locale)
         var rows = [
             SettingsDeviceRow(
-                id: "quiet-hours", symbol: "moon", title: "Quiet hours", subtitle: subtitle,
+                id: "quiet-hours", symbol: "moon",
+                title: SettingsL10n.string("notifications_quiet_hours_title", en: "Quiet hours", ko: "방해 금지 시간", locale: locale),
+                subtitle: subtitle,
                 isDisabled: disabled, kind: .toggle(isOn: quiet.enabled)
             ),
         ]
@@ -237,41 +257,77 @@ public final class SettingsNotificationsViewModel {
                 ))
             }
             rows.append(SettingsDeviceRow(
-                id: "needs-you", symbol: "exclamationmark.circle", title: "Needs you bypasses quiet hours",
-                subtitle: "Still alert for approvals, questions, and sign-in codes.",
+                id: "needs-you", symbol: "exclamationmark.circle",
+                title: SettingsL10n.string("notifications_needs_you_bypasses_title", en: "Needs you bypasses quiet hours", ko: "확인 필요 알림은 방해 금지 예외", locale: locale),
+                subtitle: SettingsL10n.string("notifications_needs_you_bypasses_subtitle", en: "Still alert for approvals, questions, and sign-in codes.", ko: "승인, 질문, 로그인 코드 알림은 방해 금지 시간에도 계속 표시합니다.", locale: locale),
                 isDisabled: disabled, kind: .toggle(isOn: snapshot.settings.muteExemptNeedsYou)
             ))
         }
         rows.append(SettingsDeviceRow(
-            id: "phone-away", symbol: "iphone", title: "Only notify phone when away",
-            subtitle: "Avoid buzzing your phone while you are actively using GOAT on desktop.",
+            id: "phone-away", symbol: "iphone",
+            title: SettingsL10n.string("notifications_phone_only_away_title", en: "Only notify phone when away", ko: "자리 비움일 때만 휴대폰 알림", locale: locale),
+            subtitle: SettingsL10n.string("notifications_phone_only_away_subtitle", en: "Avoid buzzing your phone while you are actively using GOAT on desktop.", ko: "데스크톱에서 GOAT를 사용 중일 때는 휴대폰 알림을 보내지 않습니다.", locale: locale),
             isDisabled: disabled, kind: .toggle(isOn: snapshot.settings.phoneOnlyWhenAway)
         ))
-        return SettingsDeviceSection(id: "delivery", title: "Delivery & quiet hours", banner: hostError, rows: rows)
+        return SettingsDeviceSection(
+            id: "delivery",
+            title: SettingsL10n.string("notifications_delivery_section_title", en: "Delivery & quiet hours", ko: "전달 및 방해 금지 시간", locale: locale),
+            banner: hostError,
+            rows: rows
+        )
     }
 
-    private func turnsSection(_ snapshot: HostNotificationSettingsSnapshot) -> SettingsDeviceSection {
+    /// Host push/desktop preview redaction (`HostNotificationSettings.hidePreviews`, PR #6886).
+    private func privacySection(_ snapshot: HostNotificationSettingsSnapshot, locale: Locale) -> SettingsDeviceSection {
+        let disabled = !snapshot.canWrite || hostSaving
+        let rows = [
+            SettingsDeviceRow(
+                id: "hide-previews",
+                symbol: "eye.slash",
+                title: SettingsL10n.string("notifications_hide_previews_title", en: "Hide notification previews", ko: "알림 미리보기 숨기기", locale: locale),
+                subtitle: SettingsL10n.string("notifications_hide_previews_description", en: "Hide message snippets in push and desktop notifications, showing a generic update instead.", ko: "푸시 및 데스크톱 알림에서 메시지 내용을 숨기고 일반 업데이트 문구로 표시합니다.", locale: locale),
+                isDisabled: disabled,
+                kind: .toggle(isOn: snapshot.settings.hidePreviews)
+            ),
+        ]
+        return SettingsDeviceSection(
+            id: "privacy",
+            title: SettingsL10n.string("notifications_privacy_section_title", en: "Privacy", ko: "개인정보 보호", locale: locale),
+            rows: rows
+        )
+    }
+
+    private func turnsSection(_ snapshot: HostNotificationSettingsSnapshot, locale: Locale) -> SettingsDeviceSection {
         let disabled = !snapshot.canWrite || hostSaving
         let rows = TurnCompleteNotificationMode.allCases.map { mode in
             SettingsDeviceRow(
-                id: "turn-\(mode.rawValue)", title: mode.label, isDisabled: disabled,
+                id: "turn-\(mode.rawValue)", title: mode.localizedLabel(locale: locale), isDisabled: disabled,
                 kind: .choice(selected: snapshot.settings.turnCompleteMode == mode)
             )
         }
-        return SettingsDeviceSection(id: "finished-turns", title: "Finished turns", rows: rows)
+        return SettingsDeviceSection(
+            id: "finished-turns",
+            title: SettingsL10n.string("notifications_finished_turns_title", en: "Finished turns", ko: "완료된 턴", locale: locale),
+            rows: rows
+        )
     }
 
-    private func graceSection(_ snapshot: HostNotificationSettingsSnapshot) -> SettingsDeviceSection {
+    private func graceSection(_ snapshot: HostNotificationSettingsSnapshot, locale: Locale) -> SettingsDeviceSection {
         let disabled = !snapshot.canWrite || hostSaving
+        let immediateLabel = SettingsL10n.string("notifications_grace_immediate", en: "Immediate", ko: "즉시", locale: locale)
         let rows = HostNotificationSettings.graceSeconds.map { seconds in
             SettingsDeviceRow(
                 id: "grace-\(seconds)",
-                title: seconds == 0 ? "Immediate" : "\(seconds)s",
+                title: seconds == 0 ? immediateLabel : (GoatL10n.isKoreanLocale(locale) ? "\(seconds)초" : "\(seconds)s"),
                 isDisabled: disabled,
                 kind: .choice(selected: snapshot.settings.heldEscalationSecs == seconds)
             )
         }
-        return SettingsDeviceSection(id: "desktop-grace", title: "Desktop grace before phone alert", rows: rows)
+        return SettingsDeviceSection(
+            id: "desktop-grace",
+            title: SettingsL10n.string("notifications_desktop_grace_title", en: "Desktop grace before phone alert", ko: "휴대폰 알림 전 데스크톱 대기 시간", locale: locale),
+            rows: rows
+        )
     }
 
     /// GoatBotLocalNotificationsSettings.tsx:29-54.
@@ -290,15 +346,18 @@ public final class SettingsNotificationsViewModel {
             preferences.update { $0.goatBotLocalAlerts = true }
         case .denied:
             permission = .disabled
+            alertOpensSystemSettings = true
             alert = SettingsDeviceAlert(
-                title: "Notifications disabled",
-                message: "Allow notifications for GOAT in system settings.",
-                cancel: "Cancel", confirm: "Open settings"
+                title: SettingsL10n.pair(en: "Notifications disabled", ko: "알림이 비활성화됨"),
+                message: SettingsL10n.pair(en: "Allow notifications for GOAT in system settings.", ko: "시스템 설정에서 GOAT 알림을 허용해 주세요."),
+                cancel: GoatL10n.string(.actionCancel),
+                confirm: SettingsL10n.pair(en: "Open settings", ko: "설정 열기")
             )
         case .failed:
+            alertOpensSystemSettings = false
             alert = SettingsDeviceAlert(
-                title: "Notifications unavailable",
-                message: "Could not request notification permission."
+                title: SettingsL10n.pair(en: "Notifications unavailable", ko: "알림을 사용할 수 없음"),
+                message: SettingsL10n.pair(en: "Could not request notification permission.", ko: "알림 권한을 요청하지 못했습니다.")
             )
         case .unsupported:
             break
@@ -311,9 +370,10 @@ public final class SettingsNotificationsViewModel {
         if await notifications.sendTestNotification() {
             testSent = true
         } else {
+            alertOpensSystemSettings = false
             alert = SettingsDeviceAlert(
-                title: "Notifications unavailable",
-                message: "Could not send a test notification."
+                title: SettingsL10n.pair(en: "Notifications unavailable", ko: "알림을 사용할 수 없음"),
+                message: SettingsL10n.pair(en: "Could not send a test notification.", ko: "테스트 알림을 보내지 못했습니다.")
             )
         }
     }

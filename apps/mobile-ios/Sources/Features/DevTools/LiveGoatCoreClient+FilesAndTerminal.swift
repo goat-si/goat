@@ -45,13 +45,28 @@ extension LiveGoatCoreClient {
             return (envID, explicitCwd, rawThreadID, remoteMachine)
         }
         if let rawThreadID, !rawThreadID.isEmpty,
-           let meta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID),
+           let meta = frames.threadCardMetadata(
+               environmentID: envID,
+               rawThreadID: rawThreadID,
+               remoteMachineNodeID: remoteMachine?.nodeID
+           ),
            let root = meta.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
            !root.isEmpty {
             return (envID, root, rawThreadID, remoteMachine)
         }
+        if let rawThreadID, !rawThreadID.isEmpty {
+            let logicalEnv = remoteMachine?.nodeID ?? envID
+            let canonicalScoped = HostScopedThreadID.format(environmentID: logicalEnv, threadID: rawThreadID)
+            if let threadRoot = frames.liveThreads()
+                .first(where: { $0.id == canonicalScoped })?
+                .projectWorkspaceRoot?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !threadRoot.isEmpty {
+                return (envID, threadRoot, rawThreadID, remoteMachine)
+            }
+        }
         if let projectID = scope.projectId?.trimmingCharacters(in: .whitespacesAndNewlines), !projectID.isEmpty,
-           let project = frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == projectID }) {
+           let project = frames.catalog.liveProjects(environmentID: remoteMachine?.nodeID ?? envID).first(where: { $0.id == projectID }) {
             let root = project.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
             if !root.isEmpty {
                 return (envID, root, rawThreadID, remoteMachine)

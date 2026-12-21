@@ -64,6 +64,17 @@ struct ComposerAttachmentPickers: ViewModifier {
         }
     }
 
+    /// Resolves whether the photo library picker should include videos alongside photos.
+    /// Matches RN `use-composer-attachment-actions.ts:72-75` while also allowing videos on live
+    /// threads whose default `ComposerAttachmentCapabilities` advertises `attachmentUploads && fileAttachments`.
+    public static func allowsVideoSelection(for capabilities: ComposerAttachmentCapabilities) -> Bool {
+        guard capabilities.attachmentUploads else { return false }
+        if let maxBytes = capabilities.maxUploadBytes {
+            return maxBytes > 0
+        }
+        return capabilities.fileAttachments
+    }
+
     func body(content: Content) -> some View {
         let base = content
             .fileImporter(
@@ -109,7 +120,7 @@ struct ComposerAttachmentPickers: ViewModifier {
             .sheet(isPresented: $isPhotoPickerPresented) {
                 ComposerPhotoLibraryPicker(
                     selectionLimit: Self.photosPickerSelectionLimit(staged: viewModel.stagedAttachments.count),
-                    includesVideos: ComposerAttachmentMenuModel.includesVideos(viewModel.attachmentCapabilities)
+                    includesVideos: Self.allowsVideoSelection(for: viewModel.attachmentCapabilities)
                 ) { results in
                     isPhotoPickerPresented = false
                     guard !results.isEmpty else { return }
@@ -131,7 +142,7 @@ struct ComposerAttachmentPickers: ViewModifier {
                 isPresented: $isPhotoPickerPresented,
                 selection: $photoSelection,
                 maxSelectionCount: Self.photosPickerSelectionLimit(staged: viewModel.stagedAttachments.count),
-                matching: ComposerAttachmentMenuModel.includesVideos(viewModel.attachmentCapabilities)
+                matching: Self.allowsVideoSelection(for: viewModel.attachmentCapabilities)
                     ? .any(of: [.images, .videos])
                     : .images
             )
@@ -172,23 +183,49 @@ struct ComposerAttachmentPickers: ViewModifier {
         }
         if !pickedURLs.isEmpty {
             viewModel.stageImportedFileURLs(pickedURLs)
+            await viewModel.waitForPendingAttachmentStaging()
+            let toRemove = pickedURLs
+            Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                for url in toRemove {
+                    try? fm.removeItem(at: url)
+                }
+            }
         }
     }
 
-    private static func copyPickerItemToTemp(_ provider: NSItemProvider) async throws -> URL? {
-        let preferredType: UTType = {
+    static func copyPickerItemToTemp(_ provider: NSItemProvider) async throws -> URL? {
+        let resolved: (type: UTType, isVideo: Bool, mimeHint: String?) = {
             if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                return .image
+                return (.image, false, nil)
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.mpeg4Movie.identifier) {
+                return (.mpeg4Movie, true, "video/mp4")
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.quickTimeMovie.identifier) {
+                return (.quickTimeMovie, true, "video/quicktime")
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-                return .movie
+                return (.movie, true, "video/mp4")
             }
-            return .item
+            if provider.hasItemConformingToTypeIdentifier(UTType.video.identifier) {
+                return (.video, true, "video/mp4")
+            }
+            if let webmID = provider.registeredTypeIdentifiers.first(where: { $0.lowercased().contains("webm") }),
+               let webmType = UTType(webmID)
+            {
+                return (webmType, true, "video/webm")
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.audiovisualContent.identifier) {
+                return (.audiovisualContent, true, "video/mp4")
+            }
+            return (.item, false, nil)
         }()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-composer-picks", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        Self.sweepStaleTempPicks(in: dir)
         return try await withCheckedThrowingContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier: preferredType.identifier) { url, error in
+            provider.loadFileRepresentation(forTypeIdentifier: resolved.type.identifier) { url, error in
                 if let error {
                     continuation.resume(throwing: error)
                     return
@@ -197,13 +234,36 @@ struct ComposerAttachmentPickers: ViewModifier {
                     continuation.resume(returning: nil)
                     return
                 }
-                let ext = url.pathExtension.isEmpty ? (preferredType.preferredFilenameExtension ?? "jpg") : url.pathExtension
+                let ext = DraftAttachmentMediaMIME.preferredFileExtension(
+                    forMimeType: resolved.mimeHint ?? resolved.type.preferredMIMEType,
+                    isVideoHint: resolved.isVideo,
+                    existingExtension: url.pathExtension
+                )
                 let dest = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
                 do {
                     try FileManager.default.copyItem(at: url, to: dest)
                     continuation.resume(returning: dest)
                 } catch {
                     continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private static func sweepStaleTempPicks(in dir: URL, olderThan seconds: TimeInterval = 300) {
+        let cutoff = Date().addingTimeInterval(-seconds)
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            for file in files {
+                if let modDate = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                   modDate < cutoff
+                {
+                    try? fm.removeItem(at: file)
                 }
             }
         }
@@ -229,7 +289,13 @@ struct ComposerAttachmentPickers: ViewModifier {
         for item in capped {
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else { continue }
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                let contentType = item.supportedContentTypes.first
+                let isVideo = DraftAttachmentMediaMIME.isPickedVideoContentTypes(item.supportedContentTypes)
+                let ext = DraftAttachmentMediaMIME.preferredFileExtension(
+                    forMimeType: contentType?.preferredMIMEType,
+                    isVideoHint: isVideo,
+                    existingExtension: contentType?.preferredFilenameExtension ?? ""
+                )
                 stage(data: data, fileExtension: ext)
             } catch {
                 viewModel.sendErrorMessage = error.localizedDescription

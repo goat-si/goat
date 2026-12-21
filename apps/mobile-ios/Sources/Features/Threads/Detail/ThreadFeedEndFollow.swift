@@ -8,6 +8,9 @@ import Foundation
 /// coming back to the end resumes it. The Latest button shows only while the feed neither follows nor sits at the end.
 struct ThreadFeedEndFollow: Equatable {
     private(set) var landingKey: String?
+    /// Thread ID that has already completed a filled landing, so transient empty->filled refreshes
+    /// on the same thread never re-trigger `isSettling = true` (`.opacity(0)` solid white flash).
+    private(set) var landedFilledThreadID: String?
     /// Landing in progress: the feed stays hidden until its rows hold still (RN `settling`, `:407,767`).
     private(set) var isSettling = false
     private(set) var isFollowing = true
@@ -19,10 +22,29 @@ struct ThreadFeedEndFollow: Equatable {
         "\(threadID):\(hasRows ? "filled" : "empty")"
     }
 
+    private static func threadID(fromLandingKey key: String) -> String {
+        if key.hasSuffix(":filled") { return String(key.dropLast(":filled".count)) }
+        if key.hasSuffix(":empty") { return String(key.dropLast(":empty".count)) }
+        return key
+    }
+
     /// The list opened or filled. Returns true when the feed must land at its end.
     mutating func begin(key: String) -> Bool {
         guard key != landingKey else { return false }
+        let threadID = Self.threadID(fromLandingKey: key)
+        if threadID == landedFilledThreadID {
+            landingKey = key
+            isSettling = false
+            isFollowing = true
+            isHoldingReveal = false
+            return false
+        }
         landingKey = key
+        if key.hasSuffix(":filled") {
+            landedFilledThreadID = threadID
+        } else {
+            landedFilledThreadID = nil
+        }
         isSettling = true
         isFollowing = true
         isHoldingReveal = false
@@ -33,6 +55,12 @@ struct ThreadFeedEndFollow: Equatable {
     /// token at the end costs no scroll), and never while a fold opens or closes.
     func shouldScrollToEnd(nearBottom: Bool, disclosing: Bool) -> Bool {
         isFollowing && !disclosing && !nearBottom
+    }
+
+    /// Coalesced bottom-follow decision for content/viewport growth without `.defaultScrollAnchor(..., for: .sizeChanges)`:
+    /// stays pinned whenever the feed is following, not disclosing, overflows the viewport, and moved past flush bottom.
+    func shouldFollowContentGrowth(atBottom: Bool, contentFits: Bool, disclosing: Bool) -> Bool {
+        isFollowing && !disclosing && !contentFits && !atBottom
     }
 
     /// The rows held still after landing.

@@ -18,8 +18,8 @@ public enum RustRichMarkdownBridge {
         let preserveSoftBreaks: Bool
     }
 
-    private static let documentCache = ThreadMarkdownBoundedCache<DocCacheKey, RustRichMarkdownParsedDocument>(capacity: 96)
-    private static let inlineCache = ThreadMarkdownBoundedCache<InlineCacheKey, [MarkdownInlineSpan]>(capacity: 256)
+    private static let documentCache = ThreadMarkdownBoundedCache<DocCacheKey, RustRichMarkdownParsedDocument>(capacity: 384)
+    private static let inlineCache = ThreadMarkdownBoundedCache<InlineCacheKey, [MarkdownInlineSpan]>(capacity: 512)
 
     public static func trimMemory() {
         documentCache.trimMemory()

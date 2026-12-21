@@ -68,6 +68,7 @@ class SettingsSuiteViewModel(
             current.copy(loadState = SettingsSuiteLoadState.Loaded(loaded.snapshot.copy(server = committed)))
         }
     }
+    val modelFavorites = SettingsModelFavoritesController(service, viewModelScope)
     private var loadGeneration = 0
     private var memoryFilesGeneration = 0
     private var memoryEditorGeneration = 0
@@ -123,6 +124,7 @@ class SettingsSuiteViewModel(
     fun setScope(scope: SettingsScope) {
         LiveSettingsSuiteRuntimeBindings.updateScope(scope)
         state.update { it.copy(scope = scope) }
+        if (modelFavorites.state.value.snapshot != null) modelFavorites.load()
     }
 
     fun updateDeletionForm(form: SettingsDeletionForm) = state.update { it.copy(deletionForm = form) }
