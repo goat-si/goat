@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, type ReactNode } from "react";
 import type { SetupRowStatus } from "@goat2/client";
 import { Button, FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { useLatestRef } from "../../lib/useLatest.ts";
+import { observeVisibleAnimation } from "../../lib/visibleAnimation.ts";
 import { AlertTriangleIcon, CheckIcon } from "../memory/memoryIcons.tsx";
 import { attachModalFocusTrap } from "../memory/memoryPageHelpers.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
@@ -54,7 +55,14 @@ function Indicator({ status, index }: { readonly status: SetupRowStatus; readonl
     );
   }
   if (status === "waiting") {
-    return <span data-setup-indicator="waiting" className="goat2-setup-indicator goat2-setup-spinner" aria-hidden="true" />;
+    return (
+      <span
+        ref={observeVisibleAnimation}
+        data-setup-indicator="waiting"
+        className="goat2-setup-indicator goat2-setup-spinner"
+        aria-hidden="true"
+      />
+    );
   }
   if (status === "blocked") {
     return (

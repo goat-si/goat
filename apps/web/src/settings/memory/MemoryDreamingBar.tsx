@@ -2,6 +2,7 @@
 import type { MachineRef, ModelSelection } from "@goat2/contracts-rs";
 import type { MemoryDreamModelConfig, MemoryStatusDetail } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";
+import { observeVisibleAnimation } from "../../lib/visibleAnimation.ts";
 import { ModelChip } from "../../providers/ModelChip.tsx";
 import { RemoteProvidersScope } from "../../providers/RemoteProvidersScope.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
@@ -120,6 +121,7 @@ function formatActiveDreamStage(
 function SpinnerGlyph() {
   return (
     <svg
+      ref={observeVisibleAnimation}
       className="memory-dream-spinner"
       width="12"
       height="12"

@@ -283,6 +283,7 @@
   border-color: var(--fg-muted);
   background-color: var(--fg-muted);
   animation: goat-terminals-pulse 1.6s ease-in-out infinite;
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 .goat-terminals-dot[data-status="exited"] { border-color: var(--border-strong); }

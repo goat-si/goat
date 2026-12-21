@@ -15,6 +15,7 @@ import {
 } from "@goat2/client";
 import { clearTerminalNeedsYou, setTerminalMuted, terminalSurface, useTerminalRuntime, useTerminalSurfacesVersion } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
+import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";
 import { BellGlyph, CloseGlyph } from "./muxIcons.tsx";
 
 export interface TerminalFallbackNotice {
@@ -109,7 +110,7 @@ export function TerminalPaneChrome({ threadId, terminalId, reach, machineName, c
   if (ux === "spawning" && spinner) {
     bar = (
       <div className="goat-mux-term-bar" data-terminal-bar="spawning" role="status">
-        <span className="goat-mux-spinner" aria-hidden="true" />
+        <span ref={observeVisibleAnimation} className="goat-mux-spinner" aria-hidden="true" />
         <span>{t("mux.terminal.spawning")}</span>
         <button type="button" className="goat-mux-ghost" onClick={actions.onCancel}>{t("mux.terminal.cancel")}</button>
       </div>
@@ -117,7 +118,7 @@ export function TerminalPaneChrome({ threadId, terminalId, reach, machineName, c
   } else if (ux === "reconnecting") {
     bar = (
       <div className="goat-mux-term-bar" data-terminal-bar="reconnecting" role="status">
-        <span className="goat-mux-spinner" aria-hidden="true" />
+        <span ref={observeVisibleAnimation} className="goat-mux-spinner" aria-hidden="true" />
         <span>{t("mux.terminal.reconnecting")}</span>
         <button type="button" className="goat-mux-ghost" data-terminal-retry="" onClick={actions.onRetry}>{t("mux.terminal.retry")}</button>
       </div>

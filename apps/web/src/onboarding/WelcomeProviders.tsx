@@ -9,6 +9,7 @@ import type { ProviderInstallState, ServerProviderEntry } from "../providers/wir
 import { openSafeExternalUrl } from "../settings/safeExternalUrl.ts";
 import { hasDesktopOpener } from "../auth/signInTab.ts";
 import { CheckIcon, CopyIcon, RefreshCwIcon } from "../components/solar/index.tsx";
+import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";
 import "./welcomeProviders.css";
 import {
   welcomeCliInstallCommand,
@@ -285,7 +286,12 @@ export function WelcomeProviders({ onContinue, onBack }: { readonly onContinue: 
                   </span>
                   {isChecking ? (
                     <span className="welcome-provider-status-checking">
-                      <span className="welcome-provider-skeleton" data-welcome-provider-skeleton="" aria-hidden="true" />
+                      <span
+                        ref={observeVisibleAnimation}
+                        className="welcome-provider-skeleton"
+                        data-welcome-provider-skeleton=""
+                        aria-hidden="true"
+                      />
                       <span className="welcome-provider-status-text">{tr("welcome.providers.checking")}</span>
                     </span>
                   ) : statusWord ? (
@@ -370,6 +376,7 @@ export function WelcomeProviders({ onContinue, onBack }: { readonly onContinue: 
                     aria-valuetext={installPhaseLabel(tr, label, installState)}
                   >
                     <div
+                      ref={installState.percent === null ? observeVisibleAnimation : undefined}
                       className={
                         installState.percent === null
                           ? "welcome-provider-progress-fill welcome-provider-progress-indeterminate"

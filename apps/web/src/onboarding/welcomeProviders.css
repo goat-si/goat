@@ -133,6 +133,7 @@
   border-radius: 999px;
   background: var(--goat2-surface-muted);
   animation: welcome-provider-pulse 1.4s ease-in-out infinite;
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 .welcome-provider-row-action {
@@ -255,6 +256,7 @@
 .welcome-provider-progress-indeterminate {
   width: 40%;
   animation: welcome-provider-indeterminate 1.4s ease-in-out infinite;
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 .welcome-provider-error-box {

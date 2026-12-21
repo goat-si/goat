@@ -106,6 +106,7 @@
 
 .memory-dream-spinner {
   animation: memory-dream-spin 850ms linear infinite;
+  animation-play-state: var(--visible-animation-state, paused);
   flex-shrink: 0;
 }
 

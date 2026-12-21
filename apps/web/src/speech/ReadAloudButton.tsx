@@ -3,6 +3,7 @@ import { CircleAlertIcon, SquareIcon, VolumeIcon, VolumeOffIcon } from "../compo
 import { Button } from "../components/ui/button.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";
 import { markdownToSpokenText } from "./markdownToSpeech.ts";
 import { defaultReadAloudManager, type ReadAloudManager } from "./readAloudManager.ts";
 import "./readAloud.css";
@@ -113,7 +114,8 @@ export function ReadAloudButton({
             <VolumeOffIcon className="size-3" />
           ) : state === "speaking" ? (
             <>
-              <span className="read-aloud-wave" aria-hidden="true">
+              {/* The bars inherit the wave's --visible-animation-state, so one observer runs all three. */}
+              <span ref={observeVisibleAnimation} className="read-aloud-wave" aria-hidden="true">
                 <span className="read-aloud-wave-bar" />
                 <span className="read-aloud-wave-bar" />
                 <span className="read-aloud-wave-bar" />

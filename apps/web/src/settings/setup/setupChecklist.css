@@ -97,6 +97,7 @@
   border: 2px solid var(--goat2-border, #ececec);
   border-top-color: var(--goat2-muted, #5d5d5d);
   animation: goat2-setup-spin 900ms linear infinite;
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 @keyframes goat2-setup-spin {

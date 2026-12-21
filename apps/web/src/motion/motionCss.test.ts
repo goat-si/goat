@@ -1,8 +1,68 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const cssPath = resolve(import.meta.dirname, "./motion.css");
+const webSrc = resolve(import.meta.dirname, "..");
+
+/** The selectors of the html[data-motion-rest="true"] block, without the html prefix. */
+function restSelectors(css: string): string[] {
+  const restStart = css.indexOf('html[data-motion-rest="true"]');
+  const restBlock = css.slice(restStart, css.indexOf("{", restStart));
+  return restBlock
+    .split(",")
+    .map((selector) => selector.replace('html[data-motion-rest="true"]', "").trim())
+    .filter(Boolean);
+}
+
+/** The rule (selector and its own declarations) that holds the declaration at `index`. */
+function enclosingRule(css: string, index: number): { selector: string; body: string } {
+  let depth = 0;
+  let open = index;
+  for (; open >= 0; open -= 1) {
+    const char = css[open];
+    if (char === "}") depth += 1;
+    if (char === "{") {
+      if (depth === 0) break;
+      depth -= 1;
+    }
+  }
+  const selectorStart = Math.max(css.lastIndexOf("}", open - 1), css.lastIndexOf("{", open - 1), css.lastIndexOf(";", open - 1)) + 1;
+  let close = open + 1;
+  for (let nested = 0; close < css.length; close += 1) {
+    if (css[close] === "{") nested += 1;
+    if (css[close] === "}") {
+      if (nested === 0) break;
+      nested -= 1;
+    }
+  }
+  return {
+    selector: css.slice(selectorStart, open).replace(/\/\*[\s\S]*?\*\//g, "").trim(),
+    body: css.slice(open + 1, close),
+  };
+}
+
+// The running indicators the 2026-12 Nightly profile found looping forever past the 20 s rest (lane L6).
+const AMBIENT_INDICATORS = [
+  { file: "bot-home/botChatPolish.css", selector: ".bot-active-work-dot" },
+  { file: "mux/mux.css", selector: ".goat-mux-spinner" },
+  { file: "terminals/terminals.css", selector: '.goat-terminals-dot[data-status="working"]' },
+  { file: "settings/memory/memoryStyles.css", selector: ".memory-dream-spinner" },
+  { file: "settings/setup/setupChecklist.css", selector: ".goat2-setup-spinner" },
+  { file: "onboarding/welcomeProviders.css", selector: ".welcome-provider-skeleton" },
+  { file: "onboarding/welcomeProviders.css", selector: ".welcome-provider-progress-indeterminate" },
+  { file: "speech/readAloud.css", selector: ".read-aloud-wave-bar" },
+] as const;
+
+// Loops the rest gate leaves alone on purpose: the live voice orb and panel follow the audio, not the page's idle
+// time, and the Ghostty cursor blink is declared paused and started by its own focus logic.
+const INTENTIONALLY_UNGATED = new Set(["voice/liveVoiceOrb.css", "voice/liveVoicePanel.css"]);
+
+function cssFiles(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".css"))
+    .map((file) => resolve(dir, file));
+}
 
 describe("motion.css compositor & reduced-motion invariants", () => {
   it("keeps keyframes strictly compositor-only (transform and opacity only)", () => {
@@ -66,6 +126,40 @@ describe("motion.css compositor & reduced-motion invariants", () => {
     }
     expect(restBlock).toContain("animation-play-state: paused !important;");
     expect(restBlock).toContain("will-change: auto !important;");
+  });
+
+  it("rest-gates every running indicator and runs it only while observed on screen", () => {
+    const rest = restSelectors(readFileSync(cssPath, "utf8"));
+    for (const { file, selector } of AMBIENT_INDICATORS) {
+      expect(rest, `${selector} in the motion.css rest list`).toContain(selector);
+      const css = readFileSync(resolve(webSrc, file), "utf8");
+      const declaration = /animation:[^;]*\binfinite\b[^;]*;/g;
+      const rules = [...css.matchAll(declaration)]
+        .map((match) => enclosingRule(css, match.index))
+        .filter((rule) => rule.selector === selector);
+      expect(rules, `${file} declares ${selector}'s loop`).toHaveLength(1);
+      const body = rules[0]!.body;
+      // The play state must come after the animation shorthand, which would reset it to running.
+      expect(body.indexOf("animation-play-state: var(--visible-animation-state, paused);")).toBeGreaterThan(body.indexOf("animation:"));
+    }
+  });
+
+  it("leaves no infinite CSS animation in apps/web outside the rest gate", () => {
+    const rest = restSelectors(readFileSync(cssPath, "utf8")).map((selector) => selector.replace(/\s*\*$/, ""));
+    const ungated: string[] = [];
+    for (const path of cssFiles(webSrc)) {
+      const file = relative(webSrc, path).split("\\").join("/");
+      if (INTENTIONALLY_UNGATED.has(file)) continue;
+      const css = readFileSync(path, "utf8");
+      for (const match of css.matchAll(/(^|[;{\s])(animation(?:-iteration-count)?)\s*:([^;]*)\binfinite\b([^;]*);/g)) {
+        if (/\bpaused\b/.test(match[3]! + match[4]!)) continue;
+        const { selector, body } = enclosingRule(css, match.index);
+        const gatedOnScreen = body.includes("animation-play-state: var(--visible-animation-state, paused)");
+        const gatedAtRest = rest.some((restSelector) => selector.includes(restSelector));
+        if (!gatedOnScreen && !gatedAtRest) ungated.push(`${file}: ${selector}`);
+      }
+    }
+    expect(ungated).toEqual([]);
   });
 });
 

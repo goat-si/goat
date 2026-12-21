@@ -49,14 +49,76 @@ function animationStart(animationName: string) {
   document.body.dispatchEvent(event);
 }
 
+/** An animationstart from `target`, the way the browser fires it when an element with a CSS animation mounts. */
+function animationStartOn(target: Element, animationName: string) {
+  const event = new Event("animationstart", { bubbles: true });
+  Object.defineProperty(event, "animationName", { value: animationName });
+  target.dispatchEvent(event);
+}
+
+/** A running indicator (spinner, pulsing dot): an element whose CSS animation loops forever. */
+function mountInfiniteIndicator(animationName = "goat-mux-spin"): HTMLElement {
+  const indicator = document.createElement("span");
+  indicator.style.setProperty("animation-name", animationName);
+  indicator.style.setProperty("animation-duration", "0.8s");
+  indicator.style.setProperty("animation-iteration-count", "infinite");
+  document.body.append(indicator);
+  return indicator;
+}
+
+/** Timers plus a display-frame source the test flushes by hand (no real rAF loop). */
+function fakeTimersWithFrames() {
+  const timers = fakeTimers();
+  const frames = new Map<number, (timeMs: number) => void>();
+  let nextFrame = 1;
+  let frameRequests = 0;
+  return {
+    ...timers,
+    scheduler: {
+      ...timers.scheduler,
+      requestFrame: (callback: (timeMs: number) => void) => {
+        frameRequests += 1;
+        const id = nextFrame++;
+        frames.set(id, callback);
+        return id;
+      },
+      cancelFrame: (handle: unknown) => {
+        if (typeof handle === "number") frames.delete(handle);
+      },
+    },
+    flushFrame() {
+      const pending = [...frames.values()];
+      frames.clear();
+      for (const callback of pending) callback(timers.scheduler.now());
+    },
+    frameRequests: () => frameRequests,
+  };
+}
+
+class FakeCssAnimation {
+  startTime: number | null = 1_234;
+  readonly playState = "running";
+  readonly animationName: string;
+  private readonly iterations: number;
+  constructor(animationName: string, iterations: number) {
+    this.animationName = animationName;
+    this.iterations = iterations;
+  }
+  get effect() {
+    return { getTiming: () => ({ iterations: this.iterations }) };
+  }
+}
+
 const resting = () => document.documentElement.getAttribute("data-motion-rest") === "true";
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  document.body.replaceChildren();
   document.documentElement.removeAttribute("data-reduced-motion");
   document.documentElement.removeAttribute("data-motion-rest");
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("motion controller deltas", () => {
@@ -79,6 +141,85 @@ describe("motion controller deltas", () => {
 
     animationStart("goat-word-reveal");
     expect(resting()).toBe(false);
+  });
+
+  it("rests 20 s after the last real delta although running indicators keep mounting and re-mounting", () => {
+    const timers = fakeTimersWithFrames();
+    const frames = vi.spyOn(window, "requestAnimationFrame");
+    const controller = createMotionController({ doc: document, win: window, scheduler: timers.scheduler, idleFreezeMs: 20_000 });
+    cleanups.push(() => controller.dispose());
+
+    // A bot keeps working: its spinner, active-work dot and terminal pulse re-mount every 2.5 s for a minute.
+    for (let i = 0; i < 24; i += 1) {
+      timers.advance(2_500);
+      for (const name of ["goat-mux-spin", "bot-active-work-ring", "goat-terminals-pulse"]) {
+        const indicator = mountInfiniteIndicator(name);
+        animationStartOn(indicator, name);
+        indicator.remove();
+      }
+      timers.flushFrame();
+      // The rest window counts from the controller's start: infinite loops never move it.
+      expect(resting()).toBe((i + 1) * 2_500 >= 20_000);
+    }
+    expect(resting()).toBe(true);
+    expect(frames).not.toHaveBeenCalled();
+
+    // A one-shot animation (a dialog opening, a word fading in) is still a real delta and wakes ambient motion.
+    const oneShot = document.createElement("div");
+    oneShot.style.setProperty("animation-name", "goat-popup-fade");
+    oneShot.style.setProperty("animation-iteration-count", "1");
+    document.body.append(oneShot);
+    animationStartOn(oneShot, "goat-popup-fade");
+    expect(resting()).toBe(false);
+
+    // And the indicator mounting again afterwards does not hold the rest off.
+    timers.advance(10_000);
+    animationStartOn(mountInfiniteIndicator(), "goat-mux-spin");
+    timers.advance(10_000);
+    expect(resting()).toBe(true);
+  });
+
+  it("aligns started loops by scanning only their own elements, once per shared frame, never while resting", () => {
+    vi.stubGlobal("CSSAnimation", FakeCssAnimation);
+    const documentScan = vi.fn(() => [] as Animation[]);
+    Object.defineProperty(document, "getAnimations", { value: documentScan, configurable: true });
+    cleanups.push(() => {
+      delete (document as { getAnimations?: unknown }).getAnimations;
+    });
+    const timers = fakeTimersWithFrames();
+    const controller = createMotionController({ doc: document, win: window, scheduler: timers.scheduler, idleFreezeMs: 20_000 });
+    cleanups.push(() => controller.dispose());
+
+    const spinners = [0, 1, 2].map(() => {
+      const element = mountInfiniteIndicator();
+      const loop = new FakeCssAnimation("goat-mux-spin", Infinity);
+      const scan = vi.fn(() => [loop]);
+      Object.defineProperty(element, "getAnimations", { value: scan });
+      return { element, loop, scan };
+    });
+    for (let burst = 0; burst < 10; burst += 1) {
+      for (const { element } of spinners) animationStartOn(element, "goat-mux-spin");
+    }
+    expect(timers.frameRequests()).toBe(1);
+    timers.flushFrame();
+    for (const { loop, scan } of spinners) {
+      expect(loop.startTime).toBe(0);
+      expect(scan).toHaveBeenCalledTimes(1);
+    }
+    expect(documentScan).not.toHaveBeenCalled();
+
+    // At rest a loop starting asks for no frame and scans nothing.
+    timers.advance(20_000);
+    expect(resting()).toBe(true);
+    const requestsAtRest = timers.frameRequests();
+    animationStartOn(spinners[0]!.element, "goat-mux-spin");
+    expect(timers.frameRequests()).toBe(requestsAtRest);
+
+    // Waking re-aligns every loop the rest paused, with one document scan in the next frame.
+    controller.markActivity();
+    timers.flushFrame();
+    expect(documentScan).toHaveBeenCalledTimes(1);
+    expect(spinners[0]!.scan).toHaveBeenCalledTimes(1);
   });
 
   it("never wakes reduced motion or asks it for a frame, whatever starts", () => {

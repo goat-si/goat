@@ -10,6 +10,10 @@ import {
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focusin"] as const;
+/** The streamed word fade: one-shot and by far the most frequent animationstart, so it skips the style read. */
+const WORD_REVEAL_ANIMATION = "goat-word-reveal";
+/** Elements whose started loops one frame aligns one by one; past this a single document scan is cheaper. */
+const MAX_PHASE_SYNC_TARGETS = 32;
 
 export interface MotionController {
   readonly clock: MotionClock;
@@ -70,10 +74,10 @@ function frameScheduler(
   };
 }
 
-/** Puts every running infinite CSS animation on the clock's startTime 0, so ambient loops share one phase. */
-function syncAmbientAnimationPhase(doc: Document): void {
-  if (typeof doc.getAnimations !== "function" || typeof CSSAnimation === "undefined") return;
-  for (const animation of doc.getAnimations()) {
+/** Puts each running infinite CSS animation of `source` on the clock's startTime 0, so ambient loops share one phase. */
+function syncAmbientAnimationPhase(source: Pick<Document, "getAnimations"> | Element): void {
+  if (typeof source.getAnimations !== "function" || typeof CSSAnimation === "undefined") return;
+  for (const animation of source.getAnimations()) {
     if (
       animation instanceof CSSAnimation &&
       animation.effect?.getTiming().iterations === Infinity &&
@@ -85,13 +89,38 @@ function syncAmbientAnimationPhase(doc: Document): void {
   }
 }
 
+/** The event's element, checked by node type so an element of another window (an iframe document) counts too. */
+function eventElement(event: Event): Element | null {
+  const target = event.target as Node | null;
+  return target !== null && target.nodeType === 1 ? (target as Element) : null;
+}
+
+/**
+ * Whether the animation that just started loops forever (a spinner, a pulsing status dot). Reads the computed
+ * animation-name and animation-iteration-count lists of the element (or its pseudo-element), which the browser has
+ * just resolved to start the animation.
+ */
+function isInfiniteAnimation(event: AnimationEvent, win: Window | undefined): boolean {
+  const target = eventElement(event);
+  if (!win || typeof win.getComputedStyle !== "function" || target === null) return false;
+  const style = win.getComputedStyle(target, event.pseudoElement || null);
+  const names = style.animationName.split(",").map((name) => name.trim());
+  const counts = style.animationIterationCount.split(",").map((count) => count.trim());
+  const index = names.indexOf(event.animationName);
+  if (index < 0 || counts.length === 0) return false;
+  // CSS repeats a shorter iteration-count list to the length of animation-name.
+  return counts[index % counts.length] === "infinite";
+}
+
 /**
  * Binds the shared @goat2/motion clock to the document: the 20s rest (html[data-motion-rest="true"] pauses every
- * ambient animation) counts from the last motion delta (an animation starting, streamed markdown arriving through
- * markMotionDelta) or user input,
+ * ambient animation) counts from the last motion delta (a one-shot animation starting, streamed markdown arriving
+ * through markMotionDelta) or user input. An infinite loop starting (a running bot's spinner or status dot mounting)
+ * is no delta: it would keep the page awake for as long as the bot runs.
  * reduced motion (OS media query + html[data-reduced-motion="true"]) and page visibility pause it, and phase alignment
- * of infinite CSS animations runs as one task in the clock's shared frame. A resting, hidden or reduced-motion
- * document asks for no display frames.
+ * of infinite CSS animations runs as one task in the clock's shared frame: it reads only the elements whose loops
+ * started since the last frame, and the whole document once when motion resumes after a rest or a hidden page. A
+ * resting, hidden or reduced-motion document asks for no display frames.
  */
 export function createMotionController(options: MotionControllerOptions = {}): MotionController {
   const doc = options.doc ?? (typeof document === "undefined" ? undefined : document);
@@ -114,8 +143,39 @@ export function createMotionController(options: MotionControllerOptions = {}): M
     }
   };
 
+  // Loop elements to align in the next shared frame; a document scan replaces them when there are too many or motion
+  // has just resumed (loops paused by the rest or a hidden page resume off phase and fire no animationstart).
+  const phaseTargets = new Set<Element>();
+  let phaseScanDocument = false;
+  const syncPhase = () => {
+    const scanDocument = phaseScanDocument;
+    const targets = [...phaseTargets];
+    phaseTargets.clear();
+    phaseScanDocument = false;
+    if (!doc || clock.getSnapshot().paused) return;
+    if (scanDocument) {
+      syncAmbientAnimationPhase(doc);
+      return;
+    }
+    for (const target of targets) {
+      if (target.isConnected) syncAmbientAnimationPhase(target);
+    }
+  };
+
+  let wasPaused = clock.getSnapshot().paused;
+  const onClockState = () => {
+    applyRestAttribute();
+    const paused = clock.getSnapshot().paused;
+    if (wasPaused && !paused) {
+      phaseScanDocument = true;
+      phaseTargets.clear();
+      clock.schedule(syncPhase);
+    }
+    wasPaused = paused;
+  };
+
   applyRestAttribute();
-  const unsubClock = clock.subscribeState(applyRestAttribute);
+  const unsubClock = clock.subscribeState(onClockState);
 
   const mediaQuery =
     win && typeof win.matchMedia === "function" ? win.matchMedia(REDUCED_MOTION_QUERY) : null;
@@ -140,13 +200,24 @@ export function createMotionController(options: MotionControllerOptions = {}): M
     }
   }
 
-  const syncPhase = () => {
-    if (doc && !clock.getSnapshot().paused) syncAmbientAnimationPhase(doc);
-  };
   const onAnimationStart = (event: AnimationEvent) => {
-    clock.markDelta();
-    // Word fades are one-shot; only infinite ambient loops need a shared phase.
-    if (event.animationName !== "goat-word-reveal") clock.schedule(syncPhase);
+    if (event.animationName === WORD_REVEAL_ANIMATION || !isInfiniteAnimation(event, win)) {
+      // One-shot motion (a word fading in, a dialog opening) is a delta: ambient motion stays awake 20s past it.
+      clock.markDelta();
+      return;
+    }
+    // A loop keeps its own phase while at rest; the wake after the rest aligns it with a document scan.
+    if (clock.getSnapshot().paused) return;
+    if (!phaseScanDocument) {
+      const target = eventElement(event);
+      if (phaseTargets.size < MAX_PHASE_SYNC_TARGETS && target !== null && !event.pseudoElement) {
+        phaseTargets.add(target);
+      } else {
+        phaseScanDocument = true;
+        phaseTargets.clear();
+      }
+    }
+    clock.schedule(syncPhase);
   };
   doc?.addEventListener("animationstart", onAnimationStart, true);
 

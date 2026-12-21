@@ -36,6 +36,7 @@
   background-color: currentColor;
   transform-origin: center bottom;
   animation: read-aloud-wave-pulse 900ms ease-in-out infinite;
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 .read-aloud-wave-bar:nth-child(1) {

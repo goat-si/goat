@@ -3,6 +3,7 @@
 // picker of them (plus All tasks, the right panel's Tasks list). The bot's live status footer decides when it shows.
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";
 import type { BotActiveWorkItem } from "./botActiveWork.ts";
 import { SlackLogo } from "./BotChromeChips.tsx";
 
@@ -48,7 +49,7 @@ export function BotActiveWorkPill({ items, onOpenTask, onOpenWork }: {
         aria-expanded={many ? showPicker : undefined}
         onClick={() => (many ? setOpen((v) => !v) : onOpenTask(first.key))}
       >
-        <span className="bot-active-work-dot" data-bot-active-work-dot="" aria-hidden="true" />
+        <span ref={observeVisibleAnimation} className="bot-active-work-dot" data-bot-active-work-dot="" aria-hidden="true" />
         {first.slack ? <SlackLogo size={11} /> : null}
         <span className="bot-active-work-text">{label}</span>
       </button>

@@ -730,6 +730,7 @@
 /* INV-08: Running state uses a calm neutral 1Hz ring (zero chromatic green pulse). */
 .bot-active-work-dot {
   animation: bot-active-work-ring 1s steps(2, end) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
   background: transparent;
   border: 1.5px solid var(--fg-muted, var(--goat2-muted, #5D5D5D));
   border-radius: 9999px;

@@ -121,7 +121,15 @@ html[data-motion-rest="true"] [class*="animate-sidebar-spin"],
 html[data-motion-rest="true"] [class*="animate-typing-wave"],
 html[data-motion-rest="true"] [class*="animate-stash-pulse"],
 html[data-motion-rest="true"] [data-spin],
-html[data-motion-rest="true"] .fleet-graph * {
+html[data-motion-rest="true"] .fleet-graph *,
+html[data-motion-rest="true"] .bot-active-work-dot,
+html[data-motion-rest="true"] .goat-mux-spinner,
+html[data-motion-rest="true"] .goat-terminals-dot[data-status="working"],
+html[data-motion-rest="true"] .memory-dream-spinner,
+html[data-motion-rest="true"] .goat2-setup-spinner,
+html[data-motion-rest="true"] .welcome-provider-skeleton,
+html[data-motion-rest="true"] .welcome-provider-progress-indeterminate,
+html[data-motion-rest="true"] .read-aloud-wave-bar {
   animation-play-state: paused !important;
   will-change: auto !important;
 }

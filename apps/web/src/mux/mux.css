@@ -491,6 +491,7 @@
   border-top-color: var(--fg-secondary);
   border-radius: 999px;
   animation: goat-mux-spin 0.8s linear infinite;
+  animation-play-state: var(--visible-animation-state, paused);
 }
 @keyframes goat-mux-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .goat-mux-spinner { animation: none; } }
