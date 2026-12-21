@@ -215,13 +215,13 @@ public struct ForgeIssueDetailView: View {
                 }
             }
 
-            if viewModel.hasOlderComments, let page = viewModel.currentCommentPage, page > 1 {
+            if viewModel.hasOlderComments, let oldest = viewModel.oldestLoadedCommentPage, oldest > 1 {
                 GoatSecondaryButton(
                     ForgeIssuesL10n.olderComments(locale: effectiveLocale),
                     isFullWidth: true,
                     isDisabled: viewModel.isLoadingComments
                 ) {
-                    Task { await viewModel.loadComments(page: page - 1) }
+                    Task { await viewModel.loadComments(page: oldest - 1, direction: "older") }
                 }
             }
 
@@ -244,6 +244,18 @@ public struct ForgeIssueDetailView: View {
                                 isMutedProse: false,
                                 insideBorderedSurface: true
                             )
+                            if comment.truncated {
+                                HStack(spacing: 8) {
+                                    Text(ForgeIssuesL10n.truncatedBodyNotice(locale: effectiveLocale))
+                                        .font(GoatTokens.Typography.caption)
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                    if let url = comment.safeHttpsURL {
+                                        Button(ForgeIssuesL10n.openExternal(locale: effectiveLocale)) { openURL(url) }
+                                            .font(GoatTokens.Typography.caption)
+                                            .foregroundStyle(palette.focus.color)
+                                    }
+                                }
+                            }
                         }
                         .padding(GoatTokens.Layout.cardPadding)
                     }
@@ -251,13 +263,13 @@ public struct ForgeIssueDetailView: View {
                 .goatCardStyle(palette)
             }
 
-            if viewModel.hasNewerComments, let page = viewModel.currentCommentPage {
+            if viewModel.hasNewerComments, let newest = viewModel.newestLoadedCommentPage {
                 GoatSecondaryButton(
                     ForgeIssuesL10n.newerComments(locale: effectiveLocale),
                     isFullWidth: true,
                     isDisabled: viewModel.isLoadingComments
                 ) {
-                    Task { await viewModel.loadComments(page: page + 1) }
+                    Task { await viewModel.loadComments(page: newest + 1, direction: "newer") }
                 }
             }
         }
@@ -313,21 +325,52 @@ public struct ForgeIssueDetailView: View {
     }
 
     private var editIssueSheet: some View {
-        NavigationStack {
+        let isTruncated = viewModel.detail?.bodyTruncated == true
+        let originalTitle = viewModel.detail?.title ?? ""
+        let originalBody = viewModel.detail?.body ?? ""
+        let titleChanged = editTitle != originalTitle
+        let bodyChanged = !isTruncated && editBody != originalBody
+        let canSave = !viewModel.isSubmitting
+            && !editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (titleChanged || bodyChanged)
+
+        return NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
+                if let actionError = viewModel.actionErrorMessage {
+                    Text(actionError)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.danger.color)
+                }
+
                 TextField(ForgeIssuesL10n.createTitlePlaceholder(locale: effectiveLocale), text: $editTitle)
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foreground.color)
                     .padding(12)
                     .goatCardStyle(palette)
 
-                TextEditor(text: $editBody)
-                    .font(GoatTokens.Typography.body)
-                    .foregroundStyle(palette.foreground.color)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 180)
-                    .padding(10)
+                if isTruncated {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(ForgeIssuesL10n.truncatedBodyNotice(locale: effectiveLocale))
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                        if let url = viewModel.detail?.safeHttpsURL {
+                            Button(ForgeIssuesL10n.openExternal(locale: effectiveLocale)) { openURL(url) }
+                                .font(GoatTokens.Typography.caption)
+                                .foregroundStyle(palette.focus.color)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .goatCardStyle(palette)
+                } else {
+                    TextEditor(text: $editBody)
+                        .font(GoatTokens.Typography.body)
+                        .foregroundStyle(palette.foreground.color)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 180)
+                        .padding(10)
+                        .goatCardStyle(palette)
+                }
 
                 Spacer(minLength: 0)
             }
@@ -344,13 +387,15 @@ public struct ForgeIssueDetailView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(GoatL10n.string(.actionSave, locale: effectiveLocale)) {
                         Task {
-                            if await viewModel.update(title: editTitle, body: editBody) {
+                            let nextTitle: String? = titleChanged ? editTitle : nil
+                            let nextBody: String? = bodyChanged ? editBody : nil
+                            if await viewModel.update(title: nextTitle, body: nextBody) {
                                 showEditSheet = false
                                 onMutated?()
                             }
                         }
                     }
-                    .disabled(viewModel.isSubmitting || editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSave)
                 }
             }
         }

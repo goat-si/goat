@@ -205,22 +205,24 @@ public struct PullRequestDetailView: View {
                 }
             case .workflows:
                 tabScrollContainer {
-                    if let extClient = viewModel.coordinator.underlyingClient as? any PullRequestExtendedOperationsProviding {
+                    if viewModel.supportsExtendedTabs {
                         PullRequestWorkflowRunsTabView(
                             target: viewModel.target,
                             headSha: viewModel.detail?.entry.headSha ?? "",
                             canWrite: viewModel.canWrite,
-                            client: extClient
+                            refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target),
+                            client: viewModel.coordinator.client
                         )
                     }
                 }
             case .deployments:
                 tabScrollContainer {
-                    if let extClient = viewModel.coordinator.underlyingClient as? any PullRequestExtendedOperationsProviding {
+                    if viewModel.supportsExtendedTabs {
                         PullRequestDeploymentsTabView(
                             target: viewModel.target,
                             canWrite: viewModel.canWrite,
-                            client: extClient
+                            refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target),
+                            client: viewModel.coordinator.client
                         )
                     }
                 }

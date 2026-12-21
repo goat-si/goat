@@ -12,12 +12,12 @@ public struct NoteDetailView: View {
     private let onDeleted: (() -> Void)?
     @State private var showDeleteConfirm = false
     @State private var showDiscardConfirm = false
-    @State private var undoHistory = NoteUndoHistory(initialText: "")
+    @State private var undoHistory: NoteUndoHistory
     @State private var editorSelection: TextSelection?
     @State private var isPreviewingMarkdown = false
-    @State private var suppressUndoRecord = false
     @State private var showLinkSheet = false
     @State private var linkSheetInitialTitle = ""
+    @State private var pendingLinkRange: NSRange?
 
     public init(
         viewModel: NoteDetailViewModel,
@@ -29,6 +29,7 @@ public struct NoteDetailView: View {
         self.onOpenConflict = onOpenConflict
         self.onStartWork = onStartWork
         self.onDeleted = onDeleted
+        self._undoHistory = State(initialValue: NoteUndoHistory(initialText: viewModel.body))
     }
 
     private var effectiveLocale: Locale {
@@ -119,16 +120,17 @@ public struct NoteDetailView: View {
         } message: {
             Text(NotesL10n.unsavedNoteMessage(locale: effectiveLocale))
         }
-        .sheet(isPresented: $showLinkSheet) {
+        .sheet(isPresented: $showLinkSheet, onDismiss: { pendingLinkRange = nil }) {
             NoteLinkInsertSheet(initialTitle: linkSheetInitialTitle) { title, url in
-                applyFormatting(.link, linkTitle: title, linkURL: url)
+                let captured = pendingLinkRange.map {
+                    NoteMarkdownFormatter.safeUTF16Range($0, in: viewModel.body)
+                }
+                applyFormatting(.link, overrideSelection: captured, linkTitle: title, linkURL: url)
+                pendingLinkRange = nil
             }
         }
         .onChange(of: viewModel.body) { _, newValue in
-            if suppressUndoRecord {
-                suppressUndoRecord = false
-                return
-            }
+            guard newValue != undoHistory.currentText else { return }
             if viewModel.isEditing {
                 undoHistory.record(newValue)
             } else {
@@ -137,7 +139,9 @@ public struct NoteDetailView: View {
         }
         .onChange(of: viewModel.isEditing) { _, editing in
             if editing {
-                undoHistory.reset(to: viewModel.body)
+                if !viewModel.isDirty {
+                    undoHistory.reset(to: viewModel.body)
+                }
                 isPreviewingMarkdown = false
             } else {
                 isPreviewingMarkdown = false
@@ -157,7 +161,9 @@ public struct NoteDetailView: View {
         }
         .task {
             await viewModel.load()
-            undoHistory.reset(to: viewModel.body)
+            if !viewModel.isEditing || !viewModel.isDirty {
+                undoHistory.reset(to: viewModel.body)
+            }
         }
         .onAppear {
             if viewModel.hasLoaded && !viewModel.isEditing && !viewModel.isSaving && !viewModel.isDeleting {
@@ -275,11 +281,9 @@ public struct NoteDetailView: View {
                 isPreviewing: isPreviewingMarkdown,
                 onFormat: { action in
                     if action == .link {
-                        if let range = currentSelectionRange() {
-                            linkSheetInitialTitle = String(viewModel.body[range])
-                        } else {
-                            linkSheetInitialTitle = ""
-                        }
+                        let safe = NoteMarkdownFormatter.safeRange(currentSelectionRange(), in: viewModel.body)
+                        linkSheetInitialTitle = String(viewModel.body[safe])
+                        pendingLinkRange = NSRange(safe, in: viewModel.body)
                         showLinkSheet = true
                     } else {
                         applyFormatting(action)
@@ -345,32 +349,32 @@ public struct NoteDetailView: View {
 
     private func applyFormatting(
         _ action: NoteMarkdownFormatAction,
+        overrideSelection: Range<String.Index>? = nil,
         linkTitle: String? = nil,
         linkURL: String? = nil
     ) {
+        let selection = overrideSelection ?? currentSelectionRange()
         let result = NoteMarkdownFormatter.apply(
             action,
             to: viewModel.body,
-            selection: currentSelectionRange(),
+            selection: selection,
             linkTitle: linkTitle,
             linkURL: linkURL
         )
+        guard result.text != viewModel.body else { return }
         undoHistory.record(result.text)
-        suppressUndoRecord = true
         viewModel.body = result.text
         editorSelection = TextSelection(range: result.selectionRange)
     }
 
     private func performUndo() {
         guard let previous = undoHistory.undo() else { return }
-        suppressUndoRecord = true
         viewModel.body = previous
         editorSelection = TextSelection(insertionPoint: previous.endIndex)
     }
 
     private func performRedo() {
         guard let next = undoHistory.redo() else { return }
-        suppressUndoRecord = true
         viewModel.body = next
         editorSelection = TextSelection(insertionPoint: next.endIndex)
     }

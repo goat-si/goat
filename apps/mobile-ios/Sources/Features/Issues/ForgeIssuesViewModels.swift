@@ -32,6 +32,7 @@ public final class ForgeIssuesListViewModel {
     public private(set) var createErrorMessage: String?
 
     private var searchGeneration: UInt64 = 0
+    private var createGeneration: UInt64 = 0
 
     public init(
         client: any ForgeIssuesClientProtocol,
@@ -137,6 +138,8 @@ public final class ForgeIssuesListViewModel {
     }
 
     public func prepareCreate() async {
+        createGeneration &+= 1
+        let gen = createGeneration
         createErrorMessage = nil
         createCapabilities = nil
         createCandidates = nil
@@ -149,9 +152,10 @@ public final class ForgeIssuesListViewModel {
                 issue: placeholder,
                 threadID: nil
             )
+            guard gen == createGeneration, !Task.isCancelled else { return }
             createCapabilities = caps
             if caps.metadata {
-                createCandidates = try? await client.loadForgeIssueWriteCandidates(
+                let candidates = try? await client.loadForgeIssueWriteCandidates(
                     environmentID: project.environmentId,
                     cwd: project.workspaceRoot,
                     issue: placeholder,
@@ -159,8 +163,37 @@ public final class ForgeIssuesListViewModel {
                     query: nil,
                     threadID: nil
                 )
+                guard gen == createGeneration, !Task.isCancelled else { return }
+                createCandidates = candidates
             }
         } catch {
+            guard gen == createGeneration, !Task.isCancelled else { return }
+            createErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func searchCreateCandidates(query: String) async {
+        guard let project = selectedProject,
+              let repo = resolvedRepositoryForCreate,
+              let caps = createCapabilities,
+              caps.metadata else { return }
+        createGeneration &+= 1
+        let gen = createGeneration
+        let placeholder = ForgeIssueRef(host: repo.host, repository: repo.repository, number: 1)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let candidates = try await client.loadForgeIssueWriteCandidates(
+                environmentID: project.environmentId,
+                cwd: project.workspaceRoot,
+                issue: placeholder,
+                expectedAccountID: caps.accountId,
+                query: trimmed.isEmpty ? nil : trimmed,
+                threadID: nil
+            )
+            guard gen == createGeneration, !Task.isCancelled else { return }
+            createCandidates = candidates
+        } catch {
+            guard gen == createGeneration, !Task.isCancelled else { return }
             createErrorMessage = error.localizedDescription
         }
     }
@@ -231,6 +264,11 @@ public final class ForgeIssueDetailViewModel {
 
     public var draftComment: String = ""
 
+    private var commentPages: [(page: Int, items: [ForgeIssueComment])] = []
+    private var loadGeneration: UInt64 = 0
+    private var commentsGeneration: UInt64 = 0
+    private static let maxRetainedCommentPages = 3
+
     public init(
         environmentID: String,
         cwd: String,
@@ -245,15 +283,23 @@ public final class ForgeIssueDetailViewModel {
         self.client = client
     }
 
+    public var oldestLoadedCommentPage: Int? { commentPages.first?.page }
+    public var newestLoadedCommentPage: Int? { commentPages.last?.page }
+
     public var hasNewerComments: Bool {
-        guard let current = currentCommentPage, let latest = latestCommentPage else { return false }
-        return current < latest
+        guard let newest = newestLoadedCommentPage, let latest = latestCommentPage else { return false }
+        return newest < latest
     }
 
     public func loadAll() async {
+        loadGeneration &+= 1
+        commentsGeneration &+= 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if gen == loadGeneration { isLoading = false }
+        }
         do {
             async let detailTask = client.loadForgeIssueDetail(
                 environmentID: environmentID,
@@ -274,24 +320,35 @@ public final class ForgeIssueDetailViewModel {
                 issue: issueRef,
                 threadID: threadID
             )
-            detail = try await detailTask
-            if let page = await commentsTask {
-                comments = page.items
-                currentCommentPage = page.page ?? 1
-                latestCommentPage = page.page ?? 1
-                hasOlderComments = page.hasOlder || ((page.page ?? 1) > 1)
+            let loadedDetail = try await detailTask
+            let loadedComments = await commentsTask
+            let loadedCaps = await capsTask
+            guard gen == loadGeneration, !Task.isCancelled else { return }
+            detail = loadedDetail
+            if let page = loadedComments {
+                let actual = page.page ?? 1
+                commentPages = [(page: actual, items: page.items)]
+                rebuildFlattenedComments()
+                currentCommentPage = actual
+                latestCommentPage = actual
+                hasOlderComments = page.hasOlder || actual > 1
             }
-            capabilities = await capsTask
+            capabilities = loadedCaps
         } catch {
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
 
-    public func loadComments(page: Int) async {
+    public func loadComments(page: Int, direction: String = "older") async {
         guard page >= 1, !isLoadingComments else { return }
+        commentsGeneration &+= 1
+        let gen = commentsGeneration
         isLoadingComments = true
         actionErrorMessage = nil
-        defer { isLoadingComments = false }
+        defer {
+            if gen == commentsGeneration { isLoadingComments = false }
+        }
         do {
             let result = try await client.loadForgeIssueComments(
                 environmentID: environmentID,
@@ -300,13 +357,38 @@ public final class ForgeIssueDetailViewModel {
                 page: page,
                 threadID: threadID
             )
-            comments = result.items
+            guard gen == commentsGeneration, !Task.isCancelled else { return }
             let actual = result.page ?? page
+            var merged = commentPages.filter { $0.page != actual }
+            merged.append((page: actual, items: result.items))
+            merged.sort { $0.page < $1.page }
+            if merged.count > Self.maxRetainedCommentPages {
+                if direction == "older" {
+                    merged = Array(merged.prefix(Self.maxRetainedCommentPages))
+                } else {
+                    merged = Array(merged.suffix(Self.maxRetainedCommentPages))
+                }
+            }
+            commentPages = merged
+            rebuildFlattenedComments()
             currentCommentPage = actual
-            hasOlderComments = result.hasOlder || actual > 1
+            let oldest = commentPages.first?.page ?? actual
+            hasOlderComments = oldest > 1
         } catch {
+            guard gen == commentsGeneration, !Task.isCancelled else { return }
             actionErrorMessage = error.localizedDescription
         }
+    }
+
+    private func rebuildFlattenedComments() {
+        var seen = Set<UInt64>()
+        var flattened: [ForgeIssueComment] = []
+        for entry in commentPages {
+            for comment in entry.items where seen.insert(comment.id).inserted {
+                flattened.append(comment)
+            }
+        }
+        comments = flattened
     }
 
     @discardableResult
@@ -363,6 +445,9 @@ public final class ForgeIssueDetailViewModel {
     @discardableResult
     public func update(title: String?, body: String?) async -> Bool {
         guard let caps = capabilities, caps.update, !isSubmitting else { return false }
+        // Never overwrite a truncated issue body from a partial client prefix.
+        let safeBody: String? = (detail?.bodyTruncated == true) ? nil : body
+        guard title != nil || safeBody != nil else { return false }
         isSubmitting = true
         actionErrorMessage = nil
         defer { isSubmitting = false }
@@ -373,7 +458,7 @@ public final class ForgeIssueDetailViewModel {
                 issue: issueRef,
                 expectedAccountID: caps.accountId,
                 title: title,
-                body: body,
+                body: safeBody,
                 labels: nil,
                 assignees: nil,
                 threadID: threadID

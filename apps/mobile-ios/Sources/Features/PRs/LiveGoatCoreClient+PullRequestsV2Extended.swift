@@ -245,6 +245,19 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
 
     // MARK: - Live RPCs
 
+    private static func clampUTF16(_ value: String, maxUnits: Int) -> String {
+        guard value.utf16.count > maxUnits else { return value }
+        var end = value.startIndex
+        var count = 0
+        for ch in value {
+            let len = ch.utf16.count
+            if count + len > maxUnits { break }
+            count += len
+            end = value.index(after: end)
+        }
+        return String(value[..<end])
+    }
+
     public func loadPullRequestAssigneeCandidates(
         target: GoatPullRequestTarget,
         query: String?
@@ -252,7 +265,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         var input: [String: Any] = [:]
         if let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            input["query"] = trimmed
+            input["query"] = Self.clampUTF16(trimmed, maxUnits: 100)
         }
         let raw = try await performPullRequestRPC(
             panel: panel,
@@ -268,6 +281,10 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         assignees: [String],
         assigned: Bool
     ) async throws {
+        let cleaned = assignees.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "At least one assignee is required.")
+        }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         _ = try await performPullRequestRPC(
             panel: panel,
@@ -275,7 +292,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             payload: [
                 "cwd": cwd,
                 "pullRequest": pullRequestWireTarget(target),
-                "input": ["assignees": assignees, "assigned": assigned] as [String: Any],
+                "input": ["assignees": cleaned, "assigned": assigned] as [String: Any],
             ],
             threadID: rawThreadID
         )
@@ -327,7 +344,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         var input: [String: Any] = [:]
         if let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            input["query"] = trimmed
+            input["query"] = Self.clampUTF16(trimmed, maxUnits: 100)
         }
         let raw = try await performPullRequestRPC(
             panel: panel,
@@ -342,6 +359,9 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         target: GoatPullRequestTarget,
         milestoneNumber: Int?
     ) async throws {
+        if let milestoneNumber, milestoneNumber <= 0 {
+            throw GoatCoreError.rpcFailure(message: "Milestone number must be positive.")
+        }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         let milestoneValue: Any = milestoneNumber.map { $0 as Any } ?? NSNull()
         _ = try await performPullRequestRPC(
@@ -395,6 +415,10 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         headSha: String,
         runID: UInt64
     ) async throws {
+        let trimmedSha = headSha.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSha.isEmpty, runID > 0 else {
+            throw GoatCoreError.rpcFailure(message: "Valid headSha and runID are required to cancel a workflow run.")
+        }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         _ = try await performPullRequestRPC(
             panel: panel,
@@ -404,7 +428,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
                 "pullRequest": pullRequestWireTarget(target),
                 "input": [
                     "action": "cancel-workflow-run",
-                    "headSha": headSha,
+                    "headSha": trimmedSha,
                     "runId": runID,
                 ] as [String: Any],
             ],
@@ -416,6 +440,10 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         target: GoatPullRequestTarget,
         headSha: String
     ) async throws {
+        let trimmedSha = headSha.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSha.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Valid headSha is required to re-run failed checks.")
+        }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         _ = try await performPullRequestRPC(
             panel: panel,
@@ -425,7 +453,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
                 "pullRequest": pullRequestWireTarget(target),
                 "input": [
                     "action": "rerun-failed-checks",
-                    "headSha": headSha,
+                    "headSha": trimmedSha,
                 ] as [String: Any],
             ],
             threadID: rawThreadID
@@ -440,15 +468,20 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
         approve: Bool,
         message: String?
     ) async throws {
+        let trimmedSha = headSha.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validEnvIDs = Array(environmentIDs.filter { $0 > 0 }.prefix(30))
+        guard !trimmedSha.isEmpty, runID > 0, !validEnvIDs.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Valid headSha, runID, and environmentIDs are required to review a deployment.")
+        }
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
         var input: [String: Any] = [
             "action": approve ? "approve-deployment" : "reject-deployment",
-            "headSha": headSha,
+            "headSha": trimmedSha,
             "runId": runID,
-            "environmentIds": environmentIDs,
+            "environmentIds": validEnvIDs,
         ]
         if let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            input["message"] = String(trimmed.prefix(1024))
+            input["message"] = Self.clampUTF16(trimmed, maxUnits: 1024)
         }
         _ = try await performPullRequestRPC(
             panel: panel,

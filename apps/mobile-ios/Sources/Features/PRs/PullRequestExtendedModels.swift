@@ -480,4 +480,22 @@ public enum PullRequestExtendedL10n {
     public static func openEnvironment(locale: Locale = GoatL10n.activeLocale) -> String {
         pick("Open environment", ko: "환경 열기", locale: locale)
     }
+
+    public static func openRun(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Open run", ko: "실행 열기", locale: locale)
+    }
+
+    public static func deploymentStatus(_ state: String?, locale: Locale = GoatL10n.activeLocale) -> String {
+        switch state?.lowercased() {
+        case "success": return pick("Success", ko: "성공", locale: locale)
+        case "failure": return pick("Failure", ko: "실패", locale: locale)
+        case "error": return pick("Error", ko: "오류", locale: locale)
+        case "in_progress": return pick("In progress", ko: "진행 중", locale: locale)
+        case "pending": return pick("Pending", ko: "대기 중", locale: locale)
+        case "queued": return pick("Queued", ko: "대기열", locale: locale)
+        case "inactive": return pick("Inactive", ko: "비활성", locale: locale)
+        case nil: return pick("Waiting", ko: "대기 중", locale: locale)
+        case let other?: return other
+        }
+    }
 }

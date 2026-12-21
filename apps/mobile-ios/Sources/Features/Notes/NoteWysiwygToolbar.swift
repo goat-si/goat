@@ -65,13 +65,65 @@ public enum NoteMarkdownFormatter {
         }
     }
 
-    private static func clampedSelection(_ selection: Range<String.Index>?, in text: String) -> Range<String.Index> {
+    /// Safely clamps and aligns any `Range<String.Index>` to valid Character boundaries in `text`.
+    /// Never traps even if `selection` came from a different/shorter string or lands mid-scalar.
+    public static func safeRange(
+        _ selection: Range<String.Index>?,
+        in text: String
+    ) -> Range<String.Index> {
         guard let selection else {
             return text.endIndex..<text.endIndex
         }
-        let lower = max(text.startIndex, min(selection.lowerBound, text.endIndex))
-        let upper = max(lower, min(selection.upperBound, text.endIndex))
-        return lower..<upper
+        let lower = alignIndex(selection.lowerBound, in: text)
+        let upper = alignIndex(selection.upperBound, in: text)
+        return min(lower, upper)..<max(lower, upper)
+    }
+
+    /// Safely converts a UTF-16 `NSRange` into a Character-aligned `Range<String.Index>` in `text`.
+    public static func safeUTF16Range(
+        _ nsRange: NSRange,
+        in text: String
+    ) -> Range<String.Index> {
+        let total = text.utf16.count
+        let clampedLoc = max(0, min(nsRange.location, total))
+        let clampedEnd = max(clampedLoc, min(clampedLoc + max(0, nsRange.length), total))
+        let startUTF16 = text.utf16.index(text.utf16.startIndex, offsetBy: clampedLoc)
+        let endUTF16 = text.utf16.index(text.utf16.startIndex, offsetBy: clampedEnd)
+        let lower = alignIndex(startUTF16, in: text)
+        let upper = alignIndex(endUTF16, in: text)
+        return min(lower, upper)..<max(lower, upper)
+    }
+
+    private static func alignIndex(_ index: String.Index, in text: String) -> String.Index {
+        let clamped = max(text.startIndex, min(index, text.endIndex))
+        if clamped == text.endIndex || clamped == text.startIndex {
+            return clamped
+        }
+        if let exact = clamped.samePosition(in: text) {
+            return exact
+        }
+        let utf8Pos = clamped.utf8Offset(in: text)
+        return safeIndex(utf8Offset: utf8Pos, in: text)
+    }
+
+    private static func safeIndex(utf8Offset: Int, in text: String) -> String.Index {
+        let clamped = max(0, min(utf8Offset, text.utf8.count))
+        let utf8Idx = text.utf8.index(text.utf8.startIndex, offsetBy: clamped)
+        if let exact = utf8Idx.samePosition(in: text) {
+            return exact
+        }
+        var cursor = utf8Idx
+        while cursor > text.utf8.startIndex {
+            cursor = text.utf8.index(before: cursor)
+            if let valid = cursor.samePosition(in: text) {
+                return valid
+            }
+        }
+        return text.startIndex
+    }
+
+    private static func clampedSelection(_ selection: Range<String.Index>?, in text: String) -> Range<String.Index> {
+        safeRange(selection, in: text)
     }
 
     private static func toggleWrap(
@@ -87,27 +139,27 @@ public enum NoteMarkdownFormatter {
         if !selected.isEmpty,
            selected.hasPrefix(prefix),
            selected.hasSuffix(suffix),
-           selected.count >= prefix.count + suffix.count {
+           selected.utf8.count >= prefix.utf8.count + suffix.utf8.count {
             let inner = String(selected.dropFirst(prefix.count).dropLast(suffix.count))
             let updated = before + inner + after
-            let start = updated.index(updated.startIndex, offsetBy: before.count)
-            let end = updated.index(start, offsetBy: inner.count)
-            return NoteMarkdownEditResult(text: updated, selectionRange: start..<end)
+            let start = safeIndex(utf8Offset: before.utf8.count, in: updated)
+            let end = safeIndex(utf8Offset: before.utf8.count + inner.utf8.count, in: updated)
+            return NoteMarkdownEditResult(text: updated, selectionRange: min(start, end)..<max(start, end))
         }
 
         if before.hasSuffix(prefix), after.hasPrefix(suffix) {
             let trimmedBefore = String(before.dropLast(prefix.count))
             let trimmedAfter = String(after.dropFirst(suffix.count))
             let updated = trimmedBefore + selected + trimmedAfter
-            let start = updated.index(updated.startIndex, offsetBy: trimmedBefore.count)
-            let end = updated.index(start, offsetBy: selected.count)
-            return NoteMarkdownEditResult(text: updated, selectionRange: start..<end)
+            let start = safeIndex(utf8Offset: trimmedBefore.utf8.count, in: updated)
+            let end = safeIndex(utf8Offset: trimmedBefore.utf8.count + selected.utf8.count, in: updated)
+            return NoteMarkdownEditResult(text: updated, selectionRange: min(start, end)..<max(start, end))
         }
 
         let updated = before + prefix + selected + suffix + after
-        let start = updated.index(updated.startIndex, offsetBy: before.count + prefix.count)
-        let end = updated.index(start, offsetBy: selected.count)
-        return NoteMarkdownEditResult(text: updated, selectionRange: start..<end)
+        let start = safeIndex(utf8Offset: before.utf8.count + prefix.utf8.count, in: updated)
+        let end = safeIndex(utf8Offset: before.utf8.count + prefix.utf8.count + selected.utf8.count, in: updated)
+        return NoteMarkdownEditResult(text: updated, selectionRange: min(start, end)..<max(start, end))
     }
 
     private static func lineBounds(in text: String, for selection: Range<String.Index>) -> Range<String.Index> {
@@ -144,7 +196,7 @@ public enum NoteMarkdownFormatter {
         }
         let replacement = transformed.joined(separator: "\n")
         let updated = before + replacement + after
-        let cursor = updated.index(updated.startIndex, offsetBy: before.count + replacement.count)
+        let cursor = safeIndex(utf8Offset: before.utf8.count + replacement.utf8.count, in: updated)
         return NoteMarkdownEditResult(text: updated, selectionRange: cursor..<cursor)
     }
 
@@ -168,7 +220,7 @@ public enum NoteMarkdownFormatter {
         }
         let replacement = transformed.joined(separator: "\n")
         let updated = before + replacement + after
-        let cursor = updated.index(updated.startIndex, offsetBy: before.count + replacement.count)
+        let cursor = safeIndex(utf8Offset: before.utf8.count + replacement.utf8.count, in: updated)
         return NoteMarkdownEditResult(text: updated, selectionRange: cursor..<cursor)
     }
 
@@ -188,7 +240,7 @@ public enum NoteMarkdownFormatter {
         }
         let replacement = transformed.joined(separator: "\n")
         let updated = before + replacement + after
-        let cursor = updated.index(updated.startIndex, offsetBy: before.count + replacement.count)
+        let cursor = safeIndex(utf8Offset: before.utf8.count + replacement.utf8.count, in: updated)
         return NoteMarkdownEditResult(text: updated, selectionRange: cursor..<cursor)
     }
 
@@ -224,14 +276,20 @@ public enum NoteMarkdownFormatter {
         let updated = before + snippet + after
 
         if trimmedURL.isEmpty {
-            let urlOffset = before.count + 1 + label.count + 2
-            let start = updated.index(updated.startIndex, offsetBy: urlOffset)
-            let end = updated.index(start, offsetBy: href.count)
-            return NoteMarkdownEditResult(text: updated, selectionRange: start..<end)
+            let urlOffset = before.utf8.count + 1 + label.utf8.count + 2
+            let start = safeIndex(utf8Offset: urlOffset, in: updated)
+            let end = safeIndex(utf8Offset: urlOffset + href.utf8.count, in: updated)
+            return NoteMarkdownEditResult(text: updated, selectionRange: min(start, end)..<max(start, end))
         } else {
-            let cursor = updated.index(updated.startIndex, offsetBy: before.count + snippet.count)
+            let cursor = safeIndex(utf8Offset: before.utf8.count + snippet.utf8.count, in: updated)
             return NoteMarkdownEditResult(text: updated, selectionRange: cursor..<cursor)
         }
+    }
+}
+
+private extension String.Index {
+    func utf8Offset(in text: String) -> Int {
+        text.utf8.distance(from: text.utf8.startIndex, to: self)
     }
 }
 

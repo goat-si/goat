@@ -13,6 +13,7 @@ public struct PullRequestCandidateMetadataCard: View {
 
     @State private var extendedCaps = PullRequestExtendedCapabilities()
     @State private var activeSheet: PickerSheet?
+    @State private var metadataLoadGeneration: UInt64 = 0
 
     private enum PickerSheet: String, Identifiable {
         case assignees
@@ -30,8 +31,8 @@ public struct PullRequestCandidateMetadataCard: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var extendedClient: (any PullRequestExtendedOperationsProviding)? {
-        viewModel.coordinator.underlyingClient as? any PullRequestExtendedOperationsProviding
+    private var supportsExtendedOperations: Bool {
+        viewModel.coordinator.underlyingClient is any PullRequestExtendedOperationsProviding
     }
 
     private var isOpen: Bool {
@@ -39,7 +40,8 @@ public struct PullRequestCandidateMetadataCard: View {
     }
 
     public var body: some View {
-        if let client = extendedClient {
+        if supportsExtendedOperations {
+            let client: any PullRequestExtendedOperationsProviding = viewModel.coordinator.client
             VStack(alignment: .leading, spacing: 0) {
                 assigneesRow
                 hairline
@@ -49,9 +51,7 @@ public struct PullRequestCandidateMetadataCard: View {
             }
             .goatCardStyle(palette)
             .task(id: "\(viewModel.target.storageKey):\(viewModel.coordinator.refreshNonce(for: viewModel.target))") {
-                if let loaded = try? await client.loadPullRequestExtendedCapabilities(target: viewModel.target) {
-                    extendedCaps = loaded
-                }
+                await reloadMetadata(using: client, bumpRefresh: false)
             }
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
@@ -60,7 +60,7 @@ public struct PullRequestCandidateMetadataCard: View {
                         target: viewModel.target,
                         client: client,
                         canEdit: viewModel.canWrite && extendedCaps.canEditAssignees,
-                        onUpdated: { Task { await reloadMetadata(using: client) } }
+                        onUpdated: { Task { await reloadMetadata(using: client, bumpRefresh: true) } }
                     )
                 case .milestone:
                     PullRequestMilestonePickerSheet(
@@ -68,12 +68,13 @@ public struct PullRequestCandidateMetadataCard: View {
                         client: client,
                         currentMilestone: extendedCaps.currentMilestone,
                         canEdit: viewModel.canWrite && extendedCaps.canEditMilestone,
-                        onUpdated: { Task { await reloadMetadata(using: client) } }
+                        onUpdated: { Task { await reloadMetadata(using: client, bumpRefresh: true) } }
                     )
                 case .baseBranch:
                     PullRequestBaseBranchPickerSheet(
                         target: viewModel.target,
                         currentBaseBranch: detail.entry.baseBranch,
+                        headBranch: detail.entry.headBranch,
                         client: client,
                         canEdit: viewModel.canWrite && isOpen && extendedCaps.canEditBaseBranch,
                         onUpdated: {
@@ -170,9 +171,18 @@ public struct PullRequestCandidateMetadataCard: View {
         Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
     }
 
-    private func reloadMetadata(using client: any PullRequestExtendedOperationsProviding) async {
-        viewModel.coordinator.bumpRefresh(for: viewModel.target)
-        if let loaded = try? await client.loadPullRequestExtendedCapabilities(target: viewModel.target) {
+    private func reloadMetadata(
+        using client: any PullRequestExtendedOperationsProviding,
+        bumpRefresh: Bool
+    ) async {
+        metadataLoadGeneration &+= 1
+        let gen = metadataLoadGeneration
+        if bumpRefresh {
+            viewModel.coordinator.bumpRefresh(for: viewModel.target)
+        }
+        if let loaded = try? await client.loadPullRequestExtendedCapabilities(target: viewModel.target),
+           gen == metadataLoadGeneration,
+           !Task.isCancelled {
             extendedCaps = loaded
         }
     }
@@ -195,6 +205,8 @@ public struct PullRequestAssigneePickerSheet: View {
     @State private var isLoading = false
     @State private var busyID: String?
     @State private var errorMessage: String?
+    @State private var loadGeneration: UInt64 = 0
+    @State private var hasSearchedRemotely = false
 
     public init(
         target: GoatPullRequestTarget,
@@ -246,7 +258,12 @@ public struct PullRequestAssigneePickerSheet: View {
         .task { await load(search: nil) }
         .task(id: query) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard result?.truncated == true, !trimmed.isEmpty else { return }
+            if trimmed.isEmpty {
+                guard hasSearchedRemotely else { return }
+                await load(search: nil)
+                return
+            }
+            guard result?.truncated == true || hasSearchedRemotely else { return }
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled else { return }
             await load(search: trimmed)
@@ -331,12 +348,20 @@ public struct PullRequestAssigneePickerSheet: View {
     }
 
     private func load(search: String?) async {
+        loadGeneration &+= 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if gen == loadGeneration { isLoading = false }
+        }
         do {
-            result = try await client.loadPullRequestAssigneeCandidates(target: target, query: search)
+            let loaded = try await client.loadPullRequestAssigneeCandidates(target: target, query: search)
+            guard gen == loadGeneration, !Task.isCancelled else { return }
+            result = loaded
+            hasSearchedRemotely = (search != nil)
         } catch {
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -352,10 +377,8 @@ public struct PullRequestAssigneePickerSheet: View {
                 assignees: [candidate.id],
                 assigned: !candidate.isAssigned
             )
-            result = try await client.loadPullRequestAssigneeCandidates(
-                target: target,
-                query: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : query
-            )
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            await load(search: trimmed.isEmpty ? nil : trimmed)
             onUpdated()
         } catch {
             errorMessage = error.localizedDescription
@@ -381,6 +404,8 @@ public struct PullRequestMilestonePickerSheet: View {
     @State private var isLoading = false
     @State private var isSaving = false
     @State private var errorMessage: String?
+    @State private var loadGeneration: UInt64 = 0
+    @State private var hasSearchedRemotely = false
 
     public init(
         target: GoatPullRequestTarget,
@@ -439,7 +464,11 @@ public struct PullRequestMilestonePickerSheet: View {
         .task { await load(search: nil) }
         .task(id: query) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
+            if trimmed.isEmpty {
+                guard hasSearchedRemotely else { return }
+                await load(search: nil)
+                return
+            }
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled else { return }
             await load(search: trimmed)
@@ -532,12 +561,20 @@ public struct PullRequestMilestonePickerSheet: View {
     }
 
     private func load(search: String?) async {
+        loadGeneration &+= 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if gen == loadGeneration { isLoading = false }
+        }
         do {
-            result = try await client.loadPullRequestMilestoneCandidates(target: target, query: search)
+            let loaded = try await client.loadPullRequestMilestoneCandidates(target: target, query: search)
+            guard gen == loadGeneration, !Task.isCancelled else { return }
+            result = loaded
+            hasSearchedRemotely = (search != nil)
         } catch {
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -566,6 +603,7 @@ public struct PullRequestBaseBranchPickerSheet: View {
 
     public let target: GoatPullRequestTarget
     public let currentBaseBranch: String
+    public let headBranch: String
     public let client: any PullRequestExtendedOperationsProviding
     public let canEdit: Bool
     public let onUpdated: () -> Void
@@ -580,12 +618,14 @@ public struct PullRequestBaseBranchPickerSheet: View {
     public init(
         target: GoatPullRequestTarget,
         currentBaseBranch: String,
+        headBranch: String = "",
         client: any PullRequestExtendedOperationsProviding,
         canEdit: Bool = true,
         onUpdated: @escaping () -> Void = {}
     ) {
         self.target = target
         self.currentBaseBranch = currentBaseBranch
+        self.headBranch = headBranch
         self.client = client
         self.canEdit = canEdit
         self.onUpdated = onUpdated
@@ -596,7 +636,7 @@ public struct PullRequestBaseBranchPickerSheet: View {
     }
 
     private var filteredBranches: [String] {
-        let all = result?.branches ?? []
+        let all = (result?.branches ?? []).filter { headBranch.isEmpty || $0 != headBranch }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return all }
         return all.filter { $0.lowercased().contains(q) }
@@ -733,6 +773,7 @@ public struct PullRequestBaseBranchPickerSheet: View {
             onUpdated()
             dismiss()
         } catch {
+            pendingBranch = nil
             errorMessage = error.localizedDescription
         }
     }

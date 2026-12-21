@@ -170,6 +170,16 @@ public struct ForgeIssueComment: Identifiable, Sendable, Equatable, Hashable, Co
     public let author: ForgeIssueActor?
     public let truncated: Bool
 
+    public var safeHttpsURL: URL? {
+        guard let parsed = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parsed.scheme?.lowercased() == "https",
+              parsed.user == nil,
+              parsed.password == nil else {
+            return nil
+        }
+        return parsed
+    }
+
     public init(
         id: UInt64,
         url: String = "",
@@ -553,5 +563,9 @@ public enum ForgeIssuesL10n {
 
     public static func openExternal(locale: Locale = GoatL10n.activeLocale) -> String {
         pick("Open on forge", ko: "원본 열기", locale: locale)
+    }
+
+    public static func searchCandidatesPlaceholder(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Filter labels or assignees…", ko: "라벨·담당자 검색…", locale: locale)
     }
 }

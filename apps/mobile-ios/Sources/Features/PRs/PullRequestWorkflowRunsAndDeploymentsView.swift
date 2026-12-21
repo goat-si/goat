@@ -10,25 +10,31 @@ public struct PullRequestWorkflowRunsTabView: View {
     public let target: GoatPullRequestTarget
     public let headSha: String
     public let canWrite: Bool
+    public let refreshNonce: Int
     public let client: any PullRequestExtendedOperationsProviding
 
     @State private var result: PullRequestWorkflowRunsResult?
     @State private var jobsByRunID: [UInt64: [PullRequestWorkflowJobItem]] = [:]
+    @State private var loadingJobsRunIDs: Set<UInt64> = []
+    @State private var jobErrorsByRunID: [UInt64: String] = [:]
     @State private var expandedRunID: UInt64?
     @State private var extendedCaps = PullRequestExtendedCapabilities()
     @State private var isLoading = false
     @State private var isMutating = false
     @State private var errorMessage: String?
+    @State private var loadGeneration: UInt64 = 0
 
     public init(
         target: GoatPullRequestTarget,
         headSha: String,
         canWrite: Bool,
+        refreshNonce: Int = 0,
         client: any PullRequestExtendedOperationsProviding
     ) {
         self.target = target
         self.headSha = headSha
         self.canWrite = canWrite
+        self.refreshNonce = refreshNonce
         self.client = client
     }
 
@@ -93,7 +99,7 @@ public struct PullRequestWorkflowRunsTabView: View {
                 }
             }
         }
-        .task(id: target.storageKey) {
+        .task(id: "\(target.storageKey):\(refreshNonce)") {
             await load()
         }
     }
@@ -136,7 +142,15 @@ public struct PullRequestWorkflowRunsTabView: View {
             .buttonStyle(.plain)
 
             if isExpanded {
-                if let jobs = jobsByRunID[run.id], !jobs.isEmpty {
+                if loadingJobsRunIDs.contains(run.id) {
+                    ProgressView().controlSize(.small)
+                        .padding(.leading, 24)
+                } else if let jobErr = jobErrorsByRunID[run.id] {
+                    Text(jobErr)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.danger.color)
+                        .padding(.leading, 24)
+                } else if let jobs = jobsByRunID[run.id], !jobs.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(PullRequestExtendedL10n.jobsSection(locale: effectiveLocale))
                             .font(GoatTokens.Typography.caption)
@@ -173,7 +187,7 @@ public struct PullRequestWorkflowRunsTabView: View {
                     }
                     if let rawURL = run.url, let url = URL(string: rawURL), url.scheme?.lowercased() == "https" {
                         GoatSecondaryButton(
-                            PullRequestExtendedL10n.openEnvironment(locale: effectiveLocale),
+                            PullRequestExtendedL10n.openRun(locale: effectiveLocale),
                             systemImage: "arrow.up.right"
                         ) {
                             openURL(url)
@@ -200,26 +214,38 @@ public struct PullRequestWorkflowRunsTabView: View {
     }
 
     private func load() async {
+        loadGeneration &+= 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if gen == loadGeneration { isLoading = false }
+        }
         do {
             async let runsTask = client.loadPullRequestWorkflowRuns(target: target, runID: nil, includeWorkflows: true)
             async let capsTask: PullRequestExtendedCapabilities? = try? await client.loadPullRequestExtendedCapabilities(target: target)
             let loaded = try await runsTask
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             result = loaded
-            if let caps = await capsTask { extendedCaps = caps }
-            if !loaded.jobs.isEmpty, let first = loaded.runs.first {
-                jobsByRunID[first.id] = loaded.jobs
+            if let caps = await capsTask, gen == loadGeneration { extendedCaps = caps }
+            if !loaded.jobs.isEmpty, loaded.runs.count == 1, let onlyRun = loaded.runs.first {
+                jobsByRunID[onlyRun.id] = loaded.jobs
             }
         } catch {
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     private func loadJobs(for runID: UInt64) async {
-        if let loaded = try? await client.loadPullRequestWorkflowRuns(target: target, runID: runID, includeWorkflows: false) {
+        loadingJobsRunIDs.insert(runID)
+        jobErrorsByRunID.removeValue(forKey: runID)
+        defer { loadingJobsRunIDs.remove(runID) }
+        do {
+            let loaded = try await client.loadPullRequestWorkflowRuns(target: target, runID: runID, includeWorkflows: false)
             jobsByRunID[runID] = loaded.jobs
+        } catch {
+            jobErrorsByRunID[runID] = error.localizedDescription
         }
     }
 
@@ -259,6 +285,7 @@ public struct PullRequestDeploymentsTabView: View {
 
     public let target: GoatPullRequestTarget
     public let canWrite: Bool
+    public let refreshNonce: Int
     public let client: any PullRequestExtendedOperationsProviding
 
     @State private var result: PullRequestDeploymentsResult?
@@ -266,8 +293,10 @@ public struct PullRequestDeploymentsTabView: View {
     @State private var isLoading = false
     @State private var isMutating = false
     @State private var errorMessage: String?
+    @State private var reviewErrorMessage: String?
     @State private var pendingReviewSelection: PendingReviewSelection?
     @State private var reviewComment = ""
+    @State private var loadGeneration: UInt64 = 0
 
     private struct PendingReviewSelection: Identifiable {
         let runId: UInt64
@@ -279,10 +308,12 @@ public struct PullRequestDeploymentsTabView: View {
     public init(
         target: GoatPullRequestTarget,
         canWrite: Bool,
+        refreshNonce: Int = 0,
         client: any PullRequestExtendedOperationsProviding
     ) {
         self.target = target
         self.canWrite = canWrite
+        self.refreshNonce = refreshNonce
         self.client = client
     }
 
@@ -333,15 +364,21 @@ public struct PullRequestDeploymentsTabView: View {
                     }
 
                     if !result.pendingReviews.isEmpty {
+                        let flatReviews: [(id: String, runId: UInt64, env: PullRequestDeploymentEnvironmentItem, canApprove: Bool)] = result.pendingReviews.flatMap { pending in
+                            pending.environments.map { env in
+                                (id: "\(pending.runId):\(env.id)", runId: pending.runId, env: env, canApprove: pending.canApprove)
+                            }
+                        }
                         VStack(alignment: .leading, spacing: 8) {
                             Text(PullRequestExtendedL10n.pendingReviewsTitle(locale: effectiveLocale))
                                 .font(GoatTokens.Typography.sectionTitle)
                                 .foregroundStyle(palette.foreground.color)
                             VStack(spacing: 0) {
-                                ForEach(result.pendingReviews) { pending in
-                                    ForEach(pending.environments) { env in
-                                        pendingReviewRow(runId: pending.runId, environment: env, canApprove: pending.canApprove)
+                                ForEach(Array(flatReviews.enumerated()), id: \.element.id) { idx, row in
+                                    if idx > 0 {
+                                        Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
                                     }
+                                    pendingReviewRow(runId: row.runId, environment: row.env, canApprove: row.canApprove)
                                 }
                             }
                             .goatCardStyle(palette)
@@ -359,7 +396,7 @@ public struct PullRequestDeploymentsTabView: View {
         .sheet(item: $pendingReviewSelection) { selection in
             reviewConfirmationSheet(selection)
         }
-        .task(id: target.storageKey) {
+        .task(id: "\(target.storageKey):\(refreshNonce)") {
             await load()
         }
     }
@@ -374,7 +411,7 @@ public struct PullRequestDeploymentsTabView: View {
                 Text(deployment.environment)
                     .font(GoatTokens.Typography.rowTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text(deployment.state ?? "waiting")
+                Text(PullRequestExtendedL10n.deploymentStatus(deployment.state, locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -415,12 +452,14 @@ public struct PullRequestDeploymentsTabView: View {
                 if extendedCaps.canApproveDeployment {
                     GoatPrimaryButton(PullRequestExtendedL10n.approve(locale: effectiveLocale), isDisabled: isMutating) {
                         reviewComment = ""
+                        reviewErrorMessage = nil
                         pendingReviewSelection = PendingReviewSelection(runId: runId, environment: environment, approve: true)
                     }
                 }
                 if extendedCaps.canRejectDeployment {
                     GoatSecondaryButton(PullRequestExtendedL10n.reject(locale: effectiveLocale), isDestructive: true, isDisabled: isMutating) {
                         reviewComment = ""
+                        reviewErrorMessage = nil
                         pendingReviewSelection = PendingReviewSelection(runId: runId, environment: environment, approve: false)
                     }
                 }
@@ -435,6 +474,11 @@ public struct PullRequestDeploymentsTabView: View {
                 Text(selection.environment.name)
                     .font(GoatTokens.Typography.sectionTitle)
                     .foregroundStyle(palette.foreground.color)
+                if let reviewErrorMessage {
+                    Text(reviewErrorMessage)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.danger.color)
+                }
                 TextField(
                     PullRequestExtendedL10n.reviewCommentPlaceholder(locale: effectiveLocale),
                     text: $reviewComment,
@@ -495,15 +539,22 @@ public struct PullRequestDeploymentsTabView: View {
     }
 
     private func load() async {
+        loadGeneration &+= 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if gen == loadGeneration { isLoading = false }
+        }
         do {
             async let deploymentsTask = client.loadPullRequestDeployments(target: target)
             async let capsTask: PullRequestExtendedCapabilities? = try? await client.loadPullRequestExtendedCapabilities(target: target)
-            result = try await deploymentsTask
-            if let caps = await capsTask { extendedCaps = caps }
+            let loaded = try await deploymentsTask
+            guard gen == loadGeneration, !Task.isCancelled else { return }
+            result = loaded
+            if let caps = await capsTask, gen == loadGeneration { extendedCaps = caps }
         } catch {
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -511,7 +562,7 @@ public struct PullRequestDeploymentsTabView: View {
     private func submitReview(_ selection: PendingReviewSelection) async {
         guard let headSha = result?.headSha, !headSha.isEmpty, !isMutating else { return }
         isMutating = true
-        errorMessage = nil
+        reviewErrorMessage = nil
         defer { isMutating = false }
         do {
             try await client.reviewPullRequestDeployment(
@@ -525,7 +576,7 @@ public struct PullRequestDeploymentsTabView: View {
             pendingReviewSelection = nil
             await load()
         } catch {
-            errorMessage = error.localizedDescription
+            reviewErrorMessage = error.localizedDescription
         }
     }
 }

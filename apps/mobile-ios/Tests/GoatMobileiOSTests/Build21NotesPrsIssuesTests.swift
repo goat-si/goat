@@ -559,4 +559,128 @@ final class Build21NotesPrsIssuesTests: XCTestCase {
         XCTAssertEqual(ForgeIssuesL10n.stateLabel(.open, locale: ko), "열림")
         XCTAssertEqual(ForgeIssuesL10n.stateLabel(.closed, locale: ko), "닫힘")
     }
+
+    // MARK: - 5. C-Gate R1 P0/P1 Regression Guards
+
+    func testCGateR1TruncatedIssueUpdateNeverOverwritesBodyAndStateReasonValidated() async throws {
+        let harness = try await makeConnectedLiveHub()
+        let client = harness.client
+        let bridge = harness.bridge
+
+        bridge.rpcResponder = { method, paramsJSON in
+            let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
+            switch method {
+            case "issue_get":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "issue": [
+                        "host": "github.com",
+                        "repository": "goat-si/goat",
+                        "number": 900,
+                        "url": "https://github.com/goat-si/goat/issues/900",
+                        "title": "Long issue",
+                        "state": "open",
+                        "stateReason": NSNull(),
+                        "body": "Truncated prefix...",
+                        "bodyTruncated": true,
+                        "commentCount": 0,
+                        "author": NSNull(),
+                        "labels": [],
+                        "assignees": [],
+                    ],
+                ]), nil)
+            case "issue_comments":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "issueComments": ["items": [], "hasOlder": false, "page": 1],
+                ]), nil)
+            case "issue_write":
+                let kind = ((params["input"] as? [String: Any])?["kind"] as? String) ?? ""
+                if kind == "capabilities" {
+                    return (true, LiveGoatCoreClientProjections.encodeJSON([
+                        "issueWrite": [
+                            "kind": "capabilities",
+                            "accountId": "acct-1",
+                            "create": true, "comment": true, "update": true,
+                            "close": true, "reopen": true, "metadata": false,
+                        ],
+                    ]), nil)
+                }
+                return (true, LiveGoatCoreClientProjections.encodeJSON(["issueWrite": ["kind": "applied"]]), nil)
+            default:
+                return (true, "{}", nil)
+            }
+        }
+
+        let detailVM = ForgeIssueDetailViewModel(
+            environmentID: Self.hubEnvID,
+            cwd: "/Users/dev/goat",
+            issueRef: ForgeIssueRef(host: "github.com", repository: "goat-si/goat", number: 900),
+            client: client
+        )
+        await detailVM.loadAll()
+        XCTAssertTrue(detailVM.detail?.bodyTruncated == true)
+
+        // Updating title while passing a body must strip `body` so truncated content is NEVER destroyed.
+        let updated = await detailVM.update(title: "Renamed long issue", body: "Truncated prefix...")
+        XCTAssertTrue(updated)
+        let updateCall = try XCTUnwrap(bridge.recordedRPCs.last(where: { rpc in
+            guard rpc.method == "issue_write",
+                  let obj = LiveGoatCoreClientProjections.parseJSONObject(rpc.paramsJSON),
+                  let input = obj["input"] as? [String: Any] else { return false }
+            return (input["kind"] as? String) == "update"
+        }))
+        let updateParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(updateCall.paramsJSON))
+        let updateInput = try XCTUnwrap(updateParams["input"] as? [String: Any])
+        XCTAssertEqual(updateInput["title"] as? String, "Renamed long issue")
+        XCTAssertNil(updateInput["body"], "P0: truncated issue update must NEVER transmit body")
+
+        // Invalid state/reason pair must fail closed before sending RPC.
+        do {
+            try await client.setForgeIssueState(
+                environmentID: Self.hubEnvID,
+                cwd: "/Users/dev/goat",
+                issue: ForgeIssueRef(host: "github.com", repository: "goat-si/goat", number: 900),
+                expectedAccountID: "acct-1",
+                state: .open,
+                stateReason: .completed,
+                threadID: nil
+            )
+            XCTFail("Expected invalid state/reason pair to throw")
+        } catch {
+            // Expected
+        }
+
+        // Repository identity parsing covers SSH SCP, ssh://, and https:// forms.
+        let scp = LiveGoatCoreClient.parseRepositoryIdentity("git@github.com:goat-si/goat.git")
+        XCTAssertEqual(scp.host, "github.com")
+        XCTAssertEqual(scp.repository, "goat-si/goat")
+        let sshURL = LiveGoatCoreClient.parseRepositoryIdentity("ssh://git@gitlab.example.com/org/sub/repo.git")
+        XCTAssertEqual(sshURL.host, "gitlab.example.com")
+        XCTAssertEqual(sshURL.repository, "org/sub/repo")
+    }
+
+    func testCGateR1NoteMarkdownFormatterNeverCrashesOnStaleOrMisalignedIndices() {
+        let longKorean = "가나다라마바사아자차카타파하"
+        let shortKorean = "가나"
+        // Index from a longer string passed to a shorter string must clamp safely without trapping.
+        let staleRange = longKorean.index(longKorean.startIndex, offsetBy: 5)..<longKorean.endIndex
+        let safe = NoteMarkdownFormatter.safeRange(staleRange, in: shortKorean)
+        XCTAssertEqual(safe, shortKorean.endIndex..<shortKorean.endIndex)
+
+        // Mid-UTF-8 byte index inside 3-byte Hangul syllable must align safely.
+        let midByte = shortKorean.utf8.index(shortKorean.utf8.startIndex, offsetBy: 1)
+        let aligned = NoteMarkdownFormatter.safeRange(midByte..<shortKorean.endIndex, in: shortKorean)
+        let bolded = NoteMarkdownFormatter.apply(.bold, to: shortKorean, selection: aligned)
+        XCTAssertEqual(bolded.text, "**가나**")
+
+        // Out-of-bounds UTF-16 NSRange clamps cleanly.
+        let oobRange = NoteMarkdownFormatter.safeUTF16Range(NSRange(location: 99, length: 50), in: shortKorean)
+        let linked = NoteMarkdownFormatter.apply(.link, to: shortKorean, selection: oobRange, linkTitle: "홈", linkURL: "https://goat.si")
+        XCTAssertEqual(linked.text, "가나[홈](https://goat.si)")
+
+        // Combining mark / CRLF splice boundary must never trap.
+        let crlf = "line1\r\nline2"
+        let afterCR = crlf.utf8.index(crlf.utf8.startIndex, offsetBy: 6)
+        let res = NoteMarkdownFormatter.apply(.italic, to: crlf, selection: afterCR..<afterCR)
+        XCTAssertTrue(res.text.contains("**"))
+    }
 }

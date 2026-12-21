@@ -111,6 +111,14 @@ public struct ForgeIssuesListView: View {
             .task {
                 await viewModel.load(reset: true)
             }
+            .task(id: viewModel.searchQuery) {
+                let trimmed = viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(220))
+                }
+                guard !Task.isCancelled else { return }
+                await viewModel.load(reset: true)
+            }
             .onChange(of: viewModel.selectedProjectID) { _, _ in
                 Task { await viewModel.load(reset: true) }
             }
@@ -282,6 +290,7 @@ private struct ForgeIssueCreateSheet: View {
     @Bindable var viewModel: ForgeIssuesListViewModel
     @State private var title = ""
     @State private var bodyText = ""
+    @State private var candidateQuery = ""
     @State private var selectedLabels: Set<String> = []
     @State private var selectedAssignees: Set<String> = []
 
@@ -319,6 +328,21 @@ private struct ForgeIssueCreateSheet: View {
                         .padding(10)
                         .goatCardStyle(palette)
                         .accessibilityLabel(ForgeIssuesL10n.createBodyPlaceholder(locale: effectiveLocale))
+
+                    if viewModel.createCapabilities?.metadata == true {
+                        TextField(
+                            ForgeIssuesL10n.searchCandidatesPlaceholder(locale: effectiveLocale),
+                            text: $candidateQuery
+                        )
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foreground.color)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .goatCardStyle(palette)
+                        .onSubmit {
+                            Task { await viewModel.searchCreateCandidates(query: candidateQuery) }
+                        }
+                    }
 
                     if let candidates = viewModel.createCandidates {
                         if !candidates.labels.isEmpty {

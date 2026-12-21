@@ -185,14 +185,30 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         return options
     }
 
-    private static func parseRepositoryIdentity(_ identity: String?) -> (host: String, repository: String?) {
+    static func parseRepositoryIdentity(_ identity: String?) -> (host: String, repository: String?) {
         guard let raw = identity?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return ("github.com", nil)
         }
-        let cleaned = raw
-            .replacingOccurrences(of: "https://", with: "")
-            .replacingOccurrences(of: "http://", with: "")
-            .replacingOccurrences(of: ".git", with: "")
+        var cleaned = raw
+        if cleaned.hasSuffix(".git") {
+            cleaned = String(cleaned.dropLast(4))
+        }
+        // Handle SCP-style SSH remote: git@github.com:owner/repo
+        if !cleaned.contains("://"), let atIdx = cleaned.firstIndex(of: "@"),
+           let colonIdx = cleaned[atIdx...].firstIndex(of: ":") {
+            let host = String(cleaned[cleaned.index(after: atIdx)..<colonIdx])
+            let repo = String(cleaned[cleaned.index(after: colonIdx)...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !host.isEmpty, repo.contains("/") {
+                return (host, repo)
+            }
+        }
+        // Handle URL-style remote: https://..., http://..., ssh://git@...
+        if cleaned.contains("://"), let url = URL(string: cleaned), let host = url.host, !host.isEmpty {
+            let repo = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if repo.contains("/") {
+                return (host, repo)
+            }
+        }
         let parts = cleaned.split(separator: "/").map(String.init)
         if parts.count >= 3, parts[0].contains(".") {
             return (parts[0], parts.dropFirst().joined(separator: "/"))
@@ -201,6 +217,46 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
             return ("github.com", "\(parts[0])/\(parts[1])")
         }
         return ("github.com", nil)
+    }
+
+    private static func clampIssueUTF16(_ value: String, maxUnits: Int) -> String {
+        guard value.utf16.count > maxUnits else { return value }
+        var end = value.startIndex
+        var count = 0
+        for ch in value {
+            let len = ch.utf16.count
+            if count + len > maxUnits { break }
+            count += len
+            end = value.index(after: end)
+        }
+        return String(value[..<end])
+    }
+
+    private static func sanitizeIssueNames(_ names: [String]?, maxUTF16: Int) -> [String]? {
+        guard let names else { return nil }
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in names {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  trimmed.utf16.count <= maxUTF16,
+                  !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                continue
+            }
+            if seen.insert(trimmed.lowercased()).inserted {
+                result.append(trimmed)
+                if result.count >= 30 { break }
+            }
+        }
+        return result
+    }
+
+    private static func requireExpectedAccountID(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf16.count <= 512 else {
+            throw GoatCoreError.rpcFailure(message: "Valid expectedAccountId is required for issue write operations.")
+        }
+        return trimmed
     }
 
     private static func issueWireObject(_ issue: ForgeIssueRef) -> [String: Any] {
@@ -236,7 +292,7 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         let (panel, rawThreadID) = try issuePanelContext(environmentID: environmentID, threadID: threadID)
         var wireInput: [String: Any] = [
             "state": input.state.rawValue,
-            "query": String(input.query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256)),
+            "query": Self.clampIssueUTF16(input.query.trimmingCharacters(in: .whitespacesAndNewlines), maxUnits: 256),
             "labels": Array(input.labels.prefix(10)),
             "assignedToMe": input.assignedToMe,
             "page": max(1, min(34, input.page)),
@@ -323,10 +379,11 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         query: String? = nil,
         threadID: String? = nil
     ) async throws -> ForgeIssueWriteCandidates {
+        let accountID = try Self.requireExpectedAccountID(expectedAccountID)
         let (panel, rawThreadID) = try issuePanelContext(environmentID: environmentID, threadID: threadID)
         var input: [String: Any] = ["kind": "candidates"]
         if let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            input["query"] = String(trimmed.prefix(100))
+            input["query"] = Self.clampIssueUTF16(trimmed, maxUnits: 100)
         }
         let raw = try await performPullRequestRPC(
             panel: panel,
@@ -334,7 +391,7 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
             payload: [
                 "cwd": cwd,
                 "issue": Self.issueWireObject(issue),
-                "expectedAccountId": expectedAccountID,
+                "expectedAccountId": accountID,
                 "input": input,
             ],
             threadID: rawThreadID
@@ -358,6 +415,7 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         assignees: [String]? = nil,
         threadID: String? = nil
     ) async throws -> ForgeIssueCreatedReceipt {
+        let accountID = try Self.requireExpectedAccountID(expectedAccountID)
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Issue title must not be empty.")
@@ -365,11 +423,15 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         let (panel, rawThreadID) = try issuePanelContext(environmentID: environmentID, threadID: threadID)
         var input: [String: Any] = [
             "kind": "create",
-            "title": String(trimmedTitle.prefix(1024)),
-            "body": String(body.prefix(65_536)),
+            "title": Self.clampIssueUTF16(trimmedTitle, maxUnits: 1024),
+            "body": Self.clampIssueUTF16(body, maxUnits: 65_536),
         ]
-        if let labels, !labels.isEmpty { input["labels"] = Array(labels.prefix(30)) }
-        if let assignees, !assignees.isEmpty { input["assignees"] = Array(assignees.prefix(30)) }
+        if let cleanLabels = Self.sanitizeIssueNames(labels, maxUTF16: 256), !cleanLabels.isEmpty {
+            input["labels"] = cleanLabels
+        }
+        if let cleanAssignees = Self.sanitizeIssueNames(assignees, maxUTF16: 100), !cleanAssignees.isEmpty {
+            input["assignees"] = cleanAssignees
+        }
         // Rust `closed_issue_write` requires placeholder `issue.number = 1` for `kind: "create"`.
         let placeholderIssue = ForgeIssueRef(host: host, repository: repository, number: 1)
         let raw = try await performPullRequestRPC(
@@ -378,7 +440,7 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
             payload: [
                 "cwd": cwd,
                 "issue": Self.issueWireObject(placeholderIssue),
-                "expectedAccountId": expectedAccountID,
+                "expectedAccountId": accountID,
                 "input": input,
             ],
             threadID: rawThreadID
@@ -398,6 +460,7 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         body: String,
         threadID: String? = nil
     ) async throws {
+        let accountID = try Self.requireExpectedAccountID(expectedAccountID)
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Comment body must not be empty.")
@@ -409,8 +472,8 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
             payload: [
                 "cwd": cwd,
                 "issue": Self.issueWireObject(issue),
-                "expectedAccountId": expectedAccountID,
-                "input": ["kind": "comment", "body": String(body.prefix(65_536))],
+                "expectedAccountId": accountID,
+                "input": ["kind": "comment", "body": Self.clampIssueUTF16(body, maxUnits: 65_536)],
             ],
             threadID: rawThreadID
         )
@@ -431,11 +494,18 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         assignees: [String]? = nil,
         threadID: String? = nil
     ) async throws {
+        let accountID = try Self.requireExpectedAccountID(expectedAccountID)
         var input: [String: Any] = ["kind": "update"]
-        if let title { input["title"] = String(title.prefix(1024)) }
-        if let body { input["body"] = String(body.prefix(65_536)) }
-        if let labels { input["labels"] = Array(labels.prefix(30)) }
-        if let assignees { input["assignees"] = Array(assignees.prefix(30)) }
+        if let title {
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTitle.isEmpty else {
+                throw GoatCoreError.rpcFailure(message: "Issue title must not be empty.")
+            }
+            input["title"] = Self.clampIssueUTF16(trimmedTitle, maxUnits: 1024)
+        }
+        if let body { input["body"] = Self.clampIssueUTF16(body, maxUnits: 65_536) }
+        if let cleanLabels = Self.sanitizeIssueNames(labels, maxUTF16: 256) { input["labels"] = cleanLabels }
+        if let cleanAssignees = Self.sanitizeIssueNames(assignees, maxUTF16: 100) { input["assignees"] = cleanAssignees }
         guard input.count > 1 else {
             throw GoatCoreError.rpcFailure(message: "No issue fields specified to update.")
         }
@@ -446,7 +516,7 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
             payload: [
                 "cwd": cwd,
                 "issue": Self.issueWireObject(issue),
-                "expectedAccountId": expectedAccountID,
+                "expectedAccountId": accountID,
                 "input": input,
             ],
             threadID: rawThreadID
@@ -466,6 +536,15 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
         stateReason: ForgeIssueStateReason? = nil,
         threadID: String? = nil
     ) async throws {
+        let accountID = try Self.requireExpectedAccountID(expectedAccountID)
+        // Enforce `crates/goat2-contracts/src/forge_issue_write.rs:285-296` state/reason matrix.
+        if let reason = stateReason {
+            let validPair = (state == .open && reason == .reopened)
+                || (state == .closed && (reason == .completed || reason == .notPlanned))
+            guard validPair else {
+                throw GoatCoreError.rpcFailure(message: "Invalid issue state reason '\(reason.rawValue)' for state '\(state.rawValue)'.")
+            }
+        }
         var input: [String: Any] = [
             "kind": "state",
             "state": state.rawValue,
@@ -480,7 +559,7 @@ extension LiveGoatCoreClient: ForgeIssuesClientProtocol {
             payload: [
                 "cwd": cwd,
                 "issue": Self.issueWireObject(issue),
-                "expectedAccountId": expectedAccountID,
+                "expectedAccountId": accountID,
                 "input": input,
             ],
             threadID: rawThreadID
