@@ -316,9 +316,10 @@ final class WireThreadBackfillCoordinator: @unchecked Sendable {
         WireThreadBackfillState(environmentID: k.env, threadID: k.thread, cursorEpoch: s.epoch, cursorSeq: s.seq, replayGap: s.gap, inFlightReqID: s.inFlight, lastError: s.lastError, hasOlder: s.hasOlder)
     }
     private static func advanceGap(_ gap: WireReplayGap?, seqs: [UInt64], hasMore: Bool, nextBefore: UInt64?) -> WireReplayGap? {
-        guard let gap, hasMore, let before = nextBefore ?? seqs.min(), before > gap.fromSeq else { return nil }
-        let newTo = min(gap.toSeq, before - 1)
-        return newTo >= gap.fromSeq ? WireReplayGap(fromSeq: gap.fromSeq, toSeq: newTo, omittedCount: newTo - gap.fromSeq + 1, cursorEpoch: gap.cursorEpoch, cursorSeq: gap.cursorSeq) : nil
+        guard let gap, hasMore, let upper = nextBefore ?? seqs.min(), upper > 0 else { return nil }
+        let newTo = upper - 1
+        guard newTo >= gap.fromSeq, newTo < gap.toSeq else { return nil }
+        return WireReplayGap(fromSeq: gap.fromSeq, toSeq: newTo, omittedCount: newTo - gap.fromSeq + 1, cursorEpoch: gap.cursorEpoch, cursorSeq: newTo)
     }
     #endif
 
@@ -396,12 +397,15 @@ final class WireThreadBackfillCoordinator: @unchecked Sendable {
         return WireHistoryBackfillApplyResult(applied: r.applied, threadID: r.threadId, reqID: r.reqId, lineCount: r.lineCount, hasMore: r.hasMore, nextBeforeSeq: r.nextBeforeSeq, replayGap: r.replayGap.map(Self.mapGap), hasOlder: r.hasOlder)
         #else
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(backfillJSON),
+              (root["type"] as? String) == "history_backfill",
               let tid = (root["threadId"] as? String)?.wireTrimmedNonEmpty,
-              let reqID = (root["reqId"] as? String)?.wireTrimmedNonEmpty else {
+              let reqID = (root["reqId"] as? String)?.wireTrimmedNonEmpty,
+              let lines = root["lines"] as? [[String: Any]],
+              let hasMore = root["hasMore"] as? Bool else {
             throw GoatCoreError.rpcFailure(message: "Invalid history_backfill response JSON.")
         }
-        let lines = (root["lines"] as? [[String: Any]]) ?? [], seqs = lines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
-        let hasMore = (root["hasMore"] as? Bool) ?? false, nextBefore = LiveGoatCoreClientProjections.uint64Value(root["nextBeforeSeq"])
+        let seqs = lines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
+        let nextBefore = LiveGoatCoreClientProjections.uint64Value(root["nextBeforeSeq"])
         let respMachine = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.wireTrimmedNonEmpty
         let k = Key(env: environmentID, thread: tid)
         return lock.withLock {

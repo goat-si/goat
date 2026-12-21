@@ -26,9 +26,13 @@ public enum GoatDeepLink: Equatable, Sendable {
 
     public static func parse(_ url: URL) -> GoatDeepLink? {
         guard url.scheme != nil else { return nil }
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let host = components?.host ?? "", path = components?.path ?? ""
+        let hasEmptyPathSegment = path.contains("//")
         #if canImport(GoatClientCore)
         do {
-            if let mapped = mapRustDeepLinkTarget(try GoatClientCore.parseDeepLinkUrl(rawUrl: url.absoluteString).target, url: url) { return mapped }
+            let parsed = try GoatClientCore.parseDeepLinkUrl(rawUrl: url.absoluteString)
+            if !hasEmptyPathSegment, let mapped = mapRustDeepLinkTarget(parsed.target, url: url) { return mapped }
         } catch let error as GoatClientCore.FfiCorePlatformError {
             if case .LinkBlocked(let reason, _) = error {
                 switch reason {
@@ -38,8 +42,6 @@ public enum GoatDeepLink: Equatable, Sendable {
             }
         } catch {}
         #endif
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let host = components?.host ?? "", path = components?.path ?? ""
         let rawPath = host.isEmpty ? path : host + path
         let trimmedPath = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
         if trimmedPath == "new", !Set((components?.queryItems ?? []).map(\.name)).isDisjoint(with: PromptLinksResolver.promptLinkParamKeys) {
@@ -125,18 +127,26 @@ public enum GoatDeepLink: Equatable, Sendable {
         let threadID: String?; let requestID: String?; let badgeCount: Int?; let route: NormalizedPushRoute
     }
 
+    private static func isExplicitSilentDismiss(_ payload: [String: Any]) -> Bool {
+        let kind = ((payload["type"] as? String) ?? (payload["kind"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["dismiss", "notification_dismissed", "silent_dismiss"].contains(kind) { return true }
+        let reason = (payload["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return reason == "request_resolved" || reason == "thread_read"
+    }
+
     public static func fromNotificationUserInfo(_ userInfo: [AnyHashable: Any]) -> GoatDeepLink? {
         let payload = flattenedNotificationPayload(userInfo)
+        if isExplicitSilentDismiss(payload) { return nil }
         let rawKind = (firstNonEmptyString(in: payload, keys: ["kind", "type", "category"]) ?? "").lowercased()
         if rawKind == SettingsTestNotification.kind { return nil }
         if let rawURL = firstNonEmptyString(in: payload, keys: ["url", "deepLink", "deep_link", "link"]) {
-            guard !isSilentNotificationDismiss(userInfo),
-                  !isBlockedExternalApprovalDeepLink(rawURL),
+            guard !isBlockedExternalApprovalDeepLink(rawURL),
                   let url = URL(string: rawURL), let scheme = url.scheme?.lowercased(),
                   PairingLinkParser.acceptedPairLinkSchemes.contains(scheme) || acceptsScheme(scheme) else { return nil }
             return parse(url)
         }
-        guard let normalized = normalizePushPayload(userInfo, payload: payload, rawKind: rawKind, stripNonPRNumber: !prKinds.contains(rawKind)) else {
+        guard let normalized = normalizePushPayload(userInfo, payload: payload, rawKind: rawKind, forRouteResolution: true) else {
             return nil
         }
         return mapNormalizedPushRoute(normalized.route, rawKind: rawKind, payload: payload)
@@ -144,18 +154,20 @@ public enum GoatDeepLink: Equatable, Sendable {
 
     public static func isSilentNotificationDismiss(_ userInfo: [AnyHashable: Any]) -> Bool {
         let payload = flattenedNotificationPayload(userInfo)
-        guard let norm = normalizePushPayload(userInfo, payload: payload, rawKind: "", stripNonPRNumber: false) else { return false }
+        if isExplicitSilentDismiss(payload) { return true }
+        guard let norm = normalizePushPayload(userInfo, payload: payload, rawKind: "", forRouteResolution: false) else { return false }
         if case .silentDismiss = norm.route { return true }
         return false
     }
 
     public static func notificationDismissIdentifiers(from userInfo: [AnyHashable: Any]) -> (threadID: String?, requestID: String?, badgeCount: Int?) {
         let payload = flattenedNotificationPayload(userInfo)
-        if let norm = normalizePushPayload(userInfo, payload: payload, rawKind: "", stripNonPRNumber: false) {
-            return (norm.threadID, norm.requestID, norm.badgeCount)
+        let rawBadge = ((payload["badgeCount"] as? Int) ?? (payload["badge_count"] as? Int) ?? (payload["badge"] as? Int)
+            ?? ((userInfo["aps"] as? [AnyHashable: Any])?["badge"] as? Int)).map { max(0, $0) }
+        if let norm = normalizePushPayload(userInfo, payload: payload, rawKind: "", forRouteResolution: false) {
+            return (norm.threadID, norm.requestID, norm.badgeCount ?? rawBadge)
         }
-        let badge = (payload["badgeCount"] as? Int) ?? (payload["badge"] as? Int) ?? ((userInfo["aps"] as? [AnyHashable: Any])?["badge"] as? Int)
-        return (firstNonEmptyString(in: payload, keys: ["threadId", "thread_id"]), firstNonEmptyString(in: payload, keys: ["requestId", "request_id"]), badge.map { max(0, $0) })
+        return (firstNonEmptyString(in: payload, keys: ["threadId", "thread_id"]), firstNonEmptyString(in: payload, keys: ["requestId", "request_id"]), rawBadge)
     }
 
     private static func mapNormalizedPushRoute(_ route: NormalizedPushRoute, rawKind: String, payload: [String: Any]) -> GoatDeepLink? {
@@ -204,10 +216,10 @@ public enum GoatDeepLink: Equatable, Sendable {
     }
 
     private static func normalizePushPayload(
-        _ userInfo: [AnyHashable: Any], payload: [String: Any], rawKind: String, stripNonPRNumber: Bool
+        _ userInfo: [AnyHashable: Any], payload: [String: Any], rawKind: String, forRouteResolution: Bool
     ) -> NormalizedPushResult? {
         #if canImport(GoatClientCore)
-        guard let json = encodeSanitizedNotificationJSON(userInfo, rawKind: rawKind, stripNonPRNumber: stripNonPRNumber),
+        guard let json = encodeSanitizedNotificationJSON(userInfo, payload: payload, rawKind: rawKind, forRouteResolution: forRouteResolution),
               let n = try? GoatClientCore.normalizePushPayloadJson(platform: .apns, payloadJson: json) else { return nil }
         let route: NormalizedPushRoute = switch n.route {
         case .thread(let e, let m, let t, _): .thread(env: e ?? m, threadID: t)
@@ -225,12 +237,12 @@ public enum GoatDeepLink: Equatable, Sendable {
         return NormalizedPushResult(threadID: n.threadId, requestID: n.requestId, badgeCount: n.badgeCount.map(Int.init), route: route)
         #else
         let kind = rawKind.isEmpty ? (firstNonEmptyString(in: payload, keys: ["type", "kind", "category"]) ?? "").lowercased() : rawKind
-        let reason = (firstNonEmptyString(in: payload, keys: ["reason"]) ?? "").lowercased()
-        let badge = ((payload["badgeCount"] as? Int) ?? (payload["badge"] as? Int) ?? ((userInfo["aps"] as? [AnyHashable: Any])?["badge"] as? Int)).map { max(0, $0) }
+        let badge = ((payload["badgeCount"] as? Int) ?? (payload["badge_count"] as? Int) ?? (payload["badge"] as? Int) ?? ((userInfo["aps"] as? [AnyHashable: Any])?["badge"] as? Int)).map { max(0, $0) }
         let rawTID = firstNonEmptyString(in: payload, keys: ["threadId", "thread_id"]), rawReqID = firstNonEmptyString(in: payload, keys: ["requestId", "request_id"])
-        if ["dismiss", "notification_dismissed", "silent_dismiss"].contains(kind) || reason == "request_resolved" || reason == "thread_read" {
+        if isExplicitSilentDismiss(payload) {
             return NormalizedPushResult(threadID: rawTID, requestID: rawReqID, badgeCount: badge, route: .silentDismiss)
         }
+        _ = forRouteResolution
         let env = safeNotificationID(in: payload, keys: ["environmentId", "environment_id", "rosterEnvironmentId", "roster_environment_id", "machineId", "machine_id", "nodeId", "node_id"])
         let tid = safeNotificationID(in: payload, keys: ["threadId", "thread_id"]), bid = safeNotificationID(in: payload, keys: ["botId", "bot_id"])
         let artID = safeNotificationID(in: payload, keys: ["artifactId", "artifact_id"])
@@ -251,25 +263,51 @@ public enum GoatDeepLink: Equatable, Sendable {
     }
 
     #if canImport(GoatClientCore)
-    private static func encodeSanitizedNotificationJSON(_ userInfo: [AnyHashable: Any], rawKind: String, stripNonPRNumber: Bool) -> String? {
+    private static func encodeSanitizedNotificationJSON(
+        _ userInfo: [AnyHashable: Any], payload: [String: Any], rawKind: String, forRouteResolution: Bool
+    ) -> String? {
         func clean(_ v: Any) -> Any? {
             if let s = v as? String { return s }; if let n = v as? NSNumber { return n }; if let u = v as? URL { return u.absoluteString }
             if let d = v as? [AnyHashable: Any] { return Dictionary(uniqueKeysWithValues: d.compactMap { k, val in (k as? String).flatMap { ks in clean(val).map { (ks, $0) } } }) }
             return (v as? [Any])?.compactMap(clean)
         }
-        guard var root = clean(userInfo) as? [String: Any] else { return nil }
-        if prKinds.contains(rawKind) { root["kind"] = "pr" }
-        else if decisionKinds.contains(rawKind) { root["kind"] = "decision" }
-        else if handoffKinds.contains(rawKind) { root["kind"] = "handoff" }
-        else if artifactKinds.contains(rawKind) { root["kind"] = "artifact" }
-        if stripNonPRNumber {
-            root.removeValue(forKey: "number")
-            for k in ["data", "goat"] {
-                if var nested = root[k] as? [String: Any] {
-                    nested.removeValue(forKey: "number")
-                    root[k] = nested
-                }
+        func clampBadges(in dict: inout [String: Any]) {
+            for k in ["badgeCount", "badge_count", "badge"] {
+                if let n = dict[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.int64Value < 0 { dict[k] = 0 }
+                else if let s = (dict[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), let v = Int64(s), v < 0 { dict[k] = 0 }
             }
+        }
+        guard var root = clean(userInfo) as? [String: Any] else { return nil }
+        for k in ["data", "goat"] {
+            if let s = root[k] as? String, s.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"),
+               let parsed = LiveGoatCoreClientProjections.parseJSONObject(s) { root[k] = parsed }
+        }
+        clampBadges(in: &root)
+        for k in ["data", "goat", "aps"] { if var sub = root[k] as? [String: Any] { clampBadges(in: &sub); root[k] = sub } }
+
+        if forRouteResolution {
+            root.removeValue(forKey: "aps")
+            let hasExplicitPRNum = firstPositiveInt(in: payload, keys: ["prNumber", "pr_number", "pullRequestNumber", "pull_request_number"]) != nil
+            let isPR = prKinds.contains(rawKind) || (hasExplicitPRNum && !botKinds.contains(rawKind) && !artifactKinds.contains(rawKind) && !handoffKinds.contains(rawKind))
+            if isPR { root["kind"] = "pr" }
+            else if decisionKinds.contains(rawKind) { root["kind"] = "decision" }
+            else if handoffKinds.contains(rawKind) { root["kind"] = "handoff" }
+            else if artifactKinds.contains(rawKind) { root["kind"] = "artifact" }
+
+            if isPR, root["repository"] == nil, root["repo"] == nil,
+               let prRepo = firstNonEmptyString(in: payload, keys: ["prRepository", "pr_repository"]) {
+                root["repository"] = prRepo
+            }
+            let dropReqID = botKinds.contains(rawKind)
+                || (!decisionKinds.contains(rawKind) && rawKind != "needs_you"
+                    && firstNonEmptyString(in: payload, keys: ["decisionId", "decision_id"]) == nil
+                    && firstNonEmptyString(in: payload, keys: ["threadId", "thread_id"]) != nil)
+            func stripKeys(in dict: inout [String: Any]) {
+                if !isPR { for k in ["number", "repository", "repo", "prRepo", "pr_repo", "prRepository", "pr_repository"] { dict.removeValue(forKey: k) } }
+                if dropReqID { for k in ["requestId", "request_id"] { dict.removeValue(forKey: k) } }
+            }
+            stripKeys(in: &root)
+            for k in ["data", "goat"] { if var sub = root[k] as? [String: Any] { stripKeys(in: &sub); root[k] = sub } }
         }
         guard JSONSerialization.isValidJSONObject(root), let data = try? JSONSerialization.data(withJSONObject: root) else { return nil }
         return String(data: data, encoding: .utf8)

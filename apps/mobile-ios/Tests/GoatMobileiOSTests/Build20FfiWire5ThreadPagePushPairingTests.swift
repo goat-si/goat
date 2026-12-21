@@ -179,12 +179,13 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
         let caughtUp = #"{"type":"thread_caught_up","threadId":"thr-live-bf","cursor":{"epoch":"ep-live","seq":30},"replayGap":{"fromSeq":10,"toSeq":20,"omittedCount":11,"cursor":{"epoch":"ep-live","seq":20}}}"#
         _ = try client.recordThreadCaughtUpForBackfill(environmentID: Self.hubEnvID, caughtUpJSON: caughtUp)
 
+        // Real host echoes its transport wire reqId (not cmd.reqID) and returns lines that MUST be merged into historyPages.
         bridge.rpcResponder = { method, _ in
             if method == "history_backfill" {
-                return (true, #"{"type":"history_backfill","threadId":"thr-live-bf","lines":[{"seq":15},{"seq":20}],"hasMore":true,"nextBeforeSeq":15}"#, nil)
+                return (true, #"{"type":"history_backfill","reqId":"wire-host-req-77","threadId":"thr-live-bf","lines":[{"seq":15,"type":"item.completed","item":{"id":"bf-15","type":"assistant_message","text":"Backfilled 15"}},{"seq":20,"type":"item.completed","item":{"id":"bf-20","type":"assistant_message","text":"Backfilled 20"}}],"hasMore":true,"nextBeforeSeq":15}"#, nil)
             }
             if method == "read_page" {
-                return (true, #"{"type":"page","threadId":"thr-live-bf","lines":[{"seq":8,"type":"input.accepted","inputId":"in-8","text":"earlier"}],"hasMore":false}"#, nil)
+                return (true, #"{"type":"page","threadId":"thr-live-bf","lines":[{"seq":13,"type":"input.accepted","inputId":"in-13","text":"middle"}],"hasMore":true}"#, nil)
             }
             return (true, "{}", nil)
         }
@@ -192,27 +193,52 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
         XCTAssertTrue(applied.applied)
         XCTAssertEqual(applied.replayGap?.fromSeq, 10)
         XCTAssertEqual(applied.replayGap?.toSeq, 14)
+        XCTAssertEqual(applied.replayGap?.cursorSeq, 14)
+        let cachedAfterBackfill = client.historyPages.cachedParsedPage(scopedThreadID: "\(Self.hubEnvID)::thr-live-bf")
+        XCTAssertTrue(cachedAfterBackfill?.lines.contains(where: { LiveGoatCoreClientProjections.uint64Value($0["seq"]) == 15 }) == true)
 
-        // Failed RPC clears in-flight lock while preserving the [10..14] replayGap for retry or read_page fallback.
+        // Malformed non-object backfill reply must throw and run failHistoryBackfill without clearing replayGap.
         bridge.rpcResponder = { method, _ in
-            if method == "history_backfill" { return (false, nil, "host_busy") }
+            if method == "history_backfill" { return (true, "not-json-at-all", nil) }
+            return (true, "{}", nil)
+        }
+        do {
+            _ = try await client.loadBackfillHistory(threadID: "\(Self.hubEnvID)::thr-live-bf", machineID: Self.hubEnvID, limit: 50)
+            XCTFail("Expected malformed backfill response to fail closed")
+        } catch {
+            let afterMalformed = try XCTUnwrap(try client.replayGapState(environmentID: Self.hubEnvID, threadID: "thr-live-bf"))
+            XCTAssertNil(afterMalformed.inFlightReqID)
+            XCTAssertEqual(afterMalformed.replayGap?.toSeq, 14)
+        }
+
+        // Seed an earlier cached line (seq 5 <= gap.fromSeq 10) into historyPages; a read_page fetching only seq 13
+        // MUST NOT use cached seq 5 to prematurely clear the [10..14] replayGap (C-Gate R1 P1 #6).
+        _ = client.historyPages.prependOlderPageParsed(
+            scopedThreadID: "\(Self.hubEnvID)::thr-live-bf",
+            requestedBeforeSeq: 10,
+            olderPageJSON: #"{"type":"page","threadId":"thr-live-bf","lines":[{"seq":5,"type":"input.accepted","inputId":"in-5","text":"cached old"}],"hasMore":true}"#,
+            includedInherited: false
+        )
+        bridge.rpcResponder = { method, _ in
+            if method == "read_page" {
+                return (true, #"{"type":"page","threadId":"thr-live-bf","lines":[{"seq":13,"type":"input.accepted","inputId":"in-13","text":"middle"}],"hasMore":true}"#, nil)
+            }
+            return (true, "{}", nil)
+        }
+        _ = try await client.loadOlderThreadHistory(threadID: "\(Self.hubEnvID)::thr-live-bf", machineID: Self.hubEnvID, beforeSeq: 15, limit: 50)
+        let afterMidRead = try XCTUnwrap(try client.replayGapState(environmentID: Self.hubEnvID, threadID: "thr-live-bf"))
+        XCTAssertEqual(afterMidRead.replayGap?.fromSeq, 10)
+        XCTAssertEqual(afterMidRead.replayGap?.toSeq, 12)
+
+        // Legacy `loadOlderThreadHistory` fetching seq 8 (<= 10) with hasMore: false clears the remaining gap.
+        bridge.rpcResponder = { method, _ in
             if method == "read_page" {
                 return (true, #"{"type":"page","threadId":"thr-live-bf","lines":[{"seq":8,"type":"input.accepted","inputId":"in-8","text":"earlier"}],"hasMore":false}"#, nil)
             }
             return (true, "{}", nil)
         }
-        do {
-            _ = try await client.loadBackfillHistory(threadID: "\(Self.hubEnvID)::thr-live-bf", machineID: Self.hubEnvID, limit: 50)
-            XCTFail("Expected loadBackfillHistory to surface RPC failure")
-        } catch {
-            let afterFailure = try XCTUnwrap(try client.replayGapState(environmentID: Self.hubEnvID, threadID: "thr-live-bf"))
-            XCTAssertNil(afterFailure.inFlightReqID)
-            XCTAssertEqual(afterFailure.replayGap?.toSeq, 14)
-        }
-
-        // Legacy `loadOlderThreadHistory` reconciles and clears the remaining [10..14] gap when page reaches seq <= 10.
-        let older = try await client.loadOlderThreadHistory(threadID: "\(Self.hubEnvID)::thr-live-bf", machineID: Self.hubEnvID, beforeSeq: 15, limit: 50)
-        XCTAssertEqual(older.loadedLineCount, 1)
+        let older = try await client.loadOlderThreadHistory(threadID: "\(Self.hubEnvID)::thr-live-bf", machineID: Self.hubEnvID, beforeSeq: 13, limit: 50)
+        XCTAssertTrue(older.detail.messages.contains(where: { $0.body == "earlier" }))
         XCTAssertNil(try client.replayGapState(environmentID: Self.hubEnvID, threadID: "thr-live-bf")?.replayGap)
 
         // parseRemoteThreadPrefix parses canonical & percent-encoded remote thread IDs and rejects malformed ones.
@@ -288,6 +314,17 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
         XCTAssertEqual(store.takePending(), .detail(.goatBot(botId: "ops", rosterEnvironmentId: "mac-studio")))
         XCTAssertNil(store.takePending())
 
+        // Silent dismiss with explicit URL and invalid sibling field still fails closed (C-Gate R1 P1 #5).
+        let dismissWithUrl: [AnyHashable: Any] = ["type": "dismiss", "url": "goat2://threads/env-1/t1", "number": "N/A"]
+        XCTAssertTrue(GoatDeepLink.isSilentNotificationDismiss(dismissWithUrl))
+        XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(dismissWithUrl))
+
+        // Overwriting a stored Rust-target link with a non-Rust-target route (.decisions) returns the newer link (C-Gate R1 P2 #12).
+        store.store(.detail(.thread(.existing(GoatThreadRef(environmentId: "env-1", threadId: "env-1::t1")))))
+        store.store(.route(.decisions))
+        XCTAssertEqual(store.takePending(), .route(.decisions))
+        XCTAssertNil(store.takePending())
+
         // Silent dismiss identifiers clamp negative badges and read nested aps.badge.
         let ids = GoatDeepLink.notificationDismissIdentifiers(from: ["type": "dismiss", "thread_id": "t-9", "request_id": "r-2", "aps": ["badge": -3]])
         XCTAssertEqual(ids.threadID, "t-9")
@@ -322,12 +359,20 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
         XCTAssertEqual(parsedDirect, .pairingURI(targetURL: "http://100.64.1.9:8787/pair#token=tok_123", token: "tok_123"))
         XCTAssertEqual(try LiveGoatCoreClientPairing.parsePairingLink("ABCD-1234"), .manualCode(code: "ABCD-1234"))
 
-        // Direct-only pairing never injects default public relays.
+        // Direct-only pairing (including whitespace-only relays) never injects default public relays (C-Gate R1 P2 #11).
         let directOnly = LiveGoatCoreClientPairing.resolvedRelays(
-            relays: [], direct: ["10.0.0.5:4433"], compiledRelays: PairingLinkParser.defaultPenRelays
+            relays: ["  "], direct: ["10.0.0.5:4433"], compiledRelays: PairingLinkParser.defaultPenRelays
         )
         XCTAssertEqual(directOnly.relays, [])
         XCTAssertEqual(directOnly.fallbackRelays, [])
+        let whitespaceDirect = LiveGoatCoreClientPairing.resolvedRelays(
+            relays: [], direct: ["   "], compiledRelays: PairingLinkParser.defaultPenRelays
+        )
+        XCTAssertEqual(whitespaceDirect.relays, PairingLinkParser.defaultPenRelays)
+
+        // Custom acceptedSchemes rejects disallowed schemes and allowRawQrBase64 rejects truncated QR attempts.
+        XCTAssertThrowsError(try LiveGoatCoreClientPairing.parsePairingLink(qrLink, acceptedSchemes: ["goat2-dev"]))
+        XCTAssertThrowsError(try LiveGoatCoreClientPairing.parsePairingLink(String(repeating: "A", count: 112), allowRawQrBase64: true))
 
         // Device name strips control characters and clamps to 64 chars.
         XCTAssertEqual(LiveGoatCoreClientPairing.sanitizedDeviceName("Jun\u{0000}\nPhone"), "JunPhone")

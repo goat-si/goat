@@ -111,10 +111,12 @@ public final class PendingNotificationDeepLinkStore: @unchecked Sendable {
     public init() {}
 
     public var pendingCount: Int {
-        #if canImport(GoatClientCore)
-        if let count = try? router.pendingCount(), count > 0 { return Int(count) }
-        #endif
-        return lock.withLock { pendingLink == nil ? 0 : 1 }
+        lock.withLock {
+            #if canImport(GoatClientCore)
+            if let count = try? router.pendingCount(), count > 0 { return Int(count) }
+            #endif
+            return pendingLink == nil ? 0 : 1
+        }
     }
 
     /// Normalizes a raw APNs `userInfo` payload through Rust `R-19D` and buffers any resulting deep link.
@@ -126,28 +128,31 @@ public final class PendingNotificationDeepLinkStore: @unchecked Sendable {
     }
 
     public func store(_ link: GoatDeepLink) {
-        #if canImport(GoatClientCore)
-        try? router.markNotReady()
-        if let target = link.toRustDeepLinkTarget() {
-            let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
-            _ = try? router.submitPushTap(target: target, receivedAtMs: nowMs)
+        lock.withLock {
+            #if canImport(GoatClientCore)
+            try? router.clear()
+            try? router.markNotReady()
+            if let target = link.toRustDeepLinkTarget() {
+                let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
+                _ = try? router.submitPushTap(target: target, receivedAtMs: nowMs)
+            }
+            #endif
+            pendingLink = link
         }
-        #endif
-        lock.withLock { pendingLink = link }
         NotificationCenter.default.post(name: .goatNotificationDeepLinkDidReceive, object: nil, userInfo: ["link": link])
     }
 
     public func takePending() -> GoatDeepLink? {
-        #if canImport(GoatClientCore)
-        let drained = (try? router.markReady()) ?? []
-        try? router.clear()
-        try? router.markNotReady()
-        let fallback = lock.withLock { () -> GoatDeepLink? in defer { pendingLink = nil }; return pendingLink }
-        if let last = drained.last, let mapped = GoatDeepLink.mapRustDeepLinkTarget(last.target) { return mapped }
-        return fallback
-        #else
-        return lock.withLock { defer { pendingLink = nil }; return pendingLink }
-        #endif
+        lock.withLock {
+            defer { pendingLink = nil }
+            #if canImport(GoatClientCore)
+            let drained = (try? router.markReady()) ?? []
+            try? router.clear()
+            try? router.markNotReady()
+            if let last = drained.last, let mapped = GoatDeepLink.mapRustDeepLinkTarget(last.target) { return mapped }
+            #endif
+            return pendingLink
+        }
     }
 }
 

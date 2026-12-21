@@ -165,20 +165,48 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
                 environmentID: target.transportEnvironmentID,
                 method: "history_backfill",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(rpcParams)
-            ) else {
-                throw GoatCoreError.rpcFailure(message: "Empty history_backfill response.")
+            ), var responseObj = LiveGoatCoreClientProjections.parseJSONObject(responseJSON) else {
+                throw GoatCoreError.rpcFailure(message: "Malformed history_backfill response.")
             }
-            var responseObj = LiveGoatCoreClientProjections.parseJSONObject(responseJSON) ?? [:]
-            if responseObj["reqId"] == nil { responseObj["reqId"] = cmd.reqID }
+            if let respThread = (responseObj["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !respThread.isEmpty, respThread != cmd.threadID {
+                throw GoatCoreError.rpcFailure(message: "Mismatched threadId in history_backfill response.")
+            }
+            // `performCanonicalRPC` allocates its own transport wire `reqId` and correlates the reply,
+            // so stamp `cmd.reqID` onto the validated reply before applying to the backfill state machine.
+            responseObj["reqId"] = cmd.reqID
             if responseObj["threadId"] == nil { responseObj["threadId"] = cmd.threadID }
             if responseObj["type"] == nil { responseObj["type"] = "history_backfill" }
+            if responseObj["hasMore"] == nil { responseObj["hasMore"] = false }
             if let nodeID = cmd.machineNodeID, responseObj["machine"] == nil {
                 responseObj["machine"] = ["nodeId": nodeID, "name": cmd.machineName ?? nodeID]
             }
-            return try backfillCoordinator.applyHistoryBackfillJSON(
+            let normalizedJSON = LiveGoatCoreClientProjections.encodeJSON(responseObj)
+            let result = try backfillCoordinator.applyHistoryBackfillJSON(
                 environmentID: target.logicalEnvironmentID,
-                backfillJSON: LiveGoatCoreClientProjections.encodeJSON(responseObj)
+                backfillJSON: normalizedJSON
             )
+            guard result.applied else {
+                _ = try? backfillCoordinator.failHistoryBackfill(
+                    environmentID: target.logicalEnvironmentID,
+                    threadID: target.wireThreadID,
+                    reqID: cmd.reqID,
+                    errorMessage: "history_backfill response did not match active request"
+                )
+                return result
+            }
+            if let lines = responseObj["lines"] as? [[String: Any]], !lines.isEmpty {
+                let pageJSON = LiveGoatCoreClientProjections.encodeJSON([
+                    "type": "page", "threadId": cmd.threadID, "lines": lines, "hasMore": result.hasOlder,
+                ])
+                _ = historyPages.prependOlderPageParsed(
+                    scopedThreadID: target.cacheScopedID,
+                    requestedBeforeSeq: cmd.beforeSeq,
+                    olderPageJSON: pageJSON,
+                    includedInherited: false
+                )
+            }
+            return result
         } catch {
             _ = try? backfillCoordinator.failHistoryBackfill(
                 environmentID: target.logicalEnvironmentID,
@@ -297,11 +325,17 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             scopedThreadID: target.cacheScopedID, requestedBeforeSeq: beforeSeq,
             olderPageJSON: olderPageJSON, includedInherited: inherited.includeInherited
         )
-        let pageSeqs = merged.page.lines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
-        _ = try? backfillCoordinator.reconcilePageReadWithReplayGap(
-            environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID,
-            requestedBeforeSeq: beforeSeq, lineSeqs: pageSeqs, hasMore: merged.page.hasMore, isInternal: false
-        )
+        if (try? backfillCoordinator.replayGapState(environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID)?.replayGap) != nil,
+           let rawRoot = LiveGoatCoreClientProjections.parseJSONObject(olderPageJSON) {
+            let pageObj = (rawRoot["page"] as? [String: Any]) ?? rawRoot
+            let rawLines = (pageObj["lines"] as? [[String: Any]]) ?? (pageObj["items"] as? [[String: Any]]) ?? []
+            let fetchedSeqs = rawLines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
+            let fetchedHasMore = (pageObj["hasMore"] as? Bool) ?? (pageObj["has_more"] as? Bool) ?? (rawRoot["hasMore"] as? Bool) ?? (rawRoot["has_more"] as? Bool) ?? false
+            _ = try? backfillCoordinator.reconcilePageReadWithReplayGap(
+                environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID,
+                requestedBeforeSeq: beforeSeq, lineSeqs: fetchedSeqs, hasMore: fetchedHasMore, isInternal: false
+            )
+        }
         return try await buildHistoryPageResult(target: target, threadID: threadID, machineID: machineID, page: merged.page, loadedLineCount: merged.loadedLineCount)
     }
 

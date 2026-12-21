@@ -78,20 +78,33 @@ enum LiveGoatCoreClientPairing {
             throw GoatCoreError.invalidPairingInput(reason: "Unsupported pairing payload kind.")
         }
         #else
-        if allowRawQrBase64,
-           !rawInput.contains("://"),
-           let data = PairingLinkParser.decodeBase64URL(rawInput.trimmingCharacters(in: .whitespacesAndNewlines)),
-           data.count >= 88 {
+        guard rawInput.utf8.count <= 4_096 else {
+            throw GoatCoreError.invalidPairingInput(reason: "Pairing input exceeds maximum allowed length.")
+        }
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawInput.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F || $0 == "\\" }) else {
+            throw GoatCoreError.invalidPairingInput(reason: "Pairing input contains disallowed control or escape characters.")
+        }
+        if let acceptedSchemes, let schemeRange = trimmed.range(of: "://") {
+            let scheme = String(trimmed[..<schemeRange.lowerBound]).lowercased()
+            if scheme != "http" && scheme != "https" {
+                let allowed = Set(acceptedSchemes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+                guard allowed.contains(scheme) else {
+                    throw GoatCoreError.invalidPairingInput(reason: "Unsupported pairing URL scheme.")
+                }
+            }
+        }
+        if allowRawQrBase64, !trimmed.contains("://"), trimmed.count >= 110,
+           trimmed.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || $0 == 0x2D || $0 == 0x5F }) {
+            guard let data = PairingLinkParser.decodeBase64URL(trimmed) else {
+                throw GoatCoreError.invalidPairingInput(reason: "Pairing QR payload is not valid base64url.")
+            }
             return .penQR(try PairingLinkParser.decodePenQrBytes(
-                data,
-                compiledRelays: compiledRelays,
-                nowUnixSeconds: nowUnixSeconds ?? Int64(Date().timeIntervalSince1970)
+                data, compiledRelays: compiledRelays, nowUnixSeconds: nowUnixSeconds ?? Int64(Date().timeIntervalSince1970)
             ))
         }
         return try PairingLinkParser.parse(
-            rawInput,
-            compiledRelays: compiledRelays,
-            nowUnixSeconds: nowUnixSeconds ?? Int64(Date().timeIntervalSince1970)
+            rawInput, compiledRelays: compiledRelays, nowUnixSeconds: nowUnixSeconds ?? Int64(Date().timeIntervalSince1970)
         )
         #endif
     }
@@ -251,11 +264,14 @@ enum LiveGoatCoreClientPairing {
         direct: [String],
         compiledRelays: [String]
     ) -> (relays: [String], fallbackRelays: [String]) {
-        if relays.isEmpty && !direct.isEmpty { return ([], []) }
-        let fallback = compiledRelays.isEmpty ? PairingLinkParser.defaultPenRelays : compiledRelays
+        let cleanRelays = relays.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let cleanDirect = direct.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if cleanRelays.isEmpty && !cleanDirect.isEmpty { return ([], []) }
+        let cleanCompiled = compiledRelays.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let fallback = cleanCompiled.isEmpty ? PairingLinkParser.defaultPenRelays : cleanCompiled
         let resolved = MobileWireRoutingBridge.resolvePenRelays(
-            relays: relays,
-            directEndpoints: direct,
+            relays: cleanRelays,
+            directEndpoints: cleanDirect,
             defaultRelays: fallback
         )
         return (resolved, fallback)

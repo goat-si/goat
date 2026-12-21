@@ -6,7 +6,7 @@ import GoatClientCore
 /// Thread page (`HostFrame::Page` `lines: Vec<LogLine>`) projection for `LiveGoatCoreClient`.
 /// Delegates canonical line classification, ordering, suppression, run lifecycle, and request
 /// reconciliation to Rust `R-17C` `wire_project_thread_page_json` on iOS (`canImport(GoatClientCore)`),
-/// keeping the SwiftPM fallback exclusively behind `#if !canImport(GoatClientCore)`.
+/// with logged fallback on unexpected FFI errors so a thread is never silently blanked.
 extension LiveGoatCoreClientProjections {
     static func projectThreadPage(
         json: String?,
@@ -18,13 +18,18 @@ extension LiveGoatCoreClientProjections {
         let inheritedEntries = extractInheritedHistoryLines(from: pageObj, root: root)
         let unsortedEntries = (pageObj?["lines"] as? [[String: Any]]) ?? (pageObj?["items"] as? [[String: Any]]) ?? (pageObj?["messages"] as? [[String: Any]]) ?? []
         #if canImport(GoatClientCore)
-        if let json, root != nil,
-           let projected = projectThreadPageViaRust(
-               rawPageJSON: json, ownSortedEntries: sortedEntriesBySeqAscending(unsortedEntries),
-               inheritedEntries: inheritedEntries, activeMarkdownOverride: activeMarkdownOverride,
-               includeWorkItemsAsMessages: includeWorkItemsAsMessages
-           ) {
-            return projected
+        if let json, root != nil {
+            let ownSorted = sortedEntriesBySeqAscending(unsortedEntries)
+            if let projected = projectThreadPageViaRust(
+                rawPageJSON: json, ownSortedEntries: ownSorted, inheritedEntries: inheritedEntries,
+                activeMarkdownOverride: activeMarkdownOverride, includeWorkItemsAsMessages: includeWorkItemsAsMessages
+            ) {
+                return projected
+            }
+            return projectThreadPageLocal(
+                ownSortedEntries: ownSorted, inheritedEntries: inheritedEntries,
+                activeMarkdownOverride: activeMarkdownOverride, includeWorkItemsAsMessages: includeWorkItemsAsMessages
+            )
         }
         return ([], 0, false, false)
         #else
@@ -51,43 +56,99 @@ extension LiveGoatCoreClientProjections {
            ) {
             return projected
         }
-        return ([], ownSortedEntries.compactMap { uint64Value($0["seq"]) }.max() ?? 0, false, false)
-        #else
-        return projectThreadPageFallback(
+        #endif
+        return projectThreadPageLocal(
             ownSortedEntries: ownSortedEntries, inheritedEntries: inheritedEntries,
             activeMarkdownOverride: activeMarkdownOverride, includeWorkItemsAsMessages: includeWorkItemsAsMessages
         )
-        #endif
     }
 
     #if canImport(GoatClientCore)
+    private struct ScopedSeqKey: Hashable { let fromInherited: Bool; let seq: UInt64 }
+
     private static func projectThreadPageViaRust(
         rawPageJSON: String, ownSortedEntries: [[String: Any]], inheritedEntries: [[String: Any]],
         activeMarkdownOverride: String?, includeWorkItemsAsMessages: Bool
     ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool)? {
-        guard let projectedJSON = try? MobileWireFeedBridge.projectThreadPageJSON(
-            rawPageJSON: rawPageJSON, activeMarkdownOverride: activeMarkdownOverride, includeWorkItems: includeWorkItemsAsMessages
-        ), let root = parseJSONObject(projectedJSON), let rustItems = root["items"] as? [[String: Any]] else {
+        let projectedJSON: String?
+        do {
+            projectedJSON = try MobileWireFeedBridge.projectThreadPageJSON(
+                rawPageJSON: rawPageJSON, activeMarkdownOverride: activeMarkdownOverride, includeWorkItems: includeWorkItemsAsMessages
+            )
+        } catch {
+            GoatCoreLog.warning("wireProjectThreadPageJson failed; falling back to local projector: \(error)")
+            return nil
+        }
+        guard let projectedJSON, let root = parseJSONObject(projectedJSON), let rustItems = root["items"] as? [[String: Any]] else {
             return nil
         }
 
         let rawEntries = inheritedEntries + ownSortedEntries
+        let inheritedCount = inheritedEntries.count
         let inputAttributionByID = collectInputAttributions(from: rawEntries)
         let contextRecordsByInputID = collectContextRecordsByInputID(from: rawEntries)
-        let rawBySeq = Dictionary(rawEntries.compactMap { e -> (UInt64, [String: Any])? in uint64Value(e["seq"]).map { ($0, e) } }, uniquingKeysWith: { _, latest in latest })
+        let (scopedReq, runlessReq) = buildHostRequestItemMaps(rawEntries: rawEntries, inheritedCount: inheritedCount)
+
+        // Key raw entries by (fromInherited, seq), by entry/item IDs, and by resolved host requestId
+        // so inherited/own seq=1 collisions, unsequenced lines, and merged request cards never drop.
+        var rawByScopedSeq: [ScopedSeqKey: [String: Any]] = [:]
+        var rawByID: [String: [String: Any]] = [:]
+        var rawRequestsByID: [String: [(entry: [String: Any], typeTag: String)]] = [:]
+        for (idx, entry) in rawEntries.enumerated() {
+            let fromInherited = idx < inheritedCount
+            if let seq = uint64Value(entry["seq"]) { rawByScopedSeq[ScopedSeqKey(fromInherited: fromInherited, seq: seq)] = entry }
+            let tag = ((entry["type"] as? String) ?? "").lowercased()
+            let nested = entry["item"] as? [String: Any]
+            for key in [entry["id"], entry["inputId"], entry["messageId"], entry["requestId"], nested?["id"], nested?["messageId"], nested?["requestId"]] {
+                if let k = (key as? String)?.pageTrimmedNonEmpty { rawByID[k] = entry }
+            }
+            if tag == "request.opened" || tag == "request_opened", let rid = (entry["requestId"] as? String)?.pageTrimmedNonEmpty ?? (entry["id"] as? String)?.pageTrimmedNonEmpty {
+                rawRequestsByID[rid, default: []].append((entry, "request.opened"))
+            } else if tag == "item.completed", let nested {
+                let body = ((nested["type"] as? String) ?? "").lowercased()
+                if body == "approval_request" || body == "user_input_request" {
+                    let itemID = (nested["id"] as? String) ?? uint64Value(entry["seq"]).map { "seq-\($0)" } ?? "item-\(idx)"
+                    let runID = (entry["runId"] as? String)?.pageTrimmedNonEmpty ?? (nested["runId"] as? String)?.pageTrimmedNonEmpty
+                    let reqID = scopedReq["\(runID ?? "")\u{0000}\(itemID)"] ?? (runID == nil ? runlessReq[itemID] : nil) ?? (nested["requestId"] as? String) ?? itemID
+                    var enriched = nested
+                    enriched["requestId"] = reqID
+                    rawRequestsByID[reqID, default: []].append((enriched, body))
+                }
+            }
+        }
 
         var messages: [ThreadMessageItem] = []
         messages.reserveCapacity(rustItems.count)
+        var deferredStreamingTail: ThreadMessageItem?
+
         for item in rustItems {
             let id = (item["id"] as? String) ?? "", kind = (item["eventKind"] as? String) ?? ""
             let roleStr = ((item["role"] as? String) ?? "").lowercased(), text = (item["text"] as? String) ?? ""
+            let fromInherited = (item["fromInheritedHistory"] as? Bool) ?? false
             let tsDate = uint64Value(item["timestampMs"]).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
-            let rawEntry = uint64Value(item["seq"]).flatMap { rawBySeq[$0] }
+            let rawEntry = uint64Value(item["seq"]).flatMap { rawByScopedSeq[ScopedSeqKey(fromInherited: fromInherited, seq: $0)] } ?? rawByID[id]
+            let itemSource = (rawEntry?["item"] as? [String: Any]) ?? rawEntry
+
+            if kind == "streaming_tail" {
+                deferredStreamingTail = ThreadMessageItem(id: id.isEmpty ? "streaming-tail" : id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "", isStreaming: true, localTime: .now)
+                continue
+            }
             if kind == "request_opened" || kind == "item_completed:approval_request" || kind == "item_completed:user_input_request" {
                 if (item["isNoticeOnly"] as? Bool) == true { continue }
-                let src = rawEntry ?? item, tag = kind == "request_opened" ? "request.opened" : kind
-                if let a = parseInlineApproval(src, typeTag: tag) { attachInlineApproval(a, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
-                else if let q = parseAskRequest(src, typeTag: tag) { attachAskRequest(q, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
+                let hostReqID = (item["hostRequestId"] as? String)?.pageTrimmedNonEmpty
+                let candidates = hostReqID.flatMap { rawRequestsByID[$0] } ?? []
+                if !candidates.isEmpty {
+                    for cand in candidates {
+                        if let a = parseInlineApproval(cand.entry, typeTag: cand.typeTag) { attachInlineApproval(a, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
+                        if let q = parseAskRequest(cand.entry, typeTag: cand.typeTag) { attachAskRequest(q, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
+                    }
+                } else if let hostReqID {
+                    var synthetic = itemSource ?? item
+                    if synthetic["requestId"] == nil { synthetic["requestId"] = hostReqID }
+                    let tag = kind == "request_opened" ? "request.opened" : kind
+                    if let a = parseInlineApproval(synthetic, typeTag: tag) { attachInlineApproval(a, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
+                    if let q = parseAskRequest(synthetic, typeTag: tag) { attachAskRequest(q, createdAt: tsDate, updatedAt: tsDate, into: &messages) }
+                }
                 if let res = item["resolution"] as? [String: Any], (item["resolved"] as? Bool) == true { applyRequestResolution(res, into: &messages) }
                 continue
             }
@@ -97,7 +158,7 @@ extension LiveGoatCoreClientProjections {
             }
             if kind == "item_completed:command_execution" {
                 guard includeWorkItemsAsMessages else { continue }
-                let nested = rawEntry?["item"] as? [String: Any], cmd = (nested?["input"] as? String) ?? text, out = (nested?["output"] as? String) ?? ""
+                let cmd = (itemSource?["input"] as? String) ?? text, out = (itemSource?["output"] as? String) ?? ""
                 messages.append(ThreadMessageItem(id: id, role: .tool, authorLabel: "Command", body: out.isEmpty ? cmd : "\(cmd)\n\(out)", timestampLabel: "", isStreaming: false, createdAt: tsDate, updatedAt: tsDate))
                 continue
             }
@@ -106,27 +167,31 @@ extension LiveGoatCoreClientProjections {
             var role: ThreadMessageRole = roleStr == "human" ? .user : (roleStr == "assistant" ? .assistant : (roleStr == "tool" ? .tool : .system))
             var attr: ThreadInputAttribution? = role == .user ? .human : (roleStr == "agent" ? .agent : nil)
             var taskID: String?
-            if ["input_accepted", "item_completed:user_message", "legacy:user", "legacy:user_message"].contains(kind) {
-                let res = resolveInputAttribution(entry: (rawEntry?["item"] as? [String: Any]) ?? rawEntry ?? item, inherited: inputAttributionByID[id])
+            if ["input_accepted", "item_completed:user_message", "legacy:user", "legacy:user_message", "legacy:human"].contains(kind), let src = itemSource {
+                let res = resolveInputAttribution(entry: src, inherited: inputAttributionByID[id])
                 role = res.role; attr = res.attribution; taskID = res.scheduledTaskId
             }
             let defaultAuthor: String = attr == .automation ? "Automation"
                 : (role == .user ? "You" : (role == .assistant ? "GOAT" : (role == .tool ? "Tool" : "System")))
             let author = (rawEntry?["author"] as? String) ?? defaultAuthor
-            let mentions = (item["contextRecordMentionIds"] as? [String]) ?? []
-            let inlineIDs = mentions.isEmpty ? inlineAttachmentIDs(text: text, context: rawEntry?["context"], contextRecords: rawEntry?["contextRecords"] ?? contextRecordsByInputID[id]) : mentions
+            let inlineIDs = inlineAttachmentIDs(
+                text: text,
+                context: itemSource?["context"] ?? rawEntry?["context"],
+                contextRecords: itemSource?["contextRecords"] ?? rawEntry?["contextRecords"] ?? contextRecordsByInputID[id]
+            )
+            let resolvedID = (kind == "user_notified" && (rawEntry?["id"] as? String)?.pageTrimmedNonEmpty == nil)
+                ? (uint64Value(item["seq"]).map { "user-notified-\($0)" } ?? id)
+                : id
             messages.append(ThreadMessageItem(
-                id: id, role: role, authorLabel: author, body: text, timestampLabel: "",
+                id: resolvedID, role: role, authorLabel: author, body: text, timestampLabel: "",
                 isStreaming: (item["streaming"] as? Bool) ?? false, createdAt: tsDate, updatedAt: tsDate,
                 attachments: decodeMessageAttachments(item["attachments"]), inlineAttachmentIDs: inlineIDs,
                 inputAttribution: attr, scheduledTaskId: taskID
             ))
         }
 
-        // Hydrate iOS-specific parity cards (checkpoint openRequests, secret/handoff cards, usage_limit).
-        let inheritedCount = inheritedEntries.count
+        // Hydrate iOS-specific parity cards BEFORE appending `streaming-tail` so cards attach to real messages.
         let lastOwnCP = ownSortedEntries.lastIndex(where: { (($0["type"] as? String) ?? "").lowercased() == "checkpoint" }).map { inheritedCount + $0 }
-        let (scopedReq, runlessReq) = buildHostRequestItemMaps(rawEntries: rawEntries, inheritedCount: inheritedCount)
         for (idx, entry) in rawEntries.enumerated() {
             let tag = ((entry["type"] as? String) ?? "").lowercased(), (cDate, uDate) = parseDates(entry)
             if tag == "checkpoint", idx >= inheritedCount, idx == lastOwnCP { hydrateCheckpointOpenRequests(entry, into: &messages) }
@@ -146,6 +211,7 @@ extension LiveGoatCoreClientProjections {
             }
         }
         if let usageLimit = projectUsageLimitRecovery(from: ownSortedEntries) { attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages) }
+        if let tail = deferredStreamingTail { messages.append(tail) }
 
         let cursors = root["cursors"] as? [String: Any], meta = root["metadata"] as? [String: Any]
         return (
@@ -155,8 +221,11 @@ extension LiveGoatCoreClientProjections {
             (meta?["sawRunLifecycle"] as? Bool) ?? false
         )
     }
-    #else
-    private static func projectThreadPageFallback(
+    #endif
+
+    // MARK: - Local / SwiftPM Fallback Projector
+
+    private static func projectThreadPageLocal(
         ownSortedEntries: [[String: Any]], inheritedEntries: [[String: Any]],
         activeMarkdownOverride: String?, includeWorkItemsAsMessages: Bool
     ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool) {
@@ -195,7 +264,7 @@ extension LiveGoatCoreClientProjections {
             if tag == "item.completed", let nested = entry["item"] as? [String: Any] {
                 let rid = (entry["runId"] as? String)?.pageTrimmedNonEmpty ?? (nested["runId"] as? String)?.pageTrimmedNonEmpty ?? activeRunID
                 let nd = parseDates(nested)
-                appendCompletedItemFallback(
+                appendCompletedItemLocal(
                     nested, seq: uint64Value(entry["seq"]), index: index, runID: rid, finishedRuns: finishedRuns,
                     inputAttrByID: inputAttrByID, inputAttsByID: inputAttsByID, ctxByInputID: ctxByInputID,
                     createdAt: nd.createdAt ?? cDate, updatedAt: nd.updatedAt ?? uDate,
@@ -218,13 +287,9 @@ extension LiveGoatCoreClientProjections {
             let isInput = tag == "input.accepted" || tag == "user_message" || tag == "user"
             let seqFallback = uint64Value(entry["seq"]).map { "seq-\($0)" } ?? "msg-\(index)"
             let id: String
-            if tag == "input.accepted" {
-                id = (entry["inputId"] as? String) ?? (entry["id"] as? String) ?? seqFallback
-            } else if tag == "user_message" {
-                id = (entry["messageId"] as? String)?.pageTrimmedNonEmpty ?? (entry["id"] as? String) ?? seqFallback
-            } else {
-                id = (entry["id"] as? String) ?? (entry["inputId"] as? String) ?? (entry["itemId"] as? String) ?? (entry["requestId"] as? String) ?? seqFallback
-            }
+            if tag == "input.accepted" { id = (entry["inputId"] as? String) ?? (entry["id"] as? String) ?? seqFallback }
+            else if tag == "user_message" { id = (entry["messageId"] as? String)?.pageTrimmedNonEmpty ?? (entry["id"] as? String) ?? seqFallback }
+            else { id = (entry["id"] as? String) ?? (entry["inputId"] as? String) ?? (entry["itemId"] as? String) ?? (entry["requestId"] as? String) ?? seqFallback }
             let inherited = isInput ? (inputAttrByID[id] ?? (entry["id"] as? String)?.pageTrimmedNonEmpty.flatMap { inputAttrByID[$0] }) : nil
             let resInput = isInput ? resolveInputAttribution(entry: entry, inherited: inherited) : nil
             let fallbackRole: ThreadMessageRole? = switch tag {
@@ -243,9 +308,8 @@ extension LiveGoatCoreClientProjections {
             }
             let defaultAuthor: String = resInput?.attribution == .automation ? "Automation"
                 : (role == .user ? "You" : (role == .assistant ? "GOAT" : (role == .tool ? "Tool" : "System")))
-            let author = (entry["author"] as? String) ?? defaultAuthor
             messages.append(ThreadMessageItem(
-                id: id, role: role, authorLabel: author, body: text, timestampLabel: "",
+                id: id, role: role, authorLabel: (entry["author"] as? String) ?? defaultAuthor, body: text, timestampLabel: "",
                 isStreaming: (entry["streaming"] as? Bool) ?? (entry["isStreaming"] as? Bool) ?? false,
                 createdAt: cDate, updatedAt: uDate ?? cDate, inlineApproval: approval, askRequest: ask, attachments: atts,
                 inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: entry["context"], contextRecords: entry["contextRecords"]),
@@ -271,7 +335,7 @@ extension LiveGoatCoreClientProjections {
         "provider.switched", "session.cleared", "branch.switched", "child.started", "child.reported",
     ]
 
-    private static func appendCompletedItemFallback(
+    private static func appendCompletedItemLocal(
         _ item: [String: Any], seq: UInt64?, index: Int, runID: String?, finishedRuns: Set<String>,
         inputAttrByID: [String: InputAttribution], inputAttsByID: [String: [ThreadMessageAttachment]],
         ctxByInputID: [String: [[String: Any]]], createdAt: Date?, updatedAt: Date?,
@@ -322,7 +386,6 @@ extension LiveGoatCoreClientProjections {
         default: break
         }
     }
-    #endif
 
     // MARK: - Shared Request Attachment, Resolution & Input Coverage Helpers
 
@@ -396,12 +459,12 @@ extension LiveGoatCoreClientProjections {
 
     private static func applyRequestResolution(_ entry: [String: Any], into messages: inout [ThreadMessageItem]) {
         guard let reqID = (entry["requestId"] as? String)?.pageTrimmedNonEmpty else { return }
-        let outcome = ((entry["outcome"] as? String) ?? "").lowercased()
+        let outcome = ((entry["outcome"] as? String) ?? (entry["rawOutcome"] as? String) ?? "").lowercased()
         let label: String = switch outcome {
         case "accept", "acceptforsession", "acceptalways", "approved": "Approved"
         case "decline", "denied": "Denied"
         case "cancel", "cancelled", "withdrawn", "expired": "Cancelled"
-        case "answered", "decided": (entry["text"] as? String)?.pageTrimmedNonEmpty ?? "Answered"
+        case "answered", "decided": (entry["text"] as? String)?.pageTrimmedNonEmpty ?? (entry["resolvedAnswerSummary"] as? String)?.pageTrimmedNonEmpty ?? "Answered"
         default: outcome.isEmpty ? "Resolved" : outcome.capitalized
         }
         for idx in messages.indices {

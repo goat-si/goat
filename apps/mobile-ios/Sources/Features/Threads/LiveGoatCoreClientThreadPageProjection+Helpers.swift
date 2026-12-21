@@ -20,6 +20,7 @@ extension LiveGoatCoreClientProjections {
             if !lines.isEmpty { return lines.joined(separator: "\n") }
         }
         if let text = (entry["text"] as? String)?.helperTrimmedNonEmpty { return text }
+        if let summary = (entry["resolvedAnswerSummary"] as? String)?.helperTrimmedNonEmpty { return summary }
         if let optionID = (entry["optionId"] as? String)?.helperTrimmedNonEmpty { return optionID }
         return ["cancel", "cancelled", "withdrawn", "expired"].contains(outcome) ? "Dismissed" : "Answered"
     }
@@ -162,7 +163,15 @@ extension LiveGoatCoreClientProjections {
         if (by == "user" || (by.isEmpty && humanInputFromKinds.contains(from))) && src != "provider" { return false }
         #if canImport(GoatClientCore)
         if let rawRole = GoatClientCore.wireExtractInheritedInputRoleJson(lineJson: encodeJSON(entry)),
-           let isHuman = (parseJSONObject(rawRole)?["role"] as? [String: Any])?["isHuman"] as? Bool { return !isHuman }
+           let roleObj = parseJSONObject(rawRole)?["role"] as? [String: Any] {
+            let rf = ((roleObj["fromKind"] as? String) ?? "").lowercased()
+            let rby = ((roleObj["createdBy"] as? String) ?? "").lowercased()
+            let rsrc = ((roleObj["creationSource"] as? String) ?? "").lowercased()
+            let rsender = (roleObj["senderThreadId"] as? String)?.helperTrimmedNonEmpty
+            if rsender != nil || ["system", "agent", "t3code", "automation"].contains(rby) || rsrc == "mcp" || (!rf.isEmpty && !humanInputFromKinds.contains(rf)) {
+                return true
+            }
+        }
         #endif
         return ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(text)
     }
