@@ -109,6 +109,8 @@ internal fun ThreadRouteHeader(
     onOpenComputerUseHistory: (() -> Unit)? = null,
     controlCoordinator: ThreadControlCoordinator? = null,
     hasQueuedMessages: Boolean = false,
+    latestCheckpointTurn: Int? = null,
+    onRequestRevertCheckpoint: ((Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val haptics = LocalGoatHaptics.current
@@ -165,6 +167,16 @@ internal fun ThreadRouteHeader(
             },
             resumeQueue = routes.resumeQueue ?: if (hasQueuedMessages && controlCoordinator?.isAvailable == true) {
                 { controlCoordinator.resumeQueue() }
+            } else {
+                null
+            },
+            revertCheckpoint = routes.revertCheckpoint ?: if (
+                chrome.localWorkspaceAvailable &&
+                controlCoordinator?.isAvailable == true &&
+                latestCheckpointTurn != null &&
+                onRequestRevertCheckpoint != null
+            ) {
+                { onRequestRevertCheckpoint(latestCheckpointTurn) }
             } else {
                 null
             },

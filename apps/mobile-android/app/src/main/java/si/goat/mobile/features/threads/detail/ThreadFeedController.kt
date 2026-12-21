@@ -11,6 +11,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.util.UUID
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.inbox.InboxHandoffAction
+import si.goat.mobile.features.inbox.InboxQueueClient
+import si.goat.mobile.features.inbox.InboxQueueSnapshot
+import si.goat.mobile.features.inbox.InboxRequestRef
+import si.goat.mobile.features.inbox.InboxSecretReply
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ApprovalPresentation
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
@@ -19,6 +29,7 @@ import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedRunStatus
 import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.resolveApprovalPresentation
 import si.goat.mobile.features.threads.openQuestions
@@ -43,6 +54,16 @@ data class ThreadFeedUiState(
     val questionCount: Int = 0,
     val questionCollapsed: Boolean = false,
     val questionAnswers: Map<String, List<String>>? = null,
+    val secretRequest: ThreadPendingSecretRequest? = null,
+    val secretIndex: Int = 0,
+    val secretCount: Int = 0,
+    val handoffRequest: ThreadPendingHandoffRequest? = null,
+    val handoffIndex: Int = 0,
+    val handoffCount: Int = 0,
+    val usageLimitRecovery: ThreadUsageLimitRecoveryModel? = null,
+    val worktreeSetup: WorktreeSetupSnapshot? = null,
+    val latestRunStatus: ThreadFeedRunStatus? = null,
+    val isOffline: Boolean = false,
     val respondingRequestId: String? = null,
     val draftRevision: Long = 0,
     val errorMessage: String? = null,
@@ -52,11 +73,16 @@ private data class FeedLocalState(
     val revision: Long = 0,
     val approvalIndex: Int = 0,
     val questionIndex: Int = 0,
+    val secretIndex: Int = 0,
+    val handoffIndex: Int = 0,
     /** The last collapse toggle; it applies only to the request it was made on (`ThreadDetailScreen.tsx:939-991`). */
     val collapsedQuestionId: String? = null,
     val respondingRequestId: String? = null,
     /** First reply wins (`PendingApprovalCard.tsx:161-170`): requests the machine said are no longer open. */
     val closedRequestIds: Set<String> = emptySet(),
+    val handoffHumanById: Map<String, ThreadHandoffHumanDetails> = emptyMap(),
+    val openedHandoffIds: Set<String> = emptySet(),
+    val dismissedUsageLimitKeys: Set<String> = emptySet(),
     val errorMessage: String? = null,
 )
 
@@ -80,17 +106,22 @@ class ThreadFeedController(
         .map { it.connectionState }
         .distinctUntilChanged()
 
+    private val inboxQueueFlow: StateFlow<InboxQueueSnapshot> =
+        (coreClient as? InboxQueueClient)?.inboxQueue ?: MutableStateFlow(InboxQueueSnapshot())
+
     val uiState: StateFlow<ThreadFeedUiState> = combine(
         coreClient.observeThread(threadId),
         connectionStateFlow,
+        inboxQueueFlow,
         local,
-    ) { snapshot, connectionState, state ->
-        project(snapshot, connectionState, state)
+    ) { snapshot, connectionState, inboxSnap, state ->
+        project(snapshot, connectionState, inboxSnap, state)
     }.stateIn(scope, SharingStarted.Eagerly, ThreadFeedUiState())
 
     private fun project(
         snapshot: ThreadDetailSnapshot?,
         connection: CoreConnectionState,
+        inboxSnap: InboxQueueSnapshot,
         state: FeedLocalState,
     ): ThreadFeedUiState {
         val presentation = projectThreadContentPresentation(
@@ -116,6 +147,47 @@ class ThreadFeedController(
         val questions = snapshot.openQuestions()
         val questionIndex = state.questionIndex.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
         val question = questions.getOrNull(questionIndex)
+        val scoped = HostScopedThreadId.parse(threadId)
+        val envId = scoped.environmentId
+        val rawTid = scoped.threadId
+        val threadInbox = inboxSnap.items.filter { ThreadRequestWireParser.matchesThread(it, rawTid, envId) }
+        val inboxSecrets = threadInbox.mapNotNull(ThreadRequestWireParser::fromInboxSecret)
+            .filterNot { it.requestId in state.closedRequestIds }
+        val secrets = inboxSecrets + ThreadRequestWireParser.fallbackSecretsFromSnapshot(
+            snapshot = boundedSnapshot,
+            environmentId = envId,
+            rawThreadId = rawTid,
+            existingIds = inboxSecrets.mapTo(HashSet()) { it.requestId },
+            dismissedIds = state.closedRequestIds,
+        )
+        val secretIndex = state.secretIndex.coerceIn(0, (secrets.size - 1).coerceAtLeast(0))
+        val secretRequest = secrets.getOrNull(secretIndex)
+        val inboxHandoffs = threadInbox.mapNotNull(ThreadRequestWireParser::fromInboxHandoff)
+            .filterNot { it.requestId in state.closedRequestIds }
+        val handoffs = (inboxHandoffs + ThreadRequestWireParser.fallbackHandoffsFromSnapshot(
+            snapshot = boundedSnapshot,
+            environmentId = envId,
+            rawThreadId = rawTid,
+            existingIds = inboxHandoffs.mapTo(HashSet()) { it.requestId },
+            dismissedIds = state.closedRequestIds,
+        )).map { req ->
+            val human = state.handoffHumanById[req.requestId]
+            val isOpened = req.opened || req.requestId in state.openedHandoffIds || human != null
+            if (isOpened != req.opened || human != req.humanDetails) req.copy(opened = isOpened, humanDetails = human) else req
+        }
+        val handoffIndex = state.handoffIndex.coerceIn(0, (handoffs.size - 1).coerceAtLeast(0))
+        val handoffRequest = handoffs.getOrNull(handoffIndex)
+        val usageLimitRecovery = ThreadRequestWireParser.extractUsageLimitRecovery(
+            snapshot = boundedSnapshot,
+            environmentId = envId,
+            rawThreadId = rawTid,
+            dismissedKeys = state.dismissedUsageLimitKeys,
+        )
+        val worktreeSetup = deriveWorktreeSetupFromItems(
+            threadId = rawTid,
+            items = boundedSnapshot.items,
+            latestRunStatus = source.latestRun?.status,
+        )
         return ThreadFeedUiState(
             rows = rows,
             hasMoreHistory = snapshot.hasMoreHistory && !atHistoryCap,
@@ -131,6 +203,16 @@ class ThreadFeedController(
             questionCount = questions.size,
             questionCollapsed = question != null && state.collapsedQuestionId == question.requestId,
             questionAnswers = question?.let(requests::answersOrNull),
+            secretRequest = secretRequest,
+            secretIndex = secretIndex,
+            secretCount = secrets.size,
+            handoffRequest = handoffRequest,
+            handoffIndex = handoffIndex,
+            handoffCount = handoffs.size,
+            usageLimitRecovery = usageLimitRecovery,
+            worktreeSetup = worktreeSetup,
+            latestRunStatus = source.latestRun?.status,
+            isOffline = snapshot.isOffline || connection !is CoreConnectionState.Connected,
             respondingRequestId = state.respondingRequestId,
             draftRevision = state.revision,
             errorMessage = state.errorMessage,
@@ -187,14 +269,197 @@ class ThreadFeedController(
         return rejected
     }
 
-    fun removeQuestionAttachment(requestId: String, questionId: String, attachmentId: String) = bump {
-        requests.removeAttachment(requestId, questionId, attachmentId)
-        it
+    fun removeQuestionAttachment(requestId: String, questionId: String, attachmentId: String) {
+        val removed = requests.attachments(requestId, questionId).firstOrNull { it.id == attachmentId }
+        bump {
+            requests.removeAttachment(requestId, questionId, attachmentId)
+            it
+        }
+        if (removed != null) {
+            val envId = HostScopedThreadId.parse(threadId).environmentId.ifBlank { null }
+            scope.launch {
+                ThreadRequestWireParser.deleteAttachmentUploadBestEffort(coreClient, envId, removed)
+            }
+        }
     }
 
     fun selectApproval(offset: Int) = bump { it.copy(approvalIndex = (it.approvalIndex + offset).coerceAtLeast(0)) }
 
     fun selectQuestion(offset: Int) = bump { it.copy(questionIndex = (it.questionIndex + offset).coerceAtLeast(0)) }
+
+    fun selectSecret(offset: Int) = bump { it.copy(secretIndex = (it.secretIndex + offset).coerceAtLeast(0)) }
+
+    fun selectHandoff(offset: Int) = bump { it.copy(handoffIndex = (it.handoffIndex + offset).coerceAtLeast(0)) }
+
+    fun markSecretOpened(requestId: String) {
+        val req = uiState.value.secretRequest?.takeIf { it.requestId == requestId } ?: return
+        val inboxClient = coreClient as? InboxQueueClient ?: return
+        val ref = req.inboxItem?.requestRef() ?: return
+        scope.launch { runCatching { inboxClient.openInboxSecret(ref) } }
+    }
+
+    fun submitSecret(requestId: String, reply: InboxSecretReply) {
+        val req = uiState.value.secretRequest?.takeIf { it.requestId == requestId } ?: return
+        if (!isSecretReplyValid(req.kind, reply) || local.value.respondingRequestId != null) return
+        respond(requestId, onAccepted = { bump { it.copy(closedRequestIds = it.closedRequestIds + requestId) } }) {
+            val inboxClient = coreClient as? InboxQueueClient
+            val ref = req.inboxItem?.requestRef()
+            if (inboxClient != null && ref != null) {
+                inboxClient.answerInboxSecret(ref, reply)
+            } else {
+                dispatchLiveRpcAction(
+                    method = "answer_secret_request",
+                    params = JSONObject()
+                        .put("threadId", req.threadId)
+                        .put("requestId", req.requestId)
+                        .put("answer", encodeSecretAnswerJson(reply)),
+                )
+            }
+        }
+    }
+
+    fun declineSecret(requestId: String) = submitSecret(requestId, InboxSecretReply.Decline())
+
+    fun reviewHandoff(requestId: String) {
+        val req = uiState.value.handoffRequest?.takeIf { it.requestId == requestId } ?: return
+        if (local.value.respondingRequestId != null) return
+        respond(requestId) {
+            val inboxClient = coreClient as? InboxQueueClient
+            val ref = req.inboxItem?.requestRef()
+            if (inboxClient != null && ref != null) {
+                val res = inboxClient.respondInboxHandoff(ref, InboxHandoffAction.OPENED)
+                if (res == CoreActionResult.Accepted) {
+                    bump { it.copy(openedHandoffIds = it.openedHandoffIds + requestId) }
+                }
+                res
+            } else if (req.isSignIn) {
+                bump { it.copy(openedHandoffIds = it.openedHandoffIds + requestId) }
+                CoreActionResult.Accepted
+            } else {
+                val rpc = coreClient as? LiveViewHostRpc
+                    ?: return@respond CoreActionResult.Unavailable("Handoff takeover requires a connected host.")
+                val scoped = HostScopedThreadId.parse(threadId)
+                val (transportEnv, machineRef) = ThreadRequestWireParser.resolveFleetTransportAndMachine(
+                    coreClient,
+                    scoped.environmentId.ifBlank { req.environmentId },
+                )
+                val params = JSONObject()
+                    .put("threadId", req.threadId.ifBlank { scoped.threadId })
+                    .put("requestId", req.requestId)
+                    .apply { machineRef?.let { put("machine", it) } }
+                when (val res = rpc.performLiveViewRpc(transportEnv, "handoff_take_over", params, "crq-${UUID.randomUUID()}")) {
+                    is CoreValueResult.Success -> {
+                        val details = ThreadRequestWireParser.parseHandoffTakeOverHuman(res.value, req.location)
+                        bump { s ->
+                            s.copy(
+                                openedHandoffIds = s.openedHandoffIds + requestId,
+                                handoffHumanById = if (details != null) s.handoffHumanById + (requestId to details) else s.handoffHumanById,
+                            )
+                        }
+                        CoreActionResult.Accepted
+                    }
+                    is CoreValueResult.Failure -> if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
+                }
+            }
+        }
+    }
+
+    fun respondHandoff(requestId: String, action: InboxHandoffAction) {
+        val req = uiState.value.handoffRequest?.takeIf { it.requestId == requestId } ?: return
+        if (local.value.respondingRequestId != null) return
+        respond(requestId, onAccepted = {
+            bump { s ->
+                s.copy(
+                    closedRequestIds = s.closedRequestIds + requestId,
+                    handoffHumanById = s.handoffHumanById - requestId,
+                )
+            }
+        }) {
+            val inboxClient = coreClient as? InboxQueueClient
+            val ref = req.inboxItem?.requestRef()
+            if (inboxClient != null && ref != null) {
+                inboxClient.respondInboxHandoff(ref, action)
+            } else {
+                val outcome = when (action) {
+                    InboxHandoffAction.COMPLETED, InboxHandoffAction.OPENED -> "accept"
+                    InboxHandoffAction.ALLOW_SESSION -> "acceptForSession"
+                    InboxHandoffAction.ALLOW_ALWAYS -> "acceptAlways"
+                    InboxHandoffAction.DECLINED -> if (req.isSignIn) "decline" else "cancel"
+                    InboxHandoffAction.CANCELLED -> "cancel"
+                }
+                dispatchLiveRpcAction(
+                    method = "resolve_request",
+                    params = JSONObject()
+                        .put("threadId", req.threadId.ifBlank { HostScopedThreadId.parse(threadId).threadId })
+                        .put("requestId", req.requestId)
+                        .put("outcome", outcome),
+                )
+            }
+        }
+    }
+
+    fun retryUsageLimit(runId: String) {
+        if (runId.isBlank() || local.value.respondingRequestId != null) return
+        val key = "usage-retry:$runId"
+        respond(key, onAccepted = {
+            val rec = uiState.value.usageLimitRecovery
+            val dismissKey = rec?.requestId ?: runId
+            bump { it.copy(dismissedUsageLimitKeys = it.dismissedUsageLimitKeys + dismissKey) }
+        }) {
+            dispatchLiveRpcAction(
+                method = "retry_thread",
+                params = JSONObject()
+                    .put("threadId", HostScopedThreadId.parse(threadId).threadId)
+                    .put("expectedRunId", runId),
+            )
+        }
+    }
+
+    fun dismissUsageLimit(requestId: String?, runId: String?) {
+        val dismissKey = requestId ?: runId ?: return
+        if (requestId == null) {
+            bump { it.copy(dismissedUsageLimitKeys = it.dismissedUsageLimitKeys + dismissKey) }
+            return
+        }
+        if (local.value.respondingRequestId != null) return
+        respond(requestId, onAccepted = {
+            bump { it.copy(dismissedUsageLimitKeys = it.dismissedUsageLimitKeys + dismissKey) }
+        }) {
+            dispatchLiveRpcAction(
+                method = "resolve_request",
+                params = JSONObject()
+                    .put("threadId", HostScopedThreadId.parse(threadId).threadId)
+                    .put("requestId", requestId)
+                    .put("outcome", "cancel"),
+            )
+        }
+    }
+
+    fun cancelWorktreeSetup() {
+        val scoped = HostScopedThreadId.parse(threadId)
+        scope.launch {
+            report(cancelWorktreeSetupRpc(coreClient, scoped.environmentId.ifBlank { null }, scoped.threadId))
+        }
+    }
+
+    private suspend fun dispatchLiveRpcAction(method: String, params: JSONObject): CoreActionResult {
+        val rpc = coreClient as? LiveViewHostRpc
+            ?: return CoreActionResult.Unavailable("This action requires a connected host.")
+        val scoped = HostScopedThreadId.parse(threadId)
+        val (transportEnv, machineRef) = ThreadRequestWireParser.resolveFleetTransportAndMachine(
+            coreClient,
+            scoped.environmentId.ifBlank { null },
+        )
+        val wireParams = if (machineRef != null && !params.has("machine")) {
+            JSONObject(params.toString()).put("machine", machineRef)
+        } else {
+            params
+        }
+        return when (val res = rpc.performLiveViewRpc(transportEnv, method, wireParams, "crq-${UUID.randomUUID()}")) {
+            is CoreValueResult.Success -> CoreActionResult.Accepted
+            is CoreValueResult.Failure -> if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
+        }
+    }
 
     fun toggleQuestionCollapsed() = bump { state ->
         val current = uiState.value.question?.requestId ?: return@bump state
