@@ -813,4 +813,156 @@ class Beta17BotsHubActionsTest {
         assertTrue("Remote Hub resetSession must fail cleanly", reset is M4CResult.Failure)
         assertTrue("No clear_session RPC on remote Hub", bridge.sentRpcs.none { it.method == "clear_session" })
     }
+
+    @Test
+    fun b18Bot01_p1Regressions_secondaryMissingPoolMainAndHubGenerationMismatchAndRemoteSheetOpen() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        seedHosts(store, "env-sec" to "MacBook Air", "env-hub" to "Mac Studio")
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, dispatcher)
+        runCurrent()
+
+        val secSocket = connectHost(bridge, "env-sec", helloNodeId = "node-sec", label = "MacBook Air")
+        val hubSocket = connectHost(bridge, "env-hub", helloNodeId = "node-hub", label = "Mac Studio")
+        emitBotReady(bridge, "env-sec", secSocket, botId = "goat", name = "Sec Bot", threadId = "thr-sec")
+        emitBotReady(bridge, "env-hub", hubSocket, botId = "goat", name = "Hub Bot", threadId = "thr-hub")
+
+        // P1-2: Pool secondary with ready poolOwner but MISSING poolMain must resolve to Waiting (not Ready).
+        bridge.emitInboundFrame(
+            "env-sec",
+            secSocket,
+            JSONObject()
+                .put("type", "host_status")
+                .put("contractsVersion", 2)
+                .put(
+                    "poolOwner",
+                    JSONObject()
+                        .put("clusterId", "cls-1")
+                        .put("generation", "5")
+                        .put("rosterRevision", "9")
+                        .put("nodeId", "node-hub")
+                        .put("phase", "ready"),
+                )
+                .toString(),
+        )
+        runCurrent()
+
+        val missingMainAvail = client.botCreationAvailability("env-sec")
+        assertFalse(missingMainAvail.canCreate)
+        assertEquals(PoolBotCreationTarget.Waiting, missingMainAvail.poolTarget)
+        assertEquals("Finding your default machine…", missingMainAvail.reason)
+
+        // P1-2: Pool secondary with mismatched poolMain.nodeId must also resolve to Waiting.
+        bridge.emitInboundFrame(
+            "env-sec",
+            secSocket,
+            JSONObject()
+                .put("type", "host_status")
+                .put("contractsVersion", 2)
+                .put(
+                    "poolOwner",
+                    JSONObject()
+                        .put("clusterId", "cls-1")
+                        .put("generation", "5")
+                        .put("rosterRevision", "9")
+                        .put("nodeId", "node-hub")
+                        .put("phase", "ready")
+                        .put("roster", JSONObject().put("main", "goat")),
+                )
+                .put("poolMain", JSONObject().put("botId", "goat").put("nodeId", "node-other"))
+                .toString(),
+        )
+        runCurrent()
+        assertEquals(PoolBotCreationTarget.Waiting, client.botCreationAvailability("env-sec").poolTarget)
+
+        // P1-4: Direct Hub with mismatched generation must NOT be treated as agreeing for direct route!
+        bridge.emitInboundFrame(
+            "env-sec",
+            secSocket,
+            JSONObject()
+                .put("type", "host_status")
+                .put("contractsVersion", 2)
+                .put(
+                    "poolOwner",
+                    JSONObject()
+                        .put("clusterId", "cls-1")
+                        .put("generation", "5")
+                        .put("rosterRevision", "9")
+                        .put("nodeId", "node-hub")
+                        .put("phase", "ready")
+                        .put("roster", JSONObject().put("main", "goat")),
+                )
+                .put("poolMain", JSONObject().put("botId", "goat").put("nodeId", "node-hub"))
+                .toString(),
+        )
+        bridge.emitInboundFrame(
+            "env-hub",
+            hubSocket,
+            JSONObject()
+                .put("type", "host_status")
+                .put("contractsVersion", 2)
+                .put(
+                    "poolOwner",
+                    JSONObject()
+                        .put("clusterId", "cls-1")
+                        .put("generation", "4")
+                        .put("rosterRevision", "9")
+                        .put("nodeId", "node-hub")
+                        .put("phase", "ready")
+                        .put("roster", JSONObject().put("main", "goat")),
+                )
+                .toString(),
+        )
+        runCurrent()
+        val staleHubRoute = LiveGoatBotFullSupport.resolveRoute("goat", "env-sec", client.runtime)
+        assertTrue(
+            "Mismatched generation between secondary and direct Hub must not bypass agreement",
+            staleHubRoute.isRemoteHub,
+        )
+
+        // P1-3: Opening New Bot on a remote/unpaired Hub opens the sheet with the Hub message
+        // (instead of a false permission alert) and createProfile navigates to the resolved Hub env.
+        bridge.emitInboundFrame(
+            "env-hub",
+            hubSocket,
+            JSONObject()
+                .put("type", "host_status")
+                .put("contractsVersion", 2)
+                .put(
+                    "poolOwner",
+                    JSONObject()
+                        .put("clusterId", "cls-1")
+                        .put("generation", "5")
+                        .put("rosterRevision", "9")
+                        .put("nodeId", "node-hub")
+                        .put("phase", "ready")
+                        .put("roster", JSONObject().put("main", "goat")),
+                )
+                .toString(),
+        )
+        runCurrent()
+        val openedBots = mutableListOf<Pair<String?, String?>>()
+        val openedThreads = mutableListOf<Pair<String, String>>()
+        val tabState = BotsTabState(
+            client = client,
+            storage = InMemoryFleetKeyValueStore(),
+            scope = backgroundScope,
+            onOpenPairing = {},
+            onOpenBot = { botId, envId -> openedBots.add(botId to envId) },
+            appIsActive = { true },
+            onOpenThread = { envId, tid -> openedThreads.add(envId to tid) },
+            canOpenThread = { true },
+        )
+        tabState.updateVisibility(true)
+        val blockedRoster = client.botRoster.value.copy(
+            environmentId = "env-sec",
+            phase = BotRosterPhase.READY,
+            connected = true,
+            canCreate = false,
+        )
+        tabState.openNewBot(client.workspace.value, blockedRoster)
+        assertNull("Pool target must open sheet instead of false permission alert", tabState.alert)
+        assertEquals("env-hub", tabState.newBotOn)
+    }
 }

@@ -4,11 +4,9 @@ import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -116,7 +117,6 @@ internal fun goatBotReplyCardShape(position: GoatBotGroupPosition): RoundedCorne
     GoatBotGroupPosition.LAST -> RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp)
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun GoatBotProseRow(
     text: String,
@@ -218,7 +218,6 @@ internal fun GoatBotProseRow(
                 )
             }
         }
-        val interactionSource = remember { MutableInteractionSource() }
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -226,17 +225,15 @@ internal fun GoatBotProseRow(
                 .then(
                     if (messageActions.isNotEmpty()) {
                         Modifier
-                            .combinedClickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = {},
-                                onLongClickLabel = "Message actions",
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    actionSheetOpen = true
-                                },
-                            )
-                            .semantics {
+                            .pointerInput(entryId, text, messageActions) {
+                                detectTapGestures(
+                                    onLongPress = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        actionSheetOpen = true
+                                    },
+                                )
+                            }
+                            .semantics(mergeDescendants = false) {
                                 customActions = messageActions.map { act ->
                                     CustomAccessibilityAction(act.label) {
                                         performAction(act)
@@ -273,13 +270,17 @@ internal fun GoatBotProseRow(
                             .semantics { contentDescription = "$botName: $text" },
                     )
                 } else {
-                    RichMarkdownDocument(
-                        markdown = text,
-                        visualScopeId = visualScopeId,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = "$botName: $text" },
-                    )
+                    // Suppress inner SelectionContainer so bubble long-press opens the message action
+                    // sheet (with partial selection in GoatBotSelectTextSheet) while nested links keep taps.
+                    CompositionLocalProvider(LocalInsideSelectionContainer provides true) {
+                        RichMarkdownDocument(
+                            markdown = text,
+                            visualScopeId = visualScopeId,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "$botName: $text" },
+                        )
+                    }
                 }
             }
         }
@@ -309,7 +310,7 @@ internal fun localizedBotDeliveryReceipt(
     GoatBotDelivery.FAILED -> null
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GoatBotUserBubble(
     entry: GoatBotEntry.User,
@@ -432,7 +433,6 @@ internal fun GoatBotUserBubble(
                 }
             }
             if (entry.text.isNotBlank()) {
-                val bubbleInteraction = remember { MutableInteractionSource() }
                 Text(
                     text = entry.text,
                     style = MaterialTheme.typography.bodyLarge,
@@ -443,16 +443,14 @@ internal fun GoatBotUserBubble(
                         .background(colors.groupedCard, RoundedCornerShape(18.dp))
                         .then(
                             if (messageActions.isNotEmpty()) {
-                                Modifier.combinedClickable(
-                                    interactionSource = bubbleInteraction,
-                                    indication = null,
-                                    onClick = {},
-                                    onLongClickLabel = "Message actions",
-                                    onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        actionSheetOpen = true
-                                    },
-                                )
+                                Modifier.pointerInput(entry.id, entry.text, messageActions) {
+                                    detectTapGestures(
+                                        onLongPress = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            actionSheetOpen = true
+                                        },
+                                    )
+                                }
                             } else {
                                 Modifier
                             },

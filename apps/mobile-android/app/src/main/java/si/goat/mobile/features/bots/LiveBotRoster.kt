@@ -509,10 +509,12 @@ internal class LiveBotRoster(
         for ((envId, status) in runtime.frames.fleetState.allHostStatuses()) {
             val owner = status.poolOwner
             val main = status.poolMain
+            val isOwner = owner != null && runtime.frames.isLocalEnvironmentNode(envId, owner.nodeId)
             readings[envId] = when {
                 owner == null && main == null -> BotPoolOwnerReading.Standalone
                 owner == null || !owner.isReady -> BotPoolOwnerReading.Waiting
-                runtime.frames.isLocalEnvironmentNode(envId, owner.nodeId) && main != null -> BotPoolOwnerReading.Waiting
+                isOwner -> if (main == null) BotPoolOwnerReading.Ready(owner.nodeId) else BotPoolOwnerReading.Waiting
+                main == null || main.nodeId != owner.nodeId -> BotPoolOwnerReading.Waiting
                 else -> BotPoolOwnerReading.Ready(owner.nodeId)
             }
         }

@@ -35,15 +35,22 @@ internal object LiveGoatBotRouting {
                 val directHubEnv = runtime.frames.localNodeIdToEnvironmentIdSnapshot()[poolOwner.nodeId]
                     ?.takeIf { it != requested && runtime.isDirectlyConnected(it) }
                 if (directHubEnv != null) {
-                    val hubStatus = runtime.frames.fleetState.hostStatus(directHubEnv) ?: status
-                    val hubOwner = hubStatus.poolOwner
-                    val hubAgrees = hubOwner == null || (hubOwner.isReady && hubOwner.nodeId == poolOwner.nodeId)
+                    val hubStatus = runtime.frames.fleetState.hostStatus(directHubEnv)
+                    val hubOwner = hubStatus?.poolOwner
+                    val hubAgrees = hubStatus != null &&
+                        hubStatus.poolMain == null &&
+                        hubOwner != null &&
+                        hubOwner.isReady &&
+                        hubOwner.clusterId == poolOwner.clusterId &&
+                        hubOwner.nodeId == poolOwner.nodeId &&
+                        hubOwner.generation == poolOwner.generation &&
+                        hubOwner.rosterRevision == poolOwner.rosterRevision
                     if (poolOwner.isReady && hubAgrees) {
                         return BotTargetRoute(
                             transportEnvId = directHubEnv,
                             targetNodeId = directHubEnv,
                             isRemoteHub = false,
-                            expectedPoolOwner = hubOwner?.takeIf { it.isReady } ?: poolOwner,
+                            expectedPoolOwner = hubOwner,
                             hostStatus = hubStatus,
                         )
                     }
@@ -115,7 +122,7 @@ internal object LiveGoatBotRouting {
         if (activeEnv != null) {
             if (runtime.frames.botRoster.isPoolSecondary(activeEnv)) {
                 val owner = runtime.frames.botRoster.poolOwnerFor(activeEnv)
-                if (owner != null) {
+                if (owner != null && owner.isReady) {
                     val directHubEnv = runtime.frames.localNodeIdToEnvironmentIdSnapshot()[owner.nodeId]
                         ?.takeIf { it != activeEnv && (runtime.isDirectlyConnected(it) || machines[it]?.ready == true) }
                     if (directHubEnv != null) return directHubEnv
