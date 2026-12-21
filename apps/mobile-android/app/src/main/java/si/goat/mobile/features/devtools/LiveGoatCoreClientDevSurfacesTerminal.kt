@@ -226,7 +226,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
             put("rows", rows.coerceIn(5, 200))
             if (resolvedLocation.cwd.isNotBlank()) put("cwd", resolvedLocation.cwd)
             resolvedLocation.worktreePath?.takeIf { it.isNotBlank() }?.let { put("worktreePath", it) }
-            val cleanShell = shell?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            val cleanShell = shell?.filter { it.isNotBlank() }.orEmpty()
             if (cleanShell.isNotEmpty()) put("shell", JSONArray(cleanShell))
             machineRef?.let { put("machine", it) }
         }

@@ -35,6 +35,7 @@ import si.goat.mobile.features.devtools.FilePreviewMetaItem
 import si.goat.mobile.features.devtools.FilePreviewResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
+import si.goat.mobile.features.devtools.LiveTerminalStreamClient
 import si.goat.mobile.features.devtools.PendingTerminalLaunch
 import si.goat.mobile.features.devtools.PendingTerminalLaunchTarget
 import si.goat.mobile.features.devtools.TerminalDimensions
@@ -628,7 +629,8 @@ class Beta17TerminalWorktreeCwdTest {
                     delegateStore.upsertItem(item).copy(worktreePath = null)
             }
 
-            val fakeClient = object : GoatCoreClient by base, ThreadsListClient, LiveViewHostRpc {
+            val sessionFlows = mutableMapOf<String, MutableStateFlow<TerminalSessionItem?>>()
+            val fakeClient = object : GoatCoreClient by base, ThreadsListClient, LiveViewHostRpc, LiveTerminalStreamClient {
                 override val workspace: StateFlow<WorkspaceSnapshot> = workspaceFlow.asStateFlow()
                 override fun threadKey(environmentId: String, threadId: String): String = "$environmentId::$threadId"
                 override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = metadataFlow.asStateFlow()
@@ -639,6 +641,14 @@ class Beta17TerminalWorktreeCwdTest {
                 override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = CoreActionResult.Accepted
                 override suspend fun loadShellSummaryCounts(): CoreValueResult<Map<String, ThreadsShellMachineCounts>> =
                     CoreValueResult.Success(emptyMap())
+                override fun observeTerminalSession(sessionId: String): StateFlow<TerminalSessionItem?> =
+                    sessionFlows.getOrPut(sessionId) { MutableStateFlow(null) }.asStateFlow()
+                override suspend fun resizeTerminalSession(
+                    sessionId: String,
+                    cols: Int,
+                    rows: Int,
+                    threadId: String?,
+                ): CoreValueResult<TerminalDimensions> = CoreValueResult.Success(TerminalDimensions(cols, rows))
 
                 override suspend fun loadTerminalSnapshot(threadId: String?): CoreValueResult<TerminalSnapshot> =
                     if (failLoadSnapshot) {
@@ -761,6 +771,30 @@ class Beta17TerminalWorktreeCwdTest {
             assertEquals("/repo/worktrees/feature", subdirRpc.third.getString("worktreePath"))
             assertEquals("/repo/worktrees/feature", wtVm.uiState.value.activeSession?.worktreePath)
 
+            // Live stream update with same cwd & null worktreePath must NOT wipe worktreePath;
+            // live stream update with changed cwd & null worktreePath MUST clear worktreePath.
+            val streamFlow = sessionFlows.getOrPut("term-sub-1") { MutableStateFlow(null) }
+            streamFlow.value = TerminalSessionItem(
+                sessionId = "term-sub-1",
+                environmentId = "env-1",
+                threadId = "thr-wt",
+                cwd = "/repo/worktrees/feature/apps/mobile",
+                status = TerminalStatus.RUNNING,
+                metadata = TerminalMetadata(title = "Shell", scrollbackLines = 1),
+                worktreePath = null,
+            )
+            assertEquals("/repo/worktrees/feature", wtVm.uiState.value.activeSession?.worktreePath)
+            streamFlow.value = TerminalSessionItem(
+                sessionId = "term-sub-1",
+                environmentId = "env-1",
+                threadId = "thr-wt",
+                cwd = "/repo/root",
+                status = TerminalStatus.RUNNING,
+                metadata = TerminalMetadata(title = "Shell", scrollbackLines = 2),
+                worktreePath = null,
+            )
+            assertNull(wtVm.uiState.value.activeSession?.worktreePath)
+
             // (e) EXITED existing session on attach still preserves its location when targeted by terminalId.
             currentSessions.clear()
             currentSessions += TerminalSessionItem(
@@ -828,11 +862,11 @@ class Beta17TerminalWorktreeCwdTest {
                     cwd = "/repo/worktrees/feature",
                     title = "Script",
                     worktreePath = "/repo/worktrees/feature",
-                    shell = listOf("/bin/zsh", "-lc", "pnpm test"),
+                    shell = listOf("/bin/zsh", "-lc", " pnpm test"),
                 )
                 val shellRpc = recorded.last { it.second == LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_OPEN }
                 val shellArr = shellRpc.third.getJSONArray("shell")
-                assertEquals(listOf("/bin/zsh", "-lc", "pnpm test"), (0 until shellArr.length()).map { shellArr.getString(it) })
+                assertEquals(listOf("/bin/zsh", "-lc", " pnpm test"), (0 until shellArr.length()).map { shellArr.getString(it) })
 
                 // (c) TerminalViewModel executes GoatTerminalTarget.ProjectScript even when an existing session is open!
                 val base = PreviewGoatCoreClient()

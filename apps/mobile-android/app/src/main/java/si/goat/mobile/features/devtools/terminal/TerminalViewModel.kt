@@ -26,6 +26,7 @@ import si.goat.mobile.features.devtools.TerminalSnapshot
 import si.goat.mobile.features.devtools.applyResolvedWorktreePath
 import si.goat.mobile.features.devtools.mergeCreatedSessionIntoSnapshot
 import si.goat.mobile.features.devtools.openTerminalSessionForClient
+import si.goat.mobile.features.devtools.preserveSessionWorktree
 import si.goat.mobile.features.devtools.resolveProjectScriptLaunch
 import si.goat.mobile.features.devtools.resolveTerminalOpenLocationForClient
 import si.goat.mobile.features.devtools.subscribeLiveTerminalSession
@@ -642,7 +643,8 @@ class TerminalViewModel(
     }
 
     private fun replaceSessionAfterReconnect(oldSessionId: String, restarted: TerminalSessionItem) {
-        val clamped = upsertPreservingWorktree(restarted)
+        val prev = _uiState.value.sessions.firstOrNull { it.sessionId == oldSessionId || it.sessionId == restarted.sessionId }
+        val clamped = upsertPreservingWorktree(preserveSessionWorktree(prev, restarted))
         runCatching { terminalStore.completeReconnect(clamped.sessionId, clamped.reconnectGeneration, clamped.reconnectGeneration, 0L) }
         val newId = clamped.sessionId
         closedSessionIds.remove(newId)
@@ -746,7 +748,8 @@ class TerminalViewModel(
 
     private fun replaceSession(updated: TerminalSessionItem) {
         if (updated.sessionId in closedSessionIds) return
-        val clamped = upsertPreservingWorktree(updated)
+        val prev = _uiState.value.sessions.firstOrNull { it.sessionId == updated.sessionId }
+        val clamped = upsertPreservingWorktree(preserveSessionWorktree(prev, updated))
         _uiState.update { current ->
             val snap = current.snapshot ?: return@update current
             if (snap.sessions.none { it.sessionId == clamped.sessionId }) return@update current
