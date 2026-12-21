@@ -1,23 +1,77 @@
 import SwiftUI
 
-/// Direct `ForEach` feed rows without an extra wrapping stack so `GoatBotChatView.liveScrollFeed`
-/// can place `LazyVStack` directly inside `ScrollView` (eliminating nested `VStack` -> `LazyVStack`
-/// viewport culling bugs on 15-page main-bot histories).
+/// Direct `ForEach` feed rows inside `GoatBotChatView.liveScrollFeed`'s `LazyVStack`,
+/// splitting older history (lazy) from the trailing live window (eager `VStack` of the latest
+/// `GoatBotFullMetrics.eagerTrailingItemCount` items) so SwiftUI `LazyVStack` can NEVER unmaterialize
+/// the visible bottom viewport to white/blank during active thinking or streaming updates.
 struct GoatBotChatFeedRows: View {
     let viewModel: GoatBotFullViewModel
     let width: CGFloat
+    var splitEagerTrailingWindow: Bool = true
+    var isFollowingBottom: Bool = true
+    var scrollViewportSpace: String = "goat-bot-scroll-viewport"
+    var onDividerFrameChange: ((CGRect?) -> Void)? = nil
+
+    private var splitIndex: Int {
+        guard splitEagerTrailingWindow else { return viewModel.chatListItems.count }
+        return max(0, viewModel.chatListItems.count - GoatBotFullMetrics.eagerTrailingItemCount)
+    }
 
     var body: some View {
-        ForEach(viewModel.feedItems) { item in
-            switch item {
-            case .dayStamp(_, let at):
-                GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
-                    .id(item.id)
-            case .row(let row, let position):
-                rowView(row, position)
-                    .padding(.top, position.rowGap)
-                    .id(item.id)
+        let items = viewModel.chatListItems
+        let cut = splitIndex
+        let older = items[..<cut]
+        let trailing = items[cut...]
+
+        ForEach(older) { item in
+            feedItemView(item)
+        }
+        if !trailing.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(trailing) { item in
+                    feedItemView(item)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func feedItemView(_ item: GoatBotChatListItem) -> some View {
+        switch item {
+        case .dayStamp(_, let at):
+            GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
+                .id(item.id)
+        case .unreadDivider(_, let count):
+            GoatBotUnreadDividerView(count: count)
+                .id(item.id)
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named(scrollViewportSpace))
+                } action: { frame in
+                    onDividerFrameChange?(frame)
+                }
+                .onDisappear {
+                    onDividerFrameChange?(nil)
+                }
+        case .row(let row, let position):
+            let gap = row.kind == .bot && (position == .middle || position == .last)
+                ? max(position.rowGap, 8)
+                : position.rowGap
+            VStack(alignment: .leading, spacing: 4) {
+                if row.kind == .bot, let mark = viewModel.activityPlacement.beforeRow[row.id] {
+                    let key: String = {
+                        if case .steps(let line) = mark { return line.key }
+                        return ""
+                    }()
+                    GoatBotStepsMarkView(
+                        mark: mark,
+                        isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
+                        onToggle: { viewModel.toggleActivityLine($0) }
+                    )
+                }
+                rowView(row, position)
+            }
+            .padding(.top, gap)
+            .id(item.id)
         }
     }
 
@@ -28,6 +82,7 @@ struct GoatBotChatFeedRows: View {
             GoatBotBotReplyView(
                 row: row,
                 position: position,
+                maxWidth: width,
                 viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
                 clock: viewModel.clock
@@ -55,11 +110,11 @@ struct GoatBotChatFeedContent: View {
         Group {
             if isLazy {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
+                    GoatBotChatFeedRows(viewModel: viewModel, width: width, splitEagerTrailingWindow: true)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
+                    GoatBotChatFeedRows(viewModel: viewModel, width: width, splitEagerTrailingWindow: false)
                 }
             }
         }
@@ -108,17 +163,53 @@ struct GoatBotTimeCaption: View {
     }
 }
 
-/// The bot's words, flat on the chat canvas as the native feed draws them (FeedCells.swift:290-318).
+/// The bot's words wrapped in a quiet rounded assistant bubble/card surface
+/// (RN `GoatBotReplyCards.tsx` + `GoatBotCard`, `GoatBotMessageParts.tsx:96-125`), so consecutive
+/// bot replies read as distinct messages in both Light and Dark modes instead of merging on the canvas.
+struct GoatBotAssistantBubbleCard<Content: View>: View {
+    @Environment(\.goatPalette) private var palette
+    let position: GoatBotGroupPosition
+    let isFailure: Bool
+    let isWide: Bool
+    let containerWidth: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: isFailure)
+        let shape = position.assistantBubbleShape()
+        let maxCardWidth = isWide
+            ? max(containerWidth, 120)
+            : max(floor(containerWidth * GoatBotFullMetrics.botBubbleMaxFraction), 120)
+        content()
+            .padding(GoatBotFullMetrics.botBubblePadding)
+            .frame(maxWidth: isWide ? .infinity : maxCardWidth, alignment: .leading)
+            .background(colors.fill, in: shape)
+            .overlay(shape.strokeBorder(colors.border, lineWidth: GoatTokens.Layout.hairlineWidth))
+    }
+}
+
 struct GoatBotBotReplyView: View {
     @Environment(\.goatPalette) private var palette
     let row: GoatBotChatRow
     let position: GoatBotGroupPosition
+    let maxWidth: CGFloat
     let viewModel: GoatBotFullViewModel
     let botName: String
     let clock: GoatBotClock
 
+    private var prefersFullWidth: Bool {
+        if viewModel.cardReplies[row.id] != nil { return true }
+        let blocks = viewModel.markdownByRowID[row.id] ?? MarkdownBlockParser.parseCached(row.text)
+        return blocks.contains { block in
+            switch block {
+            case .codeBlock, .table, .mathBlock: return true
+            default: return false
+            }
+        } || row.text.contains("![")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             if row.isProactive && (position == .first || position == .single) {
                 HStack(spacing: 8) {
                     BotFaceAvatarView(
@@ -134,11 +225,12 @@ struct GoatBotBotReplyView: View {
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
+                .padding(.leading, 8)
             }
             content
-                .padding(.vertical, GoatBotFullMetrics.assistantVerticalInset)
             if position.showsTime {
                 GoatBotTimeCaption(date: row.createdAt, clock: clock)
+                    .padding(.leading, 8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -149,18 +241,50 @@ struct GoatBotBotReplyView: View {
         let ink = row.isFailure ? palette.danger.color : palette.foreground.color
         if let parts = viewModel.cardReplies[row.id] {
             // Keep controls independently accessible. RN omits the message menu for visual replies.
-            GoatBotCardReply(
-                parts: parts,
-                ink: ink,
-                host: viewModel.genUiActions,
+            GoatBotAssistantBubbleCard(
+                position: position,
                 isFailure: row.isFailure,
-                onOpenThreadReference: { viewModel.navigation.openThread($0) }
-            )
-            .id(viewModel.generation)
+                isWide: true,
+                containerWidth: maxWidth
+            ) {
+                GoatBotCardReply(
+                    parts: parts,
+                    ink: ink,
+                    host: viewModel.genUiActions,
+                    isFailure: row.isFailure,
+                    onOpenThreadReference: { viewModel.navigation.openThread($0) }
+                )
+                .id(viewModel.generation)
+            }
         } else {
-            prose(ink: ink)
-                .goatBotMessageActions(row.text)
-                .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
+            let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
+            GoatBotAssistantBubbleCard(
+                position: position,
+                isFailure: row.isFailure,
+                isWide: prefersFullWidth,
+                containerWidth: maxWidth
+            ) {
+                VStack(alignment: .leading, spacing: 0) {
+                    GoatBotCollapsibleBubbleContainer(
+                        rowID: row.id,
+                        text: row.text,
+                        isStreaming: row.isStreaming,
+                        surfaceFill: colors.fill
+                    ) {
+                        prose(ink: ink)
+                    }
+                    if !row.options.isEmpty {
+                        GoatBotInlineQuestionOptionsView(
+                            options: row.options,
+                            canAnswer: viewModel.chatCanSend,
+                            onPick: { viewModel.pickInlineQuestionOption($0) },
+                            onSomethingElse: { viewModel.requestComposerFocusForCustomAnswer() }
+                        )
+                    }
+                }
+            }
+            .goatBotMessageActions(row.text)
+            .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
         }
     }
 
@@ -183,6 +307,7 @@ struct GoatBotBotReplyView: View {
         } else if !blocks.isEmpty {
             ThreadMarkdownRendererView(
                 blocks: blocks,
+                insideBorderedSurface: true,
                 onOpenThreadReference: { viewModel.navigation.openThread($0) }
             )
         } else {
@@ -440,30 +565,6 @@ struct GoatBotArtifactRowView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(artifact.accessibilityLabel)
-    }
-}
-
-/// RN MobileBotLiveStatusFooter: three quiet dots and the phase word, borderless.
-struct GoatBotLiveStatusFooter: View {
-    @Environment(\.goatPalette) private var palette
-    let phase: GoatBotLivePhase
-
-    var body: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { _ in
-                    Circle()
-                        .fill(palette.foregroundMuted.color)
-                        .frame(width: GoatBotFullMetrics.liveDot, height: GoatBotFullMetrics.liveDot)
-                }
-            }
-            Text(phase.label)
-                .font(.footnote)
-                .foregroundStyle(palette.foregroundMuted.color)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
     }
 }
 

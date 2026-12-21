@@ -96,13 +96,17 @@ public struct ComposerSendPresentation: Sendable, Equatable {
         }
     }
 
-    /// RN ThreadComposer.tsx:298-299. Connected, empty queue, and no upload still sends.
+    /// RN `isComposerDeliveryDeferred` (PR #6872 `#6591`, `composerSendPresentation.ts:27-37`):
+    /// Fleet machine New Tasks start directly on that machine rather than queuing into the local outbox.
     public static func deliveryDeferred(
         phase: ComposerConnectionPhase,
         queueCount: Int,
-        attachmentUploading: Bool
+        attachmentUploading: Bool,
+        isDraft: Bool = false,
+        isRemoteMachineTarget: Bool = false
     ) -> Bool {
-        phase != .connected || queueCount > 0 || attachmentUploading
+        if isDraft && isRemoteMachineTarget { return false }
+        return phase != .connected || queueCount > 0 || attachmentUploading
     }
 
     public static func resolve(_ input: ComposerTrailingControlInput) -> ComposerSendPresentation {

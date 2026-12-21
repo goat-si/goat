@@ -114,6 +114,70 @@ extension ThreadListPartition {
             return nil
         }
 
+        /// Resolves the natural launcher parent ignoring `isPinned` and `.detached` so unfolded children
+        /// (pinned, detached, or escaped from snoozed/settled parents) can be subtracted from rollups
+        /// and `launch_pages` totals without double-counting (RN `unfoldedSummary`, PR #6838).
+        func resolveNaturalLauncherParentID(for thread: ThreadSummary) -> String? {
+            if let origin = thread.launchOrigin {
+                let isSubagent = thread.parentThreadID != nil
+                if foldsUnderLauncherRow(
+                    launchedByKind: origin.kind,
+                    via: origin.via,
+                    launcherEnvironmentID: origin.environmentID,
+                    isSubagentLineage: isSubagent,
+                    pinned: false
+                ) {
+                    let rawOriginID = HostScopedThreadID.rawThreadID(from: origin.threadID)
+                    if let targetEnv = origin.environmentID, !targetEnv.isEmpty {
+                        if let exact = resolveSameMachine(machineID: targetEnv, rawID: rawOriginID, excluding: thread.id) {
+                            return exact
+                        }
+                        if let unique = uniqueIDByRaw[rawOriginID] ?? nil, unique != thread.id {
+                            return unique
+                        }
+                        return nil
+                    }
+                    if let local = resolveSameMachine(machineID: thread.machineID, rawID: rawOriginID, excluding: thread.id) {
+                        return local
+                    }
+                    if let unique = uniqueIDByRaw[rawOriginID] ?? nil, unique != thread.id {
+                        return unique
+                    }
+                    return nil
+                }
+            } else if let launchedBy = thread.launchedBy,
+                      let parentRaw = thread.lineageParentThreadID,
+                      !parentRaw.isEmpty,
+                      foldsUnderLauncherRow(
+                          launchedByKind: launchedBy,
+                          via: thread.launchedByVia,
+                          launcherEnvironmentID: thread.launchedByEnvironmentID,
+                          isSubagentLineage: thread.parentThreadID != nil || thread.lineageRelationship?.lowercased() == "subagent",
+                          pinned: false
+                      ) {
+                if let targetEnv = thread.launchedByEnvironmentID, !targetEnv.isEmpty {
+                    if let exact = resolveSameMachine(machineID: targetEnv, rawID: parentRaw, excluding: thread.id) {
+                        return exact
+                    }
+                    if let unique = uniqueIDByRaw[parentRaw] ?? nil, unique != thread.id {
+                        return unique
+                    }
+                    return nil
+                }
+                return resolveSameMachine(machineID: thread.machineID, rawID: parentRaw, excluding: thread.id)
+            }
+            if let directParent = thread.parentThreadID, !directParent.isEmpty {
+                let rawParentID = HostScopedThreadID.rawThreadID(from: directParent)
+                if let local = resolveSameMachine(machineID: thread.machineID, rawID: rawParentID, excluding: thread.id) {
+                    return local
+                }
+                if let unique = uniqueIDByRaw[rawParentID] ?? nil, unique != thread.id {
+                    return unique
+                }
+            }
+            return nil
+        }
+
         private func resolveSameMachine(machineID: String, rawID: String, excluding selfID: String) -> String? {
             if let direct = byID[rawID], direct.id != selfID, direct.machineID == machineID {
                 return direct.id
@@ -166,7 +230,16 @@ extension ThreadListPartition {
         lifecycle: ThreadListLifecycleSnapshot
     ) -> FoldResult {
         guard !listed.isEmpty else {
-            return FoldResult(roots: [], childrenByParentID: [:], parentByChildID: [:], liftByID: [:], stateByID: [:], unseenChildIDs: [])
+            return FoldResult(
+                roots: [],
+                childrenByParentID: [:],
+                parentByChildID: [:],
+                liftByID: [:],
+                stateByID: [:],
+                unseenChildIDs: [],
+                unfoldedByParentID: [:],
+                unfoldedEscapedByParentID: [:]
+            )
         }
         let index = ThreadLookupIndex(listed)
         var positionByID: [String: Int] = [:]
@@ -183,9 +256,32 @@ extension ThreadListPartition {
             }
         }
 
-        // Fast path: no parent-child edges at all -> skip cycle detection & DFS
+        // Fast path: no parent-child edges at all -> still check pinned/detached unfolded children for rollup accuracy.
         guard !candidateParent.isEmpty else {
-            return FoldResult(roots: listed, childrenByParentID: [:], parentByChildID: [:], liftByID: [:], stateByID: [:], unseenChildIDs: [])
+            var unfolded: [String: ThreadLauncherUnfoldedSummary] = [:]
+            for thread in listed {
+                guard let naturalParent = index.resolveNaturalLauncherParentID(for: thread) else { continue }
+                var entry = unfolded[naturalParent] ?? .zero
+                entry.total += 1
+                let life = lifecycle.lifecycle(for: thread.id)
+                if thread.status == .approval || thread.status == .input || life.needsInput || life.hasChildAttention {
+                    entry.attention += 1
+                } else if thread.status == .working || thread.status == .waiting
+                    || (life.isWaiting && thread.status == .ready) || life.isWorking {
+                    entry.running += 1
+                }
+                unfolded[naturalParent] = entry
+            }
+            return FoldResult(
+                roots: listed,
+                childrenByParentID: [:],
+                parentByChildID: [:],
+                liftByID: [:],
+                stateByID: [:],
+                unseenChildIDs: [],
+                unfoldedByParentID: unfolded,
+                unfoldedEscapedByParentID: [:]
+            )
         }
 
         // Pass 2: O(N) cycle detection — any thread on a cycle stays a top-level root.
@@ -335,13 +431,40 @@ extension ThreadListPartition {
 
         let roots = listed.filter { parentByChildID[$0.id] == nil }
         let foldedUnseen = unseenChildIDs.filter { parentByChildID[$0] != nil }
+        var unfoldedByParentID: [String: ThreadLauncherUnfoldedSummary] = [:]
+        var unfoldedEscapedByParentID: [String: ThreadLauncherUnfoldedSummary] = [:]
+        for thread in roots {
+            let childState = stateByID[thread.id] ?? .finished
+            if let naturalParent = index.resolveNaturalLauncherParentID(for: thread) {
+                var entry = unfoldedByParentID[naturalParent] ?? .zero
+                entry.total += 1
+                switch childState {
+                case .attention: entry.attention += 1
+                case .working: entry.running += 1
+                case .finished: break
+                }
+                unfoldedByParentID[naturalParent] = entry
+            }
+            if let escapedParent = candidateParent[thread.id] {
+                var escaped = unfoldedEscapedByParentID[escapedParent] ?? .zero
+                escaped.total += 1
+                switch childState {
+                case .attention: escaped.attention += 1
+                case .working: escaped.running += 1
+                case .finished: break
+                }
+                unfoldedEscapedByParentID[escapedParent] = escaped
+            }
+        }
         return FoldResult(
             roots: roots,
             childrenByParentID: childrenByParentID,
             parentByChildID: parentByChildID,
             liftByID: liftByID,
             stateByID: stateByID,
-            unseenChildIDs: foldedUnseen
+            unseenChildIDs: foldedUnseen,
+            unfoldedByParentID: unfoldedByParentID,
+            unfoldedEscapedByParentID: unfoldedEscapedByParentID
         )
     }
 

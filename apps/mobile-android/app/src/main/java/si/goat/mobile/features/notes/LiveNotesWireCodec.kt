@@ -1,14 +1,19 @@
 package si.goat.mobile.features.notes
 
+import java.text.Normalizer
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Pure JSON wire codecs and workspace path helpers shared by [LiveNotesHostCalls] and
- * [LiveNotesOutboxBridge].
+ * Pure JSON wire codecs and path validators for canonical RN Notes Hub RPCs
+ * (`packages/contracts/src/notes.ts` & `notesRpc.ts`) shared by [LiveNotesHostCalls]
+ * and [LiveNotesOutboxBridge].
  */
 internal object LiveNotesWireCodec {
     const val NOTES_SUBDIR = ".goat/notes"
+    private const val MAX_NOTE_PATH_LENGTH = 300
+    private const val MAX_NOTE_FOLDER_LENGTH = 120
+    private val NOTE_ATTACHMENT_PATH_REGEX = Regex("""^\.attachments/[0-9a-f]{16}\.[a-z0-9]{1,10}$""")
 
     fun isAbsolutePath(path: String?): Boolean {
         val p = path?.trim().orEmpty()
@@ -23,6 +28,42 @@ internal object LiveNotesWireCodec {
 
     fun stripNotesPrefix(rawPath: String): String =
         rawPath.trim().trimStart('/').removePrefix("$NOTES_SUBDIR/")
+
+    private fun isValidNoteSegment(segment: String): Boolean {
+        if (segment.isEmpty() || segment.startsWith(".") || segment.trim() != segment) return false
+        return segment.none { ch -> ch.code <= 0x1f || ch.code == 0x7f || ch == '\\' || ch == '/' || ch == ':' }
+    }
+
+    /**
+     * Validates and normalizes a hub note path (`NotePath` in `packages/contracts/src/notes.ts:39-57`):
+     * relative NFC `.md` path with at most one top-level folder and no traversal or hidden segments.
+     */
+    fun canonicalNotePath(rawPath: String): String? {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("/") || trimmed.startsWith("\\")) return null
+        val normalized = Normalizer.normalize(trimmed.removePrefix("$NOTES_SUBDIR/"), Normalizer.Form.NFC)
+        if (normalized.isEmpty() || normalized.length > MAX_NOTE_PATH_LENGTH || !normalized.endsWith(".md")) return null
+        val segments = normalized.split('/')
+        if (segments.size > 2) return null
+        if (segments.size == 2 && segments[0].length > MAX_NOTE_FOLDER_LENGTH) return null
+        val file = segments.last()
+        if (file.length <= ".md".length) return null
+        if (!segments.all(::isValidNoteSegment)) return null
+        return normalized
+    }
+
+    /**
+     * Validates a relative note file path for `assets.createUrl` (`note-file` resource):
+     * allows `.attachments/<16-hex>.<ext>` (`NoteAttachmentPath` in `notes.ts:249`) or a valid
+     * canonical `.md` note path, rejecting absolute paths, hidden files (`.env`), and traversal.
+     */
+    fun canonicalNoteAssetPath(rawPath: String): String? {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("/") || trimmed.startsWith("\\")) return null
+        val normalized = Normalizer.normalize(trimmed.removePrefix("$NOTES_SUBDIR/"), Normalizer.Form.NFC)
+        if (NOTE_ATTACHMENT_PATH_REGEX.matches(normalized)) return normalized
+        return canonicalNotePath(normalized)
+    }
 
     fun serializeNoteDocument(doc: NoteDocumentItem): String = JSONObject().apply {
         put("path", doc.path)
@@ -66,65 +107,54 @@ internal object LiveNotesWireCodec {
     fun deserializeNoteDocument(path: String, rawJson: String): NoteDocumentItem? {
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
         if (obj.length() == 0) return null
-        val doc = parseNoteDocument(path, rawJson)
-        val updatedBy = NoteAuthor.entries.firstOrNull {
-            it.wireName.equals(obj.optString("updatedBy"), ignoreCase = true)
-        }
-        val threadsArr = obj.optJSONArray("threads")
-        val threads = if (threadsArr == null) {
-            emptyList()
-        } else {
-            buildList(threadsArr.length()) {
-                for (i in 0 until threadsArr.length()) {
-                    val t = threadsArr.optJSONObject(i) ?: continue
-                    val tid = t.optString("threadId").trim()
-                    if (tid.isEmpty()) continue
-                    val host = if (t.isNull("host")) null else t.optString("host").takeIf { it.isNotBlank() }
-                    val lrObj = t.optJSONObject("lastResult")
-                    val lr = lrObj?.let {
-                        NoteThreadResult(
-                            runStatus = it.optString("runStatus"),
-                            outcome = if (it.isNull("outcome")) null else it.optString("outcome").takeIf { s -> s.isNotBlank() },
-                            summary = if (it.isNull("summary")) null else it.optString("summary").takeIf { s -> s.isNotBlank() },
-                        )
-                    }
-                    add(NoteThreadLink(threadId = tid, host = host, lastResult = lr))
-                }
-            }
-        }
-        return doc.copy(updatedBy = updatedBy, threads = threads)
+        return parseNoteDocument(path, rawJson)
     }
 
     fun parseNotesFeed(raw: String): NotesFeedSnapshot {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return NotesFeedSnapshot(emptyList())
-        val payload = root.optJSONObject("workspaceListing") ?: root
+        val payload = root.optJSONObject("notesList")
+            ?: root.optJSONObject("workspaceListing")
+            ?: root.optJSONObject("value")
+            ?: root
         val entries = payload.optJSONArray("notes") ?: payload.optJSONArray("entries") ?: JSONArray()
         val notes = buildList(entries.length()) {
             for (i in 0 until entries.length()) {
                 val item = entries.optJSONObject(i) ?: continue
-                if (item.optString("kind").equals("directory", ignoreCase = true)) continue
-                val rawPath = item.optString("path").ifBlank { item.optString("relativePath") }
+                if (item.optNonNullString("kind").equals("directory", ignoreCase = true)) continue
+                val rawPath = item.optNonNullString("path").ifBlank { item.optNonNullString("relativePath") }
                 val path = stripNotesPrefix(rawPath)
                 if (path.isBlank()) continue
-                val folder = path.substringBefore("/", "").takeIf { path.contains("/") && it.isNotEmpty() }
-                val statusStr = item.optString("status", "idea").lowercase()
+                val folder = item.optNullableString("folder")
+                    ?: path.substringBefore("/", "").takeIf { path.contains("/") && it.isNotEmpty() }
+                val statusStr = item.optNonNullString("status").ifBlank { "idea" }.lowercase()
                 val status = NoteStatus.entries.firstOrNull { it.wireName == statusStr } ?: NoteStatus.IDEA
                 add(
                     NoteSummaryItem(
                         path = path,
                         folder = folder,
-                        title = item.optString("title").ifBlank { path.substringAfterLast('/').removeSuffix(".md") },
+                        title = item.optNonNullString("title").ifBlank { path.substringAfterLast('/').removeSuffix(".md") },
                         status = status,
                         pinned = item.optBoolean("pinned", false),
-                        preview = item.optString("preview"),
-                        revision = item.optString("revision").ifBlank { item.optString("version") },
-                        updatedAt = item.optString("updatedAt"),
+                        preview = item.optNonNullString("preview"),
+                        threads = parseThreadLinks(item.optJSONArray("threads")),
+                        updatedBy = parseAuthor(item.optNullableString("updatedBy")),
+                        revision = item.optNonNullString("revision").ifBlank { item.optNonNullString("version") },
+                        updatedAt = item.optNonNullString("updatedAt"),
                         size = item.optInt("size", 0),
                     ),
                 )
             }
         }
-        val folders = notes.mapNotNull { it.folder }.distinct().sorted()
+        val explicitFolders = buildList {
+            val arr = payload.optJSONArray("folders")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val f = arr.optString(i, "").trim()
+                    if (f.isNotEmpty()) add(f)
+                }
+            }
+        }
+        val folders = (explicitFolders + notes.mapNotNull { it.folder }).distinct().sorted()
         return NotesFeedSnapshot(notes = notes, folders = folders, truncated = payload.optBoolean("truncated", false))
     }
 
@@ -135,32 +165,140 @@ internal object LiveNotesWireCodec {
         fallbackStatus: NoteStatus? = null,
     ): NoteDocumentItem {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        val payload = root.optJSONObject("workspaceFile")
+        val payload = root.optJSONObject("note")
+            ?: root.optJSONObject("noteDocument")
+            ?: root.optJSONObject("workspaceFile")
             ?: root.optJSONObject("workspaceFileWritten")
+            ?: root.optJSONObject("value")
             ?: root
-        val body = payload.optString("body").ifBlank { payload.optString("contents").ifBlank { fallbackBody } }
-        val statusStr = payload.optString("status").lowercase()
+        val body = payload.optRawNonNullString("body")
+            .ifEmpty { payload.optRawNonNullString("contents") }
+            .ifEmpty { fallbackBody }
+        val statusStr = payload.optNonNullString("status").lowercase()
         val status = NoteStatus.entries.firstOrNull { it.wireName == statusStr } ?: fallbackStatus ?: NoteStatus.IDEA
         val resolvedPath = stripNotesPrefix(
-            payload.optString("relativePath").ifBlank { payload.optString("path").ifBlank { path } },
+            payload.optNonNullString("path")
+                .ifBlank { payload.optNonNullString("relativePath") }
+                .ifBlank { path },
         )
-        val folder = resolvedPath.substringBefore("/", "").takeIf { resolvedPath.contains("/") && it.isNotEmpty() }
-        val byteLen = if (payload.has("byteLength")) {
-            payload.optInt("byteLength")
-        } else {
-            payload.optInt("size", body.toByteArray(Charsets.UTF_8).size)
+        val folder = payload.optNullableString("folder")
+            ?: resolvedPath.substringBefore("/", "").takeIf { resolvedPath.contains("/") && it.isNotEmpty() }
+        val byteLen = when {
+            payload.has("size") && !payload.isNull("size") -> payload.optInt("size", 0)
+            payload.has("byteLength") && !payload.isNull("byteLength") -> payload.optInt("byteLength", 0)
+            else -> body.toByteArray(Charsets.UTF_8).size
         }
         return NoteDocumentItem(
             path = resolvedPath,
             folder = folder,
-            title = payload.optString("title").ifBlank { resolvedPath.substringAfterLast('/').removeSuffix(".md") },
+            title = payload.optNonNullString("title").ifBlank { resolvedPath.substringAfterLast('/').removeSuffix(".md") },
             status = status,
             pinned = payload.optBoolean("pinned", false),
-            preview = payload.optString("preview").ifBlank { body.lineSequence().firstOrNull { it.isNotBlank() }?.take(140).orEmpty() },
-            revision = payload.optString("revision").ifBlank { payload.optString("version") },
-            updatedAt = payload.optString("updatedAt"),
+            preview = payload.optNonNullString("preview")
+                .ifBlank { body.lineSequence().firstOrNull { it.isNotBlank() }?.take(140).orEmpty() },
+            threads = parseThreadLinks(payload.optJSONArray("threads")),
+            updatedBy = parseAuthor(payload.optNullableString("updatedBy")),
+            revision = payload.optNonNullString("revision").ifBlank { payload.optNonNullString("version") },
+            updatedAt = payload.optNonNullString("updatedAt"),
             size = byteLen,
             body = body,
         )
     }
+
+    fun parseWorkTargets(raw: String): NoteWorkTargetsSnapshot {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val payload = root.optJSONObject("workTargets")
+            ?: root.optJSONObject("value")
+            ?: root
+        val hubProjectsArr = payload.optJSONObject("hub")?.optJSONArray("projects")
+            ?: payload.optJSONArray("hubProjects")
+            ?: JSONArray()
+        val hubProjects = buildList(hubProjectsArr.length()) {
+            for (i in 0 until hubProjectsArr.length()) {
+                val obj = hubProjectsArr.optJSONObject(i) ?: continue
+                val id = obj.optNonNullString("projectId").ifBlank { obj.optNonNullString("id") }
+                val rootPath = obj.optNonNullString("workspaceRoot").ifBlank { obj.optNonNullString("path") }
+                val title = obj.optNonNullString("title").ifBlank { rootPath.substringAfterLast('/') }
+                if (id.isNotBlank() && rootPath.isNotBlank()) {
+                    add(NoteHubProject(projectId = id, title = title, workspaceRoot = rootPath))
+                }
+            }
+        }
+        val hostsArr = payload.optJSONArray("hosts") ?: JSONArray()
+        val hosts = buildList(hostsArr.length()) {
+            for (i in 0 until hostsArr.length()) {
+                val obj = hostsArr.optJSONObject(i) ?: continue
+                val host = obj.optNonNullString("host").ifBlank { obj.optNonNullString("id") }
+                if (host.isBlank()) continue
+                val label = obj.optNonNullString("label").ifBlank { host }
+                val kind = if (obj.optNonNullString("kind").equals("ssh", ignoreCase = true)) {
+                    NoteRemoteHostKind.SSH
+                } else {
+                    NoteRemoteHostKind.LINKED
+                }
+                add(NoteRemoteHost(host = host, label = label, kind = kind))
+            }
+        }
+        return NoteWorkTargetsSnapshot(hubProjects = hubProjects, hosts = hosts)
+    }
+
+    fun parseWorkTargetProjects(raw: String): List<NoteRemoteProject> {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val payload = root.optJSONObject("workTargetProjects")
+            ?: root.optJSONObject("machineNewThreadOptions")
+            ?: root.optJSONObject("value")
+            ?: root
+        val arr = payload.optJSONArray("projects") ?: JSONArray()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val path = obj.optNonNullString("path").ifBlank { obj.optNonNullString("workspaceRoot") }
+                val title = obj.optNonNullString("title").ifBlank { path.substringAfterLast('/') }
+                if (path.isNotBlank()) add(NoteRemoteProject(title = title, path = path))
+            }
+        }
+    }
+
+    fun parseConflictCurrent(path: String, raw: String): NoteDocumentItem? {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val current = root.optJSONObject("current")
+            ?: root.optJSONObject("value")?.optJSONObject("current")
+            ?: root.optJSONObject("error")?.optJSONObject("current")
+            ?: root.optJSONObject("details")?.optJSONObject("current")
+            ?: return null
+        return parseNoteDocument(path, current.toString())
+    }
+
+    private fun parseAuthor(raw: String?): NoteAuthor? =
+        raw?.let { value -> NoteAuthor.entries.firstOrNull { it.wireName.equals(value, ignoreCase = true) } }
+
+    private fun parseThreadLinks(arr: JSONArray?): List<NoteThreadLink> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val t = arr.optJSONObject(i) ?: continue
+                val tid = t.optNonNullString("threadId")
+                if (tid.isEmpty()) continue
+                val host = t.optNullableString("host")
+                val lrObj = t.optJSONObject("lastResult")
+                val lr = lrObj?.let {
+                    NoteThreadResult(
+                        runStatus = it.optNonNullString("runStatus"),
+                        outcome = it.optNullableString("outcome"),
+                        summary = it.optNullableString("summary"),
+                    )
+                }
+                add(NoteThreadLink(threadId = tid, host = host, lastResult = lr))
+            }
+        }
+    }
+
+    private fun JSONObject.optRawNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "").trim()
+
+    private fun JSONObject.optNullableString(key: String): String? =
+        if (isNull(key)) null else optString(key, "").trim().takeIf { it.isNotEmpty() }
 }

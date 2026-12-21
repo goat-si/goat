@@ -114,7 +114,13 @@ internal fun Modifier.workLogPressable(onTap: (() -> Unit)?, onLongPress: (() ->
 
 /** "Worked for 4.2s" fold header (RN `thread-feed/RunFoldButton.tsx:50-95`): label, then a right chevron. */
 @Composable
-internal fun ThreadRunFoldRow(label: String, expanded: Boolean, lineCounts: ThreadFeedLineCounts?, onToggle: () -> Unit) {
+internal fun ThreadRunFoldRow(
+    label: String,
+    expanded: Boolean,
+    lineCounts: ThreadFeedLineCounts?,
+    onToggle: () -> Unit,
+    onRevert: (() -> Unit)? = null,
+) {
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier
@@ -136,6 +142,16 @@ internal fun ThreadRunFoldRow(label: String, expanded: Boolean, lineCounts: Thre
         ThreadDisclosureChevron(expanded, pointsRight = true, size = 15.dp, color = colors.foregroundMuted)
         Box(Modifier.weight(1f))
         if (lineCounts != null) ThreadLineCounts(lineCounts)
+        if (onRevert != null) {
+            Text(
+                text = "Revert",
+                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                color = colors.foregroundMuted,
+                modifier = Modifier
+                    .workLogPressable(onTap = onRevert, onLongPress = null)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 

@@ -59,6 +59,25 @@ impl NativeClientWakeListener for ReentrantDrainListener {
     }
 }
 
+fn wait_both_pools_committed(
+    handle: &NativeClientHandle,
+    min_conv_writes: u64,
+    min_shell_writes: u64,
+) -> bool {
+    wait_until(std::time::Duration::from_secs(2), || {
+        let conv = handle.conversation_cache().stats();
+        let shell = handle.shell_cache().stats();
+        conv.opened
+            && conv.open_connections > 0
+            && conv.active_transactions == 0
+            && conv.committed_writes >= min_conv_writes
+            && shell.opened
+            && shell.open_connections > 0
+            && shell.active_transactions == 0
+            && shell.committed_writes >= min_shell_writes
+    })
+}
+
 fn make_test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
     let conv_path = dir.path().join("conversations.sqlite");
     let mut cfg: FfiNativeClientConfig =
@@ -129,12 +148,8 @@ fn dual_sqlite_0xdead10cc_quiesce_resume_and_memory_trim_coordinates_both_pools(
         .expect("ingest frame");
 
     assert!(
-        handle.conversation_cache().open_connection_count() > 0,
-        "conversations.sqlite must be open after active write"
-    );
-    assert!(
-        handle.shell_cache().open_connection_count() > 0,
-        "shell-store.sqlite must be open after shell card write"
+        wait_both_pools_committed(&handle, 1, 1),
+        "both conversations.sqlite and shell-store.sqlite must open and commit after async active write"
     );
 
     // 1. willResignActive -> Quiescing across both caches + supervisor.
@@ -208,8 +223,7 @@ fn dual_sqlite_0xdead10cc_quiesce_resume_and_memory_trim_coordinates_both_pools(
             310,
         )
         .expect("post-resume ingest");
-    assert!(handle.conversation_cache().open_connection_count() > 0);
-    assert!(handle.shell_cache().open_connection_count() > 0);
+    assert!(wait_both_pools_committed(&handle, 2, 2));
 
     // 5. trim_memory coordinates all stores cleanly without deadlock.
     let trim = handle.trim_memory(true).expect("trim_memory");
@@ -306,8 +320,7 @@ fn background_time_expiring_from_active_and_zero_deadline_quiesce_close_both_poo
             110,
         )
         .expect("ingest");
-    assert!(handle.conversation_cache().open_connection_count() > 0);
-    assert!(handle.shell_cache().open_connection_count() > 0);
+    assert!(wait_both_pools_committed(&handle, 1, 1));
 
     // Calling background_time_expiring directly from Active MUST close both pools (never stale-ok).
     let expired = handle
@@ -334,8 +347,7 @@ fn background_time_expiring_from_active_and_zero_deadline_quiesce_close_both_poo
     handle
         .ingest_raw_frame(env_id, socket_id, attach.attachment_epoch, frame2, 210)
         .expect("ingest2");
-    assert!(handle.conversation_cache().open_connection_count() > 0);
-    assert!(handle.shell_cache().open_connection_count() > 0);
+    assert!(wait_both_pools_committed(&handle, 2, 2));
 
     let zero_q = handle.quiesce_and_close(0, 220).expect("quiesce 0");
     assert!(zero_q.safe_to_suspend);
@@ -675,7 +687,13 @@ fn background_time_expiring_does_not_block_behind_quiesce_lifecycle_lock() {
             110,
         )
         .expect("ingest");
-    assert!(handle.conversation_cache().open_connection_count() > 0);
+    assert!(wait_until(std::time::Duration::from_secs(2), || {
+        let conv = handle.conversation_cache().stats();
+        conv.opened
+            && conv.open_connections > 0
+            && conv.active_transactions == 0
+            && conv.committed_writes >= 1
+    }));
 
     // Hold an external SQLite write transaction so a concurrent write blocks inside SQLite,
     // causing quiesce_and_close(1500, ...) to drain for up to 1500ms.
@@ -1196,6 +1214,10 @@ fn delayed_offloaded_baseline_never_regresses_newer_sync_baseline() {
             110,
         )
         .expect("seed seq 1");
+    assert!(
+        wait_both_pools_committed(&handle, 1, 1),
+        "seed seq 1 async writes must initialize both SQLite files before external lock"
+    );
 
     // Lock shell-store.sqlite so the offloaded DB worker blocks on dirty card flush before
     // processing Tokio's queued conversation baseline (seq 2).
@@ -1481,6 +1503,10 @@ fn quiesce_shares_single_deadline_across_db_worker_and_pool_drain() {
             110,
         )
         .expect("seed");
+    assert!(
+        wait_both_pools_committed(&handle, 1, 1),
+        "seed async writes must initialize both SQLite files before external lock"
+    );
 
     let lock_shell = rusqlite::Connection::open(&shell_path).expect("open shell");
     lock_shell

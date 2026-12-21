@@ -8,7 +8,8 @@ use crate::rpc_ffi::FfiRpcInboundEvent;
 
 use super::super::pipeline::MegazordInner;
 use super::super::types::{FfiNativeClientError, FfiNativeIngestOutcome};
-use super::{VisibleChunk, extract_rpc_error_details, is_assistant_markdown_stream};
+use super::parser::{PeekResult, RpcPeekRoute};
+use super::{VisibleChunk, is_assistant_markdown_stream};
 
 impl MegazordInner {
     pub(super) fn apply_stream_lifecycle_action(
@@ -333,47 +334,137 @@ impl MegazordInner {
         Ok(())
     }
 
-    pub(super) fn handle_rpc_ingress(
+    pub(crate) fn is_rpc_attachment_active(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) -> bool {
+        if environment_id.is_empty() || socket_id.is_empty() {
+            return true;
+        }
+        // R1 P2-3: Zero-allocation fast path via `RuntimeState::active_attachments`, falling back
+        // to `self.rpc.snapshot()` only on a cache miss (e.g. direct `rpc().attach_socket` calls).
+        if let Ok(guard) = self.lock_runtime()
+            && guard.is_attachment_cached_active(environment_id, socket_id, attachment_epoch)
+        {
+            return true;
+        }
+        match self.rpc.snapshot() {
+            Ok(snap) => snap.attached_sockets.iter().any(|s| {
+                s.environment_id == environment_id
+                    && s.socket_id == socket_id
+                    && s.attachment_epoch == attachment_epoch
+            }),
+            Err(_) => true,
+        }
+    }
+
+    pub(super) fn handle_rpc_ingress_peeked(
         &self,
         environment_id: &str,
         socket_id: &str,
         attachment_epoch: u64,
         raw_json: &str,
-    ) -> Result<Option<FfiNativeIngestOutcome>, FfiNativeClientError> {
+        peek: &PeekResult<'_>,
+    ) -> Result<Option<(FfiNativeIngestOutcome, bool)>, FfiNativeClientError> {
+        let Some(envelope) = peek.envelope.as_ref() else {
+            // Preserve exact stale-socket rejection even for non-object/invalid JSON frames.
+            if !self.is_rpc_attachment_active(environment_id, socket_id, attachment_epoch) {
+                self.metrics.inc_offscreen_suppressed();
+                return Ok(Some((
+                    FfiNativeIngestOutcome {
+                        rust_internal_consumed: true,
+                        is_visible_thread: false,
+                        suppressed_offscreen: true,
+                        wake_queued: false,
+                    },
+                    true,
+                )));
+            }
+            return Ok(None);
+        };
+
+        let rpc_input = match envelope.rpc_route() {
+            RpcPeekRoute::Skip => {
+                if !self.is_rpc_attachment_active(environment_id, socket_id, attachment_epoch) {
+                    self.metrics.inc_offscreen_suppressed();
+                    return Ok(Some((
+                        FfiNativeIngestOutcome {
+                            rust_internal_consumed: true,
+                            is_visible_thread: false,
+                            suppressed_offscreen: true,
+                            wake_queued: false,
+                        },
+                        true,
+                    )));
+                }
+                return Ok(None);
+            }
+            RpcPeekRoute::CursorOnly {
+                type_raw,
+                sub_id_raw,
+                cursor_raw,
+            } => {
+                if !self.is_rpc_attachment_active(environment_id, socket_id, attachment_epoch) {
+                    self.metrics.inc_offscreen_suppressed();
+                    return Ok(Some((
+                        FfiNativeIngestOutcome {
+                            rust_internal_consumed: true,
+                            is_visible_thread: false,
+                            suppressed_offscreen: true,
+                            wake_queued: false,
+                        },
+                        true,
+                    )));
+                }
+                format!(
+                    r#"{{"type":{},"subId":{},"cursor":{}}}"#,
+                    type_raw.get(),
+                    sub_id_raw.get(),
+                    cursor_raw.get()
+                )
+            }
+            RpcPeekRoute::FullFrame => raw_json.to_owned(),
+        };
+
         let Ok(event) = self.rpc.handle_ingress_frame(
             environment_id.to_owned(),
             socket_id.to_owned(),
             attachment_epoch,
-            raw_json.to_owned(),
+            rpc_input,
         ) else {
             return Ok(None);
         };
         match event {
             FfiRpcInboundEvent::IgnoredStaleSocket { .. } => {
                 self.metrics.inc_offscreen_suppressed();
-                Ok(Some(FfiNativeIngestOutcome {
-                    rust_internal_consumed: true,
-                    is_visible_thread: false,
-                    suppressed_offscreen: true,
-                    wake_queued: false,
-                }))
+                Ok(Some((
+                    FfiNativeIngestOutcome {
+                        rust_internal_consumed: true,
+                        is_visible_thread: false,
+                        suppressed_offscreen: true,
+                        wake_queued: false,
+                    },
+                    true,
+                )))
             }
             FfiRpcInboundEvent::Response {
                 environment_id: env,
                 method,
-                envelope,
+                envelope: rpc_env,
                 ..
             } => {
                 let (error_code, error_message) =
-                    extract_rpc_error_details(raw_json, envelope.error.as_ref());
+                    envelope.extract_rpc_error_details(rpc_env.error.as_ref());
                 let wake = {
                     let mut guard = self.lock_runtime()?;
                     guard.runtime.push_rpc_response(
                         env,
-                        envelope.request_id,
+                        rpc_env.request_id,
                         method,
-                        envelope.error.is_none(),
-                        envelope.result_json,
+                        rpc_env.error.is_none(),
+                        rpc_env.result_json,
                         error_code,
                         error_message,
                     );
@@ -383,12 +474,15 @@ impl MegazordInner {
                 if let Some(pending) = wake {
                     self.deliver_wake(pending)?;
                 }
-                Ok(Some(FfiNativeIngestOutcome {
-                    rust_internal_consumed: true,
-                    is_visible_thread: false,
-                    suppressed_offscreen: false,
-                    wake_queued,
-                }))
+                Ok(Some((
+                    FfiNativeIngestOutcome {
+                        rust_internal_consumed: true,
+                        is_visible_thread: false,
+                        suppressed_offscreen: false,
+                        wake_queued,
+                    },
+                    false,
+                )))
             }
             FfiRpcInboundEvent::RequestProgress {
                 environment_id: env,
@@ -408,12 +502,15 @@ impl MegazordInner {
                 if let Some(pending) = wake {
                     self.deliver_wake(pending)?;
                 }
-                Ok(Some(FfiNativeIngestOutcome {
-                    rust_internal_consumed: true,
-                    is_visible_thread: false,
-                    suppressed_offscreen: false,
-                    wake_queued,
-                }))
+                Ok(Some((
+                    FfiNativeIngestOutcome {
+                        rust_internal_consumed: true,
+                        is_visible_thread: false,
+                        suppressed_offscreen: false,
+                        wake_queued,
+                    },
+                    false,
+                )))
             }
             FfiRpcInboundEvent::SubscriptionEvent { .. }
             | FfiRpcInboundEvent::HostNotification { .. }

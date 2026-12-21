@@ -236,6 +236,29 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
         .as_deref(),
         Some("invalid_expected_version")
     );
+    let backfill_local = validate_phone_client_frame(
+        "history_backfill",
+        r#"{"threadId":"thr-1","fromSeq":5,"beforeSeq":12,"limit":50,"maxBytes":65536}"#,
+    );
+    assert!(backfill_local.valid, "expected valid: {backfill_local:?}");
+    assert_eq!(backfill_local.required_scopes, vec!["orchestration:read"]);
+    let backfill_remote = validate_phone_client_frame(
+        "history_backfill",
+        &json!({
+            "threadId": "thr-1",
+            "machine": { "nodeId": REAL_UUID_ENV, "name": "Studio" },
+            "fromSeq": 5,
+            "beforeSeq": 12,
+            "limit": 50
+        })
+        .to_string(),
+    );
+    assert!(backfill_remote.valid, "expected valid: {backfill_remote:?}");
+    assert_eq!(backfill_remote.required_scopes, vec!["orchestration:read"]);
+    let delete_upload =
+        validate_phone_client_frame("delete_attachment_upload", r#"{"attachmentId":"att_1"}"#);
+    assert!(delete_upload.valid, "expected valid: {delete_upload:?}");
+    assert_eq!(delete_upload.required_scopes, vec!["orchestration:operate"]);
 }
 
 #[test]

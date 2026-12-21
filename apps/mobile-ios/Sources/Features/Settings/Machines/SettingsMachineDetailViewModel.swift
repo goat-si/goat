@@ -31,6 +31,7 @@ public final class SettingsMachineDetailViewModel {
     @ObservationIgnored private let onSetAsHub: (@MainActor (String) async throws -> Void)?
     @ObservationIgnored private let memoryReachable: Bool
     @ObservationIgnored private let overridesStore: SettingsMachineDeviceOverridesStore?
+    public let skillsModel: SettingsSkillsModel?
     private var loaded = false
     private var records: [SettingsMachineRecord] = []
 
@@ -45,7 +46,8 @@ public final class SettingsMachineDetailViewModel {
         providerClient: (any GoatCoreClientProtocol)? = nil,
         scope: SettingsScopeStore? = nil,
         scopeMachines: @escaping @MainActor () -> [SettingsMachineRecord] = { [] },
-        overridesStore: SettingsMachineDeviceOverridesStore? = nil
+        overridesStore: SettingsMachineDeviceOverridesStore? = nil,
+        skillsService: (any SettingsSkillsServing)? = nil
     ) {
         self.environmentID = environmentID
         self.client = client
@@ -58,6 +60,10 @@ public final class SettingsMachineDetailViewModel {
         self.scope = scope
         self.scopeMachines = scopeMachines
         self.overridesStore = overridesStore
+        let machineLabel = scopeMachines().first(where: { $0.id == environmentID })?.label ?? environmentID
+        self.skillsModel = skillsService.map {
+            SettingsSkillsModel(environmentID: environmentID, environmentLabel: machineLabel, service: $0)
+        }
         if let overridesStore {
             self.isEnabledOverride = overridesStore.isEnabled(environmentID: environmentID)
             self.userAddedDirectAddresses = overridesStore.directAddresses(for: environmentID)
@@ -80,6 +86,9 @@ public final class SettingsMachineDetailViewModel {
             guard generation == loadGeneration, !Task.isCancelled else { return }
             records = machines
             loaded = true
+            if let label = machines.first(where: { $0.id == environmentID })?.label {
+                skillsModel?.updateEnvironmentLabel(label)
+            }
         } catch {
             guard generation == loadGeneration, !Task.isCancelled else { return }
             records = []
@@ -150,6 +159,22 @@ public final class SettingsMachineDetailViewModel {
 
     public var showsComputerUse: Bool { machine?.computerUse != nil }
     public var computerUse: SettingsComputerUseReadinessInfo? { machine?.computerUse }
+    public var isMachineOnline: Bool { machine?.isOnline == true }
+    public var serverControlEntries: [(route: SettingsRouteName, symbol: String)] {
+        guard isMachineOnline else { return [] }
+        let candidates: [(SettingsRouteName, String)] = [
+            (.settingsEnvironmentNewThreads, "text.bubble"),
+            (.settingsEnvironmentSourceControl, "arrow.triangle.branch"),
+            (.settingsEnvironmentAgentBehavior, "text.alignleft"),
+            (.settingsEnvironmentMaintenance, "arrow.clockwise"),
+        ]
+        return candidates.filter { canOpen($0.0) }
+    }
+    public var showsServerControlEntries: Bool { !serverControlEntries.isEmpty }
+    public func openServerControl(_ route: SettingsRouteName) {
+        guard canOpen(route) else { return }
+        onOpen(SettingsRouteRequest(route, params: ["environmentId": environmentID]))
+    }
     public var showsRoutes: Bool { machine != nil }
     public var showsDirectConnection: Bool { machine?.directConnection != nil }
     public var directConnection: SettingsDirectConnectionInfo? { machine?.directConnection }

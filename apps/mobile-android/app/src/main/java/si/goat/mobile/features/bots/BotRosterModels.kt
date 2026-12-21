@@ -48,8 +48,14 @@ data class BotRosterSnapshot(
     init { require(phase != BotRosterPhase.REFUSED || !refusedBy.isNullOrBlank()) }
 }
 
-/** RN features/workspace/BotsTabScreen.tsx:625-676, 822-917. */
-data class BotCreationAvailability(val canCreate: Boolean, val reason: String? = null)
+/** RN features/workspace/BotsTabScreen.tsx:625-676, 822-917 and useBotCreationMachine.tsx (#6860). */
+data class BotCreationAvailability(
+    val canCreate: Boolean,
+    val reason: String? = null,
+    val targetEnvironmentId: String? = null,
+    val selectableDirectEnvironmentIds: Set<String>? = null,
+    val poolTarget: PoolBotCreationTarget = PoolBotCreationTarget.Standalone,
+)
 
 data class BotCreationResult(val id: String, val sessionThreadId: String)
 

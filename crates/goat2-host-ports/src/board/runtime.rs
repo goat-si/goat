@@ -56,10 +56,10 @@ impl HostBoardRuntime {
         ));
         let service = Arc::new(StoreBoardService::new(store, attachments, effects.clone()));
         Ok(Self {
+            stall_tracker: Mutex::new(BoardStallTracker::with_threads_root(threads_root.clone())),
             threads_root,
             service,
             effects,
-            stall_tracker: Mutex::new(BoardStallTracker::default()),
             stall_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
@@ -439,7 +439,7 @@ impl HostBoardRuntime {
             .stall_tracker
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .state_for(board_id);
+            .state_for_high_water(board_id, snapshot.high_water);
         Ok(BoardStatusResult {
             board_id: board_id.clone(),
             summary,

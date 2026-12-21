@@ -6,8 +6,9 @@ use crate::cache::{
     CachePhase, CacheQuiesceReport, ConversationCacheConfig, default_conversation_cache_config,
 };
 use crate::cache_shell_ffi::{CacheShellConfig, default_cache_shell_config};
-use crate::pen_transport_ffi::{PenTransportConfig, default_pen_transport_config};
+use crate::pen_transport_ffi::{PenPathKind, PenTransportConfig, default_pen_transport_config};
 use crate::records::EngineConfig;
+use crate::shell_store_ffi::FfiCardQueryCursor;
 
 const SAFE_LISTENER_FAILURE_REASON: &str = "native client wake listener callback failed";
 
@@ -89,6 +90,171 @@ pub struct FfiNativeClientConfig {
     /// shared `PenDirectHintCache` and wires it into both Pen transport and HTTP media.
     #[uniffi(default = None)]
     pub direct_hints_path: Option<String>,
+    /// Opt-in default for offering SchemaBinary (`GSB1`, `codec.schema_binary/1` +
+    /// `flow.credit_window/1`) alongside `client_ws.zstd/1` on non-speech sockets opened via
+    /// `open_managed_socket`. Defaults to `false` for backward compatibility.
+    #[uniffi(default = false)]
+    pub include_schema_binary: bool,
+}
+
+/// Controls which non-ping inbound frames are forwarded to a [`ManagedSocketListener`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiManagedPassthroughMode {
+    /// Zero frame passthrough callbacks; listener receives only `on_open` and `on_close`.
+    #[default]
+    None,
+    /// Forward only frames not consumed by the Rust pipeline (e.g. `phone_hello`, `phone_alert`,
+    /// `transport_negotiated`, `appearance_updated`, `live_view_control_changed`).
+    UnhandledOnly,
+    /// Forward every non-ping frame after Rust ingestion (transitional migration aid).
+    AllNonPing,
+}
+
+/// Configuration for [`super::NativeClientHandle::open_managed_socket_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiManagedSocketOptions {
+    /// Which inbound non-ping frames (if any) are forwarded to the optional [`ManagedSocketListener`].
+    pub passthrough_mode: FfiManagedPassthroughMode,
+    /// Offer SchemaBinary (`GSB1`) alongside `client_ws.zstd/1` on non-speech sockets.
+    /// Defaults to `false` for backward compatibility; set `true` to opt into `GSB1`.
+    #[uniffi(default = false)]
+    pub include_schema_binary: bool,
+    /// Automatically reply `{"type":"pong","at":...}` inline inside Rust on host `ping` frames
+    /// without crossing FFI. Defaults to `true`.
+    #[uniffi(default = true)]
+    pub auto_reply_ping: bool,
+}
+
+/// Default managed socket options (`passthrough_mode = None`, `include_schema_binary = false`,
+/// `auto_reply_ping = true`).
+#[uniffi::export]
+pub fn default_managed_socket_options() -> FfiManagedSocketOptions {
+    FfiManagedSocketOptions {
+        passthrough_mode: FfiManagedPassthroughMode::None,
+        include_schema_binary: false,
+        auto_reply_ping: true,
+    }
+}
+
+/// Open lifecycle event delivered to [`ManagedSocketListener::on_open`] with winning Pen path.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiManagedSocketOpenEvent {
+    pub environment_id: String,
+    pub socket_id: String,
+    pub generation: u64,
+    pub attachment_epoch: u64,
+    pub path: PenPathKind,
+}
+
+/// Close lifecycle event delivered to [`ManagedSocketListener::on_close`] preserving Noise
+/// `refusal_reason` and close diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiManagedSocketCloseEvent {
+    pub environment_id: String,
+    pub socket_id: String,
+    pub generation: u64,
+    pub attachment_epoch: u64,
+    pub code: u16,
+    pub reason: String,
+    pub clean: bool,
+    pub refusal_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Inbound frame forwarded to [`ManagedSocketListener::on_passthrough_frame`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiManagedPassthroughFrame {
+    pub environment_id: String,
+    pub socket_id: String,
+    pub generation: u64,
+    pub attachment_epoch: u64,
+    pub frame_type: String,
+    pub raw_json: String,
+}
+
+/// Snapshot of a managed Pen socket's last known open path and close/refusal diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiManagedSocketInfo {
+    pub environment_id: String,
+    pub socket_id: String,
+    pub generation: u64,
+    pub attachment_epoch: u64,
+    pub connected: bool,
+    pub path: PenPathKind,
+    pub close_code: Option<u16>,
+    pub close_reason: Option<String>,
+    pub clean: Option<bool>,
+    pub refusal_reason: Option<String>,
+    pub error: Option<String>,
+    #[uniffi(default = false)]
+    pub include_schema_binary: bool,
+}
+
+/// Ergonomic indexed query over SQLite v3 `shell_cards` via `NativeClientHandle::query_root_cards_page`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRootCardsPageQuery {
+    #[uniffi(default = None)]
+    pub environment_id: Option<String>,
+    #[uniffi(default = None)]
+    pub project_key: Option<String>,
+    #[uniffi(default = None)]
+    pub parent_thread_id: Option<String>,
+    #[uniffi(default = None)]
+    pub launcher_key: Option<String>,
+    #[uniffi(default = None)]
+    pub root_only: Option<bool>,
+    #[uniffi(default = None)]
+    pub priority_only: Option<bool>,
+    #[uniffi(default = None)]
+    pub needs_you: Option<bool>,
+    #[uniffi(default = None)]
+    pub running: Option<bool>,
+    #[uniffi(default = None)]
+    pub archived: Option<bool>,
+    #[uniffi(default = None)]
+    pub search: Option<String>,
+    #[uniffi(default = None)]
+    pub cursor: Option<FfiCardQueryCursor>,
+    #[uniffi(default = 60)]
+    pub limit: u32,
+}
+
+impl Default for FfiRootCardsPageQuery {
+    fn default() -> Self {
+        Self {
+            environment_id: None,
+            project_key: None,
+            parent_thread_id: None,
+            launcher_key: None,
+            root_only: Some(true),
+            priority_only: None,
+            needs_you: None,
+            running: None,
+            archived: Some(false),
+            search: None,
+            cursor: None,
+            limit: 60,
+        }
+    }
+}
+
+/// Default root-cards query (`root_only = Some(true)`, `archived = Some(false)`, `limit = 60`).
+#[uniffi::export]
+pub fn default_root_cards_page_query() -> FfiRootCardsPageQuery {
+    FfiRootCardsPageQuery::default()
+}
+
+/// Optional foreign lifecycle & passthrough callback for `open_managed_socket_with_options`.
+///
+/// Always invoked unlocked inside `catch_unwind`; keep callbacks short and non-blocking.
+#[uniffi::export(with_foreign)]
+pub trait ManagedSocketListener: Send + Sync {
+    fn on_open(&self, event: FfiManagedSocketOpenEvent) -> Result<(), FfiNativeListenerError>;
+    fn on_close(&self, event: FfiManagedSocketCloseEvent) -> Result<(), FfiNativeListenerError>;
+    fn on_passthrough_frame(
+        &self,
+        frame: FfiManagedPassthroughFrame,
+    ) -> Result<(), FfiNativeListenerError>;
 }
 
 /// Translate a logical M1-H2 domain RPC method onto the exact `goat2-contracts::ClientFrame` tag.
@@ -108,6 +274,7 @@ pub fn default_native_client_config(conversations_db_path: String) -> FfiNativeC
         shell_cache: default_cache_shell_config(),
         pen_transport: default_pen_transport_config(),
         direct_hints_path: None,
+        include_schema_binary: false,
     }
 }
 

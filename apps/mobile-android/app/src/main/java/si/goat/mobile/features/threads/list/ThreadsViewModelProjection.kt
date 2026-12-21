@@ -334,6 +334,7 @@ internal fun computeThreadsHeavyProjection(
     nowEpochMs: Long,
     projectOptionsCache: ThreadsProjectOptionsCache,
     holdTracker: ThreadsPriorityHoldTracker,
+    wireLaunchPageSources: List<LaunchPageSourceSnapshot> = emptyList(),
 ): ThreadsHeavyProjection {
     val hostLabelsById = workspace.hosts.associate { it.id to it.name }
     val selectedMachineId = filters.selectedMachineId
@@ -354,7 +355,7 @@ internal fun computeThreadsHeavyProjection(
         else -> 0
     }
     val searching = localState.debouncedSearchQuery.trim().isNotEmpty()
-    val launchPages = deriveLaunchPagesIndex(workspace.threads, seamInputs.metadata)
+    val launchPages = deriveLaunchPagesIndex(workspace.threads, seamInputs.metadata, wireLaunchPageSources)
     val partition = buildThreadListV2Partition(
         ThreadListV2Input(
             threads = workspace.threads,

@@ -62,7 +62,8 @@ public struct DecisionsRouteScreen: View {
     }
 
     public var body: some View {
-        let items = workspace.snapshot?.inboxItems ?? []
+        let machines = workspace.snapshot?.machines ?? []
+        let items = inboxOrderedQueue(inboxLiveItems(workspace.snapshot?.inboxItems ?? [], machines: machines))
         Group {
             switch Self.content(for: workspace.loadState, items: items) {
             case .unattached:
@@ -220,8 +221,9 @@ public struct DecisionInboxRow: View {
     }
 
     public var body: some View {
-        let items = workspace.snapshot?.inboxItems ?? []
-        let waiting = items.filter { !$0.routedToParent }.count
+        let machines = workspace.snapshot?.machines ?? []
+        let items = inboxLiveItems(workspace.snapshot?.inboxItems ?? [], machines: machines)
+        let waiting = inboxQueueWaitingCount(items: items)
         if workspace.navigator.canOpen(.decisions), let label = decisionInboxRowLabel(waiting: waiting, total: items.count) {
             Button {
                 Self.open(workspace.navigator)

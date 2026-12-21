@@ -254,6 +254,7 @@ fn run_started_text_append_item_completed_and_run_finished_clear_active_markdown
         .expect("activity summary");
     assert_eq!(summary.running_count, 0, "running_count must drop to 0");
 
+    let _ = handle.shell_cards_summary().expect("drain shell queue");
     let shell_gen = handle.shell_cache().generation();
     let cards = handle
         .shell_cache()

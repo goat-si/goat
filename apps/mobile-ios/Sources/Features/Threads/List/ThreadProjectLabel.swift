@@ -65,10 +65,21 @@ public struct ThreadProjectOption: Hashable, Sendable {
 
     public let key: String
     public let label: String
+    /// All per-machine project keys (`"<env>:<projectID>"`) unified under this option (PR #6936).
+    public let memberProjectKeys: Set<String>
+    /// Canonical lowercase `repositoryIdentity` when this option unifies checkouts across machines.
+    public let repositoryIdentity: String?
 
-    public init(key: String, label: String) {
+    public init(
+        key: String,
+        label: String,
+        memberProjectKeys: Set<String> = [],
+        repositoryIdentity: String? = nil
+    ) {
         self.key = key
         self.label = label
+        self.memberProjectKeys = memberProjectKeys.isEmpty ? [key] : memberProjectKeys
+        self.repositoryIdentity = repositoryIdentity
     }
 }
 

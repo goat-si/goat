@@ -98,7 +98,13 @@ object GoatBotLiveStatusResolver {
 
     fun deriveStatus(state: GoatBotFullUiState): GoatBotLiveStatus? {
         val snap = state.snapshot ?: return null
-        if (!snap.isOnline || snap.refusedBy != null) return null
+        if (!snap.isOnline ||
+            snap.refusedBy != null ||
+            snap.availability == GoatBotAvailability.OFFLINE ||
+            snap.availability == GoatBotAvailability.HOME_OFFLINE
+        ) {
+            return null
+        }
         val waitingOnPerson = snap.turnsWaitingInChatCount > 0 ||
             snap.entries.any { entry ->
                 (entry is GoatBotEntry.Approval && entry.request.requestId !in state.closedApprovalIds) ||

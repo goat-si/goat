@@ -485,7 +485,8 @@ extension LiveGoatCoreClientFrames {
             target: target,
             kindLabel: (obj?["kind"] as? String)?.trimmedNonEmpty ?? "handoff",
             stateLabel: (obj?["state"] as? String)?.trimmedNonEmpty ?? "waiting",
-            canCancel: (obj?["canCancel"] as? Bool) ?? true
+            canCancel: (obj?["canCancel"] as? Bool) ?? true,
+            location: (obj?["location"] as? String)?.trimmedNonEmpty
         )
     }
 

@@ -8,35 +8,52 @@ pub(crate) fn version_from_user_agent(user_agent: &str) -> Option<String> {
     (!version.is_empty()).then_some(version)
 }
 
-/// v1 `CODEX_CLI_VERSION_PATTERN`: `codex-cli 0.159.0`, prereleases and builds kept.
+/// Parse a strict Codex CLI `--version` banner (e.g. `codex-cli 0.179.0`, `codex 0.179.0-rc.1`).
+///
+/// The entire trimmed output must be a single line consisting solely of `codex-cli` or `codex`
+/// followed by a valid semantic version (optional leading `v`, optional prerelease and build
+/// metadata), so another binary placed at the Codex path never reports its own version as Codex.
 pub fn version_from_cli_output(stdout: &str) -> Option<String> {
-    // v1 CODEX_CLI_VERSION_PATTERN (CodexProvider.ts:119-120):
-    // v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?) as a whole word.
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() || trimmed.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut words = trimmed.split_ascii_whitespace();
+    let program = words.next()?;
+    if !program.eq_ignore_ascii_case("codex-cli") && !program.eq_ignore_ascii_case("codex") {
+        return None;
+    }
+    let word = words.next()?;
+    if words.next().is_some() {
+        return None;
+    }
+    parse_semver(word)
+}
+
+fn parse_semver(raw: &str) -> Option<String> {
     let suffix_char = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
-    stdout.split_whitespace().find_map(|word| {
-        let word = word.strip_prefix('v').unwrap_or(word);
-        let core_end = word.find(['-', '+']).unwrap_or(word.len());
-        let parts: Vec<&str> = word[..core_end].split('.').collect();
-        let core = parts.len() == 3
-            && parts
-                .iter()
-                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-        let mut rest = &word[core_end..];
-        if let Some(pre) = rest.strip_prefix('-') {
-            let end = pre.find('+').unwrap_or(pre.len());
-            if end == 0 || !pre[..end].chars().all(suffix_char) {
-                return None;
-            }
-            rest = &pre[end..];
+    let word = raw.strip_prefix('v').unwrap_or(raw);
+    let core_end = word.find(['-', '+']).unwrap_or(word.len());
+    let parts: Vec<&str> = word[..core_end].split('.').collect();
+    let core = parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let mut rest = &word[core_end..];
+    if let Some(pre) = rest.strip_prefix('-') {
+        let end = pre.find('+').unwrap_or(pre.len());
+        if end == 0 || !pre[..end].chars().all(suffix_char) {
+            return None;
         }
-        if let Some(build) = rest.strip_prefix('+') {
-            if build.is_empty() || !build.chars().all(suffix_char) {
-                return None;
-            }
-            rest = "";
+        rest = &pre[end..];
+    }
+    if let Some(build) = rest.strip_prefix('+') {
+        if build.is_empty() || !build.chars().all(suffix_char) {
+            return None;
         }
-        (core && rest.is_empty()).then(|| word.to_string())
-    })
+        rest = "";
+    }
+    (core && rest.is_empty()).then(|| word.to_string())
 }
 
 /// v1 `probeCodexCliVersion` then the failure result.

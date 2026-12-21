@@ -436,11 +436,19 @@ public struct PullRequestProjectOption: Identifiable, Sendable, Equatable, Hasha
     public let environmentId: String
     public let projectId: String
     public let name: String
+    /// Canonical `host/owner/repo` key from the host's `repositoryIdentity` (RN `pullRequestEnvironmentFallback.ts:39-46`).
+    public let repositoryCanonicalKey: String?
 
-    public init(environmentId: String, projectId: String, name: String) {
+    public init(
+        environmentId: String,
+        projectId: String,
+        name: String,
+        repositoryCanonicalKey: String? = nil
+    ) {
         self.environmentId = environmentId
         self.projectId = projectId
         self.name = name
+        self.repositoryCanonicalKey = repositoryCanonicalKey
     }
 }
 

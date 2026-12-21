@@ -102,9 +102,9 @@ impl Inner {
                     Some(goat2_contracts::limits::CARD_PULL_REQUESTS_MAX),
                 ))
             };
-            // Repository key and checkout (never stored; relayed cards keep their owner's).
-            card.repository_key = self.forge.repository_keys().key_for(&card);
-            card.checkout = self.forge.repository_keys().checkout_for(&card);
+            // Live confirmed repository identity overlays persisted card metadata atomically;
+            // missing worktrees keep their last persisted identity across restarts.
+            self.forge.repository_keys().overlay_card(&mut card);
             // Map legacy Pen 2 node ids in `launched_by.environment_id` to bound device ids.
             if let Some(by) = card.launched_by.as_mut()
                 && let Some(env) = by.environment_id.as_ref()

@@ -588,6 +588,97 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         return parsed
     }
 
+    /// Targeted O(K) lookup of live thread summaries and metadata ONLY for the requested
+    /// `(environmentID -> rawThreadIDs)` set (typically 5–30 bot session / open-tab / ask threads),
+    /// avoiding O(2 × 9,630) dictionary allocations on every card update in `projectWorkspaceBots`.
+    func liveThreadsAndMetadataForBots(
+        rawIDsByEnv: [String: Set<String>]
+    ) -> (
+        byMachineAndRaw: [String: [String: ThreadSummary]],
+        metadataByEnvAndRaw: [String: [String: LiveThreadCardMetadata]]
+    ) {
+        guard rawIDsByEnv.values.contains(where: { !$0.isEmpty }) else { return ([:], [:]) }
+        return lock.withLock {
+            var byMachine: [String: [String: ThreadSummary]] = [:]
+            var bestEntryByMachine: [String: [String: CardEntry]] = [:]
+            var metaByEnv: [String: [String: LiveThreadCardMetadata]] = [:]
+
+            for (targetEnv, rawIDs) in rawIDsByEnv {
+                for raw in rawIDs {
+                    let scopedTarget = HostScopedThreadID.format(environmentID: targetEnv, threadID: raw)
+                    // Fast path: direct entry under targetEnv transport.
+                    if let entry = cardsByEnv[targetEnv]?[scopedTarget] {
+                        metaByEnv[targetEnv, default: [:]][raw] = entry.metadata
+                        byMachine[targetEnv, default: [:]][raw] = entry.summary
+                        bestEntryByMachine[targetEnv, default: [:]][raw] = entry
+                        continue
+                    }
+                    // Fallback: check relayed copies across transports (O(transports), typically 1–2).
+                    for (transportEnv, envCards) in cardsByEnv {
+                        let candidate = envCards[scopedTarget]
+                            ?? envCards[HostScopedThreadID.format(environmentID: transportEnv, threadID: raw)]
+                        guard let entry = candidate else { continue }
+                        let owner = entry.summary.machineID.isEmpty ? transportEnv : entry.summary.machineID
+                        guard owner == targetEnv || transportEnv == targetEnv else { continue }
+                        if let prev = bestEntryByMachine[targetEnv]?[raw] {
+                            if Self.shouldPreferCard(entry, over: prev) {
+                                byMachine[targetEnv, default: [:]][raw] = entry.summary
+                                bestEntryByMachine[targetEnv, default: [:]][raw] = entry
+                                metaByEnv[targetEnv, default: [:]][raw] = entry.metadata
+                            }
+                        } else {
+                            byMachine[targetEnv, default: [:]][raw] = entry.summary
+                            bestEntryByMachine[targetEnv, default: [:]][raw] = entry
+                            metaByEnv[targetEnv, default: [:]][raw] = entry.metadata
+                        }
+                    }
+                }
+            }
+            return (byMachine, metaByEnv)
+        }
+    }
+
+    /// Releases derived projection & bot-parse caches under memory pressure without dropping
+    /// authoritative live cards (`cardsByEnv`), returning `(evictedEntries, estimatedBytes)`.
+    func trimDerivedCaches() -> (evictedEntries: UInt64, estimatedBytes: UInt64) {
+        lock.withLock {
+            var entries: UInt64 = 0
+            var bytes: UInt64 = 0
+            if let all = cachedAllLiveThreads {
+                let count = UInt64(all.threads.count)
+                entries &+= count
+                bytes &+= count &* 1_024
+                cachedAllLiveThreads = nil
+            }
+            for cached in cachedLiveThreadsByEnv.values {
+                let count = UInt64(cached.threads.count)
+                entries &+= count
+                bytes &+= count &* 1_024
+            }
+            cachedLiveThreadsByEnv.removeAll()
+            if let index = cachedLiveThreadsIndex {
+                let threadRefs = index.byMachineAndRaw.values.reduce(UInt64(0)) { $0 &+ UInt64($1.count) }
+                let metaRefs = index.metadataByEnvAndRaw.values.reduce(UInt64(0)) { $0 &+ UInt64($1.count) }
+                entries &+= threadRefs &+ metaRefs
+                bytes &+= (threadRefs &* 1_024) &+ (metaRefs &* 384)
+                cachedLiveThreadsIndex = nil
+            }
+            for envMap in parsedBotProfilesByEnv.values {
+                entries &+= UInt64(envMap.count)
+                for item in envMap.values {
+                    bytes &+= UInt64(item.rawJSON.utf8.count) &+ 512
+                }
+            }
+            parsedBotProfilesByEnv.removeAll()
+            for bundle in parsedBotBundlesByKey.values {
+                entries &+= UInt64(max(1, bundle.parsed.count))
+                bytes &+= UInt64(bundle.rawJSON.utf8.count) &+ UInt64(bundle.parsed.count) &* 512
+            }
+            parsedBotBundlesByKey.removeAll()
+            return (entries, bytes)
+        }
+    }
+
     func clearParsedBotCaches(forEnvironment environmentID: String? = nil) {
         lock.withLock {
             if let environmentID {

@@ -75,6 +75,18 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                     error = ui.hostDeliveryError?.let(copy::errorText),
                 ),
             )
+            // Host push/desktop preview redaction (PR #6886, HostNotificationSettings.hidePreviews).
+            add(
+                section(
+                    toggle(
+                        SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS,
+                        "Hide notification previews",
+                        prefs.hidePreviews,
+                        "Hide message snippets in push and desktop notifications, showing a generic update instead.",
+                    ).gated(),
+                    title = "Privacy",
+                ),
+            )
             add(
                 section(
                     choice(

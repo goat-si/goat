@@ -5,26 +5,35 @@ import SwiftUI
 public struct GoatBotChatView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var viewModel: GoatBotFullViewModel
     /// Non-scrolling, non-interactive composition for headless renders.
     let staticLayout: Bool
+    /// True while a modal sheet (such as Bot Home) covers this chat; pauses reading without ending the visit.
+    let isCoveredBySheet: Bool
     @State private var feedWidth: CGFloat = 390
-    /// The briefing's and the approvals' own heights, measured; each caps its scroll so it never takes more than it needs.
+    /// The briefing's, approvals' and questions' own heights, measured; each caps its scroll so it never takes more than it needs.
     @State private var briefingHeight: CGFloat = 0
     @State private var approvalsHeight: CGFloat = 0
+    @State private var questionsHeight: CGFloat = 0
     @State private var isFindOpen = false
     @State private var findViewModel = ConversationFindViewModel()
-    @State private var anchorState = GoatBotFeedAnchorState()
+    @State private var scrollTracker = GoatBotFeedScrollTracker()
+    @State private var isFollowingBottom = true
+    @State private var topFadeBucket: UInt8 = 0
+    @State private var isViewAppeared = false
 
     static let bottomAnchorID = "goat-bot-feed-bottom"
+    static let scrollViewportSpace = "goat-bot-scroll-viewport"
 
-    public init(viewModel: GoatBotFullViewModel) {
-        self.init(viewModel: viewModel, staticLayout: false)
+    public init(viewModel: GoatBotFullViewModel, isCoveredBySheet: Bool = false) {
+        self.init(viewModel: viewModel, staticLayout: false, isCoveredBySheet: isCoveredBySheet)
     }
 
-    init(viewModel: GoatBotFullViewModel, staticLayout: Bool) {
+    init(viewModel: GoatBotFullViewModel, staticLayout: Bool, isCoveredBySheet: Bool = false) {
         self.viewModel = viewModel
         self.staticLayout = staticLayout
+        self.isCoveredBySheet = isCoveredBySheet
     }
 
     public var body: some View {
@@ -42,11 +51,29 @@ public struct GoatBotChatView: View {
         }
         .onAppear {
             guard !staticLayout else { return }
+            isViewAppeared = true
+            viewModel.setScreenVisibility(focused: scenePhase != .background, reading: scenePhase == .active && !isCoveredBySheet)
             viewModel.resumeStreamingIfNeeded()
         }
         .onDisappear {
             guard !staticLayout else { return }
+            isViewAppeared = false
+            scrollTracker.lastDividerFrame = nil
+            viewModel.setScreenVisibility(focused: false, reading: false)
+            scrollTracker.cancelPendingScroll()
             viewModel.cancelAllTasks()
+        }
+        .onChange(of: scenePhase) { _, nextPhase in
+            guard !staticLayout, isViewAppeared else { return }
+            if nextPhase == .background {
+                viewModel.setScreenVisibility(focused: false, reading: false)
+            } else {
+                viewModel.setScreenVisibility(focused: true, reading: nextPhase == .active && !isCoveredBySheet)
+            }
+        }
+        .onChange(of: isCoveredBySheet) { _, covered in
+            guard !staticLayout, isViewAppeared else { return }
+            viewModel.setScreenVisibility(focused: scenePhase != .background, reading: scenePhase == .active && !covered)
         }
         .onChange(of: viewModel.rowsRevision) { _, _ in
             guard isFindOpen else { return }
@@ -83,23 +110,26 @@ public struct GoatBotChatView: View {
         .navigationTitle("")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(ThreadRNFeedStyle.threadCanvas(for: palette).color, for: .navigationBar)
         #endif
         .toolbar { goatBotToolbar }
         .sheet(isPresented: $viewModel.isModelPickerPresented) {
-            let state = viewModel.activeModelState ?? viewModel.bot?.modelState
-            let models = state?.availableModels ?? []
-            let config = state?.configuration ?? ComposerConfiguration()
-            ComposerModelPickerSheet(
-                models: models,
-                currentConfig: config,
-                initialStage: .effort,
-                canUpdateRuntime: state?.canUpdateRuntime ?? false,
-                mode: .twoStage
-            ) { nextConfig in
-                viewModel.updateModel(nextConfig)
-            }
-            .environment(\.goatPalette, palette)
+            GoatBotModelPickerSheetHost(viewModel: viewModel)
+                .environment(\.goatPalette, palette)
         }
+        .modifier(GoatBotLiveVoicePresentationModifier(
+            presentation: liveVoiceBinding,
+            client: viewModel.liveVoiceClient,
+            onDismiss: { viewModel.dismissLiveVoice() }
+        ))
+    }
+
+    private var liveVoiceBinding: Binding<GoatBotLiveVoicePresentation?> {
+        Binding(
+            get: { viewModel.liveVoicePresentation },
+            set: { if $0 == nil { viewModel.dismissLiveVoice() } }
+        )
     }
 
     private static var trailingToolbarPlacement: ToolbarItemPlacement {
@@ -149,6 +179,21 @@ public struct GoatBotChatView: View {
             }
             feedArea
                 .frame(maxHeight: .infinity)
+            if viewModel.approvals.isEmpty,
+               viewModel.questions.isEmpty,
+               viewModel.bot?.isConnected == true,
+               (viewModel.liveStatus != nil || !viewModel.activeWork.isEmpty) {
+                GoatBotLiveStatusFooter(
+                    phase: viewModel.liveStatus,
+                    activeWork: viewModel.activeWork,
+                    staticLayout: false,
+                    onOpenActiveWork: { viewModel.openActiveWork($0) },
+                    onOpenAllWork: { viewModel.navigation.openHome() }
+                )
+                .padding(.horizontal, GoatBotFullMetrics.feedGutter)
+                .padding(.top, 2)
+                .padding(.bottom, 4)
+            }
             if let banner = viewModel.banner {
                 bannerView(banner)
             }
@@ -159,6 +204,15 @@ public struct GoatBotChatView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight, approvalsHeight > 0 ? approvalsHeight : .infinity))
+                .layoutPriority(1)
+            }
+            if !viewModel.questions.isEmpty {
+                ScrollView(.vertical) {
+                    GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: false)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { questionsHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight + 80, questionsHeight > 0 ? questionsHeight : .infinity))
                 .layoutPriority(1)
             }
             if viewModel.showsChatChrome {
@@ -172,34 +226,19 @@ public struct GoatBotChatView: View {
     private var staticColumn: some View {
         VStack(spacing: 0) {
             chromeTop
-            if let briefing = viewModel.briefing {
-                GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel)
-            }
+            if let briefing = viewModel.briefing { GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel) }
             feedArea
-            if let banner = viewModel.banner {
-                bannerView(banner)
-            }
-            if !viewModel.approvals.isEmpty {
-                approvalCards
-            }
-            if viewModel.showsChatChrome {
-                GoatBotComposerBar(viewModel: viewModel, staticLayout: true)
-                    .layoutPriority(1)
-            }
+            if let banner = viewModel.banner { bannerView(banner) }
+            if !viewModel.approvals.isEmpty { approvalCards }
+            if !viewModel.questions.isEmpty { GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: true) }
+            if viewModel.showsChatChrome { GoatBotComposerBar(viewModel: viewModel, staticLayout: true).layoutPriority(1) }
         }
     }
 
     @ViewBuilder
     private var chromeTop: some View {
-        // Live iOS hosts the bot pill, New chat, and Find inside the unified native navigation bar toolbar
-        // (1:1 with RN StackHeader / GoatBotHeaderFace) so there is never a double-row header below `<`.
-        // Headless ImageRenderer snapshots have no NavigationStack, so they render the header inline.
         if staticLayout, viewModel.showsChatChrome {
-            GoatBotChatHeader(
-                viewModel: viewModel,
-                isFindOpen: isFindOpen,
-                onToggleFind: toggleFind
-            )
+            GoatBotChatHeader(viewModel: viewModel, isFindOpen: isFindOpen, onToggleFind: toggleFind)
         }
         if viewModel.showsChatChrome, viewModel.showsChatSwitcher {
             GoatBotChatTabs(viewModel: viewModel, staticLayout: staticLayout)
@@ -208,10 +247,7 @@ public struct GoatBotChatView: View {
             ConversationFindBarView(
                 viewModel: findViewModel,
                 placeholder: "Find in conversation",
-                onClose: {
-                    isFindOpen = false
-                    findViewModel.close()
-                }
+                onClose: { isFindOpen = false; findViewModel.close() }
             )
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -289,10 +325,11 @@ public struct GoatBotChatView: View {
     }
 
     private func anchorToBottom(proxy: ScrollViewProxy) {
-        if let lastItemID = viewModel.feedItems.last?.id {
-            proxy.scrollTo(lastItemID, anchor: .bottom)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
         }
-        proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
     }
 
     private func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy) async {
@@ -305,56 +342,12 @@ public struct GoatBotChatView: View {
         }
     }
 
-    @ViewBuilder
     private func olderHistoryHeader(proxy: ScrollViewProxy) -> some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        HStack {
-            Spacer(minLength: 0)
-            if viewModel.isLoadingOlderHistory {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(MobileFeatureL10n.string(.botLoadingEarlierMessages, locale: effectiveLocale))
-                        .font(.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                }
-                .padding(.vertical, 10)
-            } else if viewModel.olderHistoryError != nil {
-                Button {
-                    Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) }
-                } label: {
-                    Text(MobileFeatureL10n.string(.botOlderHistoryRetry, locale: effectiveLocale))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.danger.color)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.plain)
-            } else {
-                Button {
-                    Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) }
-                } label: {
-                    Text(MobileFeatureL10n.string(.botLoadEarlierMessages, locale: effectiveLocale))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.plain)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.bottom, 6)
-        .id("goat-bot-older-history-header")
-        .onAppear {
-            guard !anchorState.isFollowingBottom,
-                  viewModel.hasOlderHistory,
-                  !viewModel.isLoadingOlderHistory,
-                  viewModel.olderHistoryError == nil else {
-                return
-            }
-            Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) }
-        }
+        GoatBotOlderHistoryHeaderView(
+            viewModel: viewModel,
+            isFollowingBottom: scrollTracker.anchor.isFollowingBottom,
+            onLoadOlder: { Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) } }
+        )
     }
 
     private var liveScrollFeed: some View {
@@ -381,27 +374,85 @@ public struct GoatBotChatView: View {
                     } else {
                         GoatBotChatFeedRows(
                             viewModel: viewModel,
-                            width: contentWidth
+                            width: contentWidth,
+                            splitEagerTrailingWindow: true,
+                            isFollowingBottom: isFollowingBottom,
+                            scrollViewportSpace: Self.scrollViewportSpace,
+                            onDividerFrameChange: { frame in
+                                scrollTracker.lastDividerFrame = frame
+                                viewModel.updateUnreadDividerViewport(
+                                    frame: frame,
+                                    viewportHeight: scrollTracker.viewportHeight,
+                                    isAtBottom: scrollTracker.anchor.isFollowingBottom,
+                                    contentFits: scrollTracker.contentFits
+                                )
+                            }
                         )
-                    }
-                    if let phase = viewModel.liveStatus {
-                        GoatBotLiveStatusFooter(phase: phase)
+                        if let trailingMark = viewModel.activityPlacement.trailing {
+                            let key: String = {
+                                if case .steps(let line) = trailingMark { return line.key }
+                                return ""
+                            }()
+                            GoatBotStepsMarkView(
+                                mark: trailingMark,
+                                isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
+                                onToggle: { viewModel.toggleActivityLine($0) }
+                            )
                             .padding(.top, 8)
+                        }
                     }
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomAnchorID)
                         .accessibilityHidden(true)
                 }
-                .scrollTargetLayout()
                 .padding(.horizontal, GoatBotFullMetrics.feedGutter)
+                .padding(.top, 8)
                 .padding(.bottom, 12)
             }
             .id(chatID)
+            .coordinateSpace(name: Self.scrollViewportSpace)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
-            .defaultScrollAnchor(anchorState.isFollowingBottom ? .bottom : .top, for: .sizeChanges)
+            .defaultScrollAnchor(isFollowingBottom ? .bottom : .top, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
+            .modifier(ThreadFeedTopEdgeEffectModifier())
+            .overlay(alignment: .top) {
+                ZStack(alignment: .top) {
+                    ThreadFeedTopEdgeFadeOverlay(
+                        canvas: ThreadRNFeedStyle.threadCanvas(for: palette).color,
+                        topScrolledOffset: ThreadFeedCoarseScrollState.fadeOffset(forBucket: topFadeBucket)
+                    )
+                    if let unreadPill = viewModel.topUnreadPillCount {
+                        GoatBotUnreadPillView(
+                            count: unreadPill,
+                            onJump: {
+                                scrollTracker.cancelPendingScroll()
+                                scrollTracker.anchor.releaseBottomFollowForJump()
+                                if isFollowingBottom { isFollowingBottom = false }
+                                viewModel.handleFeedScrollPosition(atEnd: false)
+                                viewModel.jumpToUnreadDivider()
+                                withAnimation(.easeOut(duration: 0.22)) {
+                                    proxy.scrollTo(GoatBotFeedRules.unreadDividerID, anchor: .top)
+                                }
+                            },
+                            onDismiss: { viewModel.dismissUnreadPill() }
+                        )
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if viewModel.newBelowCount > 0 {
+                    GoatBotNewBelowPillView(count: viewModel.newBelowCount) {
+                        viewModel.jumpToNewest()
+                        scrollTracker.anchor.isFollowingBottom = true
+                        isFollowingBottom = true
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                        }
+                    }
+                }
+            }
             .refreshable {
                 if viewModel.hasOlderHistory {
                     await loadOlderHistoryPreservingAnchor(proxy: proxy)
@@ -412,47 +463,96 @@ public struct GoatBotChatView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
                 let changed = abs(feedWidth - newWidth) > 0.5
                 feedWidth = newWidth
-                if changed, anchorState.isFollowingBottom, !anchorState.userScrolling, !viewModel.feedItems.isEmpty {
+                if changed, scrollTracker.anchor.isFollowingBottom, !scrollTracker.anchor.userScrolling, !viewModel.feedItems.isEmpty {
                     anchorToBottom(proxy: proxy)
                 }
             }
             .onScrollPhaseChange { _, phase in
-                anchorState.handleScrollPhase(
+                scrollTracker.anchor.handleScrollPhase(
                     interacting: phase == .interacting,
                     decelerating: phase == .decelerating
                 )
+                if phase == .interacting {
+                    scrollTracker.cancelPendingScroll()
+                }
             }
             .onScrollGeometryChange(for: GoatBotFeedScrollGeometry.self) { geometry in
                 GoatBotFeedScrollGeometry.measure(
                     offsetY: geometry.contentOffset.y,
                     containerHeight: geometry.containerSize.height,
                     contentHeight: geometry.contentSize.height,
+                    insetTop: geometry.contentInsets.top,
                     insetBottom: geometry.contentInsets.bottom
                 )
             } action: { old, new in
-                if anchorState.handleGeometryChange(old: old, new: new), !viewModel.feedItems.isEmpty {
-                    anchorToBottom(proxy: proxy)
+                if new.topFadeBucket != topFadeBucket {
+                    topFadeBucket = new.topFadeBucket
+                }
+                let nextViewport = CGFloat(new.roundedViewportHeight)
+                let viewportChanged = abs(scrollTracker.viewportHeight - nextViewport) > 0.5 || scrollTracker.contentFits != new.contentFits
+                if viewportChanged {
+                    scrollTracker.viewportHeight = nextViewport
+                    scrollTracker.contentFits = new.contentFits
+                }
+                let shouldAnchor = scrollTracker.anchor.handleGeometryChange(old: old, new: new)
+                let followingChanged = isFollowingBottom != scrollTracker.anchor.isFollowingBottom
+                if followingChanged {
+                    isFollowingBottom = scrollTracker.anchor.isFollowingBottom
+                    viewModel.handleFeedScrollPosition(atEnd: isFollowingBottom)
+                }
+                if (viewportChanged || followingChanged), viewModel.unreadDividerRowID != nil {
+                    viewModel.updateUnreadDividerViewport(
+                        frame: scrollTracker.lastDividerFrame,
+                        viewportHeight: scrollTracker.viewportHeight,
+                        isAtBottom: scrollTracker.anchor.isFollowingBottom,
+                        contentFits: scrollTracker.contentFits
+                    )
+                }
+                if shouldAnchor, !viewModel.feedItems.isEmpty {
+                    scrollTracker.cancelPendingScroll()
+                    scrollTracker.lastScrollWorkItem = Task { @MainActor in
+                        await Task.yield()
+                        guard !Task.isCancelled,
+                              scrollTracker.anchor.isFollowingBottom,
+                              !scrollTracker.anchor.userScrolling,
+                              !viewModel.feedItems.isEmpty else { return }
+                        anchorToBottom(proxy: proxy)
+                    }
                 }
             }
             .onChange(of: initialScrollAnchorKey, initial: true) { _, key in
                 guard !viewModel.feedItems.isEmpty else { return }
-                guard anchorState.beginLanding(key: key) else { return }
+                guard scrollTracker.anchor.beginLanding(key: key) else { return }
+                if !isFollowingBottom { isFollowingBottom = true }
                 anchorToBottom(proxy: proxy)
             }
             .task(id: initialScrollAnchorKey) {
                 guard !viewModel.feedItems.isEmpty else { return }
                 anchorToBottom(proxy: proxy)
                 await Task.yield()
-                if !Task.isCancelled && anchorState.isFollowingBottom && !anchorState.userScrolling && !viewModel.feedItems.isEmpty {
+                if !Task.isCancelled && scrollTracker.anchor.isFollowingBottom && !scrollTracker.anchor.userScrolling && !viewModel.feedItems.isEmpty {
                     anchorToBottom(proxy: proxy)
                 }
             }
             .onChange(of: viewModel.rows.last?.id) { _, lastID in
-                guard lastID != nil, anchorState.isFollowingBottom, !anchorState.userScrolling else { return }
+                guard lastID != nil, scrollTracker.anchor.isFollowingBottom, !scrollTracker.anchor.userScrolling else { return }
                 anchorToBottom(proxy: proxy)
             }
+            .onChange(of: viewModel.unreadDividerRowID) { _, dividerID in
+                if dividerID == nil { scrollTracker.lastDividerFrame = nil }
+                viewModel.updateUnreadDividerViewport(
+                    frame: scrollTracker.lastDividerFrame,
+                    viewportHeight: scrollTracker.viewportHeight,
+                    isAtBottom: scrollTracker.anchor.isFollowingBottom,
+                    contentFits: scrollTracker.contentFits
+                )
+            }
             .onChange(of: viewModel.chatID) { _, _ in
-                anchorState.resetForChatSwitch()
+                scrollTracker.lastDividerFrame = nil
+                scrollTracker.cancelPendingScroll()
+                scrollTracker.anchor.resetForChatSwitch()
+                if !isFollowingBottom { isFollowingBottom = true }
+                if topFadeBucket != 0 { topFadeBucket = 0 }
             }
         }
     }
@@ -475,263 +575,24 @@ public struct GoatBotChatView: View {
                     isLazy: false
                 )
             }
-            if let phase = viewModel.liveStatus {
-                GoatBotLiveStatusFooter(phase: phase)
-                    .padding(.horizontal, GoatBotFullMetrics.feedGutter)
+            if viewModel.liveStatus != nil || !viewModel.activeWork.isEmpty {
+                GoatBotLiveStatusFooter(
+                    phase: viewModel.liveStatus,
+                    activeWork: viewModel.activeWork,
+                    staticLayout: true
+                )
+                .padding(.horizontal, GoatBotFullMetrics.feedGutter)
             }
         }
         .padding(.bottom, 12)
     }
 
-    @ViewBuilder
-    /// The approval cards; the live column scrolls them inside its cap.
     private var approvalCards: some View {
-        VStack(spacing: 0) {
-            ForEach(viewModel.approvals) { approval in
-                GoatBotApprovalCard(
-                    approval: approval,
-                    isResponding: viewModel.approvalsInFlight.contains(approval.requestID),
-                    isClosed: viewModel.closedApprovalIDs.contains(approval.requestID),
-                    error: viewModel.approvalErrors[approval.requestID]
-                ) { decision in
-                    Task { await viewModel.respond(to: approval, decision: decision) }
-                }
-            }
-        }
+        GoatBotApprovalCardsStack(viewModel: viewModel)
     }
 
     private func bannerView(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Button(message) { viewModel.retry() }
-                .font(.footnote)
-                .foregroundStyle(palette.danger.color)
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                viewModel.dismissBanner()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
-        }
-        .padding(.horizontal, GoatBotFullMetrics.feedGutter)
-    }
-}
-
-/// Unified single-row navigation bar title cluster matching RN `GoatBotHeaderTitle`:
-/// bot's real face/avatar + name + chevron pill (opens Bot Home / Routines) + adjacent `+` New chat circle.
-struct GoatBotToolbarTitleCluster: View {
-    @Environment(\.goatPalette) private var palette
-    let viewModel: GoatBotFullViewModel
-
-    private var pillFill: Color {
-        RNWorkspaceSurfaces.isDark(palette)
-            ? palette.card.color
-            : GoatHexColor(hex: 0xEFF1F5).color
-    }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Button {
-                viewModel.navigation.openHome()
-            } label: {
-                HStack(spacing: 7) {
-                    BotFaceAvatarView(
-                        face: viewModel.bot?.face,
-                        botID: viewModel.bot?.id ?? "goat",
-                        isMain: viewModel.bot?.isMain ?? true,
-                        machineID: viewModel.bot?.machineID,
-                        size: 24,
-                        eyeColor: pillFill,
-                        loadAvatar: viewModel.loadAvatar
-                    )
-                    Text(viewModel.bot?.name ?? "")
-                        .font(.headline)
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .accessibilityHidden(true)
-                }
-                .padding(.leading, 5)
-                .padding(.trailing, 10)
-                .padding(.vertical, 4)
-                .background(pillFill, in: Capsule())
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(viewModel.bot?.name ?? "GOAT Bot")
-            .accessibilityHint("Opens \(viewModel.bot?.name ?? "GOAT Bot")'s home and routines")
-
-            if viewModel.canOpenNewChat {
-                Button {
-                    Task { await viewModel.newChat() }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                        .frame(width: 32, height: 32)
-                        .background(pillFill, in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("New chat")
-            }
-        }
-    }
-}
-
-/// RN GoatBotHeaderFace (headless/static fallback when no NavigationStack toolbar is mounted).
-struct GoatBotChatHeader: View {
-    @Environment(\.goatPalette) private var palette
-    let viewModel: GoatBotFullViewModel
-    let isFindOpen: Bool
-    let onToggleFind: () -> Void
-
-    private var pillFill: Color {
-        RNWorkspaceSurfaces.isDark(palette)
-            ? palette.card.color
-            : GoatHexColor(hex: 0xEFF1F5).color
-    }
-
-    var body: some View {
-        GoatBotGlassGroup(spacing: 8) {
-            HStack(spacing: 6) {
-                Button {
-                    viewModel.navigation.openHome()
-                } label: {
-                    HStack(spacing: 8) {
-                        BotFaceAvatarView(
-                            face: viewModel.bot?.face,
-                            botID: viewModel.bot?.id ?? "goat",
-                            isMain: viewModel.bot?.isMain ?? true,
-                            machineID: viewModel.bot?.machineID,
-                            size: 28,
-                            eyeColor: pillFill,
-                            loadAvatar: viewModel.loadAvatar
-                        )
-                        Text(viewModel.bot?.name ?? "")
-                            .font(.headline)
-                            .foregroundStyle(palette.foreground.color)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.iconMuted.color)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.leading, 6)
-                    .padding(.trailing, 12)
-                    .padding(.vertical, 4)
-                    .background(pillFill, in: Capsule())
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if viewModel.canOpenNewChat {
-                    Button {
-                        Task { await viewModel.newChat() }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(palette.icon.color)
-                            .frame(width: 36, height: 36)
-                            .background(pillFill, in: Circle())
-                            .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("New chat")
-                }
-
-                Spacer(minLength: 8)
-
-                Button(action: onToggleFind) {
-                    Image(systemName: isFindOpen ? "xmark" : "magnifyingglass")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                        .frame(width: GoatTokens.Layout.headerActionButtonSize, height: GoatTokens.Layout.headerActionButtonSize)
-                        .goatBotFloatingChrome(Circle())
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isFindOpen ? "Close find" : "Find in conversation")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-    }
-}
-
-/// RN MobileBotChatSwitcher: chips for each open chat; long press closes any but the first.
-/// Uses `LazyHStack` inside `ScrollViewReader` so 64+ open chat tabs scroll smoothly without eager layout cost.
-struct GoatBotChatTabs: View {
-    @Environment(\.goatPalette) private var palette
-    let viewModel: GoatBotFullViewModel
-    let staticLayout: Bool
-
-    var body: some View {
-        Group {
-            if staticLayout {
-                HStack(spacing: 4) { chipItems }
-                    .padding(.horizontal, 12)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 4) { chipItems }
-                            .padding(.horizontal, 12)
-                    }
-                    .frame(height: GoatTokens.Layout.minTouchTarget)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onChange(of: viewModel.chatID) { _, selectedID in
-                        guard let selectedID else { return }
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            proxy.scrollTo(selectedID, anchor: .center)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 4)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Chats")
-    }
-
-    @ViewBuilder
-    private var chipItems: some View {
-        ForEach(Array(viewModel.chats.enumerated()), id: \.element.id) { index, chat in
-            let selected = chat.id == viewModel.chatID
-            Button {
-                viewModel.selectChat(chat.id)
-            } label: {
-                Text(chat.title)
-                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
-                    .lineLimit(1)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .frame(maxWidth: GoatBotFullMetrics.chatChipMaxWidth)
-                    .background {
-                        if selected {
-                            Capsule().fill(Color.clear).goatBotFloatingChrome(Capsule())
-                        }
-                    }
-            }
-            .id(chat.id)
-            .buttonStyle(.plain)
-            .simultaneousGesture(LongPressGesture().onEnded { _ in
-                if index > 0 { viewModel.requestCloseChat(chat.id) }
-            })
-            .accessibilityAddTraits(selected ? [.isSelected] : [])
-            .accessibilityHint(index == 0 ? "" : "Long press to close this chat")
-        }
+        GoatBotBannerView(message: message, onRetry: { viewModel.retry() }, onDismiss: { viewModel.dismissBanner() })
     }
 }
 

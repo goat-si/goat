@@ -21,6 +21,18 @@ private struct ThreadMessageCancelQueuedActionKey: EnvironmentKey {
     static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
 }
 
+private struct ThreadMessagePromoteQueuedActionKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+}
+
+private struct ThreadMessageMoveQueuedUpActionKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+}
+
+private struct ThreadMessageMoveQueuedDownActionKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+}
+
 extension EnvironmentValues {
     var threadMessageForkAction: (@MainActor @Sendable () -> Void)? {
         get { self[ThreadMessageForkActionKey.self] }
@@ -41,6 +53,21 @@ extension EnvironmentValues {
         get { self[ThreadMessageCancelQueuedActionKey.self] }
         set { self[ThreadMessageCancelQueuedActionKey.self] = newValue }
     }
+
+    var threadMessagePromoteQueuedAction: (@MainActor @Sendable () -> Void)? {
+        get { self[ThreadMessagePromoteQueuedActionKey.self] }
+        set { self[ThreadMessagePromoteQueuedActionKey.self] = newValue }
+    }
+
+    var threadMessageMoveQueuedUpAction: (@MainActor @Sendable () -> Void)? {
+        get { self[ThreadMessageMoveQueuedUpActionKey.self] }
+        set { self[ThreadMessageMoveQueuedUpActionKey.self] = newValue }
+    }
+
+    var threadMessageMoveQueuedDownAction: (@MainActor @Sendable () -> Void)? {
+        get { self[ThreadMessageMoveQueuedDownActionKey.self] }
+        set { self[ThreadMessageMoveQueuedDownActionKey.self] = newValue }
+    }
 }
 
 /// Quiet 1:1 RN `FeedMessageFooter` (`height: 30pt`): `13pt` icon-only actions (Copy, Fork, Read / Edit queued) +
@@ -52,6 +79,9 @@ struct ThreadMessageFooterView: View {
     @Environment(\.threadMessageForkBusy) private var isForkBusy
     @Environment(\.threadMessageEditQueuedAction) private var editQueuedAction
     @Environment(\.threadMessageCancelQueuedAction) private var cancelQueuedAction
+    @Environment(\.threadMessagePromoteQueuedAction) private var promoteQueuedAction
+    @Environment(\.threadMessageMoveQueuedUpAction) private var moveQueuedUpAction
+    @Environment(\.threadMessageMoveQueuedDownAction) private var moveQueuedDownAction
     let alignment: HorizontalAlignment
     let copyText: String
     let timestampLabel: String
@@ -97,6 +127,24 @@ struct ThreadMessageFooterView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Edit pending message")
                     .contextMenu {
+                        if let promoteQueuedAction {
+                            Button("Steer now", systemImage: "arrow.turn.left.up") {
+                                haptics?.selectionTick()
+                                promoteQueuedAction()
+                            }
+                        }
+                        if let moveQueuedUpAction {
+                            Button("Move up", systemImage: "chevron.up") {
+                                haptics?.selectionTick()
+                                moveQueuedUpAction()
+                            }
+                        }
+                        if let moveQueuedDownAction {
+                            Button("Move down", systemImage: "chevron.down") {
+                                haptics?.selectionTick()
+                                moveQueuedDownAction()
+                            }
+                        }
                         if let cancelQueuedAction {
                             Button("Cancel queued message", systemImage: "trash", role: .destructive) {
                                 haptics?.selectionTick()

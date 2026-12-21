@@ -78,6 +78,7 @@ fn active_working_member_is_never_stalled() {
         members: vec![member("bmb_owner", "thr_owner", true, 1, Some(1)), w1],
         recent_events: vec![ev(2, "bmb_w1", BoardEventKind::Done, &[], false, None)],
         plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
     };
     assert!(!diagnose_stall(&snap).stalled);
 }
@@ -94,6 +95,7 @@ fn class_a_unaddressed_result_after_owner_read_seq() {
         members: vec![member("bmb_owner", "thr_owner", true, 1, Some(1)), w1],
         recent_events: vec![ev(2, "bmb_w1", BoardEventKind::Done, &[], false, None)],
         plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
     };
     let d = diagnose_stall(&snap);
     assert!(d.stalled);
@@ -118,6 +120,7 @@ fn class_b_owner_idle_with_unread_actionable_post() {
         ],
         recent_events: vec![ev(3, "bmb_w1", BoardEventKind::Blocked, &[], false, None)],
         plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
     };
     let d = diagnose_stall(&snap);
     assert!(d.stalled);
@@ -147,6 +150,7 @@ fn class_c_unanswered_addressed_instruction_wakes_idle_target_member() {
             None,
         )],
         plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
     };
     let d = diagnose_stall(&snap);
     assert!(d.stalled);
@@ -169,6 +173,7 @@ fn class_d_mutual_wait_and_pending_outcomes_deadlock() {
         members: vec![owner, w1],
         recent_events: vec![ev(4, "bmb_w1", BoardEventKind::Progress, &[], false, None)],
         plan_outcome_ids: vec!["out-1".into()],
+        resolved_by_event: HashMap::new(),
     };
     let d = diagnose_stall(&snap);
     assert!(d.stalled);
@@ -195,6 +200,7 @@ fn class_e_caps_at_three_alerts_becomes_dormant_and_resumes_on_new_post() {
         members: vec![member("bmb_owner", "thr_owner", true, 1, Some(1)), w1],
         recent_events: vec![ev(2, "bmb_w1", BoardEventKind::Done, &[], false, None)],
         plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
     };
 
     // Initial detection inside grace window -> Pending.
@@ -274,6 +280,7 @@ fn auto_dormant_after_inactivity_and_resumes_on_post() {
         members: vec![member("bmb_owner", "thr_owner", true, 1, Some(1))],
         recent_events: Vec::new(),
         plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
     };
     tracker.on_board_post(&snap.board_id, 1, 1_000);
     assert!(matches!(
@@ -317,6 +324,7 @@ fn working_turn_between_alerts_preserves_cap_and_distinct_request_ids() {
             None,
         )],
         plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
     };
 
     // Alert 1 fires after grace.
@@ -393,9 +401,192 @@ fn held_worker_suppresses_mutual_wait_deadlock_false_positive() {
         members: vec![owner, w1],
         recent_events: vec![ev(4, "bmb_w1", BoardEventKind::Progress, &[], false, None)],
         plan_outcome_ids: vec!["out-1".into()],
+        resolved_by_event: HashMap::new(),
     };
     assert!(
         !diagnose_stall(&snap).stalled,
         "held worker must not trigger mutual wait deadlock"
     );
+}
+
+#[test]
+fn class_c_reply_to_answer_clears_stall_even_when_last_post_seq_is_missing() {
+    let ask = ev(6, "bmb_w1", BoardEventKind::Ask, &["bmb_owner"], true, None);
+    let mut answer = ev(7, "bmb_owner", BoardEventKind::Answer, &[], false, None);
+    answer.reply_to = Some(ask.event_id.clone());
+    let snap = StallSnapshot {
+        board_id: board_id(),
+        high_water: 7,
+        tombstoned: false,
+        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
+        members: vec![
+            // Simulates pre-#6822 state where last_post_seq is None despite answering at #7.
+            member("bmb_owner", "thr_owner", true, 7, None),
+            member("bmb_w1", "thr_w1", false, 7, Some(6)),
+        ],
+        recent_events: vec![ask, answer],
+        plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
+    };
+    let d = diagnose_stall(&snap);
+    assert!(
+        !d.stalled,
+        "answered ask with reply_to must not raise false UnansweredAddressed: {d:?}"
+    );
+}
+
+#[test]
+fn class_c_resolved_ack_clears_stall_for_target_only() {
+    let ask = ev(
+        5,
+        "bmb_owner",
+        BoardEventKind::Ask,
+        &["bmb_w1", "bmb_w2"],
+        false,
+        None,
+    );
+    let mut resolved = HashMap::new();
+    resolved.insert(
+        ask.event_id.clone(),
+        HashSet::from([BoardMemberId::new("bmb_w1")]),
+    );
+    let mut snap = StallSnapshot {
+        board_id: board_id(),
+        high_water: 5,
+        tombstoned: false,
+        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
+        members: vec![
+            member("bmb_owner", "thr_owner", true, 5, Some(5)),
+            member("bmb_w1", "thr_w1", false, 5, None),
+            member("bmb_w2", "thr_w2", false, 5, None),
+        ],
+        recent_events: vec![ask.clone()],
+        plan_outcome_ids: Vec::new(),
+        resolved_by_event: resolved,
+    };
+    // w1 resolved it, so only w2 remains unanswered.
+    let d1 = diagnose_stall(&snap);
+    assert!(d1.stalled);
+    assert_eq!(d1.class, Some(BoardStallClass::UnansweredAddressed));
+    assert_eq!(d1.target_member_id, Some(BoardMemberId::new("bmb_w2")));
+
+    // Once w2 also resolves it, the board is healthy.
+    snap.resolved_by_event
+        .get_mut(&ask.event_id)
+        .unwrap()
+        .insert(BoardMemberId::new("bmb_w2"));
+    assert!(!diagnose_stall(&snap).stalled);
+}
+
+#[test]
+fn tracker_persists_alerts_sent_and_dormant_cap_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let board = board_id();
+    let board_dir = root.join("thr_owner/board");
+    std::fs::create_dir_all(&board_dir).unwrap();
+
+    let cfg = StallMonitorConfig {
+        grace_ms: 100,
+        alert_interval_ms: 200,
+        max_alerts_per_signature: 3,
+        dormant_after_ms: 10_000,
+    };
+    let mut snap = StallSnapshot {
+        board_id: board.clone(),
+        high_water: 5,
+        tombstoned: false,
+        owner_member_id: Some(BoardMemberId::new("bmb_owner")),
+        members: vec![
+            member("bmb_owner", "thr_owner", true, 5, Some(5)),
+            member("bmb_w1", "thr_w1", false, 5, Some(2)),
+        ],
+        recent_events: vec![ev(
+            5,
+            "bmb_owner",
+            BoardEventKind::Instruction,
+            &["bmb_w1"],
+            false,
+            None,
+        )],
+        plan_outcome_ids: Vec::new(),
+        resolved_by_event: HashMap::new(),
+    };
+
+    // Process 1: emit alert 1, then simulate restart.
+    {
+        let mut tracker = BoardStallTracker::open(root.clone(), cfg);
+        tracker.on_board_post(&board, 5, 1_000);
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_050),
+            StallDecision::Pending { alerts_sent: 0, .. }
+        ));
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_150),
+            StallDecision::EmitWake { alerts_sent: 1, .. }
+        ));
+    }
+
+    // Process 2 (after restart): board_wake::start calls on_board_post(&board, 5, now).
+    // Must preserve alerts_sent=1, continue to 2 -> 3 -> Capped (dormant).
+    {
+        let mut tracker = BoardStallTracker::open(root.clone(), cfg);
+        assert_eq!(tracker.state_for(&board), (1, false));
+        tracker.on_board_post(&board, 5, 1_200);
+        assert_eq!(tracker.active_boards(), vec![board.clone()]);
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_250),
+            StallDecision::Pending { alerts_sent: 1, .. }
+        ));
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_400),
+            StallDecision::EmitWake { alerts_sent: 2, .. }
+        ));
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_650),
+            StallDecision::EmitWake { alerts_sent: 3, .. }
+        ));
+        assert!(matches!(
+            tracker.evaluate(&snap, 1_900),
+            StallDecision::Capped { alerts_sent: 3, .. }
+        ));
+    }
+
+    // Process 3 (restart after cap exhausted): must stay dormant and emit ZERO alerts.
+    {
+        let mut tracker = BoardStallTracker::open(root.clone(), cfg);
+        assert_eq!(tracker.state_for(&board), (3, true));
+        assert_eq!(tracker.state_for_high_water(&board, 5), (3, true));
+        tracker.on_board_post(&board, 5, 2_500);
+        assert!(
+            tracker.active_boards().is_empty(),
+            "capped board must remain dormant after restart"
+        );
+        assert!(matches!(
+            tracker.evaluate(&snap, 3_000),
+            StallDecision::Dormant { alerts_sent: 3, .. }
+        ));
+
+        // A genuinely new post (seq 6 > 5) resumes tracking and clears persisted cap.
+        tracker.on_board_post(&board, 6, 3_500);
+        assert_eq!(tracker.active_boards(), vec![board.clone()]);
+        assert_eq!(tracker.state_for(&board), (0, false));
+        snap.high_water = 6;
+        snap.recent_events.push(ev(
+            6,
+            "bmb_owner",
+            BoardEventKind::Instruction,
+            &["bmb_w1"],
+            false,
+            None,
+        ));
+        assert!(matches!(
+            tracker.evaluate(&snap, 3_550),
+            StallDecision::Pending { alerts_sent: 0, .. }
+        ));
+    }
+
+    // Process 4: after reset to seq 6, persisted state was cleared.
+    let tracker = BoardStallTracker::open(root, cfg);
+    assert_eq!(tracker.state_for(&board), (0, false));
 }

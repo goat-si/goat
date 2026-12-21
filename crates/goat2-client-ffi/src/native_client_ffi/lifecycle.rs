@@ -105,6 +105,7 @@ impl MegazordInner {
         self.shell_cache
             .shell_write_queue()
             .notify_lifecycle_changed();
+        self.db_worker.notify_lifecycle_changed();
 
         // Call into `goat2-client-cache` and Supervisor completely outside `self.lifecycle` so a
         // blocked SQLite open/reopen or re-entrant listener can NEVER stall `background_time_expiring`.
@@ -157,6 +158,9 @@ impl MegazordInner {
                     self.is_epoch_current(pre_epoch)
                         && !self.shutdown_started.load(Ordering::SeqCst)
                 });
+            let _ = self.db_worker.wait_drained_until_while(flush_deadline, || {
+                self.is_epoch_current(pre_epoch) && !self.shutdown_started.load(Ordering::SeqCst)
+            });
         }
         let remaining_deadline_ms = (start + Duration::from_millis(deadline_ms))
             .saturating_duration_since(Instant::now())
@@ -227,6 +231,7 @@ impl MegazordInner {
         self.shell_cache
             .shell_write_queue()
             .notify_lifecycle_changed();
+        self.db_worker.notify_lifecycle_changed();
         self.run_dual_quiesce(
             epoch,
             conv_prep,
@@ -258,6 +263,7 @@ impl MegazordInner {
         self.shell_cache
             .shell_write_queue()
             .notify_lifecycle_changed();
+        self.db_worker.notify_lifecycle_changed();
         self.run_dual_quiesce(epoch, conv_prep, shell_prep, 0, wait_deadline, now_ms)
     }
 
@@ -285,6 +291,10 @@ impl MegazordInner {
         let (conversations, conv_timed_out, shell_store, shell_timed_out) =
             self.drain_both_pools_bounded(conv_prep, shell_prep, deadline_ms, wait_deadline);
         self.db_worker.wait_idle_until(wait_deadline);
+        let _ = self
+            .shell_cache
+            .shell_write_queue()
+            .wait_idle_until(wait_deadline);
 
         // Fence every subsequent side effect by `lifecycle_epoch` so a concurrent/re-entrant
         // `resume_writes` can NEVER be clobbered back into Background or lose its commands.
@@ -496,6 +506,7 @@ impl MegazordInner {
         self.shell_cache
             .shell_write_queue()
             .notify_lifecycle_changed();
+        self.db_worker.notify_lifecycle_changed();
 
         // Call into `goat2-client-cache`, Pen failback, Supervisor, Workspace, and flush dirty
         // shell cards completely outside `self.lifecycle` for blocking/callback steps, while
@@ -532,15 +543,12 @@ impl MegazordInner {
             let _ = self.thread_session.set_active_surface(surface);
         }
         if still_valid() {
-            // Offload any dirty shell cards accumulated while backgrounded via `db_worker` so
-            // foreground resume never stalls the OS lifecycle thread behind `shell_write_queue`.
-            let has_dirty = self
-                .lock_runtime()
-                .map(|g| !g.dirty_shell_cards.is_empty())
-                .unwrap_or(false);
-            if has_dirty {
-                self.db_worker.enqueue_flush_dirty_cards(&self.self_weak);
+            // Reset `dirty_flush_enqueued` (in case background quiesce dropped queued jobs) and
+            // offload any accumulated dirty shell cards onto `shell_write_queue` without blocking.
+            if let Ok(mut guard) = self.lock_runtime() {
+                guard.dirty_flush_enqueued = false;
             }
+            let _ = self.flush_dirty_shell_cards_internal();
         }
 
         Ok(FfiNativeLifecycleReport {
@@ -571,6 +579,7 @@ impl MegazordInner {
             })?;
 
         let evicted_markdown_sessions = self.trim_active_markdown(keep_active_surface)?;
+        let _ = self.card_indexes.trim_memory();
         self.shrink_runtime()?;
 
         let conv_trim = self.conversation_cache.trim_memory();
@@ -603,10 +612,14 @@ impl MegazordInner {
         self.shell_cache
             .shell_write_queue()
             .notify_lifecycle_changed();
+        self.db_worker.notify_lifecycle_changed();
         // Release `self.lifecycle` BEFORE Pen shutdown, Supervisor transitions, and SQLite close so
         // re-entrant foreign wake/socket/supervisor callbacks can NEVER deadlock!
+        // R1 P2-2: Signal `db_worker.begin_shutdown()` non-blockingly BEFORE `conversation_cache.shutdown()`
+        // interrupts any in-flight SQLite tx, then `join_if_idle()` afterward.
         self.pen.shutdown();
-        self.db_worker.shutdown();
+        self.db_worker.begin_shutdown();
+        self.shell_cache.shell_write_queue().begin_shutdown();
         let _ = self
             .supervisor
             .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Background, now_ms);
@@ -617,6 +630,8 @@ impl MegazordInner {
             .set_active_surface(FfiClientSurface::Background);
 
         let conversations = self.conversation_cache.shutdown();
+        self.db_worker.join_if_idle();
+        self.shell_cache.shell_write_queue().join_if_idle();
         let shell_store = self.shell_cache.shutdown();
         if self.conversation_cache.open_connection_count() == 0
             && self.conversation_cache.active_transaction_count() == 0

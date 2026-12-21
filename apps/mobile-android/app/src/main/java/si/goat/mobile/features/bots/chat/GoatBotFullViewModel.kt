@@ -40,6 +40,7 @@ class GoatBotFullViewModel(
     private var cachedEntriesRef: List<GoatBotEntry>? = null
     private var cachedDiscardedSize: Int = 0
     private var cachedDayEpoch: Long = Long.MIN_VALUE
+    private var cachedShowsTaskSteps: Boolean = false
     private var cachedRows: List<GoatBotChatRow> = emptyList()
     private val _uiState = MutableStateFlow(GoatBotFullUiState())
     val uiState: StateFlow<GoatBotFullUiState> = _uiState.asStateFlow()
@@ -555,27 +556,26 @@ class GoatBotFullViewModel(
         }
     }
 
-    /** Proactive bot actions (`S3-08`). */
-    fun loadProactiveBriefings(limit: Int = 10) {
-        viewModelScope.launch {
-            when (val res = service.loadProactiveBriefings(limit)) {
-                is M4CResult.Failure -> edit { it.copy(actionErrorMessage = res.error.message) }
-                is M4CResult.Success -> edit { state ->
-                    val snap = state.snapshot ?: return@edit state
-                    state.copy(loadState = GoatBotLoadState.Loaded(snap.copy(proactive = res.value)))
-                }
-            }
-        }
+    /** Quotes a message into the composer as a Markdown blockquote without clobbering typed text (`B18-BOT-03`). */
+    fun quoteMessage(text: String) {
+        val merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(_uiState.value.composerText, text)
+        if (merged != _uiState.value.composerText) edit { it.copy(composerText = merged, actionErrorMessage = null) }
     }
 
-    fun dismissProactiveBriefing(briefingId: String) {
+    fun showStatusFeedback(message: String) { if (message.isNotBlank()) edit { it.copy(statusBannerMessage = message) } }
+
+    fun showActionError(message: String) { if (message.isNotBlank()) edit { it.copy(actionErrorMessage = message) } }
+
+    /** Proactive bot actions (`S3-08`). */
+    fun loadProactiveBriefings(limit: Int = 10) = runProactive { service.loadProactiveBriefings(limit) }
+
+    fun dismissProactiveBriefing(briefingId: String) = runProactive { service.dismissProactiveBriefing(briefingId) }
+
+    private fun runProactive(call: suspend () -> M4CResult<GoatBotProactiveState>) {
         viewModelScope.launch {
-            when (val res = service.dismissProactiveBriefing(briefingId)) {
+            when (val res = call()) {
                 is M4CResult.Failure -> edit { it.copy(actionErrorMessage = res.error.message) }
-                is M4CResult.Success -> edit { state ->
-                    val snap = state.snapshot ?: return@edit state
-                    state.copy(loadState = GoatBotLoadState.Loaded(snap.copy(proactive = res.value)))
-                }
+                is M4CResult.Success -> edit { s -> s.snapshot?.let { s.copy(loadState = GoatBotLoadState.Loaded(it.copy(proactive = res.value))) } ?: s }
             }
         }
     }
@@ -622,7 +622,7 @@ class GoatBotFullViewModel(
     }
 
     fun updateFindQuery(query: String) = edit { state ->
-        val matches = GoatBotFindMatches.matchingEntryIds(state.snapshot?.entries.orEmpty(), query)
+        val matches = GoatBotFindMatches.matchingEntryIds(GoatBotCleanView.filterEntries(state.snapshot), query)
         state.copy(findQuery = query, findMatchEntryIds = matches, findSelectedIndex = matches.lastIndex)
     }
 
@@ -764,12 +764,14 @@ class GoatBotFullViewModel(
             state
         }
         val entries = filteredState.snapshot?.entries
+        val showsTaskSteps = filteredState.snapshot?.showsTaskSteps == true
         val day = localDayEpoch(now, zone)
         val reuse = if (
             entries != null &&
             rawEntries === cachedEntriesRef &&
             discardedEntryIds.size == cachedDiscardedSize &&
-            day == cachedDayEpoch
+            day == cachedDayEpoch &&
+            showsTaskSteps == cachedShowsTaskSteps
         ) {
             cachedRows
         } else {
@@ -779,6 +781,7 @@ class GoatBotFullViewModel(
         cachedEntriesRef = rawEntries
         cachedDiscardedSize = discardedEntryIds.size
         cachedDayEpoch = day
+        cachedShowsTaskSteps = showsTaskSteps
         cachedRows = rendered.rows
         return rendered
     }

@@ -1312,7 +1312,7 @@
         },
         "checkout": {
           "$ref": "#/$defs/CardCheckout",
-          "description": "Checkout read by the owning host and served in memory; never stored.\nAn empty object means the folder exists outside a git work tree."
+          "description": "Checkout read by the owning host and persisted with the card so deleted worktrees retain\ntheir last-known checkout placement across restarts.\nAn empty object means the folder exists outside a git work tree."
         },
         "children": {
           "$ref": "#/$defs/ChildCounts"
@@ -1572,7 +1572,12 @@
           "type": "integer"
         },
         "repositoryKey": {
-          "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd) and serves it in memory on every published\ncard, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card\nindex; the card is republished at the same cardSeq when it is first known. A client on\nanother machine matches it against its own projects' repository identities, since a\nrelayed card's `projectId` names a project on the owning machine. Absent when the folder\nhas no git remote, is not known yet, or the card comes from an older host; null is invalid.",
+          "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd), serves it on every published card, and\npersists the last confirmed value in `card.json`, the card index, and checkpoints so\ndeleted worktrees keep their repository identity across restarts. A client on another\nmachine matches it against its own projects' repository identities, since a relayed card's\n`projectId` names a project on the owning machine. Absent when the folder has no git\nremote, is not known yet, or the card comes from an older host; null is invalid.",
+          "type": "string"
+        },
+        "rootCommitSha": {
+          "description": "Root commit SHA (`git rev-list --max-parents=0 --first-parent HEAD`, lowercase 40-hex) of\nthe thread's non-shallow git repository, used as a guarded 2nd-tier grouping key when no\nremote identity is configured. Persisted alongside `repository_key` so deleted worktrees\nretain identity across restarts. Absent for shallow/unborn/non-git folders or older hosts;\nnull and non-40-hex values are invalid.",
+          "pattern": "^[0-9a-f]{40}$",
           "type": "string"
         },
         "runStop": {

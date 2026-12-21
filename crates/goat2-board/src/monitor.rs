@@ -6,11 +6,13 @@
 //! auto-resumes on any new board post.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use goat2_contracts::{
     BoardEvent, BoardEventId, BoardEventKind, BoardId, BoardMemberId, BoardPrincipal,
     BoardStallClass, BoardStallStatus, ThreadId,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::wake::BoardWake;
 
@@ -76,6 +78,8 @@ pub struct StallSnapshot {
     pub members: Vec<StallMemberInfo>,
     pub recent_events: Vec<BoardEvent>,
     pub plan_outcome_ids: Vec<String>,
+    /// Resolved receipts indexed by event ID (including person resolutions mapped to the owner).
+    pub resolved_by_event: HashMap<BoardEventId, HashSet<BoardMemberId>>,
 }
 
 /// Deterministic diagnosis produced by [diagnose_stall].
@@ -180,6 +184,17 @@ fn is_author(event: &BoardEvent, member_id: &BoardMemberId) -> bool {
     matches!(&event.author, BoardPrincipal::Member { member_id: id } if id == member_id)
 }
 
+fn is_resolved(
+    snapshot: &StallSnapshot,
+    event_id: &BoardEventId,
+    member_id: &BoardMemberId,
+) -> bool {
+    snapshot
+        .resolved_by_event
+        .get(event_id)
+        .is_some_and(|members| members.contains(member_id))
+}
+
 /// Deterministically diagnoses whether a quiescent board is stalled and identifies the single
 /// member who can unstick it, citing the responsible `#seq` without ever including event text.
 pub fn diagnose_stall(snapshot: &StallSnapshot) -> StallDiagnosis {
@@ -212,7 +227,10 @@ pub fn diagnose_stall(snapshot: &StallSnapshot) -> StallDiagnosis {
             if event.seq <= owner.last_read_seq {
                 break;
             }
-            if event.system.is_some() || is_author(event, &owner.member_id) {
+            if event.system.is_some()
+                || is_author(event, &owner.member_id)
+                || is_resolved(snapshot, &event.event_id, &owner.member_id)
+            {
                 continue;
             }
             let direct = event.to.contains(&owner.member_id);
@@ -252,7 +270,10 @@ pub fn diagnose_stall(snapshot: &StallSnapshot) -> StallDiagnosis {
                 if event.seq <= owner.last_read_seq {
                     break;
                 }
-                if event.system.is_some() || is_author(event, &owner.member_id) {
+                if event.system.is_some()
+                    || is_author(event, &owner.member_id)
+                    || is_resolved(snapshot, &event.event_id, &owner.member_id)
+                {
                     continue;
                 }
                 if event.to.is_empty()
@@ -281,7 +302,28 @@ pub fn diagnose_stall(snapshot: &StallSnapshot) -> StallDiagnosis {
         }
     }
 
-    // Class (c): Unanswered addressed `@member` instruction/ask where target `last_post_seq < event.seq`.
+    // Index explicit `answer` replies by `(parent_event_id, answering_member_id) -> max reply seq`.
+    let mut answered_max_seq: HashMap<(&BoardEventId, &BoardMemberId), u64> = HashMap::new();
+    for reply in &snapshot.recent_events {
+        if reply.system.is_some() || reply.kind != BoardEventKind::Answer {
+            continue;
+        }
+        let Some(parent_id) = reply.reply_to.as_ref() else {
+            continue;
+        };
+        let responder = match &reply.author {
+            BoardPrincipal::Member { member_id } => Some(member_id),
+            BoardPrincipal::Person => owner.map(|o| &o.member_id),
+            BoardPrincipal::System => None,
+        };
+        if let Some(member_id) = responder {
+            let entry = answered_max_seq.entry((parent_id, member_id)).or_insert(0);
+            *entry = (*entry).max(reply.seq);
+        }
+    }
+
+    // Class (c): Unanswered addressed `@member` instruction/ask where target has neither posted at
+    // or after `event.seq`, nor answered with `replyTo == event.event_id`, nor resolved the event.
     for event in snapshot.recent_events.iter().rev() {
         if event.system.is_some()
             || !matches!(
@@ -318,23 +360,29 @@ pub fn diagnose_stall(snapshot: &StallSnapshot) -> StallDiagnosis {
                 continue;
             }
             let last_post = member.last_post_seq.unwrap_or(0);
-            if last_post < event.seq {
-                let reason = format!(
-                    "{} idle with unanswered {} #{} (last_post_seq {})",
-                    member_label(member),
-                    kind_label(&event.kind),
-                    event.seq,
-                    last_post
-                );
-                return make_stalled(
-                    BoardStallClass::UnansweredAddressed,
-                    member,
-                    event.seq,
-                    Some(event.event_id.clone()),
-                    reason,
-                    snapshot.high_water,
-                );
+            if last_post >= event.seq
+                || answered_max_seq
+                    .get(&(&event.event_id, target_id))
+                    .is_some_and(|&reply_seq| reply_seq > event.seq)
+                || is_resolved(snapshot, &event.event_id, target_id)
+            {
+                continue;
             }
+            let reason = format!(
+                "{} idle with unanswered {} #{} (last_post_seq {})",
+                member_label(member),
+                kind_label(&event.kind),
+                event.seq,
+                last_post
+            );
+            return make_stalled(
+                BoardStallClass::UnansweredAddressed,
+                member,
+                event.seq,
+                Some(event.event_id.clone()),
+                reason,
+                snapshot.high_water,
+            );
         }
     }
 
@@ -457,23 +505,47 @@ pub enum StallDecision {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct BoardMonitorEntry {
     last_seen_high_water: u64,
     last_activity_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     active_signature: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     first_detected_ms: Option<u64>,
     alerts_sent: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     last_alert_ms: Option<u64>,
     dormant: bool,
 }
 
+impl BoardMonitorEntry {
+    fn persisted_key(&self) -> (u64, Option<&str>, u32, Option<u64>, bool) {
+        (
+            self.last_seen_high_water,
+            self.active_signature.as_deref(),
+            self.alerts_sent,
+            self.last_alert_ms,
+            self.dormant,
+        )
+    }
+
+    fn is_nontrivial(&self) -> bool {
+        self.alerts_sent > 0 || self.dormant
+    }
+}
+
 /// Per-host deterministic stall tracker enforcing class (e): 3-alert cap per unchanged stall
 /// signature, auto-dormancy after inactivity or cap exhaustion, and auto-resume on any new post.
+/// When configured with `threads_root`, per-board alert counts and dormancy persist atomically in
+/// `<threads_root>/<owner>/board/stall-monitor.json` so host restarts never re-arm exhausted or
+/// dormant alerts.
 #[derive(Debug, Default)]
 pub struct BoardStallTracker {
     config: StallMonitorConfig,
     boards: HashMap<BoardId, BoardMonitorEntry>,
+    threads_root: Option<PathBuf>,
 }
 
 impl BoardStallTracker {
@@ -481,6 +553,22 @@ impl BoardStallTracker {
         Self {
             config,
             boards: HashMap::new(),
+            threads_root: None,
+        }
+    }
+
+    /// Creates a stall tracker backed by per-board `stall-monitor.json` files under `threads_root`.
+    /// Touches nothing on disk until a board is inspected or updated.
+    pub fn with_threads_root(threads_root: PathBuf) -> Self {
+        Self::open(threads_root, StallMonitorConfig::default())
+    }
+
+    /// Creates a stall tracker with explicit config and per-board persistence under `threads_root`.
+    pub fn open(threads_root: PathBuf, config: StallMonitorConfig) -> Self {
+        Self {
+            config,
+            boards: HashMap::new(),
+            threads_root: Some(threads_root),
         }
     }
 
@@ -492,12 +580,55 @@ impl BoardStallTracker {
         self.config = config;
     }
 
+    fn read_entry_from_disk(&self, board_id: &BoardId) -> Option<BoardMonitorEntry> {
+        let root = self.threads_root.as_ref()?;
+        let layout = crate::store::layout::BoardLayout::for_board(root, board_id).ok()?;
+        let bytes = std::fs::read(&layout.stall_monitor).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn load_entry(&mut self, board_id: &BoardId) {
+        if self.boards.contains_key(board_id) {
+            return;
+        }
+        if let Some(entry) = self.read_entry_from_disk(board_id) {
+            self.boards.insert(board_id.clone(), entry);
+        }
+    }
+
+    fn persist_entry(&self, board_id: &BoardId) {
+        let Some(root) = self.threads_root.as_ref() else {
+            return;
+        };
+        let Ok(layout) = crate::store::layout::BoardLayout::for_board(root, board_id) else {
+            return;
+        };
+        if !layout.dir.is_dir() {
+            return;
+        }
+        match self.boards.get(board_id) {
+            Some(entry) if entry.is_nontrivial() => {
+                if let Ok(bytes) = serde_json::to_vec(entry) {
+                    let _ = crate::store::journal::atomic_write(&layout.stall_monitor, &bytes);
+                }
+            }
+            _ => {
+                if layout.stall_monitor.exists() {
+                    let _ = std::fs::remove_file(&layout.stall_monitor);
+                }
+            }
+        }
+    }
+
     /// Auto-resumes the board's monitor on any new board post (`high_water` advance).
     pub fn on_board_post(&mut self, board_id: &BoardId, high_water: u64, now_ms: u64) {
+        self.load_entry(board_id);
+        let mut should_clear_persisted = false;
         self.boards
             .entry(board_id.clone())
             .and_modify(|entry| {
                 if high_water > entry.last_seen_high_water {
+                    should_clear_persisted = entry.is_nontrivial();
                     entry.last_seen_high_water = high_water;
                     entry.last_activity_ms = now_ms;
                     entry.active_signature = None;
@@ -516,11 +647,15 @@ impl BoardStallTracker {
                 last_alert_ms: None,
                 dormant: false,
             });
+        if should_clear_persisted {
+            self.persist_entry(board_id);
+        }
     }
 
     /// Removes a tombstoned board from active tracking.
     pub fn on_board_tombstoned(&mut self, board_id: &BoardId) {
         self.boards.remove(board_id);
+        self.persist_entry(board_id);
     }
 
     /// Active (non-dormant) board IDs the host watchdog should inspect.
@@ -537,14 +672,54 @@ impl BoardStallTracker {
 
     /// Read-only `(alerts_sent, dormant)` state for `board status` reporting.
     pub fn state_for(&self, board_id: &BoardId) -> (u32, bool) {
-        self.boards
-            .get(board_id)
+        if let Some(entry) = self.boards.get(board_id) {
+            return (entry.alerts_sent, entry.dormant);
+        }
+        self.read_entry_from_disk(board_id)
             .map(|e| (e.alerts_sent, e.dormant))
+            .unwrap_or((0, false))
+    }
+
+    /// Read-only `(alerts_sent, dormant)` state aware of the board's current `high_water`:
+    /// if a newer event has committed beyond the tracked watermark, the tracker will reset on the
+    /// next tick so the effective state is `(0, false)`.
+    pub fn state_for_high_water(&self, board_id: &BoardId, high_water: u64) -> (u32, bool) {
+        let check = |entry: &BoardMonitorEntry| {
+            if high_water > entry.last_seen_high_water {
+                (0, false)
+            } else {
+                (entry.alerts_sent, entry.dormant)
+            }
+        };
+        if let Some(entry) = self.boards.get(board_id) {
+            return check(entry);
+        }
+        self.read_entry_from_disk(board_id)
+            .map(|e| check(&e))
             .unwrap_or((0, false))
     }
 
     /// Evaluates one board snapshot at `now_ms`, advancing state and emitting at most one wake.
     pub fn evaluate(&mut self, snapshot: &StallSnapshot, now_ms: u64) -> StallDecision {
+        self.load_entry(&snapshot.board_id);
+        let prev = self.boards.get(&snapshot.board_id).cloned();
+        let decision = self.evaluate_inner(snapshot, now_ms);
+        let curr = self.boards.get(&snapshot.board_id);
+        let needs_persist = match (prev.as_ref(), curr) {
+            (Some(p), Some(c)) => {
+                (c.is_nontrivial() && p.persisted_key() != c.persisted_key())
+                    || (p.is_nontrivial() && !c.is_nontrivial())
+            }
+            (None, Some(c)) => c.is_nontrivial(),
+            _ => false,
+        };
+        if needs_persist {
+            self.persist_entry(&snapshot.board_id);
+        }
+        decision
+    }
+
+    fn evaluate_inner(&mut self, snapshot: &StallSnapshot, now_ms: u64) -> StallDecision {
         let entry = self
             .boards
             .entry(snapshot.board_id.clone())

@@ -175,6 +175,8 @@ data class SettingsNotificationPrefs(
     val agentScope: SettingsAgentAlertScope? = null,
     /** Whether this phone may change the computer's notification settings (RN canWrite). */
     val canWriteNotifications: Boolean = false,
+    /** Host push/desktop preview redaction (PR #6886, HostNotificationSettings.hidePreviews). */
+    val hidePreviews: Boolean = false,
 ) {
     /** W2A parity alias backed by the single server-read [agentScope] field. */
     val agentAlertScope: SettingsAgentAlertScope

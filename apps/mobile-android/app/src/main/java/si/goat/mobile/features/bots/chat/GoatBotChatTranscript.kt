@@ -58,6 +58,9 @@ internal fun GoatBotTranscript(
     onRetryMessage: (String) -> Unit,
     onEditMessage: (String) -> Unit,
     onDiscardMessage: (String) -> Unit,
+    onQuoteMessage: ((String) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null,
+    onActionError: ((String) -> Unit)? = null,
     onRecordVisit: (Long) -> Unit,
     stepsOpenState: GoatBotStepsOpenState,
     conversationKey: String,
@@ -170,7 +173,7 @@ internal fun GoatBotTranscript(
     }
     val reversedSlots = remember(keyedChronological) { keyedChronological.asReversed() }
     val bodyState = remember(transcript, botName) { transcript.toEntryBodyState(botName) }
-    val placement = transcript.activityPlacement
+    val placement = if (transcript.showsTaskSteps) transcript.activityPlacement else GoatBotActivityPlacement.EMPTY
 
     val trailingOffset = (if (placement.trailing != null) 1 else 0) + (if (transcript.hasStreaming) 1 else 0)
     val dividerListIndex = remember(reversedSlots, trailingOffset) {
@@ -286,6 +289,7 @@ internal fun GoatBotTranscript(
                         onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
                         onRespond = onRespond, onResolve = onResolve,
                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
+                        onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
                     )
                 }
             }
@@ -313,6 +317,7 @@ internal fun GoatBotTranscript(
                                         onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
                                         onRespond = onRespond, onResolve = onResolve,
                                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
+                                        onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
                                     )
                                 }
                             }
@@ -402,6 +407,9 @@ private fun GoatBotStreamingTailRow(
     onRetryMessage: (String) -> Unit,
     onEditMessage: (String) -> Unit,
     onDiscardMessage: (String) -> Unit,
+    onQuoteMessage: ((String) -> Unit)? = null,
+    onCopyFeedback: ((String) -> Unit)? = null,
+    onActionError: ((String) -> Unit)? = null,
 ) {
     val entry by streamingFlow.collectAsStateWithLifecycle()
     val current = entry ?: return
@@ -421,6 +429,7 @@ private fun GoatBotStreamingTailRow(
             onAnswer = onAnswer, onAnswerFreeform = onAnswerFreeform,
             onRespond = onRespond, onResolve = onResolve,
             onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
+            onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
         )
     }
 }

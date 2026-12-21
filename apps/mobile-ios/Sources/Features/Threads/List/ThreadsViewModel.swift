@@ -77,10 +77,14 @@ public final class ThreadsViewModel {
     }
 
     /// RN resets the budget in the render that sees a new scope (`if (scope !== budget.scope) reset()`); the tab calls
-    /// this when the scope changes so going back to an earlier scope starts at 10 rows too.
+    /// this when the scope changes so going back to an earlier scope starts at 10 rows too, and saved/route-expanded
+    /// launch groups re-cap at the 25-row initial window (OPT-19 PR #6404).
     func syncPageWindow() {
         guard pageWindow.scope != pageWindowScope else { return }
         pageWindow = PageWindow(scope: pageWindowScope, limit: ThreadListPartition.previewCount)
+        if !launchGroupLimits.isEmpty {
+            launchGroupLimits.removeAll()
+        }
     }
     /// The host page the list is built from (R7-07).
     public let pager = ThreadListPager()
@@ -96,7 +100,7 @@ public final class ThreadsViewModel {
     @ObservationIgnored var linkedPullRequestGeneration: UInt64 = 0
     @ObservationIgnored internal var linkedPullRequestLoadedAt: [String: Date] = [:]
     @ObservationIgnored internal var inFlightActionThreadIDs: Set<String> = []
-    @ObservationIgnored private var lastLiveLifecycleSignalAt: Date?
+    @ObservationIgnored internal var lastLiveLifecycleSignalAt: Date?
     static let liveLifecycleThrottleSeconds: TimeInterval = 1.5
     /// Bumped when a sheet or pushed screen over the list closes, so the rows read their data again.
     public internal(set) var rowDataToken: UInt64 = 0
@@ -108,6 +112,17 @@ public final class ThreadsViewModel {
     public private(set) var launchGroupLimits: [String: Int] = [:]
     /// Per-selected-thread route overrides for ancestor groups the user explicitly collapsed while selected.
     public private(set) var routeCollapsedLaunchGroupsBySelection: [String: Set<String>] = [:]
+    /// Host `launch_pages/2` (`crossMachineLaunchChildren`) / `launch_pages/1` per-launcher targets.
+    public internal(set) var launchPages: [String: ThreadLaunchPageTarget] = [:]
+    /// Explicit per-launcher `shell_launcher_counts` rollups (when provided by host/FFI cache).
+    public internal(set) var explicitLauncherRollups: [String: ThreadLauncherCountRollup] = [:]
+    /// Derived per-launcher rollups computed during lazy child materialization from `workspaceThreads`.
+    @ObservationIgnored internal var computedLauncherRollups: [String: ThreadLauncherCountRollup] = [:]
+    /// Per-pager-instance single-shot initial auto-read tracker for saved/route-expanded groups (OPT-19).
+    @ObservationIgnored internal var launchGroupAutoReadTracker = ThreadLaunchGroupAutoReadTracker()
+    /// Cross-machine canonical `repositoryIdentity` catalog loaded from the host project catalog (PR #6936).
+    public internal(set) var projectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
+    @ObservationIgnored internal var projectCatalogGeneration: UInt64 = 0
     @ObservationIgnored var navigationDepth = (presentations: 0, path: 0)
     public private(set) var terminalsLoaded = false
 
@@ -141,14 +156,32 @@ public final class ThreadsViewModel {
     @ObservationIgnored internal var perfListedThreadsComputeCount: Int = 0
     @ObservationIgnored internal var perfLiveLookupIndexBuildCount: Int = 0
     @ObservationIgnored internal var perfBotSessionIDsComputeCount: Int = 0
-    @ObservationIgnored private var cachedProjectOptions: (threads: [ThreadSummary], options: [ThreadProjectOption])?
-    @ObservationIgnored private var cachedLayouts: [CachedLayoutEntry] = []
+    @ObservationIgnored internal var perfBackgroundProjectionCount: Int = 0
+    @ObservationIgnored internal var perfBackgroundProjectionOffMainCount: Int = 0
+    @ObservationIgnored internal var cachedProjectOptions: (threads: [ThreadSummary], catalog: ThreadProjectRepositoryCatalog, options: [ThreadProjectOption])?
+    @ObservationIgnored internal var cachedLayouts: [CachedLayoutEntry] = []
     @ObservationIgnored internal var cachedListedThreads: ListedThreadsCacheEntry?
     @ObservationIgnored internal var cachedLiveLookupIndex: LiveThreadsLookupIndex?
     @ObservationIgnored internal var cachedBotSessionIDs: BotSessionIDsCacheEntry?
     @ObservationIgnored internal var lastActiveRenderSnapshot: ActiveRenderSnapshot?
+    internal var projectedRenderEntry: (key: ThreadsBackgroundProjectionKey, snapshot: ActiveRenderSnapshot)?
+    var projectedRenderSnapshot: ActiveRenderSnapshot? { projectedRenderEntry?.snapshot }
+    @ObservationIgnored internal var lastScheduledProjectionKey: ThreadsBackgroundProjectionKey?
+    @ObservationIgnored internal var retainedObservedWorkspaceThreads: [ThreadSummary]?
+    @ObservationIgnored internal var observedWorkspaceThreadsRevision: UInt64 = 0
+    @ObservationIgnored internal var backgroundProjector = ThreadsListBackgroundProjector()
+    @ObservationIgnored internal var backgroundProjectionTask: Task<Void, Never>?
+    @ObservationIgnored internal var backgroundProjectionGeneration: UInt64 = 0
+    @ObservationIgnored internal var isResumingFromInactive: Bool = false
+    @ObservationIgnored internal var backReturnSettleDelayNanoseconds: UInt64 = ThreadsViewModel.defaultBackReturnSettleDelayNanoseconds
+    @ObservationIgnored internal var resumeSettleTask: Task<Void, Never>?
+    @ObservationIgnored internal var pendingProjectionRequestAfterSettle: ThreadsListBackgroundProjector.Request?
+    @ObservationIgnored internal var pageReloadCheckTask: Task<Void, Never>?
+    @ObservationIgnored internal var pageReloadCheckGeneration: UInt64 = 0
+    internal var lifecycleRevision: UInt64 = 0
+    @ObservationIgnored internal var lastLoadedPageRequestKey: String?
 
-    private struct LayoutCacheKey: Equatable {
+    struct LayoutCacheKey: Equatable {
         let threads: [ThreadSummary]
         /// Only layout-relevant lifecycle fields (`lifecycles` + `capabilities`); ephemeral
         /// `snoozePresets` minute rollovers must never bust `cachedLayouts`.
@@ -166,11 +199,14 @@ public final class ThreadsViewModel {
         let expandedLaunchGroups: [String: Bool]
         let launchGroupLimits: [String: Int]
         let routeCollapsed: Set<String>
+        let launchPages: [String: ThreadLaunchPageTarget]
+        let launcherRollups: [String: ThreadLauncherCountRollup]
+        let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
         let clockTick: UInt64
         let searchMinuteBucket: Int64?
     }
 
-    private struct CachedLayoutEntry {
+    struct CachedLayoutEntry {
         let key: LayoutCacheKey
         let lowerSnoozeBound: Date?
         let upperSnoozeBound: Date?
@@ -221,6 +257,9 @@ public final class ThreadsViewModel {
     public func resetFilters() {
         selectMachine(nil)
         if !showsTerminals { selectProject(nil) }
+        if !launchGroupLimits.isEmpty {
+            launchGroupLimits.removeAll()
+        }
     }
 
     public func toggleTerminals() {
@@ -247,30 +286,31 @@ public final class ThreadsViewModel {
             ? .newTerminal : .newThread
     }
 
-    /// Distinct projects of the listed threads, most recent first (RN `homeProjectFilterOptions`), keyed by project
-    /// id and shown by folder label; a project with no label (an id only) is not offered. Scratch / no-project
-    /// threads surface RN's `"No project"` option at the end (`ThreadListFilters.tsx:321-322`).
+    /// Distinct projects of the listed threads, most recent first (RN `homeProjectFilterOptions`), unified across
+    /// machines by canonical `repositoryIdentity` (PR #6936), with bare-repo suffixes stripped and `"No project"` last.
+    nonisolated static func computeProjectOptions(
+        from threads: [ThreadSummary],
+        catalog: ThreadProjectRepositoryCatalog = .empty
+    ) -> [ThreadProjectOption] {
+        catalog.projectOptions(from: threads)
+    }
+
     public func projectOptions(from threads: [ThreadSummary]) -> [ThreadProjectOption] {
-        if let cached = cachedProjectOptions, cached.threads == threads {
+        if let cached = cachedProjectOptions,
+           cached.catalog == projectRepositoryCatalog,
+           cached.threads == threads {
             return cached.options
         }
         perfProjectOptionsComputeCount &+= 1
-        var seen = Set<String>()
-        var options = threads.filter { !$0.isArchived && !$0.isScratchProject && !$0.projectKey.isEmpty }
-            .compactMap { thread in thread.projectLabel.map { ThreadProjectOption(key: thread.projectKey, label: $0) } }
-            .filter { seen.insert($0.key).inserted }
-        if threads.contains(where: { !$0.isArchived && $0.isScratchProject }) {
-            options.append(ThreadProjectOption(key: ThreadProjectOption.noProjectKey, label: "No project"))
-        }
-        cachedProjectOptions = (threads: threads, options: options)
+        let options = Self.computeProjectOptions(from: threads, catalog: projectRepositoryCatalog)
+        cachedProjectOptions = (threads: threads, catalog: projectRepositoryCatalog, options: options)
         return options
     }
 
-    /// RN `findHomeProjectScope` (`HomeScreen.tsx:421-426,506`): the chosen project when a listed project carries its
-    /// key; a stale key (an archived project, another machine's project) reads as all projects in the list.
+    /// RN `findHomeProjectScope` (`HomeScreen.tsx:421-426,506`) + PR #6936 unified `repositoryIdentity` migration:
+    /// matches either direct `option.key` or a legacy persisted per-machine key inside `option.memberProjectKeys`.
     public func scopedProjectKey(in options: [ThreadProjectOption]) -> String? {
-        guard let key = selectedProjectName, options.contains(where: { $0.key == key }) else { return nil }
-        return key
+        ThreadProjectRepositoryCatalog.resolveScopedProjectKey(selectedProjectName, in: options)
     }
 
     /// The chosen project's label, or nil (All projects) for a stale key, as RN's chip reads only a listed project
@@ -319,6 +359,7 @@ public final class ThreadsViewModel {
         let routeCollapsed = selectedThreadID.flatMap { routeCollapsedLaunchGroupsBySelection[$0] } ?? []
         let currentNow = now()
         let searchBucket: Int64? = query.isEmpty ? nil : Int64(currentNow.timeIntervalSince1970 / 60)
+        let resolvedRollups = effectiveLauncherRollups
         let cacheKey = LayoutCacheKey(
             threads: threads,
             lifecycles: lifecycle.lifecycles,
@@ -335,6 +376,9 @@ public final class ThreadsViewModel {
             expandedLaunchGroups: preferences.expandedLaunchGroups,
             launchGroupLimits: launchGroupLimits,
             routeCollapsed: routeCollapsed,
+            launchPages: launchPages,
+            launcherRollups: resolvedRollups,
+            projectRepositoryCatalog: projectRepositoryCatalog,
             clockTick: clockTick,
             searchMinuteBucket: searchBucket
         )
@@ -361,6 +405,9 @@ public final class ThreadsViewModel {
         input.expandedLaunchGroups = preferences.expandedLaunchGroups
         input.launchGroupLimits = launchGroupLimits
         input.routeCollapsedLaunchGroups = routeCollapsed
+        input.launchPages = launchPages
+        input.launcherRollups = resolvedRollups
+        input.projectRepositoryCatalog = projectRepositoryCatalog
         input.now = currentNow
         let built = ThreadListPartition.build(input)
 
@@ -401,6 +448,7 @@ public final class ThreadsViewModel {
         if !next {
             launchGroupLimits.removeValue(forKey: parentID)
         }
+        launchGroupAutoReadTracker.noteToggle(parentID: parentID, willExpand: next, target: launchPages[parentID])
         if onRoute, let selectedThreadID {
             var set = routeCollapsedLaunchGroupsBySelection[selectedThreadID] ?? []
             if next {
@@ -433,33 +481,6 @@ public final class ThreadsViewModel {
             routeCollapsedLaunchGroupsBySelection = routeCollapsedLaunchGroupsBySelection.filter { $0.key == selectedThreadID }
         } else {
             routeCollapsedLaunchGroupsBySelection.removeAll()
-        }
-    }
-
-    /// Updates whether the Threads tab is currently visible; releases pinned full-list caches while
-    /// hidden and flushes coalesced background updates on return.
-    public func setTabActive(_ active: Bool) {
-        let wasActive = isTabActive
-        isTabActive = active
-        if !active {
-            cachedLiveLookupIndex = nil
-            cachedListedThreads = nil
-            cachedBotSessionIDs = nil
-            return
-        }
-        guard !wasActive else { return }
-        if pendingWorkspaceRefreshOnActivate {
-            pendingWorkspaceRefreshOnActivate = false
-            hostRevision &+= 1
-        }
-        if pendingLifecycleRefreshOnActivate {
-            pendingLifecycleRefreshOnActivate = false
-            lastLiveLifecycleSignalAt = now()
-            liveLifecycleToken &+= 1
-        }
-        if pendingTerminalsRefreshOnActivate {
-            pendingTerminalsRefreshOnActivate = false
-            terminalsRevision &+= 1
         }
     }
 
@@ -656,7 +677,10 @@ public final class ThreadsViewModel {
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
         guard let listClient = ThreadListClientResolver.resolve(client) else {
-            if lifecycle != .empty { lifecycle = .empty }
+            if lifecycle != .empty {
+                lifecycle = .empty
+                lifecycleRevision &+= 1
+            }
             return
         }
         do {
@@ -664,6 +688,7 @@ public final class ThreadsViewModel {
             guard generation == lifecycleGeneration else { return }
             if lifecycle != snapshot {
                 lifecycle = snapshot
+                lifecycleRevision &+= 1
                 perfLifecycleMutationCount &+= 1
             }
         } catch {

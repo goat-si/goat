@@ -8,37 +8,6 @@ import Foundation
 /// - Deduplicates `source == "session"` `user.notified` mirrors and hides post-result closing chatter.
 /// - Recovers checkpoint open approvals, projects artifacts & failure rows, and returns pagination metadata.
 enum GoatBotPageProjection {
-    private static let placeholderReplies: Set<String> = [
-        "no_reply",
-        "no response",
-        "no response.",
-        "(no response)",
-        "[silent]",
-    ]
-
-    /// Rust `InputSource::is_human()` (`crates/goat2-contracts/src/log/input_events.rs:84-94`).
-    private static let humanSourceKinds: Set<String> = [
-        "", "user", "slack", "discord", "telegram", "sidecar",
-    ]
-    private static let sentenceEndCharacters: Set<Character> = [
-        ".", "!", "?", "…", "。", "！", "？",
-    ]
-
-    private struct UserNotifiedEntry {
-        let seq: UInt64
-        let runID: String?
-        let kind: String
-        let source: String?
-        let text: String
-        let createdAt: Date
-    }
-
-    private struct RunWatermarks {
-        var inputs: [String] = []
-        var answered: Set<String> = []
-        var results: Set<String> = []
-    }
-
     static func project(
         pageJSON: String?,
         activeMarkdownOverride: String?,
@@ -263,56 +232,47 @@ enum GoatBotPageProjection {
         }
         var openApprovalsByID: [String: GoatBotApproval] = [:]
         var approvalOrder: [String] = []
+        var openQuestionsByID: [String: GoatBotQuestionRequest] = [:]
+        var questionOrder: [String] = []
+        var resolvedRequestIDs: Set<String> = []
         var pass3RunID: String?
         var activePhaseHint: GoatBotLivePhase = .working
         var rowRunIDByRowID: [String: String] = [:]
         var unacceptedUserRowIDs: Set<String> = []
+        var activeWorkByID: [String: GoatBotActiveWorkItem] = [:]
+        var activeWorkOrder: [String] = []
+        var stepsBuilder = GoatBotActivityStretchBuilder()
+
+        func recordOpenQuestion(_ obj: [String: Any], isCheckpoint: Bool = false) {
+            guard let parsed = GoatBotQuestionProjection.parsePendingQuestion(
+                obj,
+                isCheckpoint: isCheckpoint,
+                canOperate: canOperate
+            ) else { return }
+            guard !resolvedRequestIDs.contains(parsed.requestID) else { return }
+            if openQuestionsByID[parsed.requestID] == nil {
+                questionOrder.append(parsed.requestID)
+                openQuestionsByID[parsed.requestID] = parsed
+            } else if GoatBotQuestionProjection.isRicher(incoming: parsed, existing: openQuestionsByID[parsed.requestID]) {
+                openQuestionsByID[parsed.requestID] = parsed
+            }
+        }
+
+        func recordActiveWork(id: String, title: String?, threadID: String?, machineID: String?, status: String) {
+            updateActiveWork(
+                id: id, title: title, threadID: threadID, machineID: machineID,
+                defaultMachineID: botMachineID, status: status,
+                byID: &activeWorkByID, order: &activeWorkOrder
+            )
+        }
 
         func recordOpenApproval(_ obj: [String: Any], isCheckpoint: Bool = false) {
-            let kind = ((obj["kind"] as? String) ?? "").lowercased()
-            if isCheckpoint {
-                // Checkpoints may serialize `openApprovals` with empty or inner request kinds (`command`, `file`, ...);
-                // still exclude non-approval request kinds (`question`, `decision`, `usage_limit`).
-                guard kind != "question" && kind != "decision" && kind != "usage_limit" else { return }
-            } else {
-                // On `request.opened`, only `approval` and `signin` are approvable (`P1-07`).
-                guard kind == "approval" || kind == "signin" else { return }
+            guard let approval = parseOpenApproval(obj, isCheckpoint: isCheckpoint, canOperate: canOperate),
+                  !resolvedRequestIDs.contains(approval.requestID) else {
+                return
             }
-            guard let reqID = nonEmpty(obj["requestId"]) ?? nonEmpty(obj["id"]) else { return }
-            let itemObj = obj["item"] as? [String: Any]
-            let approvalObj = obj["approval"] as? [String: Any]
-            let rawKind = (
-                (itemObj?["requestKind"] as? String)
-                    ?? (approvalObj?["kind"] as? String)
-                    ?? (obj["requestKind"] as? String)
-                    ?? kind
-            ).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            // `codex-hooks` is a non-approvable notice (`turn_item/types.rs:210-214`).
-            if rawKind == "codex-hooks" || rawKind == "codex_hooks" { return }
-            let requestKind: GoatBotApprovalRequestKind = switch rawKind {
-            case "file", "file-change", "file_change", "edit": .fileChange
-            case "read", "file-read", "file_read": .fileRead
-            case "mcp-elicitation", "mcp_elicitation": .mcpElicitation
-            case "permission": .permission
-            default: .command
-            }
-            let detail = nonEmpty(itemObj?["prompt"])
-                ?? nonEmpty(approvalObj?["command"])
-                ?? nonEmpty(approvalObj?["prompt"])
-                ?? nonEmpty(obj["context"])
-                ?? nonEmpty(obj["summary"])
-                ?? nonEmpty(obj["text"])
-            let reason = nonEmpty(itemObj?["reason"]) ?? nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
-            let title = nonEmpty(obj["summary"])
-                ?? nonEmpty(obj["title"])
-                ?? nonEmpty(itemObj?["title"])
-                ?? nonEmpty(approvalObj?["title"])
-                ?? "Approval required"
-            if openApprovalsByID[reqID] == nil { approvalOrder.append(reqID) }
-            openApprovalsByID[reqID] = GoatBotApproval(
-                requestID: reqID, threadTitle: title, requestKind: requestKind,
-                detail: detail, reason: reason, canOperate: canOperate
-            )
+            if openApprovalsByID[approval.requestID] == nil { approvalOrder.append(approval.requestID) }
+            openApprovalsByID[approval.requestID] = approval
         }
 
         for (index, entry) in rawEntries.enumerated() {
@@ -323,11 +283,42 @@ enum GoatBotPageProjection {
             case "checkpoint":
                 if let fold = entry["fold"] as? [String: Any] {
                     for key in ["openRequests", "pendingRequests", "openApprovals"] {
-                        for openReq in (fold[key] as? [[String: Any]]) ?? [] { recordOpenApproval(openReq, isCheckpoint: true) }
+                        for openReq in (fold[key] as? [[String: Any]]) ?? [] {
+                            recordOpenApproval(openReq, isCheckpoint: true)
+                            recordOpenQuestion(openReq, isCheckpoint: true)
+                        }
                     }
                     if let map = fold["openRequests"] as? [String: Any] {
-                        for value in map.values { if let openReq = value as? [String: Any] { recordOpenApproval(openReq, isCheckpoint: true) } }
+                        for value in map.values {
+                            if let openReq = value as? [String: Any] {
+                                recordOpenApproval(openReq, isCheckpoint: true)
+                                recordOpenQuestion(openReq, isCheckpoint: true)
+                            }
+                        }
                     }
+                    for key in ["activeTasks", "runningTasks", "activeWork"] {
+                        recordCheckpointActiveTasks(
+                            fold[key] as? [[String: Any]],
+                            defaultMachineID: botMachineID,
+                            byID: &activeWorkByID,
+                            order: &activeWorkOrder
+                        )
+                    }
+                }
+            case "task.created", "task.started", "task.updated", "task.progress", "task.completed", "task.failed", "task.cancelled", "task.stopped":
+                recordTaskLifecycleEntry(
+                    tag: tag, entry: entry, defaultMachineID: botMachineID,
+                    byID: &activeWorkByID, order: &activeWorkOrder
+                )
+            case "thread.launched":
+                if let launchedThreadID = nonEmpty(entry["threadId"]) ?? nonEmpty(entry["childThreadId"]),
+                   let status = nonEmpty(entry["status"]) {
+                    recordActiveWork(
+                        id: launchedThreadID, title: nonEmpty(entry["title"]),
+                        threadID: launchedThreadID,
+                        machineID: nonEmpty(entry["environmentId"]) ?? nonEmpty(entry["machineId"]),
+                        status: status
+                    )
                 }
             case "run.started":
                 if let rid = nonEmpty(entry["runId"]) { pass3RunID = rid }
@@ -356,9 +347,12 @@ enum GoatBotPageProjection {
                 }
             case "request.opened", "request_opened":
                 recordOpenApproval(entry)
+                recordOpenQuestion(entry)
             case "request.resolved", "request_resolved":
                 if let reqID = nonEmpty(entry["requestId"]) ?? nonEmpty(entry["id"]) {
+                    resolvedRequestIDs.insert(reqID)
                     openApprovalsByID.removeValue(forKey: reqID)
+                    openQuestionsByID.removeValue(forKey: reqID)
                 }
             case "input.accepted":
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"])
@@ -388,10 +382,24 @@ enum GoatBotPageProjection {
                 let isProactive = source == "proactive" || (kind == "notice" && source == "routine")
                 let rowID = uniqueRowID("user-notified:\(seq)", seq: seq, index: index)
                 if let rid = nonEmpty(entry["runId"]) ?? pass3RunID { rowRunIDByRowID[rowID] = rid }
+                stepsBuilder.flushBeforeBotRow(id: rowID)
+                let inlineOptions = GoatBotQuestionProjection.parseInlineOptions(from: entry)
                 rows.append(GoatBotChatRow(
                     id: rowID, kind: .bot,
-                    text: text, createdAt: resolvedDate, isStreaming: false, isProactive: isProactive, isFailure: false
+                    text: text, createdAt: resolvedDate, isStreaming: false, isProactive: isProactive, isFailure: false,
+                    options: inlineOptions
                 ))
+            case "item.started":
+                guard let nested = entry["item"] as? [String: Any] else { continue }
+                let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
+                let itemID = nonEmpty(nested["id"]) ?? seq.map { "seq-\($0)" } ?? "item-\(index)"
+                let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? pass3RunID
+                if let step = GoatBotPageStepsProjection.parseStep(
+                    nested: nested, entry: entry, itemID: itemID, at: resolvedDate, runID: rid, isStartedOnly: true
+                ) {
+                    stepsBuilder.recordStep(step)
+                    activePhaseHint = .working
+                }
             case "item.completed":
                 guard let nested = entry["item"] as? [String: Any] else { continue }
                 let itemType = ((nested["type"] as? String) ?? "").lowercased()
@@ -453,10 +461,26 @@ enum GoatBotPageProjection {
                     else if isStreaming { activePhaseHint = .working }
                     let rowID = uniqueRowID(itemID, seq: seq, index: index)
                     if let rid { rowRunIDByRowID[rowID] = rid }
+                    stepsBuilder.flushBeforeBotRow(id: rowID)
+                    let inlineOptions = GoatBotQuestionProjection.parseInlineOptions(from: nested)
                     rows.append(GoatBotChatRow(
                         id: rowID, kind: .bot,
-                        text: rawText, createdAt: itemDate, isStreaming: isStreaming, isFailure: isFailure
+                        text: rawText, createdAt: itemDate, isStreaming: isStreaming, isFailure: isFailure,
+                        options: inlineOptions
                     ))
+                case "user_input_request":
+                    if let parsed = GoatBotQuestionProjection.parseCompletedUserInputItem(
+                        nested,
+                        entry: entry,
+                        canOperate: canOperate
+                    ), !resolvedRequestIDs.contains(parsed.requestID) {
+                        if openQuestionsByID[parsed.requestID] == nil {
+                            questionOrder.append(parsed.requestID)
+                            openQuestionsByID[parsed.requestID] = parsed
+                        } else if GoatBotQuestionProjection.isRicher(incoming: parsed, existing: openQuestionsByID[parsed.requestID]) {
+                            openQuestionsByID[parsed.requestID] = parsed
+                        }
+                    }
                 case "artifact":
                     if let ref = decodeArtifactRef(nested, defaultMachineID: botMachineID) {
                         rows.append(GoatBotChatRow(
@@ -465,9 +489,33 @@ enum GoatBotPageProjection {
                         ))
                     }
                 case "reasoning", "thinking":
+                    if GoatBotPageStepsProjection.hasDeferredEarlierWork(nested) { stepsBuilder.recordEarlierWork() }
                     activePhaseHint = .thinking
-                case "tool_call", "command_execution", "file_change", "mcp_tool_call":
+                case "tool_call", "command_execution", "file_change", "mcp_tool_call",
+                     "file_search", "web_search", "dynamic_tool", "thread_created":
+                    if GoatBotPageStepsProjection.hasDeferredEarlierWork(nested) { stepsBuilder.recordEarlierWork() }
+                    let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? pass3RunID
+                    if let step = GoatBotPageStepsProjection.parseStep(
+                        nested: nested, entry: entry, itemID: itemID, at: itemDate, runID: rid, isStartedOnly: false
+                    ) { stepsBuilder.recordStep(step) }
                     activePhaseHint = .working
+                case "channel_task_chip", "task_chip", "subagent", "notification":
+                    if let host = GoatBotPageStepsProjection.parseElsewhereHost(nested, botMachineID: botMachineID) {
+                        stepsBuilder.recordElsewhere(host: host)
+                    } else if itemType == "subagent" {
+                        let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? pass3RunID
+                        if let step = GoatBotPageStepsProjection.parseStep(
+                            nested: nested, entry: entry, itemID: itemID, at: itemDate, runID: rid, isStartedOnly: false
+                        ) { stepsBuilder.recordStep(step) }
+                    }
+                    if itemType != "notification",
+                       let tid = nonEmpty(nested["taskId"]) ?? nonEmpty(nested["threadId"]) ?? nonEmpty(nested["id"]) {
+                        let workerObj = nested["worker"] as? [String: Any]
+                        let wThread = nonEmpty(nested["workerThreadId"]) ?? nonEmpty(workerObj?["threadId"]) ?? nonEmpty(nested["threadId"])
+                        let wEnv = nonEmpty(nested["environmentId"]) ?? nonEmpty(workerObj?["environmentId"])
+                        let status = nonEmpty(nested["status"]) ?? "running"
+                        recordActiveWork(id: tid, title: nonEmpty(nested["title"]) ?? nonEmpty(nested["name"]), threadID: wThread, machineID: wEnv, status: status)
+                    }
                 case "error", "turn_error":
                     let errText = nonEmpty(nested["message"]) ?? nonEmpty(nested["text"]) ?? ""
                     if !errText.isEmpty, !isPlaceholder(errText) {
@@ -516,138 +564,35 @@ enum GoatBotPageProjection {
             if let lastStreamingIdx = rows.lastIndex(where: { $0.kind == .bot && $0.isStreaming }) {
                 rows[lastStreamingIdx].text = activeMarkdownOverride
             } else if !lastBotMatches {
+                let anchoredDate = rows.last?.createdAt ?? fallbackNow
                 rows.append(GoatBotChatRow(
                     id: "streaming-tail", kind: .bot, text: activeMarkdownOverride,
-                    createdAt: fallbackNow, isStreaming: true
+                    createdAt: anchoredDate, isStreaming: true
                 ))
             }
         }
 
-        // RN `rows.ts:1011-1033` backward-pass read-receipt correlation:
-        // upgrade accepted `.sent` user messages to `.read(at:)` when a subsequent bot reply
-        // correlates via matching `runId` (or directly follows in flat non-runId logs).
-        var botAtByRunID: [String: Date] = [:]
-        var latestSubsequentNonProactiveBotAt: Date?
-        for idx in rows.indices.reversed() {
-            let row = rows[idx]
-            if row.kind == .bot {
-                if let rid = rowRunIDByRowID[row.id] {
-                    botAtByRunID[rid] = row.createdAt
-                }
-                if !row.isProactive {
-                    latestSubsequentNonProactiveBotAt = row.createdAt
-                }
-            } else if row.kind == .user, row.delivery == .sent, !unacceptedUserRowIDs.contains(row.id) {
-                let correlatedAt: Date? = if let rid = rowRunIDByRowID[row.id] {
-                    botAtByRunID[rid]
-                } else {
-                    latestSubsequentNonProactiveBotAt
-                }
-                if let correlatedAt {
-                    rows[idx].delivery = .read(at: correlatedAt)
-                }
-            }
-        }
+        // RN `rows.ts:1011-1033` backward-pass read-receipt correlation.
+        correlateUserReadReceipts(
+            rows: &rows,
+            rowRunIDByRowID: rowRunIDByRowID,
+            unacceptedUserRowIDs: unacceptedUserRowIDs
+        )
 
         let turnRunning = sawRunLifecycle ? hasOpenRun : (trimmedStreamingOverride?.isEmpty == false)
         let approvals = approvalOrder.compactMap { openApprovalsByID[$0] }
+        let questions = questionOrder.compactMap { openQuestionsByID[$0] }
+        let activeWork = activeWorkOrder.compactMap { activeWorkByID[$0] }
+        let activityPlacement = stepsBuilder.finish(turnRunning: turnRunning)
         let derivedLiveStatus: GoatBotLivePhase? = turnRunning
             ? ((trimmedStreamingOverride?.isEmpty == false) ? .working : activePhaseHint) : nil
         return GoatBotChatSnapshot(
             botID: botID, chatID: chatID, rows: rows, approvals: approvals,
+            questions: questions,
             liveStatus: derivedLiveStatus, turnRunning: turnRunning,
-            hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq
+            hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq,
+            activeWork: activeWork,
+            activityPlacement: activityPlacement
         )
-    }
-
-    // MARK: - Helpers
-
-    private static func selectUserNotifiedIndices(
-        entries: [(index: Int, entry: UserNotifiedEntry)],
-        completedAssistantTextsByRun: [String: [String]],
-        activeRunID: String?,
-        activeStreamingTexts: [String]
-    ) -> Set<Int> {
-        guard !entries.isEmpty else { return [] }
-        var remainingByRun = completedAssistantTextsByRun
-        var remainingStreaming = activeStreamingTexts
-        var selected: Set<Int> = []
-        for pair in entries {
-            let entry = pair.entry
-            if entry.kind == "result", isPlaceholder(entry.text) { continue }
-            if let rid = entry.runID, entry.source == "session" {
-                if var completed = remainingByRun[rid], !completed.isEmpty {
-                    let allowSuffix = entry.kind == "result"
-                    if let idx = completed.firstIndex(where: { allowSuffix ? isFinalTextMirror(assistantText: $0, notifiedText: entry.text) : $0 == entry.text }) {
-                        completed.remove(at: idx)
-                        remainingByRun[rid] = completed
-                        continue
-                    }
-                }
-                if rid == activeRunID, let sIdx = remainingStreaming.firstIndex(of: entry.text) {
-                    remainingStreaming.remove(at: sIdx)
-                    continue
-                }
-            }
-            selected.insert(pair.index)
-        }
-        return selected
-    }
-
-    private static func isFinalTextMirror(assistantText: String, notifiedText: String) -> Bool {
-        if assistantText == notifiedText { return true }
-        guard assistantText.count > notifiedText.count, assistantText.hasSuffix(notifiedText) else { return false }
-        let prefixRaw = assistantText[..<assistantText.index(assistantText.endIndex, offsetBy: -notifiedText.count)]
-        guard let lastChar = prefixRaw.last, lastChar.isWhitespace else { return false }
-        guard let endChar = prefixRaw.trimmingCharacters(in: .whitespacesAndNewlines).last else { return false }
-        return sentenceEndCharacters.contains(endChar)
-    }
-
-    private static func isPersonInput(_ entry: [String: Any]) -> Bool {
-        let createdBy = ((entry["createdBy"] as? String) ?? "").lowercased()
-        if createdBy == "agent" || createdBy == "system" || createdBy == "t3code" || createdBy == "automation" {
-            return false
-        }
-        if ((entry["creationSource"] as? String) ?? "").lowercased() == "mcp" { return false }
-        if let from = entry["from"] as? [String: Any] {
-            let kind = ((from["kind"] as? String) ?? "").lowercased()
-            if !humanSourceKinds.contains(kind) { return false }
-        }
-        return nonEmpty(entry["senderThreadId"]) == nil
-    }
-
-    private static func isBotInternalNoticeText(_ text: String) -> Bool {
-        guard !text.isEmpty else { return false }
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.hasPrefix("[GOAT:") || t.hasPrefix("<remote_reports>") || t.hasPrefix("<remote_reports ")
-            || t.hasPrefix("<goat_skill") || t.hasPrefix("Decision answered:")
-            || t.hasPrefix("Decision expired:") || t.hasPrefix("Decision withdrawn:")
-    }
-
-    private static func decodeArtifactRef(_ entry: [String: Any], defaultMachineID: String?) -> GoatBotArtifactRef? {
-        let obj = (entry["artifact"] as? [String: Any]) ?? entry
-        guard let artifactID = nonEmpty(obj["artifactId"]) ?? nonEmpty(obj["id"]) else { return nil }
-        let title = nonEmpty(obj["title"]) ?? nonEmpty(obj["name"]) ?? artifactID
-        let version: Int? = (obj["version"] as? Int) ?? (obj["version"] as? NSNumber)?.intValue
-        let machineID = nonEmpty(obj["environmentId"]) ?? nonEmpty(obj["machineId"]) ?? defaultMachineID
-        let machineLabel = nonEmpty(obj["machineLabel"]) ?? nonEmpty(obj["environmentLabel"]) ?? machineID ?? ""
-        return GoatBotArtifactRef(artifactID: artifactID, title: title, version: version, machineLabel: machineLabel, machineID: machineID)
-    }
-
-    private static func attachmentFallbackText(_ attachments: [ThreadMessageAttachment]) -> String {
-        guard !attachments.isEmpty else { return "" }
-        let names = attachments.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        if !names.isEmpty { return names.joined(separator: ", ") }
-        return attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments"
-    }
-
-    private static func isPlaceholder(_ text: String) -> Bool {
-        placeholderReplies.contains(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-    }
-
-    private static func nonEmpty(_ raw: Any?) -> String? {
-        guard let str = raw as? String else { return nil }
-        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

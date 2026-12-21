@@ -243,7 +243,7 @@ object RustWave2SettingsAdapter {
     private val NODE_ID_REGEX = Regex("""^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$""")
     private val HH_MM_REGEX = Regex("""^(?:[01]\d|2[0-3]):[0-5]\d$""")
     private val WEBHOOK_SECRET_KEYS = setOf("webhookSecretOnce", "webhookSecret", "secretOnce", "token")
-    private val KNOWN_NOTIF_KEYS = setOf("agentScope", "quietHours", "turnCompleteMode", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou", "goatBotAlerts")
+    private val KNOWN_NOTIF_KEYS = setOf("agentScope", "quietHours", "turnCompleteMode", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou", "goatBotAlerts", "hidePreviews")
     private val KNOWN_QH_KEYS = setOf("enabled", "start", "end", "timezone")
 
     @Volatile private var storeFactoryOverride: (() -> RustSettingsSuiteStoreBinding)? = null
@@ -607,7 +607,7 @@ object RustWave2SettingsAdapter {
                     if (value !is String || value !in setOf("off", "unfocused", "long_only", "always")) throw IllegalArgumentException("invalid turnCompleteMode")
                     next.put("turnCompleteMode", value)
                 }
-                "phoneOnlyWhenAway", "muteExemptNeedsYou" -> next.put(key, value as? Boolean ?: throw IllegalArgumentException("invalid boolean `$key`"))
+                "phoneOnlyWhenAway", "muteExemptNeedsYou", "hidePreviews" -> next.put(key, value as? Boolean ?: throw IllegalArgumentException("invalid boolean `$key`"))
                 "awayAfterSecs" -> next.put("awayAfterSecs", requireIntegralLong(value, "awayAfterSecs", 5L..3600L).toInt())
                 "heldEscalationSecs" -> next.put("heldEscalationSecs", requireIntegralLong(value, "heldEscalationSecs", 0L..300L).toInt())
                 "goatBotAlerts" -> applyGoatBotAlerts(next, value)

@@ -14,6 +14,7 @@ pub struct BoardLayout {
     pub snapshot: PathBuf,
     pub plan: PathBuf,
     pub lock: PathBuf,
+    pub stall_monitor: PathBuf,
 }
 
 impl BoardLayout {
@@ -36,6 +37,7 @@ impl BoardLayout {
             snapshot: dir.join("state.json"),
             plan: dir.join("plan.json"),
             lock: dir.join(".lock"),
+            stall_monitor: dir.join("stall-monitor.json"),
             dir,
         })
     }

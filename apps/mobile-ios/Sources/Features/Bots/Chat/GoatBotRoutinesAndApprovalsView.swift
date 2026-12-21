@@ -4,9 +4,14 @@ import SwiftUI
 /// GoatBotRoutinesContent is the static body rendered under ImageRenderer.
 public struct GoatBotRoutinesAndApprovalsView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
     public init(viewModel: GoatBotFullViewModel) {
         self.viewModel = viewModel
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -19,7 +24,7 @@ public struct GoatBotRoutinesAndApprovalsView: View {
         // as a popover without Cancel on iOS 27.
         .goatBotConfirmAlert(
             viewModel.pendingRunConfirmation,
-            alert: \.alert,
+            alert: { $0.localizedAlert(locale: effectiveLocale) },
             onDismiss: { viewModel.cancelRunNow() },
             onConfirm: { confirmation in Task { await viewModel.confirmRunNow(confirmation) } }
         )
@@ -79,10 +84,15 @@ struct GoatBotRoutinesContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if viewModel.bot != nil {
+                GoatBotHomeIdentityHeroCard(viewModel: viewModel)
+            }
             if showsNeedsYou {
                 needsYou
             }
+            GoatBotHomeWorkSectionView(viewModel: viewModel)
             routines
+            GoatBotHomeComputersSectionView(viewModel: viewModel)
             channels
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -96,9 +106,9 @@ struct GoatBotRoutinesContent: View {
 
     private var needsYouTitle: String {
         if viewModel.bot?.isConnected == true {
-            return GoatBotNeedsYouCopy.title(count: viewModel.approvals.count)
+            return GoatBotHomeL10n.needsYouTitle(count: viewModel.approvals.count, locale: effectiveLocale)
         }
-        return GoatBotNeedsYouCopy.offline(computer: viewModel.machineLabel)
+        return GoatBotHomeL10n.needsYouOffline(computer: viewModel.machineLabel, locale: effectiveLocale)
     }
 
     private var botName: String { viewModel.bot?.name ?? "" }
@@ -123,7 +133,7 @@ struct GoatBotRoutinesContent: View {
 
     private var routines: some View {
         VStack(alignment: .leading, spacing: 0) {
-            GoatBotSectionHeader(title: GoatBotRoutineCopy.sectionTitle) {
+            GoatBotSectionHeader(title: GoatBotHomeL10n.routinesTitle(locale: effectiveLocale)) {
                 if viewModel.canDraftRoutine {
                     Button(action: viewModel.newRoutine) {
                         HStack(spacing: 4) {
@@ -131,7 +141,7 @@ struct GoatBotRoutinesContent: View {
                                 .font(.footnote)
                                 .foregroundStyle(palette.icon.color)
                                 .accessibilityHidden(true)
-                            Text(GoatBotRoutineCopy.newRoutine)
+                            Text(GoatBotHomeL10n.newRoutine(locale: effectiveLocale))
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(palette.foreground.color)
                         }
@@ -156,14 +166,20 @@ struct GoatBotRoutinesContent: View {
                 Button {
                     viewModel.routinesShowAll.toggle()
                 } label: {
-                    Text(viewModel.routinesShowAll ? GoatBotRoutineCopy.showLess : GoatBotRoutineCopy.showMore)
+                    Text(viewModel.routinesShowAll
+                         ? GoatBotHomeL10n.showLess(locale: effectiveLocale)
+                         : GoatBotHomeL10n.showMore(locale: effectiveLocale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foreground.color)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
             }
-            if let footnote = viewModel.routinesFootnote {
+            if viewModel.routinesFootnote != nil {
+                let footnote = GoatBotHomeL10n.routinesFootnote(
+                    writeRequired: viewModel.routineEdit.access.crud && !viewModel.routineEdit.access.canWrite,
+                    locale: effectiveLocale
+                )
                 Text(footnote)
                     .goatFont(.caption)
                     .lineSpacing(GoatTypography.hangulLineSpacing(for: footnote, locale: effectiveLocale))
@@ -181,7 +197,7 @@ struct GoatBotRoutinesContent: View {
     @ViewBuilder
     private var routineBody: some View {
         if viewModel.bot?.isConnected != true {
-            let offlineText = GoatBotRoutineCopy.offline(botName: botName)
+            let offlineText = GoatBotHomeL10n.routinesOffline(botName: botName, locale: effectiveLocale)
             Text(offlineText)
                 .font(.subheadline)
                 .lineSpacing(GoatTypography.hangulLineSpacing(for: offlineText, locale: effectiveLocale))
@@ -191,25 +207,30 @@ struct GoatBotRoutinesContent: View {
         } else {
             switch viewModel.homePhase {
             case .failed:
+                let failedText = GoatBotHomeL10n.routinesLoadFailed(locale: effectiveLocale)
                 Button { viewModel.reloadHome() } label: {
-                    Text(GoatBotRoutineCopy.loadFailed)
+                    Text(failedText)
                         .font(.subheadline)
-                        .lineSpacing(GoatTypography.hangulLineSpacing(for: GoatBotRoutineCopy.loadFailed, locale: effectiveLocale))
+                        .lineSpacing(GoatTypography.hangulLineSpacing(for: failedText, locale: effectiveLocale))
                         .foregroundStyle(palette.danger.color)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
                 }
                 .buttonStyle(.plain)
             case .loading, .idle:
-                Text(GoatBotRoutineCopy.loading)
+                Text(GoatBotHomeL10n.loadingRoutines(locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
             case .loaded:
                 if viewModel.routines.isEmpty {
-                    let emptyNextText = GoatBotRoutineCopy.emptyNext(botName: botName, canDraft: viewModel.canDraftRoutine)
+                    let emptyNextText = GoatBotHomeL10n.routinesEmptyNext(
+                        botName: botName,
+                        canDraft: viewModel.canDraftRoutine,
+                        locale: effectiveLocale
+                    )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(GoatBotRoutineCopy.emptyTitle)
+                        Text(GoatBotHomeL10n.noRoutinesTitle(locale: effectiveLocale))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                         Text(emptyNextText)
@@ -243,7 +264,7 @@ struct GoatBotRoutinesContent: View {
 
     private var channels: some View {
         VStack(alignment: .leading, spacing: 0) {
-            GoatBotSectionHeader(title: "Channels") { EmptyView() }
+            GoatBotSectionHeader(title: GoatBotHomeL10n.channelsTitle(locale: effectiveLocale)) { EmptyView() }
             channelsCard
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
@@ -254,24 +275,33 @@ struct GoatBotRoutinesContent: View {
         VStack(alignment: .leading, spacing: 4) {
             switch viewModel.channels {
             case .legacySlack(let status):
+                let statusText = GoatBotHomeL10n.legacySlackStatus(status, locale: effectiveLocale)
+                let chipLabel = status.isConfigured
+                    ? (GoatBotHomeL10n.isKorean(effectiveLocale) ? "Slack 관리" : "Manage Slack")
+                    : (GoatBotHomeL10n.isKorean(effectiveLocale) ? "Slack 연결" : "Connect Slack")
                 channelSummary(
-                    marks: GoatBotMonogram(letter: GoatBotChannelKind.slack.monogram),
+                    marks: GoatBotChannelIconBadge(kind: .slack),
                     title: GoatBotChannelKind.slack.label,
-                    status: status.label,
-                    accessibility: "Slack, " + status.label,
-                    chip: status.isConfigured ? "Manage Slack" : "Connect Slack"
+                    status: statusText,
+                    accessibility: "Slack, " + statusText,
+                    chip: chipLabel
                 )
             default:
+                let titleText = GoatBotHomeL10n.channelsTitle(locale: effectiveLocale)
+                let statusText = GoatBotHomeL10n.channelsStatus(viewModel.channels, locale: effectiveLocale)
+                let chipLabel = goatBotChannelsHasAny(viewModel.channels)
+                    ? GoatBotHomeL10n.manageAction(locale: effectiveLocale)
+                    : GoatBotHomeL10n.connectAction(locale: effectiveLocale)
                 channelSummary(
                     marks: HStack(spacing: 6) {
                         ForEach(GoatBotChannelKind.allCases, id: \.self) { kind in
-                            GoatBotMonogram(letter: kind.monogram)
+                            GoatBotChannelIconBadge(kind: kind)
                         }
                     },
-                    title: "Channels",
-                    status: goatBotChannelsStatusText(viewModel.channels),
-                    accessibility: "Channels, " + goatBotChannelsStatusText(viewModel.channels),
-                    chip: goatBotChannelsHasAny(viewModel.channels) ? "Manage" : "Connect"
+                    title: titleText,
+                    status: statusText,
+                    accessibility: "\(titleText), \(statusText)",
+                    chip: chipLabel
                 )
             }
         }
@@ -340,18 +370,27 @@ private struct GoatBotSectionHeader<Trailing: View>: View {
     }
 }
 
-/// Monochrome letter tile. Brand colours stay off this sheet.
-private struct GoatBotMonogram: View {
+/// Clean monochrome SF Symbol channel badge (replaces raw S/D/T text letter boxes).
+private struct GoatBotChannelIconBadge: View {
     @Environment(\.goatPalette) private var palette
-    let letter: String
+    let kind: GoatBotChannelKind
+
+    private var symbolName: String {
+        switch kind {
+        case .slack: return "number"
+        case .discord: return "headphones"
+        case .telegram: return "paperplane.fill"
+        }
+    }
 
     var body: some View {
-        Text(letter)
-            .font(.system(size: GoatTypography.minimumPointSize, weight: .semibold))
-            .foregroundStyle(palette.foreground.color)
-            .frame(width: 20, height: 20)
+        Image(systemName: symbolName)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(palette.icon.color)
+            .frame(width: 24, height: 24)
+            .background(palette.recessedTray.color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
             )
             .accessibilityHidden(true)

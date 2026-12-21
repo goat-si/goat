@@ -93,7 +93,7 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
                 page.emptyDetail?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
             }
         }
-        renderedSections(page, actions).forEach { (section, controls) ->
+        renderedSections(page, actions).forEachIndexed { sectionIndex, (section, controls) ->
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     section.title?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 8.dp)) }
@@ -114,6 +114,15 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
                         }
                     }
                     section.footer?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+                }
+            }
+            // Mount host-synced Favorite models section right after "New threads" (PR #6344, matching iOS SettingsThreadBehaviorPage).
+            if (page.route == SettingsRoute.THREAD_BEHAVIOR && sectionIndex == 0) {
+                item(key = "settings-model-favorites") {
+                    SettingsModelFavoritesSection(
+                        controller = viewModel.modelFavorites,
+                        scope = uiState.effectiveScope,
+                    )
                 }
             }
         }

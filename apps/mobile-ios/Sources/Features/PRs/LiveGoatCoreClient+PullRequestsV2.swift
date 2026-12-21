@@ -276,7 +276,14 @@ extension LiveGoatCoreClient {
         var projectOptions: [PullRequestProjectOption] = []
         for id in state.order {
             for proj in frames.catalog.liveProjects(environmentID: id) where !proj.isArchived {
-                projectOptions.append(PullRequestProjectOption(environmentId: id, projectId: proj.id, name: proj.title))
+                projectOptions.append(
+                    PullRequestProjectOption(
+                        environmentId: id,
+                        projectId: proj.id,
+                        name: proj.title,
+                        repositoryCanonicalKey: proj.repositoryIdentity
+                    )
+                )
             }
         }
 
@@ -290,10 +297,11 @@ extension LiveGoatCoreClient {
         } else if hasProjectFilter, let projEnvID = requestedProjectEnvID, !projEnvID.isEmpty {
             targetEnvs = [projEnvID]
         } else {
-            targetEnvs = state.order.filter { envID in
+            let onlineEnvs = state.order.filter { envID in
                 let st = state.statuses[envID] ?? .offline
                 return st == .online || st == .degraded
             }
+            targetEnvs = onlineEnvs
         }
 
         let cacheKey = Self.pullRequestListCacheKey(request: request, targetEnvs: targetEnvs)
@@ -308,6 +316,19 @@ extension LiveGoatCoreClient {
             }
         } else {
             _ = lock.withLock { cachedPRListPagesByKey.removeValue(forKey: cacheKey) }
+        }
+
+        if targetEnvs.isEmpty && !state.order.isEmpty {
+            return PullRequestListPage(
+                items: [],
+                nextCursor: nil,
+                environments: envOptions,
+                projects: projectOptions,
+                labelFacets: [],
+                authorFacets: [],
+                errors: [],
+                hasProviders: true
+            )
         }
 
         let envsToQuery = targetEnvs.isEmpty ? [try resolveEnvironmentID(explicit: nil)] : targetEnvs
@@ -521,7 +542,13 @@ extension LiveGoatCoreClient {
     public func searchPullRequestFilterOptions(
         request: PullRequestFilterOptionsRequest
     ) async throws -> PullRequestFilterOptionsResult {
-        let envID = try resolveEnvironmentID(explicit: request.environmentIds.first)
+        let (order, statuses) = lock.withLock { (machineOrder, connectionStatusByEnv) }
+        let preferredEnv = PullRequestEnvironmentFallback.firstOnlineEnvironmentID(
+            candidates: request.environmentIds,
+            statuses: statuses,
+            fallbackOrder: order
+        )
+        let envID = try resolveEnvironmentID(explicit: preferredEnv)
         let panel = PanelTransportContext(
             transportEnvironmentID: envID,
             logicalEnvironmentID: envID,
@@ -581,5 +608,63 @@ extension LiveGoatCoreClient {
             }
         }
         return PullRequestFilterOptionsResult(items: options, incomplete: false)
+    }
+}
+
+extension LiveGoatCoreClient: PullRequestEnvironmentCatalogProviding {
+    public func cachedPullRequestEnvironmentsAndProjects() -> (
+        environments: [PullRequestEnvironmentOption],
+        projects: [PullRequestProjectOption]
+    )? {
+        let state: (
+            order: [String],
+            records: [String: PersistedPairedMachineRecord],
+            statuses: [String: MachineConnectionStatus]
+        ) = lock.withLock {
+            (machineOrder, pairedMachines, connectionStatusByEnv)
+        }
+        guard !state.order.isEmpty else { return nil }
+        let envOptions: [PullRequestEnvironmentOption] = state.order.compactMap { id in
+            guard let rec = state.records[id] else { return nil }
+            let st = state.statuses[id] ?? .offline
+            return PullRequestEnvironmentOption(
+                id: id,
+                label: frames.hostLabel(for: id) ?? rec.displayName,
+                isConnected: st == .online || st == .degraded
+            )
+        }
+        var projectOptions: [PullRequestProjectOption] = []
+        for id in state.order {
+            for proj in frames.catalog.liveProjects(environmentID: id) where !proj.isArchived {
+                projectOptions.append(
+                    PullRequestProjectOption(
+                        environmentId: id,
+                        projectId: proj.id,
+                        name: proj.title,
+                        repositoryCanonicalKey: proj.repositoryIdentity
+                    )
+                )
+            }
+        }
+        return (environments: envOptions, projects: projectOptions)
+    }
+}
+
+extension CutoverGatedGoatCoreClient: PullRequestEnvironmentCatalogProviding {
+    public func cachedPullRequestEnvironmentsAndProjects() -> (
+        environments: [PullRequestEnvironmentOption],
+        projects: [PullRequestProjectOption]
+    )? {
+        guard cutoverGate.allowsClientStartupSync else { return nil }
+        return (underlying as? any PullRequestEnvironmentCatalogProviding)?.cachedPullRequestEnvironmentsAndProjects()
+    }
+}
+
+extension DeferredLiveGoatCoreClient: PullRequestEnvironmentCatalogProviding {
+    public func cachedPullRequestEnvironmentsAndProjects() -> (
+        environments: [PullRequestEnvironmentOption],
+        projects: [PullRequestProjectOption]
+    )? {
+        (resolvedClientIfReady() as? any PullRequestEnvironmentCatalogProviding)?.cachedPullRequestEnvironmentsAndProjects()
     }
 }

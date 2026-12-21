@@ -741,7 +741,19 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     public func didBecomeActive() -> NativeLifecycleReport { willEnterForeground() }
 
     public func trimMemory() -> NativeTrimReport {
-        NativeTrimReport(freedBytes: (try? handle.trimMemory(keepActiveSurface: true))?.engineScopes ?? 0)
+        guard let report = try? handle.trimMemory(keepActiveSurface: true) else {
+            return NativeTrimReport(freedBytes: 0)
+        }
+        let trimmedUnits = report.engineScopes
+            &+ UInt64(report.evictedSessions)
+            &+ UInt64(report.evictedMarkdownSessions)
+            &+ UInt64(report.shellStoreClosedReaders)
+            &+ (report.conversationsTrimmed ? 1 : 0)
+        return NativeTrimReport(
+            freedBytes: report.engineScopes,
+            trimmedCacheEntries: trimmedUnits,
+            reclaimedVolatileBytes: 0
+        )
     }
     #else
     public init(conversationsDBPath: String, shellStorePath: String? = nil, penChannel: GoatPenChannel = .release) throws {

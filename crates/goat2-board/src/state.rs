@@ -136,9 +136,40 @@ impl BoardState {
         self.done_members.remove(member);
     }
 
+    /// Backfill `last_post_seq_by_member` from retained `recent_events` (max seq per member author)
+    /// so boards persisted before `last_post_seq_by_member` existed load with accurate post watermarks.
+    /// Returns true if any entry was inserted or advanced.
+    pub fn backfill_last_post_seq_from_recent(&mut self) -> bool {
+        let mut changed = false;
+        for event in &self.recent_events {
+            if let BoardPrincipal::Member { member_id } = &event.author {
+                match self.last_post_seq_by_member.entry(member_id.clone()) {
+                    std::collections::hash_map::Entry::Vacant(v) => {
+                        v.insert(event.seq);
+                        changed = true;
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut o) => {
+                        if event.seq > *o.get() {
+                            *o.get_mut() = event.seq;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// Apply a committed event and its membership change.
     pub fn apply_event(&mut self, event: BoardEvent) {
         self.high_water = event.seq;
+        if let BoardPrincipal::Member { member_id } = &event.author {
+            let entry = self
+                .last_post_seq_by_member
+                .entry(member_id.clone())
+                .or_insert(0);
+            *entry = (*entry).max(event.seq);
+        }
         if let Some(change) = &event.system {
             match change {
                 BoardSystemChange::MemberJoined { membership } => {

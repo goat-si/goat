@@ -154,7 +154,11 @@ public struct BotsTabView: View {
                         onOpen: { open($0, in: effectiveBots) },
                         onPin: { viewModel.pin(botID: $0.id, in: effectiveBots) },
                         onUnpin: { viewModel.unpin(botID: $0.id, in: effectiveBots) },
-                        onToggleMore: { viewModel.toggleShowAll() }
+                        onToggleMore: { viewModel.toggleShowAll() },
+                        hiddenOpen: viewModel.hiddenOpen,
+                        onToggleHidden: { viewModel.toggleHiddenBots() },
+                        onHide: { viewModel.hide(botID: $0.id, in: effectiveBots) },
+                        onUnhide: { viewModel.unhide(botID: $0.id) }
                     )
                 }
             } else if strip == nil {

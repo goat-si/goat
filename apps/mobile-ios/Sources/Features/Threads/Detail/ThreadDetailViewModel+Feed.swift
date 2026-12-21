@@ -297,11 +297,28 @@ extension ThreadDetailViewModel {
         for incoming in detail.messages { collectPreviews(from: incoming) }
 
         var merged = Self.deduplicatedMessages(detail.messages).map { message -> ThreadMessageItem in
-            let hydrated = Self.preservingLocalPreviews(
+            var hydrated = Self.preservingLocalPreviews(
                 in: message,
                 previewsByAttachmentID: existingPreviewsByAttachmentID,
                 previewsByFingerprint: existingPreviewsByFingerprint
             )
+            if let plan = hydrated.proposedPlan,
+               let localStatus = settledProposedPlanStatusByID[plan.planID],
+               plan.status == .pending {
+                hydrated = hydrated.replacing(proposedPlan: plan.withStatus(localStatus))
+            }
+            if let usage = hydrated.usageLimitRecovery,
+               dismissedUsageLimitIDs.contains(usage.id),
+               usage.isPending {
+                hydrated = hydrated.replacing(usageLimitRecovery: usage.resolved("Dismissed"))
+            }
+            if let handoff = hydrated.humanHandoff {
+                if !handoff.isPending {
+                    openedHumanHandoffIDs.remove(handoff.decisionID)
+                } else if handoff.state == .pending, openedHumanHandoffIDs.contains(handoff.decisionID) {
+                    hydrated = hydrated.replacing(humanHandoff: handoff.withState(.opened))
+                }
+            }
             // Cache any newly matched server attachment IDs (e.g. remote-forwarded `att_*` IDs) so
             // subsequent refreshes hit O(1) by ID even after `recentlyConfirmedMessages` is pruned.
             if hydrated.role == .user {
@@ -376,6 +393,9 @@ extension ThreadDetailViewModel {
         composerConfig = detail.composerConfig
         confirmedComposerConfig = detail.composerConfig
         outboxEntries = mergedOutbox
+        hostQueuedInputs = detail.hostQueuedInputs
+        queueRevision = detail.hostQueueRevision
+        heldNativeTurnID = detail.heldNativeTurnID
         if let editing = editingQueuedEntry, !mergedOutbox.contains(where: { $0.id == editing.id }) {
             editingQueuedEntry = nil
             let stashed = stashedDraftBeforeQueuedEdit
@@ -393,6 +413,7 @@ extension ThreadDetailViewModel {
         )
         connection = detail.connection
         hasAppliedDetail = true
+        syncActionableProposedPlanBridge()
         if let streaming = merged.last(where: \.isStreaming) {
             if streamingTail.messageID != streaming.id || streamingTail.text.count < streaming.body.count {
                 streamingTail.reset(messageID: streaming.id, initialText: streaming.body)
@@ -527,8 +548,14 @@ extension ThreadDetailViewModel {
             diffPreview: message.diffPreview,
             inlineApproval: message.inlineApproval,
             askRequest: message.askRequest,
+            secretRequest: message.secretRequest,
+            humanHandoff: message.humanHandoff,
+            usageLimitRecovery: message.usageLimitRecovery,
+            proposedPlan: message.proposedPlan,
             attachments: nextAttachments,
-            inlineAttachmentIDs: message.inlineAttachmentIDs
+            inlineAttachmentIDs: message.inlineAttachmentIDs,
+            inputAttribution: message.inputAttribution,
+            scheduledTaskId: message.scheduledTaskId
         )
     }
 

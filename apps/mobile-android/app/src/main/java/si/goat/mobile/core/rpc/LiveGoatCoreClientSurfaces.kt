@@ -564,6 +564,9 @@ internal class LiveGoatCoreClientSurfaces :
             }
             return rustPendingDrafts
         }
+    override fun currentLaunchPageSources() = threadsAndFleet.currentLaunchPageSources()
+    override suspend fun loadLaunchChildrenPage(parentKey: String, limit: Int) =
+        threadsAndFleet.loadLaunchChildrenPage(parentKey, limit)
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = threadsAndFleet.loadThreadsIndexPage(request)
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = threadsAndFleet.markThreadsRead(threadIds, visitedAtEpochMs)
     override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = threadsAndFleet.acknowledgeThreadWoke(threadId, visitedAtEpochMs)

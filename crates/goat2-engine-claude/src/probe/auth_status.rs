@@ -200,19 +200,23 @@ pub(crate) fn has_env_api_key(options: &LaunchOptions) -> bool {
 
 /// The Claude home the instance environment sets (the host's `<dataDir>/claude-home` or an
 /// instance's own home); a `CLAUDE_CONFIG_DIR` the host merely inherited is not GOAT's home.
-pub(super) fn instance_config_dir(options: &LaunchOptions) -> Option<&str> {
-    options
+pub(super) fn instance_config_dir(options: &LaunchOptions) -> Option<String> {
+    let raw = options
         .env
         .iter()
         .rev()
-        .find(|(k, _)| {
-            if cfg!(windows) {
-                k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR")
-            } else {
-                k == "CLAUDE_CONFIG_DIR"
-            }
-        })
-        .map(|(_, v)| v.as_str())
+        .find(|(k, _)| goat2_engine_api::process::env_name_matches(k, "CLAUDE_CONFIG_DIR"))
+        .map(|(_, v)| v.as_str())?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(String::new());
+    }
+    let home = crate::launch::parse::resolve_home_dir(&options.env);
+    Some(
+        crate::launch::parse::expand_instance_config_dir(trimmed, home.as_deref())
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// The signed-out message without an instance Claude home: GOAT's own sign-in.

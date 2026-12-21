@@ -69,6 +69,7 @@ public struct ThreadDetailView: View {
             feedBody
                 .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
                 .environment(\.sentAttachmentLoader, SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef))
+                .environment(\.threadDeliveryContext, deliveryContext)
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
                 // their keyboard; links and buttons in the feed still get their tap. On iOS a UIKit recognizer, because
@@ -119,8 +120,10 @@ public struct ThreadDetailView: View {
                     onStop: stopBackgroundWork
                 )
             }
-            // Pending approvals and questions hook (lane s7 owns ThreadPendingRequestsView). Queued messages are in the
-            // feed (ThreadQueuedMessages), so many long ones never take this capped slot from the feed.
+            // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
+            ThreadHeldTurnStopBannerView(viewModel: viewModel)
+            ThreadCheckpointRevertUndoBannerView(viewModel: viewModel)
+            ThreadQueueStripView(viewModel: viewModel)
             ThreadPendingRequestsView(viewModel: viewModel)
         } composer: {
             // A question alone takes input on its card. An approval keeps the feedback editor mounted and visible.
@@ -234,6 +237,10 @@ public struct ThreadDetailView: View {
                 ThreadBoardSheet(viewModel: board, window: windowMetrics) { chrome.closeBoard() }
                     .environment(\.goatPalette, palette)
             }
+        }
+        .sheet(isPresented: $viewModel.isCheckpointRevertSheetPresented) {
+            ThreadCheckpointRevertSheetView(viewModel: viewModel)
+                .environment(\.goatPalette, palette)
         }
         .sheet(isPresented: historySearchPresented) {
             if let history = historySearchViewModel {
@@ -513,6 +520,14 @@ public struct ThreadDetailView: View {
         return { chrome.perform(.openBoard, destinations: resolvedDestinations, messages: viewModel.messages) }
     }
 
+    private var deliveryContext: ThreadDeliveryContext {
+        ThreadDeliveryContext(
+            resolveThread: viewModel.resolveDeliveryThread,
+            boardID: chrome.snapshot.board?.boardID,
+            openBoard: composerBoardOpener
+        )
+    }
+
     /// RN opens the side chat a /side or /btw started (`useSideChatCommand.ts`, `useOpenLinkedThread.ts:21-34`).
     private var sideChatOpener: ((ThreadSummary) -> Void)? {
         let machine = floatingThread.environmentId
@@ -575,7 +590,12 @@ public struct ThreadDetailView: View {
 
     @ToolbarContentBuilder
     private var headerToolbar: some ToolbarContent {
-        let available = chrome.available(with: resolvedDestinations)
+        let available: Set<ThreadChromeActionKind> = {
+            var kinds = chrome.available(with: resolvedDestinations)
+            if !viewModel.canRevertCheckpoint { kinds.remove(.revertCheckpoint) }
+            if viewModel.canUndoLastCheckpointRevert { kinds.insert(.undoCheckpointRevert) }
+            return kinds
+        }()
         let snapshot = chrome.snapshot
         let layout = headerLayout
         let items = ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available)
@@ -597,6 +617,14 @@ public struct ThreadDetailView: View {
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             usesSplitView: layout.usesSplitView,
             onAction: { action in
+                if action == .revertCheckpoint {
+                    viewModel.isCheckpointRevertSheetPresented = true
+                    return
+                }
+                if action == .undoCheckpointRevert {
+                    Task { _ = await viewModel.undoLastCheckpointRevert() }
+                    return
+                }
                 chrome.perform(
                     action,
                     destinations: resolvedDestinations,

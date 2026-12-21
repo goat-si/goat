@@ -45,7 +45,10 @@ lazy_re!(
 lazy_re!(TASK_HEADER, format!(r"(?i)===\s*Task\s+({UUID})\s*==="));
 lazy_re!(SPAWN_IN_BACKGROUND, r"(?i)subagent started in background");
 lazy_re!(SUBAGENT_ID_ANY, format!(r"(?i)subagent_id:\s*{UUID}"));
-lazy_re!(GET_OUTPUT_TOOL_NAME, r"(?i)get_command_or_subagent_output");
+lazy_re!(
+    GET_OUTPUT_TOOL_NAME,
+    r"(?i)(?:get_command_or_subagent_output|check_?subagent|message_?subagent|stop_?subagent|get_?agent_?status|stop_?agent|read_?agent_?transcript)"
+);
 lazy_re!(MONITOR_ACK, r"(?i)monitor started\s*\(\s*task\s+");
 lazy_re!(
     MONITOR_ACK_ID,
@@ -246,6 +249,106 @@ fn output_type(tool: &ToolState) -> Option<String> {
     lower(non_empty(raw_output(tool).and_then(|o| o.get("type"))))
 }
 
+fn meta_tool_name(tool: &ToolState) -> Option<String> {
+    non_empty(
+        tool.meta
+            .as_ref()
+            .and_then(|m| m.get("x.ai/tool"))
+            .and_then(|t| t.get("name")),
+    )
+}
+
+/// Normalize a tool identifier to ASCII lowercase alphanumerics so PascalCase (`CheckSubagent`),
+/// snake_case (`check_subagent`), and spaced (`check subagent`) variants match uniformly.
+fn canonical_tool_key(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModernSubagentTool {
+    CheckSubagent,
+    MessageSubagent,
+    StopSubagent,
+    GetAgentStatus,
+    StopAgent,
+    ReadAgentTranscript,
+}
+
+fn match_modern_subagent_name(raw: &str) -> Option<ModernSubagentTool> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let head = trimmed.split([':', '(', ' ']).next().unwrap_or(trimmed);
+    for candidate in [trimmed, head] {
+        match canonical_tool_key(candidate).as_str() {
+            "checksubagent" => return Some(ModernSubagentTool::CheckSubagent),
+            "messagesubagent" => return Some(ModernSubagentTool::MessageSubagent),
+            "stopsubagent" => return Some(ModernSubagentTool::StopSubagent),
+            "getagentstatus" => return Some(ModernSubagentTool::GetAgentStatus),
+            "stopagent" => return Some(ModernSubagentTool::StopAgent),
+            "readagenttranscript" => return Some(ModernSubagentTool::ReadAgentTranscript),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn modern_subagent_tool(
+    tool: &ToolState,
+    input: Option<&Map<String, Value>>,
+) -> Option<ModernSubagentTool> {
+    tool.title
+        .as_deref()
+        .and_then(match_modern_subagent_name)
+        .or_else(|| {
+            meta_tool_name(tool)
+                .as_deref()
+                .and_then(match_modern_subagent_name)
+        })
+        .or_else(|| {
+            variant(input)
+                .as_deref()
+                .and_then(match_modern_subagent_name)
+        })
+        .or_else(|| {
+            output_type(tool)
+                .as_deref()
+                .and_then(match_modern_subagent_name)
+        })
+}
+
+fn is_stop_subagent_tool(tool: &ToolState, input: Option<&Map<String, Value>>) -> bool {
+    matches!(
+        modern_subagent_tool(tool, input),
+        Some(ModernSubagentTool::StopSubagent | ModernSubagentTool::StopAgent)
+    )
+}
+
+const SUBAGENT_ID_KEYS: &[&str] = &[
+    "task_id",
+    "taskId",
+    "subagent_id",
+    "subagentId",
+    "agent_id",
+    "agentId",
+    "child_session_id",
+    "childSessionId",
+];
+
+const SUBAGENT_ID_LIST_KEYS: &[&str] = &["task_ids", "subagent_ids", "agent_ids"];
+
+fn first_id_in_map(map: Option<&Map<String, Value>>) -> Option<String> {
+    let map = map?;
+    SUBAGENT_ID_KEYS
+        .iter()
+        .find_map(|key| non_empty(map.get(*key)))
+}
+
 /// v1 `isXAiSpawnOrTaskTool` (xaiAcpExtension.ts:210-225).
 fn is_spawn_or_task_tool(tool: &ToolState, input: Option<&Map<String, Value>>) -> bool {
     let title = title_key(tool);
@@ -262,8 +365,21 @@ fn is_spawn_or_task_tool(tool: &ToolState, input: Option<&Map<String, Value>>) -
         || non_empty(input.and_then(|i| i.get("subagentType"))).is_some()
 }
 
-/// v1 `isXAiGetSubagentOutputTool` (xaiAcpExtension.ts:227-246).
+/// v1 `isXAiGetSubagentOutputTool` (xaiAcpExtension.ts:227-246), extended for modern subagent
+/// status/transcript/messaging tools (`CheckSubagent`, `MessageSubagent`, `GetAgentStatus`,
+/// `ReadAgentTranscript`).
 fn is_get_subagent_output_tool(tool: &ToolState, input: Option<&Map<String, Value>>) -> bool {
+    if matches!(
+        modern_subagent_tool(tool, input),
+        Some(
+            ModernSubagentTool::CheckSubagent
+                | ModernSubagentTool::MessageSubagent
+                | ModernSubagentTool::GetAgentStatus
+                | ModernSubagentTool::ReadAgentTranscript
+        )
+    ) {
+        return true;
+    }
     let title = title_key(tool);
     if title == "get_command_or_subagent_output"
         || title.contains("get_command_or_subagent_output")
@@ -367,10 +483,7 @@ fn result_record(tool: &ToolState) -> Option<&Map<String, Value>> {
 fn structured_task_id(tool: &ToolState) -> Option<String> {
     let result = result_record(tool);
     let output = raw_output(tool);
-    non_empty(result.and_then(|r| r.get("task_id")))
-        .or_else(|| non_empty(result.and_then(|r| r.get("taskId"))))
-        .or_else(|| non_empty(output.and_then(|o| o.get("task_id"))))
-        .or_else(|| non_empty(output.and_then(|o| o.get("taskId"))))
+    first_id_in_map(result).or_else(|| first_id_in_map(output))
 }
 
 /// v1 `resultTaskIdFromGetOutputTool` (xaiAcpExtension.ts:723-737).
@@ -400,16 +513,18 @@ fn dedup(ids: Vec<String>) -> Vec<String> {
 /// v1 `taskIdsFromGetOutputTool` (xaiAcpExtension.ts:691-710).
 fn task_ids_from_get_output(tool: &ToolState, input: Option<&Map<String, Value>>) -> Vec<String> {
     let mut ids = Vec::new();
-    if let Some(entries) = input
-        .and_then(|i| i.get("task_ids"))
-        .and_then(Value::as_array)
-    {
-        for entry in entries {
-            push_uuid(&mut ids, Some(entry));
+    if let Some(input) = input {
+        for list_key in SUBAGENT_ID_LIST_KEYS {
+            if let Some(entries) = input.get(*list_key).and_then(Value::as_array) {
+                for entry in entries {
+                    push_uuid(&mut ids, Some(entry));
+                }
+            }
+        }
+        for key in SUBAGENT_ID_KEYS {
+            push_uuid(&mut ids, input.get(*key));
         }
     }
-    push_uuid(&mut ids, input.and_then(|i| i.get("task_id")));
-    push_uuid(&mut ids, input.and_then(|i| i.get("taskId")));
     if let Some(id) = result_task_id(tool, tool_output_text(tool).as_deref()) {
         ids.push(id);
     }
@@ -419,9 +534,18 @@ fn task_ids_from_get_output(tool: &ToolState, input: Option<&Map<String, Value>>
 /// v1 `resultFromGetOutputTool` (xaiAcpExtension.ts:739-761).
 fn result_from_get_output(tool: &ToolState, output: Option<&str>) -> Option<String> {
     let result = result_record(tool);
+    let raw = raw_output(tool);
     let structured = non_empty(result.and_then(|r| r.get("output")))
         .or_else(|| non_empty(result.and_then(|r| r.get("text"))))
-        .or_else(|| decode_byte_text(result.and_then(|r| r.get("output"))));
+        .or_else(|| non_empty(result.and_then(|r| r.get("transcript"))))
+        .or_else(|| non_empty(result.and_then(|r| r.get("summary"))))
+        .or_else(|| non_empty(result.and_then(|r| r.get("response"))))
+        .or_else(|| non_empty(result.and_then(|r| r.get("final_response"))))
+        .or_else(|| decode_byte_text(result.and_then(|r| r.get("output"))))
+        .or_else(|| non_empty(raw.and_then(|o| o.get("transcript"))))
+        .or_else(|| non_empty(raw.and_then(|o| o.get("summary"))))
+        .or_else(|| non_empty(raw.and_then(|o| o.get("response"))))
+        .or_else(|| non_empty(raw.and_then(|o| o.get("final_response"))));
     if let Some(structured) = structured {
         let cleaned = SUBAGENT_META.replace_all(&structured, "");
         let cleaned = SUBAGENT_RESULT.replace_all(&cleaned, "");
@@ -459,10 +583,17 @@ fn status_from_get_output(tool: &ToolState, output: Option<&str>) -> BackgroundS
         return BackgroundStatus::Failed;
     }
     let result = result_record(tool);
-    match lower(non_empty(result.and_then(|r| r.get("status")))).as_deref() {
-        Some("completed" | "success") => return BackgroundStatus::Completed,
+    let raw = raw_output(tool);
+    let raw_status = lower(
+        non_empty(result.and_then(|r| r.get("status")))
+            .or_else(|| non_empty(result.and_then(|r| r.get("state"))))
+            .or_else(|| non_empty(raw.and_then(|o| o.get("status"))))
+            .or_else(|| non_empty(raw.and_then(|o| o.get("state")))),
+    );
+    match raw_status.as_deref() {
+        Some("completed" | "success" | "done" | "finished") => return BackgroundStatus::Completed,
         Some("failed" | "error") => return BackgroundStatus::Failed,
-        Some("running" | "pending") => return BackgroundStatus::Running,
+        Some("running" | "pending" | "in_progress" | "active") => return BackgroundStatus::Running,
         _ => {}
     }
     if let Some(code) = result
@@ -488,6 +619,21 @@ fn status_from_get_output(tool: &ToolState, output: Option<&str>) -> BackgroundS
     }
     // A completed poll RPC does not end its task without task-level status or exit code.
     BackgroundStatus::Running
+}
+
+fn is_cancelled_status(tool: &ToolState) -> bool {
+    let result = result_record(tool);
+    let raw = raw_output(tool);
+    let status = lower(
+        non_empty(result.and_then(|r| r.get("status")))
+            .or_else(|| non_empty(result.and_then(|r| r.get("state"))))
+            .or_else(|| non_empty(raw.and_then(|o| o.get("status"))))
+            .or_else(|| non_empty(raw.and_then(|o| o.get("state")))),
+    );
+    matches!(
+        status.as_deref(),
+        Some("cancelled" | "canceled" | "stopped" | "killed" | "aborted")
+    )
 }
 
 /// v1 `extractXAiBackgroundTaskCompletion` (xaiAcpExtension.ts:309-341).
@@ -533,15 +679,20 @@ pub fn background_task_completion(tool: &ToolState) -> Vec<BackgroundMutation> {
 }
 
 /// v1 `extractXAiKilledBackgroundTasks` (xaiAcpExtension.ts:343-380): a finished kill ends every
-/// task it names; a failed kill proves nothing.
+/// task it names; a failed kill proves nothing. Also recognizes modern `StopSubagent` / `StopAgent`.
 pub fn killed_background_tasks(tool: &ToolState) -> Vec<BackgroundMutation> {
     let title = title_key(tool);
     let input = raw_input(tool);
     let output = raw_output(tool);
     let variant = variant(input);
+    let modern_stop = is_stop_subagent_tool(tool, input);
     let legacy = title.contains("kill_command_or_subagent") || variant.as_deref() == Some("kill");
     let output_kind = output.and_then(|o| o.get("type")).and_then(Value::as_str);
-    if !legacy && variant.as_deref() != Some("killtask") && output_kind != Some("KillTask") {
+    if !legacy
+        && !modern_stop
+        && variant.as_deref() != Some("killtask")
+        && output_kind != Some("KillTask")
+    {
         return Vec::new();
     }
     if tool.status.as_deref() != Some("completed") {
@@ -555,20 +706,34 @@ pub fn killed_background_tasks(tool: &ToolState) -> Vec<BackgroundMutation> {
     });
     if !legacy
         && let Some(outcome) = outcome
-        && outcome != "killed"
-        && outcome != "already_exited"
+        && !matches!(
+            outcome.as_str(),
+            Some(
+                "killed"
+                    | "stopped"
+                    | "cancelled"
+                    | "canceled"
+                    | "already_exited"
+                    | "already_stopped"
+            )
+        )
     {
         return Vec::new();
     }
     let mut ids = Vec::new();
-    if let Some(entries) = input
-        .and_then(|i| i.get("task_ids"))
-        .and_then(Value::as_array)
-    {
-        ids.extend(entries.iter().filter_map(|e| non_empty(Some(e))));
+    if let Some(input) = input {
+        for list_key in SUBAGENT_ID_LIST_KEYS {
+            if let Some(entries) = input.get(*list_key).and_then(Value::as_array) {
+                ids.extend(entries.iter().filter_map(|e| non_empty(Some(e))));
+            }
+        }
+        for key in SUBAGENT_ID_KEYS {
+            ids.extend(non_empty(input.get(*key)));
+        }
     }
-    ids.extend(non_empty(input.and_then(|i| i.get("task_id"))));
-    ids.extend(non_empty(input.and_then(|i| i.get("taskId"))));
+    if let Some(id) = structured_task_id(tool) {
+        ids.push(id);
+    }
     dedup(ids)
         .into_iter()
         .map(|task_id| BackgroundMutation {
@@ -617,6 +782,16 @@ fn resolve_title(tool: &ToolState) -> Option<String> {
             return Some(format!("Monitor: {description}"));
         }
         return Some(description);
+    }
+    if let Some(modern) = modern_subagent_tool(tool, input) {
+        return Some(match modern {
+            ModernSubagentTool::CheckSubagent => "Check subagent".into(),
+            ModernSubagentTool::MessageSubagent => "Message subagent".into(),
+            ModernSubagentTool::StopSubagent => "Stop subagent".into(),
+            ModernSubagentTool::GetAgentStatus => "Agent status".into(),
+            ModernSubagentTool::StopAgent => "Stop agent".into(),
+            ModernSubagentTool::ReadAgentTranscript => "Read agent transcript".into(),
+        });
     }
     match variant.as_deref() {
         Some("monitor") => return Some("Monitor".into()),
@@ -873,6 +1048,47 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
     let input = raw_input(tool);
     let output = tool_output_text(tool);
 
+    if is_stop_subagent_tool(tool, input) {
+        if tool.status.as_deref() == Some("failed") {
+            return None;
+        }
+        let raw_out = raw_output(tool);
+        let outcome = raw_out
+            .and_then(|o| o.get("outcome"))
+            .or_else(|| result_record(tool).and_then(|r| r.get("outcome")));
+        if let Some(outcome) = outcome.and_then(Value::as_str)
+            && !matches!(
+                outcome,
+                "killed"
+                    | "stopped"
+                    | "cancelled"
+                    | "canceled"
+                    | "already_exited"
+                    | "already_stopped"
+            )
+        {
+            return None;
+        }
+        let task_ids = task_ids_from_get_output(tool, input);
+        let child = result_task_id(tool, output.as_deref())
+            .or_else(|| task_ids.first().cloned())
+            .or_else(|| child_session_id(output.as_deref()))?;
+        let status = if tool.status.as_deref() == Some("completed") || is_cancelled_status(tool) {
+            TurnItemStatus::Cancelled
+        } else {
+            TurnItemStatus::Running
+        };
+        return Some(SubagentUpdate {
+            native_task_id: tool.tool_call_id.clone(),
+            prompt: String::new(),
+            title: None,
+            model: None,
+            status,
+            child_session_id: Some(child),
+            result: result_from_get_output(tool, output.as_deref()),
+        });
+    }
+
     if is_get_subagent_output_tool(tool, input) {
         if structured_task_id(tool).is_some_and(|id| !is_uuid(&id)) {
             return None;
@@ -881,12 +1097,17 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
         let child = result_task_id(tool, output.as_deref())
             .or_else(|| task_ids.first().cloned())
             .or_else(|| child_session_id(output.as_deref()))?;
+        let status = if is_cancelled_status(tool) {
+            TurnItemStatus::Cancelled
+        } else {
+            subagent_status(status_from_get_output(tool, output.as_deref()))
+        };
         return Some(SubagentUpdate {
             native_task_id: tool.tool_call_id.clone(),
             prompt: String::new(),
             title: None,
             model: None,
-            status: subagent_status(status_from_get_output(tool, output.as_deref())),
+            status,
             child_session_id: Some(child),
             result: result_from_get_output(tool, output.as_deref()),
         });
@@ -1188,5 +1409,112 @@ mod tests {
             let serialized = serde_json::to_string(&item).unwrap();
             assert!(!serialized.contains("CANARY"), "{serialized}");
         }
+    }
+
+    #[test]
+    fn recognizes_modern_subagent_tools_alongside_legacy_output_tool() {
+        // CheckSubagent returning completed result via subagent_id.
+        let check = tool(json!({
+            "toolCallId": "check-1",
+            "title": "CheckSubagent",
+            "status": "completed",
+            "rawInput": {"subagent_id": A},
+            "rawOutput": {"status": "completed", "summary": "All checks passed"}
+        }));
+        let check_update = subagent_update(&check).expect("CheckSubagent recognized");
+        assert_eq!(check_update.child_session_id.as_deref(), Some(A));
+        assert_eq!(check_update.status, TurnItemStatus::Completed);
+        assert_eq!(check_update.result.as_deref(), Some("All checks passed"));
+
+        // MessageSubagent keeps subagent running when no terminal status is present.
+        let msg = tool(json!({
+            "toolCallId": "msg-1",
+            "title": "MessageSubagent",
+            "status": "completed",
+            "rawInput": {"subagentId": A, "message": "focus on tests"},
+            "rawOutput": {"status": "running", "text": "delivered"}
+        }));
+        let msg_update = subagent_update(&msg).expect("MessageSubagent recognized");
+        assert_eq!(msg_update.child_session_id.as_deref(), Some(A));
+        assert_eq!(msg_update.status, TurnItemStatus::Running);
+
+        // StopSubagent transitions subagent to Cancelled and ends background tracking.
+        let stop_sub = tool(json!({
+            "toolCallId": "stop-1",
+            "title": "StopSubagent",
+            "status": "completed",
+            "rawInput": {"subagent_id": A},
+            "rawOutput": {"outcome": "stopped"}
+        }));
+        let stop_update = subagent_update(&stop_sub).expect("StopSubagent recognized");
+        assert_eq!(stop_update.child_session_id.as_deref(), Some(A));
+        assert_eq!(stop_update.status, TurnItemStatus::Cancelled);
+        assert_eq!(killed_background_tasks(&stop_sub).len(), 1);
+
+        // GetAgentStatus with snake_case meta name and agent_id.
+        let status = tool(json!({
+            "toolCallId": "status-1",
+            "title": "Tool",
+            "_meta": {"x.ai/tool": {"name": "get_agent_status"}},
+            "status": "completed",
+            "rawInput": {"agent_id": B},
+            "rawOutput": {"state": "done", "response": "42"}
+        }));
+        let mut status_norm = status.clone();
+        normalize_tool_call_state(&mut status_norm);
+        assert_eq!(status_norm.title.as_deref(), Some("Agent status"));
+        let status_update = subagent_update(&status).expect("GetAgentStatus recognized");
+        assert_eq!(status_update.child_session_id.as_deref(), Some(B));
+        assert_eq!(status_update.status, TurnItemStatus::Completed);
+        assert_eq!(status_update.result.as_deref(), Some("42"));
+
+        // StopAgent transitions to Cancelled on completion, ignores failed stop.
+        let stop_agent = tool(json!({
+            "toolCallId": "stop-agent-1",
+            "title": "StopAgent",
+            "status": "completed",
+            "rawInput": {"agentId": B},
+            "rawOutput": {"outcome": "killed"}
+        }));
+        let stop_agent_update = subagent_update(&stop_agent).expect("StopAgent recognized");
+        assert_eq!(stop_agent_update.child_session_id.as_deref(), Some(B));
+        assert_eq!(stop_agent_update.status, TurnItemStatus::Cancelled);
+        assert_eq!(killed_background_tasks(&stop_agent).len(), 1);
+
+        let failed_stop = tool(json!({
+            "toolCallId": "stop-agent-fail",
+            "title": "StopAgent",
+            "status": "failed",
+            "rawInput": {"agentId": B}
+        }));
+        assert!(subagent_update(&failed_stop).is_none());
+        assert!(killed_background_tasks(&failed_stop).is_empty());
+
+        // ReadAgentTranscript extracts transcript text and terminal status.
+        let transcript = tool(json!({
+            "toolCallId": "read-1",
+            "title": "ReadAgentTranscript",
+            "status": "completed",
+            "rawInput": {"agent_id": A},
+            "rawOutput": {"status": "finished", "transcript": "step 1 -> done"}
+        }));
+        let transcript_update =
+            subagent_update(&transcript).expect("ReadAgentTranscript recognized");
+        assert_eq!(transcript_update.child_session_id.as_deref(), Some(A));
+        assert_eq!(transcript_update.status, TurnItemStatus::Completed);
+        assert_eq!(transcript_update.result.as_deref(), Some("step 1 -> done"));
+
+        // Async spawn ACK referencing modern tool names keeps subagent Running.
+        let modern_spawn = tool(json!({
+            "toolCallId": "spawn-modern",
+            "title": "Task",
+            "status": "completed",
+            "rawInput": {"prompt": "inspect"},
+            "rawOutput": {"text": format!("subagent_id: {A}\nUse CheckSubagent to poll.")}
+        }));
+        let spawn_update = subagent_update(&modern_spawn).expect("modern spawn ack");
+        assert_eq!(spawn_update.status, TurnItemStatus::Running);
+        assert_eq!(spawn_update.child_session_id.as_deref(), Some(A));
+        assert_eq!(spawn_update.result, None);
     }
 }

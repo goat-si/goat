@@ -56,7 +56,7 @@ public struct ThreadPullRequestsContentView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 6)
 
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(links.enumerated()), id: \.element.id) { index, link in
                         ThreadLinkedPullRequestRowView(
                             link: link,

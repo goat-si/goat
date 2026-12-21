@@ -305,10 +305,11 @@ internal class LiveGoatRichContentHost(
         val assetPath = if (isAllowedRichAssetPath(trimmed)) {
             appendMachineQueryIfNeeded(trimmed, route.remoteMachine?.first)
         } else {
-            val normalizedSource = trimmed.removePrefix("file://")
+            val rawPath = trimmed.removePrefix("file://")
             val targetEnv = route.remoteMachine?.first ?: environmentId.trim()
             val threadCwd = resolveAbsoluteWorkspaceCwd(targetEnv, route.rawThreadId)
                 ?: return HostCallResult.Failure(HostCallError(code = "invalid_request", message = "Workspace path is unavailable for this thread."))
+            val normalizedSource = expandHomeRelativeMediaPath(rawPath, threadCwd)
             val cleanCwd = threadCwd.trimEnd('/')
             val relativePath = if (cleanCwd.isNotEmpty() && normalizedSource.startsWith("$cleanCwd/")) {
                 normalizedSource.removePrefix("$cleanCwd/")
@@ -491,18 +492,7 @@ internal class LiveGoatRichContentHost(
         return HostMediaPayload("image.${mime.substringAfter('/').substringBefore('+')}", mime, bytes)
     }
 
-    private fun inferMimeFromName(name: String): String =
-        when (name.substringBefore('?').substringAfterLast('.', "").lowercase(Locale.US)) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "gif" -> "image/gif"
-            "webp" -> "image/webp"
-            "svg" -> "image/svg+xml"
-            "heic" -> "image/heic"
-            "heif" -> "image/heif"
-            "pdf" -> "application/pdf"
-            "html", "htm" -> "text/html; charset=utf-8"
-            else -> "image/png"
-        }
+    private fun inferMimeFromName(name: String): String = inferMediaMimeFromName(name)
 
     companion object {
         private const val MAX_OPTIMISTIC_ENTRIES: Int = 24
@@ -522,6 +512,46 @@ internal class LiveGoatRichContentHost(
                     secretStore = null,
                 ).also { registry[runtime] = it }
             }
+
+        internal fun inferMediaMimeFromName(name: String): String =
+            when (name.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase(Locale.US)) {
+                "jpg", "jpeg" -> "image/jpeg"
+                "gif" -> "image/gif"
+                "webp" -> "image/webp"
+                "svg" -> "image/svg+xml"
+                "heic" -> "image/heic"
+                "heif" -> "image/heif"
+                "mp4", "m4v" -> "video/mp4"
+                "mov" -> "video/quicktime"
+                "webm" -> "video/webm"
+                "mkv" -> "video/x-matroska"
+                "avi" -> "video/x-msvideo"
+                "ogv" -> "video/ogg"
+                "3gp" -> "video/3gpp"
+                "pdf" -> "application/pdf"
+                "html", "htm" -> "text/html; charset=utf-8"
+                else -> "image/png"
+            }
+
+        /** Expands `~/...` against a POSIX home prefix derived from [workspaceCwd] (matching RN `expandHomeWithCwd`). */
+        internal fun expandHomeRelativeMediaPath(source: String, workspaceCwd: String?): String {
+            if (!source.startsWith("~/")) return source
+            val relative = source.removePrefix("~/")
+            if ('\\' in relative || relative.split('/').any { it == ".." }) return source
+            val cwd = workspaceCwd?.trim().orEmpty()
+            val homePrefix = when {
+                cwd.startsWith("/Users/") -> {
+                    val user = cwd.removePrefix("/Users/").substringBefore('/')
+                    if (user.isNotBlank() && user != "." && user != "..") "/Users/$user" else null
+                }
+                cwd.startsWith("/home/") -> {
+                    val user = cwd.removePrefix("/home/").substringBefore('/')
+                    if (user.isNotBlank() && user != "." && user != "..") "/home/$user" else null
+                }
+                else -> null
+            } ?: return source
+            return "$homePrefix/$relative"
+        }
 
         internal fun isAllowedRichAssetPath(path: String): Boolean {
             val trimmed = path.trim()

@@ -171,6 +171,7 @@ public final class WorkspaceViewModel {
 
     @ObservationIgnored private var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
     @ObservationIgnored private var detailAccessOrder: [ThreadDetailKey] = []
+    @ObservationIgnored private var deliveryThreadIndex: ThreadDeliveryThreadIndex = .empty
     @ObservationIgnored private var workspaceGeneration: UInt64 = 0
     @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
     @ObservationIgnored private var liveWorkspaceObserver: LiveNotificationToken?
@@ -419,7 +420,7 @@ public final class WorkspaceViewModel {
     public func detailViewModel(for threadID: String, machineID explicitMachineID: String? = nil) -> ThreadDetailViewModel {
         let resolvedMachineID = explicitMachineID
             ?? (selectedThreadID == threadID ? selectedThreadMachineID : nil)
-            ?? _latestSnapshot?.threads.first(where: { $0.id == threadID })?.machineID
+            ?? deliveryThreadIndex.machineID(forExactThreadID: threadID)
             ?? _latestSnapshot?.activeMachine?.id
         let key = ThreadDetailKey(machineID: resolvedMachineID, threadID: threadID)
         if let existing = detailViewModels[key] {
@@ -438,6 +439,15 @@ public final class WorkspaceViewModel {
                     currentEnvironmentID: currentEnvironmentID,
                     currentThreadID: currentThreadID
                 ) ?? .resolved(GoatThreadRef(environmentId: currentEnvironmentID, threadId: targetThreadID))
+            },
+            resolveDeliveryThread: { [weak self] targetThreadID, machineHint in
+                guard let self else { return nil }
+                return ThreadDeliveryTargetResolver.resolve(
+                    threadID: targetThreadID,
+                    machine: machineHint,
+                    index: self.deliveryThreadIndex,
+                    currentEnvironmentID: resolvedMachineID
+                )
             }
         )
         detailViewModels[key] = created
@@ -454,7 +464,7 @@ public final class WorkspaceViewModel {
     ) -> ThreadDetailViewModel? {
         let resolvedMachineID = explicitMachineID
             ?? (selectedThreadID == threadID ? selectedThreadMachineID : nil)
-            ?? _latestSnapshot?.threads.first(where: { $0.id == threadID })?.machineID
+            ?? deliveryThreadIndex.machineID(forExactThreadID: threadID)
             ?? _latestSnapshot?.activeMachine?.id
         let exactKey = ThreadDetailKey(machineID: resolvedMachineID, threadID: threadID)
         if let exact = detailViewModels[exactKey] {
@@ -659,17 +669,25 @@ public final class WorkspaceViewModel {
         perfSnapshotApplyCount &+= 1
         _latestSnapshot = next
         if loadPhase != .loaded { loadPhase = .loaded }
-        if machines != next.machines { machines = next.machines }
+        var needsDeliveryIndexRebuild = false
+        if machines != next.machines {
+            machines = next.machines
+            needsDeliveryIndexRebuild = true
+        }
         if activeMachine != next.activeMachine { activeMachine = next.activeMachine }
         if bots != next.bots { bots = next.bots }
         if threads != next.threads {
             threads = next.threads
+            needsDeliveryIndexRebuild = true
             var nextTitles: [String: String] = [:]
             nextTitles.reserveCapacity(next.threads.count)
             for t in next.threads { nextTitles[t.id] = t.title }
             if threadTitlesByID != nextTitles {
                 threadTitlesByID = nextTitles
             }
+        }
+        if needsDeliveryIndexRebuild {
+            deliveryThreadIndex = ThreadDeliveryThreadIndex(threads: next.threads, machines: next.machines)
         }
         if inboxItems != next.inboxItems { inboxItems = next.inboxItems }
         let nextNeedsYou = next.needsYouCount

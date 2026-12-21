@@ -123,8 +123,8 @@ class GoatBotStepsOpenState {
 
 /**
  * Computes collapsible activity step marks above bot replies (`beforeRow`) and trailing live
- * steps (`trailing`) from real session [GoatBotEntry.WorkLog] items (`activitySteps.ts:469-568`).
- * Diff work logs (`entry.isDiff`) remain standalone diff cards unless explicitly folded.
+ * steps (`trailing`) strictly for dedicated Task / Work detail inspection (`taskId != null || isTaskView`).
+ * Main Bot Chat and Member Bot Chat follow RN/Desktop D3 Clean View and always return [GoatBotActivityPlacement.EMPTY].
  */
 fun computeGoatBotActivityPlacement(
     entries: List<GoatBotEntry>,
@@ -132,7 +132,12 @@ fun computeGoatBotActivityPlacement(
     earlierBeforeEntryIds: Set<String> = emptySet(),
     elsewhereByEntryId: Map<String, String?> = emptyMap(),
     trailingElsewhereHost: String? = null,
+    taskId: String? = null,
+    isTaskView: Boolean = false,
 ): GoatBotActivityPlacement {
+    if (!isTaskView && taskId.isNullOrBlank()) {
+        return GoatBotActivityPlacement.EMPTY
+    }
     if (entries.isEmpty() && elsewhereByEntryId.isEmpty() && trailingElsewhereHost == null) {
         return GoatBotActivityPlacement.EMPTY
     }

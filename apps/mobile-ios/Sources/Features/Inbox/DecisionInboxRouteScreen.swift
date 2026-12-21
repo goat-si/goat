@@ -15,28 +15,44 @@ public extension DecisionHistoryClientCalls {
 
 private struct UnattachedDecisionHistoryCalls: DecisionHistoryClientCalls {}
 
-/// The shipping decision history service. Targets are the machines the workspace already knows (the native
+/// The shipping decision history service. Targets are the connected machines the workspace knows (the native
 /// counterpart of RN's local `savedConnectionsById` / `selectedTargets`, SettingsDecisionInboxRouteScreen.tsx:62-71),
-/// so a network failure never reads as "no machines". Each machine's list forwards to the client's decision call.
+/// so a network failure never reads as "no machines" and offline hosts surface the disconnected state instead of
+/// stale open-only lists. Each machine's list forwards to `DecisionHistoryRPCClientCalls` (`decision.list`) first,
+/// falling back to `DecisionHistoryClientCalls` for test doubles.
 public struct ClientDecisionHistoryService: DecisionHistoryService {
-    private let calls: any DecisionHistoryClientCalls
+    private let rpcCalls: (any DecisionHistoryRPCClientCalls)?
+    private let legacyCalls: any DecisionHistoryClientCalls
     private let machines: @MainActor @Sendable () -> [MachineSummary]
 
     public init(client: any GoatCoreClientProtocol, machines: @escaping @MainActor @Sendable () -> [MachineSummary]) {
-        calls = (client as? any DecisionHistoryClientCalls) ?? UnattachedDecisionHistoryCalls()
+        rpcCalls = client as? any DecisionHistoryRPCClientCalls
+        legacyCalls = (client as? any DecisionHistoryClientCalls) ?? UnattachedDecisionHistoryCalls()
         self.machines = machines
     }
 
     public func loadTargets() async -> DecisionHistoryTargets {
         let known = await machines()
+        let connected = known.filter { !inboxMachineIsOffline($0.status) }
         return DecisionHistoryTargets(
             hasPairedMachines: !known.isEmpty,
-            environments: known.map { DecisionHistoryEnvironment(id: $0.id, label: $0.name) }
+            environments: connected.map { DecisionHistoryEnvironment(id: $0.id, label: $0.name) }
         )
     }
 
     public func loadDecisions(environmentID: String, includeClosed: Bool, limit: Int) async throws -> DecisionHistoryPage {
-        try await calls.decisionHistoryItems(environmentID: environmentID, includeClosed: includeClosed, limit: limit)
+        if let rpcCalls {
+            return try await rpcCalls.listDecisionHistory(
+                environmentID: environmentID,
+                includeClosed: includeClosed,
+                limit: limit
+            )
+        }
+        return try await legacyCalls.decisionHistoryItems(
+            environmentID: environmentID,
+            includeClosed: includeClosed,
+            limit: limit
+        )
     }
 }
 
@@ -81,7 +97,9 @@ public struct DecisionInboxRouteScreen: View {
 
     /// Whether the client can list decisions: the preview client, or one that provides the decision calls.
     static func isAttached(_ client: any GoatCoreClientProtocol) -> Bool {
-        client is PreviewGoatCoreClient || client is any DecisionHistoryClientCalls
+        client is PreviewGoatCoreClient
+            || client is any DecisionHistoryRPCClientCalls
+            || client is any DecisionHistoryClientCalls
     }
 
     static func service(for workspace: WorkspaceViewModel) -> any DecisionHistoryService {
@@ -106,7 +124,12 @@ public struct DecisionInboxRouteScreen: View {
                 )
             }
         case .history:
-            DecisionHistoryScreenView(viewModel: viewModel, onPairMachine: pairMachine)
+            DecisionHistoryScreenView(
+                viewModel: viewModel,
+                onPairMachine: pairMachine,
+                onOpenThread: openThread,
+                reloadTrigger: machineStatusSignature
+            )
         }
     }
 
@@ -123,6 +146,14 @@ public struct DecisionInboxRouteScreen: View {
 
     private var pairMachine: (() -> Void)? {
         Self.pairMachine(workspace.navigator)
+    }
+
+    private var openThread: (String, String?) -> Void {
+        InboxRoutes.workspaceDefault(workspace).openThread
+    }
+
+    private var machineStatusSignature: String {
+        workspace.machines.map { "\($0.id):\($0.status.rawValue)" }.joined(separator: ",")
     }
 
     /// P7T1a-08: RN pushes Add Environment with intent hub over the decision history

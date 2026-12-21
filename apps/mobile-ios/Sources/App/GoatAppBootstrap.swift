@@ -465,6 +465,20 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         InlineMarkdownParser.trimMemory()
         MarkdownBlockParser.trimMemory()
         ThreadInlineMarkdownRenderer.trimMemory()
+        RustRichMarkdownBridge.trimMemory()
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                ThreadMarkdownProseGroupBuilder.trimMemory()
+                SelectableMarkdownSizeCache.shared.trimMemory()
+                ThreadMessageClassificationCache.shared.trimMemory()
+            }
+        } else {
+            Task { @MainActor in
+                ThreadMarkdownProseGroupBuilder.trimMemory()
+                SelectableMarkdownSizeCache.shared.trimMemory()
+                ThreadMessageClassificationCache.shared.trimMemory()
+            }
+        }
     }
 
     private func handleQuiesceMark(markMs: Int, lowPowerMode: Bool) {

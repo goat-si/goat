@@ -23,7 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
-use goat2_client_core::supervisor::{ConnectionSupervisor, SupervisorConfig};
+use goat2_client_core::supervisor::{
+    ConnectionSupervisor, MachineInterestLevel, SupervisorConfig, fold_machine_interest_levels,
+};
 
 use super::convert_events::stats_to_ffi;
 use super::types::{
@@ -33,6 +35,10 @@ use super::types::{
     FfiSupervisorHostState, FfiSupervisorLifecyclePhase, FfiSupervisorListenerError,
     FfiSupervisorNetworkConnectivity, FfiSupervisorPeerReachability, FfiSupervisorRouteCandidate,
     FfiSupervisorRoutePreference, FfiSupervisorSocketEventDisposition, FfiSupervisorStats,
+};
+use super::types_failover::{
+    FfiFoldedMachineInterestPlan, FfiHubCandidate, FfiHubFailoverConfig, FfiHubFailoverState,
+    FfiHubHealth, FfiMachineInterestInput, FfiMachineInterestLevel,
 };
 use crate::thread_session_ffi::FfiClientSurface;
 
@@ -535,5 +541,119 @@ impl SupervisorHandle {
     pub fn stats(&self) -> Result<FfiSupervisorStats, FfiSupervisorError> {
         let failures = self.listener_failures.load(Ordering::Relaxed);
         self.read(|sup| stats_to_ffi(sup.stats(), failures))
+    }
+
+    /// Configure cross-host Hub failover timings (grace, failback cool-down, retry/probe backoffs).
+    pub fn configure_hub_failover(
+        &self,
+        config: FfiHubFailoverConfig,
+    ) -> Result<(), FfiSupervisorError> {
+        self.mutate(|sup| Ok(sup.configure_hub_failover(config.into())?))
+    }
+
+    /// Set preferred Home Hub using eligible enabled, non-revoked hosts from the catalog.
+    pub fn set_preferred_hub(
+        &self,
+        preferred_hub_id: Option<String>,
+        now_ms: u64,
+    ) -> Result<FfiHubFailoverState, FfiSupervisorError> {
+        self.mutate(|sup| Ok(sup.set_preferred_hub(preferred_hub_id, now_ms)?.into()))
+    }
+
+    /// Explicitly configure preferred Home Hub and candidate fleet (`desktop_class`, `standby`).
+    pub fn set_hub_failover_candidates(
+        &self,
+        preferred_hub_id: Option<String>,
+        candidates: Vec<FfiHubCandidate>,
+        now_ms: u64,
+    ) -> Result<FfiHubFailoverState, FfiSupervisorError> {
+        self.mutate(|sup| {
+            let core_candidates = candidates.into_iter().map(Into::into).collect();
+            Ok(sup
+                .set_hub_failover_candidates(preferred_hub_id, core_candidates, now_ms)?
+                .into())
+        })
+    }
+
+    /// Explicitly promote an enabled, non-revoked paired host to preferred Home Hub.
+    pub fn promote_standby_hub(
+        &self,
+        environment_id: String,
+        now_ms: u64,
+    ) -> Result<FfiHubFailoverState, FfiSupervisorError> {
+        self.mutate(|sup| Ok(sup.promote_standby_hub(&environment_id, now_ms)?.into()))
+    }
+
+    /// Report connection health for one host directly into the Hub failover state machine.
+    pub fn report_hub_health(
+        &self,
+        environment_id: String,
+        health: FfiHubHealth,
+        now_ms: u64,
+    ) -> Result<FfiHubFailoverState, FfiSupervisorError> {
+        self.mutate(|sup| {
+            Ok(sup
+                .report_hub_health(&environment_id, health.into(), now_ms)
+                .into())
+        })
+    }
+
+    /// Reset Hub failover failure backoffs and probe misses (e.g. when network comes back).
+    pub fn reset_hub_failover_failures(
+        &self,
+        now_ms: u64,
+    ) -> Result<FfiHubFailoverState, FfiSupervisorError> {
+        self.mutate(|sup| Ok(sup.reset_hub_failover_failures(now_ms).into()))
+    }
+
+    /// Set whether Socket #2 (peer slot) is free to run a preferred-Hub failback probe.
+    pub fn set_hub_failback_probe_allowed(
+        &self,
+        allowed: bool,
+        now_ms: u64,
+    ) -> Result<FfiHubFailoverState, FfiSupervisorError> {
+        self.mutate(|sup| Ok(sup.set_hub_failback_probe_allowed(allowed, now_ms).into()))
+    }
+
+    /// Read current cross-host Hub failover snapshot.
+    pub fn hub_failover_state(&self) -> Result<FfiHubFailoverState, FfiSupervisorError> {
+        self.read(|sup| sup.hub_failover_state().into())
+    }
+
+    /// Earliest timestamp strictly after `now_ms` when Hub failover needs a `tick`, or `None`.
+    pub fn hub_failover_next_deadline_ms(
+        &self,
+        now_ms: u64,
+    ) -> Result<Option<u64>, FfiSupervisorError> {
+        self.read(|sup| sup.hub_failover_next_deadline_ms(now_ms))
+    }
+
+    /// Hosts whose connection health Hub failover watches: active hub and (if failed over) preferred hub.
+    pub fn hub_failover_watched_ids(&self) -> Result<Vec<String>, FfiSupervisorError> {
+        self.read(ConnectionSupervisor::hub_failover_watched_ids)
+    }
+
+    /// Fold active thread/screen/bot/library interests into the exact desired active-socket target
+    /// set (`MAX_ACTIVE_MOBILE_SOCKETS = 2`: Home/Standby Hub + `<= 1` ephemeral direct peer or
+    /// failback probe) with deterministic idle/switch-grace/background deadlines.
+    pub fn fold_machine_interest(
+        &self,
+        input: FfiMachineInterestInput,
+        now_ms: u64,
+    ) -> Result<FfiFoldedMachineInterestPlan, FfiSupervisorError> {
+        self.mutate(|sup| Ok(sup.fold_machine_interest(input.into(), now_ms)?.into()))
+    }
+
+    /// Stateless per-machine interest level folding (`Focus > Visible > Summary`, hidden -> `Summary`).
+    pub fn fold_interest_levels(
+        &self,
+        levels: Vec<FfiMachineInterestLevel>,
+        hidden: bool,
+    ) -> Result<FfiMachineInterestLevel, FfiSupervisorError> {
+        guard_ffi_call(|| {
+            let core_levels: Vec<MachineInterestLevel> =
+                levels.into_iter().map(Into::into).collect();
+            Ok(fold_machine_interest_levels(&core_levels, hidden).into())
+        })
     }
 }

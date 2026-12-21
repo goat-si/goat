@@ -57,12 +57,14 @@ internal object DecisionHistoryParser {
             ?: root.optJSONObject("value")
             ?: root
         val itemsArr = payload.optJSONArray("items") ?: root.optJSONArray("items") ?: JSONArray()
-        val items = buildList(itemsArr.length()) {
-            for (i in 0 until itemsArr.length()) {
-                val obj = itemsArr.optJSONObject(i) ?: continue
-                parseRecord(obj, fallbackEnvironmentId)?.let(::add)
-            }
-        }
+        val items = InboxFleetFanInDedup.deduplicateDecisionRecords(
+            buildList(itemsArr.length()) {
+                for (i in 0 until itemsArr.length()) {
+                    val obj = itemsArr.optJSONObject(i) ?: continue
+                    parseRecord(obj, fallbackEnvironmentId)?.let(::add)
+                }
+            },
+        )
         val unavailableArr = payload.optJSONArray("unavailableHosts") ?: root.optJSONArray("unavailableHosts")
         val unavailableHosts = buildList {
             if (unavailableArr != null) {
@@ -249,13 +251,15 @@ internal class LiveReviewDecisionsRepository(
         val ws = client.workspace.value
         val hostLabel = ws.hosts.firstOrNull { it.id == query.environmentId }?.name
         val activeOpen = LinkedHashMap<String, DecisionRecord>()
-        val queueItems = (client as? InboxQueueClient)?.inboxQueue?.value?.items.orEmpty()
+        val queueItems = InboxFleetFanInDedup.deduplicateQueueItems(
+            (client as? InboxQueueClient)?.inboxQueue?.value?.items.orEmpty(),
+        )
         for (q in queueItems) {
             if (q.environmentId != null && q.environmentId != query.environmentId) continue
             activeOpen[q.id] = DecisionRecord(
                 id = q.id,
                 environmentId = q.environmentId ?: query.environmentId,
-                host = q.machineLabel.ifBlank { hostLabel },
+                host = q.fromHost ?: InboxFleetFanInDedup.forwardedRemoteHost(q) ?: q.machineLabel.ifBlank { hostLabel },
                 title = q.title,
                 context = q.detail,
                 options = q.decisionOptions.map { DecisionOption(it.id, it.label, it.consequence) },
@@ -273,16 +277,18 @@ internal class LiveReviewDecisionsRepository(
                 },
             )
         }
-        for (wsItem in ws.inboxItems) {
+        for (wsItem in InboxFleetFanInDedup.deduplicateWorkspaceItems(ws.inboxItems)) {
             if (wsItem.kind != InboxItemKind.DECISION && wsItem.kind != InboxItemKind.APPROVAL && wsItem.kind != InboxItemKind.QUESTION) continue
-            val itemEnv = HostScopedThreadId.parse(wsItem.threadId).environmentId.ifBlank { query.environmentId }
+            val parsed = HostScopedThreadId.parse(wsItem.threadId)
+            val remote = InboxFleetFanInDedup.decodeRemoteMachineThreadId(parsed.threadId)
+            val itemEnv = parsed.environmentId.ifBlank { query.environmentId }
             if (itemEnv != query.environmentId) continue
             activeOpen.putIfAbsent(
                 wsItem.id,
                 DecisionRecord(
                     id = wsItem.id,
                     environmentId = itemEnv,
-                    host = wsItem.environmentName.ifBlank { hostLabel },
+                    host = remote?.nodeId ?: wsItem.environmentName.ifBlank { hostLabel },
                     title = wsItem.title,
                     context = wsItem.summary.takeIf { it.isNotBlank() },
                     options = emptyList(),

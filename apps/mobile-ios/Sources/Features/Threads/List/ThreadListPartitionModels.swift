@@ -57,6 +57,7 @@ public struct ThreadListLaunchGroupModel: Sendable, Equatable, Identifiable {
     public let summary: LaunchGroupSummary
     public let expanded: Bool
     public let loadedCount: Int
+    public let unsentCount: Int
     public let onRoute: Bool
 
     public var id: String { parentID }
@@ -67,6 +68,7 @@ public struct ThreadListLaunchGroupModel: Sendable, Equatable, Identifiable {
         summary: LaunchGroupSummary,
         expanded: Bool,
         loadedCount: Int,
+        unsentCount: Int = 0,
         onRoute: Bool = false
     ) {
         self.parentID = parentID
@@ -74,6 +76,7 @@ public struct ThreadListLaunchGroupModel: Sendable, Equatable, Identifiable {
         self.summary = summary
         self.expanded = expanded
         self.loadedCount = loadedCount
+        self.unsentCount = max(0, unsentCount)
         self.onRoute = onRoute
     }
 }
@@ -141,6 +144,12 @@ public struct ThreadListPartitionInput: Sendable {
     public var launchGroupLimits: [String: Int] = [:]
     /// Ancestor groups above the currently selected folded child that the user explicitly collapsed.
     public var routeCollapsedLaunchGroups: Set<String> = []
+    /// Host `launch_pages/2` (`crossMachineLaunchChildren`) / `launch_pages/1` per-launcher metadata.
+    public var launchPages: [String: ThreadLaunchPageTarget] = [:]
+    /// Materialized per-launcher non-archived child counts (`shell_launcher_counts` / live cache rollup).
+    public var launcherRollups: [String: ThreadLauncherCountRollup] = [:]
+    /// Cross-machine canonical `repositoryIdentity` catalog for unified project grouping (PR #6936).
+    public var projectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
     public var now: Date = Date()
 
     public init(threads: [ThreadSummary]) {
@@ -169,6 +178,10 @@ public struct ThreadListLayout: Sendable, Equatable {
     public let foldedUnseenByParentID: [String: [String]]
     /// Active bot coding threads shown in RN's collapsible `> Bots · N running` row above Priority.
     public let runningBotThreads: [ThreadSummary]
+    /// Count of all unfolded children per launcher (pinned + detached + escaped; used for SQLite/host rollups).
+    public let unfoldedCountsByParentID: [String: Int]
+    /// Count of escaped foldable children per launcher (excluding pinned/detached; used for computed rollups).
+    public let unfoldedEscapedCountsByParentID: [String: Int]
 
     public init(
         items: [ThreadListItem],
@@ -183,7 +196,9 @@ public struct ThreadListLayout: Sendable, Equatable {
         launchRouteAncestorIDs: [String],
         launchRevealParentIDs: [String],
         foldedUnseenByParentID: [String: [String]],
-        runningBotThreads: [ThreadSummary] = []
+        runningBotThreads: [ThreadSummary] = [],
+        unfoldedCountsByParentID: [String: Int] = [:],
+        unfoldedEscapedCountsByParentID: [String: Int] = [:]
     ) {
         self.items = items
         self.priorityThreadIDs = priorityThreadIDs
@@ -198,6 +213,8 @@ public struct ThreadListLayout: Sendable, Equatable {
         self.launchRevealParentIDs = launchRevealParentIDs
         self.foldedUnseenByParentID = foldedUnseenByParentID
         self.runningBotThreads = runningBotThreads
+        self.unfoldedCountsByParentID = unfoldedCountsByParentID
+        self.unfoldedEscapedCountsByParentID = unfoldedEscapedCountsByParentID
     }
 
     public var rows: [ThreadListRowModel] {

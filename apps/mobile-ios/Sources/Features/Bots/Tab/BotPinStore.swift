@@ -96,3 +96,62 @@ public final class UserDefaultsBotPinStore: BotPinStore, @unchecked Sendable {
         defaults.set(entries.map(\.computer), forKey: Self.orderKey)
     }
 }
+
+/// Per-computer hidden member bots for the collapsible `"Hidden bots (N)"` roster section
+/// (RN `MobileBotRosterView.tsx:270-296`).
+public protocol BotHiddenStore: AnyObject {
+    func hiddenIDs(for computer: String) -> [String]
+    func setHiddenIDs(_ ids: [String], for computer: String)
+}
+
+public final class UserDefaultsBotHiddenStore: BotHiddenStore, @unchecked Sendable {
+    public static let storageKey = "goat.bots-hidden.v1"
+
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private var cachedByComputer: [String: [String]]?
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public func hiddenIDs(for computer: String) -> [String] {
+        lock.withLock {
+            ensureLoadedLocked()
+            return cachedByComputer?[computer] ?? []
+        }
+    }
+
+    public func setHiddenIDs(_ ids: [String], for computer: String) {
+        let encoded: Data? = lock.withLock {
+            ensureLoadedLocked()
+            var map = cachedByComputer ?? [:]
+            if ids.isEmpty {
+                map.removeValue(forKey: computer)
+            } else {
+                map[computer] = ids
+            }
+            cachedByComputer = map
+            return try? JSONSerialization.data(withJSONObject: map, options: [.sortedKeys])
+        }
+        if let encoded {
+            defaults.set(encoded, forKey: Self.storageKey)
+        }
+    }
+
+    private func ensureLoadedLocked() {
+        guard cachedByComputer == nil else { return }
+        guard let data = defaults.data(forKey: Self.storageKey),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            cachedByComputer = [:]
+            return
+        }
+        var map: [String: [String]] = [:]
+        for (key, value) in object {
+            if let list = value as? [Any] {
+                map[key] = list.compactMap { $0 as? String }
+            }
+        }
+        cachedByComputer = map
+    }
+}

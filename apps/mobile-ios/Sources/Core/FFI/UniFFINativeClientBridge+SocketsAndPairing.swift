@@ -66,80 +66,88 @@ extension UniFFINativeClientBridge {
         }
 
         func onOpen(socketId: String, generation: UInt64, path: PenPathKind) throws {
-            guard let bridge else { return }
-            PendingSocketGenerationAssociation.tracker(for: bridge).remove(socketID: socketId)
-            let now = UniFFINativeClientBridge.nowMs()
-            // Offer `client_ws.zstd/1` (+ pinned dictionary, RN parity) BEFORE `attachSocket` wakes
-            // `drainQueue` -> `subscribe_cards`, so `transport_negotiate` is deterministically frame #0
-            // in `slot.outbound` (Rust transitions `slot.phase` to `Active` prior to invoking `onOpen`).
-            let zstdOffered = UniFFINativeClientBridge.negotiateClientWsZstdOnOpen(
-                socketID: socketId,
-                epoch: generation,
-                wsPath: wsPath
-            ) { sockID, reqID, includeSchemaBinary in
-                try bridge.handle.penTransport().offerClientWsZstd(
-                    socketId: sockID,
-                    reqId: reqID,
-                    includeSchemaBinary: includeSchemaBinary
-                )
-            }
-            do {
-                // Serialize `attachSocket` + `recordAttachmentEpoch` under `ffiLifecycleLock` so
-                // `drainQueue` / `subscribeTopic` can never observe the open event with stale epoch 1 (`P0-5`).
-                let outcome = try bridge.ffiLifecycleLock.withLock { () -> FfiRpcAttachOutcome in
-                    let attached = try bridge.handle.attachSocket(
-                        environmentId: environmentID,
-                        socketId: socketId,
-                        nowMs: now
+            autoreleasepool {
+                guard let bridge else { return }
+                PendingSocketGenerationAssociation.tracker(for: bridge).remove(socketID: socketId)
+                let now = UniFFINativeClientBridge.nowMs()
+                // Offer `client_ws.zstd/1` (+ pinned dictionary, RN parity) BEFORE `attachSocket` wakes
+                // `drainQueue` -> `subscribe_cards`, so `transport_negotiate` is deterministically frame #0
+                // in `slot.outbound` (Rust transitions `slot.phase` to `Active` prior to invoking `onOpen`).
+                let zstdOffered = UniFFINativeClientBridge.negotiateClientWsZstdOnOpen(
+                    socketID: socketId,
+                    epoch: generation,
+                    wsPath: wsPath
+                ) { sockID, reqID, includeSchemaBinary in
+                    try bridge.handle.penTransport().offerClientWsZstd(
+                        socketId: sockID,
+                        reqId: reqID,
+                        includeSchemaBinary: includeSchemaBinary
                     )
-                    lock.withLock { attachmentEpoch = attached.attachmentEpoch }
-                    bridge.recordAttachmentEpoch(
-                        environmentID: environmentID,
-                        socketID: socketId,
-                        epoch: attached.attachmentEpoch
-                    )
-                    return attached
                 }
-                GoatCoreLog.info("Pen socket opened env=\(environmentID) socketId=\(socketId) epoch=\(outcome.attachmentEpoch) path=\(path) zstdOffered=\(zstdOffered)")
-            } catch {
-                GoatCoreLog.error("Pen socket onOpen attach failed env=\(environmentID) socketId=\(socketId): \(error)")
+                do {
+                    // Serialize `attachSocket` + `recordAttachmentEpoch` under `ffiLifecycleLock` so
+                    // `drainQueue` / `subscribeTopic` can never observe the open event with stale epoch 1 (`P0-5`).
+                    let outcome = try bridge.ffiLifecycleLock.withLock { () -> FfiRpcAttachOutcome in
+                        let attached = try bridge.handle.attachSocket(
+                            environmentId: environmentID,
+                            socketId: socketId,
+                            nowMs: now
+                        )
+                        lock.withLock { attachmentEpoch = attached.attachmentEpoch }
+                        bridge.recordAttachmentEpoch(
+                            environmentID: environmentID,
+                            socketID: socketId,
+                            epoch: attached.attachmentEpoch
+                        )
+                        return attached
+                    }
+                    GoatCoreLog.info("Pen socket opened env=\(environmentID) socketId=\(socketId) epoch=\(outcome.attachmentEpoch) path=\(path) zstdOffered=\(zstdOffered)")
+                } catch {
+                    GoatCoreLog.error("Pen socket onOpen attach failed env=\(environmentID) socketId=\(socketId): \(error)")
+                }
             }
         }
 
         func onTextFrame(socketId: String, generation: UInt64, text: String) throws {
-            handleFrame(socketId: socketId, text: text)
+            autoreleasepool {
+                handleFrame(socketId: socketId, text: text)
+            }
         }
 
         func onBinaryFrame(socketId: String, generation: UInt64, data: Data) throws {
-            guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
-            handleFrame(socketId: socketId, text: text)
+            autoreleasepool {
+                guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
+                handleFrame(socketId: socketId, text: text)
+            }
         }
 
         func onClose(event: PenCloseEvent) throws {
-            guard let bridge else { return }
-            PendingSocketGenerationAssociation.tracker(for: bridge).remove(socketID: event.socketId)
-            let epoch = lock.withLock { attachmentEpoch }
-            GoatCoreLog.warning(
-                "Pen socket closed env=\(environmentID) socketId=\(event.socketId) code=\(event.code) " +
-                    "clean=\(event.clean) refusalReason=\(event.refusalReason ?? "none") reason=\(event.reason)"
-            )
-            bridge.notifySocketCloseDetail(
-                environmentID: environmentID,
-                socketID: event.socketId,
-                code: event.code,
-                reason: event.reason,
-                refusalReason: event.refusalReason
-            )
-            bridge.clearAttachmentEpoch(environmentID: environmentID, socketID: event.socketId)
-            bridge.ffiLifecycleLock.withLock {
-                _ = try? bridge.handle.onSocketClosed(
-                    environmentId: environmentID,
-                    socketId: event.socketId,
-                    attachmentEpoch: epoch,
-                    closeCode: event.code,
-                    reason: event.reason,
-                    nowMs: UniFFINativeClientBridge.nowMs()
+            autoreleasepool {
+                guard let bridge else { return }
+                PendingSocketGenerationAssociation.tracker(for: bridge).remove(socketID: event.socketId)
+                let epoch = lock.withLock { attachmentEpoch }
+                GoatCoreLog.warning(
+                    "Pen socket closed env=\(environmentID) socketId=\(event.socketId) code=\(event.code) " +
+                        "clean=\(event.clean) refusalReason=\(event.refusalReason ?? "none") reason=\(event.reason)"
                 )
+                bridge.notifySocketCloseDetail(
+                    environmentID: environmentID,
+                    socketID: event.socketId,
+                    code: event.code,
+                    reason: event.reason,
+                    refusalReason: event.refusalReason
+                )
+                bridge.clearAttachmentEpoch(environmentID: environmentID, socketID: event.socketId)
+                bridge.ffiLifecycleLock.withLock {
+                    _ = try? bridge.handle.onSocketClosed(
+                        environmentId: environmentID,
+                        socketId: event.socketId,
+                        attachmentEpoch: epoch,
+                        closeCode: event.code,
+                        reason: event.reason,
+                        nowMs: UniFFINativeClientBridge.nowMs()
+                    )
+                }
             }
         }
 

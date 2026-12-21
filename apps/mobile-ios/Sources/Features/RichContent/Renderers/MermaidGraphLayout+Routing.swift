@@ -279,7 +279,7 @@ extension MermaidGraphLayoutEngine {
         return positionedByID
     }
 
-    private static func resolveNonOverlappingCenters(
+    static func resolveNonOverlappingCenters(
         desiredCenters: [CGFloat],
         sizes: [CGFloat],
         gap: CGFloat
@@ -351,7 +351,7 @@ extension MermaidGraphLayoutEngine {
         }
     }
 
-    private static func routeEdge(
+    static func routeEdge(
         edge: MermaidEdge,
         from: CGRect,
         to: CGRect,

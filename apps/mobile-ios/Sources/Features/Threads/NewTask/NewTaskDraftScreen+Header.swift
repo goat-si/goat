@@ -185,9 +185,12 @@ public enum NewTaskDraftPresentation: Sendable {
         }
     }
 
-    /// RN `ThreadComposer.tsx:1087`.
-    public static func sendButtonAccessibilityLabel(sendBlockReason: String?) -> String {
-        sendBlockReason ?? "Send"
+    /// RN `ThreadComposer.tsx:1087` + PR #6872 `#6591`: `"Queue"` when local delivery is deferred, `"Send"` otherwise.
+    public static func sendButtonAccessibilityLabel(
+        sendBlockReason: String?,
+        isDeliveryDeferred: Bool = false
+    ) -> String {
+        sendBlockReason ?? (isDeliveryDeferred ? "Queue" : "Send")
     }
 
     /// Draft `+` menu items: Photo Library, Take Photo, Choose Files (no Media Studio or Persistence).

@@ -54,6 +54,7 @@ import si.goat.mobile.features.prs.data.PullRequestReviewMode
 import si.goat.mobile.features.prs.data.PullRequestRoutes
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.data.PullRequestUpdateMethod
+import si.goat.mobile.features.prs.list.PullRequestEnvironmentFallbackResolver
 import si.goat.mobile.features.prs.ui.PullRequestCardHeader
 import si.goat.mobile.features.prs.ui.PullRequestCircleButton
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
@@ -120,23 +121,42 @@ fun PullRequestDetailRouteScreen(
         onDispose { viewModel.stopLiveChecksPolling() }
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
+    val activeTarget = state.target
+    val ownRoute = remember(target) { PullRequestRoutes.pullRequest(target) }
+    LaunchedEffect(target, activeTarget, state.detail, state.environment, catalog, navigator.stack) {
+        if (navigator.stack.lastOrNull()?.route != ownRoute) return@LaunchedEffect
+        val fallbackTarget = when {
+            activeTarget != target && (state.detail != null || state.environment?.connected != false) -> activeTarget
+            catalog.attached -> PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(
+                target = target,
+                catalog = catalog,
+                prEnvironments = listOfNotNull(state.environment),
+            )
+            else -> null
+        }
+        if (fallbackTarget != null && fallbackTarget != target) {
+            val replacement = PullRequestRoutes.pullRequest(fallbackTarget)
+            if (navigator.canDraw(replacement)) navigator.replace(replacement)
+        }
+    }
     val draftState = reviewDrafts?.state?.collectAsStateWithLifecycle()?.value
-    val pendingReviewCount = draftState?.drafts?.get(PullRequestReviewDraftStore.key(target))?.comments?.size ?: 0
+    val pendingReviewCount = draftState?.drafts?.get(PullRequestReviewDraftStore.key(activeTarget))?.comments?.size ?: 0
 
-    val reviewRoute = remember(target) { PullRequestRoutes.review(target, PullRequestReviewMode.REVIEW) }
-    val commentRoute = remember(target) { PullRequestRoutes.review(target, PullRequestReviewMode.COMMENT) }
-    val editTitleRoute = remember(target) { PullRequestRoutes.edit(target, PullRequestEditField.TITLE) }
-    val editBodyRoute = remember(target) { PullRequestRoutes.edit(target, PullRequestEditField.BODY) }
-    val reviewersRoute = remember(target) { PullRequestRoutes.reviewers(target) }
-    val labelsRoute = remember(target) { PullRequestRoutes.labels(target) }
+    val reviewRoute = remember(activeTarget) { PullRequestRoutes.review(activeTarget, PullRequestReviewMode.REVIEW) }
+    val commentRoute = remember(activeTarget) { PullRequestRoutes.review(activeTarget, PullRequestReviewMode.COMMENT) }
+    val editTitleRoute = remember(activeTarget) { PullRequestRoutes.edit(activeTarget, PullRequestEditField.TITLE) }
+    val editBodyRoute = remember(activeTarget) { PullRequestRoutes.edit(activeTarget, PullRequestEditField.BODY) }
+    val reviewersRoute = remember(activeTarget) { PullRequestRoutes.reviewers(activeTarget) }
+    val labelsRoute = remember(activeTarget) { PullRequestRoutes.labels(activeTarget) }
     val canDrawReview = navigator.canDraw(reviewRoute)
     val canDrawEdit = navigator.canDraw(editTitleRoute)
     val canDrawReviewers = navigator.canDraw(reviewersRoute)
     val canDrawLabels = navigator.canDraw(labelsRoute)
     val canDrawThread = navigator.canOpen(GoatRouteName.Thread)
     // New-thread agent tasks open a draft; that destination belongs to lane A3 and may not be registered.
-    val newThreadRoute = remember(target) {
-        GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft(environmentId = target.environmentId, projectId = target.projectId)))
+    val newThreadRoute = remember(activeTarget) {
+        GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft(environmentId = activeTarget.environmentId, projectId = activeTarget.projectId)))
     }
     val canStartNewThread = navigator.canDraw(newThreadRoute)
     LaunchedEffect(viewModel, canStartNewThread) { viewModel.setCanStartNewThread(canStartNewThread) }
@@ -148,7 +168,7 @@ fun PullRequestDetailRouteScreen(
         }
     }
 
-    val filesSection = rememberPullRequestFilesSection(target, coreClient, state.refreshGeneration)
+    val filesSection = rememberPullRequestFilesSection(activeTarget, coreClient, state.refreshGeneration)
 
     PullRequestDetailScreen(
         state = state,
@@ -159,7 +179,7 @@ fun PullRequestDetailRouteScreen(
         canDrawReviewers = canDrawReviewers,
         canDrawLabels = canDrawLabels,
         canDrawThread = canDrawThread,
-        canDrawLayer = { number -> navigator.canDraw(PullRequestRoutes.pullRequest(target.copy(number = number))) },
+        canDrawLayer = { number -> navigator.canDraw(PullRequestRoutes.pullRequest(activeTarget.copy(number = number))) },
         onBack = { navigator.goBack() },
         onSelectTab = viewModel::selectTab,
         onRefresh = viewModel::refresh,
@@ -190,7 +210,7 @@ fun PullRequestDetailRouteScreen(
         },
         onCopyBranch = { branch -> copyToClipboard(context, branch) },
         onOpenLayer = { number ->
-            val route = PullRequestRoutes.pullRequest(target.copy(number = number))
+            val route = PullRequestRoutes.pullRequest(activeTarget.copy(number = number))
             if (navigator.canDraw(route)) navigator.push(route)
         },
         onOpenReviewers = { if (canDrawReviewers) navigator.navigate(reviewersRoute) },
@@ -211,7 +231,7 @@ fun PullRequestDetailRouteScreen(
         onDismissAlert = viewModel::dismissAlert,
         activityTabContent = { detail, mod, header ->
             PullRequestActivityTab(
-                target = target,
+                target = activeTarget,
                 detail = detail,
                 environment = state.environment,
                 coreClient = coreClient,
@@ -222,7 +242,7 @@ fun PullRequestDetailRouteScreen(
         },
         guideTabContent = { detail, mod, header ->
             PullRequestGuideTab(
-                target = target,
+                target = activeTarget,
                 detail = detail,
                 environment = state.environment,
                 coreClient = coreClient,

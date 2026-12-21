@@ -134,6 +134,10 @@ public struct SettingsMicrophonePage: View {
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
+
+            if let liveVoiceByok = model.liveVoiceByok {
+                SettingsLiveVoiceByokSection(model: liveVoiceByok)
+            }
         }
         #if os(iOS)
         .environment(\.editMode, .constant(model.isEditing ? .active : .inactive))
