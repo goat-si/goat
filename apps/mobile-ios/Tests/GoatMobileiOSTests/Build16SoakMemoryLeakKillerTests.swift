@@ -307,8 +307,8 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
     func testP0_2B_TokioSocketCallbacksAndWorkspaceSnapshotWrapObjCWorkInAutoreleasepool() throws {
         let socketsSource = try readSource("Core/FFI/UniFFINativeClientBridge+SocketsAndPairing.swift")
         XCTAssertTrue(
-            socketsSource.contains("func onTextFrame") && socketsSource.contains("autoreleasepool"),
-            "ManagedPenSocketListener Tokio callbacks must wrap ObjC-bridged work in autoreleasepool"
+            socketsSource.contains("func onPassthroughFrame") && socketsSource.contains("autoreleasepool"),
+            "ManagedSocketBridgeListener Tokio callbacks must wrap ObjC-bridged work in autoreleasepool"
         )
         let snapshotSource = try readSource("Core/Transport/LiveGoatCoreClient+WorkspaceSnapshot.swift")
         XCTAssertTrue(
