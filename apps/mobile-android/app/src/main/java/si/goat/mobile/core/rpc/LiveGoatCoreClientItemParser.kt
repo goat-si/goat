@@ -15,6 +15,7 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.detail.FileChangeTurnItemParser
+import si.goat.mobile.features.threads.detail.StandingInstructionsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.core.media.TurnArtifactTarget
@@ -53,7 +54,7 @@ internal object LiveGoatCoreClientItemParser {
                 val msgId = item.optNonNullString("messageId").trim().ifEmpty { id }
                 val text = item.optNonNullString("text")
                 val files = item.messageAttachments()
-                val isStandingInstructionsLaunch = text.trimStart().startsWith("<standing_instructions version=\"") &&
+                val isStandingInstructionsLaunch = StandingInstructionsParser.split(text).block != null &&
                     item.optNonNullString("senderThreadId").trim().isEmpty() &&
                     ThreadRemoteReportsParser.parse(text) == null
                 val isHuman = isHumanUserMessageItem(item, msgId, id, inputHumanByInputId) || isStandingInstructionsLaunch
@@ -456,7 +457,8 @@ internal object LiveGoatCoreClientItemParser {
         val summary = if (isUsageLimit) "Usage limit reached." else message.lineSequence().firstOrNull().orEmpty().ifEmpty { "Error" }
         val detailMessage = when {
             isUsageLimit -> message.takeIf { it.isNotEmpty() && it != summary }
-            message.isNotEmpty() && message != summary -> message
+            message.isNotEmpty() && message != summary ->
+                message.lineSequence().drop(1).joinToString("\n").trim().ifEmpty { null }
             else -> null
         }
         TurnItemRichMetadataStore.recordErrorMeta(

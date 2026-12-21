@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.Beta18TurnItemHelpers
@@ -117,6 +120,8 @@ internal object TurnItemLazyDetailExtractor {
 internal object TurnItemLazyDetailStore {
     private const val MAX_ENTRIES = 128
     private val lock = Any()
+    private val _revisionFlow = MutableStateFlow(0L)
+    val revisionFlow: StateFlow<Long> = _revisionFlow.asStateFlow()
     private val byItemId = LinkedHashMap<String, TurnItemLazyDetailState>(32, 0.75f, true)
 
     fun get(itemId: String): TurnItemLazyDetailState? = synchronized(lock) { byItemId[itemId] }
@@ -127,17 +132,26 @@ internal object TurnItemLazyDetailStore {
             val eldest = byItemId.keys.firstOrNull() ?: break
             byItemId.remove(eldest)
         }
+        _revisionFlow.value = _revisionFlow.value + 1L
     }
 
-    fun remove(itemId: String) = synchronized(lock) { byItemId.remove(itemId) }
+    fun remove(itemId: String) = synchronized(lock) {
+        byItemId.remove(itemId)
+        _revisionFlow.value = _revisionFlow.value + 1L
+    }
 
-    fun clearForTests() = synchronized(lock) { byItemId.clear() }
+    fun clearForTests() = synchronized(lock) {
+        byItemId.clear()
+        _revisionFlow.value = _revisionFlow.value + 1L
+    }
 }
 
 /** Tracks in-flight and errored `deferredWork` `read_page` fetches by `runId`. */
 internal object DeferredFoldStatusStore {
     private const val MAX_ENTRIES = 64
     private val lock = Any()
+    private val _revisionFlow = MutableStateFlow(0L)
+    val revisionFlow: StateFlow<Long> = _revisionFlow.asStateFlow()
     private val loadingRunIds = LinkedHashSet<String>()
     private val errorsByRunId = LinkedHashMap<String, String>()
 
@@ -148,6 +162,7 @@ internal object DeferredFoldStatusStore {
         } else {
             loadingRunIds.remove(runId)
         }
+        _revisionFlow.value = _revisionFlow.value + 1L
     }
 
     fun setError(runId: String, message: String?) = synchronized(lock) {
@@ -161,6 +176,7 @@ internal object DeferredFoldStatusStore {
                 errorsByRunId.remove(eldest)
             }
         }
+        _revisionFlow.value = _revisionFlow.value + 1L
     }
 
     fun isLoading(runId: String): Boolean = synchronized(lock) { runId in loadingRunIds }
@@ -169,18 +185,24 @@ internal object DeferredFoldStatusStore {
     fun clearForTests() = synchronized(lock) {
         loadingRunIds.clear()
         errorsByRunId.clear()
+        _revisionFlow.value = _revisionFlow.value + 1L
     }
 }
 
 /** Pure helpers for `deferredWork` `read_page` range resolution, remote routing, and snapshot merge. */
 internal object DeferredWorkPageHelper {
     fun resolveRangeForRun(snapshot: ThreadDetailSnapshot?, runId: String): DeferredTurnRange? {
+        val baseRunId = runId.substringBefore(":steer:")
         TurnItemRichMetadataStore.foldedTurnRange(runId)?.let { return it }
+        if (baseRunId != runId) {
+            TurnItemRichMetadataStore.foldedTurnRange(baseRunId)?.let { return it }
+        }
         val items = snapshot?.items ?: return null
         val chronological = items.asReversed()
-        val runSeqs = chronological.filter { it.runId == runId }.mapNotNull { it.seq?.takeIf { s -> s > 0L } }
-        val runIdxFirst = chronological.indexOfFirst { it.runId == runId }
-        val runIdxLast = chronological.indexOfLast { it.runId == runId }
+        val runSeqs = chronological.filter { it.runId == runId || it.runId == baseRunId }
+            .mapNotNull { it.seq?.takeIf { s -> s > 0L } }
+        val runIdxFirst = chronological.indexOfFirst { it.runId == runId || it.runId == baseRunId }
+        val runIdxLast = chronological.indexOfLast { it.runId == runId || it.runId == baseRunId }
         val prevSeq = if (runIdxFirst > 0) {
             chronological.subList(0, runIdxFirst).lastOrNull { (it.seq ?: 0L) > 0L }?.seq
         } else null
@@ -222,16 +244,25 @@ internal object DeferredWorkPageHelper {
     ): ThreadDetailSnapshot {
         if (deferredByRunId.isEmpty()) return snapshot
         val fetchedAll = deferredByRunId.values.flatten()
-        if (fetchedAll.isEmpty()) return snapshot
-        val mergedItems = si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(
-            existingNewestFirst = snapshot.items,
-            incomingChronological = fetchedAll,
-            evictStreamingPlaceholders = false,
-        )
+        val mergedItems = if (fetchedAll.isNotEmpty()) {
+            si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(
+                existingNewestFirst = snapshot.items,
+                incomingChronological = fetchedAll,
+                evictStreamingPlaceholders = false,
+            )
+        } else {
+            snapshot.items
+        }
         val existingFeed = snapshot.feed ?: return snapshot.copy(items = mergedItems)
         val loadedRuns = deferredByRunId.keys
+        val loadedBaseRuns = loadedRuns.mapTo(HashSet()) { it.substringBefore(":steer:") }
         val resolvedFetchedEntriesByRun = LinkedHashMap<String, List<ThreadFeedSourceEntry>>()
         for ((rid, runItems) in deferredByRunId) {
+            if (runItems.isEmpty()) {
+                resolvedFetchedEntriesByRun[rid] = emptyList()
+                continue
+            }
+            val baseRid = rid.substringBefore(":steer:")
             val resolved = ThreadFeedSourceResolver.resolve(
                 feed = null,
                 items = runItems.asReversed(),
@@ -240,9 +271,9 @@ internal object DeferredWorkPageHelper {
             )
             resolvedFetchedEntriesByRun[rid] = resolved.entries.filter { entry ->
                 when (entry) {
-                    is ThreadFeedSourceEntry.Activity -> entry.activity.runId == rid || entry.activity.runId == null
+                    is ThreadFeedSourceEntry.Activity -> entry.activity.runId == rid || entry.activity.runId == baseRid || entry.activity.runId == null
                     is ThreadFeedSourceEntry.Message -> entry.message.item.kind != ThreadMessageKind.USER &&
-                        (entry.message.runId == rid || entry.message.runId == null)
+                        (entry.message.runId == rid || entry.message.runId == baseRid || entry.message.runId == null)
                 }
             }
         }
@@ -257,9 +288,15 @@ internal object DeferredWorkPageHelper {
         for (entry in existingFeed.entries) {
             if (entry is ThreadFeedSourceEntry.Activity && entry.activity.deferredWork) {
                 val rid = entry.activity.runId
-                if (rid != null && rid in loadedRuns) {
-                    if (insertedRuns.add(rid)) {
-                        for (fetchedEntry in resolvedFetchedEntriesByRun[rid].orEmpty()) {
+                val matchedKey = when {
+                    rid == null -> null
+                    rid in loadedRuns -> rid
+                    rid.substringBefore(":steer:") in loadedBaseRuns -> loadedRuns.firstOrNull { it.substringBefore(":steer:") == rid.substringBefore(":steer:") }
+                    else -> null
+                }
+                if (matchedKey != null) {
+                    if (insertedRuns.add(matchedKey)) {
+                        for (fetchedEntry in resolvedFetchedEntriesByRun[matchedKey].orEmpty()) {
                             val fid = when (fetchedEntry) {
                                 is ThreadFeedSourceEntry.Activity -> fetchedEntry.activity.id
                                 is ThreadFeedSourceEntry.Message -> fetchedEntry.message.item.id

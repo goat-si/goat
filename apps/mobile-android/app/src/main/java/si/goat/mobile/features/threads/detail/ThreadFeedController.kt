@@ -365,9 +365,15 @@ class ThreadFeedController(
                     bump()
                 } else {
                     DeferredFoldStatusStore.setError(runId, null)
+                    val ordered = collected
+                        .distinctBy { it.id }
+                        .sortedWith(
+                            compareBy<ThreadFeedItem> { it.seq ?: Long.MAX_VALUE }
+                                .thenBy { it.createdAtEpochMs ?: Long.MAX_VALUE },
+                        )
                     bump { state ->
                         val next = LinkedHashMap(state.deferredTurnItemsByRunId)
-                        next[runId] = collected
+                        next[runId] = ordered
                         state.copy(deferredTurnItemsByRunId = next)
                     }
                 }

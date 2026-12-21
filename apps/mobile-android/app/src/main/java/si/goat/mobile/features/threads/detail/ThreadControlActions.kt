@@ -164,8 +164,7 @@ class ThreadControlCoordinator(
                 when (val res = fetchTurnItemResult(itemId, runId)) {
                     is CoreValueResult.Success -> onLoaded(res.value)
                     is CoreValueResult.Failure -> {
-                        onError?.invoke(res.message)
-                        onFeedback(res.message)
+                        if (onError != null) onError.invoke(res.message) else onFeedback(res.message)
                     }
                 }
             } finally {

@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -193,6 +194,10 @@ internal fun ThreadFeedList(
             }
         }
     }
+    val metaRev by TurnItemRichMetadataStore.revisionFlow.collectAsStateWithLifecycle()
+    val lazyRev by TurnItemLazyDetailStore.revisionFlow.collectAsStateWithLifecycle()
+    val deferredRev by DeferredFoldStatusStore.revisionFlow.collectAsStateWithLifecycle()
+    val storeRevision = metaRev + lazyRev + deferredRev
     LazyColumn(
         state = listState,
         reverseLayout = true,
@@ -211,6 +216,7 @@ internal fun ThreadFeedList(
                 firstServerQueuedId = firstServerQueuedId,
                 lastServerQueuedId = lastServerQueuedId,
                 foldRunIds = foldRunIds,
+                storeRevision = storeRevision,
                 onOpenTurnDiff = effectiveOnOpenTurnDiff,
                 onMoveQueuedDown = effectiveMoveQueuedDown,
                 actions = actions,
@@ -232,6 +238,7 @@ private fun ThreadFeedRowView(
     firstServerQueuedId: String?,
     lastServerQueuedId: String?,
     foldRunIds: Set<String>,
+    storeRevision: Long,
     onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)?,
     onMoveQueuedDown: ((String) -> Unit)?,
     actions: ThreadFeedActions,
@@ -349,9 +356,11 @@ private fun ThreadFeedRowView(
                             else -> (item.artifacts + artifacts).distinctBy { it.artifactId }
                         }
                     }
-                    val turnCheckpoint = row.message.checkpoint
-                        ?: row.message.runId?.takeIf { it !in foldRunIds }?.let(TurnItemRichMetadataStore::checkpointForRun)
-                    val threadTargets = remember(row.message.runId, item.runId) {
+                    val turnCheckpoint = remember(row.message.checkpoint, row.message.runId, foldRunIds, storeRevision) {
+                        row.message.checkpoint
+                            ?: row.message.runId?.takeIf { it !in foldRunIds }?.let(TurnItemRichMetadataStore::checkpointForRun)
+                    }
+                    val threadTargets = remember(row.message.runId, item.runId, storeRevision) {
                         TurnItemRichMetadataStore.threadCreatedForRun(row.message.runId ?: item.runId)
                     }
                     ThreadAssistantMessageRow(
@@ -409,13 +418,21 @@ private fun ThreadFeedRowView(
             )
         }
         is ThreadFeedRow.RunFold -> {
-            val resolvedCheckpoint = row.checkpoint ?: TurnItemRichMetadataStore.checkpointForRun(row.fold.runId)
+            val resolvedCheckpoint = remember(row.checkpoint, row.fold.runId, storeRevision) {
+                row.checkpoint ?: TurnItemRichMetadataStore.checkpointForRun(row.fold.runId)
+            }
+            val deferredLoading = remember(row.fold.runId, storeRevision) {
+                DeferredFoldStatusStore.isLoading(row.fold.runId)
+            }
+            val deferredError = remember(row.fold.runId, storeRevision) {
+                DeferredFoldStatusStore.errorFor(row.fold.runId)
+            }
             ThreadRunFoldRowWithDiff(
                 label = row.fold.label,
                 expanded = row.expanded,
                 checkpoint = resolvedCheckpoint,
-                deferredLoading = DeferredFoldStatusStore.isLoading(row.fold.runId),
-                deferredError = DeferredFoldStatusStore.errorFor(row.fold.runId),
+                deferredLoading = deferredLoading,
+                deferredError = deferredError,
                 onToggle = { actions.onToggleRunFold(row.fold.runId) },
                 onOpenTurnDiff = onOpenTurnDiff,
             )
@@ -442,13 +459,13 @@ private fun ThreadFeedRowView(
                 SessionClearedDividerRow(entryId = itemId)
                 return
             }
-            val threadCreated = remember(itemId) { TurnItemRichMetadataStore.threadCreatedForItem(itemId) }
+            val threadCreated = remember(itemId, storeRevision) { TurnItemRichMetadataStore.threadCreatedForItem(itemId) }
             val child = row.opensChildThreadId ?: threadCreated?.let { target ->
                 resolveTurnThreadOpenId(target, actions.currentEnvironmentId, actions.workspaceFlow?.value)
             }
             val open = actions.onOpenThread
-            val meta = TurnItemRichMetadataStore.itemDetail(itemId)
-            val lazyState = TurnItemLazyDetailStore.get(itemId)
+            val meta = remember(itemId, storeRevision) { TurnItemRichMetadataStore.itemDetail(itemId) }
+            val lazyState = remember(itemId, storeRevision) { TurnItemLazyDetailStore.get(itemId) }
             val effectiveCanExpand = row.canExpand || (meta?.needsLazyFetch == true) || (meta?.hasRichContent == true)
             val displayActivity = if (row.activity.kind != ThreadFeedItemKind.FILE_CHANGE &&
                 effectiveCanExpand && !row.activity.canExpand
@@ -456,6 +473,12 @@ private fun ThreadFeedRowView(
                 row.activity.copy(patchOmitted = true)
             } else {
                 row.activity
+            }
+            val onRetryLazy: () -> Unit = actions.onRetryTurnItemDetail?.let { retry ->
+                { retry(row.activity.id) }
+            } ?: {
+                actions.onToggleWorkRow(row.activity.id, row.standInGroupId)
+                actions.onToggleWorkRow(row.activity.id, row.standInGroupId)
             }
             Column(modifier = Modifier.fillMaxWidth()) {
                 ThreadWorkActivityRow(
@@ -486,14 +509,14 @@ private fun ThreadFeedRowView(
                         attachments = attachments,
                         links = links,
                         errorMessage = lazyError,
-                        onRetry = actions.onRetryTurnItemDetail?.let { retry -> { retry(row.activity.id) } },
+                        onRetry = onRetryLazy,
                         onOpenThread = actions.onOpenThread,
                     )
                 }
             }
         }
         is ThreadFeedRow.ErrorRow -> {
-            val meta = remember(row.key) { TurnItemRichMetadataStore.errorMeta(row.key) }
+            val meta = remember(row.key, storeRevision) { TurnItemRichMetadataStore.errorMeta(row.key) }
             val splitLines = remember(row.message) {
                 val lines = row.message.trim().lines()
                 lines.firstOrNull().orEmpty() to lines.drop(1).joinToString("\n").trim().ifEmpty { null }
