@@ -226,16 +226,32 @@ extension LiveGoatCoreClient {
 
         var agents: [AgentSnapshot] = []
         var metadataByAgentID: [String: String] = [:]
-        var hostEnvironments: [String: String] = [environmentID: hostName]
+        // `hostEnvironments` maps host label/key -> canonical target environmentID (ThreadAgentsViewModel.swift:83).
+        // Track label collisions so duplicate display names across distinct machines fail closed instead of overwriting.
+        var hostEnvironments: [String: String] = [environmentID: environmentID, hostName: environmentID]
+        var hostLabelTargets: [String: Set<String>] = [hostName: [environmentID]]
         for child in runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID) {
             let isRemote = child.childEnvironmentID != environmentID
-            let resolvedRemoteHost = isRemote ? (child.remoteHost ?? child.childEnvironmentID) : nil
-            if let remoteHost = resolvedRemoteHost {
-                hostEnvironments[remoteHost] = child.childEnvironmentID
+            let displayHost = child.remoteHost ?? child.childEnvironmentID
+            let resolvedRemoteHost: String?
+            if isRemote {
+                hostLabelTargets[displayHost, default: []].insert(child.childEnvironmentID)
+                hostEnvironments[child.childEnvironmentID] = child.childEnvironmentID
+                // Use unambiguous display label, or fall back to canonical childEnvironmentID when two peers share a name.
+                if (hostLabelTargets[displayHost]?.count ?? 0) > 1 {
+                    hostEnvironments.removeValue(forKey: displayHost)
+                    resolvedRemoteHost = child.childEnvironmentID
+                } else {
+                    hostEnvironments[displayHost] = child.childEnvironmentID
+                    resolvedRemoteHost = displayHost
+                }
+            } else {
+                resolvedRemoteHost = nil
             }
             let scopedChildID = HostScopedThreadID.format(environmentID: child.childEnvironmentID, threadID: child.rawThreadID)
+            let snapshotID = isRemote ? "\(child.childEnvironmentID)::\(child.rawThreadID)" : child.rawThreadID
             agents.append(AgentSnapshot(
-                id: child.rawThreadID, threadID: rawThreadID, runID: child.activeRunID ?? resolvedRunID,
+                id: snapshotID, threadID: rawThreadID, runID: child.activeRunID ?? resolvedRunID,
                 title: child.title, prompt: child.title, status: child.status,
                 progress: nil, result: nil,
                 childThreadID: isRemote ? nil : scopedChildID,
@@ -247,7 +263,7 @@ extension LiveGoatCoreClient {
                 updatedAt: child.updatedAt,
                 childKind: child.childKind
             ))
-            metadataByAgentID[child.rawThreadID] = resolvedRemoteHost ?? hostName
+            metadataByAgentID[snapshotID] = isRemote ? displayHost : hostName
         }
         for native in runtime.nativeAgents(environmentID: environmentID, rawThreadID: rawThreadID) {
             agents.append(AgentSnapshot(
@@ -294,10 +310,12 @@ extension LiveGoatCoreClient {
         let canOperate = frames.botSettings.snapshot(for: environmentID).canOperate(connected: true)
 
         var items: [ThreadBackgroundWork.Item] = []
-        for child in runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID) where child.status.isActive {
+        // Background work tracks active subagents (local parent.threadId + remote delegate_task), never independent launched subthreads.
+        for child in runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID)
+            where child.childKind == .subagent && child.status.isActive {
             items.append(ThreadBackgroundWork.Item(
-                taskID: child.rawThreadID, kind: .subagent, label: child.title, description: nil,
-                childThreadID: HostScopedThreadID.format(environmentID: environmentID, threadID: child.rawThreadID),
+                taskID: child.rawThreadID, kind: .subagent, label: child.title, description: child.remoteHost,
+                childThreadID: HostScopedThreadID.format(environmentID: child.childEnvironmentID, threadID: child.rawThreadID),
                 waiting: child.status == .waiting
             ))
         }

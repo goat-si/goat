@@ -8,6 +8,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
     private let lock = NSLock()
     private var projectScriptsByEnvAndProject: [String: [String: [LiveProjectScriptRecord]]] = [:]
     private var childThreadsByEnv: [String: [String: LiveChildThreadRecord]] = [:]
+    private var localNodeToTransportEnv: [String: String] = [:]
     private var activeRunIDByEnvThread: [String: String] = [:]
     private var nativeAgentsByEnvThread: [String: [String: LiveNativeSubagentRecord]] = [:]
     private var backgroundTasksByEnvThread: [String: [String: LiveBackgroundTaskRecord]] = [:]
@@ -17,11 +18,84 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         "\(environmentID)::\(rawThreadID)"
     }
 
+    private static func childCompositeKey(childEnvironmentID: String, rawThreadID: String) -> String {
+        "\(childEnvironmentID)::\(rawThreadID)"
+    }
+
+    /// Records a Pen 2 `nodeId` -> paired transport `environmentID` mapping (mirroring
+    /// `LiveHostCatalogStore.recordLocalNodeID`) and migrates any already-buffered child records.
+    func recordLocalNodeID(_ nodeID: String, forTransport transportEnvironmentID: String) {
+        let trimmedNode = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTransport = transportEnvironmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedNode.isEmpty, !trimmedTransport.isEmpty else { return }
+        lock.withLock {
+            localNodeToTransportEnv[trimmedNode] = trimmedTransport
+            migrateNodeIDLocked(trimmedNode, to: trimmedTransport)
+        }
+    }
+
+    private func canonicalEnvLocked(_ rawEnv: String) -> String {
+        let trimmed = rawEnv.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return rawEnv }
+        return localNodeToTransportEnv[trimmed] ?? trimmed
+    }
+
+    private func migrateNodeIDLocked(_ nodeID: String, to transportEnv: String) {
+        guard nodeID != transportEnv else { return }
+        var rebuilt: [String: [String: LiveChildThreadRecord]] = [:]
+        for (_, records) in childThreadsByEnv {
+            for rec in records.values {
+                let nextParentEnv = (rec.parentEnvironmentID == nodeID) ? transportEnv : rec.parentEnvironmentID
+                let nextChildEnv = (rec.childEnvironmentID == nodeID) ? transportEnv : rec.childEnvironmentID
+                let updated = (nextParentEnv == rec.parentEnvironmentID && nextChildEnv == rec.childEnvironmentID)
+                    ? rec
+                    : LiveChildThreadRecord(
+                        rawThreadID: rec.rawThreadID,
+                        parentRawThreadID: rec.parentRawThreadID,
+                        parentEnvironmentID: nextParentEnv,
+                        childEnvironmentID: nextChildEnv,
+                        remoteHost: rec.remoteHost,
+                        childKind: rec.childKind,
+                        title: rec.title,
+                        activeRunID: rec.activeRunID,
+                        status: rec.status,
+                        updatedAt: rec.updatedAt
+                    )
+                let key = Self.childCompositeKey(childEnvironmentID: updated.childEnvironmentID, rawThreadID: updated.rawThreadID)
+                rebuilt[updated.parentEnvironmentID, default: [:]][key] = updated
+            }
+        }
+        childThreadsByEnv = rebuilt
+    }
+
+    private func evictChildLocked(childEnvironmentID: String, rawThreadID: String) {
+        let composite = Self.childCompositeKey(childEnvironmentID: childEnvironmentID, rawThreadID: rawThreadID)
+        for parentEnv in Array(childThreadsByEnv.keys) {
+            childThreadsByEnv[parentEnv]?.removeValue(forKey: composite)
+            if childThreadsByEnv[parentEnv]?.isEmpty == true {
+                childThreadsByEnv.removeValue(forKey: parentEnv)
+            }
+        }
+    }
+
+    private func evictChildrenForEnvironmentLocked(_ childEnvironmentID: String) {
+        for parentEnv in Array(childThreadsByEnv.keys) {
+            childThreadsByEnv[parentEnv] = childThreadsByEnv[parentEnv]?.filter {
+                $0.value.childEnvironmentID != childEnvironmentID
+            }
+            if childThreadsByEnv[parentEnv]?.isEmpty == true {
+                childThreadsByEnv.removeValue(forKey: parentEnv)
+            }
+        }
+    }
+
     func clearEnvironment(_ environmentID: String) {
         let prefix = "\(environmentID)::"
         lock.withLock {
             projectScriptsByEnvAndProject.removeValue(forKey: environmentID)
             childThreadsByEnv.removeValue(forKey: environmentID)
+            evictChildrenForEnvironmentLocked(environmentID)
+            localNodeToTransportEnv = localNodeToTransportEnv.filter { $0.value != environmentID }
             activeRunIDByEnvThread = activeRunIDByEnvThread.filter { !$0.key.hasPrefix(prefix) }
             nativeAgentsByEnvThread = nativeAgentsByEnvThread.filter { !$0.key.hasPrefix(prefix) }
             backgroundTasksByEnvThread = backgroundTasksByEnvThread.filter { !$0.key.hasPrefix(prefix) }
@@ -29,18 +103,26 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         }
     }
 
-    private static func resolveTargetEnv(root: [String: Any], transportEnvironmentID: String) -> String {
+    private func resolveTargetEnvLocked(root: [String: Any], transportEnvironmentID: String) -> String {
         if let machine = root["machine"] as? [String: Any],
            let nodeID = (machine["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !nodeID.isEmpty {
-            return nodeID
+            return canonicalEnvLocked(nodeID)
         }
-        return transportEnvironmentID
+        return canonicalEnvLocked(transportEnvironmentID)
     }
 
     func handleFrame(_ frameType: String, root: [String: Any], environmentID: String) {
-        let targetEnv = Self.resolveTargetEnv(root: root, transportEnvironmentID: environmentID)
+        let targetEnv = lock.withLock { resolveTargetEnvLocked(root: root, transportEnvironmentID: environmentID) }
         switch frameType {
+        case "phone_hello":
+            let reportedEnv = (root["environmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let nodeID = (root["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? (reportedEnv.isEmpty ? nil : reportedEnv)
+            if let nodeID, !nodeID.isEmpty {
+                recordLocalNodeID(nodeID, forTransport: environmentID)
+            }
+
         case "projects":
             guard let projects = root["projects"] as? [[String: Any]] else { return }
             var byProject: [String: [LiveProjectScriptRecord]] = [:]
@@ -60,24 +142,27 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         case "cards_reset":
             let cards = (root["cards"] as? [[String: Any]]) ?? []
             lock.withLock {
-                childThreadsByEnv[targetEnv] = [:]
+                evictChildrenForEnvironmentLocked(targetEnv)
                 for card in cards {
-                    ingestCardLocked(card, environmentID: targetEnv)
+                    let cardEnv = resolveTargetEnvLocked(root: card, transportEnvironmentID: targetEnv)
+                    ingestCardLocked(card, environmentID: cardEnv, transportEnvironmentID: environmentID)
                 }
             }
 
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
                 // Rust `CardChanged` carries remote origin on `ThreadCard.machine`, not top-level `root["machine"]`.
-                let cardEnv = Self.resolveTargetEnv(root: card, transportEnvironmentID: targetEnv)
-                lock.withLock { ingestCardLocked(card, environmentID: cardEnv, transportEnvironmentID: environmentID) }
+                lock.withLock {
+                    let cardEnv = resolveTargetEnvLocked(root: card, transportEnvironmentID: targetEnv)
+                    ingestCardLocked(card, environmentID: cardEnv, transportEnvironmentID: environmentID)
+                }
             }
 
         case "cards_changed":
             let cards = (root["cards"] as? [[String: Any]]) ?? []
             lock.withLock {
                 for card in cards {
-                    let cardEnv = Self.resolveTargetEnv(root: card, transportEnvironmentID: targetEnv)
+                    let cardEnv = resolveTargetEnvLocked(root: card, transportEnvironmentID: targetEnv)
                     ingestCardLocked(card, environmentID: cardEnv, transportEnvironmentID: environmentID)
                 }
             }
@@ -86,7 +171,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             if let tid = (root["threadId"] as? String) ?? (root["id"] as? String), !tid.isEmpty {
                 let key = Self.threadKey(environmentID: targetEnv, rawThreadID: tid)
                 lock.withLock {
-                    childThreadsByEnv[targetEnv]?.removeValue(forKey: tid)
+                    evictChildLocked(childEnvironmentID: targetEnv, rawThreadID: tid)
                     activeRunIDByEnvThread.removeValue(forKey: key)
                     linkedPRsByEnvThread.removeValue(forKey: key)
                 }
@@ -122,13 +207,15 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         case "thread_caught_up":
             let encodedJSON = LiveGoatCoreClientProjections.encodeJSON(root)
             guard let projected = MobileWireFeedBridge.projectThreadCaughtUp(rawJSON: encodedJSON) else { return }
-            let resolvedEnv = projected.machineNodeID ?? targetEnv
+            let resolvedEnv = lock.withLock {
+                projected.machineNodeID.map { canonicalEnvLocked($0) } ?? targetEnv
+            }
             let key = Self.threadKey(environmentID: resolvedEnv, rawThreadID: projected.threadID)
             let card = root["card"] as? [String: Any]
             let hasNativeAgents = (root["nativeAgents"] != nil) || ((root["fold"] as? [String: Any])?["nativeAgents"] != nil)
             lock.withLock {
                 if let card {
-                    ingestCardLocked(card, environmentID: resolvedEnv)
+                    ingestCardLocked(card, environmentID: resolvedEnv, transportEnvironmentID: environmentID)
                 }
                 if let activeRun = projected.activeRunID, !activeRun.isEmpty {
                     activeRunIDByEnvThread[key] = activeRun
@@ -219,13 +306,12 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         } else if (card["status"] as? String)?.lowercased() == "idle" {
             activeRunIDByEnvThread.removeValue(forKey: key)
         }
-        // Side chats live in their own main-thread side-chat tab, never in subagents/subthreads (card.rs:841).
+        // Side chats, archived cards, and deleted cards never belong in the live subagents/subthreads roster.
         let sideChatOf = (card["sideChatOf"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let sideChatOf, !sideChatOf.isEmpty {
-            childThreadsByEnv[environmentID]?.removeValue(forKey: tid)
-            if let transport = transportEnvironmentID, transport != environmentID {
-                childThreadsByEnv[transport]?.removeValue(forKey: tid)
-            }
+        let isArchived = (card["archivedAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let isDeleted = (card["deletedAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        if (sideChatOf?.isEmpty == false) || isArchived || isDeleted {
+            evictChildLocked(childEnvironmentID: environmentID, rawThreadID: tid)
         } else {
             let parentObj = card["parent"] as? [String: Any]
             let launchedByObj = card["launchedBy"] as? [String: Any]
@@ -240,7 +326,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             let resolvedKind: ThreadChildKind?
             if let directParentID, !directParentID.isEmpty {
                 resolvedParentID = directParentID
-                resolvedParentEnv = environmentID
+                resolvedParentEnv = canonicalEnvLocked(environmentID)
                 resolvedKind = .subagent
             } else if let launchedParentID, !launchedParentID.isEmpty,
                       let kind = ThreadChildKind.classify(
@@ -252,13 +338,14 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                       ),
                       kind == .subagent || kind == .subthread {
                 resolvedParentID = launchedParentID
-                resolvedParentEnv = (launchedEnvID?.isEmpty == false)
+                let rawParentEnv = (launchedEnvID?.isEmpty == false)
                     ? (launchedEnvID ?? environmentID)
                     : (transportEnvironmentID ?? environmentID)
+                resolvedParentEnv = canonicalEnvLocked(rawParentEnv)
                 resolvedKind = kind
             } else {
                 resolvedParentID = nil
-                resolvedParentEnv = environmentID
+                resolvedParentEnv = canonicalEnvLocked(environmentID)
                 resolvedKind = nil
             }
 
@@ -276,11 +363,12 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                 let updatedAt = (card["updatedAt"] as? String).flatMap(Self.parseRFC3339) ?? Date()
                 let machineObj = card["machine"] as? [String: Any]
                 let remoteHost = (machineObj?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let canonicalChildEnv = canonicalEnvLocked(environmentID)
                 let rec = LiveChildThreadRecord(
                     rawThreadID: tid,
                     parentRawThreadID: parentID,
                     parentEnvironmentID: resolvedParentEnv,
-                    childEnvironmentID: environmentID,
+                    childEnvironmentID: canonicalChildEnv,
                     remoteHost: (remoteHost?.isEmpty == false) ? remoteHost : nil,
                     childKind: childKind,
                     title: title,
@@ -288,7 +376,11 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                     status: status,
                     updatedAt: updatedAt
                 )
-                childThreadsByEnv[resolvedParentEnv, default: [:]][tid] = rec
+                evictChildLocked(childEnvironmentID: canonicalChildEnv, rawThreadID: tid)
+                let composite = Self.childCompositeKey(childEnvironmentID: canonicalChildEnv, rawThreadID: tid)
+                childThreadsByEnv[resolvedParentEnv, default: [:]][composite] = rec
+            } else {
+                evictChildLocked(childEnvironmentID: canonicalEnvLocked(environmentID), rawThreadID: tid)
             }
         }
         if let prObj = (card["pullRequest"] as? [String: Any]) ?? (card["linkedPullRequest"] as? [String: Any]),
@@ -425,7 +517,8 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
 
     func childThreads(environmentID: String, parentRawThreadID: String) -> [LiveChildThreadRecord] {
         lock.withLock {
-            (childThreadsByEnv[environmentID] ?? [:]).values
+            let canonicalParent = canonicalEnvLocked(environmentID)
+            return (childThreadsByEnv[canonicalParent] ?? [:]).values
                 .filter { $0.parentRawThreadID == parentRawThreadID }
                 .sorted { $0.updatedAt > $1.updatedAt }
         }
@@ -465,10 +558,14 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
                     "expectedRunId": native.runID,
                 ]]
             }
-            // 2. Check app-owned child thread by rawThreadID
+            // 2. Check app-owned local subagent thread (`stop_agents.rs:84-91` requires `card.parent.thread_id == parent`)
+            let canonicalParentEnv = canonicalEnvLocked(environmentID)
             let rawTarget = HostScopedThreadID.rawThreadID(from: subagentID)
-            if let child = childThreadsByEnv[environmentID]?[rawTarget],
-               let runID = child.activeRunID ?? activeRunIDByEnvThread[Self.threadKey(environmentID: environmentID, rawThreadID: rawTarget)],
+            let composite = Self.childCompositeKey(childEnvironmentID: canonicalParentEnv, rawThreadID: rawTarget)
+            if let child = childThreadsByEnv[canonicalParentEnv]?[composite],
+               child.childKind == .subagent,
+               child.parentRawThreadID == parentRawThreadID,
+               let runID = child.activeRunID ?? activeRunIDByEnvThread[Self.threadKey(environmentID: child.childEnvironmentID, rawThreadID: rawTarget)],
                !runID.isEmpty {
                 return [[
                     "kind": "thread",

@@ -49,12 +49,18 @@ public enum ThreadChildKind: String, Sendable, Equatable, Hashable, Codable, Cas
         if lineageRelationship?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "subagent" {
             return .subagent
         }
-        let normalizedVia = launchedByVia?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalizedVia == "delegate_task" {
-            return .subagent
-        }
         let normalizedKind = launchedByKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalizedKind == "launch" {
+        let normalizedVia = launchedByVia?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Promoted threads belong to the user as top-level threads (`threadLaunchState.ts:57-83`, `GoatCoreThreadSummaryModels.swift:133`).
+        if normalizedKind == "promotion" {
+            return nil
+        }
+        // Remote delegated `task.create` (`launchedBy.kind == "launch"`, `via == "delegate_task"`) or legacy SQLite
+        // card with non-empty launcher string + `via == "delegate_task"`.
+        if let normalizedKind, !normalizedKind.isEmpty {
+            if normalizedVia == "delegate_task" {
+                return .subagent
+            }
             return .subthread
         }
         if case .parent(let organizedID) = organizedParent,

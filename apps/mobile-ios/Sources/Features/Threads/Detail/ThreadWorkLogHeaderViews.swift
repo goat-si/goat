@@ -260,7 +260,8 @@ public struct ThreadSubagentGroupView: View {
                         avatars
                         VStack(alignment: .leading, spacing: 2) {
                             Text(isKo ? "서브에이전트 \(model.subagents.count)개" : "\(model.subagents.count) subagents")
-                                .font(ThreadWorkLogMetrics.labelFont.weight(.medium))
+                                .font(GoatL10n.font(size: 14, weight: .medium, locale: effectiveLocale))
+                                .tracking(GoatL10n.tracking(for: 0, locale: effectiveLocale))
                                 .foregroundStyle(palette.foreground.color)
                             Text(Self.statusSummary(model.subagents.map(\.status)))
                                 .goatFont(.workLog)

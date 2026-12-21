@@ -157,7 +157,9 @@ public enum ThreadFeedPresenter {
         }
         let terminalIDs = ThreadFeedRunFolds.terminalAssistantMessageIDs(sourceFeed)
         let artifactsByMessage = ThreadFeedRunFolds.turnArtifactsByTerminalMessage(sourceFeed)
-        let turnThreadCardsByMessage = TurnThreadCardsExtractor.cardsByTerminalMessage(sourceFeed)
+        let turnCards = TurnThreadCardsExtractor.cardsByTerminalMessage(sourceFeed)
+        let turnThreadCardsByMessage = turnCards.byMessage
+        let coveredThreadCardRunIDs = turnCards.coveredRunIDs
         var liveFold = LiveFold(
             feed: sourceFeed,
             activeRunID: activeRunID,
@@ -220,7 +222,8 @@ public enum ThreadFeedPresenter {
                     disclosure: disclosure,
                     activeRunID: activeRunID,
                     isWorking: isWorking,
-                    activeTail: isActiveTailGroup
+                    activeTail: isActiveTailGroup,
+                    coveredThreadCardRunIDs: coveredThreadCardRunIDs
                 )
             case .item(let item):
                 result.append(.item(item))
@@ -268,7 +271,8 @@ public enum ThreadFeedPresenter {
         disclosure: ThreadFeedDisclosure,
         activeRunID: String?,
         isWorking: Bool,
-        activeTail: Bool
+        activeTail: Bool,
+        coveredThreadCardRunIDs: Set<String> = []
     ) {
         if group.isSubagentGroup {
             result.append(.subagents(ThreadSubagentGroupModel(
@@ -298,7 +302,14 @@ public enum ThreadFeedPresenter {
             anchorByActivity[activity.id] = anchor
         }
         let visible = group.activities.filter { activity in
-            isVisible(activity) || (isWorking && activity.lifecycle == .inProgress && activity.runID == activeRunID)
+            // Desktop parity (`apps/web/src/components/chat/turnThreadTargets.ts:141-151`): once a run's
+            // closing assistant reply renders `TurnThreadCards`, suppress duplicate standalone `thread_created` rows.
+            if activity.kind == .threadCreated,
+               let runID = activity.runID ?? group.runID,
+               coveredThreadCardRunIDs.contains(runID) {
+                return false
+            }
+            return isVisible(activity) || (isWorking && activity.lifecycle == .inProgress && activity.runID == activeRunID)
         }
         guard !visible.isEmpty else { return }
         var run: [ThreadFeedActivity] = []
@@ -593,7 +604,7 @@ extension ThreadFeedActivity {
             indicatesFailure: indicatesFailure, isProminentItem: isProminentItem, isUsageLimit: isUsageLimit,
             questionAnswer: questionAnswer, subagent: subagent, isStreaming: false, deferredWork: deferredWork,
             delegatedChildID: delegatedChildID, notifiedChildThreadID: notifiedChildThreadID,
-            savedArtifact: savedArtifact, turnThreadCard: turnThreadCard
+            savedArtifact: savedArtifact, turnThreadCards: turnThreadCards
         )
     }
 }

@@ -457,13 +457,9 @@ public struct ThreadLaunchGroupRowView: View {
             .buttonStyle(.plain)
             .disabled(disabled)
             .opacity(disabled ? 0.5 : 1)
-            .accessibilityLabel(isKo ? "하위 항목: \(label)" : "Launched threads: \(label)")
+            .accessibilityLabel(foldAccessibilityLabel(isKo: isKo))
             .accessibilityValue(isKo ? (expanded ? "펼쳐짐" : "접힘") : (expanded ? "Expanded" : "Collapsed"))
-            .accessibilityHint(
-                isKo
-                    ? (expanded ? "하위 스레드와 서브에이전트를 접습니다." : "하위 스레드와 서브에이전트를 펼칩니다.")
-                    : (expanded ? "Collapses the threads this thread launched." : "Expands the threads this thread launched.")
-            )
+            .accessibilityHint(foldAccessibilityHint(isKo: isKo))
 
             if showsTrailingDivider {
                 Rectangle()
@@ -471,6 +467,34 @@ public struct ThreadLaunchGroupRowView: View {
                     .frame(height: GoatTokens.Layout.hairlineWidth)
                     .padding(.leading, 20 + CGFloat(clampedDepth * LaunchFoldConstants.indent))
             }
+        }
+    }
+
+    private func foldAccessibilityLabel(isKo: Bool) -> String {
+        switch soleChildKind {
+        case .subagent:
+            return isKo ? "서브에이전트: \(label)" : "Subagents: \(label)"
+        case .subthread:
+            return isKo ? "하위 스레드: \(label)" : "Subthreads: \(label)"
+        case .sideChat, nil:
+            return isKo ? "하위 항목: \(label)" : "Subthreads and subagents: \(label)"
+        }
+    }
+
+    private func foldAccessibilityHint(isKo: Bool) -> String {
+        switch soleChildKind {
+        case .subagent:
+            return isKo
+                ? (expanded ? "서브에이전트를 접습니다." : "서브에이전트를 펼칩니다.")
+                : (expanded ? "Collapses this thread's subagents." : "Expands this thread's subagents.")
+        case .subthread:
+            return isKo
+                ? (expanded ? "하위 스레드를 접습니다." : "하위 스레드를 펼칩니다.")
+                : (expanded ? "Collapses this thread's launched subthreads." : "Expands this thread's launched subthreads.")
+        case .sideChat, nil:
+            return isKo
+                ? (expanded ? "하위 스레드와 서브에이전트를 접습니다." : "하위 스레드와 서브에이전트를 펼칩니다.")
+                : (expanded ? "Collapses this thread's subthreads and subagents." : "Expands this thread's subthreads and subagents.")
         }
     }
 }

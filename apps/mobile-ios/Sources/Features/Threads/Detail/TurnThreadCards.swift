@@ -19,8 +19,25 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
     public let nodeID: String?
     public let modelLabel: String?
     public let status: ThreadListStatus?
+    public let excerpt: String?
+    /// True when the source item carried its full result placement (`outputOmitted != true`),
+    /// matching `packages/shared/src/turnThreadTargets.ts:35,127`.
+    public let placed: Bool
+    /// Source tool item ID when `outputOmitted == true` so `get_turn_item` can recover remote placement.
+    public let pendingSourceItemID: String?
 
     public var id: String { "\(nodeID ?? hostLabel ?? ""):\(threadID)" }
+
+    /// Preserves remote machine scoping (`goat2-remote:<nodeId>:<threadId>`) when tapping a card
+    /// (parity with RN `turnThreadCards.logic.ts:154-193` and `WorkspaceThreadResolution.swift:230`).
+    public var resolvedOpenThreadID: String {
+        if let nodeID, !nodeID.isEmpty,
+           !threadID.hasPrefix("goat2-remote:"),
+           HostScopedThreadID.parse(threadID) == nil {
+            return "goat2-remote:\(nodeID):\(threadID)"
+        }
+        return threadID
+    }
 
     public init(
         threadID: String,
@@ -30,7 +47,10 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
         hostLabel: String? = nil,
         nodeID: String? = nil,
         modelLabel: String? = nil,
-        status: ThreadListStatus? = nil
+        status: ThreadListStatus? = nil,
+        excerpt: String? = nil,
+        placed: Bool = true,
+        pendingSourceItemID: String? = nil
     ) {
         self.threadID = threadID
         self.title = title
@@ -40,6 +60,47 @@ public struct ThreadFeedTurnThreadCard: Identifiable, Sendable, Equatable, Hasha
         self.nodeID = nodeID
         self.modelLabel = modelLabel
         self.status = status
+        self.excerpt = excerpt
+        self.placed = placed
+        self.pendingSourceItemID = pendingSourceItemID
+    }
+
+    public func withPlacement(hostLabel: String?, nodeID: String?) -> ThreadFeedTurnThreadCard {
+        ThreadFeedTurnThreadCard(
+            threadID: threadID,
+            title: title,
+            childKind: childKind,
+            via: via,
+            hostLabel: hostLabel ?? self.hostLabel,
+            nodeID: nodeID ?? self.nodeID,
+            modelLabel: modelLabel,
+            status: status,
+            excerpt: excerpt,
+            placed: true,
+            pendingSourceItemID: nil
+        )
+    }
+
+    /// Enriches a static feed card with live `ThreadSummary` title, excerpt, status, and canonical kind.
+    public func enriched(with live: ThreadSummary?) -> ThreadFeedTurnThreadCard {
+        guard let live else { return self }
+        let liveTitle = live.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let liveExcerpt = live.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let liveKind = ThreadChildKind.classify(live)
+        let resolvedKind: ThreadChildKind = (liveKind == .subagent || childKind == .subagent) ? .subagent : childKind
+        return ThreadFeedTurnThreadCard(
+            threadID: threadID,
+            title: liveTitle.isEmpty ? title : liveTitle,
+            childKind: resolvedKind,
+            via: via,
+            hostLabel: hostLabel,
+            nodeID: nodeID,
+            modelLabel: modelLabel,
+            status: live.status,
+            excerpt: liveExcerpt.isEmpty ? excerpt : liveExcerpt,
+            placed: placed,
+            pendingSourceItemID: pendingSourceItemID
+        )
     }
 }
 
@@ -67,73 +128,109 @@ public enum TurnThreadCardsExtractor {
         }
     }
 
+    /// Normalizes MCP-namespaced tool identifiers (`goat.goat_call`, `mcp__goat__delegate_task`,
+    /// `mcp_goat_goat_call`, `goat:thread.launch`, etc.), matching
+    /// `packages/shared/src/goatMcpToolPresentationBase.ts:893-931,983-988`.
+    private static func normalizeToolLeaf(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return "" }
+        // Strip MCP server prefixes: `mcp__goat__foo`, `mcp_goat_foo`, `goat.foo`, `goat:foo`, `goat/foo`.
+        var s = lower
+        if let doubleUnderscoreRange = s.range(of: "__", options: .backwards) {
+            s = String(s[doubleUnderscoreRange.upperBound...])
+        } else if s.hasPrefix("mcp_goat_") {
+            s = String(s.dropFirst("mcp_goat_".count))
+        } else if let sep = s.lastIndex(where: { $0 == ":" || $0 == "/" }) {
+            s = String(s[s.index(after: sep)...])
+        }
+        if s.hasPrefix("goat.") {
+            s = String(s.dropFirst("goat.".count))
+        }
+        return s
+    }
+
+    private static func parseObjectOrJSON(_ raw: Any?) -> [String: Any]? {
+        if let dict = raw as? [String: Any] { return dict }
+        if let str = raw as? String,
+           let data = str.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return parsed
+        }
+        return nil
+    }
+
     private static func resolveToolKind(toolName: String, inputObj: [String: Any]?) -> (ToolKind, [String: Any])? {
-        let trimmed = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if trimmed == "goat_call" || trimmed.hasSuffix("_goat_call") || trimmed == "mcp_goat_goat_call" {
-            let path = ((inputObj?["path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let args = (inputObj?["args"] as? [String: Any]) ?? [:]
-            guard let kind = mapToolIdentifier(path) else { return nil }
+        let leaf = normalizeToolLeaf(toolName)
+        if leaf == "goat_call" || leaf == "call" {
+            let path = nonEmptyString(inputObj?["path"])
+                ?? nonEmptyString(inputObj?["name"])
+                ?? nonEmptyString(inputObj?["tool"])
+                ?? ""
+            let args = parseObjectOrJSON(inputObj?["args"])
+                ?? parseObjectOrJSON(inputObj?["arguments"])
+                ?? [:]
+            guard let kind = mapToolIdentifier(normalizeToolLeaf(path)) ?? mapToolIdentifier(path.lowercased()) else {
+                return nil
+            }
             return (kind, args)
         }
-        guard let kind = mapToolIdentifier(trimmed) else { return nil }
+        guard let kind = mapToolIdentifier(leaf) ?? mapToolIdentifier(toolName.lowercased()) else {
+            return nil
+        }
         return (kind, inputObj ?? [:])
     }
 
     private static func mapToolIdentifier(_ raw: String) -> ToolKind? {
-        switch raw {
-        case "goat_thread_launch", "thread.launch", "thread_launch", "mcp_goat_goat_thread_launch":
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "goat_thread_launch", "thread.launch", "thread_launch":
             return .launch
-        case "create_threads", "thread.create_many":
+        case "create_threads", "goat_create_threads", "thread.create_many":
             return .createMany
         case "goat_ssh_thread_launch", "ssh.thread_launch", "ssh_thread_launch":
             return .sshLaunch
-        case "delegate_task", "task.create", "task_create", "goat_task_create", "mcp_goat_goat_task_create":
+        case "delegate_task", "goat_delegate_task", "task.create", "task_create", "goat_task_create":
             return .task
-        case "goat_thread_send", "thread.send", "thread_send", "mcp_goat_goat_thread_send":
+        case "goat_thread_send", "thread.send", "thread_send":
             return .send
         default:
             return nil
         }
     }
 
-    /// Parses a completed `dynamic_tool` / `tool_call` item into a `ThreadFeedTurnThreadCard` when it
-    /// launches, delegates, or messages a thread (`packages/shared/src/turnThreadTargets.ts:76-107`).
+    /// Parses a completed `dynamic_tool` / `tool_call` item into its first `ThreadFeedTurnThreadCard`.
     public static func parseDynamicToolCard(
         toolName: String,
         inputObj: [String: Any]?,
         outputRaw: Any?,
-        outputMeta: [String: Any]?
+        outputMeta: [String: Any]?,
+        sourceItemID: String? = nil,
+        outputOmitted: Bool = false
     ) -> ThreadFeedTurnThreadCard? {
         parseDynamicToolCards(
             toolName: toolName,
             inputObj: inputObj,
             outputRaw: outputRaw,
-            outputMeta: outputMeta
+            outputMeta: outputMeta,
+            sourceItemID: sourceItemID,
+            outputOmitted: outputOmitted
         ).first
     }
 
+    /// Parses all thread targets produced by a completed GOAT thread/task call (`create_threads`
+    /// returns multiple cards; `outputOmitted` retains `pendingSourceItemID` for `get_turn_item` recovery).
     public static func parseDynamicToolCards(
         toolName: String,
         inputObj: [String: Any]?,
         outputRaw: Any?,
-        outputMeta: [String: Any]?
+        outputMeta: [String: Any]?,
+        sourceItemID: String? = nil,
+        outputOmitted: Bool = false
     ) -> [ThreadFeedTurnThreadCard] {
         guard let (kind, args) = resolveToolKind(toolName: toolName, inputObj: inputObj) else {
             return []
         }
-        let unwrapped = unwrapResultObject(outputRaw)
-        let records: [[String: Any]]
-        if let dict = unwrapped as? [String: Any] {
-            if let arr = dict["threads"] as? [[String: Any]], !arr.isEmpty {
-                records = arr
-            } else {
-                records = [dict]
-            }
-        } else if let meta = outputMeta {
-            records = [meta]
-        } else {
-            records = []
-        }
+        let records = extractResultRecords(outputRaw: outputRaw, outputMeta: outputMeta)
+        guard !records.isEmpty else { return [] }
 
         let argTitle = nonEmptyString(args["title"])
         let argHost = nonEmptyString(args["host"])
@@ -142,21 +239,28 @@ public enum TurnThreadCardsExtractor {
             ?? nonEmptyString((args["modelSelection"] as? [String: Any])?["model"])
             ?? nonEmptyString((args["target"] as? [String: Any])?["model"])
 
+        let placed = !outputOmitted && (outputRaw != nil)
+        let pendingID = placed ? nil : sourceItemID
+
         var cards: [ThreadFeedTurnThreadCard] = []
         for record in records {
             let threadObj = record["thread"] as? [String: Any]
             let threadID = nonEmptyString(record["threadId"])
                 ?? nonEmptyString(threadObj?["threadId"])
                 ?? nonEmptyString(record["id"])
-                ?? nonEmptyString(outputMeta?["threadId"])
             guard let threadID else { continue }
             let nodeID = nonEmptyString(record["peerNodeId"])
                 ?? nonEmptyString((record["targetMachine"] as? [String: Any])?["nodeId"])
-            let host = nonEmptyString(record["host"])
-                ?? nonEmptyString((record["targetMachine"] as? [String: Any])?["name"])
-                ?? ((kind == .send || nodeID != nil) ? argHost : argHost)
+            // Parity with `packages/shared/src/turnThreadTargets.ts:24,99`: a local launch's result
+            // names this machine with `peerNodeId == nil`, so only remote launches (`nodeID != nil`)
+            // or `thread.send` attach a `hostLabel`.
+            let host: String? = (kind == .send || nodeID != nil)
+                ? (nonEmptyString(record["host"])
+                    ?? nonEmptyString((record["targetMachine"] as? [String: Any])?["name"])
+                    ?? argHost)
+                : nil
             let title: String? = (kind == .send || records.count > 1)
-                ? nonEmptyString(record["title"]) ?? nonEmptyString(threadObj?["title"])
+                ? (nonEmptyString(record["title"]) ?? nonEmptyString(threadObj?["title"]))
                 : (argTitle ?? nonEmptyString(record["title"]) ?? nonEmptyString(threadObj?["title"]))
             let model = nonEmptyString(record["model"]) ?? argModel
             cards.append(ThreadFeedTurnThreadCard(
@@ -167,10 +271,68 @@ public enum TurnThreadCardsExtractor {
                 hostLabel: host,
                 nodeID: nodeID,
                 modelLabel: model,
-                status: nil
+                status: nil,
+                excerpt: nil,
+                placed: placed,
+                pendingSourceItemID: pendingID
             ))
         }
         return cards
+    }
+
+    /// Parses kept `get_turn_item` output to recover `(hostLabel, nodeID)` for an unplaced card
+    /// (`packages/shared/src/turnThreadTargets.ts:216-225` `keptResultPlace`).
+    public static func keptResultPlace(
+        threadID: String,
+        keptOutputRaw: String
+    ) -> (hostLabel: String?, nodeID: String?)? {
+        let records = extractResultRecords(outputRaw: keptOutputRaw, outputMeta: nil)
+        for record in records {
+            let threadObj = record["thread"] as? [String: Any]
+            let candidateID = nonEmptyString(record["threadId"])
+                ?? nonEmptyString(threadObj?["threadId"])
+                ?? nonEmptyString(record["id"])
+            guard candidateID == threadID else { continue }
+            let nodeID = nonEmptyString(record["peerNodeId"])
+                ?? nonEmptyString((record["targetMachine"] as? [String: Any])?["nodeId"])
+            let host = nodeID != nil
+                ? (nonEmptyString(record["host"]) ?? nonEmptyString((record["targetMachine"] as? [String: Any])?["name"]))
+                : nil
+            return (host, nodeID)
+        }
+        return nil
+    }
+
+    private static func extractResultRecords(outputRaw: Any?, outputMeta: [String: Any]?) -> [[String: Any]] {
+        if let unwrapped = unwrapResultObject(outputRaw) {
+            let extracted = recordsFromContainer(unwrapped)
+            if !extracted.isEmpty { return extracted }
+        }
+        if let meta = outputMeta {
+            let extracted = recordsFromContainer(meta)
+            if !extracted.isEmpty { return extracted }
+        }
+        return []
+    }
+
+    private static func recordsFromContainer(_ container: Any) -> [[String: Any]] {
+        guard let dict = container as? [String: Any] else { return [] }
+        if let arr = dict["threads"] as? [[String: Any]], !arr.isEmpty {
+            return arr
+        }
+        if let ids = dict["threads"] as? [String], !ids.isEmpty {
+            return ids.map { ["threadId": $0] }
+        }
+        if let ids = dict["threadIds"] as? [String], !ids.isEmpty {
+            return ids.map { ["threadId": $0] }
+        }
+        let threadObj = dict["thread"] as? [String: Any]
+        if nonEmptyString(dict["threadId"]) != nil
+            || nonEmptyString(threadObj?["threadId"]) != nil
+            || nonEmptyString(dict["id"]) != nil {
+            return [dict]
+        }
+        return []
     }
 
     public static func parseThreadCreatedCard(
@@ -185,6 +347,7 @@ public enum TurnThreadCardsExtractor {
         let viaRaw = nonEmptyString(item["via"])?.lowercased()
         let kind: ThreadChildKind = (viaRaw == "delegate_task") ? .subagent : .subthread
         let title = nonEmptyString(hostTitle) ?? nonEmptyString(item["title"])
+        let placed = (nodeID != nil || hostName != nil)
         return ThreadFeedTurnThreadCard(
             threadID: targetThreadID,
             title: title,
@@ -193,30 +356,39 @@ public enum TurnThreadCardsExtractor {
             hostLabel: hostName,
             nodeID: nodeID,
             modelLabel: targetModel,
-            status: nil
+            status: nil,
+            excerpt: nil,
+            placed: placed,
+            pendingSourceItemID: nil
         )
     }
 
     /// Deduplicates turn thread cards for a single run, matching `packages/shared/src/turnThreadTargets.ts:132-162`:
-    /// `.launch` outranks `.send`, `.subagent` is preserved over generic `.subthread`, and richer metadata merges cleanly.
+    /// `.launch` outranks `.send`, `.subagent` is preserved over generic `.subthread`, and unplaced mentions
+    /// never merge into a remote `send` on another machine.
     public static func deduplicateAndMerge(_ cards: [ThreadFeedTurnThreadCard]) -> [ThreadFeedTurnThreadCard] {
         var result: [ThreadFeedTurnThreadCard] = []
         for card in cards {
             if let idx = result.firstIndex(where: { sameTarget($0, card) }) {
                 let existing = result[idx]
+                let placedBy: ThreadFeedTurnThreadCard? = existing.placed ? existing : (card.placed ? card : nil)
                 let mergedVia: ThreadFeedTurnThreadCard.Via =
                     (existing.via == .launch || card.via == .launch) ? .launch : .send
                 let mergedKind: ThreadChildKind =
                     (existing.childKind == .subagent || card.childKind == .subagent) ? .subagent : existing.childKind
+                let pending = placedBy == nil ? (existing.pendingSourceItemID ?? card.pendingSourceItemID) : nil
                 result[idx] = ThreadFeedTurnThreadCard(
                     threadID: existing.threadID,
                     title: existing.title ?? card.title,
                     childKind: mergedKind,
                     via: mergedVia,
-                    hostLabel: existing.hostLabel ?? card.hostLabel,
-                    nodeID: existing.nodeID ?? card.nodeID,
+                    hostLabel: (placedBy ?? existing).hostLabel ?? card.hostLabel,
+                    nodeID: (placedBy ?? existing).nodeID ?? card.nodeID,
                     modelLabel: existing.modelLabel ?? card.modelLabel,
-                    status: card.status ?? existing.status
+                    status: card.status ?? existing.status,
+                    excerpt: card.excerpt ?? existing.excerpt,
+                    placed: placedBy != nil,
+                    pendingSourceItemID: pending
                 )
             } else {
                 result.append(card)
@@ -225,19 +397,24 @@ public enum TurnThreadCardsExtractor {
         return result
     }
 
+    /// Exact port of `packages/shared/src/turnThreadTargets.ts:132-141` `sameThread`.
     private static func sameTarget(_ lhs: ThreadFeedTurnThreadCard, _ rhs: ThreadFeedTurnThreadCard) -> Bool {
         guard lhs.threadID == rhs.threadID else { return false }
-        let lPlaced = lhs.hostLabel != nil || lhs.nodeID != nil
-        let rPlaced = rhs.hostLabel != nil || rhs.nodeID != nil
-        if lPlaced && rPlaced {
+        if lhs.placed && rhs.placed {
             return lhs.hostLabel == rhs.hostLabel && lhs.nodeID == rhs.nodeID
         }
-        return true
+        if !lhs.placed && !rhs.placed {
+            return true
+        }
+        let placed = lhs.placed ? lhs : rhs
+        return placed.via == .launch || (placed.hostLabel == nil && placed.nodeID == nil)
     }
 
     /// Collects turn thread cards per run and attaches them to each run's terminal assistant reply
     /// (`apps/web/src/components/chat/turnThreadTargets.ts:127-169`, `apps/mobile/src/features/threads/turnThreadCards.logic.ts:30-42`).
-    static func cardsByTerminalMessage(_ feed: [ThreadFeedGroupedEntry]) -> [String: [ThreadFeedTurnThreadCard]] {
+    static func cardsByTerminalMessage(
+        _ feed: [ThreadFeedGroupedEntry]
+    ) -> (byMessage: [String: [ThreadFeedTurnThreadCard]], coveredRunIDs: Set<String>) {
         var byRun: [String: [ThreadFeedTurnThreadCard]] = [:]
         var terminalByRun: [String: String] = [:]
         var runlessKey: String?
@@ -252,15 +429,16 @@ public enum TurnThreadCardsExtractor {
                 terminalByRun[runID] = message.id
             case .group(let group):
                 for activity in group.activities {
-                    if let card = activity.turnThreadCard {
-                        byRun[runID, default: []].append(card)
+                    if !activity.turnThreadCards.isEmpty {
+                        byRun[runID, default: []].append(contentsOf: activity.turnThreadCards)
                     } else if activity.kind == .threadCreated, let childID = activity.notifiedChildThreadID {
                         byRun[runID, default: []].append(ThreadFeedTurnThreadCard(
                             threadID: childID,
                             title: activity.label.isEmpty ? nil : activity.label,
                             childKind: .subthread,
                             via: .launch,
-                            modelLabel: activity.detail
+                            modelLabel: activity.detail,
+                            placed: false
                         ))
                     }
                 }
@@ -268,12 +446,38 @@ public enum TurnThreadCardsExtractor {
                 continue
             }
         }
-        var result: [String: [ThreadFeedTurnThreadCard]] = [:]
+        var byMessage: [String: [ThreadFeedTurnThreadCard]] = [:]
+        var coveredRunIDs = Set<String>()
         for (runID, rawCards) in byRun {
             guard let messageID = terminalByRun[runID], !rawCards.isEmpty else { continue }
-            result[messageID] = deduplicateAndMerge(rawCards)
+            byMessage[messageID] = deduplicateAndMerge(rawCards)
+            coveredRunIDs.insert(runID)
         }
-        return result
+        return (byMessage, coveredRunIDs)
+    }
+
+    /// Resolves a matching live `ThreadSummary` for a card from workspace threads (respecting remote node/host).
+    public static func matchLiveThread(
+        for card: ThreadFeedTurnThreadCard,
+        in threads: [ThreadSummary]
+    ) -> ThreadSummary? {
+        guard !threads.isEmpty else { return nil }
+        let rawTarget = HostScopedThreadID.rawThreadID(from: card.threadID)
+        let scopedTarget = card.resolvedOpenThreadID
+        if let exact = threads.first(where: { $0.id == scopedTarget || HostScopedThreadID.rawThreadID(from: $0.id) == scopedTarget }) {
+            return exact
+        }
+        let candidates = threads.filter { HostScopedThreadID.rawThreadID(from: $0.id) == rawTarget }
+        if candidates.isEmpty { return nil }
+        if let nodeID = card.nodeID, !nodeID.isEmpty,
+           let byNode = candidates.first(where: { $0.machineID == nodeID }) {
+            return byNode
+        }
+        if let host = card.hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !host.isEmpty {
+            let byHost = candidates.filter { $0.machineName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == host }
+            if byHost.count == 1 { return byHost[0] }
+        }
+        return candidates.count == 1 ? candidates[0] : nil
     }
 
     private static func unwrapResultObject(_ raw: Any?, depth: Int = 0) -> Any? {
@@ -313,11 +517,20 @@ public struct TurnThreadCardsStackView: View {
     @Environment(\.locale) private var locale
     public let cards: [ThreadFeedTurnThreadCard]
     public let onOpenThread: ((String) -> Void)?
+    public let resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)?
+    public let resolveKeptOutput: (@Sendable (String) async -> String?)?
     @State private var showAll = false
 
-    public init(cards: [ThreadFeedTurnThreadCard], onOpenThread: ((String) -> Void)?) {
+    public init(
+        cards: [ThreadFeedTurnThreadCard],
+        onOpenThread: ((String) -> Void)?,
+        resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)? = nil,
+        resolveKeptOutput: (@Sendable (String) async -> String?)? = nil
+    ) {
         self.cards = cards
         self.onOpenThread = onOpenThread
+        self.resolveLiveThread = resolveLiveThread
+        self.resolveKeptOutput = resolveKeptOutput
     }
 
     private var effectiveLocale: Locale {
@@ -330,7 +543,12 @@ public struct TurnThreadCardsStackView: View {
         let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(shown) { card in
-                TurnThreadCardView(card: card, onOpenThread: onOpenThread)
+                TurnThreadCardView(
+                    card: card,
+                    onOpenThread: onOpenThread,
+                    resolveLiveThread: resolveLiveThread,
+                    resolveKeptOutput: resolveKeptOutput
+                )
             }
             if hidden > 0 {
                 Button {
@@ -356,17 +574,32 @@ public struct TurnThreadCardView: View {
     @Environment(\.locale) private var locale
     public let card: ThreadFeedTurnThreadCard
     public let onOpenThread: ((String) -> Void)?
+    public let resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)?
+    public let resolveKeptOutput: (@Sendable (String) async -> String?)?
+    @State private var recoveredPlacement: (hostLabel: String?, nodeID: String?)?
 
-    public init(card: ThreadFeedTurnThreadCard, onOpenThread: ((String) -> Void)?) {
+    public init(
+        card: ThreadFeedTurnThreadCard,
+        onOpenThread: ((String) -> Void)?,
+        resolveLiveThread: ((ThreadFeedTurnThreadCard) -> ThreadSummary?)? = nil,
+        resolveKeptOutput: (@Sendable (String) async -> String?)? = nil
+    ) {
         self.card = card
         self.onOpenThread = onOpenThread
+        self.resolveLiveThread = resolveLiveThread
+        self.resolveKeptOutput = resolveKeptOutput
     }
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var displayTitle: String {
+    private var effectiveCard: ThreadFeedTurnThreadCard {
+        let placed = recoveredPlacement.map { card.withPlacement(hostLabel: $0.hostLabel, nodeID: $0.nodeID) } ?? card
+        return placed.enriched(with: resolveLiveThread?(placed))
+    }
+
+    private func displayTitle(for card: ThreadFeedTurnThreadCard) -> String {
         if let title = card.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             return title
         }
@@ -375,8 +608,14 @@ public struct TurnThreadCardView: View {
             : (card.childKind == .subagent ? "Subagent task" : "Another thread")
     }
 
-    private var subtitleText: String {
+    private func subtitleText(for card: ThreadFeedTurnThreadCard) -> String {
         let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
+        if let excerpt = card.excerpt, !excerpt.isEmpty {
+            if let host = card.hostLabel, !host.isEmpty {
+                return "\(host) · \(excerpt)"
+            }
+            return excerpt
+        }
         var parts: [String] = []
         if let host = card.hostLabel, !host.isEmpty {
             parts.append(host)
@@ -395,14 +634,17 @@ public struct TurnThreadCardView: View {
     }
 
     public var body: some View {
-        let style = ThreadChildKindBadgeStyle.resolve(for: card.childKind, isDark: colorScheme == .dark)
+        let resolved = effectiveCard
+        let title = displayTitle(for: resolved)
+        let subtitle = subtitleText(for: resolved)
+        let style = ThreadChildKindBadgeStyle.resolve(for: resolved.childKind, isDark: colorScheme == .dark)
         let rowContent = HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(style.background.color)
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(style.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-                Image(systemName: card.via == .send ? "paperplane" : card.childKind.systemImage)
+                Image(systemName: resolved.via == .send ? "paperplane" : resolved.childKind.systemImage)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(style.foreground.color)
             }
@@ -411,20 +653,20 @@ public struct TurnThreadCardView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(displayTitle)
+                    Text(title)
                         .font(GoatL10n.font(size: 14, weight: .medium, locale: effectiveLocale))
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    ThreadChildKindBadge(kind: card.childKind)
+                    ThreadChildKindBadge(kind: resolved.childKind)
                 }
                 HStack(spacing: 6) {
-                    Text(subtitleText)
+                    Text(subtitle)
                         .font(GoatL10n.font(size: 12, weight: .regular, locale: effectiveLocale))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    if let status = card.status, let statusPresentation = ThreadRowStatusPresentation.presentation(for: status) {
+                    if let status = resolved.status, let statusPresentation = ThreadRowStatusPresentation.presentation(for: status) {
                         HStack(spacing: 4) {
                             Circle()
                                 .fill(statusPresentation.color(palette))
@@ -452,20 +694,33 @@ public struct TurnThreadCardView: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-        if let onOpenThread {
-            Button {
-                onOpenThread(card.threadID)
-            } label: {
-                rowContent
-            }
-            .buttonStyle(.plain)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(card.childKind.localizedLabel(locale: effectiveLocale)): \(displayTitle), \(subtitleText)")
-            .accessibilityHint(GoatL10n.isKoreanLocale(effectiveLocale) ? "스레드 열기" : "Opens thread")
-        } else {
-            rowContent
+        Group {
+            if let onOpenThread {
+                Button {
+                    onOpenThread(resolved.resolvedOpenThreadID)
+                } label: {
+                    rowContent
+                }
+                .buttonStyle(.plain)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(card.childKind.localizedLabel(locale: effectiveLocale)): \(displayTitle), \(subtitleText)")
+                .accessibilityLabel("\(resolved.childKind.localizedLabel(locale: effectiveLocale)): \(title), \(subtitle)")
+                .accessibilityHint(GoatL10n.isKoreanLocale(effectiveLocale) ? "스레드 열기" : "Opens thread")
+            } else {
+                rowContent
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(resolved.childKind.localizedLabel(locale: effectiveLocale)): \(title), \(subtitle)")
+            }
+        }
+        .task(id: card.pendingSourceItemID) {
+            guard !card.placed,
+                  recoveredPlacement == nil,
+                  let sourceItemID = card.pendingSourceItemID,
+                  let resolveKeptOutput,
+                  let keptRaw = await resolveKeptOutput(sourceItemID),
+                  let found = TurnThreadCardsExtractor.keptResultPlace(threadID: card.threadID, keptOutputRaw: keptRaw) else {
+                return
+            }
+            recoveredPlacement = found
         }
     }
 }

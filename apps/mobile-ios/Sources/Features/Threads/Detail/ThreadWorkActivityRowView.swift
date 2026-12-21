@@ -89,13 +89,18 @@ public struct ThreadWorkActivityRowView: View {
 
     private var activity: ThreadFeedActivity { row.activity }
     /// The child thread this row opens, when a thread screen can open it.
+    /// Kept strictly on non-expandable notification / mid-turn `thread_created` rows so expandable
+    /// `dynamic_tool` calls (`task.create`, `thread.launch`, `thread.send`) keep their disclosure toggle.
     private var openableChild: String? {
-        guard onOpenThread != nil else { return nil }
-        return activity.notifiedChildThreadID ?? activity.turnThreadCard?.threadID
+        guard onOpenThread != nil, let notified = activity.notifiedChildThreadID else { return nil }
+        if activity.kind == .threadCreated, let scoped = activity.turnThreadCards.first?.resolvedOpenThreadID {
+            return scoped
+        }
+        return notified
     }
     /// Inline kind badge shown on `thread_created` / `task.create` / `thread.launch` activity rows.
     private var inlineChildBadgeKind: ThreadChildKind? {
-        if let card = activity.turnThreadCard { return card.childKind }
+        if let card = activity.turnThreadCards.first { return card.childKind }
         if activity.kind == .threadCreated { return .subthread }
         return nil
     }
@@ -203,7 +208,12 @@ public struct ThreadWorkActivityRowView: View {
     }
 
     private var accessibilityHint: String {
-        if openableChild != nil { return "Opens this agent's thread. Long press to copy." }
+        if openableChild != nil {
+            if inlineChildBadgeKind == .subthread {
+                return "Opens this subthread. Long press to copy."
+            }
+            return "Opens this agent's thread. Long press to copy."
+        }
         if activity.canExpand { return "Double tap to \(isExpanded ? "hide" : "show") full details. Long press to copy." }
         return "Long press to copy."
     }

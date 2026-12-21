@@ -601,14 +601,15 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             detail: "claude-opus-4-6",
             isProminentItem: true,
             notifiedChildThreadID: "thr_lane_ios",
-            turnThreadCard: ThreadFeedTurnThreadCard(
+            turnThreadCards: [ThreadFeedTurnThreadCard(
                 threadID: "thr_lane_ios",
                 title: "iOS Build 20 UI Lane",
                 childKind: .subthread,
                 via: .launch,
                 hostLabel: "mac-studio",
-                modelLabel: "claude-opus-4-6"
-            )
+                modelLabel: "claude-opus-4-6",
+                placed: true
+            )]
         )
         // 2. delegate_task dynamic tool -> `.subagent`
         let delegateTaskActivity = ThreadFeedActivity(
@@ -618,27 +619,29 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             callText: #"{"title":"Neon C-Gate Review","host":"macbookpro2"}"#,
             detail: #"{"threadId":"thr_cgate_1","host":"macbookpro2","peerNodeId":"node-mbp2"}"#,
             delegatedChildID: "thr_cgate_1",
-            turnThreadCard: ThreadFeedTurnThreadCard(
+            turnThreadCards: [ThreadFeedTurnThreadCard(
                 threadID: "thr_cgate_1",
                 title: "Neon C-Gate Review",
                 childKind: .subagent,
                 via: .launch,
                 hostLabel: "macbookpro2",
-                nodeID: "node-mbp2"
-            )
+                nodeID: "node-mbp2",
+                placed: true
+            )]
         )
         // 3. thread.send to the SAME `thr_lane_ios` -> deduplicated into 1 card with `.launch` winning!
         let sendSameThreadActivity = ThreadFeedActivity(
             id: "act-send-1", createdAt: now.addingTimeInterval(3), runID: "run-1",
             kind: .dynamicTool, lifecycle: .completed, action: .other,
             label: "thread.send",
-            turnThreadCard: ThreadFeedTurnThreadCard(
+            turnThreadCards: [ThreadFeedTurnThreadCard(
                 threadID: "thr_lane_ios",
                 title: nil,
                 childKind: .subthread,
                 via: .send,
-                hostLabel: "mac-studio"
-            )
+                hostLabel: "mac-studio",
+                placed: true
+            )]
         )
         let reply = ThreadFeedMessage(
             item: ThreadMessageItem(
@@ -670,6 +673,134 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
         XCTAssertEqual(messageRow.turnThreadCards[1].threadID, "thr_cgate_1")
         XCTAssertEqual(messageRow.turnThreadCards[1].childKind, .subagent)
         XCTAssertEqual(messageRow.turnThreadCards[1].hostLabel, "macbookpro2")
+        XCTAssertEqual(messageRow.turnThreadCards[1].resolvedOpenThreadID, "goat2-remote:node-mbp2:thr_cgate_1")
+        // P1-2: standalone `thread_created` row is suppressed once the closing assistant reply carries `turnThreadCards`
+        let visibleThreadCreatedRows = rows.compactMap { row -> ThreadFeedActivity? in
+            if case .workLog(let model) = row {
+                return model.rows.first(where: { $0.activity.kind == .threadCreated })?.activity
+            }
+            return nil
+        }
+        XCTAssertTrue(visibleThreadCreatedRows.isEmpty, "thread_created must not double-render once TurnThreadCards cover the run")
+    }
+
+    func testCGateR1Regressions_NodeIDResolutionStopGuardMultiThreadMCPNamesAndLiveEnrichment() {
+        // P0-1: Pen nodeId -> transport environmentID resolution + cards_reset/card_removed/archivedAt + composite key isolation
+        let store = LiveThreadRuntimeStore()
+        store.handleFrame("phone_hello", root: ["nodeId": "node-hub-pen", "environmentId": "env-hub"], environmentID: "env-hub")
+        store.handleFrame(
+            "card_changed",
+            root: [
+                "card": [
+                    "id": "thr_same_id",
+                    "title": "Remote Delegate On MBP2",
+                    "status": "running",
+                    "machine": ["nodeId": "node-mbp2", "name": "macbookpro2"],
+                    "launchedBy": ["kind": "launch", "threadId": "thr_parent", "environmentId": "node-hub-pen", "via": "delegate_task"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        store.handleFrame(
+            "card_changed",
+            root: [
+                "card": [
+                    "id": "thr_same_id",
+                    "title": "Remote Launch On Studio",
+                    "status": "running",
+                    "machine": ["nodeId": "node-studio", "name": "mac-studio"],
+                    "launchedBy": ["kind": "launch", "threadId": "thr_parent", "environmentId": "node-hub-pen", "via": "thread_launch"],
+                ],
+            ],
+            environmentID: "env-hub"
+        )
+        let children = store.childThreads(environmentID: "env-hub", parentRawThreadID: "thr_parent")
+        XCTAssertEqual(children.count, 2, "Composite (childEnv, rawID) key must prevent cross-host collisions and resolve Pen nodeId")
+        XCTAssertEqual(Set(children.map(\.childKind)), [.subagent, .subthread])
+
+        // card_removed & archivedAt evict remote children from parent's bucket
+        store.handleFrame("card_removed", root: ["threadId": "thr_same_id", "machine": ["nodeId": "node-mbp2"]], environmentID: "env-hub")
+        XCTAssertEqual(store.childThreads(environmentID: "env-hub", parentRawThreadID: "thr_parent").count, 1)
+        store.handleFrame(
+            "card_changed",
+            root: ["card": ["id": "thr_same_id", "archivedAt": "2026-12-22T00:00:00Z", "machine": ["nodeId": "node-studio"]]],
+            environmentID: "env-hub"
+        )
+        XCTAssertTrue(store.childThreads(environmentID: "env-hub", parentRawThreadID: "thr_parent").isEmpty)
+
+        // P0-2: Launched subthreads NEVER expose stop_agents target; pill accessibility distinguishes subthreads
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let runningSubthread = AgentSnapshot(
+            id: "thr_subthread", threadID: "thr_parent", runID: "r1", title: nil, prompt: "",
+            status: .running, progress: nil, result: nil, childThreadID: "env-hub::thr_subthread",
+            remoteHost: nil, remoteThreadID: nil, workflowName: nil, isWorkflow: false,
+            origin: .appOwned, driver: nil, nativeTaskID: nil, nativeRefStrong: false,
+            startedAt: now, completedAt: nil, updatedAt: now, childKind: .subthread
+        )
+        XCTAssertNil(resolveAgentStopTarget(runningSubthread), "Launched subthreads must not offer stop_agents Stop button")
+        let subthreadSheetRow = resolveAgentSheetRow(runningSubthread, environmentID: "env-hub", resolveHost: { _ in nil }, nowMs: now.timeIntervalSince1970 * 1000, metadata: nil)
+        XCTAssertEqual(subthreadSheetRow.model.title, "Subthread")
+        XCTAssertEqual(subthreadSheetRow.openHint, "Opens this subthread")
+        let subthreadRoster = deriveAgentTurnRoster(runs: [AgentRun(id: "r1", status: .running, ordinal: 1, startedAt: now)], agents: [runningSubthread])
+        XCTAssertEqual(resolveAgentPillSegment(subthreadRoster)?.accessibilityLabel, "1 of 1 subthread working")
+
+        // P0-4 & P1-1 & P1-4: MCP-namespaced names, {name, arguments}, create_threads multi-card, outputOmitted, local host suppression & dedup
+        let multi = TurnThreadCardsExtractor.parseDynamicToolCards(
+            toolName: "mcp__goat__create_threads",
+            inputObj: ["host": "local-mbp"],
+            outputRaw: #"{"threads":[{"threadId":"t1","title":"One","host":"local-mbp"},{"threadId":"t2","title":"Two","host":"studio","peerNodeId":"node-s"}]}"#,
+            outputMeta: nil
+        )
+        XCTAssertEqual(multi.map(\.threadID), ["t1", "t2"])
+        XCTAssertNil(multi[0].hostLabel, "Local launch with peerNodeId == nil must not stamp local hostLabel")
+        XCTAssertEqual(multi[1].hostLabel, "studio")
+        XCTAssertEqual(multi[1].resolvedOpenThreadID, "goat2-remote:node-s:t2")
+
+        let dotNamespaced = TurnThreadCardsExtractor.parseDynamicToolCards(
+            toolName: "goat.goat_call",
+            inputObj: ["name": "delegate_task", "arguments": #"{"title":"Audit"}"#],
+            outputRaw: nil,
+            outputMeta: ["threads": ["t_omitted"]],
+            sourceItemID: "item-99",
+            outputOmitted: true
+        )
+        XCTAssertEqual(dotNamespaced.count, 1)
+        XCTAssertEqual(dotNamespaced[0].childKind, .subagent)
+        XCTAssertFalse(dotNamespaced[0].placed)
+        XCTAssertEqual(dotNamespaced[0].pendingSourceItemID, "item-99")
+        let kept = TurnThreadCardsExtractor.keptResultPlace(
+            threadID: "t_omitted",
+            keptOutputRaw: #"{"status":"ok","value":{"threadId":"t_omitted","host":"studio","peerNodeId":"node-s"}}"#
+        )
+        XCTAssertEqual(kept?.hostLabel, "studio")
+        XCTAssertEqual(kept?.nodeID, "node-s")
+
+        // P1-4: Unplaced local thread_created MUST NOT merge with a remote send to another machine
+        let unplacedLocal = ThreadFeedTurnThreadCard(threadID: "t_dup", title: "Local", childKind: .subthread, via: .launch, placed: false)
+        let remoteSend = ThreadFeedTurnThreadCard(threadID: "t_dup", title: nil, childKind: .subthread, via: .send, hostLabel: "studio", nodeID: "node-s", placed: true)
+        XCTAssertEqual(TurnThreadCardsExtractor.deduplicateAndMerge([unplacedLocal, remoteSend]).count, 2)
+
+        // P2-1: Promoted thread with stray `via` stays nil; legacy SQLite `launchedBy` thread ID classifies as `.subthread`
+        XCTAssertNil(ThreadChildKind.classify(
+            sideChatOfThreadID: nil, parentThreadID: nil, lineageRelationship: nil,
+            launchedByKind: "promotion", launchedByVia: "delegate_task"
+        ))
+        XCTAssertEqual(ThreadChildKind.classify(
+            sideChatOfThreadID: nil, parentThreadID: nil, lineageRelationship: nil,
+            launchedByKind: "thr_parent_legacy", launchedByVia: nil
+        ), .subthread)
+
+        // P2-2: Live ThreadSummary enrichment populates live status, title, and excerpt
+        let liveThread = ThreadSummary(
+            id: "node-s::t2", title: "Live Studio Lane", projectName: "goat", machineName: "studio",
+            previewText: "Tests green", runState: .running, unreadCount: 0, isPinned: false,
+            machineID: "node-s", status: .working, updatedAt: now
+        )
+        let matched = TurnThreadCardsExtractor.matchLiveThread(for: multi[1], in: [liveThread])
+        let enriched = multi[1].enriched(with: matched)
+        XCTAssertEqual(enriched.title, "Live Studio Lane")
+        XCTAssertEqual(enriched.status, .working)
+        XCTAssertEqual(enriched.excerpt, "Tests green")
     }
 
     func testTurnThreadCardJSONExtractionParsesGoatCallDelegateTaskAndThreadLaunch() {

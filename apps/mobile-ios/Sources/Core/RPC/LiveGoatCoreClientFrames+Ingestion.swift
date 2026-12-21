@@ -51,6 +51,7 @@ extension LiveGoatCoreClientFrames {
             if let nodeID = (root["nodeId"] as? String) ?? (reportedEnv.isEmpty ? nil : reportedEnv),
                MobileWireRoutingBridge.isValidHostEnvironmentID(nodeID) {
                 catalog.recordLocalNodeID(nodeID, forTransport: environmentID)
+                botSettings.runtimeStore.recordLocalNodeID(nodeID, forTransport: environmentID)
             }
             let helloObj = root["hello"] as? [String: Any]
             let capabilities = ((root["capabilities"] as? [String]) ?? (helloObj?["capabilities"] as? [String]) ?? [])

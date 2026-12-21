@@ -62,17 +62,19 @@ public struct ThreadAgentsRouteScreen: View {
     }
 
     @ViewBuilder private var content: some View {
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         switch model.state {
         case .loading:
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         case .empty:
-            Text("No agents in this turn.").font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+            Text(isKo ? "이 턴에 실행된 에이전트가 없습니다." : "No agents in this turn.")
+                .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 24)
         case .failed(let message):
             VStack(spacing: 12) {
-                Text("Could not load agents").font(.headline)
+                Text(isKo ? "에이전트를 불러올 수 없습니다" : "Could not load agents").font(.headline)
                 Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                Button("Retry") { model.prepareRetry() }
+                Button(isKo ? "다시 시도" : "Retry") { model.prepareRetry() }
             }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         case .loaded:
             let turn = model.roster.flatMap { deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents) }
@@ -88,7 +90,7 @@ public struct ThreadAgentsRouteScreen: View {
     private func roster(_ turn: AgentTurnRoster?, now: Date) -> some View {
         let sections = ThreadAgentsGrouping.sections(for: turn?.agents ?? [], locale: effectiveLocale)
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(sections) { section in
                     ThreadAgentsSectionHeaderView(kind: section.kind, title: section.title)
                     ForEach(section.items) { agent in

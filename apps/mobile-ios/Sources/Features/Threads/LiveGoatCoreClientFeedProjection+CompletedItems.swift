@@ -222,14 +222,17 @@ extension LiveGoatCoreClientFeedProjection {
             let delegatedChildID = (outputMeta?["threadId"] as? String)?.feedTrimmedNonEmpty
                 ?? ((outputMeta?["thread"] as? [String: Any])?["threadId"] as? String)?.feedTrimmedNonEmpty
             let inputObj = (item["input"] as? [String: Any]) ?? (item["arguments"] as? [String: Any])
-            let turnThreadCard: ThreadFeedTurnThreadCard? = (lifecycle == .completed)
-                ? TurnThreadCardsExtractor.parseDynamicToolCard(
+            let outputOmitted = (item["outputOmitted"] as? Bool) == true
+            let turnThreadCards: [ThreadFeedTurnThreadCard] = (lifecycle == .completed)
+                ? TurnThreadCardsExtractor.parseDynamicToolCards(
                     toolName: name,
                     inputObj: inputObj,
                     outputRaw: item["output"] ?? item["result"],
-                    outputMeta: outputMeta
+                    outputMeta: outputMeta,
+                    sourceItemID: id,
+                    outputOmitted: outputOmitted
                 )
-                : nil
+                : []
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
@@ -241,7 +244,7 @@ extension LiveGoatCoreClientFeedProjection {
                 indicatesFailure: failed,
                 delegatedChildID: delegatedChildID,
                 savedArtifact: savedArtifact,
-                turnThreadCard: turnThreadCard
+                turnThreadCards: turnThreadCards
             )))
             if let htmlObj = outputMeta?["htmlRender"] as? [String: Any],
                let attID = (htmlObj["attachmentId"] as? String)?.feedTrimmedNonEmpty {
@@ -471,7 +474,7 @@ extension LiveGoatCoreClientFeedProjection {
                 detail: targetModel,
                 isProminentItem: true,
                 notifiedChildThreadID: targetThreadID,
-                turnThreadCard: turnThreadCard
+                turnThreadCards: turnThreadCard.map { [$0] } ?? []
             )))
 
         default:
