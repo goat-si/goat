@@ -505,6 +505,10 @@ class ThreadsViewModel(
     fun toggleLaunchGroup(parentKey: String, expanded: Boolean) =
         filterStore.toggleLaunchGroup(parentKey, expanded)
 
+    fun toggleBotsFold() {
+        partitionLocal.update { it.copy(botsFoldExpanded = !it.botsFoldExpanded) }
+    }
+
     fun showMoreLaunchChildren(parentKey: String) {
         partitionLocal.update { state ->
             val current = state.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE

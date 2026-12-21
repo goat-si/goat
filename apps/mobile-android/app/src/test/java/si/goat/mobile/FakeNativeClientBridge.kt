@@ -53,6 +53,8 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     val sentRawTextFrames = CopyOnWriteArrayList<Pair<String, String>>()
     val openedManagedSockets = CopyOnWriteArrayList<Pair<String, PenOpenSocketRequest>>()
     val closedSocketIds = CopyOnWriteArrayList<Triple<String, Int, String>>()
+    val offeredZstdSockets = CopyOnWriteArrayList<Triple<String, String, Boolean>>()
+    val wireEventLog = CopyOnWriteArrayList<String>()
     val closedPairingIds = CopyOnWriteArrayList<String>()
     val outboxReconnectGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
     val outboxTakeReadyGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
@@ -167,6 +169,12 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         closedSocketIds.add(Triple(socketId, code, reason))
     }
 
+    override fun offerClientWsZstd(socketId: String, reqId: String, includeSchemaBinary: Boolean): Boolean {
+        offeredZstdSockets.add(Triple(socketId, reqId, includeSchemaBinary))
+        wireEventLog.add("offer_zstd:$socketId:$includeSchemaBinary")
+        return true
+    }
+
     override fun sendRpcRequest(
         environmentId: String,
         method: String,
@@ -225,6 +233,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
             }
         }
         subscribeError?.let { throw it }
+        wireEventLog.add("subscribe:$topic")
         sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson, cursor, socketId, attachmentEpoch))
         return NativeRpcOutboundFrame(
             environmentId = environmentId,

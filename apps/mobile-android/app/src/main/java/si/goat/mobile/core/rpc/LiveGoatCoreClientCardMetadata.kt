@@ -99,7 +99,17 @@ internal object LiveGoatCoreClientCardMetadata {
         val parentObj = obj.optJSONObject("parent")
         val launchedKind = launchedBy?.optNonNullString("kind")?.lowercase().orEmpty()
         val launchedVia = launchedBy?.optNonNullString("via")?.lowercase().orEmpty()
+        val launchedWorkKind = launchedBy?.optNonNullString("workKind")?.trim()?.lowercase()?.ifEmpty { null }
+        val rawLaunchedThreadId = launchedBy?.optNonNullString("threadId")?.trim()?.ifEmpty { null }
         val rawLaunchedEnv = launchedBy?.optNonNullString("environmentId")?.trim()?.ifEmpty { null }
+        val canonicalLaunchedEnv = if (rawLaunchedThreadId != null) {
+            LiveGoatCoreClientProjections.canonicalizeMachineNodeId(rawLaunchedEnv, localNodeIdToEnvId) ?: cardEnvId
+        } else {
+            null
+        }
+        val botWorkKind = obj.optNonNullString("botWorkKind").trim().lowercase().ifEmpty { null }
+        val isBotSession = obj.optBoolean("botSession", false)
+        val sideChatOfThreadId = obj.optNonNullString("sideChatOf").trim().ifEmpty { null }
         val isRemoteDelegatedChild = !hasOrganizedParentKey &&
             !isSubagent &&
             (launchedKind.isEmpty() || launchedKind == "launch") &&
@@ -178,8 +188,17 @@ internal object LiveGoatCoreClientCardMetadata {
             prUrl = prUrl,
             settledEpochMs = settledAtMs,
             isSubagent = isSubagent,
-            isCodingBotWork = obj.optNonNullString("botWorkKind").equals("coding", ignoreCase = true),
-            isSideChat = obj.optNonNullString("sideChatOf").isNotBlank(),
+            isCodingBotWork = botWorkKind == "coding",
+            isBotSession = isBotSession,
+            botWorkKind = botWorkKind,
+            launchedByKind = launchedKind.ifEmpty { null },
+            launchedByVia = launchedVia.ifEmpty { null },
+            launchedByWorkKind = launchedWorkKind,
+            rawLaunchedByThreadId = rawLaunchedThreadId,
+            rawLaunchedByEnvironmentId = canonicalLaunchedEnv,
+            sideChatOfThreadId = sideChatOfThreadId,
+            hasActiveRun = hasActiveRun,
+            isSideChat = sideChatOfThreadId != null,
             workingDurationLabel = workingDurationLabel,
             isRemoteMachine = isRemote,
             remoteMachineName = remoteName,

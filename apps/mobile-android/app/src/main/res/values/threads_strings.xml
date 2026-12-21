@@ -87,4 +87,16 @@
     <string name="threads_hub_recovery_offline">%1$s is offline. This phone moves back to it automatically when it returns.</string>
     <string name="threads_hub_recovery_checking">Checking whether %1$s is back. This phone moves back to it automatically.</string>
     <string name="threads_hub_recovery_back">%1$s is back. Moving back to it shortly.</string>
+    <string name="threads_section_priority">Priority</string>
+    <string name="threads_section_priority_count">Priority (%1$d)</string>
+    <string name="threads_section_threads">Threads</string>
+    <string name="threads_section_working">Working</string>
+    <string name="threads_section_snoozed">Snoozed</string>
+    <string name="threads_section_settled">Settled</string>
+    <string name="threads_bots_running">Bots · %1$d running</string>
+    <string name="threads_bots_running_a11y">Bots, %1$d running</string>
+    <string name="threads_priority_actions">Priority actions</string>
+    <string name="threads_priority_mark_all_read">Mark all as read</string>
+    <string name="threads_priority_clear_read">Clear read threads</string>
+    <string name="threads_untitled">Untitled thread</string>
 </resources>

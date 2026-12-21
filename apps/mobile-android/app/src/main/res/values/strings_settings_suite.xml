@@ -76,9 +76,19 @@
     <string name="settings_suite_scope_all_connected_envs">All connected environments</string>
     <string name="settings_suite_scope_all_projects">All projects</string>
     <string name="settings_suite_checklist_header">Setup checklist</string>
+    <string name="settings_suite_checklist_progress">%1$d of %2$d complete</string>
     <string name="settings_suite_checklist_show">Show checklist</string>
     <string name="settings_suite_checklist_hide">Hide checklist</string>
     <string name="settings_suite_checklist_reset">Reset progress</string>
+    <string name="settings_suite_checklist_step_pair_title">Pair a computer</string>
+    <string name="settings_suite_checklist_step_pair_desc">Scan a QR code or paste a link from GOAT on your computer.</string>
+    <string name="settings_suite_checklist_step_verify_title">Verify live connection</string>
+    <string name="settings_suite_checklist_step_verify_desc">Confirm your paired computer is online and reachable.</string>
+    <string name="settings_suite_checklist_step_notifications_title">Enable notifications</string>
+    <string name="settings_suite_checklist_step_notifications_desc">Receive alerts when an agent finishes or needs your input.</string>
+    <string name="settings_suite_checklist_status_pending">Not set up</string>
+    <string name="settings_suite_checklist_status_attention">Needs attention</string>
+    <string name="settings_suite_checklist_status_skipped">Skipped</string>
     <string name="settings_suite_system_default">System default</string>
     <string name="settings_suite_none">None</string>
 
