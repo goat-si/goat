@@ -182,6 +182,8 @@ internal class LiveGoatCoreClientFrames(
 
     private val inboxLock = Any()
     private val inboxByEnv = LinkedHashMap<String, List<InboxItem>>()
+    private val dismissedBadgeCountByEnv = LinkedHashMap<String, Int>()
+    private val disconnectedInboxEnvs = HashSet<String>()
     private val inboxMetaById = ConcurrentHashMap<String, InboxResolutionMeta>()
     private val threadRequestTargets = ConcurrentHashMap<String, Pair<String, String>>()
     private val askQuestionIds = ConcurrentHashMap<String, String>()
@@ -247,6 +249,12 @@ internal class LiveGoatCoreClientFrames(
         cardsStore.markThreadVisitedLocally(scopedId, visitedAtEpochMs)
     fun onEnvironmentDisconnected(environmentId: String) {
         cardsStore.onEnvironmentDisconnected(environmentId)
+        val shouldRepublishInbox = synchronized(inboxLock) {
+            disconnectedInboxEnvs.add(environmentId)
+            val removedOverride = dismissedBadgeCountByEnv.remove(environmentId) != null
+            removedOverride || inboxByEnv.containsKey(environmentId)
+        }
+        if (shouldRepublishInbox) publishInbox()
         onEnvironmentDisconnectedCallback?.invoke(environmentId)
     }
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> =
@@ -356,6 +364,8 @@ internal class LiveGoatCoreClientFrames(
         _fleetVersion.value += 1L
         synchronized(inboxLock) {
             inboxByEnv.remove(environmentId)
+            dismissedBadgeCountByEnv.remove(environmentId)
+            disconnectedInboxEnvs.remove(environmentId)
             pendingInboxParts.remove(environmentId)
         }
         threadRequestTargets.entries.removeAll { it.value.first == environmentId }
@@ -636,6 +646,8 @@ internal class LiveGoatCoreClientFrames(
             metas.add(meta)
         }
         synchronized(inboxLock) {
+            disconnectedInboxEnvs.remove(environmentId)
+            dismissedBadgeCountByEnv.remove(environmentId)
             inboxByEnv[environmentId] = projected
             inboxMetaById.entries.removeAll { it.value.environmentId == environmentId }
             metas.forEach { meta ->
@@ -648,21 +660,42 @@ internal class LiveGoatCoreClientFrames(
     }
 
     private fun publishInbox() {
-        val all = synchronized(inboxLock) {
-            val deduped = LinkedHashMap<Pair<String, String>, InboxItem>()
-            for (items in inboxByEnv.values) {
+        val (hasAuthoritative, all, needsYou) = synchronized(inboxLock) {
+            val deduped = LinkedHashMap<Pair<String, String>, Pair<String, InboxItem>>()
+            for ((envId, items) in inboxByEnv) {
                 for (item in items) {
                     val key = item.threadId to item.id
                     val existing = deduped[key]
                     if (existing == null || inboxMetaById[item.id]?.remoteMachineNodeId == null) {
-                        deduped[key] = item
+                        deduped[key] = envId to item
                     }
                 }
             }
-            deduped.values.toList()
+            fun isActiveInboxHost(envId: String): Boolean =
+                isConnected(envId) || envId !in disconnectedInboxEnvs
+
+            var personWaiting = 0
+            for ((envId, item) in deduped.values) {
+                if (!isActiveInboxHost(envId)) continue
+                if (dismissedBadgeCountByEnv.containsKey(envId)) continue
+                if (!item.requiresAction) continue
+                if (inboxMetaById[item.id]?.routedToAgent == true) continue
+                personWaiting += 1
+            }
+            for ((envId, overrideCount) in dismissedBadgeCountByEnv) {
+                if (isActiveInboxHost(envId)) {
+                    personWaiting += overrideCount.coerceAtLeast(0)
+                }
+            }
+            Triple(inboxByEnv.isNotEmpty(), deduped.values.map { it.second }, personWaiting)
         }
-        val needsYou = all.count { it.requiresAction }
-        workspaceFlow.update { current -> current.copy(inboxItems = all, needsYouCount = needsYou) }
+        workspaceFlow.update { current ->
+            if (hasAuthoritative) {
+                current.copy(inboxItems = all, needsYouCount = needsYou)
+            } else {
+                current.copy(needsYouCount = needsYou)
+            }
+        }
     }
 
     private fun handlePreviewFrame(root: JSONObject) {
@@ -682,7 +715,13 @@ internal class LiveGoatCoreClientFrames(
         val reason = root.optNullableString("reason")?.trim().orEmpty()
         val openAsks = root.optInt("threadOpenAsks", -1)
         val badgeCount = if (root.has("badgeCount") && !root.isNull("badgeCount")) root.optInt("badgeCount", -1) else -1
-        if (badgeCount >= 0) workspaceFlow.update { current -> current.copy(needsYouCount = badgeCount) }
+        if (badgeCount >= 0) {
+            synchronized(inboxLock) {
+                disconnectedInboxEnvs.remove(environmentId)
+                dismissedBadgeCountByEnv[environmentId] = badgeCount.coerceAtLeast(0)
+            }
+            publishInbox()
+        }
         if (rawThreadId.isNotEmpty()) {
             val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
             cardsStore.applyNotificationDismissedToCard(environmentId, scopedId, reason, openAsks)
