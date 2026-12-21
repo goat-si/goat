@@ -42,6 +42,10 @@ targets:
       - path: Sources/AppEntry
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
+      - path: Resources/LinkIcons
+        type: folder
+      - path: Resources/FileIcons
+        type: folder
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
@@ -71,6 +75,10 @@ targets:
     sources:
       - path: Sources/AppEntry
       - path: Resources/Localizable.xcstrings
+      - path: Resources/LinkIcons
+        type: folder
+      - path: Resources/FileIcons
+        type: folder
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
@@ -93,6 +101,10 @@ targets:
     sources:
       - path: Sources/AppEntry
       - path: Resources/Localizable.xcstrings
+      - path: Resources/LinkIcons
+        type: folder
+      - path: Resources/FileIcons
+        type: folder
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
@@ -115,6 +127,10 @@ targets:
     sources:
       - path: Sources/AppEntry
       - path: Resources/Localizable.xcstrings
+      - path: Resources/LinkIcons
+        type: folder
+      - path: Resources/FileIcons
+        type: folder
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore

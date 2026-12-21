@@ -70,6 +70,8 @@ packageTargets.append(
         resources: [
             .process("Sources/Resources"),
             .process("Resources/Localizable.xcstrings"),
+            .copy("Resources/LinkIcons"),
+            .copy("Resources/FileIcons"),
         ],
         swiftSettings: [
             .enableUpcomingFeature("ExistentialAny"),
