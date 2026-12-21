@@ -22,13 +22,17 @@ extension LiveGoatCoreClient {
         if shouldPersistActive {
             machineStore.saveActiveMachineID(id)
         }
+        let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+        socketGovernor.focusMachine(machineToConnect?.environmentID ?? id)
+        bridge.syncSupervisorFocusHost(machineToConnect?.environmentID ?? id, nowMs: nowMs)
+        lock.withLock { workspaceStateGeneration &+= 1 }
         if let machine = machineToConnect, lock.withLock({
             socketIDByEnv[machine.environmentID] == nil
                 && pendingSocketIDByEnv[machine.environmentID] == nil
                 && reconnectWorkItemByEnv[machine.environmentID] == nil
                 && !revokedEnvIDs.contains(machine.environmentID)
         }) {
-            _ = try? connectMachineSocket(machine)
+            _ = try? connectMachineSocket(machine, demand: .explicitDirect)
         }
         return try await loadWorkspaceSnapshot()
     }
@@ -45,12 +49,14 @@ extension LiveGoatCoreClient {
             let sock = socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
             lastDrainedSocketIDByEnv.removeValue(forKey: id)
             invalidateOfflineShellSummaryLocked()
+            workspaceStateGeneration &+= 1
             return sock
         }) {
+            socketGovernor.releaseSocket(environmentID: id, socketID: oldSocket)
             bridge.closeManagedSocket(socketID: oldSocket, reason: "reconnect")
             lock.withLock { _ = subscribedThreadsByEnv.removeValue(forKey: id) }
         }
-        try connectMachineSocket(machine)
+        try connectMachineSocket(machine, demand: .explicitDirect)
         let liveStatus = lock.withLock { connectionStatusByEnv[id] ?? .connecting }
         return machine.toMachineSummary(status: liveStatus, activeThreadCount: 0)
     }
@@ -308,8 +314,13 @@ extension LiveGoatCoreClient {
             }
             persistMachinesSnapshot()
             machineStore.saveActiveMachineID(record.environmentID)
-            try connectMachineSocket(record)
-            notifyWorkspaceChanged()
+            if socketGovernor.currentHomeEnvironmentID == nil {
+                let newlyPairedHomeEvictions = socketGovernor.setHomeEnvironmentID(record.environmentID)
+                applyGovernorEvictions(newlyPairedHomeEvictions)
+                bridge.syncSupervisorHomeHost(record.environmentID)
+            }
+            try connectMachineSocket(record, demand: .explicitDirect)
+            notifyWorkspaceChangedCoalesced(urgent: true)
             let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
             return record.toMachineSummary(status: liveStatus, activeThreadCount: 0)
 

@@ -497,6 +497,10 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
         entitlement: String,
         timeoutMs: UInt64
     ) throws
+    func syncSupervisorHomeHost(_ environmentID: String?)
+    func syncSupervisorFocusHost(_ environmentID: String?, nowMs: UInt64)
+    func syncSupervisorDisconnectHost(_ environmentID: String)
+    func syncSupervisorTick(nowMs: UInt64)
 }
 
 public extension NativeClientBridgeProtocol {
@@ -504,6 +508,10 @@ public extension NativeClientBridgeProtocol {
     func cancelRpcRequest(requestID: String) {}
     func compiledRelays() -> [String] { PairingLinkParser.defaultPenRelays }
     func shellSummary() -> NativeShellSummaryRecord? { nil }
+    func syncSupervisorHomeHost(_ environmentID: String?) {}
+    func syncSupervisorFocusHost(_ environmentID: String?, nowMs: UInt64) {}
+    func syncSupervisorDisconnectHost(_ environmentID: String) {}
+    func syncSupervisorTick(nowMs: UInt64) {}
     func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?) {}
     func setSocketCloseDetailHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ code: UInt16, _ reason: String, _ refusalReason: String?) -> Void)?) {}
     func penHttpUpload(

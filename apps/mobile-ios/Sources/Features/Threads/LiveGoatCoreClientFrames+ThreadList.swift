@@ -109,7 +109,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         lock.withLock { (lifecyclesByScopedID, localVisitedAtMsByScopedID) }
     }
 
-    func updateHostStatus(from root: [String: Any], environmentID: String) {
+    @discardableResult
+    func updateHostStatus(from root: [String: Any], environmentID: String) -> Bool {
         var caps = LiveHostStatusCapabilities()
         caps.remoteMarkRead = (root["remoteMarkRead"] as? Bool) ?? false
         caps.remoteThreadCommands = (root["remoteThreadCommands"] as? Bool) ?? false
@@ -118,8 +119,10 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         if let soft = root["softDeleteReceipts"] as? Bool {
             caps.softDeleteReceipts = soft
         }
-        lock.withLock {
+        return lock.withLock {
+            let changed = hostStatusByEnv[environmentID] != caps
             hostStatusByEnv[environmentID] = caps
+            return changed
         }
     }
 

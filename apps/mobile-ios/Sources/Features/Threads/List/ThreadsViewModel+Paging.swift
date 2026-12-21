@@ -167,6 +167,17 @@ extension ThreadsViewModel {
         // (or when the host page finished non-pending with empty/partial data), preserving fail-closed tests.
         if !pager.isPending || !pager.threads.isEmpty {
             add { [.approval, .input, .working, .waiting].contains($0.status) }
+            // Pull in missing launcher parents for any listed child lane so cross-host children ALWAYS
+            // fold under their parent (lifting the parent into Priority) instead of leaking as orphans.
+            let ancestors = ThreadListPartition.collectFoldableAncestors(
+                of: listed,
+                from: liveThreads,
+                allowedMachineID: selectedMachineID
+            )
+            for parent in ancestors
+                where seen.insert(parent.id).inserted && seenCanonical.insert(canonicalDedupKey(parent)).inserted {
+                listed.append(parent)
+            }
             // C-Gate P1-2: resolve only foldable descendants whose ancestor is already in `listed`
             // (spanning machines so cross-machine children stay attached to their launcher when a
             // machine filter is active, without injecting orphaned/detached children past pagination).

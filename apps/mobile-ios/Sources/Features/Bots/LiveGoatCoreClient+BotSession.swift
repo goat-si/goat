@@ -472,6 +472,37 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         )
     }
 
+    public func goatBotLoadOlderChat(
+        botID: String,
+        chatID: String,
+        before: UInt64
+    ) async throws -> GoatBotChatSnapshot {
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        var params: [String: Any] = [
+            "threadId": chatID,
+            "before": before,
+            "limit": ThreadHistoryPageMerger.defaultPageLimit,
+        ]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
+        }
+        let pageJSON = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "read_page",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params)
+        )
+        let confirmed = try confirmedBotTarget(botID, thread: chatID)
+        let envSnap = frames.botSettings.snapshot(for: confirmed.transportEnvironmentID)
+        let canOperate = envSnap.canOperate(connected: true)
+        return GoatBotPageProjection.project(
+            pageJSON: pageJSON,
+            activeMarkdownOverride: nil,
+            botID: botID,
+            chatID: chatID,
+            canOperate: canOperate
+        )
+    }
+
     private func ensureBotThreadSubscribed(target: ConfirmedBotTarget) {
         guard let remote = target.remoteMachine else {
             ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.threadID)

@@ -130,6 +130,10 @@ public final class GoatBotFullViewModel {
     /// Pagination state from the latest snapshot.
     public internal(set) var hasMoreHistory = false
     public internal(set) var oldestSeq: UInt64?
+    public internal(set) var isLoadingOlderHistory = false
+    public internal(set) var olderHistoryError: String?
+    public var hasOlderHistory: Bool { hasMoreHistory && oldestSeq != nil }
+    public var nextBeforeSeq: UInt64? { oldestSeq }
     /// When `true` (production `GoatBotRouteScreen`), `open(bot:)` defers `reloadHome()` until the Home sheet opens.
     public var deferHomeLoad = false
     /// Set by `cancelAllTasks()` when the view disappears so returning triggers a catch-up refresh.
@@ -406,6 +410,10 @@ public final class GoatBotFullViewModel {
         if clearRows {
             replaceRows([])
         }
+        hasMoreHistory = false
+        oldestSeq = nil
+        isLoadingOlderHistory = false
+        olderHistoryError = nil
         approvals = []
         approvalsInFlight = []
         closedApprovalIDs = []
@@ -507,6 +515,7 @@ public final class GoatBotFullViewModel {
         }
         hasMoreHistory = snapshot.hasMoreHistory
         oldestSeq = snapshot.oldestSeq
+        olderHistoryError = nil
         approvals = snapshot.approvals
         approvalsInFlight = approvalsInFlight.filter { id in snapshot.approvals.contains { $0.requestID == id } }
         closedApprovalIDs = closedApprovalIDs.filter { id in snapshot.approvals.contains { $0.requestID == id } }
@@ -562,6 +571,16 @@ public final class GoatBotFullViewModel {
             if row.kind == .bot && row.isStreaming && row.id != "streaming-tail" {
                 next.removeAll { $0.id == "streaming-tail" }
             }
+            if row.kind == .bot && !row.isProactive {
+                for idx in next.indices.reversed() {
+                    if next[idx].kind == .user {
+                        if next[idx].delivery == .sent {
+                            next[idx].delivery = .read(at: row.createdAt)
+                        }
+                        break
+                    }
+                }
+            }
             next.append(row)
             replaceRows(next)
         case .appendText(let rowID, let offset, let text):
@@ -614,7 +633,20 @@ public final class GoatBotFullViewModel {
             liveStatus = phase
         case .turnRunning(let running):
             turnRunning = running
-            if !running { stopPending = false }
+            if running {
+                let readAt = now()
+                for idx in rows.indices.reversed() {
+                    if rows[idx].kind == .user {
+                        if rows[idx].delivery == .sent {
+                            rows[idx].delivery = .read(at: readAt)
+                            refreshFeedRow(at: idx)
+                        }
+                        break
+                    }
+                }
+            } else {
+                stopPending = false
+            }
         }
     }
 
