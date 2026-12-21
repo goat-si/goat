@@ -49,10 +49,12 @@ extension ThreadsViewModel {
                     if !thread.isTopLevelRoot && (thread.runState == .running || thread.runState == .needsApproval) {
                         nonRootChildren.append(offset)
                     }
-                    // C-Gate R1 P0-1: Exclude hidden lineage subagents (`isHiddenLineageChild`) from foldable
-                    // `liveCandidates` / `childrenByParentID` so they never pollute `computedLauncherRollups`,
-                    // starve real children out of the 8/25 lazy cap, or fabricate phantom launch groups.
-                    if thread.sideChatOfThreadID == nil && !thread.isHiddenLineageChild {
+                    // Exclude idle/finished hidden lineage subagents (`isHiddenLineageChild`) from foldable
+                    // `liveCandidates` / `childrenByParentID` so they never fabricate phantom launch groups,
+                    // while keeping ACTIVE local `parent.threadId` subagents so running grandchildren under
+                    // `v 1 thread · 1 running` materialize cleanly at depth 2+.
+                    if thread.sideChatOfThreadID == nil
+                        && (!thread.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(thread)) {
                         liveCandidates.append(thread)
                         candidateIDs.insert(thread.id)
                     }
@@ -65,8 +67,15 @@ extension ThreadsViewModel {
             self.botSessionThreadIDs = botIDs
             self.liveCandidateIDs = candidateIDs
 
+            let hiddenSubagentOwners = ThreadListPartition.hiddenSubagentOwnerMap(
+                from: threads,
+                visibleIDs: candidateIDs
+            )
             // Single-pass parent -> foldable children + child -> parent adjacency using ThreadLookupIndex.
-            let lookup = ThreadListPartition.ThreadLookupIndex(liveCandidates)
+            let lookup = ThreadListPartition.ThreadLookupIndex(
+                liveCandidates,
+                hiddenSubagentOwners: hiddenSubagentOwners
+            )
             var childrenMap: [String: [Int]] = [:]
             var parentMap: [String: String] = [:]
             for thread in liveCandidates {
@@ -157,19 +166,63 @@ extension ThreadsViewModel {
                 return expandedLaunchGroups[parentID] == true
             }
 
-            func urgencyRank(_ thread: ThreadSummary) -> Int {
+            func ownUrgencyRank(_ thread: ThreadSummary) -> Int {
                 let life = lifecycle.lifecycle(for: thread.id)
-                if thread.status == .approval || thread.status == .input || life.needsInput || life.hasChildAttention {
+                if thread.status == .approval || thread.status == .input
+                    || life.needsInput || life.hasChildAttention || thread.childCounts.needsYou > 0 {
                     return 0
                 }
                 if thread.status == .working || thread.status == .waiting
-                    || (life.isWaiting && thread.status == .ready) || life.isWorking {
+                    || (life.isWaiting && thread.status == .ready)
+                    || life.isWorking || thread.childCounts.running > 0 {
                     return 1
                 }
                 if thread.unreadCount > 0 || life.isWoke || life.hasQueuedSend {
                     return 2
                 }
                 return 3
+            }
+
+            // Propagate urgency upward along `parentByChildID` in O(active * depth) so an idle
+            // depth-1 child hosting a running/attention depth-2+ grandchild survives the 8-row
+            // collapsed cap and 25-row expanded cap and lifts its root ancestor into Priority.
+            var propagatedUrgencyByID: [String: Int] = [:]
+            func propagateUpward(from startID: String, rank: Int) {
+                guard rank < 3 else { return }
+                var visited = Set<String>([startID])
+                var ancestor = parentByChildID[startID]
+                while let parentID = ancestor, visited.insert(parentID).inserted {
+                    let prev = propagatedUrgencyByID[parentID] ?? 3
+                    if rank < prev {
+                        propagatedUrgencyByID[parentID] = rank
+                        ancestor = parentByChildID[parentID]
+                    } else {
+                        break
+                    }
+                }
+            }
+            for offset in nonRootActiveChildIndices {
+                let child = sourceThreads[offset]
+                guard !hiddenThreadIDs.contains(child.id), parentByChildID[child.id] != nil else { continue }
+                propagateUpward(from: child.id, rank: ownUrgencyRank(child))
+            }
+            for offset in activeNonArchivedIndices {
+                let child = sourceThreads[offset]
+                guard !hiddenThreadIDs.contains(child.id), parentByChildID[child.id] != nil else { continue }
+                propagateUpward(from: child.id, rank: ownUrgencyRank(child))
+            }
+            for (threadID, life) in lifecycle.lifecycles {
+                guard parentByChildID[threadID] != nil,
+                      !hiddenThreadIDs.contains(threadID),
+                      let offset = indexByID[threadID] else { continue }
+                let rank = ownUrgencyRank(sourceThreads[offset])
+                if rank < 3 || life.isWorking || life.needsInput || life.hasChildAttention || life.isWoke || life.hasQueuedSend {
+                    propagateUpward(from: threadID, rank: min(rank, 2))
+                }
+            }
+
+            func urgencyRank(_ thread: ThreadSummary) -> Int {
+                min(ownUrgencyRank(thread), propagatedUrgencyByID[thread.id] ?? 3)
             }
 
             var known = Set<String>()

@@ -11,6 +11,7 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
     case row(ThreadListRowModel)
     case launchGroup(ThreadListLaunchGroupModel)
     case launchMore(parentID: String, depth: Int, hidden: Int)
+    case launchStatus(parentID: String, machineID: String, depth: Int, state: ThreadListLaunchStatusState)
     case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
 
     var id: String {
@@ -23,6 +24,7 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
         case .row(let row): return "row:\(row.id)"
         case .launchGroup(let group): return "launch-group:\(group.parentID)"
         case .launchMore(let parentID, _, _): return "launch-more:\(parentID)"
+        case .launchStatus(let parentID, _, _, _): return "launch-status:\(parentID)"
         case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
         }
     }
@@ -72,6 +74,8 @@ enum ThreadsListDisplayItems {
                 appendEntry(.launchGroup(group))
             case .launchMore(let parentID, let depth, let hidden):
                 appendEntry(.launchMore(parentID: parentID, depth: depth, hidden: hidden))
+            case .launchStatus(let parentID, let machineID, let depth, let state):
+                appendEntry(.launchStatus(parentID: parentID, machineID: machineID, depth: depth, state: state))
             }
         }
 

@@ -24,6 +24,9 @@ struct ThreadsBackgroundProjectionKey: Equatable, Sendable {
     let routeCollapsed: Set<String>
     let launchPages: [String: ThreadLaunchPageTarget]
     let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
+    let fetchedLaunchChildrenRevision: UInt64
+    let loadingLaunchGroupParentIDs: Set<String>
+    let failedLaunchGroupParentIDs: Set<String>
     let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
     let clockTick: UInt64
     let lifecycleRevision: UInt64
@@ -58,6 +61,9 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
         let routeCollapsed: Set<String>
         let launchPages: [String: ThreadLaunchPageTarget]
         let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
+        let fetchedLaunchChildren: [ThreadSummary]
+        let loadingLaunchGroupParentIDs: Set<String>
+        let failedLaunchGroupParentIDs: Set<String>
         let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
         let now: Date
     }
@@ -118,7 +124,8 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                         knownBotSessionThreadIDs: botSessionIDs,
                         expandedLaunchGroups: request.expandedLaunchGroups,
                         launchGroupLimits: request.launchGroupLimits,
-                        routeCollapsedLaunchGroups: request.routeCollapsed
+                        routeCollapsedLaunchGroups: request.routeCollapsed,
+                        fetchedLaunchChildren: request.fetchedLaunchChildren
                     )
                     let listed = projectedListed.threads
                     let mergedRollups = ThreadsViewModel.mergeLauncherRollups(
@@ -152,6 +159,8 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                     input.routeCollapsedLaunchGroups = request.routeCollapsed
                     input.launchPages = request.launchPages
                     input.launcherRollups = mergedRollups
+                    input.loadingLaunchGroupParentIDs = request.loadingLaunchGroupParentIDs
+                    input.failedLaunchGroupParentIDs = request.failedLaunchGroupParentIDs
                     input.projectRepositoryCatalog = request.projectRepositoryCatalog
                     input.now = request.now
                     let layout = ThreadListPartition.build(input)
@@ -430,6 +439,9 @@ extension ThreadsViewModel {
             routeCollapsed: routeCollapsed,
             launchPages: launchPages,
             explicitLauncherRollups: explicitLauncherRollups,
+            fetchedLaunchChildrenRevision: fetchedLaunchChildrenRevision,
+            loadingLaunchGroupParentIDs: loadingLaunchGroupParentIDs,
+            failedLaunchGroupParentIDs: failedLaunchGroupParentIDs,
             projectRepositoryCatalog: projectRepositoryCatalog,
             clockTick: clockTick,
             lifecycleRevision: lifecycleRevision
@@ -472,6 +484,9 @@ extension ThreadsViewModel {
             routeCollapsed: routeCollapsed,
             launchPages: launchPages,
             explicitLauncherRollups: explicitLauncherRollups,
+            fetchedLaunchChildren: Self.flattenFetchedLaunchChildren(fetchedLaunchChildrenByParentID),
+            loadingLaunchGroupParentIDs: loadingLaunchGroupParentIDs,
+            failedLaunchGroupParentIDs: failedLaunchGroupParentIDs,
             projectRepositoryCatalog: projectRepositoryCatalog,
             now: now()
         )
