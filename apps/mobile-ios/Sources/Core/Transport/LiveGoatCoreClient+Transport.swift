@@ -177,6 +177,7 @@ extension LiveGoatCoreClient {
                     lock.withLock { _ = subscribedThreadsByEnv[environmentID, default: []].insert(key) }
                 }
             } catch {
+                GoatCoreLog.warning("subscribeTopic failed env=\(environmentID) socketId=\(socketID) topic=\(entry.topic): \(error)")
                 failed.append(entry)
             }
         }

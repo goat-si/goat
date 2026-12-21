@@ -305,7 +305,7 @@ public struct BotsTabView: View {
     private func open(_ entry: BotRosterEntry, in bots: [BotRosterItem]) {
         // RN selects GoatBot for every bot: no member id for the main bot, and a member with no session thread names
         // the roster's machine (BotsTabScreen.tsx:495-510).
-        guard let item = bots.first(where: { $0.id == entry.id }) else { return }
+        guard let item = bots.first(where: { entry.matches($0) }) else { return }
         routes.openGoatBotRoute(BotsOpenRouting.goatBotRoute(kind: entry.kind, bot: item))
     }
 

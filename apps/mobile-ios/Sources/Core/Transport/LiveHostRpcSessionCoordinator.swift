@@ -237,8 +237,15 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
             let epoch = attachmentEpochByEnv[environmentID] ?? 1
             #if canImport(GoatClientCore)
             do {
+                let boundedScopeID = scopeID.utf8.count <= 128
+                    ? scopeID
+                    : UniFFINativeClientBridge.boundedSubscriptionScopeID(
+                        environmentID: environmentID,
+                        topic: topic,
+                        paramsJSON: scopeID
+                    )
                 let frame = try ffiHandle.subscribe(
-                    scopeId: scopeID,
+                    scopeId: boundedScopeID,
                     socketId: socketID,
                     attachmentEpoch: epoch,
                     topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: stored.cursor),

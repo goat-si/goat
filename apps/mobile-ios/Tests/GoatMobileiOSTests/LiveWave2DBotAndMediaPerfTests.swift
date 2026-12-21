@@ -949,7 +949,7 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
             librarySections: []
         )
         vm.seed(from: snapshot)
-        XCTAssertEqual(vm.bot?.id, "bot-goat", "Seed must populate initial bot synchronously")
+        XCTAssertEqual(vm.bot?.id, "mac-studio::bot-goat", "Seed must populate initial bot synchronously with canonical scoped ID")
         XCTAssertEqual(vm.chatID, "chat-main")
 
         await vm.start()

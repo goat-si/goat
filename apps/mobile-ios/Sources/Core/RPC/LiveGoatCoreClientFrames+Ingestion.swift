@@ -106,6 +106,7 @@ extension LiveGoatCoreClientFrames {
             threadList.updateHostStatus(from: root, environmentID: environmentID)
             catalog.updatePoolOwner(from: root, environmentID: environmentID)
             catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            onHostStatusPoolOwnerUpdated?(environmentID, catalog.poolOwner(for: environmentID))
             workspaceChanged = true
 
         case "cards_reset":

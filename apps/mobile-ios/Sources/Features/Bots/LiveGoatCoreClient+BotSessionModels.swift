@@ -151,7 +151,7 @@ extension LiveGoatCoreClient {
             method: "list_bots",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["machine": ["nodeId": hubNodeID, "name": machineName]]),
             clientRequestID: UUID().uuidString,
-            timeoutMs: 5_000
+            timeoutMs: 10_000
         )
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
               let bots = (root["bots"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) else {
