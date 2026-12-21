@@ -561,9 +561,14 @@ public final class NativeClientSuspensionParticipant: SuspensionQuiesceParticipa
     private let lock = NSLock()
     private var lastOpenConnections: Int = 0
     private var activeSurfaceBeforeBackground: NativeClientSurface = .workspace
+    private var backgroundStateChangedHandler: (@Sendable (Bool) -> Void)?
 
     public init(bridge: any NativeClientBridgeProtocol) {
         self.bridge = bridge
+    }
+
+    func setBackgroundStateChangedHandler(_ handler: (@Sendable (Bool) -> Void)?) {
+        lock.withLock { backgroundStateChangedHandler = handler }
     }
 
     public func recordForegroundSurface(_ surface: NativeClientSurface) {
@@ -586,6 +591,8 @@ public final class NativeClientSuspensionParticipant: SuspensionQuiesceParticipa
 
     public func quiesceAndClose(generation: UInt64, deadlineMs: Int) {
         bridge.setActiveSurface(.background)
+        let bgHandler = lock.withLock { backgroundStateChangedHandler }
+        bgHandler?(true)
         let clampedMs = UInt32(max(0, deadlineMs))
         do {
             let report = try bridge.quiesceAndClose(generation: generation, deadlineMs: clampedMs)
@@ -606,17 +613,20 @@ public final class NativeClientSuspensionParticipant: SuspensionQuiesceParticipa
 
     public func willEnterForeground() {
         let report = bridge.willEnterForeground()
-        lock.withLock {
+        let bgHandler = lock.withLock { () -> (@Sendable (Bool) -> Void)? in
             lastOpenConnections = Int(report.openConnections)
+            return backgroundStateChangedHandler
         }
+        bgHandler?(false)
     }
 
     public func didBecomeActive() {
         let report = bridge.didBecomeActive()
-        let restoredSurface = lock.withLock { () -> NativeClientSurface in
+        let (restoredSurface, bgHandler) = lock.withLock { () -> (NativeClientSurface, (@Sendable (Bool) -> Void)?) in
             lastOpenConnections = Int(report.openConnections)
-            return activeSurfaceBeforeBackground
+            return (activeSurfaceBeforeBackground, backgroundStateChangedHandler)
         }
+        bgHandler?(false)
         bridge.setActiveSurface(restoredSurface)
     }
 }

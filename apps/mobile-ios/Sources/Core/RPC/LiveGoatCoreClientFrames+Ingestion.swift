@@ -19,6 +19,7 @@ extension LiveGoatCoreClientFrames {
         guard let frameType = root["type"] as? String else {
             return
         }
+        onInboundActivity?(environmentID)
         if frameType != "phone_hello" {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
@@ -59,6 +60,9 @@ extension LiveGoatCoreClientFrames {
             // Promote socketIDByEnv via onPhoneHello BEFORE notifying livePreview/memory consumers so
             // reconnect handlers never race against an unpromoted pendingSocketIDByEnv.
             onPhoneHello?(environmentID, socketID)
+            if supportsPush {
+                onPushCapabilityAdvertised?(environmentID, socketID)
+            }
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
             memory.notifyAccessChanged(environmentID)

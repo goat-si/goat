@@ -230,6 +230,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         socketGovernor.setTimerEvictionHandler { [weak self] evicted in
             self?.applyGovernorEvictions([evicted])
         }
+        suspensionParticipant.setBackgroundStateChangedHandler { [weak self] isBackgrounded in
+            self?.socketGovernor.setBackgrounded(isBackgrounded)
+        }
 
         self.wakeToken = try? bridge.subscribeWake { [weak self] in
             self?.scheduleDrain()
@@ -240,6 +243,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onPushCapabilityAdvertised = { [weak self] envID, socketID in
             self?.sendPushCoalesceIfSupported(environmentID: envID, socketID: socketID)
+        }
+        frames.onInboundActivity = { [weak self] envID in
+            self?.socketGovernor.touchDirectActivity(environmentID: envID)
         }
         frames.onWorkspaceChanged = { [weak self] in
             self?.notifyWorkspaceChangedCoalesced(urgent: false)

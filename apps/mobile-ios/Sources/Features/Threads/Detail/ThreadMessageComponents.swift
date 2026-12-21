@@ -216,7 +216,10 @@ public struct ThreadMessageCardView: View, Equatable {
     }
 
     private var flatCanvasBody: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let copyableBody = (message.role == .assistant || message.role == .system)
+            ? ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(message.body)
+            : message.body
+        return VStack(alignment: .leading, spacing: 10) {
             messageBodyContent(
                 isMutedProse: message.role == .system,
                 insideBorderedSurface: false
@@ -232,9 +235,9 @@ public struct ThreadMessageCardView: View, Equatable {
             if !message.isStreaming, showsAssistantMeta {
                 ThreadMessageFooterView(
                     alignment: .leading,
-                    copyText: message.body,
+                    copyText: copyableBody,
                     timestampLabel: ThreadMessageTimestamp.label(for: message),
-                    readText: canReadResponse ? message.body : nil
+                    readText: canReadResponse ? copyableBody : nil
                 )
             }
         }

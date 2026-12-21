@@ -1345,5 +1345,185 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
         await vm.loadOlderHistory()
         let cursorsAfterDone = await service.recordedBeforeCursors
         XCTAssertEqual(cursorsAfterDone, [100, 100, 50], "Must not fetch again once hasOlderHistory == false")
+
+        // 5. [R1 P1-6] Live `.snapshot` update delivering only the latest page must NOT wipe prepended older rows
+        // or revert `hasMoreHistory` back to `true`.
+        let liveLatestUpdate = GoatBotChatSnapshot(
+            botID: "env-mbp::bot-shuffle",
+            chatID: "chat-shuffle",
+            rows: [
+                projectedLatest.rows[0],
+                projectedLatest.rows[1],
+                GoatBotChatRow(id: "b-new-live", kind: .bot, text: "Fresh follow-up", createdAt: Date(timeIntervalSince1970: 1_766_311_210)),
+            ],
+            hasMoreHistory: true,
+            oldestSeq: 100
+        )
+        vm.apply(.snapshot(liveLatestUpdate))
+        XCTAssertEqual(
+            vm.rows.map(\.id),
+            ["u-oldest", "u-older-1", projectedLatest.rows[0].id, projectedLatest.rows[1].id, "b-new-live"],
+            "Live snapshot updates must preserve already-prepended older history rows"
+        )
+        XCTAssertFalse(vm.hasOlderHistory, "Live snapshot must not resurrect hasOlderHistory once true start was reached")
+    }
+
+    // MARK: - C-Gate R1 Regression Tests (P0-1 & P1-1..P1-6)
+
+    func testCGateR1_CutoverGatedClientForwardsGoatBotLoadOlderChat() async throws {
+        let (client, bridge, envIDs) = makeFleetClient(machineCount: 1)
+        let envID = envIDs[0]
+        let rec = client.lock.withLock { client.pairedMachines[envID]! }
+        try client.connectMachineSocket(rec, demand: .homeOrExisting)
+        let sock = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[envID] ?? client.socketIDByEnv[envID] })
+
+        // Promote socket & hydrate a bot so `confirmedBotTarget` resolves.
+        bridge.inner.emitInboundFrame(
+            environmentID: envID,
+            socketID: sock,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "phone_hello",
+                "environmentId": envID,
+                "label": "MBP",
+                "capabilities": ["push/1"],
+            ])
+        )
+        bridge.inner.emitInboundFrame(
+            environmentID: envID,
+            socketID: sock,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "bot_changed",
+                "subId": "c",
+                "bot": [
+                    "botId": "shuffle",
+                    "role": "member",
+                    "name": "셔플",
+                    "sessionThreadId": "thr-shuffle",
+                ],
+            ])
+        )
+        bridge.inner.rpcResponder = { method, paramsJSON in
+            guard method == "read_page" else { return (false, nil, "unexpected") }
+            let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)
+            XCTAssertEqual(obj?["threadId"] as? String, "thr-shuffle")
+            XCTAssertEqual(obj?["before"] as? Int, 42)
+            return (
+                true,
+                #"{"page":{"hasMore":false,"nextBefore":1,"lines":[{"seq":1,"type":"user_message","id":"u-old","text":"Earlier message","createdAt":"2026-12-20T09:00:00Z"}]}}"#,
+                nil
+            )
+        }
+
+        let pdGate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+        let gate = BootstrapCutoverGate(
+            migrator: LegacyExpoSecureStoreMigrator(
+                reader: LegacyExpoSecureStoreReader(backend: InMemoryKeychainBackend(), protectedDataGate: pdGate),
+                protectedDataGate: pdGate,
+                localCatalogMetadataProvider: SQLiteHotShellCatalogMetadataProvider(databasePath: "/nonexistent/b15-r1.db")
+            )
+        )
+        _ = await gate.awaitMigration(waitForUnlock: false)
+        let gated = CutoverGatedGoatCoreClient(underlying: client, cutoverGate: gate)
+        let older = try await gated.goatBotLoadOlderChat(
+            botID: "\(envID)::shuffle",
+            chatID: "thr-shuffle",
+            before: 42
+        )
+        XCTAssertEqual(older.rows.map(\.id), ["u-old"])
+        XCTAssertFalse(older.hasMoreHistory)
+        XCTAssertEqual(older.oldestSeq, 1)
+    }
+
+    func testCGateR1_SocketConnectedBeforePhoneHelloStillSendsSetPushAndRemoveHomePromotesNext() async throws {
+        let (client, bridge, envIDs) = makeFleetClient(machineCount: 2)
+        let env1 = envIDs[0]
+        let env2 = envIDs[1]
+        let rec1 = client.lock.withLock { client.pairedMachines[env1]! }
+
+        // 1. [P1-2] Real Pen sequence: `socketStateChanged("connected")` fires BEFORE `phone_hello` with `push/1`.
+        try client.connectMachineSocket(rec1, demand: .homeOrExisting)
+        let sock1 = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[env1] })
+        bridge.inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(
+                environmentID: env1,
+                socketID: sock1,
+                state: "connected",
+                detail: nil
+            )],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        // Now `phone_hello` arrives advertising `push/1` on the already-promoted socket!
+        bridge.inner.emitInboundFrame(
+            environmentID: env1,
+            socketID: sock1,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "phone_hello",
+                "environmentId": env1,
+                "label": "Home 1",
+                "capabilities": ["push/1"],
+            ])
+        )
+        let setPushFrames = bridge.sentRawTexts.filter {
+            LiveGoatCoreClientProjections.parseJSONObject($0.text)?["type"] as? String == "set_push"
+        }
+        XCTAssertEqual(setPushFrames.count, 1, "set_push must fire when phone_hello arrives after socketStateChanged(connected)")
+
+        // 2. [P1-1] Removing Home Hub promotes remaining machine (`env2`) to Home and auto-dials it with `includeRemote: true`.
+        _ = try await client.removeMachine(id: env1)
+        XCTAssertEqual(client.socketGovernor.currentHomeEnvironmentID, env2, "Removing Home Hub must promote next paired machine to Home")
+        let sock2 = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[env2] ?? client.socketIDByEnv[env2] })
+        bridge.inner.emitInboundFrame(
+            environmentID: env2,
+            socketID: sock2,
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "phone_hello",
+                "environmentId": env2,
+                "label": "Promoted Home 2",
+                "capabilities": ["push/1"],
+            ])
+        )
+        let promotedCardsParams = try XCTUnwrap(
+            bridge.subscribedTopics
+                .last(where: { $0.environmentID == env2 && $0.topic == "subscribe_cards" })?
+                .paramsJSON
+                .flatMap(LiveGoatCoreClientProjections.parseJSONObject)
+        )
+        XCTAssertEqual(
+            promotedCardsParams["includeRemote"] as? Bool,
+            true,
+            "Promoted replacement Home Hub must subscribe with includeRemote: true"
+        )
+    }
+
+    func testCGateR1_GovernorEvictionTearsDownActiveSocketAndFocusedDirectShouldReconnect() throws {
+        let (client, _, envIDs) = makeFleetClient(machineCount: 3)
+        let env1 = envIDs[0]
+        let env2 = envIDs[1]
+        let env3 = envIDs[2]
+        let (rec1, rec2, rec3) = client.lock.withLock {
+            (client.pairedMachines[env1]!, client.pairedMachines[env2]!, client.pairedMachines[env3]!)
+        }
+
+        // Open Home (`env1`) + Direct (`env2`) and focus `env2`.
+        try client.connectMachineSocket(rec1, demand: .homeOrExisting)
+        try client.connectMachineSocket(rec2, demand: .explicitDirect)
+        client.socketGovernor.focusMachine(env2)
+        let sock2 = try XCTUnwrap(client.lock.withLock { client.pendingSocketIDByEnv[env2] })
+        client.lock.withLock {
+            client.pendingSocketIDByEnv.removeValue(forKey: env2)
+            client.socketIDByEnv[env2] = sock2
+            client.connectionStatusByEnv[env2] = .online
+            client.pushCoalesceSentSocketIDs.insert(sock2)
+        }
+        client.socketGovernor.confirmConnected(environmentID: env2, socketID: sock2)
+
+        // [P1-5] Focused Direct peer must return `shouldAutoReconnect == true` BEFORE `releaseSocket`.
+        XCTAssertTrue(client.socketGovernor.shouldAutoReconnect(environmentID: env2))
+
+        // [P1-3] Evicting Direct `env2` by dialing `env3` must run full teardown (clears `pushCoalesceSentSocketIDs`).
+        try client.connectMachineSocket(rec3, demand: .explicitDirect)
+        let stillTracked = client.lock.withLock { client.pushCoalesceSentSocketIDs.contains(sock2) }
+        XCTAssertFalse(stillTracked, "Evicted Direct socket must run full teardown including pushCoalesceSentSocketIDs cleanup")
     }
 }

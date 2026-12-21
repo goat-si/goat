@@ -143,6 +143,21 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
         }
     }
 
+    func isFocusedEnvironment(_ environmentID: String) -> Bool {
+        lock.withLock { focusedEnvironmentID == environmentID }
+    }
+
+    /// True when `environmentID` should auto-reconnect after a transient drop (Home Hub,
+    /// currently held slot, or the actively focused Direct peer). Call BEFORE `releaseSocket`.
+    func shouldAutoReconnect(environmentID: String) -> Bool {
+        lock.withLock {
+            homeEnvironmentID == environmentID
+                || homeSlot?.environmentID == environmentID
+                || directSlot?.environmentID == environmentID
+                || focusedEnvironmentID == environmentID
+        }
+    }
+
     @discardableResult
     func setHomeEnvironmentID(_ environmentID: String?) -> [EvictedSocket] {
         let (evicted, cancelledWork) = lock.withLock { () -> ([EvictedSocket], DispatchWorkItem?) in
@@ -477,10 +492,11 @@ extension LiveGoatCoreClient {
 
     func applyGovernorEvictions(_ evicted: [LiveMobileSocketGovernor.EvictedSocket]) {
         guard !evicted.isEmpty else { return }
-        var socketsToClose: [(socketID: String, envID: String, reason: String)] = []
+        var socketsToClose: [(socketID: String, envID: String, reason: String, wasActive: Bool)] = []
         lock.withLock {
             for item in evicted {
-                if socketIDByEnv[item.environmentID] == item.socketID {
+                let wasActive = (socketIDByEnv[item.environmentID] == item.socketID)
+                if wasActive {
                     socketIDByEnv.removeValue(forKey: item.environmentID)
                     subscribedThreadsByEnv.removeValue(forKey: item.environmentID)
                     lastDrainedSocketIDByEnv.removeValue(forKey: item.environmentID)
@@ -494,7 +510,7 @@ extension LiveGoatCoreClient {
                 if socketIDByEnv[item.environmentID] == nil && pendingSocketIDByEnv[item.environmentID] == nil {
                     connectionStatusByEnv[item.environmentID] = .offline
                 }
-                socketsToClose.append((item.socketID, item.environmentID, item.reason.rawValue))
+                socketsToClose.append((item.socketID, item.environmentID, item.reason.rawValue, wasActive))
             }
             invalidateOfflineShellSummaryLocked()
             workspaceStateGeneration &+= 1
@@ -502,6 +518,13 @@ extension LiveGoatCoreClient {
         for entry in socketsToClose {
             bridge.closeManagedSocket(socketID: entry.socketID, reason: entry.reason)
             bridge.syncSupervisorDisconnectHost(entry.envID)
+            performSocketClosedTeardown(
+                environmentID: entry.envID,
+                socketID: entry.socketID,
+                wasActive: entry.wasActive,
+                closeCode: nil,
+                isRevoked: false
+            )
         }
         notifyWorkspaceChangedCoalesced(urgent: false)
     }
@@ -573,6 +596,7 @@ extension LiveGoatCoreClient {
         do {
             try bridge.openManagedSocket(environmentID: machine.environmentID, request: req)
         } catch {
+            let wasGovernedBeforeRelease = socketGovernor.shouldAutoReconnect(environmentID: machine.environmentID)
             socketGovernor.releaseSocket(environmentID: machine.environmentID, socketID: req.socketID)
             let shouldRetry = lock.withLock { () -> Bool in
                 if pendingSocketIDByEnv[machine.environmentID] == req.socketID {
@@ -580,9 +604,9 @@ extension LiveGoatCoreClient {
                 }
                 connectionStatusByEnv[machine.environmentID] = .offline
                 workspaceStateGeneration &+= 1
-                let isGoverned = socketGovernor.currentHomeEnvironmentID == machine.environmentID
-                    || socketGovernor.isSlotHeld(for: machine.environmentID)
-                return isGoverned && pairedMachines[machine.environmentID] != nil && !revokedEnvIDs.contains(machine.environmentID)
+                return wasGovernedBeforeRelease
+                    && pairedMachines[machine.environmentID] != nil
+                    && !revokedEnvIDs.contains(machine.environmentID)
             }
             notifyWorkspaceChanged()
             if shouldRetry {

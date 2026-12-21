@@ -268,7 +268,11 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
         configuration: ComposerConfiguration
     ) async throws -> GoatBotModelState {
         let models = PreviewGoatCoreFixtures.sampleModels
-        let matched = models.first { $0.id == configuration.modelID }
+        let matched = ComposerModelOption.resolve(
+            in: models,
+            modelID: configuration.modelID,
+            providerInstanceID: configuration.providerInstanceID
+        )
         return GoatBotModelState(
             providerID: matched?.providerLabel,
             configuration: configuration,

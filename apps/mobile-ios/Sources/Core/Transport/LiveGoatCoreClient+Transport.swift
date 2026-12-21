@@ -169,8 +169,8 @@ extension LiveGoatCoreClient {
 
     /// Coalesces and throttles workspace change notifications:
     /// - Steady bursts (`card_changed`, `fleet_delta`, drain wake): at most 1 notification per
-    ///   `workspaceBurstCoalesceNanoseconds` (default 400ms) so 9,622-card catch-up & 21-host chatter
-    ///   never peg CPU at 80–127% with continuous O(N) rebuilds.
+    ///   `workspaceBurstCoalesceNanoseconds` (default 250ms, matching RN `CARD_UPDATE_BATCH_MS`)
+    ///   so 9,622-card catch-up & 21-host chatter never peg CPU at 80–127% with continuous O(N) rebuilds.
     /// - Urgent milestones (`bot_changed`, `cards_caught_up`, `inbox`, connect/disconnect): coalesced
     ///   within `workspaceUrgentCoalesceNanoseconds` (40ms) so Bots 5/5 & catch-up render promptly
     ///   without synchronous NotificationCenter storms.
@@ -427,6 +427,7 @@ extension LiveGoatCoreClient {
 
     func handlePhoneHelloConnected(environmentID: String, socketID: String) {
         _ = promoteConnectedSocket(environmentID: environmentID, socketID: socketID)
+        sendPushCoalesceIfSupported(environmentID: environmentID, socketID: socketID)
     }
 
     func resubscribeFocusedThreadIfNeeded(environmentID: String) {
@@ -570,7 +571,7 @@ extension LiveGoatCoreClient {
                     return (postWorkspace, postTerminals, false)
                 }
                 // Route through the burst coalescer instead of posting synchronously so Rust
-                // `ingestRawFrame` wake events never bypass the 400ms throttle during 9,622-card sync.
+                // `ingestRawFrame` wake events never bypass the 250ms throttle during 9,622-card sync.
                 if shouldNotifyWorkspace {
                     notifyWorkspaceChangedCoalesced(urgent: false)
                 }
@@ -606,6 +607,7 @@ extension LiveGoatCoreClient {
                 promoteConnectedSocket(environmentID: envID, socketID: socketID)
                 notifyWorkspaceChangedCoalesced(urgent: true)
             } else {
+                let wasGovernedBeforeRelease = socketGovernor.shouldAutoReconnect(environmentID: envID)
                 socketGovernor.releaseSocket(environmentID: envID, socketID: socketID)
                 let closeCode = UniFFINativeClientBridge.parseSocketCloseCode(from: detail)
                 let isRevoked = closeCode == 4401
@@ -633,30 +635,16 @@ extension LiveGoatCoreClient {
                         reconnectAttemptByEnv.removeValue(forKey: envID)
                         return (activeMatch, pendingMatch, false)
                     }
-                    let isGoverned = socketGovernor.currentHomeEnvironmentID == envID
-                        || socketGovernor.isSlotHeld(for: envID)
-                    return (activeMatch, pendingMatch, isGoverned && pairedMachines[envID] != nil)
+                    return (activeMatch, pendingMatch, wasGovernedBeforeRelease && pairedMachines[envID] != nil)
                 }
                 if wasActive || wasPending {
-                    frames.rpcSession.onSocketClosed(environmentID: envID, socketID: socketID, closeCode: closeCode)
-                    if isRevoked {
-                        frames.cardCursorStore.clear(environmentID: envID)
-                    }
-                }
-                if wasActive {
-                    lock.withLock {
-                        _ = cachedUsageLedgerByEnv.removeValue(forKey: envID)
-                    }
-                    presenceAndPush.clearSocket(socketID)
-                    lock.withLock { _ = pushCoalesceSentSocketIDs.remove(socketID) }
-                    frames.memory.clear(envID, socketID: socketID)
-                    frames.livePreview.handleDisconnected(environmentID: envID)
-                    frames.botSettings.cancelHostStatusWaiters(for: envID)
-                    frames.catalog.clearPoolOwner(for: envID)
-                    pruneStaleRemotePoolBots()
-                    failPendingRPCs(for: envID, error: GoatCoreError.environmentOffline(environmentID: envID))
-                }
-                if wasActive || wasPending {
+                    performSocketClosedTeardown(
+                        environmentID: envID,
+                        socketID: socketID,
+                        wasActive: wasActive,
+                        closeCode: closeCode,
+                        isRevoked: isRevoked
+                    )
                     notifyWorkspaceChangedCoalesced(urgent: true)
                     if shouldRetry {
                         scheduleReconnectBackoff(for: envID)
@@ -679,10 +667,40 @@ extension LiveGoatCoreClient {
                 try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
             }
         case .workspaceSnapshotChanged, .inboxSummaryUpdated:
+            lock.withLock { workspaceStateGeneration &+= 1 }
             notifyWorkspaceChanged()
         case .hostFrameText, .unknown:
             break
         }
+    }
+
+    /// Shared teardown for both transport disconnects and governor evictions so in-flight RPCs,
+    /// RPC sessions, host-status waiters, push dedup keys, and remote pool bots never leak.
+    func performSocketClosedTeardown(
+        environmentID: String,
+        socketID: String,
+        wasActive: Bool,
+        closeCode: UInt16?,
+        isRevoked: Bool
+    ) {
+        frames.rpcSession.onSocketClosed(environmentID: environmentID, socketID: socketID, closeCode: closeCode)
+        if isRevoked {
+            frames.cardCursorStore.clear(environmentID: environmentID)
+        }
+        lock.withLock {
+            _ = pushCoalesceSentSocketIDs.remove(socketID)
+            if wasActive {
+                _ = cachedUsageLedgerByEnv.removeValue(forKey: environmentID)
+            }
+        }
+        guard wasActive else { return }
+        presenceAndPush.clearSocket(socketID)
+        frames.memory.clear(environmentID, socketID: socketID)
+        frames.livePreview.handleDisconnected(environmentID: environmentID)
+        frames.botSettings.cancelHostStatusWaiters(for: environmentID)
+        frames.catalog.clearPoolOwner(for: environmentID)
+        pruneStaleRemotePoolBots()
+        failPendingRPCs(for: environmentID, error: GoatCoreError.environmentOffline(environmentID: environmentID))
     }
 
     /// Delivers a real Rust drain response, caching into bounded `earlyRPCResponses` if it arrived pre-registration.

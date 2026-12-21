@@ -36,10 +36,12 @@ extension GoatBotFullViewModel {
                 uniqueOlder.append(row)
             }
             if !uniqueOlder.isEmpty {
+                hasLoadedOlderPages = true
                 replaceRows(uniqueOlder + rows)
             }
 
             if let nextCursor = older.oldestSeq, nextCursor < beforeSeq {
+                hasLoadedOlderPages = true
                 oldestSeq = nextCursor
                 hasMoreHistory = older.hasMoreHistory && nextCursor > 1
             } else {

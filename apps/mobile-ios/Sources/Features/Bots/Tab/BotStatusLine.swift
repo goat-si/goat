@@ -79,18 +79,19 @@ public struct BotStatusLine: Sendable, Equatable {
     }
 
     private static func isSuppressedNoReplyExcerpt(_ text: String) -> Bool {
-        if MobileWireFeedBridge.isNoReplySuppressed(text) { return true }
-        let stripped = text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if MobileWireFeedBridge.isNoReplySuppressed(trimmed) { return true }
+        let untrimmedUpper = trimmed.uppercased()
+        if untrimmedUpper == "[SILENT]" || untrimmedUpper.hasPrefix("[SILENT]") {
+            return true
+        }
+        let stripped = trimmed
             .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。 \t\r\n"))
         guard !stripped.isEmpty else { return true }
         if MobileWireFeedBridge.isNoReplySuppressed(stripped) { return true }
         let upper = stripped.uppercased()
-        return upper == "NO_REPLY"
-            || upper == "NOTHING_TO_DO"
-            || upper == "SILENT"
-            || upper == "[SILENT]"
-            || upper.hasPrefix("[SILENT]")
+        return upper == "NO_REPLY" || upper == "NOTHING_TO_DO" || upper == "SILENT"
     }
 
     /// RN machineLabelFor (BotsTabScreen.tsx:468-474): the machine's name, else "Paired machine".

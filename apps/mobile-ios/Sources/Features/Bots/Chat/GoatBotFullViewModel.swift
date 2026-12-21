@@ -132,6 +132,7 @@ public final class GoatBotFullViewModel {
     public internal(set) var oldestSeq: UInt64?
     public internal(set) var isLoadingOlderHistory = false
     public internal(set) var olderHistoryError: String?
+    var hasLoadedOlderPages = false
     public var hasOlderHistory: Bool { hasMoreHistory && oldestSeq != nil }
     public var nextBeforeSeq: UInt64? { oldestSeq }
     /// When `true` (production `GoatBotRouteScreen`), `open(bot:)` defers `reloadHome()` until the Home sheet opens.
@@ -414,6 +415,7 @@ public final class GoatBotFullViewModel {
         oldestSeq = nil
         isLoadingOlderHistory = false
         olderHistoryError = nil
+        hasLoadedOlderPages = false
         approvals = []
         approvalsInFlight = []
         closedApprovalIDs = []
@@ -504,17 +506,46 @@ public final class GoatBotFullViewModel {
     }
 
     func apply(snapshot: GoatBotChatSnapshot) {
-        let reconciled = Self.reconcileOptimisticRows(
+        let reconciledLatest = Self.reconcileOptimisticRows(
             existing: rows,
             incoming: snapshot.rows,
             baselineCounts: optimisticBaselineUserCountByKey
         )
-        replaceRows(reconciled)
+        let mergedRows: [GoatBotChatRow]
+        if hasLoadedOlderPages, !rows.isEmpty, !snapshot.rows.isEmpty {
+            // Preserve already-prepended older history prefix rows when a live `.snapshot` refresh
+            // delivers only the latest page (`read_page`), so scrolling/reading earlier messages
+            // is never wiped mid-session.
+            let latestIDs = Set(reconciledLatest.map(\.id))
+            let latestWindowStart = snapshot.rows.first?.createdAt
+            let firstOverlapIndex = rows.firstIndex(where: { latestIDs.contains($0.id) })
+            let olderPrefixCandidates: ArraySlice<GoatBotChatRow>
+            if let firstOverlapIndex {
+                olderPrefixCandidates = rows[..<firstOverlapIndex]
+            } else if let latestWindowStart {
+                olderPrefixCandidates = ArraySlice(rows.filter { $0.createdAt <= latestWindowStart })
+            } else {
+                olderPrefixCandidates = []
+            }
+            let preservedOlder = olderPrefixCandidates.filter { !latestIDs.contains($0.id) }
+            mergedRows = preservedOlder + reconciledLatest
+        } else {
+            mergedRows = reconciledLatest
+        }
+        replaceRows(mergedRows)
         if let snapModel = snapshot.modelState {
             activeModelState = snapModel
         }
-        hasMoreHistory = snapshot.hasMoreHistory
-        oldestSeq = snapshot.oldestSeq
+        if hasLoadedOlderPages, !snapshot.rows.isEmpty {
+            if let currentOldest = oldestSeq, let snapOldest = snapshot.oldestSeq {
+                oldestSeq = min(currentOldest, snapOldest)
+            } else if oldestSeq == nil && hasMoreHistory {
+                oldestSeq = snapshot.oldestSeq
+            }
+        } else {
+            hasMoreHistory = snapshot.hasMoreHistory
+            oldestSeq = snapshot.oldestSeq
+        }
         olderHistoryError = nil
         approvals = snapshot.approvals
         approvalsInFlight = approvalsInFlight.filter { id in snapshot.approvals.contains { $0.requestID == id } }

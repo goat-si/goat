@@ -296,9 +296,11 @@ public struct GoatBotChatView: View {
     }
 
     private func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy) async {
-        let anchorID = viewModel.feedItems.first?.id
+        // Anchor on the first stable message row ID (NOT `feedItems.first?.id`, which is an
+        // ephemeral `.dayStamp` that disappears when prepended messages fall within `stampGap`).
+        let anchorID = viewModel.rows.first?.id
         await viewModel.loadOlderHistory()
-        if let anchorID, !viewModel.feedItems.isEmpty {
+        if let anchorID, !viewModel.rows.isEmpty {
             proxy.scrollTo(anchorID, anchor: .top)
         }
     }
