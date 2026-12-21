@@ -63,6 +63,7 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var syncedInboxKeys: Set<TrackedKey> = []
     private var openSessionRefCounts: [SessionKey: Int] = [:]
+    private var activeSurface: ThreadSessionSurface = .workspace
 
     #if canImport(GoatClientCore)
     private let handle: ThreadSessionHandle
@@ -77,7 +78,6 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         let hasNeedsYou: Bool
         var isUnread: Bool
     }
-    private var activeSurface: ThreadSessionSurface = .workspace
     private var sessions: [SessionKey: BufferedSession] = [:]
     private var activityItems: [TrackedKey: LocalActivityItem] = [:]
     #endif
@@ -96,6 +96,7 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
     // MARK: - Thread Session Coalescer & Memory Eviction
 
     public func setActiveSurface(_ surface: ThreadSessionSurface) throws {
+        lock.withLock { activeSurface = surface }
         #if canImport(GoatClientCore)
         let ffiSurface: FfiClientSurface = switch surface {
         case .workspace:
@@ -112,8 +113,6 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
             .background
         }
         try handle.setActiveSurface(surface: ffiSurface)
-        #else
-        lock.withLock { activeSurface = surface }
         #endif
     }
 
@@ -244,7 +243,15 @@ public final class RustThreadSessionBridge: @unchecked Sendable {
         let report = try handle.evictSessionsOnMemoryWarning(keepActiveSurface: keepActiveSurface)
         let evictedSet = Set(report.evictedThreadIds)
         for key in Array(openSessionRefCounts.keys) where evictedSet.contains(key.threadID) {
-            openSessionRefCounts.removeValue(forKey: key)
+            let isActive: Bool = switch activeSurface {
+            case .thread(let env, let tid), .review(let env, let tid), .terminal(let env, let tid, _):
+                keepActiveSurface && Self.normalizedEnvironmentID(env) == key.environmentID && tid == key.threadID
+            default:
+                false
+            }
+            if !isActive {
+                openSessionRefCounts.removeValue(forKey: key)
+            }
         }
         return ThreadSessionMemoryEvictionReport(
             evictedThreadIDs: report.evictedThreadIds,

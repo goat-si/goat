@@ -19,44 +19,94 @@ struct WorkspacePadShell: View {
         // outside `body`, where Observation does not track it.
         let suppressed = viewModel.inspectorSuppressesSidebar
         let _ = visibilityReasserts
-        if collapsed {
-            NavigationStack(path: $navigator.path) {
-                primaryColumn
-                    .goatRouteDestinations()
-            }
-        } else {
-            NavigationSplitView(columnVisibility: splitVisibility(suppressed: suppressed)) {
-                primaryColumn
-                    .toolbar(removing: .sidebarToggle)
-                    .navigationSplitViewColumnWidth(
-                        min: WorkspaceInspectorLayout.listPaneMinWidth,
-                        ideal: listPaneWidth,
-                        max: max(WorkspaceInspectorLayout.listPaneMaxWidth, listPaneWidth)
-                    )
-            } detail: {
-                // The first workspace page is the detail column's root, with no Back to the empty detail: RN
-                // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
-                NavigationStack(path: detailTail) {
-                    detailRoot
-                        .toolbar {
-                            ToolbarItem(placement: .navigation) {
-                                Button {
-                                    withAnimation {
-                                        columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
-                                    }
-                                } label: {
-                                    Image(systemName: "sidebar.left")
-                                }
-                                .accessibilityLabel("Toggle sidebar")
-                            }
-                        }
+        Group {
+            if collapsed {
+                NavigationStack(path: $navigator.path) {
+                    primaryColumn
                         .goatRouteDestinations()
                 }
+            } else {
+                NavigationSplitView(columnVisibility: splitVisibility(suppressed: suppressed)) {
+                    primaryColumn
+                        .toolbar(removing: .sidebarToggle)
+                        .navigationSplitViewColumnWidth(
+                            min: WorkspaceInspectorLayout.listPaneMinWidth,
+                            ideal: listPaneWidth,
+                            max: max(WorkspaceInspectorLayout.listPaneMaxWidth, listPaneWidth)
+                        )
+                } detail: {
+                    // The first workspace page is the detail column's root, with no Back to the empty detail: RN
+                    // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
+                    NavigationStack(path: detailTail) {
+                        detailRoot
+                            .toolbar {
+                                ToolbarItem(placement: .navigation) {
+                                    Button {
+                                        withAnimation {
+                                            columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
+                                        }
+                                    } label: {
+                                        Image(systemName: "sidebar.left")
+                                    }
+                                    .accessibilityLabel("Toggle sidebar")
+                                }
+                            }
+                            .goatRouteDestinations()
+                    }
+                }
+                .navigationSplitViewStyle(.balanced)
+                // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
+                // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
+                .workspaceFilesInspector(viewModel)
             }
-            .navigationSplitViewStyle(.balanced)
-            // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
-            // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
-            .workspaceFilesInspector(viewModel)
+        }
+        .background {
+            GoatHardwareKeyboardCommandsHost(
+                enabledCommands: enabledPadKeyboardCommands,
+                onCommand: handlePadKeyboardCommand
+            )
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var enabledPadKeyboardCommands: Set<GoatKeyboardCommand> {
+        var commands: Set<GoatKeyboardCommand> = []
+        if !collapsed {
+            commands.insert(.toggleSidebar)
+        }
+        if viewModel.canStartNewTask {
+            commands.insert(.newTask)
+        }
+        if canNavigateBack {
+            commands.insert(.back)
+        }
+        if viewModel.machines.count > 1 {
+            commands.insert(.cycleHost)
+        }
+        return commands
+    }
+
+    private var canNavigateBack: Bool {
+        if !viewModel.navigator.presentations.isEmpty {
+            return true
+        }
+        return collapsed ? !viewModel.navigator.path.isEmpty : viewModel.navigator.path.count > 1
+    }
+
+    private func handlePadKeyboardCommand(_ command: GoatKeyboardCommand) {
+        switch command {
+        case .toggleSidebar where !collapsed:
+            withAnimation {
+                columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
+            }
+        case .newTask where viewModel.canStartNewTask:
+            viewModel.startNewTask()
+        case .back where canNavigateBack:
+            viewModel.navigator.goBack()
+        case .cycleHost where viewModel.machines.count > 1:
+            viewModel.isMachinePickerPresented = true
+        default:
+            break
         }
     }
 

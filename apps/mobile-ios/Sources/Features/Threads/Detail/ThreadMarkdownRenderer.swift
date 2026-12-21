@@ -102,7 +102,8 @@ public struct ThreadMarkdownRendererView: View {
         parsedDocument: RustRichMarkdownParsedDocument,
         isMutedProse: Bool = false,
         insideBorderedSurface: Bool = false,
-        onOpenThreadReference: ((String) -> Void)? = nil
+        onOpenThreadReference: ((String) -> Void)? = nil,
+        trailingFenceOpen: Bool? = nil
     ) {
         self.markdown = ""
         self.precomputedBlocks = parsedDocument.blocks
@@ -110,7 +111,7 @@ public struct ThreadMarkdownRendererView: View {
         self.isMutedProse = isMutedProse
         self.insideBorderedSurface = insideBorderedSurface
         self.onOpenThreadReference = onOpenThreadReference
-        self.trailingFenceOpen = parsedDocument.trailingFenceOpen
+        self.trailingFenceOpen = trailingFenceOpen ?? parsedDocument.trailingFenceOpen
     }
 
     public var body: some View {

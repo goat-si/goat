@@ -21,6 +21,21 @@ public final class ThreadStreamingTailStore {
     @ObservationIgnored private var activeBlockquoteConsumedLeadingSpace: Bool = false
     @ObservationIgnored private var activeBulletMarkerChar: Character? = nil
     @ObservationIgnored private var activeOpenFence: (char: Character, length: Int, language: String?, code: String)? = nil
+    @ObservationIgnored private let useRustStreamingBridge: Bool
+    @ObservationIgnored private let rustStreamingBridge: RustStreamingMarkdownBridge?
+    @ObservationIgnored private var pendingRustChunks: [String] = []
+    @ObservationIgnored private var needsRustReset: Bool = false
+    @ObservationIgnored private var cachedRustDocument: RustRichMarkdownParsedDocument?
+
+    /// Enables Rust incremental `StreamingMarkdownSession` (`RustStreamingMarkdownBridge`) in live iOS builds
+    /// while keeping pure-Swift unit test runs on macOS deterministic unless explicitly opted in.
+    public nonisolated static var defaultUseRustStreamingBridge: Bool {
+        #if canImport(GoatClientCore)
+        return true
+        #else
+        return false
+        #endif
+    }
 
     /// The streamed text ends inside a fence that has not closed (RN keeps diagrams as code until `isComplete`).
     /// Committed blocks end on block boundaries, so only the uncommitted tail can hold an open fence.
@@ -28,7 +43,47 @@ public final class ThreadStreamingTailStore {
         activeOpenFence != nil || ThreadRichFenceRoute.endsInsideOpenFence(tailBuffer)
     }
 
-    public init() {}
+    public init(useRustStreamingBridge: Bool = ThreadStreamingTailStore.defaultUseRustStreamingBridge) {
+        self.useRustStreamingBridge = useRustStreamingBridge
+        self.rustStreamingBridge = useRustStreamingBridge ? RustStreamingMarkdownBridge() : nil
+    }
+
+    /// Incrementally parsed rich Markdown AST from `RustStreamingMarkdownBridge` (`LANE-RS-7`),
+    /// coalescing burst token chunks so FFI runs at most once per SwiftUI render pass.
+    public var renderedDocument: RustRichMarkdownParsedDocument? {
+        guard useRustStreamingBridge, let bridge = rustStreamingBridge else { return nil }
+        guard !text.isEmpty else {
+            cachedRustDocument = nil
+            return nil
+        }
+        if text != syncedText {
+            rebuildIncrementalState(from: text)
+        }
+        if needsRustReset {
+            needsRustReset = false
+            pendingRustChunks.removeAll(keepingCapacity: true)
+            cachedRustDocument = bridge.reset(fullText: text, preserveSoftBreaks: true)
+        } else if !pendingRustChunks.isEmpty {
+            let joined = pendingRustChunks.joined()
+            pendingRustChunks.removeAll(keepingCapacity: true)
+            cachedRustDocument = bridge.appendDelta(chunk: joined, preserveSoftBreaks: true)
+        } else if cachedRustDocument == nil {
+            cachedRustDocument = bridge.reset(fullText: text, preserveSoftBreaks: true)
+        }
+        return cachedRustDocument
+    }
+
+    /// Finalizes the active Rust incremental streaming session when the turn finishes.
+    @discardableResult
+    public func finish() -> RustRichMarkdownParsedDocument? {
+        guard useRustStreamingBridge, let bridge = rustStreamingBridge, !text.isEmpty else {
+            return nil
+        }
+        _ = renderedDocument
+        let finalized = bridge.finish(preserveSoftBreaks: true)
+        cachedRustDocument = finalized
+        return finalized
+    }
 
     /// Pre-parsed markdown blocks for `text`. Lazily reconciles only the active `tailBuffer`
     /// so burst token chunks are coalesced and completed prefix blocks are never rescanned.
@@ -44,6 +99,16 @@ public final class ThreadStreamingTailStore {
     public func reset(messageID: String?, initialText: String) {
         self.messageID = messageID
         self.text = initialText
+        pendingRustChunks.removeAll(keepingCapacity: false)
+        cachedRustDocument = nil
+        if useRustStreamingBridge {
+            if initialText.isEmpty {
+                needsRustReset = false
+                _ = rustStreamingBridge?.reset(fullText: "", preserveSoftBreaks: true)
+            } else {
+                needsRustReset = true
+            }
+        }
         rebuildIncrementalState(from: initialText)
     }
 
@@ -57,6 +122,9 @@ public final class ThreadStreamingTailStore {
         }
         text += chunk
         syncedText = text
+        if useRustStreamingBridge, !needsRustReset {
+            pendingRustChunks.append(chunk)
+        }
 
         let normalizedChunk = chunk.contains("\r\n")
             ? chunk.replacingOccurrences(of: "\r\n", with: "\n")

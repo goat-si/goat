@@ -91,6 +91,7 @@ extension ThreadDetailViewModel {
     public func finalizeStreamingTail() {
         let activeID = streamingTail.messageID
         let tailText = streamingTail.text
+        _ = streamingTail.finish()
 
         commitStreamingMessageToLoadedState(
             messageID: activeID,

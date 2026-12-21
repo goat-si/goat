@@ -79,9 +79,16 @@ public struct StreamingMessageTailView: View {
         // Keep the same view identity as the snapshot gives way to the incremental tail.
         // The first snapshot can already contain valid JSON inside an unfinished fence.
         if usesLiveTail || !fallbackText.isEmpty {
-            let blocks = usesLiveTail ? streamingTail.renderedBlocks : MarkdownBlockParser.parseCached(fallbackText)
-            let open = usesLiveTail ? streamingTail.isInsideOpenFence : ThreadRichFenceRoute.endsInsideOpenFence(fallbackText)
-            ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+            if usesLiveTail, let rustDoc = streamingTail.renderedDocument {
+                ThreadMarkdownRendererView(
+                    parsedDocument: rustDoc,
+                    trailingFenceOpen: isStreaming && rustDoc.trailingFenceOpen
+                )
+            } else {
+                let blocks = usesLiveTail ? streamingTail.renderedBlocks : MarkdownBlockParser.parseCached(fallbackText)
+                let open = usesLiveTail ? streamingTail.isInsideOpenFence : ThreadRichFenceRoute.endsInsideOpenFence(fallbackText)
+                ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+            }
         }
     }
 }

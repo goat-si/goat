@@ -623,6 +623,22 @@ public enum GoatTypography {
         isKoreanLocale(locale) ? 0 : 0
     }
 
+    /// Returns `true` when `text` contains any Hangul scalar (Syllables or Jamo).
+    public static func containsHangul(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0xAC00...0xD7AF).contains(v)
+                || (0x1100...0x11FF).contains(v)
+                || (0x3130...0x318F).contains(v)
+                || (0xA960...0xA97F).contains(v)
+                || (0xD7B0...0xD7FF).contains(v)
+            {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Optical tracking helper enforcing `letter-spacing: 0` on Korean copy (`DESIGN.md` §8.1).
     public static func tracking(
         _ baseTracking: CGFloat,
@@ -630,6 +646,31 @@ public enum GoatTypography {
     ) -> CGFloat {
         guard baseTracking.isFinite else { return 0 }
         return isKoreanLocale(locale) ? 0 : baseTracking
+    }
+
+    /// Content-aware optical tracking helper: forces `0` tracking on Korean locales OR whenever `text`
+    /// contains Hangul glyphs (preventing negative tracking from cramping Korean project/thread titles
+    /// even when the app locale is English).
+    public static func tracking(
+        _ baseTracking: CGFloat,
+        text: String,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> CGFloat {
+        guard baseTracking.isFinite else { return 0 }
+        if isKoreanLocale(locale) || containsHangul(text) {
+            return 0
+        }
+        return baseTracking
+    }
+
+    /// Extra line spacing for Hangul-bearing multi-line copy so dense Korean syllable blocks stay legible.
+    public static func hangulLineSpacing(
+        for text: String,
+        locale: Locale = GoatL10n.activeLocale,
+        baseSpacing: CGFloat = 2
+    ) -> CGFloat {
+        guard baseSpacing.isFinite, baseSpacing > 0 else { return 0 }
+        return (isKoreanLocale(locale) || containsHangul(text)) ? baseSpacing : 0
     }
 
     /// Builds a Dynamic Type-safe SwiftUI `Font` for a role at an explicit `DynamicTypeSize`.
