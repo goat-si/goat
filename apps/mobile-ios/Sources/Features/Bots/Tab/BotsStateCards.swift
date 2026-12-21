@@ -56,11 +56,15 @@ struct BotsPairCard: View {
 
 struct BotsConnectionCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let strip: BotsConnectionStrip
+    var isRetrying: Bool = false
     /// Nil while the recovery destination has no registered screen: the button is hidden.
     let onRecover: (() -> Void)?
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let recoveryLabel = BotsBodyState.localizedRecoveryLabel(strip.recovery, locale: effectiveLocale)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: strip.symbolName)
@@ -77,15 +81,23 @@ struct BotsConnectionCard: View {
             }
             if let onRecover {
             Button(action: onRecover) {
-                Text(strip.recovery.label)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(palette.foreground.color)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 48)
-                    .background(palette.groupedCard.color, in: Capsule())
+                HStack(spacing: 8) {
+                    if isRetrying && strip.recovery.kind == .retry {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text(recoveryLabel)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.foreground.color)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 48)
+                .background(palette.groupedCard.color, in: Capsule())
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(strip.recovery.label)
+            .disabled(isRetrying && strip.recovery.kind == .retry)
+            .accessibilityLabel(recoveryLabel)
             }
         }
         .padding(16)
@@ -100,11 +112,17 @@ struct BotsConnectionCard: View {
 
 struct BotsPendingSkeleton: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let bodyState: BotsPendingBody
     let showRecovery: Bool
+    var isRetrying: Bool = false
     let onRecover: (() -> Void)?
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let syncingText = bodyState.syncingLine == BotsBodyState.syncingLine
+            ? BotsBodyState.localizedSyncingLine(locale: effectiveLocale)
+            : bodyState.syncingLine
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(0..<bodyState.facePlaceholders, id: \.self) { slot in
@@ -127,7 +145,7 @@ struct BotsPendingSkeleton: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .accessibilityHidden(true)
-            Text(bodyState.syncingLine)
+            Text(syncingText)
                 .font(.system(size: 13))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
@@ -135,15 +153,26 @@ struct BotsPendingSkeleton: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
             if showRecovery, let recovery = bodyState.recovery, let onRecover {
+                let recoveryLabel = BotsBodyState.localizedRecoveryLabel(recovery, locale: effectiveLocale)
                 Button(action: onRecover) {
-                    Text(recovery.label)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.foreground.color)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 48)
+                    HStack(spacing: 8) {
+                        if isRetrying && recovery.kind == .retry {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(recoveryLabel)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.foreground.color)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 48)
+                    .background(palette.groupedCard.color, in: Capsule())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(recovery.label)
+                .disabled(isRetrying && recovery.kind == .retry)
+                .accessibilityLabel(recoveryLabel)
+                .accessibilityIdentifier("bots-pending-recovery-button")
             }
         }
     }

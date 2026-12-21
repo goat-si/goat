@@ -166,17 +166,19 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertNil(workspace.accountMenuBadge(for: .pullRequests), "RN passes no open PR count outside demo")
         XCTAssertNil(workspace.accountMenuBadge(for: .settings))
 
-        // Account, Paired hosts, Usage and Pair a machine open their page above the Settings list.
+        // Account, Paired hosts, Usage and Pair a machine push their page above the originating tab on iPhone
+        // so Back returns directly to that tab instead of jumping into the Settings list.
         for (item, page) in [(AccountMenuItem.account, GoatRouteName.settingsAccount), (.pairedHosts, .settingsEnvironments),
                              (.usage, .settingsUsage), (.pairMachine, .settingsEnvironmentNew)] {
             workspace.selectedTab = .threads
             workspace.presentAccountMenu()
             workspace.selectAccountMenuItem(item)
             XCTAssertFalse(workspace.isAccountMenuPresented, "Choosing a row closes the popover first")
-            XCTAssertTrue(workspace.navigator.isSettingsOpen, item.title)
+            XCTAssertFalse(workspace.navigator.isSettingsOpen, item.title)
             XCTAssertEqual(workspace.navigator.path.map(\.name), [page], item.title)
             workspace.navigator.goBack()
-            XCTAssertTrue(workspace.navigator.isSettingsOpen, "Back from \(item.title) lands on the Settings list")
+            XCTAssertFalse(workspace.navigator.isSettingsOpen, "Back from \(item.title) returns to originating tab")
+            XCTAssertEqual(workspace.navigator.activeSlot, .tab(.threads), item.title)
         }
 
         // Pull requests pushes over the tab; Back returns to the tab, not Settings.

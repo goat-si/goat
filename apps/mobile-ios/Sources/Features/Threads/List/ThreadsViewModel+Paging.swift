@@ -239,15 +239,28 @@ extension ThreadsViewModel {
 
     /// RN `hasAnyThreads` (`HomeScreen.tsx:775-778`): any thread at all, a settled row, or a page to load.
     public func hasAnyThreads(layout: ThreadListLayout, snapshot: WorkspaceSnapshot) -> Bool {
-        hasAnyThreads(layout: layout, threads: snapshot.threads)
+        let knownBotSessionIDs = Set(snapshot.bots.compactMap(\.activeThreadID))
+        return hasAnyThreads(layout: layout, threads: snapshot.threads, knownBotSessionThreadIDs: knownBotSessionIDs)
     }
 
-    public func hasAnyThreads(layout: ThreadListLayout, threads: [ThreadSummary]) -> Bool {
+    public func hasAnyThreads(
+        layout: ThreadListLayout,
+        threads: [ThreadSummary],
+        knownBotSessionThreadIDs: Set<String> = []
+    ) -> Bool {
         let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
+        let hiddenBotIDs = ThreadGoatBotVisibility.hiddenBotThreadIDs(
+            in: threads,
+            knownBotSessionThreadIDs: knownBotSessionThreadIDs,
+            hidesObservationThreads: hidesBots,
+            foldedBotThreadIDs: Set(layout.runningBotThreads.map(\.id))
+        )
         let listable = threads.contains { thread in
-            !thread.isArchived && !(hidesBots && ThreadGoatBotVisibility.isGoatBotThread(id: thread.id))
+            !thread.isArchived
+                && thread.sideChatOfThreadID == nil
+                && !hiddenBotIDs.contains(thread.id)
         }
-        return layout.hasAnyThreads || listable || layout.settledCount > 0
+        return layout.hasAnyThreads || !layout.runningBotThreads.isEmpty || listable || layout.settledCount > 0
             || paging(layout: layout)?.offersMore == true
     }
 }
