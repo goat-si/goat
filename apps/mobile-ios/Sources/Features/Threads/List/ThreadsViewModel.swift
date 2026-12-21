@@ -137,12 +137,23 @@ public final class ThreadsViewModel {
     @ObservationIgnored internal var lastPRLoadedRowDataToken: UInt64?
     @ObservationIgnored internal var perfLayoutComputeCount: Int = 0
     @ObservationIgnored internal var perfProjectOptionsComputeCount: Int = 0
+    @ObservationIgnored internal var perfLifecycleMutationCount: Int = 0
+    @ObservationIgnored internal var perfListedThreadsComputeCount: Int = 0
+    @ObservationIgnored internal var perfLiveLookupIndexBuildCount: Int = 0
+    @ObservationIgnored internal var perfBotSessionIDsComputeCount: Int = 0
     @ObservationIgnored private var cachedProjectOptions: (threads: [ThreadSummary], options: [ThreadProjectOption])?
     @ObservationIgnored private var cachedLayouts: [CachedLayoutEntry] = []
+    @ObservationIgnored internal var cachedListedThreads: ListedThreadsCacheEntry?
+    @ObservationIgnored internal var cachedLiveLookupIndex: LiveThreadsLookupIndex?
+    @ObservationIgnored internal var cachedBotSessionIDs: BotSessionIDsCacheEntry?
+    @ObservationIgnored internal var lastActiveRenderSnapshot: ActiveRenderSnapshot?
 
     private struct LayoutCacheKey: Equatable {
         let threads: [ThreadSummary]
-        let lifecycle: ThreadListLifecycleSnapshot
+        /// Only layout-relevant lifecycle fields (`lifecycles` + `capabilities`); ephemeral
+        /// `snoozePresets` minute rollovers must never bust `cachedLayouts`.
+        let lifecycles: [String: ThreadListLifecycle]
+        let capabilities: [String: ThreadListCapabilities]
         let searchQuery: String
         let machineID: String?
         let projectName: String?
@@ -310,7 +321,8 @@ public final class ThreadsViewModel {
         let searchBucket: Int64? = query.isEmpty ? nil : Int64(currentNow.timeIntervalSince1970 / 60)
         let cacheKey = LayoutCacheKey(
             threads: threads,
-            lifecycle: lifecycle,
+            lifecycles: lifecycle.lifecycles,
+            capabilities: lifecycle.capabilities,
             searchQuery: query,
             machineID: selectedMachineID,
             projectName: resolvedProject,
@@ -645,6 +657,7 @@ public final class ThreadsViewModel {
             guard generation == lifecycleGeneration else { return }
             if lifecycle != snapshot {
                 lifecycle = snapshot
+                perfLifecycleMutationCount &+= 1
             }
         } catch {
             // Keep the last known lifecycle; a failed refresh must not turn shelves and menus back to defaults.
