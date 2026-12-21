@@ -57,14 +57,16 @@ public struct RemoteBrowserScreenView: View {
                         RemoteBrowserIconButton(symbol: "xmark", label: "Close browser", floating: true, action: onClose)
                     }
                     Spacer(minLength: 8)
-                    if viewModel.canCloseActiveTab, !viewModel.showsTabMenu {
+                    if viewModel.showsCloseActiveTab, !viewModel.showsTabMenu {
                         RemoteBrowserIconButton(
                             symbol: "xmark.square",
-                            label: RemoteBrowserL10n.closeTabTitle(),
+                            label: viewModel.isClosingTab ? RemoteBrowserL10n.closingTabTitle() : RemoteBrowserL10n.closeTabTitle(),
                             floating: true
                         ) {
                             Task { _ = await viewModel.closeActiveTab() }
                         }
+                        .disabled(viewModel.isClosingTab)
+                        .opacity(viewModel.isClosingTab ? 0.5 : 1)
                     }
                     if viewModel.showsTabMenu {
                         tabsMenu
@@ -87,7 +89,7 @@ public struct RemoteBrowserScreenView: View {
                 }
             }
             .pickerStyle(.inline)
-            if viewModel.canCloseActiveTab {
+            if viewModel.showsCloseActiveTab {
                 Divider()
                 Button(role: .destructive) {
                     Task { _ = await viewModel.closeActiveTab() }
@@ -191,7 +193,7 @@ public struct RemoteBrowserScreenView: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
-            if viewModel.surface == .desktop, viewModel.unavailableReason == .stopped, viewModel.showsResume {
+            if viewModel.showsDesktopStatusResume {
                 Button {
                     Task { _ = await viewModel.resumeComputerUse() }
                 } label: {

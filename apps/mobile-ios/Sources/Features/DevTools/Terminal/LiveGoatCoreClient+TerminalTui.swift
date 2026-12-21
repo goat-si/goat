@@ -76,16 +76,17 @@ extension LiveGoatCoreClient: GoatTerminalTuiClientProtocol {
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let termObj = (root["terminal"] as? [String: Any]) ?? root
-        let fallbackID = (termObj["terminalId"] as? String) ?? "tui-\(wireThreadID)"
-        guard let stored = projectStoredTerminalSession(
-            termObj,
-            target: target,
-            fallbackID: fallbackID,
-            fallbackCwd: termObj["cwd"] as? String,
-            fallbackWorktreePath: termObj["worktreePath"] as? String,
-            fallbackTitle: (termObj["title"] as? String) ?? "TUI"
-        ) else {
+        guard let termObj = root["terminal"] as? [String: Any],
+              let returnedTerminalID = (termObj["terminalId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !returnedTerminalID.isEmpty,
+              let stored = projectStoredTerminalSession(
+                  termObj,
+                  target: target,
+                  fallbackID: returnedTerminalID,
+                  fallbackCwd: termObj["cwd"] as? String,
+                  fallbackWorktreePath: termObj["worktreePath"] as? String,
+                  fallbackTitle: (termObj["title"] as? String) ?? "TUI"
+              ) else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a terminal summary for terminal_open_tui.")
         }
         frames.botSettings.terminalSessions.upsert(stored)

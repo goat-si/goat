@@ -35,6 +35,7 @@ public final class TerminalViewModel {
     public private(set) var loadState: TerminalLoadState = .idle
     public private(set) var isSendingInput: Bool = false
     public private(set) var isReconnecting: Bool = false
+    public internal(set) var isOpeningTui: Bool = false
     /// True when the terminal is awaiting cursor-based transport resubscribe or `herdr-core` `signaled`
     /// self-recovery (never invokes destructive `terminal_restart`).
     public private(set) var isTransportReconnecting: Bool = false
@@ -257,6 +258,7 @@ public final class TerminalViewModel {
 
     /// Commits a newly opened TUI snapshot into the terminal store and active view state (`U-P1-4`).
     func applyOpenedTuiSnapshot(_ snapshot: TerminalSnapshot) {
+        bannerMessage = nil
         let clamped = Self.clampedSnapshot(snapshot)
         terminalStore.syncSnapshot(clamped)
         loadState = .loaded(clamped)

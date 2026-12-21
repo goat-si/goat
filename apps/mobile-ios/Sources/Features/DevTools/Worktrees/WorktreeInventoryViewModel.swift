@@ -25,6 +25,7 @@ public final class WorktreeInventoryViewModel {
 
     @ObservationIgnored private let client: any GoatWorktreeInventoryClientProtocol
     @ObservationIgnored private let restoreHandler: (@Sendable (String) async throws -> ThreadWorkspaceRestoreResult)?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
 
     public init(
         client: any GoatWorktreeInventoryClientProtocol,
@@ -60,18 +61,33 @@ public final class WorktreeInventoryViewModel {
         return status.state != .present && (status.recreatable || status.snapshot != nil)
     }
 
-    public func load() async {
-        loadState = .loading
+    public func load(showFullScreenLoading: Bool = true) async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        if showFullScreenLoading || inventory == nil {
+            loadState = .loading
+        }
         actionError = nil
         do {
             let loadedInventory = try await client.listWorktrees(environmentID: environmentID, repo: repoFilter)
-            inventory = loadedInventory
+            guard generation == loadGeneration else { return }
+            let loadedStatus: ThreadWorkspaceStatusSnapshot?
             if let threadID, !threadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                workspaceStatus = try await client.getThreadWorkspaceStatus(threadID: threadID)
+                loadedStatus = try await client.getThreadWorkspaceStatus(threadID: threadID)
+            } else {
+                loadedStatus = nil
             }
+            guard generation == loadGeneration else { return }
+            inventory = loadedInventory
+            if loadedStatus != nil { workspaceStatus = loadedStatus }
             loadState = .loaded
         } catch {
-            loadState = .failed(error.localizedDescription)
+            guard generation == loadGeneration else { return }
+            if showFullScreenLoading || inventory == nil {
+                loadState = .failed(error.localizedDescription)
+            } else {
+                actionError = error.localizedDescription
+            }
         }
     }
 
@@ -82,7 +98,7 @@ public final class WorktreeInventoryViewModel {
         defer { isRestoring = false }
         do {
             _ = try await restoreHandler(threadID)
-            await load()
+            await load(showFullScreenLoading: false)
         } catch {
             actionError = error.localizedDescription
         }

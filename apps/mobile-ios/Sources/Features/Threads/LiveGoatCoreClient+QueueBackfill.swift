@@ -134,9 +134,21 @@ public extension GoatThreadQueueBackfillClientProtocol {
 extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
     public func setThreadParent(threadID: String, parentThreadID: String?) async throws -> ThreadParentUpdateResult {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        guard !target.wireThreadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Thread ID cannot be empty for set_thread_parent.")
+        }
         let resolvedParent: String?
         if let parentThreadID {
-            let trimmed = Self.unwrapWireThreadID(parentThreadID)
+            let trimmedRaw = parentThreadID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let scopedParentEnv = HostScopedThreadID.environmentID(from: trimmedRaw),
+               scopedParentEnv != target.logicalEnvironmentID && scopedParentEnv != target.transportEnvironmentID {
+                throw GoatCoreError.rpcFailure(message: "Parent thread must belong to the same host as the child thread.")
+            }
+            if let remoteParent = Self.parseRemoteThreadPrefix(HostScopedThreadID.rawThreadID(from: trimmedRaw)),
+               remoteParent.nodeID != (target.remoteMachineNodeID ?? target.logicalEnvironmentID) {
+                throw GoatCoreError.rpcFailure(message: "Parent thread must belong to the same machine as the child thread.")
+            }
+            let trimmed = Self.unwrapWireThreadID(trimmedRaw)
             guard !trimmed.isEmpty else {
                 throw GoatCoreError.rpcFailure(message: "Parent thread ID cannot be empty for set_thread_parent.")
             }
@@ -169,6 +181,9 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
         threadID: String, held: Bool, expectedQueueRevision: UInt64? = nil
     ) async throws -> ThreadQueueStateSnapshot {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        guard !target.wireThreadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Thread ID cannot be empty for hold_queue.")
+        }
         var payload: [String: Any] = ["threadId": target.wireThreadID, "held": held]
         if let expectedQueueRevision { payload["expectedQueueRevision"] = expectedQueueRevision }
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
@@ -188,6 +203,9 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
 
     public func listThreadQueuedInputs(threadID: String) async throws -> ThreadQueueStateSnapshot {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        guard !target.wireThreadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Thread ID cannot be empty for list_queued.")
+        }
         var payload: [String: Any] = ["threadId": target.wireThreadID]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let raw = try await performCanonicalRPC(
@@ -208,10 +226,13 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
         threadID: String, machineID: String? = nil, fromSeq: UInt64, beforeSeq: UInt64,
         limit: UInt32 = 100, maxBytes: UInt32? = nil
     ) async throws -> ThreadHistoryBackfillSlice {
-        guard beforeSeq > fromSeq else {
-            throw GoatCoreError.rpcFailure(message: "history_backfill requires beforeSeq > fromSeq.")
+        guard fromSeq >= 1, beforeSeq > fromSeq else {
+            throw GoatCoreError.rpcFailure(message: "history_backfill requires fromSeq >= 1 and beforeSeq > fromSeq.")
         }
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
+        guard !target.wireThreadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Thread ID cannot be empty for history_backfill.")
+        }
         var payload: [String: Any] = [
             "threadId": target.wireThreadID,
             "fromSeq": fromSeq,
@@ -244,13 +265,13 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
                 scopedThreadID: target.cacheScopedID, requestedBeforeSeq: beforeSeq,
                 olderPageJSON: pageJSON, includedInherited: false
             )
-            let seqs = lines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
-            if (try? backfillCoordinator.replayGapState(environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID)?.replayGap) != nil {
-                _ = try? backfillCoordinator.reconcilePageReadWithReplayGap(
-                    environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID,
-                    requestedBeforeSeq: beforeSeq, lineSeqs: seqs, hasMore: hasMore, isInternal: false
-                )
-            }
+        }
+        let seqs = lines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
+        if (try? backfillCoordinator.replayGapState(environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID)?.replayGap) != nil {
+            _ = try? backfillCoordinator.reconcilePageReadWithReplayGap(
+                environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID,
+                requestedBeforeSeq: beforeSeq, lineSeqs: seqs, hasMore: hasMore, isInternal: false
+            )
         }
         return ThreadHistoryBackfillSlice(
             threadID: target.wireThreadID, fromSeq: fromSeq, beforeSeq: beforeSeq,
@@ -262,6 +283,9 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
         threadID: String, title: String? = nil, force: Bool? = nil
     ) async throws -> ThreadPreCompactForkResult {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        guard !target.wireThreadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Thread ID cannot be empty for pre_compact_fork.")
+        }
         var payload: [String: Any] = ["threadId": target.wireThreadID]
         if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { payload["title"] = title }
         if let force { payload["force"] = force }
@@ -422,6 +446,10 @@ public enum ThreadQueueBackfillL10n {
         pick("Thread parent", ko: "상위 스레드", locale: locale)
     }
 
+    public static func parentThreadPlaceholder(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Parent thread ID", ko: "상위 스레드 ID", locale: locale)
+    }
+
     public static func detachParent(locale: Locale = GoatL10n.activeLocale) -> String {
         pick("Move to top level", ko: "최상위로 이동", locale: locale)
     }
@@ -501,6 +529,7 @@ public final class ThreadQueueBackfillViewModel {
     }
 
     private func runAction(_ work: () async throws -> Void) async {
+        guard !isBusy else { return }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -571,7 +600,7 @@ public struct ThreadQueueBackfillSheetView: View {
     private var reparentCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(ThreadQueueBackfillL10n.reparentSection()).font(.subheadline.weight(.semibold)).foregroundStyle(palette.foreground.color)
-            TextField("parent-thread-id", text: $viewModel.parentThreadDraft)
+            TextField(ThreadQueueBackfillL10n.parentThreadPlaceholder(), text: $viewModel.parentThreadDraft)
                 .textFieldStyle(.plain).padding(.horizontal, 12).frame(minHeight: 40)
                 .background(palette.recessedTray.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             HStack(spacing: 8) {

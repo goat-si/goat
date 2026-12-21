@@ -32,6 +32,9 @@ extension LiveGoatCoreClient: GoatWorktreeInventoryClientProtocol {
 
     public func getThreadWorkspaceStatus(threadID: String) async throws -> ThreadWorkspaceStatusSnapshot {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        guard !target.wireThreadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Thread ID cannot be empty for get_thread_workspace_status.")
+        }
         var payload: [String: Any] = ["threadId": target.wireThreadID]
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine
@@ -79,7 +82,7 @@ extension LiveGoatCoreClient: GoatWorktreeInventoryClientProtocol {
             WorktreeBuildArtifactsSummary(
                 folders: (art["folders"] as? [String]) ?? [],
                 bytes: LiveGoatCoreClientProjections.uint64Value(art["bytes"]),
-                dsymCount: UInt32(LiveGoatCoreClientProjections.uint64Value(art["dsymCount"]) ?? 0)
+                dsymCount: UInt32(clamping: LiveGoatCoreClientProjections.uint64Value(art["dsymCount"]) ?? 0)
             )
         }
         return WorktreeInventoryItem(

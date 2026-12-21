@@ -14,11 +14,14 @@ extension TerminalViewModel {
     /// Opens or attaches the thread's interactive TUI session (`terminal_open_tui`) and switches to it.
     @discardableResult
     public func openTuiSession(cols: Int = 120, rows: Int = 30) async -> Bool {
-        guard access.canOperate,
+        guard !isOpeningTui,
+              access.canOperate,
               let threadID, !threadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let tuiClient = client as? any GoatTerminalTuiClientProtocol else {
             return false
         }
+        isOpeningTui = true
+        defer { isOpeningTui = false }
         do {
             let next = try await tuiClient.openTerminalTui(
                 environmentID: environmentID,

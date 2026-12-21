@@ -4,6 +4,12 @@ import SwiftUI
 
 // MARK: - Models (`git_init` & `git_apply_patch`, `U-P1-4`)
 
+/// Explicit intent for Git writes not bound to a started thread (`crates/goat2-contracts/src/forge/git.rs:8-11`).
+public enum GitCwdOnlyIntentKind: String, Sendable, Equatable, Hashable {
+    case localDraft = "local_draft"
+    case project = "project"
+}
+
 /// Result of `ClientFrame::GitInit` (`crates/goat2-contracts/src/forge/git.rs:436`).
 public struct GitInitOutcome: Sendable, Equatable, Hashable {
     public let cwd: String
@@ -41,27 +47,35 @@ public protocol GoatGitInitPatchClientProtocol: Sendable {
     func gitInit(
         environmentID: String?,
         cwd: String,
-        threadID: String?
+        threadID: String?,
+        cwdOnlyIntent: GitCwdOnlyIntentKind?
     ) async throws -> GitInitOutcome
 
     func gitApplyPatch(
         environmentID: String?,
         cwd: String,
         threadID: String?,
+        cwdOnlyIntent: GitCwdOnlyIntentKind?,
         patch: String,
         action: GitPatchApplyAction
     ) async throws -> GitApplyPatchOutcome
 }
 
 public extension GoatGitInitPatchClientProtocol {
-    func gitInit(environmentID: String? = nil, cwd: String, threadID: String? = nil) async throws -> GitInitOutcome {
-        try await gitInit(environmentID: environmentID, cwd: cwd, threadID: threadID)
+    func gitInit(
+        environmentID: String? = nil,
+        cwd: String,
+        threadID: String? = nil,
+        cwdOnlyIntent: GitCwdOnlyIntentKind? = nil
+    ) async throws -> GitInitOutcome {
+        try await gitInit(environmentID: environmentID, cwd: cwd, threadID: threadID, cwdOnlyIntent: cwdOnlyIntent)
     }
 
     func gitApplyPatch(
         environmentID: String? = nil,
         cwd: String,
         threadID: String? = nil,
+        cwdOnlyIntent: GitCwdOnlyIntentKind? = nil,
         patch: String,
         action: GitPatchApplyAction
     ) async throws -> GitApplyPatchOutcome {
@@ -69,6 +83,7 @@ public extension GoatGitInitPatchClientProtocol {
             environmentID: environmentID,
             cwd: cwd,
             threadID: threadID,
+            cwdOnlyIntent: cwdOnlyIntent,
             patch: patch,
             action: action
         )
@@ -81,25 +96,49 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
     /// Contract constant `GIT_APPLY_PATCH_MAX_BYTES = 1_048_576` (`crates/goat2-contracts/src/forge/git.rs:441`).
     public static let gitApplyPatchMaxBytes = 1_048_576
 
+    private func resolveGitInitPatchTarget(
+        environmentID: String?,
+        threadID: String?,
+        cwdOnlyIntent: GitCwdOnlyIntentKind?
+    ) throws -> (transportEnvID: String, wireThreadID: String?, cwdOnlyIntent: GitCwdOnlyIntentKind?, remoteMachineWire: [String: Any]?) {
+        let trimmedEnv = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicitEnv = (trimmedEnv?.isEmpty == false) ? trimmedEnv : nil
+        if let rawTid = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTid.isEmpty {
+            let target = try resolveReadPageTarget(threadID: rawTid, machineID: explicitEnv)
+            return (target.transportEnvironmentID, target.wireThreadID, cwdOnlyIntent, target.remoteMachineWire)
+        }
+        let panel = try resolvePanelTransport(for: explicitEnv)
+        // Host rejects threadless Git writes without explicit `cwdOnlyIntent` (`execute_10_16.rs`, `apply_patch.rs`).
+        return (panel.transportEnvironmentID, nil, cwdOnlyIntent ?? .project, panel.remoteMachine?.wireObject)
+    }
+
     public func gitInit(
         environmentID: String? = nil,
         cwd: String,
-        threadID: String? = nil
+        threadID: String? = nil,
+        cwdOnlyIntent: GitCwdOnlyIntentKind? = nil
     ) async throws -> GitInitOutcome {
         let trimmedCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedCwd.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "git_init requires a non-empty cwd.")
         }
-        let panel = try resolvePanelTransport(for: environmentID?.isEmpty == false ? environmentID : nil)
+        let resolved = try resolveGitInitPatchTarget(
+            environmentID: environmentID,
+            threadID: threadID,
+            cwdOnlyIntent: cwdOnlyIntent
+        )
         var payload: [String: Any] = ["cwd": trimmedCwd]
-        if let tid = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty {
-            payload["threadId"] = HostScopedThreadID.rawThreadID(from: tid)
+        if let wireThreadID = resolved.wireThreadID, !wireThreadID.isEmpty {
+            payload["threadId"] = wireThreadID
         }
-        if let remote = panel.remoteMachine {
-            payload["machine"] = remote.wireObject
+        if let intent = resolved.cwdOnlyIntent {
+            payload["cwdOnlyIntent"] = intent.rawValue
+        }
+        if let machine = resolved.remoteMachineWire {
+            payload["machine"] = machine
         }
         let raw = try await performCanonicalRPC(
-            environmentID: panel.transportEnvironmentID,
+            environmentID: resolved.transportEnvID,
             method: "git_init",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: UUID().uuidString
@@ -113,6 +152,7 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
         environmentID: String? = nil,
         cwd: String,
         threadID: String? = nil,
+        cwdOnlyIntent: GitCwdOnlyIntentKind? = nil,
         patch: String,
         action: GitPatchApplyAction
     ) async throws -> GitApplyPatchOutcome {
@@ -128,20 +168,27 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
                 message: "Patch exceeds the \(Self.gitApplyPatchMaxBytes) byte limit for git_apply_patch."
             )
         }
-        let panel = try resolvePanelTransport(for: environmentID?.isEmpty == false ? environmentID : nil)
+        let resolved = try resolveGitInitPatchTarget(
+            environmentID: environmentID,
+            threadID: threadID,
+            cwdOnlyIntent: cwdOnlyIntent
+        )
         var payload: [String: Any] = [
             "cwd": trimmedCwd,
             "patch": patch,
             "action": action.rawValue,
         ]
-        if let tid = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty {
-            payload["threadId"] = HostScopedThreadID.rawThreadID(from: tid)
+        if let wireThreadID = resolved.wireThreadID, !wireThreadID.isEmpty {
+            payload["threadId"] = wireThreadID
         }
-        if let remote = panel.remoteMachine {
-            payload["machine"] = remote.wireObject
+        if let intent = resolved.cwdOnlyIntent {
+            payload["cwdOnlyIntent"] = intent.rawValue
+        }
+        if let machine = resolved.remoteMachineWire {
+            payload["machine"] = machine
         }
         let raw = try await performCanonicalRPC(
-            environmentID: panel.transportEnvironmentID,
+            environmentID: resolved.transportEnvID,
             method: "git_apply_patch",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: UUID().uuidString
@@ -156,7 +203,7 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
     /// Thread-scoped convenience wrapper resolving `cwd` and remote `machine` from a `GoatThreadRef`.
     public func gitInit(thread: GoatThreadRef) async throws -> GitInitOutcome {
         let ctx = try resolveGitThreadContext(thread)
-        return try await gitInit(environmentID: ctx.logicalEnvID, cwd: ctx.cwd, threadID: ctx.rawThreadID)
+        return try await gitInit(environmentID: ctx.logicalEnvID, cwd: ctx.cwd, threadID: ctx.rawThreadID, cwdOnlyIntent: nil)
     }
 
     /// Thread-scoped convenience wrapper resolving `cwd` and remote `machine` from a `GoatThreadRef`.
@@ -170,6 +217,7 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
             environmentID: ctx.logicalEnvID,
             cwd: ctx.cwd,
             threadID: ctx.rawThreadID,
+            cwdOnlyIntent: nil,
             patch: patch,
             action: action
         )
@@ -179,12 +227,22 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
 // MARK: - Cutover & Deferred Forwarding
 
 extension CutoverGatedGoatCoreClient: GoatGitInitPatchClientProtocol {
-    public func gitInit(environmentID: String?, cwd: String, threadID: String?) async throws -> GitInitOutcome {
+    public func gitInit(
+        environmentID: String?,
+        cwd: String,
+        threadID: String?,
+        cwdOnlyIntent: GitCwdOnlyIntentKind?
+    ) async throws -> GitInitOutcome {
         try await gated("initializing git repository") { underlying in
             guard let gitClient = underlying as? any GoatGitInitPatchClientProtocol else {
                 throw GoatCoreError.coreBindingNotAttached(operation: "gitInit")
             }
-            return try await gitClient.gitInit(environmentID: environmentID, cwd: cwd, threadID: threadID)
+            return try await gitClient.gitInit(
+                environmentID: environmentID,
+                cwd: cwd,
+                threadID: threadID,
+                cwdOnlyIntent: cwdOnlyIntent
+            )
         }
     }
 
@@ -192,6 +250,7 @@ extension CutoverGatedGoatCoreClient: GoatGitInitPatchClientProtocol {
         environmentID: String?,
         cwd: String,
         threadID: String?,
+        cwdOnlyIntent: GitCwdOnlyIntentKind?,
         patch: String,
         action: GitPatchApplyAction
     ) async throws -> GitApplyPatchOutcome {
@@ -203,6 +262,7 @@ extension CutoverGatedGoatCoreClient: GoatGitInitPatchClientProtocol {
                 environmentID: environmentID,
                 cwd: cwd,
                 threadID: threadID,
+                cwdOnlyIntent: cwdOnlyIntent,
                 patch: patch,
                 action: action
             )
@@ -211,17 +271,28 @@ extension CutoverGatedGoatCoreClient: GoatGitInitPatchClientProtocol {
 }
 
 extension DeferredLiveGoatCoreClient: GoatGitInitPatchClientProtocol {
-    public func gitInit(environmentID: String?, cwd: String, threadID: String?) async throws -> GitInitOutcome {
+    public func gitInit(
+        environmentID: String?,
+        cwd: String,
+        threadID: String?,
+        cwdOnlyIntent: GitCwdOnlyIntentKind?
+    ) async throws -> GitInitOutcome {
         guard let gitClient = resolveForPenPairing() as? any GoatGitInitPatchClientProtocol else {
             throw GoatCoreError.coreBindingNotAttached(operation: "gitInit")
         }
-        return try await gitClient.gitInit(environmentID: environmentID, cwd: cwd, threadID: threadID)
+        return try await gitClient.gitInit(
+            environmentID: environmentID,
+            cwd: cwd,
+            threadID: threadID,
+            cwdOnlyIntent: cwdOnlyIntent
+        )
     }
 
     public func gitApplyPatch(
         environmentID: String?,
         cwd: String,
         threadID: String?,
+        cwdOnlyIntent: GitCwdOnlyIntentKind?,
         patch: String,
         action: GitPatchApplyAction
     ) async throws -> GitApplyPatchOutcome {
@@ -232,6 +303,7 @@ extension DeferredLiveGoatCoreClient: GoatGitInitPatchClientProtocol {
             environmentID: environmentID,
             cwd: cwd,
             threadID: threadID,
+            cwdOnlyIntent: cwdOnlyIntent,
             patch: patch,
             action: action
         )
@@ -301,6 +373,7 @@ public final class GitInitPatchViewModel {
     public let environmentID: String?
     public let cwd: String
     public let threadID: String?
+    public let cwdOnlyIntent: GitCwdOnlyIntentKind?
     public var patchDraft: String
     public var selectedAction: GitPatchApplyAction
     public private(set) var isRunning = false
@@ -316,6 +389,7 @@ public final class GitInitPatchViewModel {
         environmentID: String? = nil,
         cwd: String,
         threadID: String? = nil,
+        cwdOnlyIntent: GitCwdOnlyIntentKind? = nil,
         patchDraft: String = "",
         selectedAction: GitPatchApplyAction = .stage
     ) {
@@ -323,6 +397,7 @@ public final class GitInitPatchViewModel {
         self.environmentID = environmentID
         self.cwd = cwd
         self.threadID = threadID
+        self.cwdOnlyIntent = cwdOnlyIntent
         self.patchDraft = patchDraft
         self.selectedAction = selectedAction
     }
@@ -335,7 +410,12 @@ public final class GitInitPatchViewModel {
         statusMessage = nil
         defer { isRunning = false }
         do {
-            let outcome = try await client.gitInit(environmentID: environmentID, cwd: cwd, threadID: threadID)
+            let outcome = try await client.gitInit(
+                environmentID: environmentID,
+                cwd: cwd,
+                threadID: threadID,
+                cwdOnlyIntent: cwdOnlyIntent
+            )
             lastInitOutcome = outcome
             statusMessage = GitInitPatchL10n.initSuccess(cwd: outcome.cwd)
             return true
@@ -357,6 +437,7 @@ public final class GitInitPatchViewModel {
                 environmentID: environmentID,
                 cwd: cwd,
                 threadID: threadID,
+                cwdOnlyIntent: cwdOnlyIntent,
                 patch: patchDraft,
                 action: selectedAction
             )

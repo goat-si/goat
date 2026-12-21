@@ -81,7 +81,7 @@ struct RemoteBrowserControlDock: View {
     }
 
     private var notices: [String] {
-        [viewModel.statusNotice, viewModel.stopDisclosure, viewModel.surface == .browser ? viewModel.browserStoppedNotice : nil].compactMap { $0 }
+        [viewModel.statusNotice, viewModel.stopDisclosure, viewModel.displayBrowserStoppedNotice].compactMap { $0 }
     }
 
     private var historyButtons: some View {
@@ -117,7 +117,7 @@ struct RemoteBrowserControlDock: View {
 
     private var controlButtons: some View {
         HStack(spacing: 8) {
-            if viewModel.showsResume {
+            if viewModel.showsDockResume {
                 Button {
                     Task { _ = await viewModel.resumeComputerUse() }
                 } label: {

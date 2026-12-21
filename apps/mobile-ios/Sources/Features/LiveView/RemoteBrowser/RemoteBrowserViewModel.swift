@@ -181,22 +181,41 @@ public final class RemoteBrowserViewModel {
         loadState == .live && capabilities.canOperate && unavailableReason != .disconnected && isStopped
     }
 
-    /// Whether the active browser tab can be closed via `live_view_close_tab` (`U-P0-4`).
-    public var canCloseActiveTab: Bool {
+    /// Visibility for the Close Tab control (`PHIL-04`: stays stable while closing instead of disappearing).
+    public var showsCloseActiveTab: Bool {
         surface == .browser
             && loadState == .live
             && capabilities.liveControl
             && capabilities.canOperate
             && liveAccess == .watchAndControl
             && activeTabId != nil
-            && !isClosingTab
             && unavailableReason != .disconnected
+    }
+
+    /// Whether tapping Close Tab is currently enabled (disabled while a close RPC is in flight).
+    public var canCloseActiveTab: Bool {
+        showsCloseActiveTab && !isClosingTab
+    }
+
+    /// True when the centered desktop stopped status view owns the single primary Resume CTA (`PHIL-01`).
+    public var showsDesktopStatusResume: Bool {
+        surface == .desktop && unavailableReason == .stopped && showsResume
+    }
+
+    /// True when the control dock owns the single primary Resume CTA (never duplicates `showsDesktopStatusResume`).
+    public var showsDockResume: Bool {
+        showsResume && !showsDesktopStatusResume
     }
 
     public var stopDisclosure: String? {
         guard showsStop else { return nil }
-        let machine = remoteMachineName ?? "this machine"
-        return RemoteBrowserL10n.stopDisclosure(machine: machine)
+        return RemoteBrowserL10n.stopDisclosure(machineName: remoteMachineName)
+    }
+
+    /// Localized browser-stopped notice for the dock (matches in-sheet Resume availability instead of contradicting it).
+    public var displayBrowserStoppedNotice: String? {
+        guard surface == .browser, browserStoppedNotice != nil else { return nil }
+        return RemoteBrowserL10n.browserStoppedNotice(canResume: showsResume)
     }
 
     public var statusNotice: String? {

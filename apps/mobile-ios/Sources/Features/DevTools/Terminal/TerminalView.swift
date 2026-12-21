@@ -196,7 +196,7 @@ public struct TerminalView: View {
                 Label { Text(viewModel.browseMode ? "Resume typing" : "Browse mode"); Text("Scroll and inspect without typing") }
                     icon: { Image(systemName: viewModel.browseMode ? "keyboard" : "eye") }
             }
-                .disabled(!viewModel.access.canOperate)
+                .disabled(!viewModel.access.canOperate || viewModel.isOpeningTui)
             Button { Task { await viewModel.openSession(nextOpenTerminalId(listed: viewModel.sessions.map(\.sessionID), active: viewModel.activeSession?.sessionID)) } } label: {
                 Label {
                     Text("Open new terminal")
@@ -214,7 +214,7 @@ public struct TerminalView: View {
                         Text(TerminalTuiL10n.openTuiSubtitle())
                     } icon: { Image(systemName: "rectangle.and.text.magnifyingglass") }
                 }
-                .disabled(!viewModel.access.canOperate)
+                .disabled(!viewModel.access.canOperate || viewModel.isOpeningTui)
             }
             Button(role: .destructive) { showClose = true } label: {
                 Label { Text("Close terminal"); Text("Stops its shell and clears its history") }

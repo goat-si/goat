@@ -33,13 +33,25 @@ extension LiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
         var params: [String: Any] = [:]
         if let remoteMachineWire { params["machine"] = remoteMachineWire }
         do {
-            _ = try await performCanonicalRPCWithStructuredError(
+            let raw = try await performCanonicalRPCWithStructuredError(
                 environmentID: transportEnvID,
                 method: "resume_computer_use",
                 paramsJSON: params.isEmpty ? "{}" : LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
             )
+            let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+            let stateObj = (root["computerUseState"] as? [String: Any]) ?? root
+            let stillStopped = (stateObj["emergencyStopped"] as? Bool) ?? (stateObj["stopped"] as? Bool) ?? false
+            frames.livePreview.setComputerUseEmergencyStopped(stillStopped, for: transportEnvID)
         } catch {
+            // If `resume_computer_use` is rejected locally by the Hub-relay allowlist for a remote machine,
+            // surface a clear refusal rather than misreporting the machine as disconnected.
+            if remoteMachineWire != nil, case GoatCoreError.environmentOffline = error {
+                throw RemoteBrowserServiceError.refused(
+                    reason: "local_ui_only",
+                    message: "Remote computer-use resume requires a direct host connection or desktop."
+                )
+            }
             throw Self.mapLiveViewError(error)
         }
     }
@@ -154,6 +166,10 @@ extension DeferredLiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
     }
 }
 
+/// Bridges `LiveRemoteBrowserService` to `GoatCoreRemoteBrowserExtendedCalling` without editing
+/// `GoatCoreClientProtocol+LivePreview.swift` (outside this lane's zero-overlap file boundary).
+/// Covered end-to-end by `Build21WorktreesQueueGitBrowserTests` for both `LiveGoatCoreClient`
+/// and `CutoverGatedGoatCoreClient`.
 extension LiveRemoteBrowserService {
     private func resolveExtendedCaller() -> (caller: any GoatCoreRemoteBrowserExtendedCalling, environmentID: String?)? {
         var foundCaller: (any GoatCoreRemoteBrowserExtendedCalling)?

@@ -146,32 +146,41 @@ extension RemoteBrowserViewModel {
         isStopping = false
     }
 
-    /// Resumes computer use / browser control directly in-sheet via `resume_computer_use` (`U-P2-2`).
+    /// Resumes computer use / browser control directly in-sheet via `resume_computer_use` (`U-P2-2`),
+    /// serialized on `enqueueControl` so it never races in-flight take/release requests.
     @discardableResult
     public func resumeComputerUse() async -> Bool {
-        guard !isResuming, !isStopping, capabilities.canOperate else { return false }
+        guard isStopped, !isResuming, !isStopping, capabilities.canOperate else { return false }
+        let resumeTargetEpoch = targetEpoch
         isResuming = true
         errorMessage = nil
         resumeFeedbackMessage = nil
-        defer { isResuming = false }
-        do {
-            try await service.resumeBrowserControl(surface: surface, threadId: threadId)
-            browserStoppedNotice = nil
-            inputLatchedOff = false
-            if streamUnavailableReason == .stopped {
-                streamUnavailableReason = nil
+        let resumed = await enqueueControl { [self] in
+            guard targetEpoch == resumeTargetEpoch, isStopped else { return false }
+            do {
+                try await service.resumeBrowserControl(surface: surface, threadId: threadId)
+                guard targetEpoch == resumeTargetEpoch else { return false }
+                browserStoppedNotice = nil
+                inputLatchedOff = false
+                if streamUnavailableReason == .stopped {
+                    streamUnavailableReason = nil
+                }
+                if frame == nil, loadState == .live {
+                    retarget()
+                }
+                resumeFeedbackMessage = RemoteBrowserL10n.resumedFeedback(surface: surface)
+                log("resume computer use")
+                return true
+            } catch {
+                if targetEpoch == resumeTargetEpoch {
+                    errorMessage = RemoteBrowserL10n.resumeFailed(surface: surface, error: error)
+                }
+                log("resume failed: \(Self.message(for: error, fallback: "unknown"))")
+                return false
             }
-            if frame == nil, loadState == .live {
-                retarget()
-            }
-            resumeFeedbackMessage = RemoteBrowserL10n.resumedFeedback(surface: surface)
-            log("resume computer use")
-            return true
-        } catch {
-            errorMessage = RemoteBrowserL10n.resumeFailed(surface: surface, error: error)
-            log("resume failed: \(Self.message(for: error, fallback: "unknown"))")
-            return false
         }
+        isResuming = false
+        return resumed
     }
 
     /// Closes the currently selected browser tab via `live_view_close_tab` (`U-P0-4`).

@@ -215,9 +215,9 @@ public struct WorktreeInventoryRowView: View {
 
     private func badge(_ text: String) -> some View {
         Text(text)
-            .font(.caption2.weight(.medium))
+            .font(.caption.weight(.medium))
             .foregroundStyle(palette.foregroundMuted.color)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 8)
             .padding(.vertical, 2)
             .background(palette.recessedTray.color, in: Capsule())
     }
