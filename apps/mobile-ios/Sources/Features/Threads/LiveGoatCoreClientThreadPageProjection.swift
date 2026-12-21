@@ -84,6 +84,10 @@ extension LiveGoatCoreClientProjections {
                     activeRunID = nil
                 }
             }
+            if typeTag == "checkpoint" {
+                hydrateCheckpointOpenRequests(entry, into: &messages)
+                continue
+            }
             if typeTag == "request.resolved" || typeTag == "request_resolved" {
                 applyRequestResolution(entry, into: &messages)
                 continue

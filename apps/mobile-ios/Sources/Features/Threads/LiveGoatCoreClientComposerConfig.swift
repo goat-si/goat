@@ -162,11 +162,155 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
         }
     }
 
+    /// Returns true while `current` represents either the unchanged pre-write baseline or a split-event
+    /// intermediate `card_changed` (e.g., `interactionMode`/`runtimeMode` flushed before `SwitchProvider`
+    /// commits `modelSelection`), so local pending model selection is not wiped prematurely.
+    func matchesPendingWrite(
+        current: LiveThreadEngineConfig,
+        pending: ComposerConfiguration
+    ) -> Bool {
+        if self == current { return true }
+        let sameModelAndProvider = current.modelID == modelID
+            && current.providerInstanceID == providerInstanceID
+        guard sameModelAndProvider else { return false }
+        let pendingChangesModelOrProvider = pending.modelID != modelID
+            || (pending.providerInstanceID != nil && pending.providerInstanceID != providerInstanceID)
+        guard pendingChangesModelOrProvider else { return false }
+        let runtimeConsistent = current.runtimeMode == runtimeMode || current.runtimeMode == pending.runtimeMode
+        let interactionConsistent = current.interactionMode == interactionMode || current.interactionMode == pending.interactionMode
+        let optionsUnchanged = current.optionSelections == optionSelections
+        return runtimeConsistent && interactionConsistent && optionsUnchanged
+    }
+
+    /// Returns true when the host's authoritative `ThreadCard.engine` already reflects `config`.
+    func matchesConfiguration(_ config: ComposerConfiguration) -> Bool {
+        let modelMatches = modelID == config.modelID
+        let providerMatches = config.providerInstanceID == nil
+            || config.providerInstanceID == "default"
+            || providerInstanceID == config.providerInstanceID
+        return modelMatches
+            && providerMatches
+            && runtimeMode == config.runtimeMode
+            && interactionMode == config.interactionMode
+    }
+
+    struct ResolvedModelSelection {
+        let instanceID: String
+        let matchedModel: ComposerModelOption?
+        let sanitizedConfig: ComposerConfiguration
+        let wireOptions: [[String: Any]]
+    }
+
+    /// Resolves exact `providerInstanceId` and strictly sanitized `optionSelections` for `change_thread`:
+    /// 1. Explicit picker `providerInstanceID` is always preserved (never downgraded to `"default"`).
+    /// 2. Same-provider model switch preserves `priorEngine.providerInstanceID` when that provider offers
+    ///    the model or when the catalog misses; cross-provider picks with `nil` instance resolve to the
+    ///    target model's provider from the catalog (never stale `priorEngine`).
+    /// 3. `optionSelections` are filtered strictly against `matchedModel.optionDescriptors` (and stale
+    ///    options from another provider are dropped on catalog miss) so host `explicit_pick` never rejects.
+    static func resolveModelSelection(
+        for configuration: ComposerConfiguration,
+        priorEngine: LiveThreadEngineConfig?,
+        availableModels: [ComposerModelOption],
+        catalogFallbackInstanceID: String?
+    ) -> ResolvedModelSelection {
+        let explicitInstance = configuration.providerInstanceID?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty
+        let priorInstance = priorEngine?.providerInstanceID?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty
+        let catalogFallback = catalogFallbackInstanceID?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty
+
+        let resolvedInstanceID: String
+        if let explicitInstance {
+            resolvedInstanceID = explicitInstance
+        } else if let priorInstance,
+                  availableModels.contains(where: { $0.id == configuration.modelID && $0.providerInstanceID == priorInstance }) {
+            resolvedInstanceID = priorInstance
+        } else if let catalogModelInstance = availableModels.first(where: {
+            $0.id == configuration.modelID && ($0.providerInstanceID?.isEmpty == false)
+        })?.providerInstanceID {
+            resolvedInstanceID = catalogModelInstance
+        } else if let priorInstance {
+            resolvedInstanceID = priorInstance
+        } else if let catalogFallback {
+            resolvedInstanceID = catalogFallback
+        } else {
+            resolvedInstanceID = "default"
+        }
+
+        let matchedModel = ComposerModelOption.resolve(
+            in: availableModels,
+            modelID: configuration.modelID,
+            providerInstanceID: resolvedInstanceID
+        )
+        let isSwitchingProviderOrModel = (priorInstance != nil && priorInstance != resolvedInstanceID)
+            || (priorEngine != nil && priorEngine?.modelID != configuration.modelID)
+
+        let cleanSelections = sanitizedOptionSelections(
+            for: configuration,
+            matchedModel: matchedModel,
+            droppingUnverifiedOnSwitch: isSwitchingProviderOrModel
+        )
+        var sanitizedConfig = enrichLabel(for: configuration, availableModels: availableModels)
+        if resolvedInstanceID != "default" {
+            sanitizedConfig.providerInstanceID = resolvedInstanceID
+        }
+        sanitizedConfig.optionSelections = cleanSelections
+
+        let wireOpts = wireOptions(
+            for: sanitizedConfig,
+            matchedModel: matchedModel,
+            droppingUnverifiedOnSwitch: isSwitchingProviderOrModel
+        )
+        return ResolvedModelSelection(
+            instanceID: resolvedInstanceID,
+            matchedModel: matchedModel,
+            sanitizedConfig: sanitizedConfig,
+            wireOptions: wireOpts
+        )
+    }
+
+    static func sanitizedOptionSelections(
+        for configuration: ComposerConfiguration,
+        matchedModel: ComposerModelOption?,
+        droppingUnverifiedOnSwitch: Bool = false
+    ) -> [ProviderOptionSelection] {
+        let legacyReasoningIDs: Set<String> = ["reasoningeffort", "reasoning_effort", "effort", "reasoning", "thinking"]
+        if let matchedModel {
+            if !matchedModel.optionDescriptors.isEmpty {
+                return ComposerProviderOptions.selections(
+                    validOn: matchedModel,
+                    from: configuration.optionSelections
+                )
+            }
+            if !matchedModel.supportsReasoningEffort {
+                return []
+            }
+            return configuration.optionSelections.filter { opt in
+                guard legacyReasoningIDs.contains(opt.id.lowercased()) else { return false }
+                if case .string(let val) = opt.value {
+                    return !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                return false
+            }
+        }
+        return droppingUnverifiedOnSwitch ? [] : configuration.optionSelections
+    }
+
     static func wireOptions(
         for configuration: ComposerConfiguration,
-        matchedModel: ComposerModelOption?
+        matchedModel: ComposerModelOption?,
+        droppingUnverifiedOnSwitch: Bool = false
     ) -> [[String: Any]] {
-        var options = configuration.optionSelections
+        var options = sanitizedOptionSelections(
+            for: configuration,
+            matchedModel: matchedModel,
+            droppingUnverifiedOnSwitch: droppingUnverifiedOnSwitch
+        )
         if let reasoningDescriptor = matchedModel?.optionDescriptors.first(where: ComposerProviderOptions.isReasoning) {
             if !options.contains(where: { $0.id == reasoningDescriptor.id }) {
                 let targetEffort = configuration.effort.rawValue.lowercased()

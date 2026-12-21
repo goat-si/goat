@@ -487,6 +487,9 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
     public let hostQueueRevision: UInt64?
     /// Active unowned Codex native turn ID holding a queued start (`checkpoint.card.startHold.nativeTurnId`).
     public let heldNativeTurnID: String?
+    /// Open unconfirmed-message resend holds from `checkpoint.fold.openRequests(kind: "resend")` + `heldInputs`
+    /// and live `request.opened(kind: "resend")` / `request.resolved` lines.
+    public let openResendRequests: [ThreadResendRequestCard]
 
     public init(
         summary: ThreadSummary,
@@ -510,7 +513,8 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         oldestHistorySeq: UInt64? = nil,
         hostQueuedInputs: [ThreadQueuedInputSummary] = [],
         hostQueueRevision: UInt64? = nil,
-        heldNativeTurnID: String? = nil
+        heldNativeTurnID: String? = nil,
+        openResendRequests: [ThreadResendRequestCard] = []
     ) {
         self.summary = summary
         self.messages = messages
@@ -534,5 +538,6 @@ public struct ThreadDetailSnapshot: Sendable, Equatable {
         self.hostQueuedInputs = hostQueuedInputs
         self.hostQueueRevision = hostQueueRevision
         self.heldNativeTurnID = heldNativeTurnID
+        self.openResendRequests = openResendRequests
     }
 }

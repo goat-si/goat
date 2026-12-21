@@ -265,6 +265,7 @@ extension LiveGoatCoreClient {
             environmentID: envID,
             rawThreadID: rawThreadID,
             wireThreadID: target.wireThreadID,
+            remoteMachineNodeID: target.remoteMachineNodeID,
             scoped: scoped,
             isOffline: isOffline,
             parsedPage: parsedPage
@@ -570,14 +571,20 @@ extension LiveGoatCoreClient {
     ) async throws -> ComposerConfiguration {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID
+        let remoteNodeID = target.remoteMachineNodeID
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
         let scoped = target.cacheScopedID
         guard lock.withLock({ socketIDByEnv[envID] != nil }) else {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
-        let availableModels = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
-        let enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: availableModels)
-        let priorEngine = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)?.engine
+        let availableModels = resolvedAvailableModels(transportEnvID: envID, remoteMachineNodeID: remoteNodeID)
+        let catalogEnvID = resolvedCatalogEnvironmentID(transportEnvID: envID, remoteMachineNodeID: remoteNodeID)
+        let priorEngine = frames.threadCardMetadata(
+            environmentID: envID,
+            rawThreadID: rawThreadID,
+            remoteMachineNodeID: remoteNodeID
+        )?.engine
+        var enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: availableModels)
         var params: [String: Any] = [
             "threadId": target.wireThreadID,
             "runtimeMode": enriched.runtimeMode.rawValue,
@@ -587,37 +594,65 @@ extension LiveGoatCoreClient {
             params["machine"] = machine
         }
         if !enriched.modelID.isEmpty, enriched.modelID != "default" {
-            let preferredInstance = enriched.providerInstanceID ?? priorEngine?.providerInstanceID
-            let instanceID = frames.catalog.providerInstanceID(
+            let catalogFallback = frames.catalog.providerInstanceID(
                 forModelID: enriched.modelID,
-                preferredInstanceID: preferredInstance,
-                environmentID: envID
-            ) ?? "default"
-            let matchedModel = ComposerModelOption.resolve(
-                in: availableModels,
-                modelID: enriched.modelID,
-                providerInstanceID: instanceID
+                preferredInstanceID: nil,
+                environmentID: catalogEnvID
             )
+            let resolved = LiveThreadEngineConfig.resolveModelSelection(
+                for: enriched,
+                priorEngine: priorEngine,
+                availableModels: availableModels,
+                catalogFallbackInstanceID: catalogFallback
+            )
+            enriched = resolved.sanitizedConfig
             var selection: [String: Any] = [
-                "instanceId": instanceID,
+                "instanceId": resolved.instanceID,
                 "model": enriched.modelID,
             ]
-            let wireOpts = LiveThreadEngineConfig.wireOptions(for: enriched, matchedModel: matchedModel)
-            if !wireOpts.isEmpty {
-                selection["options"] = wireOpts
+            if !resolved.wireOptions.isEmpty {
+                selection["options"] = resolved.wireOptions
             }
             params["modelSelection"] = selection
         }
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "change_thread",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-            clientRequestID: UUID().uuidString
-        )
+        let previousStoredConfig = lock.withLock { composerConfigByScopedThread[scoped] }
+        let previousStoredBaseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
         lock.withLock {
             composerConfigByScopedThread[scoped] = enriched
         }
         frames.catalog.setComposerConfigBaseline(priorEngine, forScopedThread: scoped)
+        do {
+            _ = try await performCanonicalRPC(
+                environmentID: envID,
+                method: "change_thread",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+                clientRequestID: UUID().uuidString
+            )
+        } catch {
+            lock.withLock {
+                if let previousStoredConfig {
+                    composerConfigByScopedThread[scoped] = previousStoredConfig
+                } else {
+                    composerConfigByScopedThread.removeValue(forKey: scoped)
+                }
+            }
+            frames.catalog.setComposerConfigBaseline(previousStoredBaseline, forScopedThread: scoped)
+            throw error
+        }
+        let postWriteEngine = frames.threadCardMetadata(
+            environmentID: envID,
+            rawThreadID: rawThreadID,
+            remoteMachineNodeID: remoteNodeID
+        )?.engine
+        if let postWriteEngine, postWriteEngine.matchesConfiguration(enriched) {
+            lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
+            frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+        } else {
+            lock.withLock {
+                composerConfigByScopedThread[scoped] = enriched
+            }
+            frames.catalog.setComposerConfigBaseline(postWriteEngine ?? priorEngine, forScopedThread: scoped)
+        }
         return enriched
     }
 }

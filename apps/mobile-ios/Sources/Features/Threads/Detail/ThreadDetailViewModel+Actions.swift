@@ -359,24 +359,52 @@ extension ThreadDetailViewModel {
     }
 
     /// Applies on tap (U3-33): the choice shows at once, writes reach the host one at a time in tap order, and only
-    /// the newest write's answer (or its failure) changes the shown configuration.
+    /// the newest write's answer (or its failure) changes the shown configuration. In-flight or pre-write refreshes
+    /// are prevented from snapping `composerConfig` back to an older model.
     public func updateComposerConfiguration(_ next: ComposerConfiguration) async {
         configWriteGeneration &+= 1
         let generation = configWriteGeneration
+        activeConfigWriteCount += 1
+        lastConfigWriteSnapshotMark = max(lastConfigWriteSnapshotMark, snapshotRequestCounter)
         composerConfig = next
+        sendErrorMessage = nil
+        patchLoadedComposerConfig(next)
         let previous = configWriteChain
         let write = Task { @MainActor [client, threadID] in
             await previous?.value
+            defer { self.activeConfigWriteCount = max(0, self.activeConfigWriteCount - 1) }
             do {
                 let saved = try await client.updateComposerConfiguration(threadID: threadID, configuration: next)
+                self.lastConfigWriteSnapshotMark = max(self.lastConfigWriteSnapshotMark, self.snapshotRequestCounter)
                 self.confirmedComposerConfig = saved
-                if generation == self.configWriteGeneration { self.composerConfig = saved }
+                if generation == self.configWriteGeneration {
+                    self.composerConfig = saved
+                    self.patchLoadedComposerConfig(saved)
+                }
             } catch {
-                if generation == self.configWriteGeneration { self.composerConfig = self.confirmedComposerConfig }
+                self.lastConfigWriteSnapshotMark = max(self.lastConfigWriteSnapshotMark, self.snapshotRequestCounter)
+                if generation == self.configWriteGeneration {
+                    self.composerConfig = self.confirmedComposerConfig
+                    self.patchLoadedComposerConfig(self.confirmedComposerConfig)
+                }
                 self.sendErrorMessage = error.localizedDescription
             }
         }
         configWriteChain = write
         await write.value
+    }
+
+    private func patchLoadedComposerConfig(_ config: ComposerConfiguration) {
+        guard case .loaded(let existing) = loadState else { return }
+        loadState = .loaded(
+            existing.replacing(
+                messages: existing.messages,
+                activeModelLabel: config.modelLabel,
+                composerConfig: config,
+                outboxEntries: outboxEntries,
+                isStreamingActive: existing.isStreamingActive,
+                runState: existing.runState
+            )
+        )
     }
 }
