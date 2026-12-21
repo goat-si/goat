@@ -6,7 +6,17 @@ public struct ThreadAgentsRouteScreen: View {
     private let navigator: GoatNavigator
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @State private var selectedPhases: [String: String] = [:]
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
+    private var resolvedNavigationTitle: String {
+        let turn = model.roster.flatMap { deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents) }
+        return ThreadAgentsGrouping.sheetTitle(for: turn?.agents ?? [], locale: effectiveLocale)
+    }
 
     public init(ref: GoatThreadRef, client: any GoatCoreClientProtocol, navigator: GoatNavigator) {
         _model = State(initialValue: ThreadAgentsViewModel(environmentID: ref.environmentId, threadID: ref.threadId, client: client))
@@ -25,7 +35,7 @@ public struct ThreadAgentsRouteScreen: View {
         .background(palette.sheet.color)
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
-        .navigationTitle("Agents")
+        .navigationTitle(resolvedNavigationTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -34,7 +44,7 @@ public struct ThreadAgentsRouteScreen: View {
                 // RN tints the header with the foreground ink (tintColorClassName "accent-foreground").
                 Button { navigator.goBack() } label: { Image(systemName: "xmark") }
                     .tint(palette.foreground.color)
-                    .accessibilityLabel("Close agents")
+                    .accessibilityLabel(GoatL10n.isKoreanLocale(effectiveLocale) ? "닫기" : "Close agents")
             }
         }
         .task(id: model.retryID) { await model.listen() }
@@ -76,14 +86,18 @@ public struct ThreadAgentsRouteScreen: View {
     }
 
     private func roster(_ turn: AgentTurnRoster?, now: Date) -> some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(turn?.agents ?? []) { agent in
-                    if let group = model.roster?.workflowGroups.first(where: { $0.workflowID == agent.id }) {
-                        workflow(agent, group: group, now: now)
-                    } else {
-                        row(agent, now: now)
-                        Rectangle().fill(palette.hairlineColor).frame(height: 0.5)
+        let sections = ThreadAgentsGrouping.sections(for: turn?.agents ?? [], locale: effectiveLocale)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(sections) { section in
+                    ThreadAgentsSectionHeaderView(kind: section.kind, title: section.title)
+                    ForEach(section.items) { agent in
+                        if let group = model.roster?.workflowGroups.first(where: { $0.workflowID == agent.id }) {
+                            workflow(agent, group: group, now: now)
+                        } else {
+                            row(agent, now: now)
+                            Rectangle().fill(palette.hairlineColor).frame(height: 0.5)
+                        }
                     }
                 }
             }.padding(.horizontal, 20)

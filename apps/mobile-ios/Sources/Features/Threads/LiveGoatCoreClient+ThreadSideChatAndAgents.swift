@@ -226,18 +226,28 @@ extension LiveGoatCoreClient {
 
         var agents: [AgentSnapshot] = []
         var metadataByAgentID: [String: String] = [:]
+        var hostEnvironments: [String: String] = [environmentID: hostName]
         for child in runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID) {
+            let isRemote = child.childEnvironmentID != environmentID
+            let resolvedRemoteHost = isRemote ? (child.remoteHost ?? child.childEnvironmentID) : nil
+            if let remoteHost = resolvedRemoteHost {
+                hostEnvironments[remoteHost] = child.childEnvironmentID
+            }
+            let scopedChildID = HostScopedThreadID.format(environmentID: child.childEnvironmentID, threadID: child.rawThreadID)
             agents.append(AgentSnapshot(
                 id: child.rawThreadID, threadID: rawThreadID, runID: child.activeRunID ?? resolvedRunID,
                 title: child.title, prompt: child.title, status: child.status,
                 progress: nil, result: nil,
-                childThreadID: HostScopedThreadID.format(environmentID: environmentID, threadID: child.rawThreadID),
-                remoteHost: nil, remoteThreadID: nil, workflowName: nil, isWorkflow: false,
+                childThreadID: isRemote ? nil : scopedChildID,
+                remoteHost: resolvedRemoteHost,
+                remoteThreadID: isRemote ? scopedChildID : nil,
+                workflowName: nil, isWorkflow: false,
                 origin: .appOwned, driver: nil, nativeTaskID: nil, nativeRefStrong: false,
                 startedAt: child.updatedAt, completedAt: child.status.isTerminal ? child.updatedAt : nil,
-                updatedAt: child.updatedAt
+                updatedAt: child.updatedAt,
+                childKind: child.childKind
             ))
-            metadataByAgentID[child.rawThreadID] = hostName
+            metadataByAgentID[child.rawThreadID] = resolvedRemoteHost ?? hostName
         }
         for native in runtime.nativeAgents(environmentID: environmentID, rawThreadID: rawThreadID) {
             agents.append(AgentSnapshot(
@@ -249,12 +259,13 @@ extension LiveGoatCoreClient {
                 origin: .providerNative, driver: native.driver, nativeTaskID: native.subagentID,
                 nativeRefStrong: !native.runID.isEmpty,
                 startedAt: native.updatedAt, completedAt: native.status.isTerminal ? native.updatedAt : nil,
-                updatedAt: native.updatedAt
+                updatedAt: native.updatedAt,
+                childKind: .subagent
             ))
             metadataByAgentID[native.subagentID] = native.driver
         }
         return ThreadAgentRoster(
-            runs: runs, agents: agents, hostEnvironments: [environmentID: hostName],
+            runs: runs, agents: agents, hostEnvironments: hostEnvironments,
             metadataByAgentID: metadataByAgentID, workflowGroups: []
         )
     }

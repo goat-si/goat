@@ -70,7 +70,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             if let card = root["card"] as? [String: Any] {
                 // Rust `CardChanged` carries remote origin on `ThreadCard.machine`, not top-level `root["machine"]`.
                 let cardEnv = Self.resolveTargetEnv(root: card, transportEnvironmentID: targetEnv)
-                lock.withLock { ingestCardLocked(card, environmentID: cardEnv) }
+                lock.withLock { ingestCardLocked(card, environmentID: cardEnv, transportEnvironmentID: environmentID) }
             }
 
         case "cards_changed":
@@ -78,7 +78,7 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
             lock.withLock {
                 for card in cards {
                     let cardEnv = Self.resolveTargetEnv(root: card, transportEnvironmentID: targetEnv)
-                    ingestCardLocked(card, environmentID: cardEnv)
+                    ingestCardLocked(card, environmentID: cardEnv, transportEnvironmentID: environmentID)
                 }
             }
 
@@ -207,7 +207,11 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         }
     }
 
-    private func ingestCardLocked(_ card: [String: Any], environmentID: String) {
+    private func ingestCardLocked(
+        _ card: [String: Any],
+        environmentID: String,
+        transportEnvironmentID: String? = nil
+    ) {
         guard let tid = (card["id"] as? String) ?? (card["threadId"] as? String), !tid.isEmpty else { return }
         let key = Self.threadKey(environmentID: environmentID, rawThreadID: tid)
         if let activeRun = card["activeRunId"] as? String, !activeRun.isEmpty {
@@ -215,28 +219,77 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
         } else if (card["status"] as? String)?.lowercased() == "idle" {
             activeRunIDByEnvThread.removeValue(forKey: key)
         }
-        if let parentObj = card["parent"] as? [String: Any],
-           let parentID = parentObj["threadId"] as? String, !parentID.isEmpty {
-            let title = (card["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? tid
-            let statusStr = (card["status"] as? String)?.lowercased() ?? "idle"
-            let status: AgentStatus = switch statusStr {
-            case "running", "working": .running
-            case "waiting", "needs_you", "queued": .waiting
-            case "failed", "error": .failed
-            case "cancelled", "interrupted": .interrupted
-            default:
-                (card["latestRunOutcome"] as? String)?.lowercased() == "failed" ? .failed : .completed
+        // Side chats live in their own main-thread side-chat tab, never in subagents/subthreads (card.rs:841).
+        let sideChatOf = (card["sideChatOf"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let sideChatOf, !sideChatOf.isEmpty {
+            childThreadsByEnv[environmentID]?.removeValue(forKey: tid)
+            if let transport = transportEnvironmentID, transport != environmentID {
+                childThreadsByEnv[transport]?.removeValue(forKey: tid)
             }
-            let updatedAt = (card["updatedAt"] as? String).flatMap(Self.parseRFC3339) ?? Date()
-            let rec = LiveChildThreadRecord(
-                rawThreadID: tid,
-                parentRawThreadID: parentID,
-                title: title,
-                activeRunID: activeRunIDByEnvThread[key],
-                status: status,
-                updatedAt: updatedAt
-            )
-            childThreadsByEnv[environmentID, default: [:]][tid] = rec
+        } else {
+            let parentObj = card["parent"] as? [String: Any]
+            let launchedByObj = card["launchedBy"] as? [String: Any]
+            let directParentID = (parentObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let launchedKind = (launchedByObj?["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let launchedVia = (launchedByObj?["via"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let launchedParentID = (launchedByObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let launchedEnvID = (launchedByObj?["environmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let resolvedParentID: String?
+            let resolvedParentEnv: String
+            let resolvedKind: ThreadChildKind?
+            if let directParentID, !directParentID.isEmpty {
+                resolvedParentID = directParentID
+                resolvedParentEnv = environmentID
+                resolvedKind = .subagent
+            } else if let launchedParentID, !launchedParentID.isEmpty,
+                      let kind = ThreadChildKind.classify(
+                          sideChatOfThreadID: nil,
+                          parentThreadID: nil,
+                          lineageRelationship: nil,
+                          launchedByKind: launchedKind,
+                          launchedByVia: launchedVia
+                      ),
+                      kind == .subagent || kind == .subthread {
+                resolvedParentID = launchedParentID
+                resolvedParentEnv = (launchedEnvID?.isEmpty == false)
+                    ? (launchedEnvID ?? environmentID)
+                    : (transportEnvironmentID ?? environmentID)
+                resolvedKind = kind
+            } else {
+                resolvedParentID = nil
+                resolvedParentEnv = environmentID
+                resolvedKind = nil
+            }
+
+            if let parentID = resolvedParentID, let childKind = resolvedKind {
+                let title = (card["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? tid
+                let statusStr = (card["status"] as? String)?.lowercased() ?? "idle"
+                let status: AgentStatus = switch statusStr {
+                case "running", "working": .running
+                case "waiting", "needs_you", "queued": .waiting
+                case "failed", "error": .failed
+                case "cancelled", "interrupted": .interrupted
+                default:
+                    (card["latestRunOutcome"] as? String)?.lowercased() == "failed" ? .failed : .completed
+                }
+                let updatedAt = (card["updatedAt"] as? String).flatMap(Self.parseRFC3339) ?? Date()
+                let machineObj = card["machine"] as? [String: Any]
+                let remoteHost = (machineObj?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rec = LiveChildThreadRecord(
+                    rawThreadID: tid,
+                    parentRawThreadID: parentID,
+                    parentEnvironmentID: resolvedParentEnv,
+                    childEnvironmentID: environmentID,
+                    remoteHost: (remoteHost?.isEmpty == false) ? remoteHost : nil,
+                    childKind: childKind,
+                    title: title,
+                    activeRunID: activeRunIDByEnvThread[key],
+                    status: status,
+                    updatedAt: updatedAt
+                )
+                childThreadsByEnv[resolvedParentEnv, default: [:]][tid] = rec
+            }
         }
         if let prObj = (card["pullRequest"] as? [String: Any]) ?? (card["linkedPullRequest"] as? [String: Any]),
            let pr = Self.parseLinkedPR(prObj) {

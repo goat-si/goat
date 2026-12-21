@@ -451,6 +451,13 @@ public struct ThreadFeedRowView: View {
                     onOpen: onOpenArtifact
                 )
             }
+            if model.showsAssistantMeta, !model.turnThreadCards.isEmpty {
+                // Desktop/RN TurnThreadCards: inline child/launched thread cards beneath the turn's reply.
+                TurnThreadCardsStackView(
+                    cards: model.turnThreadCards,
+                    onOpenThread: onOpenThread
+                )
+            }
         }
         .padding(.top, (message.role == .user && !isAutomationRow) ? 8 : 0)
         .padding(.bottom, message.role == .user || model.showsAssistantMeta ? 20 : 4)

@@ -184,6 +184,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let notifiedChildThreadID: String?
     /// The artifact a completed tool saved (RN `turnArtifactCards.logic.ts:34-69` reads it from the tool output).
     public let savedArtifact: ThreadFeedArtifactRef?
+    /// Inline child/launched thread card projected from `thread_created` or GOAT `thread.launch` / `task.create` / `thread.send` calls.
+    public let turnThreadCard: ThreadFeedTurnThreadCard?
 
     public init(
         id: String,
@@ -213,7 +215,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         deferredWork: Bool = false,
         delegatedChildID: String? = nil,
         notifiedChildThreadID: String? = nil,
-        savedArtifact: ThreadFeedArtifactRef? = nil
+        savedArtifact: ThreadFeedArtifactRef? = nil,
+        turnThreadCard: ThreadFeedTurnThreadCard? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -243,6 +246,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         self.delegatedChildID = delegatedChildID
         self.notifiedChildThreadID = notifiedChildThreadID
         self.savedArtifact = savedArtifact
+        self.turnThreadCard = turnThreadCard
     }
 
     /// A failed provider error (RN `item.type === "error" && item.status === "failed"`).

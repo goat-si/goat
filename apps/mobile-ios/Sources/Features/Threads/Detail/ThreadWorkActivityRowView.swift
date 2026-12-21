@@ -89,7 +89,16 @@ public struct ThreadWorkActivityRowView: View {
 
     private var activity: ThreadFeedActivity { row.activity }
     /// The child thread this row opens, when a thread screen can open it.
-    private var openableChild: String? { onOpenThread == nil ? nil : activity.notifiedChildThreadID }
+    private var openableChild: String? {
+        guard onOpenThread != nil else { return nil }
+        return activity.notifiedChildThreadID ?? activity.turnThreadCard?.threadID
+    }
+    /// Inline kind badge shown on `thread_created` / `task.create` / `thread.launch` activity rows.
+    private var inlineChildBadgeKind: ThreadChildKind? {
+        if let card = activity.turnThreadCard { return card.childKind }
+        if activity.kind == .threadCreated { return .subthread }
+        return nil
+    }
     private var iconColor: Color { ThreadRNFeedStyle.footerIconSubtle(for: palette).color }
 
     public var body: some View {
@@ -122,7 +131,11 @@ public struct ThreadWorkActivityRowView: View {
                     .frame(width: ThreadWorkLogMetrics.iconSlot, height: ThreadWorkLogMetrics.iconSlot)
                 labelText
             }
-            HStack(spacing: 1) {
+            HStack(spacing: 4) {
+                if let inlineKind = inlineChildBadgeKind {
+                    ThreadChildKindBadge(kind: inlineKind)
+                        .padding(.trailing, 2)
+                }
                 if isCopied {
                     Text("Copied")
                         .goatFont(.badge, emphasized: true)
@@ -135,6 +148,10 @@ public struct ThreadWorkActivityRowView: View {
                 Group {
                     if activity.canExpand {
                         ThreadDisclosureChevronView(isExpanded: isExpanded, direction: .down, size: 11, color: iconColor)
+                    } else if openableChild != nil {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(iconColor)
                     } else {
                         Color.clear
                     }

@@ -39,6 +39,10 @@ struct LiveNativeSubagentRecord: Sendable, Equatable {
 struct LiveChildThreadRecord: Sendable, Equatable {
     let rawThreadID: String
     let parentRawThreadID: String
+    let parentEnvironmentID: String
+    let childEnvironmentID: String
+    let remoteHost: String?
+    let childKind: ThreadChildKind
     let title: String
     let activeRunID: String?
     let status: AgentStatus

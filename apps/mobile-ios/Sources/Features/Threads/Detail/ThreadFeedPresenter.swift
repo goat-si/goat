@@ -62,6 +62,8 @@ public struct ThreadFeedMessageRow: Identifiable, Sendable, Equatable {
     public var checkpoint: ThreadFeedCheckpoint?
     /// The turn's saved artifacts, set on the row that shows the turn's meta (RN `TurnArtifactCards` by run).
     public var artifacts: [ThreadFeedArtifactRef] = []
+    /// Child/launched thread cards started or messaged in this turn (Desktop/RN `TurnThreadCards`).
+    public var turnThreadCards: [ThreadFeedTurnThreadCard] = []
     /// RN `canReadResponse` (`thread-feed/assistantReader.ts:6-19`): a settled assistant reply of at least 800
     /// UTF-16 units in a run that did not fail.
     public var canReadResponse: Bool = false
@@ -155,6 +157,7 @@ public enum ThreadFeedPresenter {
         }
         let terminalIDs = ThreadFeedRunFolds.terminalAssistantMessageIDs(sourceFeed)
         let artifactsByMessage = ThreadFeedRunFolds.turnArtifactsByTerminalMessage(sourceFeed)
+        let turnThreadCardsByMessage = TurnThreadCardsExtractor.cardsByTerminalMessage(sourceFeed)
         var liveFold = LiveFold(
             feed: sourceFeed,
             activeRunID: activeRunID,
@@ -190,7 +193,8 @@ public enum ThreadFeedPresenter {
                     message: message,
                     showsAssistantMeta: showsMeta,
                     checkpoint: message.checkpoint,
-                    artifacts: showsMeta ? (artifactsByMessage[message.id] ?? []) : []
+                    artifacts: showsMeta ? (artifactsByMessage[message.id] ?? []) : [],
+                    turnThreadCards: showsMeta ? (turnThreadCardsByMessage[message.id] ?? []) : []
                 )
                 if message.item.role == .assistant, !message.item.isStreaming, let runID = message.runID,
                    !failedRunIDs.contains(runID), message.item.body.utf16.count >= 800 {
@@ -589,7 +593,7 @@ extension ThreadFeedActivity {
             indicatesFailure: indicatesFailure, isProminentItem: isProminentItem, isUsageLimit: isUsageLimit,
             questionAnswer: questionAnswer, subagent: subagent, isStreaming: false, deferredWork: deferredWork,
             delegatedChildID: delegatedChildID, notifiedChildThreadID: notifiedChildThreadID,
-            savedArtifact: savedArtifact
+            savedArtifact: savedArtifact, turnThreadCard: turnThreadCard
         )
     }
 }

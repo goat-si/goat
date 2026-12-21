@@ -221,6 +221,15 @@ extension LiveGoatCoreClientFeedProjection {
             let savedArtifact = Self.parseOutputMetaArtifact(outputMeta, fallbackItemID: id)
             let delegatedChildID = (outputMeta?["threadId"] as? String)?.feedTrimmedNonEmpty
                 ?? ((outputMeta?["thread"] as? [String: Any])?["threadId"] as? String)?.feedTrimmedNonEmpty
+            let inputObj = (item["input"] as? [String: Any]) ?? (item["arguments"] as? [String: Any])
+            let turnThreadCard: ThreadFeedTurnThreadCard? = (lifecycle == .completed)
+                ? TurnThreadCardsExtractor.parseDynamicToolCard(
+                    toolName: name,
+                    inputObj: inputObj,
+                    outputRaw: item["output"] ?? item["result"],
+                    outputMeta: outputMeta
+                )
+                : nil
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
@@ -231,7 +240,8 @@ extension LiveGoatCoreClientFeedProjection {
                 exitCode: exitCode,
                 indicatesFailure: failed,
                 delegatedChildID: delegatedChildID,
-                savedArtifact: savedArtifact
+                savedArtifact: savedArtifact,
+                turnThreadCard: turnThreadCard
             )))
             if let htmlObj = outputMeta?["htmlRender"] as? [String: Any],
                let attID = (htmlObj["attachmentId"] as? String)?.feedTrimmedNonEmpty {
@@ -453,13 +463,15 @@ extension LiveGoatCoreClientFeedProjection {
             let label = hostTitle.isEmpty
                 ? (targetMachineName.map { "Started thread on \($0)" } ?? "Started thread")
                 : hostTitle
+            let turnThreadCard = TurnThreadCardsExtractor.parseThreadCreatedCard(item: item, hostTitle: hostTitle)
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .threadCreated, lifecycle: .completed, action: .threadCreate,
                 label: label,
                 detail: targetModel,
                 isProminentItem: true,
-                notifiedChildThreadID: targetThreadID
+                notifiedChildThreadID: targetThreadID,
+                turnThreadCard: turnThreadCard
             )))
 
         default:

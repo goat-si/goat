@@ -21,11 +21,59 @@ public struct AgentSnapshot: Identifiable, Sendable, Equatable {
     public var remoteHost: String?; public var remoteThreadID: String?; public var workflowName: String?; public var isWorkflow: Bool
     public var origin: AgentOrigin; public var driver: String?; public var nativeTaskID: String?; public var nativeRefStrong: Bool
     public var startedAt: Date?; public var completedAt: Date?; public var updatedAt: Date
+    public var childKind: ThreadChildKind
+
+    /// True when this agent is provider-native and has no backing GOAT thread (read-only transcript).
+    public var isReadOnlyNative: Bool {
+        origin == .providerNative && childThreadID == nil && remoteThreadID == nil
+    }
+
+    public init(
+        id: String, threadID: String, runID: String?, title: String?, prompt: String,
+        status: AgentStatus, progress: String?, result: String?, childThreadID: String?,
+        remoteHost: String?, remoteThreadID: String?, workflowName: String?, isWorkflow: Bool,
+        origin: AgentOrigin, driver: String?, nativeTaskID: String?, nativeRefStrong: Bool,
+        startedAt: Date?, completedAt: Date?, updatedAt: Date,
+        childKind: ThreadChildKind = .subagent
+    ) {
+        self.id = id; self.threadID = threadID; self.runID = runID; self.title = title; self.prompt = prompt
+        self.status = status; self.progress = progress; self.result = result; self.childThreadID = childThreadID
+        self.remoteHost = remoteHost; self.remoteThreadID = remoteThreadID; self.workflowName = workflowName; self.isWorkflow = isWorkflow
+        self.origin = origin; self.driver = driver; self.nativeTaskID = nativeTaskID; self.nativeRefStrong = nativeRefStrong
+        self.startedAt = startedAt; self.completedAt = completedAt; self.updatedAt = updatedAt
+        self.childKind = childKind
+    }
 }
 public struct AgentTurnRoster: Sendable, Equatable { public var runID: String?; public var turnActive: Bool; public var latestTurn: Bool; public var agents: [AgentSnapshot]; public var liveCount: Int; public var settledCount: Int }
 public struct AgentPillSegment: Sendable, Equatable { public var label: String; public var accessibilityLabel: String }
 public enum AgentRowTone: String, Sendable, Equatable { case working, completed, failed, stopped }
-public struct AgentRowModel: Sendable, Equatable { public var title: String; public var detail: String?; public var statusLabel: String; public var tone: AgentRowTone; public var live: Bool }
+public struct AgentRowModel: Sendable, Equatable {
+    public var title: String
+    public var detail: String?
+    public var statusLabel: String
+    public var tone: AgentRowTone
+    public var live: Bool
+    public var childKind: ThreadChildKind
+    public var isReadOnlyNative: Bool
+
+    public init(
+        title: String,
+        detail: String?,
+        statusLabel: String,
+        tone: AgentRowTone,
+        live: Bool,
+        childKind: ThreadChildKind = .subagent,
+        isReadOnlyNative: Bool = false
+    ) {
+        self.title = title
+        self.detail = detail
+        self.statusLabel = statusLabel
+        self.tone = tone
+        self.live = live
+        self.childKind = childKind
+        self.isReadOnlyNative = isReadOnlyNative
+    }
+}
 public enum AgentStopTarget: Sendable, Equatable { case workflow(threadID: String, subagentID: String); case agent(threadID: String, subagentID: String) }
 public struct AgentStopConfirmation: Sendable, Equatable {
     public var title: String; public var message: String; public var confirmLabel: String; public var failureTitle: String
@@ -143,7 +191,15 @@ private func rowStatusLabel(_ status: AgentStatus) -> String {
 }
 
 public func resolveAgentRow(_ agent: AgentSnapshot) -> AgentRowModel {
-    AgentRowModel(title: rowTitle(agent), detail: subagentCardDetail(subagentDetailPreview(status: agent.status, progress: agent.progress, result: agent.result)), statusLabel: rowStatusLabel(agent.status), tone: rowTone(agent.status), live: agent.status.isActive)
+    AgentRowModel(
+        title: rowTitle(agent),
+        detail: subagentCardDetail(subagentDetailPreview(status: agent.status, progress: agent.progress, result: agent.result)),
+        statusLabel: rowStatusLabel(agent.status),
+        tone: rowTone(agent.status),
+        live: agent.status.isActive,
+        childKind: agent.childKind,
+        isReadOnlyNative: agent.isReadOnlyNative
+    )
 }
 
 public func formatAgentDuration(milliseconds: Double) -> String {

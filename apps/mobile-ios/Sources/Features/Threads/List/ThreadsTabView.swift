@@ -441,11 +441,12 @@ public struct ThreadsTabView: View {
             rowView(row, showsMachineLabel: resolvedMachines.count > 1)
         case .launchGroup(let group):
             ThreadLaunchGroupRowView(
-                label: group.summary.text,
+                label: group.summary.localizedDisplayText(locale: effectiveLocale),
                 states: group.summary.dots,
                 depth: group.depth,
                 expanded: group.expanded,
                 showsTrailingDivider: !workspace.navigator.usesColumns && !group.expanded,
+                soleChildKind: group.summary.soleChildKind,
                 onToggle: {
                     withAnimation(.snappy(duration: 0.2)) {
                         viewModel.toggleLaunchGroup(
