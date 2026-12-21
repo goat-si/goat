@@ -198,7 +198,13 @@ private fun ThreadFeedRowView(
                 remember(item.id, item.body) { ThreadBoardWakeParser.parse(item.body) }
             } else null
             val deliveryNotice = if (remoteReports == null && prWatch == null && boardWake == null && item.kind == ThreadMessageKind.SYSTEM) {
-                remember(item.id, item.body) { ThreadInternalDeliveryClassifier.classify(item) }
+                remember(
+                    item.id,
+                    item.body,
+                    item.isInternalDelivery,
+                    item.deliverySenderLabel,
+                    item.deliverySenderThreadId,
+                ) { ThreadInternalDeliveryClassifier.classify(item) }
             } else null
             when {
                 remoteReports != null -> ThreadRemoteReportsCard(
@@ -254,10 +260,10 @@ private fun ThreadFeedRowView(
                     onOpenThreadLink = actions.onOpenThread,
                 )
                 else -> {
-                    val sanitizedResponse = remember(row.responseText) {
-                        ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText)
-                    }
                     val footer = if (row.showsAssistantMeta) {
+                        val sanitizedResponse = remember(row.responseText) {
+                            ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(row.responseText)
+                        }
                         ThreadAssistantFooter(
                             onCopy = { onCopy(row.key, sanitizedResponse) },
                             onFork = actions.onFork?.let { fork -> { fork(item.id) } },

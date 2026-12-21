@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +35,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +59,41 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerAttachment
 
 private val DeliveryCardRadius = 18.dp
+
+/**
+ * Identity-equality holder for `(threads, hosts)` snapshot slices so Compose `distinctUntilChanged`
+ * and `remember(...)` comparisons stay O(1) instead of running `List.equals` across 9,639 threads.
+ */
+@Immutable
+private class ThreadsHostsRef(
+    val threads: List<ThreadSummary>,
+    val hosts: List<HostConnectionSummary>,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is ThreadsHostsRef && threads === other.threads && hosts === other.hosts
+
+    override fun hashCode(): Int =
+        31 * System.identityHashCode(threads) + System.identityHashCode(hosts)
+}
+
+@Composable
+private fun rememberDeliveryThreadsHosts(
+    workspaceFlow: StateFlow<WorkspaceSnapshot>?,
+    enabled: Boolean,
+): ThreadsHostsRef? {
+    val sliceFlow = remember(workspaceFlow, enabled) {
+        if (!enabled || workspaceFlow == null) {
+            null
+        } else {
+            workspaceFlow
+                .map { ThreadsHostsRef(it.threads, it.hosts) }
+                .distinctUntilChanged()
+        }
+    }
+    return sliceFlow?.collectAsStateWithLifecycle(
+        initialValue = workspaceFlow!!.value.let { ThreadsHostsRef(it.threads, it.hosts) },
+    )?.value
+}
 
 /**
  * Neutral collapsible card list for `<remote_reports>` frames (RN `RemoteReportCard.tsx` 1:1):
@@ -114,18 +154,26 @@ private fun ThreadSingleRemoteReportCard(
     val colors = GoatTheme.colors
     var expanded by rememberSaveable(report.id) { mutableStateOf(false) }
 
-    val workspace = workspaceFlow?.collectAsStateWithLifecycle()?.value
+    val threadsHosts = rememberDeliveryThreadsHosts(
+        workspaceFlow = workspaceFlow,
+        enabled = resolveSource == null && !report.threadId.isNullOrBlank(),
+    )
     val resolved = remember(
-        workspace?.threads,
-        workspace?.hosts,
+        threadsHosts,
         currentEnvironmentId,
         report.threadId,
         report.machine,
         resolveSource,
     ) {
         resolveSource?.invoke(report.threadId, report.machine)
-            ?: workspace?.let {
-                ThreadDeliverySourceResolver.resolve(report.threadId, report.machine, it, currentEnvironmentId)
+            ?: threadsHosts?.let {
+                ThreadDeliverySourceResolver.resolve(
+                    threadId = report.threadId,
+                    machine = report.machine,
+                    threads = it.threads,
+                    hosts = it.hosts,
+                    currentEnvironmentId = currentEnvironmentId,
+                )
             }
     }
     val openTarget = resolved?.targetThreadId
@@ -345,11 +393,13 @@ internal fun ThreadInternalDeliveryCard(
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
 
     val isCrossThread = presentation.kind == ThreadInternalDeliveryKind.CROSS_THREAD
-    val workspace = if (isCrossThread) workspaceFlow?.collectAsStateWithLifecycle()?.value else null
+    val threadsHosts = rememberDeliveryThreadsHosts(
+        workspaceFlow = workspaceFlow,
+        enabled = isCrossThread && resolveSource == null && !presentation.senderThreadId.isNullOrBlank(),
+    )
     val resolved = remember(
         isCrossThread,
-        workspace?.threads,
-        workspace?.hosts,
+        threadsHosts,
         currentEnvironmentId,
         presentation.senderThreadId,
         presentation.senderMachine,
@@ -359,12 +409,13 @@ internal fun ThreadInternalDeliveryCard(
             null
         } else {
             resolveSource?.invoke(presentation.senderThreadId, presentation.senderMachine)
-                ?: workspace?.let {
+                ?: threadsHosts?.let {
                     ThreadDeliverySourceResolver.resolve(
-                        presentation.senderThreadId,
-                        presentation.senderMachine,
-                        it,
-                        currentEnvironmentId,
+                        threadId = presentation.senderThreadId,
+                        machine = presentation.senderMachine,
+                        threads = it.threads,
+                        hosts = it.hosts,
+                        currentEnvironmentId = currentEnvironmentId,
                     )
                 }
         }
