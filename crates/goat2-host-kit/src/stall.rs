@@ -1,9 +1,12 @@
 //! Stall recorder (PRD runtime.md): `<dataDir>/logs/stalls.ndjson`, on from the first start.
 //!
 //! Two sources: a ticker that measures how late the async runtime wakes it (event-loop stalls)
-//! while the host has runs, and [StallRecorder::time] around actor message handlers (blocking
-//! handlers). The total stalled time is also kept in memory so UI connections can leave host
-//! stalls out of "silent" checks.
+//! while the host has runs, and a [PollMeter] around each actor task (blocking handlers). The
+//! meter counts the time a message spends inside `poll` apart from its wall time, so a handler
+//! that awaits a 30 s admission or an engine start is no stall, and [StallRecorder::record_polled]
+//! records the message only when its time inside `poll` reaches [STALL_THRESHOLD]. The total
+//! stalled time is also kept in memory so UI connections can leave host stalls out of "silent"
+//! checks.
 //!
 //! [StallRecorder::record] runs on async runtime threads (the ticker, actor handlers): it only
 //! queues the line. The file writes and rotations happen on the recorder's own writer thread
@@ -12,11 +15,14 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
+use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -53,6 +59,138 @@ pub fn system_load_avg() -> Option<[f64; 3]> {
     #[cfg(not(unix))]
     {
         None
+    }
+}
+
+/// The time of one [PollWindow], from [PollWindow::finish].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PollTimes {
+    /// From the window's start to its finish, awaits included.
+    pub wall: Duration,
+    /// Spent inside `poll` in that window, which is the time the task held a runtime thread.
+    pub poll: Duration,
+    /// The longest single poll in that window (the part of it inside the window).
+    pub max_poll: Duration,
+}
+
+/// Measures the time a task spends inside `poll`, apart from the wall time it waits.
+/// [PollMeter::run] wraps the task, and the task opens one [PollWindow] at a time from its own
+/// meter, for example one per actor message. A window started while another is open restarts the
+/// longest-poll count, so windows are used one after another and never nested.
+#[derive(Clone)]
+pub struct PollMeter {
+    state: Arc<Mutex<MeterState>>,
+    clock: fn() -> Instant,
+}
+
+#[derive(Default)]
+struct MeterState {
+    /// Time inside the polls that ended.
+    busy: Duration,
+    /// The start of the poll in progress.
+    polling: Option<Instant>,
+    /// The longest poll that ended since the open window started.
+    longest: Duration,
+    /// The start of the open window.
+    window: Option<Instant>,
+}
+
+impl Default for PollMeter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PollMeter {
+    pub fn new() -> Self {
+        Self::with_clock(Instant::now)
+    }
+
+    /// A meter that reads another clock (tests use a paused runtime clock).
+    pub fn with_clock(clock: fn() -> Instant) -> Self {
+        Self {
+            state: Arc::default(),
+            clock,
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, MeterState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The future `make` returns, with every poll of it measured by this meter, which `make`
+    /// gets to open its windows.
+    pub fn run<F: Future>(self, make: impl FnOnce(PollMeter) -> F) -> Polled<F> {
+        Polled {
+            inner: Box::pin(make(self.clone())),
+            meter: self,
+        }
+    }
+
+    /// Start a window now. Called from inside the measured task, it counts the rest of the
+    /// current poll and every later poll until [PollWindow::finish].
+    pub fn window(&self) -> PollWindow {
+        let now = (self.clock)();
+        let mut state = self.state();
+        let busy = state.busy + state.polling.map_or(Duration::ZERO, |p| now - p.min(now));
+        state.longest = Duration::ZERO;
+        state.window = Some(now);
+        drop(state);
+        PollWindow {
+            meter: self.clone(),
+            started: now,
+            busy,
+        }
+    }
+}
+
+/// One measured stretch of a task, from [PollMeter::window].
+#[must_use = "a window measures nothing until it is finished"]
+pub struct PollWindow {
+    meter: PollMeter,
+    started: Instant,
+    /// The meter's time inside `poll` when the window started.
+    busy: Duration,
+}
+
+impl PollWindow {
+    pub fn finish(self) -> PollTimes {
+        let now = (self.meter.clock)();
+        let mut state = self.meter.state();
+        let (in_poll, open) = state.polling.map_or((Duration::ZERO, Duration::ZERO), |p| {
+            (now - p.min(now), now - p.max(self.started).min(now))
+        });
+        let times = PollTimes {
+            wall: now - self.started.min(now),
+            poll: (state.busy + in_poll).saturating_sub(self.busy),
+            max_poll: state.longest.max(open),
+        };
+        state.window = None;
+        times
+    }
+}
+
+/// A future measured by a [PollMeter], from [PollMeter::run].
+pub struct Polled<F> {
+    inner: Pin<Box<F>>,
+    meter: PollMeter,
+}
+
+impl<F: Future> Future for Polled<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let this = self.get_mut();
+        let start = (this.meter.clock)();
+        this.meter.state().polling = Some(start);
+        let out = this.inner.as_mut().poll(cx);
+        let end = (this.meter.clock)();
+        let mut state = this.meter.state();
+        state.polling = None;
+        state.busy += end - start.min(end);
+        let from = state.window.map_or(start, |w| w.max(start)).min(end);
+        state.longest = state.longest.max(end - from);
+        out
     }
 }
 
@@ -358,8 +496,8 @@ impl StallRecorder {
 
     /// The longest event-loop stall (the ticker woke late: the runtime itself was blocked) that
     /// ended after `since`, in ms, 0 without one: host pressure's event-loop signal. Slow actor
-    /// handlers are left out: they include time spent awaiting the engine (a slow start_turn),
-    /// which blocks nothing (admission review P1).
+    /// handlers are left out. Host pressure reads the runtime as a whole, and an actor stall is
+    /// the time one actor held a runtime thread (admission review P1).
     pub fn longest_event_loop_stall_ms_since(&self, since: Instant) -> u64 {
         self.inner
             .recent
@@ -381,6 +519,33 @@ impl StallRecorder {
             self.record(kind, took.as_millis() as u64, fields());
         }
         out
+    }
+
+    /// Record a window of a [PollMeter] (an actor message) when its time inside `poll` reached
+    /// [STALL_THRESHOLD], however long it waited. The record keeps `ms` (the time inside `poll`,
+    /// the stalled time) and adds `pollMs`, `wallMs` and `maxPollMs` to `fields`. True when
+    /// recorded.
+    pub fn record_polled(
+        &self,
+        kind: &str,
+        times: PollTimes,
+        fields: impl FnOnce() -> Value,
+    ) -> bool {
+        if times.poll < STALL_THRESHOLD {
+            return false;
+        }
+        let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        let mut fields = fields();
+        if !fields.is_object() {
+            fields = json!({});
+        }
+        if let Value::Object(obj) = &mut fields {
+            obj.insert("pollMs".to_owned(), json!(ms(times.poll)));
+            obj.insert("wallMs".to_owned(), json!(ms(times.wall)));
+            obj.insert("maxPollMs".to_owned(), json!(ms(times.max_poll)));
+        }
+        self.record(kind, ms(times.poll), fields);
+        true
     }
 
     /// How many times the event-loop ticker woke up so far.
@@ -721,5 +886,137 @@ mod tests {
         let text = fs::read_to_string(rec.path()).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("\"slow\""));
+    }
+
+    // The poll meter's clock in these tests is the paused runtime clock plus the time a test future
+    // "spends" synchronously inside its poll (spend). No wall-clock sleeps.
+    thread_local! {
+        static SPENT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    }
+
+    fn test_now() -> Instant {
+        tokio::time::Instant::now().into_std() + SPENT.with(std::cell::Cell::get)
+    }
+
+    /// Synchronous work inside a poll, as the meter's clock sees it.
+    fn spend(d: Duration) {
+        SPENT.with(|s| s.set(s.get() + d));
+    }
+
+    fn lines(rec: &StallRecorder) -> Vec<Value> {
+        rec.flush().unwrap();
+        fs::read_to_string(rec.path())
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// A handler that awaits a 10 s timer (an admission wait, an engine start) with short polls
+    /// blocks nothing, so it is no actor stall however long it takes.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn awaiting_a_timer_with_short_polls_records_no_stall() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let start = Instant::now();
+        let recorder = rec.clone();
+        let times = PollMeter::with_clock(test_now)
+            .run(move |meter| async move {
+                let window = meter.window();
+                spend(Duration::from_micros(300));
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                spend(Duration::from_micros(300));
+                let times = window.finish();
+                assert!(!recorder.record_polled("actor", times, || json!({ "msg": "timer" })));
+                times
+            })
+            .await;
+        assert!(times.wall >= Duration::from_secs(10), "{times:?}");
+        assert!(times.poll < Duration::from_millis(1), "{times:?}");
+        assert!(times.max_poll < Duration::from_millis(1), "{times:?}");
+        assert!(lines(&rec).is_empty());
+        assert_eq!(rec.stalled_ms_since(start), 0);
+    }
+
+    /// A 150 ms synchronous section inside one poll is a stall: `ms` and `pollMs` hold the time
+    /// inside poll, `wallMs` the whole window and `maxPollMs` the longest single poll.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_blocking_section_inside_poll_records_poll_and_wall_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let start = Instant::now();
+        let recorder = rec.clone();
+        let times = PollMeter::with_clock(test_now)
+            .run(move |meter| async move {
+                let window = meter.window();
+                spend(Duration::from_millis(150));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                spend(Duration::from_millis(40));
+                let times = window.finish();
+                assert!(recorder.record_polled("actor", times, || {
+                    json!({ "thread": "thr_1", "msg": "Input" })
+                }));
+                times
+            })
+            .await;
+        assert_eq!(times.poll, Duration::from_millis(190), "{times:?}");
+        assert_eq!(times.max_poll, Duration::from_millis(150), "{times:?}");
+        assert_eq!(times.wall, Duration::from_millis(2190), "{times:?}");
+        let lines = lines(&rec);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert_eq!(line["kind"], "actor", "{line}");
+        assert_eq!(line["thread"], "thr_1", "{line}");
+        assert_eq!(line["msg"], "Input", "{line}");
+        assert!(line["at"].is_string(), "{line}");
+        assert_eq!(line["ms"], 190, "{line}");
+        assert_eq!(line["pollMs"], 190, "{line}");
+        assert!(line["pollMs"].as_u64().unwrap() >= 150, "{line}");
+        assert!(line["wallMs"].as_u64().unwrap() >= 150, "{line}");
+        assert_eq!(line["wallMs"], 2190, "{line}");
+        assert_eq!(line["maxPollMs"], 150, "{line}");
+        // In memory too, as poll time.
+        assert_eq!(rec.stalled_ms_since(start), 190);
+        assert_eq!(rec.longest_event_loop_stall_ms_since(start), 0);
+    }
+
+    /// The actor loop opens a window in the middle of the poll that received its message, and runs
+    /// one window after another. A window counts only its own time, from its start to its finish.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn each_window_counts_only_its_own_poll_time() {
+        let (first, second) = PollMeter::with_clock(test_now)
+            .run(|meter| async move {
+                // Before the window, in the same poll, and in an earlier poll.
+                spend(Duration::from_millis(500));
+                tokio::task::yield_now().await;
+                spend(Duration::from_millis(300));
+                let window = meter.window();
+                spend(Duration::from_millis(20));
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                spend(Duration::from_millis(30));
+                let first = window.finish();
+                // Between the windows: not counted by either.
+                spend(Duration::from_millis(400));
+                let window = meter.window();
+                spend(Duration::from_millis(7));
+                (first, window.finish())
+            })
+            .await;
+        assert_eq!(
+            first,
+            PollTimes {
+                wall: Duration::from_millis(55),
+                poll: Duration::from_millis(50),
+                max_poll: Duration::from_millis(30),
+            }
+        );
+        assert_eq!(
+            second,
+            PollTimes {
+                wall: Duration::from_millis(7),
+                poll: Duration::from_millis(7),
+                max_poll: Duration::from_millis(7),
+            }
+        );
     }
 }

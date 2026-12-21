@@ -201,9 +201,12 @@ opt-level = 2
 
 # Shipped binaries (P4-F): thin LTO inlines across crates at a fraction of fat LTO's link time, and
 # strip = "symbols" drops the symbol table and debug info from goat2-host, goat2, goat2-acp-mcp-bridge and
-# goat2-screen-cell, so no .dSYM or .pdb is written either. A release panic still prints its message and
-# file:line:col (track_caller); backtrace frames show no function names. Dev and test builds above are
-# untouched, and benches inherit these settings. For a symbolized release run:
+# goat2-screen-cell. A release panic still prints its message and file:line:col (track_caller); backtrace
+# frames show no function names. Dev and test builds above are untouched, and benches inherit these settings.
+# The macOS release build (.github/workflows/goat2-release.yml, desktop_mac) adds CARGO_PROFILE_RELEASE_DEBUG=
+# line-tables-only and CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed. rustc then runs dsymutil before it strips, so
+# the shipped goat2-host stays stripped and its size while goat2-host-<commit>.dSYM.zip, a workflow artifact,
+# symbolizes sample and spindump addresses. Every other build writes no .dSYM or .pdb. For a symbolized local run:
 # CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release.
 [profile.release]
 lto = "thin"

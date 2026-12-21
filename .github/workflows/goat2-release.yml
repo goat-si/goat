@@ -625,8 +625,15 @@ jobs:
           bash scripts/release/build-pen-rust.sh --target host --version "$VERSION" --out target/release/goat2-pen-rust
           echo "GOAT2_PEN_RUST_BIN=$GITHUB_WORKSPACE/target/release/goat2-pen-rust" >> "$GITHUB_ENV"
 
+      # Release symbols. With line tables and split-debuginfo=packed, rustc runs dsymutil on the linked goat2-host before
+      # it strips the binary (Cargo.toml [profile.release] strip = "symbols"). The shipped binary keeps no symbols and its
+      # size, and target/release/goat2-host.dSYM (same LC_UUID) names the functions and lines behind sample and spindump
+      # addresses. Only this macOS leg sets it, so the other legs and the phone library keep the release profile as is.
       - name: Build signed macOS application
         shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
         run: |
           set -euo pipefail
           : "${GOAT2_MAC_SIGN_IDENTITY:?mac-runner-preflight.sh must export GOAT2_MAC_SIGN_IDENTITY}"
@@ -635,6 +642,61 @@ jobs:
             --version "$VERSION" \
             --no-install \
             --sign-identity "$GOAT2_MAC_SIGN_IDENTITY"
+
+      # goat2-host-<commit>.dSYM.zip holds the symbols of the goat2-host this run ships. It is checked against the copy in
+      # the app (same UUID) and kept as a workflow artifact, never as a release asset. To symbolicate a sample, run
+      # atos -o goat2-host.dSYM/Contents/Resources/DWARF/goat2-host -arch arm64 -l <load address> <address>.
+      - name: Archive goat2-host debug symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            nightly) APP_NAME="GOAT 2 (Nightly)" ;;
+            stable) APP_NAME="GOAT 2" ;;
+            *) echo "::error::Unsupported channel '$CHANNEL'"; exit 1 ;;
+          esac
+          bin=target/release/goat2-host
+          shipped="build/goat2-$CHANNEL/$APP_NAME.app/Contents/Resources/bin/goat2-host"
+          dsym="$bin.dSYM"
+          if [ ! -d "$dsym/Contents/Resources/DWARF" ]; then
+            echo "::error::the release build wrote no goat2-host debug symbols ($dsym is missing)"
+            exit 1
+          fi
+          uuid_of() { dwarfdump --uuid "$1" | awk '$1 == "UUID:" && $3 == "(arm64)" { print $2 }'; }
+          dsym_uuid="$(uuid_of "$dsym")"
+          for b in "$bin" "$shipped"; do
+            if [ -z "$dsym_uuid" ] || [ "$(uuid_of "$b")" != "$dsym_uuid" ]; then
+              echo "::error::$b does not match $dsym (UUID '$(uuid_of "$b")' vs '$dsym_uuid')"
+              exit 1
+            fi
+          done
+          # The shipped binary stays stripped, with no debug map (OSO stabs), no DWARF and only its few dynamic symbols.
+          # grep reads all its input (no -q), so nm never dies of SIGPIPE under pipefail.
+          if nm -ap "$shipped" 2>/dev/null | grep ' OSO ' >/dev/null; then
+            echo "::error::$shipped still holds a debug map, so it was not stripped"
+            exit 1
+          fi
+          if otool -l "$shipped" | grep '__DWARF' >/dev/null; then
+            echo "::error::$shipped holds DWARF, which belongs in $dsym only"
+            exit 1
+          fi
+          mkdir -p release-symbols
+          archive="release-symbols/goat2-host-$SHA.dSYM.zip"
+          ditto -c -k --keepParent "$dsym" "$archive"
+          {
+            echo "### goat2-host symbols"
+            echo "- commit (GOAT2Commit): \`$SHA\`, UUID \`$dsym_uuid\`"
+            echo "- shipped goat2-host: $(stat -f %z "$shipped") bytes, $(nm "$shipped" 2>/dev/null | wc -l | tr -d ' ') symbols"
+            echo "- $(basename "$archive"): $(stat -f %z "$archive") bytes"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload goat2-host debug symbols
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goat2-host-${{ needs.prepare.outputs.sha }}-macos-arm64-dSYM
+          path: release-symbols/goat2-host-${{ needs.prepare.outputs.sha }}.dSYM.zip
+          retention-days: 90
+          if-no-files-found: error
 
       - name: Fetch macOS server runtime
         shell: bash

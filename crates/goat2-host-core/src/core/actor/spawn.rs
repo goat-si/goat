@@ -190,7 +190,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let tracker = host.clone();
     let (mut actor, was_held) = new_actor(host, card, tx.clone());
-    let task = tokio::spawn(async move {
+    // A message's stall is its time inside poll (crate::stall::PollMeter), never its awaits.
+    let task = tokio::spawn(crate::stall::PollMeter::new().run(move |meter| async move {
         let mut writes = bot_write::Writes::default();
         let mut startup_pending = actor.bot_conversation;
         if !startup_pending {
@@ -201,7 +202,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             actor.arm_idle_in(after);
         }
         while let Some(msg) = rx.recv().await {
-            let started = Instant::now();
+            let window = meter.window();
             // The Pool's main bot (GOAT2_POOL=1): a message taken after its brain deadline is
             // dropped unanswered (the asker refuses it as fenced); else it runs inside the
             // deadline, whose effects check it right before they commit. Unwrapped here so the
@@ -317,19 +318,14 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             actor.answer_queued_start();
             actor.sync_runtime();
             writes.leave(&actor, mutation).await;
-            let took = started.elapsed();
-            if took >= crate::stall::STALL_THRESHOLD {
-                actor.host.inner.stall.record(
-                    "actor",
-                    took.as_millis() as u64,
-                    serde_json::json!({ "thread": actor.id, "msg": label }),
-                );
-            }
+            let fields = || serde_json::json!({ "thread": actor.id, "msg": label });
+            let stall = &actor.host.inner.stall;
+            stall.record_polled("actor", window.finish(), fields);
             if idle_check && actor.evict(&mut rx) {
                 break;
             }
         }
-    });
+    }));
     tracker.track(&task);
     tx
 }
