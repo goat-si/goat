@@ -96,7 +96,7 @@ public final class ThreadsViewModel {
     @ObservationIgnored var linkedPullRequestGeneration: UInt64 = 0
     @ObservationIgnored internal var linkedPullRequestLoadedAt: [String: Date] = [:]
     @ObservationIgnored internal var inFlightActionThreadIDs: Set<String> = []
-    @ObservationIgnored private var lastLiveLifecycleSignalAt: Date?
+    @ObservationIgnored internal var lastLiveLifecycleSignalAt: Date?
     static let liveLifecycleThrottleSeconds: TimeInterval = 1.5
     /// Bumped when a sheet or pushed screen over the list closes, so the rows read their data again.
     public internal(set) var rowDataToken: UInt64 = 0
@@ -149,9 +149,11 @@ public final class ThreadsViewModel {
     @ObservationIgnored internal var cachedLiveLookupIndex: LiveThreadsLookupIndex?
     @ObservationIgnored internal var cachedBotSessionIDs: BotSessionIDsCacheEntry?
     @ObservationIgnored internal var lastActiveRenderSnapshot: ActiveRenderSnapshot?
-    internal var projectedRenderSnapshot: ActiveRenderSnapshot?
-    @ObservationIgnored internal var lastPublishedProjectionKey: ThreadsBackgroundProjectionKey?
+    internal var projectedRenderEntry: (key: ThreadsBackgroundProjectionKey, snapshot: ActiveRenderSnapshot)?
+    var projectedRenderSnapshot: ActiveRenderSnapshot? { projectedRenderEntry?.snapshot }
     @ObservationIgnored internal var lastScheduledProjectionKey: ThreadsBackgroundProjectionKey?
+    @ObservationIgnored internal var retainedObservedWorkspaceThreads: [ThreadSummary]?
+    @ObservationIgnored internal var observedWorkspaceThreadsRevision: UInt64 = 0
     @ObservationIgnored internal var backgroundProjector = ThreadsListBackgroundProjector()
     @ObservationIgnored internal var backgroundProjectionTask: Task<Void, Never>?
     @ObservationIgnored internal var backgroundProjectionGeneration: UInt64 = 0
@@ -161,7 +163,7 @@ public final class ThreadsViewModel {
     @ObservationIgnored internal var pendingProjectionRequestAfterSettle: ThreadsListBackgroundProjector.Request?
     @ObservationIgnored internal var pageReloadCheckTask: Task<Void, Never>?
     @ObservationIgnored internal var pageReloadCheckGeneration: UInt64 = 0
-    @ObservationIgnored internal var lifecycleRevision: UInt64 = 0
+    internal var lifecycleRevision: UInt64 = 0
     @ObservationIgnored internal var lastLoadedPageRequestKey: String?
 
     struct LayoutCacheKey: Equatable {
@@ -455,78 +457,6 @@ public final class ThreadsViewModel {
         } else {
             routeCollapsedLaunchGroupsBySelection.removeAll()
         }
-    }
-
-    /// Updates whether the Threads tab is currently visible; releases pinned full-list caches while
-    /// hidden and defers pending refresh/projection flushes until the `< Back` pop animation settles.
-    public func setTabActive(_ active: Bool) {
-        let wasActive = isTabActive
-        isTabActive = active
-        if !active {
-            isResumingFromInactive = false
-            resumeSettleTask?.cancel()
-            resumeSettleTask = nil
-            pendingProjectionRequestAfterSettle = nil
-            backgroundProjectionTask?.cancel()
-            backgroundProjectionTask = nil
-            pageReloadCheckTask?.cancel()
-            pageReloadCheckTask = nil
-            cachedLiveLookupIndex = nil
-            cachedListedThreads = nil
-            cachedBotSessionIDs = nil
-            backgroundProjector.trimCache()
-            return
-        }
-        guard !wasActive else { return }
-        let shouldDeferBackSettle = backReturnSettleDelayNanoseconds > 0
-            && (
-                (workspaceThreads?.count ?? 0) > Self.asyncProjectionThreadThreshold
-                    || (lastActiveRenderSnapshot?.threads.count ?? 0) > Self.asyncProjectionThreadThreshold
-            )
-        guard shouldDeferBackSettle else {
-            isResumingFromInactive = false
-            resumeSettleTask?.cancel()
-            resumeSettleTask = nil
-            flushDeferredActiveSignals()
-            return
-        }
-        isResumingFromInactive = true
-        resumeSettleTask?.cancel()
-        let delayNs = backReturnSettleDelayNanoseconds
-        resumeSettleTask = Task { @MainActor [weak self] in
-            if delayNs > 0 {
-                try? await Task.sleep(nanoseconds: delayNs)
-            }
-            guard let self, !Task.isCancelled, self.isTabActive else { return }
-            self.isResumingFromInactive = false
-            self.resumeSettleTask = nil
-            self.flushDeferredActiveSignals()
-        }
-    }
-
-    private func flushDeferredActiveSignals() {
-        if pendingWorkspaceRefreshOnActivate {
-            pendingWorkspaceRefreshOnActivate = false
-            hostRevision &+= 1
-        }
-        if pendingLifecycleRefreshOnActivate {
-            pendingLifecycleRefreshOnActivate = false
-            lastLiveLifecycleSignalAt = now()
-            liveLifecycleToken &+= 1
-        }
-        if pendingTerminalsRefreshOnActivate {
-            pendingTerminalsRefreshOnActivate = false
-            terminalsRevision &+= 1
-        }
-        if let deferred = pendingProjectionRequestAfterSettle {
-            pendingProjectionRequestAfterSettle = nil
-            scheduleBackgroundProjection(deferred)
-        }
-    }
-
-    func waitForBackTransitionSettleIfNeeded() async {
-        guard isResumingFromInactive, let settle = resumeSettleTask else { return }
-        await settle.value
     }
 
     public func noteLiveWorkspaceSignal() {

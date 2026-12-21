@@ -150,7 +150,6 @@ extension LiveGoatCoreClientFrames {
                     baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
                     baselineOverflowedEnvs.remove(environmentID)
                     cardsCaughtUpEnvs.remove(environmentID)
-                    pendingCardMutationEnvs.remove(environmentID)
                 } else {
                     if let current = cardsByEnv[environmentID] {
                         removed = current.compactMap { ($0.value.summary.machineID == canonicalRemote || $0.value.summary.machineID == rawRemoteNode) ? $0.key : nil }
@@ -214,20 +213,14 @@ extension LiveGoatCoreClientFrames {
             if let card = root["card"] as? [String: Any] {
                 let outcome = upsertCardsWithChangeStatus([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
-                if outcome.didMutateWorkspace {
-                    workspaceChanged = true
-                    lock.withLock { _ = pendingCardMutationEnvs.insert(environmentID) }
-                }
+                if outcome.didMutateWorkspace { workspaceChanged = true }
             }
 
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
                 let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
-                if outcome.didMutateWorkspace {
-                    workspaceChanged = true
-                    lock.withLock { _ = pendingCardMutationEnvs.insert(environmentID) }
-                }
+                if outcome.didMutateWorkspace { workspaceChanged = true }
             }
 
         case "card_removed":
@@ -276,7 +269,6 @@ extension LiveGoatCoreClientFrames {
         case "cards_caught_up":
             let (count, rawBaselineCards, wasAlreadyCaughtUp): (Int, [String]?, Bool) = lock.withLock {
                 let inserted = cardsCaughtUpEnvs.insert(environmentID).inserted
-                pendingCardMutationEnvs.remove(environmentID)
                 let cardCount = cardsByEnv[environmentID]?.count ?? 0
                 let rawCards: [String]? = baselineOverflowedEnvs.contains(environmentID)
                     ? nil

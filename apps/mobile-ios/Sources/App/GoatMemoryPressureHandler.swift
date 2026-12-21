@@ -251,6 +251,9 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         Task.detached(priority: .utility) {
             await avatarCache.clear()
             await attachmentCache.trimMemory()
+            #if canImport(Darwin)
+            _ = malloc_zone_pressure_relief(nil, 0)
+            #endif
         }
         onHandled?(syncResult)
         return syncResult
@@ -284,6 +287,9 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
             Task.detached(priority: .utility) {
                 await avatarCache.clear()
                 await attachmentCache.trimMemory()
+                #if canImport(Darwin)
+                _ = malloc_zone_pressure_relief(nil, 0)
+                #endif
                 let completedReport = baseReport.withAsyncActorTrimsCompleted()
                 if let callback {
                     queue.async { callback(completedReport) }
@@ -325,6 +331,9 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         }
         await botAvatarCache.clear()
         await sentAttachmentCache.trimMemory()
+        #if canImport(Darwin)
+        _ = malloc_zone_pressure_relief(nil, 0)
+        #endif
         let completedReport = syncResult.withAsyncActorTrimsCompleted()
         onHandled?(completedReport)
         return completedReport
