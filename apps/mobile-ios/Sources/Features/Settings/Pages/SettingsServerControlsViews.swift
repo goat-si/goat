@@ -315,33 +315,31 @@ struct SettingsServerControlsMaintenanceSections: View {
     let onOpen: @MainActor (SettingsRouteRequest) -> Void
 
     var body: some View {
-        if !model.projectSelected && !model.targets.isEmpty {
+        if !model.projectSelected && canOpenDetail && !model.targets.isEmpty {
             Section {
                 ForEach(model.targets) { target in
-                    if canOpenDetail {
-                        Button {
-                            onOpen(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": target.environmentID]))
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "server.rack")
-                                    .foregroundStyle(palette.icon.color)
-                                    .frame(width: 24)
-                                Text(target.label)
-                                    .font(.body)
-                                    .foregroundStyle(palette.foreground.color)
-                                Spacer()
-                                Text("Server and provider updates")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(palette.iconMuted.color)
-                            }
-                            .contentShape(Rectangle())
+                    Button {
+                        onOpen(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": target.environmentID]))
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "server.rack")
+                                .foregroundStyle(palette.icon.color)
+                                .frame(width: 24)
+                            Text(target.label)
+                                .font(.body)
+                                .foregroundStyle(palette.foreground.color)
+                            Spacer()
+                            Text("Server and provider updates")
+                                .font(.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(palette.iconMuted.color)
                         }
-                        .buttonStyle(.plain)
-                        .listRowBackground(palette.card.color)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .listRowBackground(palette.card.color)
                 }
             } header: {
                 sectionHeader("Manage environments")

@@ -116,6 +116,11 @@ public final class SettingsLiveVoiceByokModel {
         do {
             let fetched = try await service.fetchProviders(environmentID: envID)
             guard generation == loadGeneration, envGen == envGeneration, selectedEnvironmentID == envID else { return }
+            guard !fetched.consumerOauthProxyingAllowed else {
+                errorMessage = "Invalid Live Voice provider response."
+                if generation == loadGeneration && envGen == envGeneration { isLoading = false }
+                return
+            }
             config = fetched
         } catch {
             guard generation == loadGeneration, envGen == envGeneration, selectedEnvironmentID == envID else { return }
@@ -145,7 +150,7 @@ public final class SettingsLiveVoiceByokModel {
     }
 
     public func saveEditingKey() async {
-        guard let provider = editingProvider else { return }
+        guard !isBusy, let provider = editingProvider else { return }
         let trimmed = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             providerErrors[provider] = "Enter an API key before saving."
@@ -165,6 +170,10 @@ public final class SettingsLiveVoiceByokModel {
                 apiKey: trimmed
             )
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
+            guard !updated.consumerOauthProxyingAllowed else {
+                providerErrors[provider] = "Invalid Live Voice provider response."
+                return
+            }
             config = updated
             editingProvider = nil
         } catch {
@@ -174,7 +183,7 @@ public final class SettingsLiveVoiceByokModel {
     }
 
     public func removeKey(for provider: LiveVoiceByokProvider) async {
-        guard let envID = selectedEnvironmentID else { return }
+        guard !isBusy, let envID = selectedEnvironmentID else { return }
         let envGen = envGeneration
         providerErrors.removeValue(forKey: provider)
         isBusy = true
@@ -183,6 +192,10 @@ public final class SettingsLiveVoiceByokModel {
         do {
             let updated = try await service.removeProviderKey(environmentID: envID, provider: provider)
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
+            guard !updated.consumerOauthProxyingAllowed else {
+                providerErrors[provider] = "Invalid Live Voice provider response."
+                return
+            }
             config = updated
             extraVoices.removeValue(forKey: provider)
         } catch {
@@ -253,7 +266,7 @@ public final class SettingsLiveVoiceByokModel {
     }
 
     public func refreshVoices(for provider: LiveVoiceByokProvider) async {
-        guard let envID = selectedEnvironmentID else { return }
+        guard !isBusy, let envID = selectedEnvironmentID else { return }
         let envGen = envGeneration
         isBusy = true
         errorMessage = nil
@@ -285,6 +298,11 @@ public final class SettingsLiveVoiceByokModel {
         do {
             let confirmed = try await service.updateSettings(environmentID: envID, settings: next)
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
+            guard !confirmed.consumerOauthProxyingAllowed else {
+                config = previous
+                errorMessage = "Invalid Live Voice provider response."
+                return
+            }
             config = confirmed
         } catch {
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }

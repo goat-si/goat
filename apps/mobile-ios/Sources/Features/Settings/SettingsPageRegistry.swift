@@ -181,41 +181,44 @@ extension SettingsPageDestinations {
                     .settingsGoatBot,
                     .settingsConnectors,
                 ]
-                let focusedID = request.params["environmentId"]
-                let currentMachines = context.machines()
-                let targetIDs: [String]
-                if let focusedID, !focusedID.isEmpty {
-                    targetIDs = [focusedID]
-                } else {
-                    let selection = context.scope.selection
-                    targetIDs = currentMachines
-                        .filter { $0.isOnline && selection.includes($0.id) }
-                        .map(\.id)
-                }
-                let page = ServerControlsPage(route: route) ?? .agentBehavior
-                let serverModel = SettingsServerControlsModel(
-                    page: page,
-                    environmentIDs: targetIDs,
-                    service: LiveSettingsServerControlsService(client: context.client, machines: context.machines)
-                )
-                serverModel.projectSelected = context.scope.selection.selectedProjectKey != nil
-                let primaryEnvID = targetIDs.first ?? currentMachines.first(where: \.isOnline)?.id
-                let primaryLabel = currentMachines.first(where: { $0.id == primaryEnvID })?.label ?? "Computer"
-                let skillsModel: SettingsSkillsModel? = (page == .agentBehavior && primaryEnvID != nil)
-                    ? SettingsSkillsModel(
-                        environmentID: primaryEnvID ?? "",
-                        environmentLabel: primaryLabel,
-                        service: LiveSettingsSkillsService(client: context.client)
+                let makeState = { () -> SettingsEnvironmentControlsPageState in
+                    let focusedID = request.params["environmentId"]
+                    let currentMachines = context.machines()
+                    let targetIDs: [String]
+                    if let focusedID, !focusedID.isEmpty {
+                        targetIDs = [focusedID]
+                    } else {
+                        let selection = context.scope.selection
+                        targetIDs = currentMachines
+                            .filter { $0.isOnline && selection.includes($0.id) }
+                            .map(\.id)
+                    }
+                    let page = ServerControlsPage(route: route) ?? .agentBehavior
+                    let serverModel = SettingsServerControlsModel(
+                        page: page,
+                        environmentIDs: targetIDs,
+                        service: LiveSettingsServerControlsService(client: context.client, machines: context.machines)
                     )
-                    : nil
-                return AnyView(SettingsStatefulPage(SettingsEnvironmentControlsPageState(
-                    serverModel: serverModel,
-                    skillsModel: skillsModel
-                )) { state in
+                    serverModel.projectSelected = context.scope.selection.selectedProjectKey != nil
+                    let primaryEnvID = targetIDs.first ?? currentMachines.first(where: \.isOnline)?.id
+                    let primaryLabel = currentMachines.first(where: { $0.id == primaryEnvID })?.label ?? "Computer"
+                    let skillsModel: SettingsSkillsModel? = (page == .agentBehavior && primaryEnvID != nil)
+                        ? SettingsSkillsModel(
+                            environmentID: primaryEnvID ?? "",
+                            environmentLabel: primaryLabel,
+                            service: LiveSettingsSkillsService(client: context.client)
+                        )
+                        : nil
+                    return SettingsEnvironmentControlsPageState(
+                        serverModel: serverModel,
+                        skillsModel: skillsModel
+                    )
+                }
+                return AnyView(SettingsStatefulPage(makeState()) { state in
                     SettingsEnvironmentControlsPage(
                         route: route,
-                        focusedEnvironmentID: focusedID,
-                        machines: currentMachines,
+                        focusedEnvironmentID: request.params["environmentId"],
+                        machines: context.machines(),
                         serverModel: state.serverModel,
                         skillsModel: state.skillsModel,
                         canOpen: { name in
@@ -236,21 +239,24 @@ extension SettingsPageDestinations {
         builders[.settingsOrganization] = builders[.settingsProjectGrouping]
         #if os(iOS)
         builders[.settingsMicrophone] = { _, open in
-            let onlineEnvs = context.machines()
-                .filter(\.isOnline)
-                .map { SettingsVoiceEnvironmentOption(id: $0.id, label: $0.label) }
-            let byokModel = SettingsLiveVoiceByokModel(
-                environments: onlineEnvs,
-                service: LiveSettingsLiveVoiceByokService(client: context.client)
-            )
-            return AnyView(SettingsStatefulPage(SettingsMicrophonePageModel(
-                preferences: preferences,
-                permissionSource: AVAudioSessionMicrophonePermission(),
-                voiceEnvironments: onlineEnvs,
-                liveVoiceByok: byokModel,
-                onOpenSystemSettings: { SystemNotificationSettingsOpener.open() },
-                onOpen: open
-            )) { SettingsMicrophonePage(model: $0, onOpen: open) })
+            let makeModel = { () -> SettingsMicrophonePageModel in
+                let onlineEnvs = context.machines()
+                    .filter(\.isOnline)
+                    .map { SettingsVoiceEnvironmentOption(id: $0.id, label: $0.label) }
+                let byokModel = SettingsLiveVoiceByokModel(
+                    environments: onlineEnvs,
+                    service: LiveSettingsLiveVoiceByokService(client: context.client)
+                )
+                return SettingsMicrophonePageModel(
+                    preferences: preferences,
+                    permissionSource: AVAudioSessionMicrophonePermission(),
+                    voiceEnvironments: onlineEnvs,
+                    liveVoiceByok: byokModel,
+                    onOpenSystemSettings: { SystemNotificationSettingsOpener.open() },
+                    onOpen: open
+                )
+            }
+            return AnyView(SettingsStatefulPage(makeModel()) { SettingsMicrophonePage(model: $0, onOpen: open) })
         }
         builders[.settingsNotifications] = { _, _ in AnyView(SettingsStatefulPage(SettingsNotificationsViewModel(
             preferences: preferences, notifications: SystemLocalNotificationCenter(),

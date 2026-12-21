@@ -59,7 +59,9 @@ public struct SettingsSkillsSection: View {
                 }
                 .padding(.vertical, 4)
                 .listRowBackground(palette.card.color)
-            } else if model.isLoading && model.allSkills.isEmpty {
+            }
+
+            if model.isLoading && model.allSkills.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text("Scanning skills on \(model.environmentLabel)…")
@@ -69,14 +71,16 @@ public struct SettingsSkillsSection: View {
                 .padding(.vertical, 4)
                 .listRowBackground(palette.card.color)
             } else if model.filteredSkills.isEmpty {
-                Text(
-                    model.allSkills.isEmpty
-                        ? "No built-in or global skills found on \(model.environmentLabel). Tap Rescan to check again."
-                        : "No skills match the current filter."
-                )
-                .font(.subheadline)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .listRowBackground(palette.card.color)
+                if model.errorMessage == nil || !model.allSkills.isEmpty {
+                    Text(
+                        model.allSkills.isEmpty
+                            ? "No built-in or global skills found on \(model.environmentLabel). Tap Rescan to check again."
+                            : "No skills match the current filter."
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .listRowBackground(palette.card.color)
+                }
             } else {
                 ForEach(model.filteredSkills) { skill in
                     skillRow(skill)
