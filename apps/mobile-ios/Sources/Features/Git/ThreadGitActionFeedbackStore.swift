@@ -37,7 +37,7 @@ public final class ThreadGitActionFeedbackStore {
     public typealias AutoDismissScheduler =
         @MainActor (Duration, @escaping @MainActor () -> Void) -> @MainActor () -> Void
 
-    public static let defaultFailureTitle = "Git action failed"
+    public static var defaultFailureTitle: String { GitL10n.gitActionFailed() }
     public static let defaultSuccessAutoDismissDuration: Duration = .seconds(5)
     public static let shared = ThreadGitActionFeedbackStore()
 
@@ -307,19 +307,11 @@ public final class ThreadGitActionFeedbackStore {
         }
     }
 
-    public static func runningLabel(for action: ThreadGitStackedAction) -> String {
-        switch action {
-        case .commit:
-            return "Committing changes"
-        case .commitPush:
-            return "Committing & pushing"
-        case .commitPushPR:
-            return "Committing, pushing & creating PR"
-        case .push:
-            return "Pushing changes"
-        case .createPR:
-            return "Creating pull request"
-        }
+    public static func runningLabel(
+        for action: ThreadGitStackedAction,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        GitL10n.runningLabel(for: action, locale: locale)
     }
 
     /// Matches RN `formatElapsedSeconds` (`use-vcs-action-state.ts:104-109`): returns `nil` under 2 s,
@@ -361,6 +353,7 @@ public final class ThreadGitActionFeedbackStore {
 /// RN `GitActionFailure` card (`gitSheetComponents.tsx:28-51`) rendered at the top of Git sheets and Review.
 public struct ThreadGitActionFailureBanner: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let thread: GoatThreadRef
     public var store: ThreadGitActionFeedbackStore
 
@@ -370,6 +363,7 @@ public struct ThreadGitActionFailureBanner: View {
     }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         if let failure = store.failure(for: thread) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(failure.title)
@@ -385,7 +379,7 @@ public struct ThreadGitActionFailureBanner: View {
                 Button {
                     store.dismiss(for: thread)
                 } label: {
-                    Text("Dismiss")
+                    Text(GitL10n.dismiss(locale: effectiveLocale))
                         .frame(minHeight: 48)
                         .contentShape([.interaction, .accessibility], Rectangle())
                 }

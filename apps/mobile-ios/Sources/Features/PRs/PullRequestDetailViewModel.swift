@@ -90,6 +90,8 @@ public final class PullRequestDetailViewModel {
     private var loadGeneration: UInt64 = 0
     private var checksGeneration: UInt64 = 0
     private var stackGeneration: UInt64 = 0
+    private var viewedMutationGeneration: UInt64 = 0
+    private var pendingViewedOverrides: [String: (desired: Bool, generation: UInt64)] = [:]
     private var hasAttemptedOnlineFallback = false
 
     public init(
@@ -132,6 +134,10 @@ public final class PullRequestDetailViewModel {
     public var pendingReviewCommentCount: Int { coordinator.draft(for: target).comments.count }
     public var isConnected: Bool { detail?.isConnected ?? true }
     public var canWrite: Bool { isConnected && (detail?.capabilities.canWrite ?? false) && (detail?.entry.canWrite ?? false) }
+    /// True only when both the forge detail capabilities AND the active client transport support `.mergeStack` (`S1-P1-9`).
+    public var supportsStackActions: Bool {
+        (detail?.capabilities.supportsStackActions ?? false) && coordinator.client.supportsPullRequestStackMerge
+    }
 
     public var activityVisibility: PullRequestActivityVisibility {
         get { coordinator.preferences.activityVisibility }
@@ -246,7 +252,9 @@ public final class PullRequestDetailViewModel {
             diffFiles = loaded.files
             nextDiffCursor = loaded.nextCursor
         }
-        if case .success(let loaded) = viewedResult { viewedPaths = loaded }
+        if case .success(let loaded) = viewedResult {
+            viewedPaths = applyPendingViewedOverrides(to: loaded)
+        }
         if case .success(let loaded) = breakdownResult { changeBreakdown = loaded }
         if stackGen == stackGeneration {
             switch stackResult {
@@ -381,15 +389,44 @@ public final class PullRequestDetailViewModel {
 
     public func toggleFileViewed(path: String) async {
         guard detail?.capabilities.canToggleFilesViewed == true else { return }
-        let nextViewed = !viewedPaths.contains(path)
-        let previous = viewedPaths
+        let hadPreviously = viewedPaths.contains(path)
+        let nextViewed = !hadPreviously
+        viewedMutationGeneration &+= 1
+        let generation = viewedMutationGeneration
+        pendingViewedOverrides[path] = (desired: nextViewed, generation: generation)
         if nextViewed { viewedPaths.insert(path) } else { viewedPaths.remove(path) }
         do {
-            viewedPaths = try await coordinator.client.setPullRequestFilesViewed(target: target, updates: [path: nextViewed])
+            let serverPaths = try await coordinator.client.setPullRequestFilesViewed(target: target, updates: [path: nextViewed])
+            if pendingViewedOverrides[path]?.generation == generation {
+                pendingViewedOverrides.removeValue(forKey: path)
+            }
+            viewedPaths = applyPendingViewedOverrides(to: serverPaths)
         } catch {
-            viewedPaths = previous
+            // S1-P1-9: Roll back ONLY `path` (if still the latest mutation for `path`) so concurrent
+            // toggles on other files are never rolled back or snapped back.
+            if pendingViewedOverrides[path]?.generation == generation {
+                pendingViewedOverrides.removeValue(forKey: path)
+                if hadPreviously {
+                    viewedPaths.insert(path)
+                } else {
+                    viewedPaths.remove(path)
+                }
+            }
             showFeedback(Self.errorMessage(error, fallback: "Couldn't update viewed status."), isError: true)
         }
+    }
+
+    private func applyPendingViewedOverrides(to base: Set<String>) -> Set<String> {
+        guard !pendingViewedOverrides.isEmpty else { return base }
+        var merged = base
+        for (path, override) in pendingViewedOverrides {
+            if override.desired {
+                merged.insert(path)
+            } else {
+                merged.remove(path)
+            }
+        }
+        return merged
     }
 
     // MARK: - Mutations & Confirmation
@@ -404,6 +441,11 @@ public final class PullRequestDetailViewModel {
                 confirmTitle: "Merge (\(method.rawValue))", isDestructive: false, action: action
             )
         case .mergeStack(_, let method, let expectedHeads):
+            // S1-P1-9: Never ask the user to confirm a stack merge when the environment/transport cannot run it.
+            guard supportsStackActions else {
+                showFeedback("This environment can display stacks but cannot merge them.", isError: true)
+                return
+            }
             let layersText = expectedHeads.map { "#\($0.number)" }.joined(separator: " → ")
             let base = stack?.baseBranch ?? detail?.entry.baseBranch ?? "base"
             let title = expectedHeads.count > 1 ? "Merge \(expectedHeads.count) stack layers?" : "Merge \(num)?"
@@ -463,6 +505,10 @@ public final class PullRequestDetailViewModel {
 
     public func runAction(_ action: PullRequestMutationAction) async {
         guard !isPerformingAction else { return }
+        if case .mergeStack = action, !supportsStackActions {
+            showFeedback("This environment can display stacks but cannot merge them.", isError: true)
+            return
+        }
         isPerformingAction = true
         defer { isPerformingAction = false }
         do {

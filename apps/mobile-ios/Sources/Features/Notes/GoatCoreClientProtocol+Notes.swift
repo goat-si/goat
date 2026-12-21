@@ -8,11 +8,11 @@ public enum GoatNoteStatus: String, Sendable, Equatable, Hashable, CaseIterable 
     case done
 
     public var label: String {
-        switch self {
-        case .idea: "Idea"
-        case .doing: "Doing"
-        case .done: "Done"
-        }
+        localizedLabel()
+    }
+
+    public func localizedLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        NotesL10n.statusLabel(self, locale: locale)
     }
 
     public init(wire: String?) {
@@ -116,22 +116,36 @@ public struct GoatNoteDocument: Sendable, Equatable, Hashable {
     }
 }
 
+/// Fine-grained Notes hub access classification so a connected hub with valid `orchestration:operate`
+/// scopes (e.g. paired via `create_phone_invite`) never shows a false "This connection has read-only access."
+/// banner while probing, offline, or talking to a host that exposes read-only `~/.goat/notes` listing.
+public enum NotesHubAccessState: Sendable, Equatable, Hashable {
+    case editable
+    case checking
+    case hostUnsupported
+    case connectionReadOnly
+    case offline
+}
+
 public struct GoatNoteFeedSnapshot: Sendable, Equatable {
     public let notes: [NotesListRow]
     public let truncated: Bool
     public let canEdit: Bool
     public let canStartWork: Bool
+    public let accessState: NotesHubAccessState
 
     public init(
         notes: [NotesListRow],
         truncated: Bool = false,
         canEdit: Bool = false,
-        canStartWork: Bool = false
+        canStartWork: Bool = false,
+        accessState: NotesHubAccessState? = nil
     ) {
         self.notes = notes
         self.truncated = truncated
         self.canEdit = canEdit
         self.canStartWork = canStartWork
+        self.accessState = accessState ?? (canEdit ? .editable : (canStartWork ? .hostUnsupported : .connectionReadOnly))
     }
 }
 
@@ -201,6 +215,8 @@ public protocol GoatCoreNotesCalling: Sendable {
     var canEditNotes: Bool { get }
     /// Per-hub note writability check (`P0-2`: prevents a writable hub from leaking edit controls onto a read-only hub).
     func canEditNotes(environmentID: String) -> Bool
+    /// Per-hub note access classification distinguishing checking / host-unsupported / connection-read-only / offline.
+    func notesAccessState(environmentID: String) -> NotesHubAccessState
     /// Durable Rust `NotesStoreHandle` backend sharing `CacheShellHandle`, when available.
     var notesOutboxBackend: (any GoatNotesOutboxBackend)? { get }
     /// True only for Preview / non-Rust test clients allowed to use the ephemeral in-memory fallback.
@@ -233,6 +249,9 @@ public extension GoatCoreNotesCalling {
     func canEditNotes(environmentID: String) -> Bool {
         _ = environmentID
         return canEditNotes
+    }
+    func notesAccessState(environmentID: String) -> NotesHubAccessState {
+        canEditNotes(environmentID: environmentID) ? .editable : .connectionReadOnly
     }
     var notesOutboxBackend: (any GoatNotesOutboxBackend)? { nil }
     var allowsEphemeralNotesOutboxFallback: Bool { true }
@@ -295,6 +314,10 @@ extension GoatCoreClientForwarding {
 
     public func canEditNotes(environmentID: String) -> Bool {
         readyForwardingTarget?.canEditNotes(environmentID: environmentID) ?? false
+    }
+
+    public func notesAccessState(environmentID: String) -> NotesHubAccessState {
+        readyForwardingTarget?.notesAccessState(environmentID: environmentID) ?? .checking
     }
 
     public var notesOutboxBackend: (any GoatNotesOutboxBackend)? { readyForwardingTarget?.notesOutboxBackend }

@@ -155,7 +155,8 @@ public enum ThreadGitActionsLogic {
     public static func buildMenuItems(
         status: ThreadGitStatusSnapshot?,
         isBusy: Bool,
-        hasOriginRemote: Bool = true
+        hasOriginRemote: Bool = true,
+        locale: Locale = GoatL10n.activeLocale
     ) -> [ThreadGitActionMenuItem] {
         guard let status else { return [] }
         let terminology = changeRequestTerminology(for: status)
@@ -184,14 +185,14 @@ public enum ThreadGitActionsLogic {
         let prItem: ThreadGitActionMenuItem = hasOpenPR
             ? ThreadGitActionMenuItem(
                 id: .pr,
-                label: "View \(terminology.shortLabel)",
+                label: GitL10n.viewShortLabel(terminology.shortLabel, locale: locale),
                 disabled: !canOpenPR,
                 icon: .pr,
                 kind: .openPR
             )
             : ThreadGitActionMenuItem(
                 id: .pr,
-                label: "Create \(terminology.shortLabel)",
+                label: GitL10n.createShortLabel(terminology.shortLabel, locale: locale),
                 disabled: !canCreatePR,
                 icon: .pr,
                 kind: .openDialog,
@@ -201,7 +202,7 @@ public enum ThreadGitActionsLogic {
         return [
             ThreadGitActionMenuItem(
                 id: .commit,
-                label: "Commit",
+                label: GitL10n.actionCommit(locale: locale),
                 disabled: !canCommit,
                 icon: .commit,
                 kind: .openDialog,
@@ -209,7 +210,7 @@ public enum ThreadGitActionsLogic {
             ),
             ThreadGitActionMenuItem(
                 id: .push,
-                label: "Push",
+                label: GitL10n.actionPush(locale: locale),
                 disabled: !canPush,
                 icon: .push,
                 kind: .openDialog,
@@ -221,12 +222,13 @@ public enum ThreadGitActionsLogic {
 
     public static func buildSheetMenuRows(
         status: ThreadGitStatusSnapshot?,
-        isBusy: Bool
+        isBusy: Bool,
+        locale: Locale = GoatL10n.activeLocale
     ) -> [ThreadGitSheetMenuRow] {
         guard let status, status.isRepo else { return [] }
         let hasOriginRemote = status.hasPrimaryRemote
         let canWrite = status.capabilities.canWriteSourceControl
-        let items = buildMenuItems(status: status, isBusy: isBusy, hasOriginRemote: hasOriginRemote)
+        let items = buildMenuItems(status: status, isBusy: isBusy, hasOriginRemote: hasOriginRemote, locale: locale)
         let terminology = changeRequestTerminology(for: status)
 
         return items.map { raw in
@@ -240,14 +242,14 @@ public enum ThreadGitActionsLogic {
                 dialogAction: raw.dialogAction
             )
             let reason: String? = isWriteGated
-                ? readOnlySourceControlReason
+                ? GitL10n.readOnlySourceControlReason(locale: locale)
                 : disabledReason(
                     item: raw,
                     status: status,
                     isBusy: isBusy,
                     hasOriginRemote: hasOriginRemote
                 )
-            let detail = rowStatusDetail(item: raw, status: status, terminology: terminology)
+            let detail = rowStatusDetail(item: raw, status: status, terminology: terminology, locale: locale)
             return ThreadGitSheetMenuRow(item: item, disabledReason: reason, detail: detail)
         }
     }
@@ -255,16 +257,15 @@ public enum ThreadGitActionsLogic {
     public static func rowStatusDetail(
         item: ThreadGitActionMenuItem,
         status: ThreadGitStatusSnapshot?,
-        terminology: ChangeRequestTerminology
+        terminology: ChangeRequestTerminology,
+        locale: Locale = GoatL10n.activeLocale
     ) -> String? {
         guard let status else { return nil }
         if item.dialogAction == .commit, status.hasWorkingTreeChanges {
-            let count = status.workingTreeFiles.count
-            return "\(count) file\(count == 1 ? "" : "s") changed"
+            return GitL10n.filesChanged(status.workingTreeFiles.count, locale: locale)
         }
         if item.dialogAction == .push, status.aheadCount > 0 {
-            let ahead = status.aheadCount
-            return "\(ahead) commit\(ahead == 1 ? "" : "s") ahead"
+            return GitL10n.commitsAhead(status.aheadCount, locale: locale)
         }
         if item.kind == .openPR, let number = status.pr?.number {
             return "\(terminology.shortLabel) #\(number) \(status.pr?.state ?? "open")"
@@ -440,16 +441,17 @@ public enum ThreadGitActionsLogic {
         canWriteSourceControl: Bool,
         busy: Bool,
         isRepo: Bool,
-        gitPullSupported: Bool
+        gitPullSupported: Bool,
+        locale: Locale = GoatL10n.activeLocale
     ) -> ThreadGitPullLatestRow {
         if !canWriteSourceControl {
-            return ThreadGitPullLatestRow(description: readOnlySourceControlReason, disabled: true)
+            return ThreadGitPullLatestRow(description: GitL10n.readOnlySourceControlReason(locale: locale), disabled: true)
         }
         if !gitPullSupported {
-            return ThreadGitPullLatestRow(description: pullUnavailableHint, disabled: true)
+            return ThreadGitPullLatestRow(description: GitL10n.pullUnavailableHint(locale: locale), disabled: true)
         }
         return ThreadGitPullLatestRow(
-            description: "\(behindCount) commit\(behindCount == 1 ? "" : "s") behind upstream",
+            description: GitL10n.commitsBehindUpstream(behindCount, locale: locale),
             disabled: busy || !isRepo
         )
     }
@@ -470,56 +472,35 @@ public enum ThreadGitActionsLogic {
     public static func resolveDefaultBranchActionDialogCopy(
         action: GoatGitConfirmAction,
         branchName: String,
-        terminology: ChangeRequestTerminology = .pullRequest
+        terminology: ChangeRequestTerminology = .pullRequest,
+        locale: Locale = GoatL10n.activeLocale
     ) -> ThreadGitDefaultBranchConfirmCopy {
-        let includesCommit = action == .commitPush || action == .commitPushPR
-        let suffix = #" on "\#(branchName)". You can continue on this branch or create a feature branch and run the same action there."#
-
-        if action == .push || action == .commitPush {
-            if includesCommit {
-                return ThreadGitDefaultBranchConfirmCopy(
-                    title: "Commit & push to default branch?",
-                    description: "This action will commit and push changes\(suffix)",
-                    continueLabel: "Commit & push to \(branchName)"
-                )
-            }
-            return ThreadGitDefaultBranchConfirmCopy(
-                title: "Push to default branch?",
-                description: "This action will push local commits\(suffix)",
-                continueLabel: "Push to \(branchName)"
-            )
-        }
-
-        if includesCommit {
-            return ThreadGitDefaultBranchConfirmCopy(
-                title: "Commit, push & create \(terminology.shortLabel) from default branch?",
-                description: "This action will commit, push, and create \(terminology.shortLabelWithArticle)\(suffix)",
-                continueLabel: "Commit, push & create \(terminology.shortLabel)"
-            )
-        }
-        return ThreadGitDefaultBranchConfirmCopy(
-            title: "Push & create \(terminology.shortLabel) from default branch?",
-            description: "This action will push local commits and create \(terminology.shortLabelWithArticle)\(suffix)",
-            continueLabel: "Push & create \(terminology.shortLabel)"
+        GitL10n.defaultBranchConfirmCopy(
+            action: action,
+            branchName: branchName,
+            terminology: terminology,
+            locale: locale
         )
     }
 
-    public static func statusSummary(_ status: ThreadGitStatusSnapshot?) -> String {
-        guard let status else { return "Loading branch status…" }
-        guard status.isRepo else { return "Not a git repository" }
+    public static func statusSummary(
+        _ status: ThreadGitStatusSnapshot?,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        guard let status else { return GitL10n.loadingBranchStatus(locale: locale) }
+        guard status.isRepo else { return GitL10n.notAGitRepository(locale: locale) }
 
         var parts: [String] = []
         if status.hasWorkingTreeChanges {
-            let count = status.workingTreeFiles.count
-            parts.append("\(count) file\(count == 1 ? "" : "s") changed")
+            parts.append(GitL10n.filesChanged(status.workingTreeFiles.count, locale: locale))
         } else {
-            parts.append("Clean")
+            parts.append(GitL10n.cleanStatus(locale: locale))
         }
         if status.aheadCount > 0 {
-            parts.append("\(status.aheadCount) ahead")
+            parts.append(GitL10n.aheadCount(status.aheadCount, locale: locale))
         }
         if status.behindCount > 0 {
-            parts.append("\(status.behindCount) behind")
+            parts.append(GitL10n.behindCount(status.behindCount, locale: locale))
         }
         if status.pr?.state == "open", let number = status.pr?.number {
             let terminology = changeRequestTerminology(for: status)

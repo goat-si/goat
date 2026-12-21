@@ -4,6 +4,7 @@ import SwiftUI
 /// compares the phone's pending edit against the hub's current document and resolves with `"Use theirs"` or `"Keep mine"`.
 public struct NoteConflictView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     private let environmentID: String
     private let path: String
     private let client: any GoatCoreClientProtocol
@@ -30,6 +31,10 @@ public struct NoteConflictView: View {
         _entry = State(initialValue: resolvedOutbox.entry(environmentID: environmentID, path: path))
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     private var isDark: Bool {
         RNWorkspaceSurfaces.isDark(palette)
     }
@@ -46,25 +51,22 @@ public struct NoteConflictView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("+ Added on this phone · − Removed from the hub version")
+                                Text(NotesL10n.conflictLegend(locale: effectiveLocale))
                                     .font(.system(size: 14, weight: .regular))
                                     .foregroundStyle(palette.foregroundMuted.color)
-                                Text(
-                                    "Keep mine can conflict again if the hub changes."
-                                        + (diff.wholeBlock ? " Large note: highlighting whole versions." : "")
-                                )
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
+                                Text(NotesL10n.conflictKeepMineWarning(wholeBlock: diff.wholeBlock, locale: effectiveLocale))
+                                    .font(GoatTokens.Typography.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
                             }
 
                             versionCard(
-                                title: "On this phone",
-                                status: entry.status.label,
+                                title: NotesL10n.onThisPhone(locale: effectiveLocale),
+                                status: entry.status.localizedLabel(locale: effectiveLocale),
                                 lines: diff.phone
                             )
                             versionCard(
-                                title: "On the hub",
-                                status: current.status.label,
+                                title: NotesL10n.onTheHub(locale: effectiveLocale),
+                                status: current.status.localizedLabel(locale: effectiveLocale),
                                 lines: diff.hub
                             )
                         }
@@ -90,7 +92,7 @@ public struct NoteConflictView: View {
                             Button {
                                 resolveTheirs()
                             } label: {
-                                Text("Use theirs")
+                                Text(NotesL10n.useTheirs(locale: effectiveLocale))
                                     .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(palette.foreground.color)
                                     .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -109,7 +111,9 @@ public struct NoteConflictView: View {
                             Button {
                                 Task { await resolveMine(entry: entry, current: current) }
                             } label: {
-                                Text(isResolving ? "Saving…" : "Keep mine")
+                                Text(isResolving
+                                    ? NotesL10n.saving(locale: effectiveLocale)
+                                    : NotesL10n.keepMine(locale: effectiveLocale))
                                     .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(palette.primaryForeground.color)
                                     .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -128,14 +132,14 @@ public struct NoteConflictView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("No unresolved conflict")
+                        Text(NotesL10n.noUnresolvedConflictTitle(locale: effectiveLocale))
                             .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(palette.foreground.color)
-                        Text("This note has no unresolved conflict.")
+                        Text(NotesL10n.noUnresolvedConflictDetail(locale: effectiveLocale))
                             .font(GoatTokens.Typography.body)
                             .foregroundStyle(palette.foregroundMuted.color)
                         Button(action: onDone) {
-                            Text("Back")
+                            Text(GoatL10n.string(.actionBack, locale: effectiveLocale))
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(palette.primaryForeground.color)
                                 .padding(.horizontal, 18)
@@ -165,7 +169,7 @@ public struct NoteConflictView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle("Compare versions")
+        .navigationTitle(NotesL10n.compareVersions(locale: effectiveLocale))
     }
 
     private func versionCard(title: String, status: String, lines: [NoteDiffLine]) -> some View {
@@ -182,7 +186,7 @@ public struct NoteConflictView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 if lines.isEmpty {
-                    Text("Empty note")
+                    Text(NotesL10n.emptyNote(locale: effectiveLocale))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 12)

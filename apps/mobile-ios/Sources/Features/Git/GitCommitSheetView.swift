@@ -3,6 +3,7 @@ import SwiftUI
 /// Native iOS sheet for RN `GitCommitSheet.tsx` (single commit message editor + checkable file list, U5-33).
 public struct GitCommitSheetView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
@@ -19,6 +20,10 @@ public struct GitCommitSheetView: View {
         self.loadOnAppear = loadOnAppear
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     public var body: some View {
         @Bindable var bindableModel = viewModel
 
@@ -28,7 +33,7 @@ public struct GitCommitSheetView: View {
 
                 if viewModel.status == nil, let errorMessage = viewModel.loadErrorMessage {
                     GitSheetLoadErrorCard(
-                        title: "Could not load changed files",
+                        title: GitL10n.couldNotLoadChangedFiles(locale: effectiveLocale),
                         message: errorMessage,
                         isLoading: viewModel.isLoading,
                         allowsRetry: viewModel.allowsLoadRetry
@@ -37,7 +42,7 @@ public struct GitCommitSheetView: View {
                     }
                 } else {
                     if viewModel.isDefaultRef {
-                        Text("You’re on the default branch. You can create a new branch when committing.")
+                        Text(GitL10n.defaultBranchCommitWarning(locale: effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.warning.color)
                             .fixedSize(horizontal: false, vertical: true)
@@ -56,9 +61,9 @@ public struct GitCommitSheetView: View {
         .background(palette.sheet.color.ignoresSafeArea())
         .modifier(
             GitNativeSheetHeaderModifier(
-                title: "Commit changes",
-                subtitle: viewModel.branchSubtitle,
-                closeAccessibilityLabel: "Cancel commit",
+                title: GitL10n.commitChanges(locale: effectiveLocale),
+                subtitle: viewModel.localizedBranchSubtitle(locale: effectiveLocale),
+                closeAccessibilityLabel: GitL10n.cancelCommit(locale: effectiveLocale),
                 onClose: closeSheet
             )
         )
@@ -71,12 +76,12 @@ public struct GitCommitSheetView: View {
 
     private func commitMessageSection(message: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Commit message")
+            Text(GitL10n.commitMessage(locale: effectiveLocale))
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(palette.foreground.color)
 
             TextField(
-                "Describe your changes…",
+                GitL10n.describeChangesPlaceholder(locale: effectiveLocale),
                 text: message,
                 axis: .vertical
             )
@@ -92,10 +97,10 @@ public struct GitCommitSheetView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
             )
-            .accessibilityLabel("Commit message")
+            .accessibilityLabel(GitL10n.commitMessage(locale: effectiveLocale))
 
             if viewModel.gitTextGenerationAvailable {
-                Text("Leave empty to generate a message automatically.")
+                Text(GitL10n.autoGenerateMessageHint(locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -106,17 +111,19 @@ public struct GitCommitSheetView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Changed files")
+                    Text(GitL10n.changedFiles(locale: effectiveLocale))
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(palette.foreground.color)
-                    Text(viewModel.selectionSummaryText)
+                    Text(viewModel.localizedSelectionSummaryText(locale: effectiveLocale))
                         .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
                 }
                 Spacer(minLength: 8)
                 if !viewModel.allFiles.isEmpty {
-                    Button(viewModel.allSelected ? "Deselect all" : "Select all") {
+                    Button(viewModel.allSelected
+                        ? GitL10n.deselectAll(locale: effectiveLocale)
+                        : GitL10n.selectAll(locale: effectiveLocale)) {
                         viewModel.toggleSelectAll()
                     }
                     .font(.subheadline.weight(.medium))
@@ -128,7 +135,7 @@ public struct GitCommitSheetView: View {
             .padding(.bottom, 8)
 
             if viewModel.allFiles.isEmpty {
-                Text("No changed files to commit.")
+                Text(GitL10n.noChangedFiles(locale: effectiveLocale))
                     .font(.system(size: 14, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.vertical, 16)
@@ -199,13 +206,15 @@ public struct GitCommitSheetView: View {
         }
         .buttonStyle(GoatPlainChromeButtonStyle())
         .accessibilityLabel(file.path)
-        .accessibilityValue(included ? "Selected" : "Not selected")
+        .accessibilityValue(included
+            ? GitL10n.selected(locale: effectiveLocale)
+            : GitL10n.notSelected(locale: effectiveLocale))
     }
 
     private var actionButtonsSection: some View {
         VStack(spacing: 8) {
             GitSheetActionButton(
-                "Commit changes",
+                GitL10n.commitChanges(locale: effectiveLocale),
                 systemImage: "checkmark",
                 tone: .primary,
                 isDisabled: !viewModel.canCommit
@@ -219,7 +228,7 @@ public struct GitCommitSheetView: View {
             }
 
             GitSheetActionButton(
-                "Commit on a new branch",
+                GitL10n.commitOnNewBranch(locale: effectiveLocale),
                 systemImage: "arrow.branch",
                 tone: .text,
                 isDisabled: !viewModel.canCommitOnNewBranch

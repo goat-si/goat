@@ -71,6 +71,7 @@ public final class ArtifactViewerModel {
     private var readGeneration: UInt64 = 0
     private var startGeneration: UInt64 = 0
     private var selectedVersion: Int?
+    private var lastSelfWrittenVersion: Int?
 
     public init(route: ArtifactViewerRoute, client: any GoatArtifactsClientProtocol) {
         self.route = route
@@ -202,20 +203,25 @@ public final class ArtifactViewerModel {
     }
 
     /// RN `openArtifact` (`ArtifactsBrowser.tsx:400-439`) backed by persistent offline detail cache.
-    func open(_ record: ArtifactRecord) async {
+    /// When `preserveCurrent` is true (e.g. live change refresh), existing `detail`, `version`, and `.ready`
+    /// text stay on screen instead of flashing `.loading` (`S1-P1-10`).
+    func open(_ record: ArtifactRecord, preserveCurrent: Bool = false) async {
         openGeneration &+= 1
         let generation = openGeneration
         readGeneration &+= 1
         let reading = readGeneration
-        detail = nil
-        detailSource = .unavailable
-        version = nil
-        text = .loading
-        pinMessage = nil
-        pinBusy = false
+        let keepExisting = preserveCurrent && detail?.artifact.artifactId == record.artifactId
+        if !keepExisting {
+            detail = nil
+            detailSource = .unavailable
+            version = nil
+            text = .loading
+            pinMessage = nil
+            pinBusy = false
+        }
         let cachedDetail = await client.cachedArtifactDetail(machineID: route.machineID, artifactID: record.artifactId)
         guard generation == openGeneration else { return }
-        var loaded: ArtifactDetail?
+        var loaded: ArtifactDetail? = keepExisting ? detail : nil
         if let cachedDetail {
             loaded = cachedDetail.detail
             detail = cachedDetail.detail
@@ -237,22 +243,31 @@ public final class ArtifactViewerModel {
                 if stop(after: ArtifactsClientError.classify(error)) { return }
             }
         }
-        if reading == readGeneration { await showVersion(loaded, wanted: selectedVersion) }
+        if reading == readGeneration {
+            await showVersion(loaded, wanted: selectedVersion, preserveCurrentText: keepExisting)
+        }
     }
 
     /// RN `showVersion` (`ArtifactsBrowser.tsx:355-398`) backed by persistent offline text cache.
-    public func showVersion(_ shownDetail: ArtifactDetail?, wanted: Int?) async {
+    public func showVersion(
+        _ shownDetail: ArtifactDetail?,
+        wanted: Int?,
+        preserveCurrentText: Bool = false
+    ) async {
         readGeneration &+= 1
         let generation = readGeneration
         if let wanted { selectedVersion = wanted }
         let picked = shownDetail.flatMap { ArtifactsModel.selectVersion($0.versions, wanted: wanted) }
-        let sameReady: Bool = {
-            if case .ready = text { return version == picked?.version }
+        let hasReadyText: Bool = {
+            if case .ready = text { return true }
             return false
         }()
+        let sameReady = hasReadyText && version == picked?.version
         detail = shownDetail ?? detail
         version = picked?.version
-        if !sameReady { text = .loading }
+        if !sameReady && !(preserveCurrentText && hasReadyText) {
+            text = .loading
+        }
         var cachedText: (text: String, savedAt: Date)?
         if let picked, let artifact {
             cachedText = await client.cachedArtifactText(
@@ -305,10 +320,15 @@ public final class ArtifactViewerModel {
 
     /// RN `togglePin` (`ArtifactsBrowser.tsx:441-481`).
     public func togglePin(version number: Int, pinned: Bool) async {
-        guard let artifact else { return }
+        guard let artifact, !pinBusy, !actionBusy else { return }
         pinBusy = true
         pinMessage = nil
         let generation = openGeneration
+        defer {
+            if generation == openGeneration {
+                pinBusy = false
+            }
+        }
         do {
             let value = try await client.setArtifactPinned(
                 machineID: route.machineID, artifactID: artifact.artifactId, version: number, pinned: pinned
@@ -316,12 +336,10 @@ public final class ArtifactViewerModel {
             guard generation == openGeneration else { return }
             detail = value
             detailSource = .live
-            pinBusy = false
         } catch {
             let classified = ArtifactsClientError.classify(error)
             if case .denied = classified { _ = stop(after: classified); return }
             guard generation == openGeneration else { return }
-            pinBusy = false
             if case .pinLimit = classified {
                 pinMessage = "This artifact already has \(ArtifactsModel.maxPinnedVersions) pinned versions. Unpin one first."
             } else {
@@ -343,7 +361,7 @@ public final class ArtifactViewerModel {
 
     /// RN `performRename` (`ArtifactsBrowser.tsx:495-507`).
     public func performRename() async {
-        guard let artifact else { return }
+        guard let artifact, !actionBusy else { return }
         guard ArtifactsModel.isValidTitle(renameValue) else {
             renameError = true
             return
@@ -359,7 +377,7 @@ public final class ArtifactViewerModel {
 
     /// RN `performStar` (`ArtifactsBrowser.tsx:509-516`).
     public func performStar() async {
-        guard let artifact else { return }
+        guard let artifact, !actionBusy else { return }
         await mutate(fallback: "Could not change the star.") {
             try await self.client.setArtifactStarred(
                 machineID: self.route.machineID, artifactID: artifact.artifactId, starred: !artifact.starred
@@ -372,17 +390,17 @@ public final class ArtifactViewerModel {
         call: () async throws -> ArtifactDetail,
         onSuccess: (ArtifactDetail) -> Void
     ) async {
+        guard !actionBusy else { return }
         actionBusy = true
         actionError = nil
+        defer { actionBusy = false }
         do {
             let value = try await call()
-            actionBusy = false
             artifact = value.artifact
             onSuccess(value)
         } catch {
             let classified = ArtifactsClientError.classify(error)
-            if case .denied = classified { _ = stop(after: classified); actionBusy = false; return }
-            actionBusy = false
+            if case .denied = classified { _ = stop(after: classified); return }
             actionError = classified.hostMessage ?? fallback
         }
     }
@@ -390,25 +408,24 @@ public final class ArtifactViewerModel {
     /// RN `performDelete` (`ArtifactsBrowser.tsx:518-534`). Returns true when the artifact is gone and the
     /// screen should pop with the "Artifact deleted" notice.
     public func performDelete() async -> Bool {
-        guard let artifact else { return false }
+        guard let artifact, !actionBusy else { return false }
         actionBusy = true
         actionError = nil
         let generation = openGeneration
+        defer { actionBusy = false }
         do {
             try await client.deleteArtifact(
                 machineID: route.machineID, artifactID: artifact.artifactId, expectedVersion: artifact.latestVersion
             )
             ArtifactRecordCache.shared.remove(machineID: route.machineID, artifactID: artifact.artifactId)
             readGeneration &+= 1
-            actionBusy = false
             sheet = nil
             confirmDelete = false
             return true
         } catch {
             let classified = ArtifactsClientError.classify(error)
-            if case .denied = classified { _ = stop(after: classified); actionBusy = false; return false }
+            if case .denied = classified { _ = stop(after: classified); return false }
             if generation == openGeneration {
-                actionBusy = false
                 actionError = classified.hostMessage ?? "Could not delete artifact."
             }
             return false
@@ -417,19 +434,20 @@ public final class ArtifactViewerModel {
 
     /// RN `performRestore` (`ArtifactsBrowser.tsx:536-552`).
     public func performRestore(version number: Int) async {
-        guard let artifact else { return }
+        guard let artifact, !actionBusy else { return }
         actionBusy = true
         actionError = nil
+        defer { actionBusy = false }
         do {
             let write = try await client.restoreArtifact(
                 machineID: route.machineID, artifactID: artifact.artifactId,
                 version: number, expectedVersion: artifact.latestVersion
             )
-            actionBusy = false
+            lastSelfWrittenVersion = write.version.version
             self.artifact = write.artifact
             do {
                 let fresh = try await client.getArtifact(machineID: route.machineID, artifactID: artifact.artifactId)
-                await showVersion(fresh, wanted: write.version.version)
+                await showVersion(fresh, wanted: write.version.version, preserveCurrentText: true)
             } catch {
                 let classified = ArtifactsClientError.classify(error)
                 if case .denied = classified { _ = stop(after: classified); return }
@@ -437,8 +455,7 @@ public final class ArtifactViewerModel {
             }
         } catch {
             let classified = ArtifactsClientError.classify(error)
-            if case .denied = classified { _ = stop(after: classified); actionBusy = false; return }
-            actionBusy = false
+            if case .denied = classified { _ = stop(after: classified); return }
             if case .versionConflict = classified {
                 actionError = "This artifact changed. Refresh and try again."
             } else {
@@ -462,12 +479,24 @@ public final class ArtifactViewerModel {
                 closedMessage = ""
                 return
             }
+            // S1-P1-10: Suppress self-echo while a local mutation is active or for the version we just wrote.
+            if actionBusy {
+                artifact = event.artifact
+                continue
+            }
+            if let written = lastSelfWrittenVersion,
+               event.artifact.latestVersion == written,
+               version == written,
+               case .ready = text {
+                artifact = event.artifact
+                continue
+            }
             let prevLatest = artifact?.latestVersion
             let viewingLatest = (version == nil || version == prevLatest)
             artifact = event.artifact
             if viewingLatest, event.artifact.latestVersion != prevLatest {
                 selectedVersion = event.artifact.latestVersion
-                await open(event.artifact)
+                await open(event.artifact, preserveCurrent: true)
             }
         }
     }
@@ -475,9 +504,10 @@ public final class ArtifactViewerModel {
     /// Updates the viewed artifact text with optimistic concurrency (`expectedVersion`).
     @discardableResult
     public func performUpdate(text newText: String) async -> Bool {
-        guard let artifact else { return false }
+        guard let artifact, !actionBusy else { return false }
         actionBusy = true
         actionError = nil
+        defer { actionBusy = false }
         do {
             let write = try await client.updateArtifact(
                 machineID: route.machineID,
@@ -485,10 +515,11 @@ public final class ArtifactViewerModel {
                 expectedVersion: artifact.latestVersion,
                 text: newText
             )
-            actionBusy = false
+            lastSelfWrittenVersion = write.version.version
             cacheEpoch = max(cacheEpoch &+ 1, client.artifactCacheEpoch(machineID: route.machineID))
             self.artifact = write.artifact
             selectedVersion = write.version.version
+            version = write.version.version
             self.text = .ready(text: newText, source: .live)
             if let fresh = try? await client.getArtifact(machineID: route.machineID, artifactID: artifact.artifactId) {
                 detail = fresh
@@ -498,8 +529,7 @@ public final class ArtifactViewerModel {
             return true
         } catch {
             let classified = ArtifactsClientError.classify(error)
-            if case .denied = classified { _ = stop(after: classified); actionBusy = false; return false }
-            actionBusy = false
+            if case .denied = classified { _ = stop(after: classified); return false }
             if case .versionConflict = classified {
                 actionError = "This artifact changed. Refresh and try again."
             } else {

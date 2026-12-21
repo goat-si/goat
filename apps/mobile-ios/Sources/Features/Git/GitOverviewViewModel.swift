@@ -45,11 +45,19 @@ public final class GitOverviewViewModel {
     }
 
     public var currentBranchLabel: String {
-        status?.refName ?? "Detached HEAD"
+        localizedCurrentBranchLabel()
+    }
+
+    public func localizedCurrentBranchLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        status?.refName ?? GitL10n.detachedHead(locale: locale)
     }
 
     public var statusSummary: String {
-        ThreadGitActionsLogic.statusSummary(status)
+        localizedStatusSummary()
+    }
+
+    public func localizedStatusSummary(locale: Locale = GoatL10n.activeLocale) -> String {
+        ThreadGitActionsLogic.statusSummary(status, locale: locale)
     }
 
     public var isRepo: Bool {
@@ -73,9 +81,13 @@ public final class GitOverviewViewModel {
     }
 
     public var branchesDescription: String {
+        localizedBranchesDescription()
+    }
+
+    public func localizedBranchesDescription(locale: Locale = GoatL10n.activeLocale) -> String {
         canManageBranchRefs
-            ? "Switch branch, create branch, or move to a worktree"
-            : "View branches and worktrees"
+            ? GitL10n.branchesManageDescription(locale: locale)
+            : GitL10n.branchesViewDescription(locale: locale)
     }
 
     public var terminology: ChangeRequestTerminology {
@@ -112,13 +124,18 @@ public final class GitOverviewViewModel {
     }
 
     public var pullLatestRow: ThreadGitPullLatestRow? {
+        localizedPullLatestRow()
+    }
+
+    public func localizedPullLatestRow(locale: Locale = GoatL10n.activeLocale) -> ThreadGitPullLatestRow? {
         guard behindCount > 0 else { return nil }
         return ThreadGitActionsLogic.pullLatestRow(
             behindCount: behindCount,
             canWriteSourceControl: canWriteSourceControl,
             busy: isBusy,
             isRepo: isRepo,
-            gitPullSupported: status?.capabilities.gitPullSupported ?? false
+            gitPullSupported: status?.capabilities.gitPullSupported ?? false,
+            locale: locale
         )
     }
 

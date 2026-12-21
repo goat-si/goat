@@ -4,63 +4,86 @@ import Foundation
 
 enum NotesHubCapabilityRegistry {
     private final class EnvMapBox: NSObject {
-        var values: [String: Bool] = [:]
+        var values: [String: NotesHubAccessState] = [:]
     }
 
     private final class Store: @unchecked Sendable {
         private let lock = NSLock()
-        private let writableByClient = NSMapTable<LiveGoatCoreClient, EnvMapBox>.weakToStrongObjects()
+        private let stateByClient = NSMapTable<LiveGoatCoreClient, EnvMapBox>.weakToStrongObjects()
 
-        func setWritable(_ writable: Bool, client: LiveGoatCoreClient, environmentID: String) {
+        func setAccessState(_ state: NotesHubAccessState, client: LiveGoatCoreClient, environmentID: String) {
             lock.withLock {
-                let box = writableByClient.object(forKey: client) ?? {
+                let box = stateByClient.object(forKey: client) ?? {
                     let created = EnvMapBox()
-                    writableByClient.setObject(created, forKey: client)
+                    stateByClient.setObject(created, forKey: client)
                     return created
                 }()
-                box.values[environmentID] = writable
+                box.values[environmentID] = state
             }
         }
 
         func anyWritable(client: LiveGoatCoreClient) -> Bool {
             lock.withLock {
-                writableByClient.object(forKey: client)?.values.values.contains(true) == true
+                stateByClient.object(forKey: client)?.values.values.contains(.editable) == true
             }
         }
 
-        func isWritable(client: LiveGoatCoreClient, environmentID: String) -> Bool? {
+        func accessState(client: LiveGoatCoreClient, environmentID: String) -> NotesHubAccessState? {
             lock.withLock {
-                writableByClient.object(forKey: client)?.values[environmentID]
+                stateByClient.object(forKey: client)?.values[environmentID]
             }
         }
     }
 
     private static let store = Store()
 
+    static func setAccessState(_ state: NotesHubAccessState, client: LiveGoatCoreClient, environmentID: String) {
+        store.setAccessState(state, client: client, environmentID: environmentID)
+    }
+
     static func setWritable(_ writable: Bool, client: LiveGoatCoreClient, environmentID: String) {
-        store.setWritable(writable, client: client, environmentID: environmentID)
+        store.setAccessState(writable ? .editable : .hostUnsupported, client: client, environmentID: environmentID)
     }
 
     static func anyWritable(client: LiveGoatCoreClient) -> Bool {
         store.anyWritable(client: client)
     }
 
+    static func accessState(client: LiveGoatCoreClient, environmentID: String) -> NotesHubAccessState? {
+        store.accessState(client: client, environmentID: environmentID)
+    }
+
     static func isWritable(client: LiveGoatCoreClient, environmentID: String) -> Bool? {
-        store.isWritable(client: client, environmentID: environmentID)
+        guard let state = store.accessState(client: client, environmentID: environmentID) else {
+            return nil
+        }
+        return state == .editable
     }
 }
 
 extension LiveGoatCoreClient {
     static func parseNotesHubListResponse(
         rawJSON: String?,
-        canOperate: Bool
+        canOperate: Bool,
+        accessState: NotesHubAccessState? = nil
     ) -> GoatNoteFeedSnapshot? {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
         let container = (root["result"] as? [String: Any])
             ?? (root["value"] as? [String: Any])
             ?? (root["notesList"] as? [String: Any])
             ?? root
-        guard let rawNotes = container["notes"] as? [[String: Any]] else {
+        if parseNotesHubErrorMessage(container, defaultMessage: "") != nil {
+            return nil
+        }
+        let rawNotes: [[String: Any]]
+        if let notesArray = container["notes"] as? [[String: Any]] {
+            rawNotes = notesArray
+        } else if let itemsArray = container["items"] as? [[String: Any]] {
+            rawNotes = itemsArray
+        } else if container["truncated"] is Bool {
+            // Host omitted an empty `notes` array (`skip_serializing_if`) on a valid `notes.list` reply.
+            rawNotes = []
+        } else {
             return nil
         }
         var rows: [NotesListRow] = []
@@ -75,11 +98,13 @@ extension LiveGoatCoreClient {
             }
         }
         let truncated = (container["truncated"] as? Bool) ?? false
+        let resolvedAccess: NotesHubAccessState = accessState ?? (canOperate ? .editable : .connectionReadOnly)
         return GoatNoteFeedSnapshot(
             notes: rows,
             truncated: truncated,
-            canEdit: canOperate,
-            canStartWork: canOperate
+            canEdit: canOperate && resolvedAccess == .editable,
+            canStartWork: canOperate,
+            accessState: resolvedAccess
         )
     }
 

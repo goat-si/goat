@@ -527,7 +527,22 @@ extension LiveGoatCoreClient: PullRequestRoutingVerifying {
     }
 }
 
-extension LiveGoatCoreClient: GoatGitAndWorkspaceOpsClientProtocol {}
+extension LiveGoatCoreClient: GoatGitAndWorkspaceOpsClientProtocol, PullRequestStackMergeCapabilityProviding {
+    public var supportsPullRequestStackMerge: Bool { false }
+}
+
+extension PullRequestRoutingClient: PullRequestStackMergeCapabilityProviding {
+    public var supportsPullRequestStackMerge: Bool {
+        (underlying as? any PullRequestStackMergeCapabilityProviding)?.supportsPullRequestStackMerge ?? true
+    }
+}
+
+extension GoatCoreClientForwarding {
+    public var supportsPullRequestStackMerge: Bool {
+        guard let ready = readyForwardingTarget else { return false }
+        return (ready as? any PullRequestStackMergeCapabilityProviding)?.supportsPullRequestStackMerge ?? true
+    }
+}
 
 // MARK: - Collapsed Forwarding Conformances (shared by CutoverGated & DeferredLive)
 
@@ -603,5 +618,5 @@ extension GoatCoreClientForwarding {
     }
 }
 
-extension CutoverGatedGoatCoreClient: PullRequestCheckLogLoading, GoatGitAndWorkspaceOpsClientProtocol {}
-extension DeferredLiveGoatCoreClient: PullRequestCheckLogLoading, GoatGitAndWorkspaceOpsClientProtocol {}
+extension CutoverGatedGoatCoreClient: PullRequestCheckLogLoading, GoatGitAndWorkspaceOpsClientProtocol, PullRequestStackMergeCapabilityProviding {}
+extension DeferredLiveGoatCoreClient: PullRequestCheckLogLoading, GoatGitAndWorkspaceOpsClientProtocol, PullRequestStackMergeCapabilityProviding {}
