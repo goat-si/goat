@@ -294,8 +294,10 @@ class LiveVoiceV2WireClient(
         val response = runHttp(method, path, contentType, body).getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) return Result.failure(httpError(response))
         val text = boundedBody(response.body, maxBytes) ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, false))
+        val decoded = decode(text)
+        if (decoded.isFailure) return decoded
         validateRustHttpResponse(rustResponseKind, response.status, text)?.let { return Result.failure(it) }
-        return decode(text)
+        return decoded
     }
 
     private fun byokPath(kind: String, provider: LiveVoiceByokProvider? = null, settings: JSONObject? = null): Result<String> = try {
@@ -416,8 +418,10 @@ class LiveVoiceV2WireClient(
             .getOrElse { return Result.failure(it) }
         if (res.status !in 200..299) return Result.failure(httpError(res))
         val text = boundedBody(res.body) ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, false))
+        val decoded = LiveVoiceV2Codec.decodeByokConfigSnapshot(text)
+        if (decoded.isFailure) return decoded
         validateRustHttpResponse("byok_config_snapshot", res.status, text)?.let { return Result.failure(it) }
-        return LiveVoiceV2Codec.decodeByokConfigSnapshot(text)
+        return decoded
     }
 
     suspend fun removeByokProviderKey(provider: LiveVoiceByokProvider): Result<LiveVoiceByokConfigSnapshot> {

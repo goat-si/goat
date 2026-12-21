@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -128,7 +128,7 @@ private fun TurnThreadCardItem(
 ) {
     val badgePalette = resolveThreadChildKindBadgeColors(presentation.childKind, colors)
     val leadingIcon = if (presentation.target.via == TurnThreadCardVia.SEND) {
-        Icons.AutoMirrored.Outlined.Send
+        Icons.AutoMirrored.Rounded.ArrowForward
     } else {
         threadChildKindIcon(presentation.childKind)
     }

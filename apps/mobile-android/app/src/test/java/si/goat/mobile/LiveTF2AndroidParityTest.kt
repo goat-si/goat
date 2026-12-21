@@ -265,14 +265,7 @@ class LiveTF2AndroidParityTest {
         assertEquals(2, live.workspace.value.bots.size)
         assertEquals(BotRosterPhase.READY, live.botRoster.value.phase)
 
-        // Fleet peer machine advertised via fleet frame -> selecting it queries remote Hub list_bots with machine ref!
-        bridge.emitInboundFrame(
-            "env-mbp",
-            sock,
-            """{"type":"fleet","subId":"ws:fleet:env-mbp","snapshot":{"machines":[
-              {"status":{"machine":{"nodeId":"node-hub","name":"mac-studio"},"state":"online","link":{"connected":true}},"penNodeId":"pen-hub-000000000000000001"}
-            ]}}""",
-        )
+        // Fleet peer machine advertised via fleet + Ready Pool Hub host_status -> selecting it queries remote Hub list_bots with machine ref!
         bridge.rpcResponder = { req ->
             if (req.method == "list_bots") {
                 true to """{"bots":[{"botId":"bot-hub-main","role":"main","name":"Hub GOAT Bot","purpose":"Hub orchestrator","sessionThreadId":"thr-hub-bot","face":{"goat":true,"shape":"goat"},"defaultModelSelection":{"instanceId":"inst-h","model":"gemini-4-neon"}}]}"""
@@ -280,6 +273,18 @@ class LiveTF2AndroidParityTest {
                 true to "{}"
             }
         }
+        bridge.emitInboundFrame(
+            "env-mbp",
+            sock,
+            """{"type":"fleet","subId":"ws:fleet:env-mbp","snapshot":{"machines":[
+              {"status":{"machine":{"nodeId":"node-hub","name":"mac-studio"},"state":"online","link":{"connected":true}},"penNodeId":"pen-hub-000000000000000001"}
+            ]}}""",
+        )
+        bridge.emitInboundFrame(
+            "env-mbp",
+            sock,
+            """{"type":"host_status","poolOwner":{"clusterId":"c-hub","generation":"1","rosterRevision":"1","nodeId":"node-hub","phase":"ready","roster":{"bot-hub-main":"node-hub"}}}""",
+        )
         runCurrent()
 
         val selectResult = live.selectBotRosterMachine("node-hub")
@@ -748,9 +753,9 @@ class LiveTF2AndroidParityTest {
         bridge.rpcResponder = { req ->
             when (req.method) {
                 "create_asset_url" ->
-                    true to """{"assetUrl":{"relativeUrl":"/api/assets/att_0?token=tok1","mimeType":"image/png","sizeBytes":0}}"""
+                    true to """{"assetUrl":{"relativeUrl":"/api/assets/tok1/att_0.png","mimeType":"image/png","sizeBytes":0}}"""
                 "workspace_asset_url" ->
-                    true to """{"assetUrl":{"relativeUrl":"/api/assets/ws_img?token=tok2","mimeType":"image/png"}}"""
+                    true to """{"assetUrl":{"relativeUrl":"/api/assets/tok2/ws_img.png","mimeType":"image/png"}}"""
                 else -> true to "{}"
             }
         }

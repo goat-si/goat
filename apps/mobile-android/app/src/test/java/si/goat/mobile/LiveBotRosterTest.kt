@@ -64,7 +64,8 @@ class LiveBotRosterTest {
         emit("b", """{"type":"phone_hello","scopes":["orchestration:read"]}""")
         assertEquals(CoreActionResult.Accepted, client.selectBotRosterMachine("a"))
         emit("a", profile("Alpha"))
-        assertEquals(BotRosterPhase.PENDING, client.botRoster.value.phase)
+        assertEquals(BotRosterPhase.READY, client.botRoster.value.phase)
+        assertTrue(client.botRoster.value.reading)
         assertFalse(client.botCreationAvailability("a").canCreate)
         emit("a", caughtUp)
         emit("b", profile("Beta"))
@@ -95,12 +96,13 @@ class LiveBotRosterTest {
         emit("b", """{"type":"cards_reset","subId":"c"}""")
         assertTrue(client.botRoster.value.entries.isEmpty())
         assertEquals(BotRosterPhase.PENDING, client.botRoster.value.phase)
+        val subsBeforeRetry = bridge.sentSubscriptions.count { it.environmentId == "b" && it.topic == "subscribe_cards" }
         assertEquals(CoreActionResult.Accepted, client.retryBotRoster())
-        val replacement = bridge.openedManagedSockets.last().second.socketId
-        assertNotEquals(sockets.getValue("b"), replacement)
-        bridge.emitInboundFrame("b", replacement, """{"type":"phone_hello","scopes":["orchestration:read"]}""")
-        emit("b", profile("Retired"))
-        bridge.emitInboundFrame("b", replacement, caughtUp)
+        assertTrue(
+            "retryBotRoster on a connected direct socket refreshes subscribe_cards in place",
+            bridge.sentSubscriptions.count { it.environmentId == "b" && it.topic == "subscribe_cards" } > subsBeforeRetry,
+        )
+        emit("b", caughtUp)
         assertTrue(client.botRoster.value.entries.isEmpty())
         client.selectBotRosterMachine("a")
         emit("a", profile("A"))

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.pm.PackageManager
 import android.os.Build
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -334,7 +335,7 @@ private fun LiveSettingsSuiteService.buildDevices(ws: WorkspaceSnapshot): List<S
     return out.values.toList()
 }
 
-internal suspend fun LiveSettingsSuiteService.computeAppCacheBytesImpl(): Long = withContext(ioDispatcher) {
+internal suspend fun LiveSettingsSuiteService.computeAppCacheBytesImpl(): Long = withContext(diskIoDispatcher) {
     runCatching {
         contextProvider()?.cacheDir?.takeIf { it.isDirectory }
             ?.walkTopDown()

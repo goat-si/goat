@@ -498,12 +498,16 @@ class AndroidTF5AWireAndCoreTest {
             .toString()
 
         val parsed = LiveGoatCoreClientFeedParser.parseThreadPage(pageJson)
-        val userBodies = parsed.items.filter { it.kind == ThreadMessageKind.USER }.map { it.body }
+        val userBodies = parsed.items
+            .filter { it.kind == ThreadMessageKind.USER && it.authorLabel == "You" }
+            .map { it.body }
         assertEquals(
             "Web, mobile, and Slack/server human messages must all be preserved (newest-first); system/child/mcp/skill must be dropped",
             listOf("Hey from Slack", "Hello from mobile", "Hello from web"),
             userBodies,
         )
+        val automationItems = parsed.items.filter { it.authorLabel == si.goat.mobile.features.threads.detail.AUTOMATION_AUTHOR_LABEL }
+        assertEquals(listOf("Scheduled routine prompt"), automationItems.map { it.body })
     }
 
     // ---- P0-08: TextAppend gates on assistant stream, respects replace=true, keys by remote machine.nodeId ----
@@ -1237,8 +1241,9 @@ class AndroidTF5AWireAndCoreTest {
 
         val botThreadUri = intents.first { it.data?.getQueryParameter("eventId") == "evt-2" }.data!!
         assertEquals(BuildConfig.APP_SCHEME, botThreadUri.scheme)
-        assertEquals("threads", botThreadUri.host)
-        assertEquals(listOf("env-mac-1", "thr-bot-1"), botThreadUri.pathSegments)
+        assertEquals("bot", botThreadUri.host)
+        assertEquals("goat", botThreadUri.getQueryParameter("botId"))
+        assertEquals("env-mac-1", botThreadUri.getQueryParameter("rosterEnvironmentId"))
 
         val attnBotUri = intents.first { it.data?.getQueryParameter("eventId") == "evt-attn-3" }.data!!
         assertEquals(BuildConfig.APP_SCHEME, attnBotUri.scheme)

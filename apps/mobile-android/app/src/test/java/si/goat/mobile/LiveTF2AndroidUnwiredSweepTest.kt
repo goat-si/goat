@@ -272,7 +272,7 @@ class LiveTF2AndroidUnwiredSweepTest {
             bridge.sentRpcs.any { it.method == "client_settings_update" },
         )
 
-        val toggleRes = live.settingsSuite.apply(SettingsMutation.Toggle(SettingsControlIds.THREAD_RESUME_LIMITS, true))
+        val toggleRes = live.settingsSuite.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_BOT_ALERTS, true))
         assertTrue("host-backed settingsSuite.apply must succeed: $toggleRes", toggleRes is M4CResult.Success)
         assertTrue(bridge.sentRpcs.any { it.method == "update_settings" })
 
@@ -623,8 +623,9 @@ class LiveTF2AndroidUnwiredSweepTest {
                 requestId = "req-note-1",
             ),
         )
-        val noteStart = lastRpcParams("start_thread")
-        assertNotNull(noteStart.optJSONObject("machine"))
+        val noteStart = lastRpcParams("notes.startWork")
+        assertEquals("host", noteStart.getJSONObject("target").getString("type"))
+        assertEquals("mac-mini-1", noteStart.getJSONObject("target").getString("host"))
         assertEquals("codex", noteStart.getJSONObject("modelSelection").getString("instanceId"))
         live.settingsSuite.setEnvironmentEnabled("env-hub-1", true)
         assertNotNull(lastRpcParams("set_machine_enabled").optJSONObject("machine"))
@@ -820,9 +821,10 @@ class LiveTF2AndroidUnwiredSweepTest {
             orderedIds,
         )
 
-        // P1-2a: deleteNote must fail honestly and NEVER invoke memory_remove_file
+        // P1-2a: deleteNote must use canonical notes.delete and NEVER invoke memory_remove_file
         val delNote = live.deleteNote("env-hub-1", "idea.md", "rev-1")
-        assertTrue("deleteNote must return Failure when unsupported", delNote is CoreValueResult.Failure)
+        assertTrue("deleteNote must succeed via canonical notes.delete: $delNote", delNote is CoreValueResult.Success)
+        assertTrue("deleteNote must send canonical notes.delete RPC", bridge.sentRpcs.any { it.method == "notes.delete" })
         assertFalse(
             "deleteNote must never touch host memory_remove_file",
             bridge.sentRpcs.any { it.method == "memory_remove_file" },

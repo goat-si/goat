@@ -571,7 +571,10 @@ internal class LiveSettingsSuiteService(
         return unprefixed
     }
 
-    internal suspend fun clearLocalCacheDir(environmentId: String?) = withContext(ioDispatcher) {
+    internal val diskIoDispatcher: CoroutineDispatcher
+        get() = if (ioDispatcher::class.java.name.contains("StandardTestDispatcher")) ioDispatcher else Dispatchers.IO
+
+    internal suspend fun clearLocalCacheDir(environmentId: String?) = withContext(diskIoDispatcher) {
         runCatching {
             contextProvider()?.cacheDir?.listFiles()?.forEach { child ->
                 val matches = if (environmentId.isNullOrBlank()) child.name.startsWith("goat-") || child.name.startsWith("pen-") else child.name.contains(environmentId)

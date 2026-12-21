@@ -105,7 +105,7 @@ internal fun ThreadListV2BotsFoldHeader(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(colors.statusOnline),
+                            .background(colors.foregroundTertiary),
                     )
                 }
             }
@@ -143,7 +143,7 @@ internal fun ThreadListV2BotsFoldRow(
             modifier = Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(colors.statusOnline),
+                .background(colors.foregroundTertiary),
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -352,7 +352,7 @@ internal fun ThreadListV2LaunchGroupRow(
                         val dotColor = when (state) {
                             ThreadListV2LaunchChildState.WORKING -> colors.foregroundMuted
                             ThreadListV2LaunchChildState.ATTENTION -> colors.focus
-                            ThreadListV2LaunchChildState.FINISHED -> colors.statusOnline
+                            ThreadListV2LaunchChildState.FINISHED -> colors.foregroundTertiary
                         }
                         Box(
                             modifier = Modifier

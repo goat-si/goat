@@ -764,6 +764,12 @@ class LiveTF3AndroidMediaLiveFoldTest {
         val badAtt = live.loadThreadAttachment("env-mac-1", "env-mac-1::thr-1", "att-bad")
         assertTrue("External/untrusted asset URL must be refused", badAtt is HostCallResult.Failure)
 
+        bridge.emitInboundFrame(
+            "env-mac-1",
+            "pen-env-mac-1-1",
+            """{"type":"card_changed","subId":"sc","card":{"id":"thr-1","title":"Local","cwd":"/Users/jun/repo","status":"idle","updatedAt":"2026-12-20T06:00:00Z"}}""",
+        )
+        runCurrent()
         live.loadThreadImage("env-mac-1", "env-mac-1::thr-1", "docs/diagram.png")
         assertTrue(
             "Expected workspace_asset_url RPC to be invoked",

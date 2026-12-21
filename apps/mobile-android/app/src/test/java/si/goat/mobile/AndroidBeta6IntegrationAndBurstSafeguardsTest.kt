@@ -86,7 +86,7 @@ class AndroidBeta6IntegrationAndBurstSafeguardsTest {
             executed,
         )
         assertTrue(UniFFIPenSocketProxy.isBulkInboundFrameType("card_changed"))
-        assertTrue(UniFFIPenSocketProxy.isBulkInboundFrameType("bot_changed"))
+        assertFalse(UniFFIPenSocketProxy.isBulkInboundFrameType("bot_changed"))
         assertFalse(UniFFIPenSocketProxy.isBulkInboundFrameType("rpc_response"))
         assertFalse(UniFFIPenSocketProxy.isBulkInboundFrameType("memory_status"))
         assertFalse(UniFFIPenSocketProxy.isBulkInboundFrameType("text_append"))

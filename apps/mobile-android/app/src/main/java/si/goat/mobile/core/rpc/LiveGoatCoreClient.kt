@@ -352,6 +352,8 @@ class LiveGoatCoreClient private constructor(
         addHostDirectAddress = { envId, addr -> hostConnector.addHostDirectAddress(envId, addr) },
         removeHostDirectAddress = { envId, addr -> hostConnector.removeHostDirectAddress(envId, addr) },
         pairedHostLookup = { envId -> pairingController.getHost(envId) },
+        liveViewHttpProvider = { this },
+        cloudCallsProvider = { this },
     )
     private val botServices = ConcurrentHashMap<Pair<String?, String?>, GoatBotFullService>()
 

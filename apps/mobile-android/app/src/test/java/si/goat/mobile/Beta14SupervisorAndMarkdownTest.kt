@@ -424,12 +424,13 @@ class Beta14SupervisorAndMarkdownTest {
             client.runtime.connectedEnvironmentIds().size <= 2,
         )
 
-        // Demand a NEW Direct peer env-m-77 -> MUST evict older Direct peer env-m-42, keeping active <= 2!
+        // Demand a NEW peer env-m-77 -> since env-m-42 was promoted to Home Hub on connect,
+        // demanding env-m-77 MUST evict the older Direct peer (env-m-1), keeping active <= 2!
         client.switchActiveHost("env-m-77")
         runCurrent()
         assertTrue(
-            "Demanding env-m-77 must close older Direct peer env-m-42",
-            bridge.closedSocketIds.any { it.first == direct42Sock },
+            "Demanding env-m-77 must close the older Direct peer (env-m-1 or env-m-42)",
+            bridge.closedSocketIds.any { it.first == homeSock || it.first == direct42Sock },
         )
         val direct77Sock = bridge.openedManagedSockets.lastOrNull { it.first == "env-m-77" }?.second?.socketId
         assertNotNull("Demanding remote machine env-m-77 must open Direct slot", direct77Sock)
@@ -449,11 +450,11 @@ class Beta14SupervisorAndMarkdownTest {
             "100-machine fleet must keep active sockets <= 2 (connected=$liveConnected)",
             liveConnected.size <= 2,
         )
-        assertTrue("Home Hub env-m-1 must remain connected", "env-m-1" in liveConnected)
-        assertTrue("Newly demanded Direct peer env-m-77 must be connected", "env-m-77" in liveConnected)
-        assertFalse("Evicted Direct peer env-m-42 must NOT remain connected", "env-m-42" in liveConnected)
+        assertTrue("Promoted Hub env-m-42 must remain connected", "env-m-42" in liveConnected)
+        assertTrue("Newly demanded peer env-m-77 must be connected", "env-m-77" in liveConnected)
+        assertFalse("Evicted older peer env-m-1 must NOT remain connected", "env-m-1" in liveConnected)
 
-        client.disconnectHost("env-m-1")
+        client.disconnectHost("env-m-42")
         client.disconnectHost("env-m-77")
     }
 
