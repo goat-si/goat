@@ -73,7 +73,7 @@ internal fun GoatBotEntryBody(
                 )
             }
         }
-        is GoatBotEntry.WorkLog -> GoatBotWorkLogRow(entry = entry)
+        is GoatBotEntry.WorkLog -> if (state.snapshot?.showsTaskSteps == true) GoatBotWorkLogRow(entry = entry)
         is GoatBotEntry.Approval -> GoatBotApprovalCard(
             entry = entry,
             respondingApprovalId = state.respondingApprovalId,

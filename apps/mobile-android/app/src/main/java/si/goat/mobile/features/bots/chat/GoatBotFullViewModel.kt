@@ -40,6 +40,7 @@ class GoatBotFullViewModel(
     private var cachedEntriesRef: List<GoatBotEntry>? = null
     private var cachedDiscardedSize: Int = 0
     private var cachedDayEpoch: Long = Long.MIN_VALUE
+    private var cachedShowsTaskSteps: Boolean = false
     private var cachedRows: List<GoatBotChatRow> = emptyList()
     private val _uiState = MutableStateFlow(GoatBotFullUiState())
     val uiState: StateFlow<GoatBotFullUiState> = _uiState.asStateFlow()
@@ -621,7 +622,7 @@ class GoatBotFullViewModel(
     }
 
     fun updateFindQuery(query: String) = edit { state ->
-        val matches = GoatBotFindMatches.matchingEntryIds(state.snapshot?.entries.orEmpty(), query)
+        val matches = GoatBotFindMatches.matchingEntryIds(GoatBotCleanView.filterEntries(state.snapshot), query)
         state.copy(findQuery = query, findMatchEntryIds = matches, findSelectedIndex = matches.lastIndex)
     }
 
@@ -763,12 +764,14 @@ class GoatBotFullViewModel(
             state
         }
         val entries = filteredState.snapshot?.entries
+        val showsTaskSteps = filteredState.snapshot?.showsTaskSteps == true
         val day = localDayEpoch(now, zone)
         val reuse = if (
             entries != null &&
             rawEntries === cachedEntriesRef &&
             discardedEntryIds.size == cachedDiscardedSize &&
-            day == cachedDayEpoch
+            day == cachedDayEpoch &&
+            showsTaskSteps == cachedShowsTaskSteps
         ) {
             cachedRows
         } else {
@@ -778,6 +781,7 @@ class GoatBotFullViewModel(
         cachedEntriesRef = rawEntries
         cachedDiscardedSize = discardedEntryIds.size
         cachedDayEpoch = day
+        cachedShowsTaskSteps = showsTaskSteps
         cachedRows = rendered.rows
         return rendered
     }

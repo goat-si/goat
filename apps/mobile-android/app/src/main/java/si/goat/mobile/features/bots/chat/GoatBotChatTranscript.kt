@@ -173,7 +173,7 @@ internal fun GoatBotTranscript(
     }
     val reversedSlots = remember(keyedChronological) { keyedChronological.asReversed() }
     val bodyState = remember(transcript, botName) { transcript.toEntryBodyState(botName) }
-    val placement = transcript.activityPlacement
+    val placement = if (transcript.showsTaskSteps) transcript.activityPlacement else GoatBotActivityPlacement.EMPTY
 
     val trailingOffset = (if (placement.trailing != null) 1 else 0) + (if (transcript.hasStreaming) 1 else 0)
     val dividerListIndex = remember(reversedSlots, trailingOffset) {
