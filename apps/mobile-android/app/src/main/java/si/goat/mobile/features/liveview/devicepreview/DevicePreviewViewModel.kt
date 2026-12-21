@@ -326,6 +326,12 @@ class DevicePreviewViewModel(
         _uiState.update { it.copy(errorMessage = Wave11FText.Raw(clean)) }
     }
 
+    fun clearActionNotice() {
+        _uiState.update { state ->
+            if (state.errorMessage == null) state else state.copy(errorMessage = null)
+        }
+    }
+
     fun onOrientation(orientation: DeviceOrientation) {
         _uiState.update { it.copy(orientation = orientation) }
     }
@@ -386,6 +392,53 @@ class DevicePreviewViewModel(
         val input = deviceHardwareInput(selected.kind, button) ?: return null
         dispatch(selected.key, input)
         return input
+    }
+
+    fun pressKey(domKey: String, isDown: Boolean = true): Boolean {
+        val state = _uiState.value
+        val selected = state.selected ?: return false
+        if (!selected.capabilities.usesHubStream || !state.canControl) return false
+        val normalized = DevicePreviewLiveInput.normalizeRelayKey(domKey) ?: return false
+        viewModelScope.launch {
+            try {
+                client.sendKey(selected.key, normalized, isDown)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                reportActionError(error)
+            }
+        }
+        return true
+    }
+
+    fun sendText(text: String): Boolean {
+        val state = _uiState.value
+        val selected = state.selected ?: return false
+        if (!selected.capabilities.usesHubStream || !state.canControl || text.isEmpty()) return false
+        viewModelScope.launch {
+            try {
+                client.sendText(selected.key, text)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                reportActionError(error)
+            }
+        }
+        return true
+    }
+
+    fun cancelTouch() {
+        val selected = _uiState.value.selected ?: return
+        if (!selected.capabilities.usesHubStream) return
+        viewModelScope.launch {
+            try {
+                client.releaseHid(selected.key)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Best-effort HID release on pointer cancel.
+            }
+        }
     }
 
     fun shutdown() {
@@ -487,6 +540,19 @@ class DevicePreviewViewModel(
         _uiState.update { it.copy(showToolVersionsDialog = false) }
     }
 
+    private fun reportActionError(error: Exception) {
+        val detail = error.message?.trim()?.ifEmpty { null }
+        _uiState.update {
+            it.copy(
+                errorMessage = if (detail != null) {
+                    Wave11FText.Raw(detail)
+                } else {
+                    Wave11FText.Res(R.string.w11f_device_could_not_send_action)
+                },
+            )
+        }
+    }
+
     private fun dispatch(key: DevicePreviewKey, input: DeviceInput) {
         viewModelScope.launch {
             try {
@@ -494,16 +560,7 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val detail = error.message?.trim()?.ifEmpty { null }
-                _uiState.update {
-                    it.copy(
-                        errorMessage = if (detail != null) {
-                            Wave11FText.Raw(detail)
-                        } else {
-                            Wave11FText.Res(R.string.w11f_device_could_not_send_action)
-                        },
-                    )
-                }
+                reportActionError(error)
             }
         }
     }

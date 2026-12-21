@@ -22,6 +22,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
@@ -61,7 +64,8 @@ internal fun DeviceFrame(
             modifier = frameModifier
                 .clipToBounds()
                 .then(if (image == null) Modifier.semantics { contentDescription = label } else Modifier)
-                .devicePointerInput(canControl = state.canControl, physical = physical, viewModel = viewModel),
+                .devicePointerInput(canControl = state.canControl, physical = physical, viewModel = viewModel)
+                .deviceKeyboardInput(canControl = state.canControl, physical = physical, viewModel = viewModel),
             contentAlignment = Alignment.Center,
         ) {
             val currentImage = image
@@ -98,21 +102,44 @@ private fun Modifier.devicePointerInput(
             val down = awaitFirstDown()
             val width = size.width.toDouble()
             val height = size.height.toDouble()
+            var ended = false
             fun send(phase: DeviceTouchPhase, x: Float, y: Float) {
                 viewModel.touch(phase, 0.0, 0.0, width, height, x.toDouble(), y.toDouble())
             }
             send(DeviceTouchPhase.BEGIN, down.position.x, down.position.y)
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) {
-                    send(DeviceTouchPhase.END, change.position.x, change.position.y)
-                    break
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        ended = true
+                        send(DeviceTouchPhase.END, change.position.x, change.position.y)
+                        break
+                    }
+                    send(DeviceTouchPhase.MOVE, change.position.x, change.position.y)
                 }
-                send(DeviceTouchPhase.MOVE, change.position.x, change.position.y)
+            } finally {
+                if (!ended) viewModel.cancelTouch()
             }
         }
     }
+}
+
+private fun Modifier.deviceKeyboardInput(
+    canControl: Boolean,
+    physical: Boolean,
+    viewModel: DevicePreviewViewModel,
+): Modifier = onPreviewKeyEvent { keyEvent ->
+    if (!canControl || physical) return@onPreviewKeyEvent false
+    val isDown = when (keyEvent.type) {
+        KeyEventType.KeyDown -> true
+        KeyEventType.KeyUp -> false
+        else -> return@onPreviewKeyEvent false
+    }
+    val native = keyEvent.nativeKeyEvent
+    val domKey = DevicePreviewLiveInput.domKeyFromAndroidKeyEvent(native.keyCode, native.unicodeChar)
+        ?: return@onPreviewKeyEvent false
+    viewModel.pressKey(domKey, isDown = isDown)
 }
 
 private fun hubFrameAspect(state: DevicePreviewUiState): Float {

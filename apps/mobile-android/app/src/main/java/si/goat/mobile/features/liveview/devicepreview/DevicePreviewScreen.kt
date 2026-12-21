@@ -13,17 +13,20 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -39,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -70,6 +74,23 @@ private val FloatingBarElevation: Dp = 8.dp
 private val BarIconSize: Dp = 18.dp
 private val BannerCornerRadius: Dp = 10.dp
 private const val ControlsScrimAlpha: Float = 0.30f
+
+internal const val DEVICE_PREVIEW_EXPANDED_BAR_TAG: String = "device_preview_floating_bar_expanded"
+internal const val DEVICE_PREVIEW_COLLAPSED_BAR_TAG: String = "device_preview_floating_bar_collapsed"
+
+/**
+ * Full-screen floating control bar safe-area insets: applies BOTH [statusBarsPadding] AND
+ * [displayCutoutPadding] before edge margins so punch-hole cameras and notches never overlap
+ * Close/Back/Home/Options controls in portrait or landscape, in both expanded and collapsed states.
+ */
+internal fun Modifier.devicePreviewFloatingBarInsets(): Modifier = this
+    .statusBarsPadding()
+    .displayCutoutPadding()
+    .padding(
+        start = FloatingBarEdgePadding,
+        top = FloatingBarEdgePadding,
+        end = FloatingBarEdgePadding,
+    )
 
 @Composable
 fun DevicePreviewScreen(
@@ -141,73 +162,89 @@ private fun DevicePreviewControlsLayer(
     onClose: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
-    val topBarInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    val canBack = state.selected?.capabilities?.canBack == true
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        if (state.controlsVisible) {
-            if (state.inputConnected) {
-                val hideControlsLabel = stringResource(R.string.w11f_device_hide_controls)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(colors.terminalCanvas.copy(alpha = ControlsScrimAlpha))
-                        .semantics {
-                            contentDescription = hideControlsLabel
-                            role = Role.Button
-                        }
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = viewModel::toggleControls,
-                        ),
-                )
-            }
-            DevicePreviewFloatingBar(
+        if (state.controlsVisible && state.inputConnected) {
+            val hideControlsLabel = stringResource(R.string.w11f_device_hide_controls)
+            Box(
                 modifier = Modifier
-                    .windowInsetsPadding(topBarInsets)
-                    .padding(start = FloatingBarEdgePadding, top = FloatingBarEdgePadding, end = FloatingBarEdgePadding)
-                    .fillMaxWidth(),
-                fillWidth = true,
-            ) {
-                if (onClose != null) {
-                    DevicePreviewBarButton(Icons.Rounded.Close, stringResource(R.string.w11f_device_close_preview), enabled = true, onClick = onClose)
-                }
-                Text(
-                    text = state.selected?.displayName?.resolve() ?: stringResource(R.string.w11f_device_devices),
+                    .fillMaxSize()
+                    .background(colors.terminalCanvas.copy(alpha = ControlsScrimAlpha))
+                    .semantics {
+                        contentDescription = hideControlsLabel
+                        role = Role.Button
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = viewModel::toggleControls,
+                    ),
+            )
+        }
+        // Keep the safe-area container mounted across expanded <-> collapsed transitions so
+        // WindowInsetsHolder stays subscribed to BOTH statusBars and displayCutout without resetting.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .devicePreviewFloatingBarInsets(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            if (state.controlsVisible) {
+                DevicePreviewFloatingBar(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(start = if (onClose == null) 12.dp else 4.dp, end = 4.dp)
-                        .semantics { heading() },
-                    textAlign = TextAlign.Center,
-                    fontSize = 17.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                DevicePreviewBarButton(
-                    icon = Icons.Rounded.Home,
-                    contentDescription = stringResource(R.string.w11f_device_home),
-                    enabled = state.canControl,
-                    onClick = { viewModel.pressButton(DeviceHardwareButton.HOME) },
-                )
-                DeviceOptions(state = state, viewModel = viewModel)
-            }
-        } else {
-            DevicePreviewFloatingBar(
-                modifier = Modifier.windowInsetsPadding(topBarInsets).padding(top = FloatingBarEdgePadding),
-                fillWidth = false,
-            ) {
-                if (onClose != null) {
-                    DevicePreviewBarButton(Icons.Rounded.Close, stringResource(R.string.w11f_device_close_preview), enabled = true, onClick = onClose)
+                        .fillMaxWidth()
+                        .testTag(DEVICE_PREVIEW_EXPANDED_BAR_TAG),
+                    fillWidth = true,
+                ) {
+                    if (onClose != null) {
+                        DevicePreviewBarButton(Icons.Rounded.Close, stringResource(R.string.w11f_device_close_preview), enabled = true, onClick = onClose)
+                    }
+                    Text(
+                        text = state.selected?.displayName?.resolve() ?: stringResource(R.string.w11f_device_devices),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = if (onClose == null) 12.dp else 4.dp, end = 4.dp)
+                            .semantics { heading() },
+                        textAlign = TextAlign.Center,
+                        fontSize = 17.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (canBack) {
+                        DevicePreviewBarButton(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.w11f_device_back),
+                            enabled = state.canControl,
+                            onClick = { viewModel.pressButton(DeviceHardwareButton.BACK) },
+                        )
+                    }
+                    DevicePreviewBarButton(
+                        icon = Icons.Rounded.Home,
+                        contentDescription = stringResource(R.string.w11f_device_home),
+                        enabled = state.canControl,
+                        onClick = { viewModel.pressButton(DeviceHardwareButton.HOME) },
+                    )
+                    DeviceOptions(state = state, viewModel = viewModel)
                 }
-                DevicePreviewBarButton(
-                    icon = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = stringResource(R.string.w11f_device_show_controls),
-                    enabled = true,
-                    onClick = viewModel::toggleControls,
-                )
+            } else {
+                DevicePreviewFloatingBar(
+                    modifier = Modifier.testTag(DEVICE_PREVIEW_COLLAPSED_BAR_TAG),
+                    fillWidth = false,
+                ) {
+                    if (onClose != null) {
+                        DevicePreviewBarButton(Icons.Rounded.Close, stringResource(R.string.w11f_device_close_preview), enabled = true, onClick = onClose)
+                    }
+                    DevicePreviewBarButton(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.w11f_device_show_controls),
+                        enabled = true,
+                        onClick = viewModel::toggleControls,
+                    )
+                }
             }
         }
     }
@@ -249,6 +286,7 @@ internal fun DevicePreviewBarButton(
         enabled = enabled,
         shape = CircleShape,
         color = colors.groupedCard,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = Modifier.size(GoatTokens.MinTouchTarget).semantics { role = Role.Button },
     ) {
         Box(contentAlignment = Alignment.Center) {
