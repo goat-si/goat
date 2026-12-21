@@ -96,7 +96,12 @@ data class InboxQueueItem(
     val secretPlaceholder: String? = null,
     val secretCanAnswer: Boolean = false,
     val secretPrivacyNote: String? = null,
+    /** Explicit sensitive/secret policy gate; routine approvals never force BiometricPrompt (RN InboxTabScreen.tsx:530). */
+    val requiresBiometricApproval: Boolean = false,
 ) {
+    /** True only when an explicit sensitive/secret policy requires biometric verification before approval. */
+    fun requiresBiometricPolicy(): Boolean = requiresBiometricApproval || kind == InboxQueueKind.SECRET
+
     /** RN useDecisionInbox.ts:340-351 sends the environment, thread and request together. */
     fun requestRef(): InboxRequestRef? {
         val environment = environmentId?.takeIf { it.isNotBlank() } ?: return null

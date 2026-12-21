@@ -3,6 +3,11 @@ package si.goat.mobile.features.settings
 import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2FileDraft
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryRun
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2SearchHit
 import si.goat.mobile.preview.PREVIEW_AREA_MUTATIONS
 import si.goat.mobile.features.settings.memory.PreviewMemoryUndoHelpers
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskBranchOption
@@ -108,6 +113,16 @@ interface SettingsSuiteService {
     /** Restore a removed memory file unless a conflicting file now exists (RN Goat2Memory.ts:26-33, writeFile). */
     suspend fun undoRemoveMemory(environmentId: String, path: String, content: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryUndoResult>> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("undoRemoveMemory"))
+    suspend fun readMemoryFile(environmentId: String, path: String): M4CResult<SettingsMemoryV2FileDraft> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("readMemoryFile"))
+    suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?): M4CResult<Pair<SettingsSuiteSnapshot, SettingsMemoryV2FileDraft>> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("writeMemoryFile"))
+    suspend fun searchMemory(environmentId: String, query: String): M4CResult<List<SettingsMemoryV2SearchHit>> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("searchMemory"))
+    suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter): M4CResult<List<SettingsMemoryV2HistoryRun>> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadMemoryHistoryRuns"))
+    suspend fun updateMemoryConfig(environmentId: String, config: SettingsMemoryV2Config): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("updateMemoryConfig"))
 
     suspend fun loadEnvironmentDetail(environmentId: String): M4CResult<EnvironmentDetailData?> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadEnvironmentDetail"))
@@ -513,6 +528,21 @@ class PreviewSettingsSuiteService(
         PreviewMemoryUndoHelpers.undoRemove(current, environmentId, path, content).also {
             if (it is M4CResult.Success) current = it.value.first
         }
+    override suspend fun readMemoryFile(environmentId: String, path: String): M4CResult<SettingsMemoryV2FileDraft> {
+        val text = current.memory.firstOrNull { it.path == path || it.id == path }?.text.orEmpty()
+        return M4CResult.Success(SettingsMemoryV2FileDraft(environmentId, path, text, text, "preview-rev-1"))
+    }
+    override suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?): M4CResult<Pair<SettingsSuiteSnapshot, SettingsMemoryV2FileDraft>> {
+        val updated = current.memory.map { if (it.path == path || it.id == path) it.copy(text = content) else it }
+        current = current.copy(memory = updated)
+        return M4CResult.Success(current to SettingsMemoryV2FileDraft(environmentId, path, content, content, "preview-rev-2"))
+    }
+    override suspend fun searchMemory(environmentId: String, query: String): M4CResult<List<SettingsMemoryV2SearchHit>> =
+        M4CResult.Success(current.memory.filter { it.text.contains(query, true) || it.path.contains(query, true) }.map { SettingsMemoryV2SearchHit(it.path.ifBlank { it.id }, 1, it.text) })
+    override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter): M4CResult<List<SettingsMemoryV2HistoryRun>> =
+        M4CResult.Success(emptyList())
+    override suspend fun updateMemoryConfig(environmentId: String, config: SettingsMemoryV2Config): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Success(current)
     override suspend fun loadEnvironmentDetail(environmentId: String): M4CResult<EnvironmentDetailData?> =
         envDetailPreview.load(environmentId)
 

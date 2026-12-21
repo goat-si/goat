@@ -4,7 +4,6 @@ import si.goat.mobile.features.settings.formatBytes
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsDefaultPermissions
 import si.goat.mobile.features.settings.SettingsDefaultWorkspace
-import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.about.SettingsLicenseCopy
 import si.goat.mobile.features.settings.SettingsResponseStreaming
 import si.goat.mobile.features.settings.SettingsRoute
@@ -13,10 +12,13 @@ import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 
 // Provider, server, about, storage, licenses and legal pages.
 
-// RN SettingsProviderAccountsRouteScreen.tsx:84-198.
-internal fun providers(snapshot: SettingsSuiteSnapshot): SettingsPage {
-    val connectedV1 = snapshot.environments.firstOrNull { it.kind == SettingsEnvironmentKind.V1 && it.connected }
-    if (connectedV1 == null) {
+// RN SettingsProviderAccountsRouteScreen.tsx:84-198 (V2: supports both GOAT 2 and V1 connected hosts).
+internal fun providers(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = SettingsPageUi()): SettingsPage {
+    val selectedIds = ui.scope.selectedEnvironmentIds
+    val connectedEnvs = snapshot.environments.filter { env ->
+        env.connected && (selectedIds == null || env.id in selectedIds)
+    }
+    if (connectedEnvs.isEmpty()) {
         return page(
             SettingsRoute.PROVIDER_ACCOUNTS,
             emptyList(),
@@ -24,20 +26,36 @@ internal fun providers(snapshot: SettingsSuiteSnapshot): SettingsPage {
             emptyDetail = "Select a connected environment.",
         )
     }
-    val rows = snapshot.providers.map { provider ->
-        info("provider." + provider.id, provider.providerName, if (provider.signedIn) provider.accountLabel else "Not signed in")
+    val firstEnvId = connectedEnvs.first().id
+    val connectedIds = connectedEnvs.map { it.id }.toSet()
+    val scopedProviders = snapshot.providers.filter { p ->
+        p.environmentId == null || p.environmentId in connectedIds
     }
-    if (rows.isEmpty()) {
+    if (scopedProviders.isEmpty()) {
         return page(
             SettingsRoute.PROVIDER_ACCOUNTS,
             emptyList(),
             emptyTitle = "Other providers can be configured in web or desktop Settings.",
         )
     }
-    return page(
-        SettingsRoute.PROVIDER_ACCOUNTS,
-        listOf(section(*rows.toTypedArray(), title = connectedV1.label)),
-    )
+    val sections = connectedEnvs.mapNotNull { env ->
+        val envProviders = scopedProviders.filter { (it.environmentId ?: firstEnvId) == env.id }
+        if (envProviders.isEmpty()) return@mapNotNull null
+        val rows = envProviders.map { provider ->
+            info(
+                id = "provider.${env.id}.${provider.id}",
+                label = provider.providerName,
+                value = if (provider.signedIn) provider.accountLabel else "Not signed in",
+            )
+        } + SettingsControl.Action(
+            id = SettingsControlIds.PROVIDERS_REFRESH_PREFIX + env.id,
+            label = "Refresh providers",
+            subtitle = "Re-check signed-in provider accounts and available models",
+            effect = SettingsActionEffect.Mutate,
+        )
+        section(*rows.toTypedArray(), title = env.label)
+    }
+    return page(SettingsRoute.PROVIDER_ACCOUNTS, sections)
 }
 
 internal fun newThreads(snapshot: SettingsSuiteSnapshot) = page(

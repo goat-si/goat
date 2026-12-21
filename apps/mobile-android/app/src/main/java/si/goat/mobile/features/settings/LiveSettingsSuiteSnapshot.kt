@@ -11,6 +11,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.PhoneAlertPreferences
 import si.goat.mobile.core.rpc.LiveProjectRecord
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
+import si.goat.mobile.features.inbox.DecisionHistoryParser
 import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.bot.SettingsModelChoice
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
@@ -188,25 +189,72 @@ private fun LiveSettingsSuiteService.buildNotificationsPrefs(targetEnvId: String
     )
 }
 
+internal suspend fun LiveSettingsSuiteService.refreshDecisionHistoryFromHosts(includeClosed: Boolean) {
+    val ws = runtime.workspaceFlow.value
+    val hostLabels = ws.hosts.associate { it.id to it.name }
+    val scopedIds = targetDecisionEnvironmentIds()
+    val params = DecisionHistoryParser.buildListParams(
+        status = if (includeClosed) null else "open",
+        limit = 100,
+    )
+    for (envId in scopedIds) {
+        val res = performScopedRpc(envId, DecisionHistoryParser.METHOD_DECISION_LIST, params)
+        if (res is si.goat.mobile.features.devtools.CoreValueResult.Success) {
+            val root = runCatching { JSONObject(res.value) }.getOrNull()
+            val payload = root?.optJSONObject("decisionList")
+                ?: root?.optJSONObject("decisions")
+                ?: root?.optJSONObject("value")
+                ?: root
+            val hasCanonicalItems = payload?.optJSONArray("items") != null || root?.optJSONArray("items") != null
+            if (hasCanonicalItems) {
+                cachedDecisionHistoryByEnv[envId] = DecisionHistoryParser.parseSettingsItems(
+                    rawJson = res.value,
+                    fallbackEnvironmentId = envId,
+                    hostLabelFallback = hostLabels[envId],
+                )
+                hydratedDecisionHistoryEnvs.add(envId)
+            }
+        }
+    }
+}
+
 private fun LiveSettingsSuiteService.syncDecisionsFromWorkspace(ws: WorkspaceSnapshot): List<SettingsDecisionItem> {
     val hostLabels = ws.hosts.associate { it.id to it.name }
+    val merged = LinkedHashMap<String, SettingsDecisionItem>()
+    for ((envId, items) in cachedDecisionHistoryByEnv) {
+        for (item in items) {
+            val resolvedEnv = item.environmentId ?: envId
+            merged["$resolvedEnv::${item.id}"] = item
+        }
+    }
     val activeIds = HashSet<String>(ws.inboxItems.size)
     for (item in ws.inboxItems) {
         activeIds.add(item.id)
         val meta = runtime.frames.inboxResolutionMeta(item.id)
         val envId = meta?.environmentId?.takeIf { it.isNotBlank() } ?: HostScopedThreadId.parse(item.threadId).environmentId.takeIf { it.isNotBlank() }
-        knownDecisionsById[item.id] = SettingsDecisionItem(
+        val liveOpen = SettingsDecisionItem(
             id = item.id, title = item.title, state = SettingsDecisionState.OPEN,
             roleLabel = meta?.source?.ifBlank { "decision" } ?: "decision",
             context = item.summary.takeIf { it.isNotBlank() }, environmentId = envId,
             hostLabel = envId?.let { hostLabels[it] } ?: item.environmentName.takeIf { it.isNotBlank() },
             humanRequired = item.requiresAction,
         )
+        knownDecisionsById[item.id] = liveOpen
+        merged["${envId.orEmpty()}::${item.id}"] = liveOpen
     }
-    for ((id, existing) in knownDecisionsById.entries.toList()) {
-        if (existing.state == SettingsDecisionState.OPEN && id !in activeIds) knownDecisionsById[id] = existing.copy(state = SettingsDecisionState.ANSWERED)
+    if (hydratedDecisionHistoryEnvs.isEmpty()) {
+        for ((id, existing) in knownDecisionsById.entries.toList()) {
+            val resolved = if (existing.state == SettingsDecisionState.OPEN && id !in activeIds) {
+                existing.copy(state = SettingsDecisionState.ANSWERED).also { knownDecisionsById[id] = it }
+            } else {
+                existing
+            }
+            merged.putIfAbsent("${resolved.environmentId.orEmpty()}::$id", resolved)
+        }
     }
-    return knownDecisionsById.values.let { all -> if (lastIncludeClosedDecisions) all.toList() else all.filter { it.state == SettingsDecisionState.OPEN } }
+    return merged.values.let { all ->
+        if (lastIncludeClosedDecisions) all.toList() else all.filter { it.state == SettingsDecisionState.OPEN }
+    }
 }
 
 private fun LiveSettingsSuiteService.buildProjectGroups(ws: WorkspaceSnapshot): List<SettingsProjectGroup> {
@@ -241,7 +289,10 @@ private fun LiveSettingsSuiteService.buildProviders(ws: WorkspaceSnapshot, targe
     val out = LinkedHashMap<String, SettingsProviderAccount>()
     for (envId in envIds) {
         for ((inst, list) in runtime.frames.usageAndCatalog.availableModels(envId).groupBy { it.providerInstanceId ?: it.provider.lowercase(Locale.US) }) {
-            out.putIfAbsent(inst, SettingsProviderAccount(inst, list.first().provider, "${list.size} model(s) ready", true))
+            out.putIfAbsent(
+                "$envId:$inst",
+                SettingsProviderAccount(inst, list.first().provider, "${list.size} model(s) ready", true, environmentId = envId),
+            )
         }
     }
     return out.values.toList()

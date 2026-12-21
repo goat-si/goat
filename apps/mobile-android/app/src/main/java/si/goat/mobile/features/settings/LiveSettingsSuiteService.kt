@@ -20,6 +20,13 @@ import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.loadMemoryHistoryRunsV2Impl
+import si.goat.mobile.features.settings.memory.readMemoryFileV2Impl
+import si.goat.mobile.features.settings.memory.searchMemoryV2Impl
+import si.goat.mobile.features.settings.memory.updateMemoryConfigV2Impl
+import si.goat.mobile.features.settings.memory.writeMemoryFileV2Impl
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
 import si.goat.mobile.features.settings.notifications.SettingsNotificationsModel
 import si.goat.mobile.features.settings.pages.SettingsControlIds
@@ -104,6 +111,8 @@ internal class LiveSettingsSuiteService(
     internal val cachedServerMetaByEnv = ConcurrentHashMap<String, CachedServerMeta>()
     internal val cachedVoiceByEnv = ConcurrentHashMap<String, SettingsVoiceEnvironmentState>()
     internal val knownDecisionsById = ConcurrentHashMap<String, SettingsDecisionItem>()
+    internal val cachedDecisionHistoryByEnv = ConcurrentHashMap<String, List<SettingsDecisionItem>>()
+    internal val hydratedDecisionHistoryEnvs = ConcurrentHashMap.newKeySet<String>()
     internal val cachedConnectorsByEnv = ConcurrentHashMap<String, List<SettingsConnector>>()
     internal val cachedConnectorSurfaceHashByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     internal val cachedBotConnectorAccessByEnv = ConcurrentHashMap<String, Map<String, Map<String, SettingsConnectorAccess>>>()
@@ -156,6 +165,16 @@ internal class LiveSettingsSuiteService(
         return runtime.activeEnvironmentId
             ?: runtime.workspaceFlow.value.hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id
             ?: runtime.workspaceFlow.value.hosts.firstOrNull()?.id
+    }
+
+    internal fun targetDecisionEnvironmentIds(): List<String> {
+        val scopeIds = scopeProvider().selectedEnvironmentIds
+        val wsHosts = runtime.workspaceFlow.value.hosts
+        val connected = wsHosts
+            .filter { (it.isOnline || runtime.isConnected(it.id)) && (scopeIds == null || it.id in scopeIds) }
+            .map { it.id }
+        if (connected.isNotEmpty()) return connected
+        return listOfNotNull(targetEnvironmentId()?.takeIf { runtime.isConnected(it) })
     }
 
     internal suspend fun performScopedRpc(targetEnvId: String?, method: String, params: JSONObject): CoreValueResult<String> {
@@ -264,6 +283,7 @@ internal class LiveSettingsSuiteService(
             refreshAccountAndWebSessions(envId)
             refreshConnectorsImpl(envId)
         }
+        refreshDecisionHistoryFromHosts(lastIncludeClosedDecisions)
         return M4CResult.Success(buildSnapshotImpl(tasks))
     }
 
@@ -440,6 +460,11 @@ internal class LiveSettingsSuiteService(
             val rawTid = HostScopedThreadId.parse(id.removePrefix(SettingsControlIds.ARCHIVED_UNARCHIVE_PREFIX), envId ?: "").threadId
             PlannedHostRpc("archive_thread", JSONObject().put("threadId", rawTid).put("archived", false))
         }
+        id.startsWith(SettingsControlIds.PROVIDERS_REFRESH_PREFIX) -> {
+            val targetId = id.removePrefix(SettingsControlIds.PROVIDERS_REFRESH_PREFIX).ifBlank { envId }
+            performScopedRpc(targetId, "refresh_providers", JSONObject().put("refreshModels", true))
+            null
+        }
         else -> null
     }
 
@@ -571,7 +596,11 @@ internal class LiveSettingsSuiteService(
     override suspend fun setChecklistDismissed(dismissed: Boolean): M4CResult<SettingsSuiteSnapshot> { synchronized(localPreferencesLock) { localToggles["onboarding.checklistDismissed"] = dismissed }; return loadSnapshot() }
     override suspend fun resetChecklistProgress(): M4CResult<SettingsSuiteSnapshot> { synchronized(localPreferencesLock) { localToggles["onboarding.checklistDismissed"] = false }; return loadSnapshot() }
     override suspend fun reconnectMachine(machineId: String) = reconnectHost(machineId).toM4cFailureOrNull() ?: loadSnapshot()
-    override suspend fun refreshDecisions(includeClosed: Boolean): M4CResult<SettingsSuiteSnapshot> { lastIncludeClosedDecisions = includeClosed; return loadSnapshot() }
+    override suspend fun refreshDecisions(includeClosed: Boolean): M4CResult<SettingsSuiteSnapshot> {
+        lastIncludeClosedDecisions = includeClosed
+        refreshDecisionHistoryFromHosts(includeClosed)
+        return M4CResult.Success(buildSnapshotImpl())
+    }
     override suspend fun resetHostAppearance() = rpcOrFail(null, "update_appearance", JSONObject().put("themeAction", JSONObject().put("kind", "resetToDefault"))) { loadSnapshot() }
     override suspend fun requestNotificationPermission(): M4CResult<SettingsSuiteSnapshot> { contextProvider()?.let { runCatching { prepareAlertPermission(it, automatic = false) } }; return loadSnapshot() }
 
@@ -638,6 +667,11 @@ internal class LiveSettingsSuiteService(
 
     override suspend fun undoRemoveMemory(environmentId: String, path: String, content: String) =
         rpcOrFail(environmentId, "memory_write_file", JSONObject().put("path", path).put("content", content)) { M4CResult.Success(buildSnapshotImpl() to MemoryUndoResult.RESTORED) }
+    override suspend fun readMemoryFile(environmentId: String, path: String) = readMemoryFileV2Impl(environmentId, path)
+    override suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?) = writeMemoryFileV2Impl(environmentId, path, content, baseRevision)
+    override suspend fun searchMemory(environmentId: String, query: String) = searchMemoryV2Impl(environmentId, query)
+    override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter) = loadMemoryHistoryRunsV2Impl(environmentId, filter)
+    override suspend fun updateMemoryConfig(environmentId: String, config: SettingsMemoryV2Config) = updateMemoryConfigV2Impl(environmentId, config)
 
     internal fun encodeWorktreeCleanupSettingsPayload(patch: WorktreeCleanupPatch): JSONObject = JSONObject().put(
         "worktreeCleanup",

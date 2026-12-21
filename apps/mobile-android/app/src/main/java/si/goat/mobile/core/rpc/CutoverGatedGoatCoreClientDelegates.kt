@@ -275,6 +275,11 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun deleteArchivedThread(environmentId: String, threadId: String) = gatedM4c { it.settingsSuite.deleteArchivedThread(environmentId, threadId) }
         override suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String) = gatedM4c { it.settingsSuite.removeMemoryWithUndo(environmentId, memoryId) }
         override suspend fun undoRemoveMemory(environmentId: String, path: String, content: String) = gatedM4c { it.settingsSuite.undoRemoveMemory(environmentId, path, content) }
+        override suspend fun readMemoryFile(environmentId: String, path: String) = gatedM4c { it.settingsSuite.readMemoryFile(environmentId, path) }
+        override suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?) = gatedM4c { it.settingsSuite.writeMemoryFile(environmentId, path, content, baseRevision) }
+        override suspend fun searchMemory(environmentId: String, query: String) = gatedM4c { it.settingsSuite.searchMemory(environmentId, query) }
+        override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter) = gatedM4c { it.settingsSuite.loadMemoryHistoryRuns(environmentId, filter) }
+        override suspend fun updateMemoryConfig(environmentId: String, config: si.goat.mobile.features.settings.memory.SettingsMemoryV2Config) = gatedM4c { it.settingsSuite.updateMemoryConfig(environmentId, config) }
         override suspend fun loadEnvironmentDetail(environmentId: String) = gatedM4c { it.settingsSuite.loadEnvironmentDetail(environmentId) }
         override suspend fun setEnvironmentAsHub(environmentId: String) = gatedM4c { it.settingsSuite.setEnvironmentAsHub(environmentId) }
         override suspend fun reconnectEnvironment(environmentId: String) = gatedM4c { it.settingsSuite.reconnectEnvironment(environmentId) }

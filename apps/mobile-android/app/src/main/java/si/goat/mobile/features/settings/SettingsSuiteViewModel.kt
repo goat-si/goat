@@ -24,6 +24,10 @@ import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsDecisionsModel
 import si.goat.mobile.features.settings.notifications.SettingsLockScreenPreviewStore
 import si.goat.mobile.features.settings.memory.SettingsMemoryPresentation
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2ControlIds
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2Tab
 import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.notifications.SettingsNotificationPrivacyController
@@ -297,10 +301,12 @@ class SettingsSuiteViewModel(
         }
         if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.DECISIONS_SHOW_ANSWERED) {
             setShowAnsweredDecisions(mutation.value)
+            if (service is LiveSettingsSuiteService) refreshDecisions()
             return
         }
         if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.DECISIONS_SHOW_ANSWERED) {
             setShowAnsweredDecisions(!state.value.showAnsweredDecisions)
+            if (service is LiveSettingsSuiteService) refreshDecisions()
             return
         }
         if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.DECISIONS_REFRESH) {
@@ -344,6 +350,18 @@ class SettingsSuiteViewModel(
         }
         if (mutation is SettingsMutation.SubmitText && mutation.id.startsWith(SettingsMicrophoneModel.LINK_PREFIX)) {
             linkVoiceModels(mutation.id.removePrefix(SettingsMicrophoneModel.LINK_PREFIX), mutation.text)
+            return
+        }
+        if (mutation is SettingsMutation.Choose && mutation.id == SettingsMemoryV2ControlIds.TAB_CHOICE) {
+            SettingsMemoryV2Tab.entries.getOrNull(mutation.index)?.let(::selectMemoryV2Tab)
+            return
+        }
+        if (mutation is SettingsMutation.Choose && mutation.id == SettingsMemoryV2ControlIds.HISTORY_FILTER) {
+            SettingsMemoryV2HistoryFilter.entries.getOrNull(mutation.index)?.let(::selectMemoryV2HistoryFilter)
+            return
+        }
+        if (mutation is SettingsMutation.Act && mutation.id.startsWith(SettingsMemoryV2ControlIds.SELECT_ENV_PREFIX)) {
+            selectMemoryV2Environment(mutation.id.removePrefix(SettingsMemoryV2ControlIds.SELECT_ENV_PREFIX))
             return
         }
         if (mutation is SettingsMutation.Act) {
@@ -551,6 +569,88 @@ class SettingsSuiteViewModel(
         onFailure: (SettingsSuiteUiState, String) -> SettingsSuiteUiState =
             { current, message -> current.copy(actionErrorMessage = message) },
     ) = launchSettingsSnapshotOp(viewModelScope, writeMutex, state, { ++loadGeneration }, { it.withReconciledScope() }, before, after, call, onSuccess, onFailure)
+
+    fun selectMemoryV2Environment(environmentId: String?) {
+        state.update { it.copy(memoryV2EnvironmentId = environmentId, memoryV2Editor = null, memoryV2SearchHits = emptyList(), memoryV2HistoryRuns = emptyList()) }
+    }
+
+    fun selectMemoryV2Tab(tab: SettingsMemoryV2Tab) {
+        state.update { it.copy(memoryV2Tab = tab) }
+    }
+
+    fun selectMemoryV2HistoryFilter(filter: SettingsMemoryV2HistoryFilter) {
+        state.update { it.copy(memoryV2HistoryFilter = filter) }
+    }
+
+    fun openMemoryV2Editor(environmentId: String, path: String) {
+        viewModelScope.launch {
+            when (val res = service.readMemoryFile(environmentId, path)) {
+                is M4CResult.Success -> state.update { it.copy(memoryV2Editor = res.value, actionErrorMessage = null) }
+                is M4CResult.Failure -> state.update { it.copy(actionErrorMessage = res.error.message) }
+            }
+        }
+    }
+
+    fun updateMemoryV2DraftContent(content: String) {
+        state.update { current -> current.copy(memoryV2Editor = current.memoryV2Editor?.copy(content = content, error = null)) }
+    }
+
+    fun closeMemoryV2Editor() {
+        state.update { it.copy(memoryV2Editor = null) }
+    }
+
+    fun saveMemoryV2Draft() {
+        val draft = state.value.memoryV2Editor ?: return
+        if (draft.saving) return
+        state.update { it.copy(memoryV2Editor = draft.copy(saving = true, error = null)) }
+        viewModelScope.launch {
+            writeMutex.withLock {
+                when (val res = service.writeMemoryFile(draft.environmentId, draft.path, draft.content, draft.baseRevision)) {
+                    is M4CResult.Success -> state.update {
+                        it.copy(
+                            loadState = SettingsSuiteLoadState.Loaded(res.value.first),
+                            memoryV2Editor = res.value.second,
+                            statusBannerMessage = "Saved ${draft.path.substringAfterLast('/')}",
+                            actionErrorMessage = null,
+                        )
+                    }
+                    is M4CResult.Failure -> state.update {
+                        it.copy(memoryV2Editor = draft.copy(saving = false, error = res.error.message))
+                    }
+                }
+            }
+        }
+    }
+
+    fun searchMemoryV2(environmentId: String, query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) {
+            state.update { it.copy(memoryV2SearchHits = emptyList(), memoryV2Searching = false) }
+            return
+        }
+        state.update { it.copy(memoryV2Searching = true) }
+        viewModelScope.launch {
+            when (val res = service.searchMemory(environmentId, clean)) {
+                is M4CResult.Success -> state.update { it.copy(memoryV2SearchHits = res.value, memoryV2Searching = false) }
+                is M4CResult.Failure -> state.update { it.copy(memoryV2Searching = false, actionErrorMessage = res.error.message) }
+            }
+        }
+    }
+
+    fun loadMemoryHistory(environmentId: String, filter: SettingsMemoryV2HistoryFilter) {
+        state.update { it.copy(memoryV2HistoryLoading = true) }
+        viewModelScope.launch {
+            when (val res = service.loadMemoryHistoryRuns(environmentId, filter)) {
+                is M4CResult.Success -> state.update { it.copy(memoryV2HistoryRuns = res.value, memoryV2HistoryLoading = false) }
+                is M4CResult.Failure -> state.update { it.copy(memoryV2HistoryLoading = false, actionErrorMessage = res.error.message) }
+            }
+        }
+    }
+
+    fun updateMemoryV2Config(environmentId: String, config: SettingsMemoryV2Config) {
+        state.update { it.copy(memoryV2Config = config) }
+        runSnapshotOp(call = { service.updateMemoryConfig(environmentId, config) })
+    }
 
     fun undoMemoryRemove() = runMemoryUndoOp { current -> MemoryUndoRunner.runUndoOrQueue(service, memoryUndoStore, current) }
     fun cancelQueuedMemoryUndo() { memoryUndoStore.clear(); state.update { it.copy(memoryUndo = null) } }

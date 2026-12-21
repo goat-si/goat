@@ -356,7 +356,13 @@ data class SettingsArchivedThread(
     val isRemoteMachine: Boolean = false,
 )
 
-data class SettingsProviderAccount(val id: String, val providerName: String, val accountLabel: String, val signedIn: Boolean)
+data class SettingsProviderAccount(
+    val id: String,
+    val providerName: String,
+    val accountLabel: String,
+    val signedIn: Boolean,
+    val environmentId: String? = null,
+)
 
 enum class SettingsDefaultWorkspace(val label: String) {
     INHERIT("Inherit"),

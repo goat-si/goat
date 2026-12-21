@@ -13,11 +13,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.coroutines.ContinuationInterceptor
 import org.json.JSONObject
+import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.FileEntryKind
+import si.goat.mobile.features.devtools.FilePreviewMetaItem
 import si.goat.mobile.features.devtools.FilePreviewResult
 import si.goat.mobile.features.devtools.FileSearchMatchItem
 import si.goat.mobile.features.devtools.FileTreeEntryItem
@@ -203,6 +205,39 @@ class FilesBrowserViewModel(
         }
     }
 
+    private suspend fun fetchRichBinaryAssetLive(
+        liveRpc: LiveViewHostRpc,
+        path: String,
+    ): CoreValueResult<HostMediaPayload> {
+        val target = resolveLiveFilesTarget()
+        val relative = path.trimStart('/')
+        val params = JSONObject().apply {
+            put("cwd", target.cwd)
+            put("relativePath", relative)
+            target.rawThreadId?.let { put("threadId", it) }
+            target.machineRef?.let { put("machine", it) }
+        }
+        val minted = liveRpc.performLiveViewRpc(
+            target.transportEnvId,
+            WorkspaceFileRichSupport.METHOD_WORKSPACE_ASSET_URL,
+            params,
+            freshCid(),
+        )
+        if (minted is CoreValueResult.Failure) return minted
+        val relativeUrl = WorkspaceFileRichSupport.extractRelativeAssetUrl((minted as CoreValueResult.Success).value)
+            ?: return CoreValueResult.Failure("Host returned an invalid workspace asset URL.")
+        val requestPath = WorkspaceFileRichSupport.appendMachineQuery(
+            relativeUrl,
+            target.machineRef?.optString("nodeId")?.takeIf { it.isNotBlank() },
+        )
+        val fetched = liveRpc.fetchDeviceHttpBytes(target.transportEnvId, requestPath)
+        if (fetched is CoreValueResult.Failure) return fetched
+        val (bytes, headerMime) = (fetched as CoreValueResult.Success).value
+        val fileName = relative.substringAfterLast('/').ifBlank { "file" }
+        val mime = headerMime.substringBefore(';').trim().ifEmpty { WorkspaceFileRichSupport.inferMimeType(relative) }
+        return CoreValueResult.Success(HostMediaPayload(name = fileName, mimeType = mime, bytes = bytes, sourceUrl = requestPath))
+    }
+
     private suspend fun searchFilesLive(
         liveRpc: LiveViewHostRpc,
         query: String,
@@ -321,6 +356,7 @@ class FilesBrowserViewModel(
                 selectedFilePath = null,
                 highlightedLine = null,
                 previewState = FilePreviewLoadState.Idle,
+                richMediaState = WorkspaceRichMediaState.Idle,
                 actionErrorMessage = null,
             )
         }
@@ -444,17 +480,64 @@ class FilesBrowserViewModel(
         val clampedEnd = minOf(maxOf(clampedStart, endLine), clampedStart + MAX_PREVIEW_WINDOW_LINES - 1)
         requestedPreviewStartLine = clampedStart
         requestedPreviewEndLine = clampedEnd
+        val richKind = WorkspaceFileRichSupport.classify(path)
+        val wantsRichBinary = WorkspaceFileRichSupport.requiresBinaryAssetFetch(richKind)
         _uiState.update {
             it.copy(
                 selectedFilePath = path,
                 highlightedLine = highlightLine,
                 previewState = FilePreviewLoadState.Loading,
+                richMediaState = if (wantsRichBinary) WorkspaceRichMediaState.Loading else WorkspaceRichMediaState.Idle,
                 pendingScrollToPreview = scrollToPreview,
                 actionErrorMessage = null,
             )
         }
         activeScope.launch {
             val liveRpc = activeClient as? LiveViewHostRpc
+            if (wantsRichBinary && liveRpc != null) {
+                val assetRes = fetchRichBinaryAssetLive(liveRpc, path)
+                if (gen != previewGeneration) return@launch
+                when (assetRes) {
+                    is CoreValueResult.Success -> {
+                        val payload = assetRes.value
+                        val resolvedKind = WorkspaceFileRichSupport.classify(path, payload.mimeType)
+                        val richMeta = FilePreviewResult(
+                            meta = FilePreviewMetaItem(
+                                path = path,
+                                totalBytes = payload.bytes.size.toLong(),
+                                totalLines = 0,
+                                isBinary = true,
+                                truncated = false,
+                                maxPreviewBytes = maxOf(262_144L, payload.bytes.size.toLong()),
+                            ),
+                            slice = null,
+                            syntaxHint = resolvedKind.name.lowercase(),
+                        )
+                        _uiState.update {
+                            it.copy(
+                                selectedFilePath = path,
+                                previewState = FilePreviewLoadState.Loaded(richMeta),
+                                richMediaState = WorkspaceRichMediaState.Ready(resolvedKind, payload),
+                            )
+                        }
+                    }
+                    is CoreValueResult.Failure -> {
+                        val failedMeta = FilePreviewResult(
+                            meta = FilePreviewMetaItem(path, 0L, 0, isBinary = true, truncated = false),
+                            slice = null,
+                            syntaxHint = richKind.name.lowercase(),
+                        )
+                        _uiState.update {
+                            it.copy(
+                                selectedFilePath = path,
+                                previewState = FilePreviewLoadState.Loaded(failedMeta),
+                                richMediaState = WorkspaceRichMediaState.Failed(richKind, assetRes.message),
+                            )
+                        }
+                    }
+                }
+                return@launch
+            }
             val res = if (liveRpc != null) {
                 readFileLive(liveRpc, path, clampedStart, clampedEnd)
             } else {
@@ -463,10 +546,42 @@ class FilesBrowserViewModel(
             if (gen != previewGeneration) return@launch
             when (res) {
                 is CoreValueResult.Failure -> _uiState.update {
-                    it.copy(selectedFilePath = path, previewState = FilePreviewLoadState.Failed(res.message))
+                    it.copy(
+                        selectedFilePath = path,
+                        previewState = FilePreviewLoadState.Failed(res.message),
+                        richMediaState = WorkspaceRichMediaState.Idle,
+                    )
                 }
-                is CoreValueResult.Success -> _uiState.update {
-                    it.copy(selectedFilePath = path, previewState = FilePreviewLoadState.Loaded(res.value))
+                is CoreValueResult.Success -> {
+                    val previewResult = res.value
+                    if (liveRpc != null && (previewResult.isBinaryBlocked || (previewResult.isOversizedBlocked && WorkspaceFileRichSupport.supportsRichTextRender(richKind)))) {
+                        _uiState.update {
+                            it.copy(
+                                selectedFilePath = path,
+                                previewState = FilePreviewLoadState.Loaded(previewResult),
+                                richMediaState = WorkspaceRichMediaState.Loading,
+                            )
+                        }
+                        val assetRes = fetchRichBinaryAssetLive(liveRpc, path)
+                        if (gen != previewGeneration) return@launch
+                        when (assetRes) {
+                            is CoreValueResult.Success -> _uiState.update {
+                                val resolvedKind = WorkspaceFileRichSupport.classify(path, assetRes.value.mimeType)
+                                it.copy(richMediaState = WorkspaceRichMediaState.Ready(resolvedKind, assetRes.value))
+                            }
+                            is CoreValueResult.Failure -> _uiState.update {
+                                it.copy(richMediaState = WorkspaceRichMediaState.Failed(richKind, assetRes.message))
+                            }
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                selectedFilePath = path,
+                                previewState = FilePreviewLoadState.Loaded(previewResult),
+                                richMediaState = WorkspaceRichMediaState.Idle,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -519,7 +634,12 @@ class FilesBrowserViewModel(
         requestedPreviewStartLine = 1
         requestedPreviewEndLine = DEFAULT_PAGE_LINES
         _uiState.update {
-            it.copy(selectedFilePath = null, highlightedLine = null, previewState = FilePreviewLoadState.Idle)
+            it.copy(
+                selectedFilePath = null,
+                highlightedLine = null,
+                previewState = FilePreviewLoadState.Idle,
+                richMediaState = WorkspaceRichMediaState.Idle,
+            )
         }
     }
 

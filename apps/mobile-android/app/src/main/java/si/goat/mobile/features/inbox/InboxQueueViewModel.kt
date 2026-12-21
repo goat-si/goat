@@ -124,7 +124,7 @@ class InboxQueueViewModel(
             }
             val isApproving = decision in setOf("accept", "acceptForSession", "acceptAlways")
             val authorizer = biometricAuthorizer
-            if (isApproving && authorizer != null) {
+            if (isApproving && preLive.requiresBiometricPolicy() && authorizer != null) {
                 when (val authOutcome = authorizer.authorizeApproval("Authenticate to approve: ${preLive.title}")) {
                     InboxBiometricOutcome.Authorized -> Unit
                     InboxBiometricOutcome.Cancelled -> return@perform CoreActionResult.Rejected("Biometric approval cancelled.")

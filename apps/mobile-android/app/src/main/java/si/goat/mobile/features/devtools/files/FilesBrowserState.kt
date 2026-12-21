@@ -44,6 +44,7 @@ data class FilesBrowserUiState(
     val highlightedLine: Int? = null,
     val treeState: FilesBrowserLoadState = FilesBrowserLoadState.Idle,
     val previewState: FilePreviewLoadState = FilePreviewLoadState.Idle,
+    val richMediaState: WorkspaceRichMediaState = WorkspaceRichMediaState.Idle,
     val searchResults: List<FileSearchMatchItem> = emptyList(),
     val isSearching: Boolean = false,
     val isCreatingFolder: Boolean = false,
