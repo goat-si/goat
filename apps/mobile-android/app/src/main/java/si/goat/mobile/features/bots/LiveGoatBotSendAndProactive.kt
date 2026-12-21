@@ -40,10 +40,15 @@ internal object LiveGoatBotSendAndProactive {
         uploadedAttachments: ConcurrentHashMap<String, JSONObject>,
     ): M4CResult<List<GoatBotDraftAttachment>> {
         if (attachments.isEmpty()) return M4CResult.Success(emptyList())
-        val transport = route.transportEnvId
-            ?: return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
+        val targetEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
+            ?: return if (route.isRemoteHub) {
+                val hubName = LiveGoatBotRouting.hubDisplayName(route, runtime)
+                M4CResult.Failure(M4CServiceError.ValidationFailed("Uploading attachments requires connecting directly to $hubName."))
+            } else {
+                M4CResult.Failure(M4CServiceError.Offline("No host connected."))
+            }
         val tid = rawTid ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready yet."))
-        val socket = runtime.resolveAttachedSocket(transport)
+        val socket = runtime.resolveAttachedSocket(targetEnv)
             ?: return M4CResult.Failure(M4CServiceError.Offline("Connect this computer before uploading attachments."))
         for (draft in attachments) {
             val composerAtt = ComposerAttachment(
@@ -59,7 +64,7 @@ internal object LiveGoatBotSendAndProactive {
                 val factory = uploader
                     ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Attachment upload is unavailable on this host."))
                 try {
-                    factory(socket.socketId).upload(transport, tid, composerAtt)
+                    factory(socket.socketId).upload(targetEnv, tid, composerAtt)
                 } catch (c: CancellationException) {
                     throw c
                 } catch (_: Exception) {

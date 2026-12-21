@@ -774,6 +774,20 @@ class Beta19BotsDeferredFilesTest {
         assertFalse(bridge2.sentRpcs.any { it.method == "update_scheduled_task" && it.environmentId == "env-sec" })
         assertFalse(bridge2.sentRpcs.any { it.method == "run_scheduled_task" && it.environmentId == "env-sec" })
         assertFalse(bridge2.sentRpcs.any { it.method == "resolve_bot_proposal" && it.environmentId == "env-sec" })
+
+        // R2 P1 regression: uploadAttachments fails closed on remote-only Hub and never uploads 1-hop to secondary.
+        val draftAtt = listOf(
+            si.goat.mobile.features.bots.chat.GoatBotDraftAttachment(
+                id = "att-1",
+                name = "note.txt",
+                mimeType = "text/plain",
+                sizeBytes = 12L,
+            ),
+        )
+        assertTrue(
+            "Remote-only Hub uploadAttachments must fail closed instead of uploading to local secondary",
+            remoteOnlySvc.uploadAttachments(draftAtt) is M4CResult.Failure,
+        )
     }
 
     // ---- S2-P1-8: Real Bot Files (list_bot_artifacts / read_bot_artifact + artifact fallback + UI) ----
