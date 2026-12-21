@@ -7,6 +7,9 @@ extension UniFFINativeClientBridge {
     /// Cumulative UTF-8 byte cap per coalesced `cards_changed` batch (well under Rust's 8 MiB
     /// `MAX_RPC_FRAME_BYTES`), preventing `PayloadTooLarge` rejections on bursts of huge cards.
     static let maxCoalescedCardBatchBytes = 1 * 1024 * 1024
+    /// Timed batch-accumulation window for live async `card_changed` frames so real Tokio arrivals
+    /// coalesce into multi-card `cards_changed` SQLite transactions instead of 9,622 batch-of-1 writes.
+    static let defaultCardCoalesceDelayNanoseconds: UInt64 = 30_000_000
     static let clientWsZstdOfferReqIDPrefix = "transport-zstd-"
     private static let maxTransportReqIDBytes = 128
 
@@ -103,6 +106,34 @@ extension UniFFINativeClientBridge {
             return true
         }
         return false
+    }
+
+    /// Formats a secret-free diagnostic log line for `transport_negotiated` so live QA can verify
+    /// whether `client_ws.zstd/1` (and optional dictionary) was granted by the host.
+    static func formatTransportNegotiatedLog(
+        environmentID: String,
+        socketID: String,
+        rawJSON: String
+    ) -> String {
+        let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) ?? [:]
+        let reqID = (root["reqId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "-"
+        let grantedList: [String] = {
+            if let list = root["granted"] as? [String], !list.isEmpty { return list }
+            if let list = root["modes"] as? [String], !list.isEmpty { return list }
+            if let list = root["capabilities"] as? [String], !list.isEmpty { return list }
+            var out: [String] = []
+            if let mode = (root["mode"] as? String) ?? (root["compression"] as? String), !mode.isEmpty {
+                out.append(mode)
+            } else if (root["zstd"] as? Bool) == true {
+                out.append("client_ws.zstd/1")
+            }
+            if let dict = (root["dictionary"] as? String) ?? (root["dictionaryId"] as? String), !dict.isEmpty {
+                out.append("dict=\(dict)")
+            }
+            return out
+        }()
+        let granted = grantedList.isEmpty ? "none" : grantedList.joined(separator: ",")
+        return "Transport negotiated env=\(environmentID) socketId=\(socketID) reqId=\(reqID) granted=\(granted)"
     }
 
     /// Zero-`JSONSerialization` extractor pulling `("subId", raw "card" JSON object slice)` from a
@@ -303,6 +334,7 @@ extension UniFFINativeClientBridge {
         private let queue: DispatchQueue
         private let maxBatchSize: Int
         private let maxBatchBytes: Int
+        private let cardCoalesceDelayNanoseconds: UInt64
         private let lock = NSLock()
         private var botFastQueue = HeadIndexDeque<Entry>()
         private var standardBulkQueue = HeadIndexDeque<Entry>()
@@ -310,15 +342,22 @@ extension UniFFINativeClientBridge {
         private var processedResetSeqByEnv: [String: UInt64] = [:]
         private var gatedBotQueuesByEnv: [String: [UInt64: [Entry]]] = [:]
         private var isDrainScheduled = false
+        private var pendingCardCount = 0
+        private var pendingCardBytes = 0
+        private var pendingCoalesceWorkItem: DispatchWorkItem?
+        private var pendingCoalesceGeneration: UInt64 = 0
+        private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
         init(
             queue: DispatchQueue,
             maxBatchSize: Int = UniFFINativeClientBridge.maxCoalescedCardBatchSize,
-            maxBatchBytes: Int = UniFFINativeClientBridge.maxCoalescedCardBatchBytes
+            maxBatchBytes: Int = UniFFINativeClientBridge.maxCoalescedCardBatchBytes,
+            cardCoalesceDelayNanoseconds: UInt64 = UniFFINativeClientBridge.defaultCardCoalesceDelayNanoseconds
         ) {
             self.queue = queue
             self.maxBatchSize = max(1, maxBatchSize)
             self.maxBatchBytes = max(1, maxBatchBytes)
+            self.cardCoalesceDelayNanoseconds = cardCoalesceDelayNanoseconds
         }
 
         func enqueue(
@@ -330,9 +369,11 @@ extension UniFFINativeClientBridge {
             isStale: @escaping StalePredicate,
             deliver: @escaping DeliveryHandler
         ) {
-            // Submit `queue.async` INSIDE `lock` when `isDrainScheduled` flips `false -> true` so a
-            // concurrent caller invoking `waitUntilIdle()` can NEVER land on `bulkQueue` ahead of `drainLoop()`.
+            // Schedule `queue.async` / `queue.asyncAfter` INSIDE `lock` so `waitUntilIdle()` can
+            // never observe an empty window between enqueue and drain scheduling.
+            var cancelledTimer: DispatchWorkItem?
             lock.withLock {
+                let isCardChanged = (frameType == "card_changed")
                 if frameType == "cards_reset" {
                     let nextSeq = (enqueuedResetSeqByEnv[environmentID] ?? 0) &+ 1
                     enqueuedResetSeqByEnv[environmentID] = nextSeq
@@ -375,61 +416,137 @@ extension UniFFINativeClientBridge {
                         isStale: isStale,
                         deliver: deliver
                     ))
+                    if isCardChanged {
+                        pendingCardCount += 1
+                        pendingCardBytes += rawJSON.utf8.count
+                    }
                 }
-                if !isDrainScheduled {
+
+                guard !isDrainScheduled else { return }
+
+                let shouldDeferCardBatch = isCardChanged
+                    && cardCoalesceDelayNanoseconds > 0
+                    && maxBatchSize > 1
+                    && botFastQueue.isEmpty
+                    && pendingCardCount < maxBatchSize
+                    && pendingCardBytes < maxBatchBytes
+                    && standardBulkQueue.count == pendingCardCount
+
+                if shouldDeferCardBatch {
+                    if pendingCoalesceWorkItem == nil {
+                        scheduleCoalesceTimerLocked()
+                    }
+                } else {
+                    cancelledTimer = cancelCoalesceTimerLocked()
                     isDrainScheduled = true
                     queue.async { [weak self] in
-                        self?.drainLoop()
+                        self?.drainLoop(triggeredByCoalesceTimer: false)
                     }
                 }
             }
+            cancelledTimer?.cancel()
+        }
+
+        func waitUntilIdle() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let alreadyIdle = lock.withLock { () -> Bool in
+                    if !isDrainScheduled && pendingCoalesceWorkItem == nil && standardBulkQueue.isEmpty && botFastQueue.isEmpty {
+                        return true
+                    }
+                    idleWaiters.append(continuation)
+                    return false
+                }
+                if alreadyIdle {
+                    continuation.resume()
+                }
+            }
+        }
+
+        private func scheduleCoalesceTimerLocked() {
+            pendingCoalesceGeneration &+= 1
+            let token = pendingCoalesceGeneration
+            let delayNs = Int(min(cardCoalesceDelayNanoseconds, UInt64(Int.max)))
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let shouldRun = self.lock.withLock { () -> Bool in
+                    guard self.pendingCoalesceGeneration == token, self.pendingCoalesceWorkItem != nil else {
+                        return false
+                    }
+                    self.pendingCoalesceWorkItem = nil
+                    guard !self.isDrainScheduled else { return false }
+                    self.isDrainScheduled = true
+                    return true
+                }
+                if shouldRun {
+                    self.drainLoop(triggeredByCoalesceTimer: true)
+                }
+            }
+            pendingCoalesceWorkItem = item
+            queue.asyncAfter(deadline: .now() + .nanoseconds(delayNs), execute: item)
+        }
+
+        private func cancelCoalesceTimerLocked() -> DispatchWorkItem? {
+            let prev = pendingCoalesceWorkItem
+            pendingCoalesceWorkItem = nil
+            pendingCoalesceGeneration &+= 1
+            return prev
         }
 
         private enum PoppedWork {
             case single(Entry)
             case cardBatch(first: Entry, subID: String?, cardSlices: [String])
-            case empty
+            case empty([CheckedContinuation<Void, Never>])
+            case deferred
         }
 
-        private func drainLoop() {
+        private func drainLoop(triggeredByCoalesceTimer: Bool) {
+            var allowTrailingSingleCardFlush = triggeredByCoalesceTimer
             while true {
-                let work = popNextWork()
+                let work = popNextWork(allowSingleCardFlush: allowTrailingSingleCardFlush)
+                allowTrailingSingleCardFlush = false
                 switch work {
-                case .empty:
+                case .empty(let waiters):
+                    for waiter in waiters { waiter.resume() }
+                    return
+                case .deferred:
                     return
                 case .single(let entry):
-                    let stale = entry.isStale(entry.environmentID, entry.socketID, entry.attachmentEpoch)
-                    if !stale {
-                        let parsed = LiveGoatCoreClientProjections.parseJSONObject(entry.rawJSON)
-                        entry.deliver(Delivery(
-                            environmentID: entry.environmentID,
-                            socketID: entry.socketID,
-                            attachmentEpoch: entry.attachmentEpoch,
-                            rawJSON: entry.rawJSON,
-                            preParsed: parsed.map(PreParsedJSONObject.init),
-                            coalescedCardCount: entry.frameType == "card_changed" ? 1 : 0
-                        ))
-                    }
-                    if let resetSeq = entry.resetSeq {
-                        promoteGatedBots(forEnvironment: entry.environmentID, completedResetSeq: resetSeq)
+                    autoreleasepool {
+                        let stale = entry.isStale(entry.environmentID, entry.socketID, entry.attachmentEpoch)
+                        if !stale {
+                            let parsed = LiveGoatCoreClientProjections.parseJSONObject(entry.rawJSON)
+                            entry.deliver(Delivery(
+                                environmentID: entry.environmentID,
+                                socketID: entry.socketID,
+                                attachmentEpoch: entry.attachmentEpoch,
+                                rawJSON: entry.rawJSON,
+                                preParsed: parsed.map(PreParsedJSONObject.init),
+                                coalescedCardCount: entry.frameType == "card_changed" ? 1 : 0
+                            ))
+                        }
+                        if let resetSeq = entry.resetSeq {
+                            promoteGatedBots(forEnvironment: entry.environmentID, completedResetSeq: resetSeq)
+                        }
                     }
                 case .cardBatch(let first, let subID, let cardSlices):
-                    guard !first.isStale(first.environmentID, first.socketID, first.attachmentEpoch) else {
-                        continue
+                    autoreleasepool {
+                        guard !first.isStale(first.environmentID, first.socketID, first.attachmentEpoch) else {
+                            return
+                        }
+                        let batchJSON = CardChangedPayloadExtractor.buildCoalescedCardsChangedJSON(
+                            subID: subID,
+                            cardSlices: cardSlices
+                        )
+                        let parsed = LiveGoatCoreClientProjections.parseJSONObject(batchJSON)
+                        first.deliver(Delivery(
+                            environmentID: first.environmentID,
+                            socketID: first.socketID,
+                            attachmentEpoch: first.attachmentEpoch,
+                            rawJSON: batchJSON,
+                            preParsed: parsed.map(PreParsedJSONObject.init),
+                            coalescedCardCount: cardSlices.count
+                        ))
                     }
-                    let batchJSON = CardChangedPayloadExtractor.buildCoalescedCardsChangedJSON(
-                        subID: subID,
-                        cardSlices: cardSlices
-                    )
-                    let parsed = LiveGoatCoreClientProjections.parseJSONObject(batchJSON)
-                    first.deliver(Delivery(
-                        environmentID: first.environmentID,
-                        socketID: first.socketID,
-                        attachmentEpoch: first.attachmentEpoch,
-                        rawJSON: batchJSON,
-                        preParsed: parsed.map(PreParsedJSONObject.init),
-                        coalescedCardCount: cardSlices.count
-                    ))
                 }
             }
         }
@@ -448,14 +565,39 @@ extension UniFFINativeClientBridge {
             }
         }
 
-        private func popNextWork() -> PoppedWork {
+        private func popNextWork(allowSingleCardFlush: Bool) -> PoppedWork {
             lock.withLock {
                 if let botEntry = botFastQueue.popFirst() {
                     return .single(botEntry)
                 }
+                guard let peekFirst = standardBulkQueue.first else {
+                    isDrainScheduled = false
+                    let waiters = (pendingCoalesceWorkItem == nil) ? idleWaiters : []
+                    if !waiters.isEmpty { idleWaiters.removeAll() }
+                    return .empty(waiters)
+                }
+                if peekFirst.frameType == "card_changed",
+                   !allowSingleCardFlush,
+                   cardCoalesceDelayNanoseconds > 0,
+                   maxBatchSize > 1,
+                   standardBulkQueue.count == 1,
+                   pendingCardCount == 1,
+                   pendingCardBytes < maxBatchBytes {
+                    isDrainScheduled = false
+                    if pendingCoalesceWorkItem == nil {
+                        scheduleCoalesceTimerLocked()
+                    }
+                    return .deferred
+                }
                 guard let first = standardBulkQueue.popFirst() else {
                     isDrainScheduled = false
-                    return .empty
+                    let waiters = (pendingCoalesceWorkItem == nil) ? idleWaiters : []
+                    if !waiters.isEmpty { idleWaiters.removeAll() }
+                    return .empty(waiters)
+                }
+                if first.frameType == "card_changed" {
+                    pendingCardCount = max(0, pendingCardCount - 1)
+                    pendingCardBytes = max(0, pendingCardBytes - first.rawJSON.utf8.count)
                 }
                 guard first.frameType == "card_changed",
                       maxBatchSize > 1,
@@ -486,6 +628,8 @@ extension UniFFINativeClientBridge {
                         break
                     }
                     _ = standardBulkQueue.popFirst()
+                    pendingCardCount = max(0, pendingCardCount - 1)
+                    pendingCardBytes = max(0, pendingCardBytes - peek.rawJSON.utf8.count)
                     slices.append(extracted.cardJSONSlice)
                     cumulativeBytes += addedBytes
                 }

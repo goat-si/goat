@@ -26,7 +26,7 @@ import {
   withPreservedScope,
 } from "./SettingsMode.tsx";
 import { permissionsAvailable } from "./PermissionsPage.tsx";
-import { normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from "./settingsSearch.ts";
+import { isSettingsSearchEntryVisible, normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from "./settingsSearch.ts";
 import { EXTRA_SETTINGS_SEARCH_ENTRIES } from "./settingsSearchExtra.ts";
 import {
   SettingsAccountSvg,
@@ -167,7 +167,7 @@ export function searchSettingsNav(query: string): ReadonlyArray<SettingsSearchEn
   for (let index = 0; index < UNIFIED_NAV_SEARCH_ITEMS.length; index += 1) {
     const item = UNIFIED_NAV_SEARCH_ITEMS[index];
     if (!item) continue;
-    if (item.macOnly && !macPermissionsOk) continue;
+    if (!isSettingsSearchEntryVisible(item, { isMac: macPermissionsOk })) continue;
     const score = rankSettingsEntry(item, normalized, tokens);
     if (score >= 0) ranked.push({ item, score, index });
   }

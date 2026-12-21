@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -68,6 +71,31 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         #endif
     }
 
+    /// Proactive resident physical-footprint threshold (256 MB) so caches trim well below 350 MB
+    /// before iOS Jetsam kills the app or memory climbs toward 1 GB+.
+    public static let defaultProactiveFootprintThresholdBytes: UInt64 = 256 * 1024 * 1024
+    /// Minimum interval between proactive footprint trims so steady-state baseline memory never spin-trims.
+    public static let defaultProactiveTrimCooldown: Duration = .seconds(30)
+    /// Periodic check cadence on iOS when observing system memory warnings.
+    public static let defaultProactiveCheckIntervalSeconds: TimeInterval = 15
+
+    /// Reads current process `phys_footprint` in bytes via Mach `TASK_VM_INFO`.
+    public static func currentPhysicalFootprintBytes() -> UInt64? {
+        #if canImport(Darwin)
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &info) { infoPtr in
+            infoPtr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        return info.phys_footprint
+        #else
+        return nil
+        #endif
+    }
+
     public static func defaultTrimScrollbackCaches() {
         ConversationFindEngine.trimMemory()
         TerminalOutputBuffer.trimAllForMemoryWarning()
@@ -83,12 +111,17 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
     private let trimScrollbackCaches: @Sendable () -> Void
     private let liveClientTrim: @Sendable () -> NativeTrimReport
     private let processingQueue: DispatchQueue
+    private let proactiveFootprintThresholdBytes: UInt64
+    private let proactiveTrimCooldown: Duration
+    private let footprintProvider: @Sendable () -> UInt64?
     private let onHandled: (@Sendable (GoatMemoryPressureReport) -> Void)?
 
     private let stateLock = NSLock()
     private var lastHandledInstant: ContinuousClock.Instant?
+    private var lastProactiveTrimInstant: ContinuousClock.Instant?
     private let notificationCenter: NotificationCenter?
     private var notificationObserver: (any NSObjectProtocol)?
+    private var proactiveTimer: (any DispatchSourceTimer)?
 
     public init(
         threadSessionBridge: RustThreadSessionBridge = .shared,
@@ -106,6 +139,10 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
             label: "si.goat.native.memory-pressure",
             qos: .utility
         ),
+        proactiveFootprintThresholdBytes: UInt64 = GoatMemoryPressureHandler.defaultProactiveFootprintThresholdBytes,
+        proactiveTrimCooldown: Duration = GoatMemoryPressureHandler.defaultProactiveTrimCooldown,
+        proactiveCheckInterval: TimeInterval? = nil,
+        footprintProvider: @escaping @Sendable () -> UInt64? = GoatMemoryPressureHandler.currentPhysicalFootprintBytes,
         onHandled: (@Sendable (GoatMemoryPressureReport) -> Void)? = nil
     ) {
         self.threadSessionBridge = threadSessionBridge
@@ -118,6 +155,9 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
         self.trimScrollbackCaches = trimScrollbackCaches
         self.liveClientTrim = liveClientTrim
         self.processingQueue = processingQueue
+        self.proactiveFootprintThresholdBytes = proactiveFootprintThresholdBytes
+        self.proactiveTrimCooldown = proactiveTrimCooldown
+        self.footprintProvider = footprintProvider
         self.onHandled = onHandled
         self.notificationCenter = notificationCenter
 
@@ -130,12 +170,60 @@ public final class GoatMemoryPressureHandler: @unchecked Sendable {
                 self?.scheduleNotificationTrim()
             }
         }
+
+        let resolvedInterval: TimeInterval?
+        if let proactiveCheckInterval {
+            resolvedInterval = proactiveCheckInterval > 0 ? proactiveCheckInterval : nil
+        } else {
+            #if os(iOS)
+            resolvedInterval = (notificationCenter != nil && memoryWarningNotificationName != nil)
+                ? Self.defaultProactiveCheckIntervalSeconds
+                : nil
+            #else
+            resolvedInterval = nil
+            #endif
+        }
+        if let interval = resolvedInterval {
+            let timer = DispatchSource.makeTimerSource(queue: processingQueue)
+            timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .seconds(5))
+            timer.setEventHandler { [weak self] in
+                _ = self?.trimIfFootprintExceedsThreshold()
+            }
+            timer.resume()
+            self.proactiveTimer = timer
+        }
     }
 
     deinit {
+        proactiveTimer?.cancel()
         if let notificationObserver {
             notificationCenter?.removeObserver(notificationObserver)
         }
+    }
+
+    /// Lightweight proactive `phys_footprint` guard: schedules an off-MainActor trim whenever resident
+    /// physical memory exceeds `proactiveFootprintThresholdBytes` (respecting `proactiveTrimCooldown`).
+    @discardableResult
+    public func trimIfFootprintExceedsThreshold(force: Bool = false) -> Bool {
+        guard proactiveFootprintThresholdBytes > 0,
+              let footprint = footprintProvider(),
+              footprint >= proactiveFootprintThresholdBytes else {
+            return false
+        }
+        let shouldTrim: Bool = stateLock.withLock {
+            let now = ContinuousClock.now
+            if !force, let last = lastProactiveTrimInstant, now - last < proactiveTrimCooldown {
+                return false
+            }
+            lastProactiveTrimInstant = now
+            return true
+        }
+        guard shouldTrim else { return false }
+        let footprintMB = footprint / (1024 * 1024)
+        let thresholdMB = proactiveFootprintThresholdBytes / (1024 * 1024)
+        GoatCoreLog.info("Proactive phys_footprint trim triggered: footprintMB=\(footprintMB) thresholdMB=\(thresholdMB)")
+        scheduleMemoryWarningTrim()
+        return true
     }
 
     /// Synchronous entry point for direct callers and unit tests: trims synchronous caches + evicts

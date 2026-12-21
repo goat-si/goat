@@ -22,12 +22,16 @@ import { rustShellScopedMachineId } from "../persistence/shell-cold-index";
 import {
   applyRustShellMachineCountsToSummaries,
   buildThreadByKeyMap,
+  computeRustScopeTotalRoots,
+  countLoadedRustRootsInScope,
+  queryRustLauncherChildrenPage,
   queryRustShellThreadPage,
   resolveRustCardShellKey,
   summarizeRustShellMachines,
   syncLiveShellThreadsToRustIndex,
 } from "./rustShellQueries";
 import { buildThreadListV2Items } from "../features/threads/threadListV2";
+import { resolveLauncherChildCounts } from "../features/threads/threadListV2LaunchFold";
 
 function makeFixtureCardsAndShells(total = 10_000, machineCount = 100): {
   readonly cards: Array<RustShellCardRecord>;
@@ -107,13 +111,16 @@ function makeFixtureCardsAndShells(total = 10_000, machineCount = 100): {
   return { cards, shells, threadByKey: buildThreadByKeyMap(shells) };
 }
 
-function createFakeQueryStore(initialCards: ReadonlyArray<RustShellCardRecord>) {
+function createFakeQueryStore(
+  initialCards: ReadonlyArray<RustShellCardRecord>,
+  options?: { readonly legacyV2?: boolean },
+) {
   const cardMap = new Map<string, RustShellCardRecord>(
     initialCards.map((c) => [`${c.machineId}\0${c.threadId}`, c]),
   );
   const kvMap = new Map<string, RustShellKvEntry>();
-  const stats = { queryCalls: 0, summaryCalls: 0, upsertCalls: 0, deleteCalls: 0 };
-  const native = {
+  const stats = { queryCalls: 0, summaryCalls: 0, getCardsCalls: 0, upsertCalls: 0, deleteCalls: 0 };
+  const native: RustShellStoreNative = {
     start: async () => ({ phase: "active" }),
     getKv: async (key: string) => kvMap.get(key) ?? null,
     getKvBatch: async (keys: ReadonlyArray<string>) =>
@@ -184,11 +191,39 @@ function createFakeQueryStore(initialCards: ReadonlyArray<RustShellCardRecord>) 
       limit: number,
     ) => {
       stats.queryCalls += 1;
+      if (options?.legacyV2) {
+        // Legacy v2 native binary ignores v3 filter fields (`rootOnly`, `priorityOnly`, `launcherKey`).
+        const { rootOnly: _r, priorityOnly: _p, launcherKey: _l, ...legacyFilter } = filter;
+        return queryCardsInMemoryFallback([...cardMap.values()], legacyFilter, cursor, limit);
+      }
       return queryCardsInMemoryFallback([...cardMap.values()], filter, cursor, limit);
     },
+    ...(options?.legacyV2
+      ? {}
+      : {
+          getShellCards: async (keys: ReadonlyArray<RustShellCardKey>) => {
+            stats.getCardsCalls += 1;
+            const found: Array<RustShellCardRecord> = [];
+            for (const key of keys) {
+              const rec = cardMap.get(`${key.machineId}\0${key.threadId}`);
+              if (rec !== undefined) found.push(rec);
+            }
+            return found;
+          },
+        }),
     shellSummary: async () => {
       stats.summaryCalls += 1;
-      return summarizeCardsInMemoryFallback([...cardMap.values()]);
+      const full = summarizeCardsInMemoryFallback([...cardMap.values()]);
+      if (options?.legacyV2) {
+        return {
+          totalCards: full.totalCards,
+          archivedCards: full.archivedCards,
+          totalRunning: full.totalRunning,
+          totalNeedsYou: full.totalNeedsYou,
+          machines: full.machines.map(({ rootCards: _rc, ...m }) => m),
+        };
+      }
+      return full;
     },
     trimMemory: async () => ({
       ran: true,
@@ -197,7 +232,7 @@ function createFakeQueryStore(initialCards: ReadonlyArray<RustShellCardRecord>) 
       walBytesBefore: 0,
       walBytesAfter: 0,
     }),
-  } satisfies RustShellStoreNative;
+  };
   return { store: createActiveRustShellStore(native), stats, cardMap };
 }
 
@@ -325,8 +360,9 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     expect(browseLayout.priorityThreads?.some((t) => `${t.environmentId}:${t.id}` === oldHeldColonKey)).toBe(true);
 
     // 6. P1 #21: Authoritative Rust 0 count is NEVER overwritten by stale nonzero hot-shell snapshot!
+    const summaryCallsBefore = stats.summaryCalls;
     const summary = await summarizeRustShellMachines(store);
-    expect(stats.summaryCalls).toBe(1);
+    expect(stats.summaryCalls - summaryCallsBefore).toBe(1);
     expect(summary.byMachine.size).toBe(100);
     const zeroMachineSummary = {
       ...summary,
@@ -798,5 +834,750 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     // Submitting `[]` must still see env-002 tracked and delete its card!
     expect(await syncLiveShellThreadsToRustIndex(intrActive, [])).toBe(true);
     expect(intrCards.size).toBe(0);
+  });
+
+  it("scale regression (18 machines, GOAT2GOAT with 1,000 local+cross-machine children): isolates Page 1 roots, zero priority/ancestor omissions, exact launcher counts without double-counting, lazy 25-row active-first expansion, exact remaining root counts, and v2 fallback", async () => {
+    const NOW = "2026-12-18T12:00:00.000Z";
+    const NOW_MS = Date.parse(NOW);
+    const makeScaleShell = (overrides: {
+      readonly envId: string;
+      readonly nodeId?: string;
+      readonly id: string;
+      readonly projectId?: string;
+      readonly title: string;
+      readonly updatedAtMs: number;
+      readonly hasPendingApprovals?: boolean;
+      readonly runtimeStatus?: string;
+      readonly latestRun?: Record<string, unknown> | null;
+      readonly pinnedAt?: string | null;
+      readonly settledOverride?: "active" | "settled" | null;
+      readonly snoozedUntil?: string | null;
+      readonly wokeAt?: string | null;
+      readonly lastVisitedAt?: string | null;
+      readonly markedUnreadCompletionAt?: string | null;
+      readonly providerWait?: Record<string, unknown> | null;
+      readonly launchedBy?: {
+        readonly environmentId: string | null;
+        readonly threadId: string;
+        readonly via?: "thread_launch" | "delegate_task";
+      };
+    }): EnvironmentThreadShell => {
+      const iso = new Date(overrides.updatedAtMs).toISOString();
+      const uiId = overrides.nodeId
+        ? encodeRemoteMachineThreadId(overrides.nodeId, overrides.id)
+        : overrides.id;
+      const rawProj = overrides.projectId ?? "proj-main";
+      const uiProj = overrides.nodeId
+        ? encodeRemoteMachineThreadId(overrides.nodeId, rawProj)
+        : rawProj;
+      return {
+        environmentId: overrides.envId as EnvironmentId,
+        id: uiId as ThreadId,
+        projectId: uiProj as ProjectId,
+        title: overrides.title,
+        createdAt: iso,
+        updatedAt: iso,
+        archivedAt: null,
+        pinnedAt: overrides.pinnedAt ?? null,
+        settledOverride: overrides.settledOverride ?? null,
+        snoozedUntil: overrides.snoozedUntil ?? null,
+        snoozedAt: null,
+        wokeAt: overrides.wokeAt ?? null,
+        activeOrderKey: null,
+        hasPendingApprovals: overrides.hasPendingApprovals ?? false,
+        hasPendingUserInput: false,
+        pendingApprovals: [],
+        pendingUserInputs: [],
+        pendingBackgroundTasks: [],
+        pendingSubagentRequest: null,
+        latestRun:
+          overrides.latestRun !== undefined
+            ? overrides.latestRun
+            : overrides.runtimeStatus
+              ? { status: overrides.runtimeStatus, requestedAt: iso, startedAt: iso, completedAt: null }
+              : { status: "completed", requestedAt: iso, startedAt: iso, completedAt: iso },
+        latestUserMessageAt: iso,
+        latestUserAuthoredMessageAt: iso,
+        lastVisitedAt: overrides.lastVisitedAt ?? iso,
+        notificationCompletedAt: null,
+        markedUnreadCompletionAt: overrides.markedUnreadCompletionAt ?? null,
+        lineage: { relationshipToParent: null, parentThreadId: null, rootThreadId: uiId },
+        source: {
+          ...(overrides.nodeId
+            ? { remoteMachine: { nodeId: overrides.nodeId, name: `Machine ${overrides.nodeId}` } }
+            : {}),
+          ...(overrides.providerWait ? { providerWait: overrides.providerWait } : {}),
+          ...(overrides.launchedBy
+            ? {
+                launchedBy: {
+                  kind: "launch" as const,
+                  environmentId: overrides.launchedBy.environmentId as EnvironmentId | null,
+                  threadId: overrides.launchedBy.threadId as ThreadId,
+                  environmentLabel: null,
+                  threadTitle: null,
+                  via: overrides.launchedBy.via ?? "thread_launch",
+                },
+              }
+            : {}),
+        },
+        runtime: overrides.runtimeStatus ? { status: overrides.runtimeStatus } : null,
+      } as unknown as EnvironmentThreadShell;
+    };
+
+    const allShells: Array<EnvironmentThreadShell> = [];
+
+    // 1. GOAT2GOAT launcher root on machine 0 (env-00)
+    const goat2goat = makeScaleShell({
+      envId: "env-00",
+      id: "goat2goat",
+      title: "GOAT2GOAT",
+      updatedAtMs: NOW_MS - 1_000,
+    });
+    allShells.push(goat2goat);
+
+    // 2. 1,000 folded children under GOAT2GOAT (131 local on env-00 + 869 cross-machine across 17 other machines),
+    //    all newer than most top-level roots so a naive recency query would fill Page 1 with children!
+    for (let i = 0; i < 1_000; i += 1) {
+      const isLocal = i < 131;
+      const machineIdx = isLocal ? 0 : 1 + (i % 17);
+      const isRemoteRelayed = machineIdx >= 10;
+      const envId = isRemoteRelayed ? "env-hub" : `env-${String(machineIdx).padStart(2, "0")}`;
+      const nodeId = isRemoteRelayed ? `node-${String(machineIdx).padStart(2, "0")}` : undefined;
+      const updatedAtMs = NOW_MS - 10_000 - i * 10;
+      const isNeedsYou = i === 900;
+      const isRunning = i === 901 || i === 902 || i === 903;
+      const isRemoteDelegatedRunning = i === 904;
+      const isUnread = i >= 905 && i < 910;
+      allShells.push(
+        makeScaleShell({
+          envId,
+          ...(nodeId ? { nodeId } : {}),
+          id: `g2g-child-${String(i).padStart(4, "0")}`,
+          title: `GOAT2GOAT child #${i}`,
+          updatedAtMs,
+          hasPendingApprovals: isNeedsYou,
+          ...(isRunning || isRemoteDelegatedRunning ? { runtimeStatus: "running" } : {}),
+          ...(isUnread
+            ? {
+                lastVisitedAt: new Date(updatedAtMs - 5_000).toISOString(),
+                markedUnreadCompletionAt: new Date(updatedAtMs).toISOString(),
+              }
+            : {}),
+          launchedBy: {
+            environmentId: "env-00",
+            threadId: "goat2goat",
+            via: isRemoteDelegatedRunning ? "delegate_task" : "thread_launch",
+          },
+        }),
+      );
+    }
+
+    // 3. 120 ordinary idle top-level roots spread across all 18 machines
+    for (let i = 0; i < 120; i += 1) {
+      const machineIdx = i % 18;
+      const isRemoteRelayed = machineIdx >= 10;
+      const envId = isRemoteRelayed ? "env-hub" : `env-${String(machineIdx).padStart(2, "0")}`;
+      const nodeId = isRemoteRelayed ? `node-${String(machineIdx).padStart(2, "0")}` : undefined;
+      allShells.push(
+        makeScaleShell({
+          envId,
+          ...(nodeId ? { nodeId } : {}),
+          id: `idle-root-${String(i).padStart(3, "0")}`,
+          projectId: `proj-${i % 3}`,
+          title: `Idle root #${i}`,
+          updatedAtMs: NOW_MS - 100_000 - i * 1_000,
+        }),
+      );
+    }
+
+    // 4. Old priority roots (older than all 120 idle roots!) across multiple machines — ZERO may be omitted!
+    const VERY_OLD = NOW_MS - 10_000_000;
+    const priorityRoots = [
+      makeScaleShell({
+        envId: "env-01",
+        id: "pri-unread",
+        title: "Old Unread Root",
+        updatedAtMs: VERY_OLD - 1_000,
+        lastVisitedAt: new Date(VERY_OLD - 5_000).toISOString(),
+        markedUnreadCompletionAt: new Date(VERY_OLD - 1_000).toISOString(),
+      }),
+      makeScaleShell({
+        envId: "env-02",
+        id: "pri-pinned",
+        title: "Old Pinned Root",
+        updatedAtMs: VERY_OLD - 2_000,
+        pinnedAt: new Date(VERY_OLD - 2_000).toISOString(),
+      }),
+      makeScaleShell({
+        envId: "env-03",
+        id: "pri-queued",
+        title: "Old Queued Root",
+        updatedAtMs: VERY_OLD - 3_000,
+        runtimeStatus: "queued",
+      }),
+      makeScaleShell({
+        envId: "env-04",
+        id: "pri-starting",
+        title: "Old Starting Root",
+        updatedAtMs: VERY_OLD - 4_000,
+        runtimeStatus: "starting",
+      }),
+      makeScaleShell({
+        envId: "env-05",
+        id: "pri-provider-wait",
+        title: "Old Retrying ProviderWait Root",
+        updatedAtMs: VERY_OLD - 5_000,
+        providerWait: { reason: "rate_limit" },
+      }),
+      makeScaleShell({
+        envId: "env-06",
+        id: "pri-woke",
+        title: "Old Woke Root",
+        updatedAtMs: VERY_OLD - 6_000,
+        wokeAt: new Date(VERY_OLD - 5_500).toISOString(),
+        lastVisitedAt: new Date(VERY_OLD - 6_000).toISOString(),
+      }),
+      makeScaleShell({
+        envId: "env-07",
+        id: "pri-active-override",
+        title: "Old Active Override Root",
+        updatedAtMs: VERY_OLD - 7_000,
+        settledOverride: "active",
+      }),
+    ];
+    allShells.push(...priorityRoots);
+
+    // 5. Quiet old parent launcher (NO own priority flags!) with a running remote child
+    const quietParent = makeScaleShell({
+      envId: "env-08",
+      id: "quiet-parent",
+      title: "Quiet Parent Launcher",
+      updatedAtMs: VERY_OLD - 8_000,
+    });
+    const quietParentActiveRemoteChild = makeScaleShell({
+      envId: "env-hub",
+      nodeId: "node-15",
+      id: "remote-active-child",
+      title: "Active Remote Child",
+      updatedAtMs: NOW_MS - 500,
+      runtimeStatus: "running",
+      launchedBy: { environmentId: "env-08", threadId: "quiet-parent" },
+    });
+    allShells.push(quietParent, quietParentActiveRemoteChild);
+
+    // 6. Quiet old 2-level nested grandparent -> quiet mid-launcher -> running remote grandchild
+    const quietGrandparent = makeScaleShell({
+      envId: "env-09",
+      id: "quiet-grandparent",
+      title: "Quiet Grandparent",
+      updatedAtMs: VERY_OLD - 9_000,
+    });
+    const quietMidParent = makeScaleShell({
+      envId: "env-09",
+      id: "quiet-mid",
+      title: "Quiet Mid Launcher",
+      updatedAtMs: VERY_OLD - 8_500,
+      launchedBy: { environmentId: "env-09", threadId: "quiet-grandparent" },
+    });
+    const activeGrandchild = makeScaleShell({
+      envId: "env-hub",
+      nodeId: "node-16",
+      id: "active-grandchild",
+      title: "Active Grandchild",
+      updatedAtMs: NOW_MS - 400,
+      runtimeStatus: "running",
+      launchedBy: { environmentId: "env-09", threadId: "quiet-mid" },
+    });
+    allShells.push(quietGrandparent, quietMidParent, activeGrandchild);
+
+    // 7. Snoozed launcher with 1 running child + 10 quiet children (ONLY running child unfolds!)
+    const snoozedLauncher = makeScaleShell({
+      envId: "env-01",
+      id: "snoozed-launcher",
+      title: "Snoozed Launcher",
+      updatedAtMs: NOW_MS - 2_000,
+      snoozedUntil: new Date(NOW_MS + 3_600_000).toISOString(),
+    });
+    const snoozedActiveChild = makeScaleShell({
+      envId: "env-01",
+      id: "snoozed-active-child",
+      title: "Snoozed Active Child",
+      updatedAtMs: NOW_MS - 1_500,
+      runtimeStatus: "running",
+      launchedBy: { environmentId: "env-01", threadId: "snoozed-launcher" },
+    });
+    allShells.push(snoozedLauncher, snoozedActiveChild);
+    for (let i = 0; i < 10; i += 1) {
+      allShells.push(
+        makeScaleShell({
+          envId: "env-01",
+          id: `snoozed-quiet-child-${i}`,
+          title: `Snoozed Quiet Child #${i}`,
+          updatedAtMs: NOW_MS - 1_600 - i * 10,
+          launchedBy: { environmentId: "env-01", threadId: "snoozed-launcher" },
+        }),
+      );
+    }
+
+    const threadByKey = buildThreadByKeyMap(allShells);
+    const { store } = createFakeQueryStore([]);
+    setActiveRustShellStore(store);
+    await syncLiveShellThreadsToRustIndex(store, allShells, { nowMs: NOW_MS });
+
+    // Query Page 1 (limit = 60) across All Machines!
+    const page1 = await queryRustShellThreadPage(store, {
+      environmentId: null,
+      searchQuery: "",
+      limit: 60,
+      threadByKey,
+    });
+
+    // Fix 1: Page 1 has ZERO of GOAT2GOAT's 1,000 folded children and ZERO of snoozedLauncher's 10 quiet children!
+    const page1Ids = new Set(page1.pageThreads.map((t) => String(t.id)));
+    expect(page1.pageThreads.some((t) => String(t.id).includes("g2g-child-"))).toBe(false);
+    expect(page1.pageThreads.some((t) => String(t.id).includes("snoozed-quiet-child-"))).toBe(false);
+    expect(page1.hasMore).toBe(true);
+    // Page 1 contains at least 60 top-level roots spread across all 18 machines!
+    const totalRootsInSummary = computeRustScopeTotalRoots(page1.summary, {
+      environmentId: null,
+      projectRefs: null,
+    });
+    // 1 (goat2goat) + 120 (idle) + 7 (priority) + 1 (quiet-parent) + 1 (quiet-grandparent) + 1 (snoozed-launcher) = 131 roots
+    expect(totalRootsInSummary).toBe(131);
+    const loadedRootsCount = countLoadedRustRootsInScope(page1.cards, {
+      environmentId: null,
+      projectRefs: null,
+    });
+    expect(loadedRootsCount).toBeGreaterThanOrEqual(60);
+    expect(totalRootsInSummary! - loadedRootsCount).toBeGreaterThan(50);
+
+    // Fix 2: ZERO priority or ancestor omissions!
+    for (const expectedId of [
+      "goat2goat",
+      "pri-unread",
+      "pri-pinned",
+      "pri-queued",
+      "pri-starting",
+      "pri-provider-wait",
+      "pri-woke",
+      "pri-active-override",
+      "quiet-parent",
+      "quiet-grandparent",
+      "snoozed-launcher",
+      "snoozed-active-child",
+    ]) {
+      expect(page1Ids.has(expectedId)).toBe(true);
+    }
+
+    // Fix 3: Collapsed GOAT2GOAT renders exact 1,000 count + running/needsYou + approval lift with 0 child rows in layout!
+    const layout = buildThreadListV2Items({
+      threads: page1.pageThreads,
+      rustCardQuery: page1,
+      threadByKey,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    expect(layout.items.some((item) => String(item.thread.id).includes("g2g-child-"))).toBe(false);
+    const g2gItem = layout.items.find((item) => String(item.thread.id) === "goat2goat");
+    expect(g2gItem?.lift).toBe("approval");
+    const g2gMarker = layout.launchMarkers?.find(
+      (m) => m.entry.kind === "launch-group" && m.entry.parentKey === "env-00:goat2goat",
+    );
+    expect(g2gMarker?.entry).toMatchObject({
+      kind: "launch-group",
+      expanded: false,
+      loaded: 0,
+      label: "1000 threads · 4 running · 1 needs you",
+    });
+    // Quiet parent & quiet grandparent both receive "working" Priority lift from their remote active descendants!
+    expect(layout.items.find((item) => String(item.thread.id) === "quiet-parent")?.lift).toBe("working");
+    expect(layout.items.find((item) => String(item.thread.id) === "quiet-grandparent")?.lift).toBe("working");
+    // Snoozed launcher unfolded its running child cleanly as a top-level item!
+    expect(layout.items.some((item) => String(item.thread.id) === "snoozed-active-child")).toBe(true);
+
+    // Lazy 25-row active-first expansion of GOAT2GOAT via SQLite `launcherKey` index
+    const exp1 = await queryRustLauncherChildrenPage(store, {
+      launcherKey: "env-00:goat2goat",
+      limit: 25,
+      threadByKey,
+    });
+    expect(exp1.threads).toHaveLength(25);
+    expect(exp1.hasMore).toBe(true);
+    expect(exp1.nextCursor?.sortRank).toBe(3);
+    // NeedsYou (#900) first, then the 4 running (#901..#904), then the 5 unread (#905..#909), then 15 quiet!
+    expect(String(exp1.threads[0]?.id)).toContain("g2g-child-0900");
+    const top5Ids = exp1.threads.slice(0, 5).map((t) => String(t.id));
+    expect(top5Ids.every((id) => /g2g-child-090[0-4]$/.test(id))).toBe(true);
+    const next5Ids = exp1.threads.slice(5, 10).map((t) => String(t.id));
+    expect(next5Ids.every((id) => /g2g-child-090[5-9]$/.test(id))).toBe(true);
+
+    // Page 2 of GOAT2GOAT children continues deterministically with 0 duplicates!
+    const exp2 = await queryRustLauncherChildrenPage(store, {
+      launcherKey: "env-00:goat2goat",
+      cursor: exp1.nextCursor,
+      limit: 25,
+      threadByKey,
+    });
+    expect(exp2.threads).toHaveLength(25);
+    const exp1Keys = new Set(exp1.threads.map((t) => `${t.environmentId}:${t.id}`));
+    expect(exp2.threads.every((t) => !exp1Keys.has(`${t.environmentId}:${t.id}`))).toBe(true);
+
+    // Exact host/SQLite count deduplication formula (all 5 P1-1 cases: launch_pages/1, launch_pages/2, reconnect, stale SQLite, unfolded)
+    expect(
+      resolveLauncherChildCounts({
+        loadedCount: 0,
+        sqliteTotal: 879,
+        unsent: 121,
+        hostTotal: 131,
+        hostCrossMachine: false,
+      }),
+    ).toEqual({ localTotal: 879, hostUnsent: 121, totalCount: 1000 });
+    expect(
+      resolveLauncherChildCounts({
+        loadedCount: 5,
+        sqliteTotal: 25,
+        unsent: 95,
+        hostTotal: 100,
+        hostCrossMachine: false,
+        sameMachineLoadedCount: 5,
+      }),
+    ).toEqual({ localTotal: 25, hostUnsent: 95, totalCount: 120 });
+    expect(
+      resolveLauncherChildCounts({
+        loadedCount: 0,
+        sqliteTotal: 105,
+        unsent: 95,
+        hostTotal: 100,
+        hostCrossMachine: true,
+      }),
+    ).toEqual({ localTotal: 105, hostUnsent: 0, totalCount: 105 });
+    expect(
+      resolveLauncherChildCounts({
+        loadedCount: 0,
+        sqliteTotal: 200,
+        unsent: 990,
+        hostTotal: 1000,
+        hostCrossMachine: true,
+      }),
+    ).toEqual({ localTotal: 200, hostUnsent: 800, totalCount: 1000 });
+    expect(
+      resolveLauncherChildCounts({
+        loadedCount: 7,
+        sqliteTotal: 7,
+        unsent: 90,
+        hostTotal: 100,
+        hostCrossMachine: true,
+        unfoldedCount: 3,
+      }),
+    ).toEqual({ localTotal: 7, hostUnsent: 90, totalCount: 97 });
+    expect(
+      resolveLauncherChildCounts({ loadedCount: 0, sqliteTotal: 1000, unsent: 0 }),
+    ).toEqual({ localTotal: 1000, hostUnsent: 0, totalCount: 1000 });
+
+    // Legacy v2 native binary backward-compatibility check (no getShellCards, no totalRoots/launchers)
+    const { store: legacyStore } = createFakeQueryStore([], { legacyV2: true });
+    await syncLiveShellThreadsToRustIndex(legacyStore, [goat2goat, ...priorityRoots], { nowMs: NOW_MS });
+    const legacyPage = await queryRustShellThreadPage(legacyStore, {
+      environmentId: null,
+      searchQuery: "",
+      limit: 60,
+      threadByKey,
+    });
+    expect(legacyPage.pageThreads.length).toBe(8);
+    expect(legacyPage.launcherRollup).toBeNull();
+    expect(computeRustScopeTotalRoots(legacyPage.summary, { environmentId: null })).toBeNull();
+  });
+
+  it("P1-3, P1-4, P2-5: filters mismatched launcherKey defensively, separates subtree lift from direct-child counts, merges higher urgency into already-visited ancestors, rescues hidden subagent roots, and unfolds activeOverride/providerWait children", async () => {
+    const NOW = "2026-12-18T12:00:00.000Z";
+    const NOW_MS = Date.parse(NOW);
+    const ENV = "env-00" as EnvironmentId;
+    const PROJ = "proj-00" as ProjectId;
+
+    const makeShell = (
+      id: string,
+      opts?: {
+        updatedOffsetMs?: number;
+        needsYou?: boolean;
+        running?: boolean;
+        unread?: boolean;
+        snoozed?: boolean;
+        settledOverride?: "active" | "settled" | null;
+        providerWait?: boolean;
+        launchedBy?: { threadId: string; environmentId?: string; via?: "thread_launch" | "delegate_task" };
+        subagentParentId?: string;
+      },
+    ): EnvironmentThreadShell => {
+      const updatedIso = new Date(NOW_MS - (opts?.updatedOffsetMs ?? 0)).toISOString();
+      const visitIso = opts?.unread
+        ? new Date(NOW_MS - (opts?.updatedOffsetMs ?? 0) - 60_000).toISOString()
+        : updatedIso;
+      return {
+        environmentId: ENV,
+        id: id as ThreadId,
+        projectId: PROJ,
+        title: `Thread ${id}`,
+        createdAt: updatedIso,
+        updatedAt: updatedIso,
+        latestUserMessageAt: updatedIso,
+        lastVisitedAt: visitIso,
+        archivedAt: null,
+        pinnedAt: null,
+        snoozedUntil: opts?.snoozed ? "2026-12-19T12:00:00.000Z" : null,
+        settledOverride: opts?.settledOverride ?? null,
+        hasPendingApprovals: opts?.needsYou === true,
+        hasPendingUserInput: false,
+        pendingSubagentRequest: null,
+        pendingBackgroundTasks: [],
+        runtime: opts?.running ? { status: "running" } : null,
+        latestRun: opts?.unread
+          ? { status: "completed", completedAt: updatedIso }
+          : opts?.running
+            ? { status: "running" }
+            : null,
+        lineage: {
+          parentThreadId: opts?.subagentParentId ? (opts.subagentParentId as ThreadId) : null,
+          relationshipToParent: opts?.subagentParentId ? "subagent" : null,
+          rootThreadId: (opts?.subagentParentId ?? id) as ThreadId,
+        },
+        source: {
+          ...(opts?.providerWait ? { providerWait: { reason: "rate_limit" } } : {}),
+          ...(opts?.launchedBy
+            ? {
+                launchedBy: {
+                  kind: "launch",
+                  threadId: opts.launchedBy.threadId as ThreadId,
+                  environmentId: (opts.launchedBy.environmentId ?? ENV) as EnvironmentId,
+                  via: opts.launchedBy.via ?? "thread_launch",
+                },
+              }
+            : {}),
+        },
+      } as unknown as EnvironmentThreadShell;
+    };
+
+    // 1. 1-child launcher `one-child-root` -> 1 quiet child `mid-1` -> 5 grandchildren needing attention!
+    // Must lift `one-child-root` to Priority ("approval") WITHOUT polluting its badge to "1 thread · 5 need you"!
+    const oneChildRoot = makeShell("one-child-root", { updatedOffsetMs: 9_000_000 });
+    const mid1 = makeShell("mid-1", {
+      updatedOffsetMs: 8_900_000,
+      launchedBy: { threadId: "one-child-root" },
+    });
+    const fiveGrandchildren = Array.from({ length: 5 }, (_, i) =>
+      makeShell(`gc-${i}`, {
+        updatedOffsetMs: 1000 + i,
+        needsYou: true,
+        launchedBy: { threadId: "mid-1" },
+      }),
+    );
+
+    // 2. Diamond / asymmetric-depth urgency merge:
+    // `grand-root` -> `branch-root` -> `shallow-unread-parent` -> `unread-leaf` (depth 1 -> visits `branch-root` with UNSEEN first!)
+    // `grand-root` -> `branch-root` -> `deep-parent` -> `deep-mid` -> `needs-leaf` (depth 2 -> arrives at ALREADY-VISITED `branch-root` with ATTENTION!)
+    const grandRoot = makeShell("grand-root", { updatedOffsetMs: 9_100_000 });
+    const branchRoot = makeShell("branch-root", {
+      updatedOffsetMs: 9_050_000,
+      launchedBy: { threadId: "grand-root" },
+    });
+    const shallowParent = makeShell("shallow-unread-parent", {
+      updatedOffsetMs: 9_040_000,
+      launchedBy: { threadId: "branch-root" },
+    });
+    const unreadLeaf = makeShell("unread-leaf", {
+      updatedOffsetMs: 5_000,
+      unread: true,
+      launchedBy: { threadId: "shallow-unread-parent" },
+    });
+    const deepParent = makeShell("deep-parent", {
+      updatedOffsetMs: 9_030_000,
+      launchedBy: { threadId: "branch-root" },
+    });
+    const deepMid = makeShell("deep-mid", {
+      updatedOffsetMs: 9_020_000,
+      launchedBy: { threadId: "deep-parent" },
+    });
+    const needsLeaf = makeShell("needs-leaf", {
+      updatedOffsetMs: 4_000,
+      needsYou: true,
+      launchedBy: { threadId: "deep-mid" },
+    });
+
+    // 3. Hidden subagent owner: `subagent-owner-root` -> hidden subagent `hidden-sub` -> launched thread `sub-launched-needs`
+    const subagentOwnerRoot = makeShell("subagent-owner-root", { updatedOffsetMs: 9_200_000 });
+    const hiddenSub = makeShell("hidden-sub", {
+      updatedOffsetMs: 9_190_000,
+      subagentParentId: "subagent-owner-root",
+    });
+    const subLaunchedNeeds = makeShell("sub-launched-needs", {
+      updatedOffsetMs: 3_000,
+      needsYou: true,
+      launchedBy: { threadId: "hidden-sub" },
+    });
+
+    // 4. Snoozed launcher with children having `settledOverride: "active"` and `providerWait` (P2-5)
+    const snoozedRoot = makeShell("snoozed-root", { updatedOffsetMs: 2_000, snoozed: true });
+    const childActiveOverride = makeShell("child-active-override", {
+      updatedOffsetMs: 1_500,
+      settledOverride: "active",
+      launchedBy: { threadId: "snoozed-root" },
+    });
+    const childProviderWait = makeShell("child-provider-wait", {
+      updatedOffsetMs: 1_400,
+      providerWait: true,
+      launchedBy: { threadId: "snoozed-root" },
+    });
+
+    // 60 newer ordinary filler roots so the quiet rescued roots fall well outside Page 1's top-20 window
+    const fillers = Array.from({ length: 60 }, (_, i) =>
+      makeShell(`filler-${String(i).padStart(2, "0")}`, { updatedOffsetMs: 10_000 + i * 1_000 }),
+    );
+
+    const allShells = [
+      oneChildRoot,
+      mid1,
+      ...fiveGrandchildren,
+      grandRoot,
+      branchRoot,
+      shallowParent,
+      unreadLeaf,
+      deepParent,
+      deepMid,
+      needsLeaf,
+      subagentOwnerRoot,
+      hiddenSub,
+      subLaunchedNeeds,
+      snoozedRoot,
+      childActiveOverride,
+      childProviderWait,
+      ...fillers,
+    ];
+    const threadByKey = buildThreadByKeyMap(allShells);
+    const { store } = createFakeQueryStore([]);
+    await syncLiveShellThreadsToRustIndex(store, allShells, { nowMs: NOW_MS });
+
+    const page = await queryRustShellThreadPage(store, {
+      environmentId: null,
+      searchQuery: "",
+      limit: 20,
+      threadByKey,
+    });
+
+    // All three quiet ancestor roots (1-child, diamond grand-root, hidden subagent owner) are rescued onto Page 1!
+    const pageIds = new Set(page.pageThreads.map((t) => String(t.id)));
+    expect(pageIds.has("one-child-root")).toBe(true);
+    expect(pageIds.has("grand-root")).toBe(true);
+    expect(pageIds.has("subagent-owner-root")).toBe(true);
+    // P2-5: snoozed launcher unfolds both ACTIVE_OVERRIDE and PROVIDER_WAIT children onto Page 1!
+    expect(pageIds.has("child-active-override")).toBe(true);
+    expect(pageIds.has("child-provider-wait")).toBe(true);
+
+    // P1-4: Direct-child counts are NEVER polluted by grandchildren counts; subtree lift flags are separate!
+    const oneChildRollup = page.launcherRollup?.get(`${ENV}:one-child-root`);
+    expect(oneChildRollup).toMatchObject({
+      totalCards: 1,
+      needsYouCards: 0,
+      runningCards: 0,
+      liftedAttention: true,
+    });
+    // Diamond merge: both `branch-root` and `grand-root` receive `liftedAttention: true` despite `branch-root` being visited first with UNSEEN!
+    expect(page.launcherRollup?.get(`${ENV}:branch-root`)?.liftedAttention).toBe(true);
+    expect(page.launcherRollup?.get(`${ENV}:grand-root`)?.liftedAttention).toBe(true);
+    // Hidden subagent owner receives `liftedAttention: true`!
+    expect(page.launcherRollup?.get(`${ENV}:subagent-owner-root`)?.liftedAttention).toBe(true);
+
+    const layout = buildThreadListV2Items({
+      threads: page.pageThreads,
+      rustCardQuery: page,
+      threadByKey,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      settlementEnvironmentIds: new Set([ENV]),
+      snoozeEnvironmentIds: new Set([ENV]),
+      launcherRollup: page.launcherRollup,
+      expandedLauncherChildren: [],
+    });
+    // `one-child-root` lifts to Priority with "approval", while its launch badge says "1 thread" (NOT "1 thread · 5 need you")!
+    expect(layout.items.find((item) => String(item.thread.id) === "one-child-root")?.lift).toBe("approval");
+    const oneChildMarker = layout.launchMarkers?.find(
+      (m) => m.entry.kind === "launch-group" && m.entry.parentKey === `${ENV}:one-child-root`,
+    );
+    expect(oneChildMarker?.entry).toMatchObject({
+      kind: "launch-group",
+      label: "1 thread",
+    });
+    // `grand-root` and `subagent-owner-root` both lift to Priority with "approval"!
+    expect(layout.items.find((item) => String(item.thread.id) === "grand-root")?.lift).toBe("approval");
+    expect(layout.items.find((item) => String(item.thread.id) === "subagent-owner-root")?.lift).toBe("approval");
+
+    // P1-3: queryRustLauncherChildrenPage defensively filters out mismatched launcherKey rows (e.g. buggy/legacy native query)
+    const m = rustShellScopedMachineId(ENV, ENV);
+    const leakyStore = {
+      query: {
+        queryCards: async () => ({
+          cards: [
+            {
+              machineId: m,
+              threadId: "mid-1",
+              projectId: PROJ,
+              parentThreadId: null,
+              launcherKey: `${ENV}:one-child-root`,
+              isRoot: false,
+              priorityFlags: 0,
+              title: "Matched Child",
+              status: "idle",
+              running: false,
+              needsYou: false,
+              archived: false,
+              updatedAtMs: NOW_MS,
+              cardSeq: 1,
+            },
+            {
+              machineId: m,
+              threadId: "filler-00",
+              projectId: PROJ,
+              parentThreadId: null,
+              launcherKey: null,
+              isRoot: true,
+              priorityFlags: 0,
+              title: "Leaked Root",
+              status: "idle",
+              running: false,
+              needsYou: false,
+              archived: false,
+              updatedAtMs: NOW_MS,
+              cardSeq: 2,
+            },
+            {
+              machineId: m,
+              threadId: "gc-0",
+              projectId: PROJ,
+              parentThreadId: null,
+              launcherKey: `${ENV}:mid-1`,
+              isRoot: false,
+              priorityFlags: 0,
+              title: "Leaked Other Launcher Child",
+              status: "idle",
+              running: false,
+              needsYou: false,
+              archived: false,
+              updatedAtMs: NOW_MS,
+              cardSeq: 3,
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        }),
+      },
+    } as unknown as Parameters<typeof queryRustLauncherChildrenPage>[0];
+
+    const filteredPage = await queryRustLauncherChildrenPage(leakyStore, {
+      launcherKey: `${ENV}:one-child-root`,
+      limit: 25,
+      threadByKey,
+    });
+    expect(filteredPage.cards.map((c) => c.threadId)).toEqual(["mid-1"]);
+    expect(filteredPage.threads.map((t) => String(t.id))).toEqual(["mid-1"]);
   });
 });

@@ -1098,6 +1098,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             sidebar_auto_settle_on_merge: None,
             sidebar_auto_settle_keep_pull_requests: None,
             keep_awake_while_agents_work: None,
+            keep_awake_display: None,
             lan_connections: None,
             direct_mode: None,
             pen_impl: None,

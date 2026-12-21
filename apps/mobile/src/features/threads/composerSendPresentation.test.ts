@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveComposerSendPresentation } from "./composerSendPresentation";
+import {
+  isComposerDeliveryDeferred,
+  resolveComposerSendPresentation,
+} from "./composerSendPresentation";
 
 const idle = {
   editingQueuedMessage: false,
@@ -9,6 +12,59 @@ const idle = {
   followUpBehavior: "queue",
   deliveryDeferred: false,
 } as const;
+
+describe("isComposerDeliveryDeferred", () => {
+  it("never defers a fleet machine New Task draft that starts immediately on that machine (#6591)", () => {
+    expect(
+      isComposerDeliveryDeferred({
+        isDraft: true,
+        isRemoteMachineTarget: true,
+        connectionState: "connected",
+        queueCount: 0,
+        attachmentsUploading: true,
+      }),
+    ).toBe(false);
+    expect(
+      isComposerDeliveryDeferred({
+        isDraft: true,
+        isRemoteMachineTarget: true,
+        connectionState: "offline",
+        queueCount: 0,
+        attachmentsUploading: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("defers a local New Task draft when offline or while attachments are still uploading", () => {
+    expect(
+      isComposerDeliveryDeferred({
+        isDraft: true,
+        isRemoteMachineTarget: false,
+        connectionState: "connected",
+        queueCount: 0,
+        attachmentsUploading: true,
+      }),
+    ).toBe(true);
+    expect(
+      isComposerDeliveryDeferred({
+        isDraft: true,
+        isRemoteMachineTarget: false,
+        connectionState: "offline",
+        queueCount: 0,
+        attachmentsUploading: false,
+      }),
+    ).toBe(true);
+    expect(
+      isComposerDeliveryDeferred({
+        isDraft: true,
+        isRemoteMachineTarget: false,
+        connectionState: "connected",
+        queueCount: 0,
+        attachmentsUploading: false,
+      }),
+    ).toBe(false);
+  });
+});
 
 describe("resolveComposerSendPresentation", () => {
   it("shows the outbox action when delivery is deferred", () => {

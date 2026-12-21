@@ -551,6 +551,7 @@ impl Goat2PhoneAdapter {
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if use_sidecar {
+            crate::refusal::normalize_policy_denied_receipt(&mut receipt);
             self.latch_sidecar_pause_receipt(&device_id, &receipt);
         }
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {

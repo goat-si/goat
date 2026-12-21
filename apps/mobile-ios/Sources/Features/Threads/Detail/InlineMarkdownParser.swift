@@ -1,8 +1,7 @@
 import Foundation
 
 /// Bounded thread-safe LRU cache for parsed inline markdown spans with O(1) incremental
-/// prefix-extension support so rich streaming paragraphs (e.g. `**start**` + 1,000 word tokens)
-/// never reparse from index 0 on every token chunk (C-Gate R3 P1).
+/// prefix-extension support so rich streaming paragraphs never reparse from index 0 on every chunk.
 private final class InlineMarkdownLRUCache: @unchecked Sendable {
     private let lock = NSLock()
     private let capacity: Int
@@ -13,73 +12,40 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
     private var hits: Int = 0
     private var misses: Int = 0
 
-    init(capacity: Int = 256) {
-        self.capacity = max(32, capacity)
-    }
+    init(capacity: Int = 256) { self.capacity = max(32, capacity) }
 
-    /// Byte-identical raw UTF-8 prefix check (C `memcmp`, immune to Unicode NFD/NFC canonical-equivalence
-    /// byte-length mismatch so NFD `한` never matches NFC `한` with the wrong UTF-8 offset).
     static func hasByteIdenticalUTF8Prefix(_ string: String, prefix: String) -> Bool {
-        var s = string
-        var p = prefix
+        var s = string, p = prefix
         return s.withUTF8 { sBuf in
             p.withUTF8 { pBuf in
-                guard sBuf.count > pBuf.count, let sBase = sBuf.baseAddress, let pBase = pBuf.baseAddress else {
-                    return false
-                }
+                guard sBuf.count > pBuf.count, let sBase = sBuf.baseAddress, let pBase = pBuf.baseAddress else { return false }
                 return memcmp(sBase, pBase, pBuf.count) == 0
             }
         }
     }
 
-    func getOrExtend(
-        _ key: String,
-        suffixHasTrigger: (Substring) -> Bool
-    ) -> [MarkdownInlineSpan]? {
+    func getOrExtend(_ key: String, suffixHasTrigger: (Substring) -> Bool) -> [MarkdownInlineSpan]? {
         lock.withLock {
-            // Fast path 1: exact match on most-recently-parsed string (no Dictionary hash)
-            if !lastKey.isEmpty, key == lastKey {
-                hits += 1
-                return lastSpans
-            }
-            // Fast path 2: O(1) incremental prefix extension for live streaming paragraphs.
-            // Requires byte-identical UTF-8 prefix (prevents NFD/NFC slicing bugs) and guards
-            // against ambiguous URL tails (`https://example.` + `org`, `goat-thread://` + `v1/thr`).
-            if !lastKey.isEmpty,
-               !lastSpans.isEmpty,
-               !lastKey.hasSuffix("\\"),
+            if !lastKey.isEmpty, key == lastKey { hits += 1; return lastSpans }
+            if !lastKey.isEmpty, !lastSpans.isEmpty, !lastKey.hasSuffix("\\"),
                Self.hasByteIdenticalUTF8Prefix(key, prefix: lastKey)
             {
-                let suffixStart = key.utf8.index(key.utf8.startIndex, offsetBy: lastKey.utf8.count)
-                let suffix = key[suffixStart...]
+                let suffix = key[key.utf8.index(key.utf8.startIndex, offsetBy: lastKey.utf8.count)...]
                 if !suffix.isEmpty, !suffixHasTrigger(suffix) {
-                    let suffixStartsWithWhitespace = suffix.first?.isWhitespace == true
+                    let startsWithWS = suffix.first?.isWhitespace == true
                     var canExtend = true
                     if let last = lastSpans.last {
                         switch last {
-                        case .link, .boldLink, .threadReference:
-                            canExtend = false
+                        case .link, .boldLink, .threadReference: canExtend = false
                         case .bold, .italic, .boldItalic, .strikethrough, .inlineCode, .inlineMath:
-                            if let first = suffix.first, first.isLetter || first.isNumber {
-                                canExtend = false
-                            }
+                            if let first = suffix.first, first.isLetter || first.isNumber { canExtend = false }
                         case .text(let prev):
-                            if !suffixStartsWithWhitespace {
-                                // Guard 1: trailing scheme/URL prefix in plain text (e.g. `goat-thread://` + `v1/thr`)
-                                if prev.utf8.contains(0x3A) {
-                                    canExtend = false
-                                }
-                                // Guard 2: punctuation glued directly after a `.link`/`.threadReference`
-                                // (e.g. `https://example.` -> `[.link("https://example"), .text(".")]` + `org`)
-                                if canExtend,
-                                   lastSpans.count >= 2,
-                                   !prev.contains(where: \.isWhitespace)
-                                {
+                            if !startsWithWS {
+                                if prev.utf8.contains(0x3A) { canExtend = false }
+                                if canExtend, lastSpans.count >= 2, !prev.contains(where: \.isWhitespace) {
                                     switch lastSpans[lastSpans.count - 2] {
-                                    case .link, .boldLink, .threadReference:
-                                        canExtend = false
-                                    default:
-                                        break
+                                    case .link, .boldLink, .threadReference: canExtend = false
+                                    default: break
                                     }
                                 }
                             }
@@ -88,25 +54,17 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
                     if canExtend {
                         var extended = lastSpans
                         let suffixStr = String(suffix)
-                        if case .text(let prev) = extended.last {
-                            extended[extended.count - 1] = .text(prev + suffixStr)
-                        } else {
-                            extended.append(.text(suffixStr))
-                        }
-                        lastKey = key
-                        lastSpans = extended
-                        hits += 1
+                        if case .text(let prev) = extended.last { extended[extended.count - 1] = .text(prev + suffixStr) }
+                        else { extended.append(.text(suffixStr)) }
+                        lastKey = key; lastSpans = extended; hits += 1
                         return extended
                     }
                 }
             }
-            // Fast path 3: O(1) settled LRU cache hit (for static message blocks on scroll/re-render)
             if let entry = storage[key] {
-                hits += 1
-                accessClock &+= 1
+                hits += 1; accessClock &+= 1
                 storage[key] = (value: entry.value, stamp: accessClock)
-                lastKey = key
-                lastSpans = entry.value
+                lastKey = key; lastSpans = entry.value
                 return entry.value
             }
             misses += 1
@@ -116,129 +74,62 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
 
     func set(_ key: String, value: [MarkdownInlineSpan]) {
         lock.withLock {
-            lastKey = key
-            lastSpans = value
-            storeLocked(key, value: value)
+            lastKey = key; lastSpans = value; accessClock &+= 1
+            storage[key] = (value: value, stamp: accessClock)
+            if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
+                storage.removeValue(forKey: evicted)
+            }
         }
     }
 
-    private func storeLocked(_ key: String, value: [MarkdownInlineSpan]) {
-        accessClock &+= 1
-        storage[key] = (value: value, stamp: accessClock)
-        if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
-            storage.removeValue(forKey: evicted)
-        }
-    }
-
-    func stats() -> (hits: Int, misses: Int, count: Int) {
-        lock.withLock { (hits, misses, storage.count) }
-    }
+    func stats() -> (hits: Int, misses: Int, count: Int) { lock.withLock { (hits, misses, storage.count) } }
 
     func reset() {
-        lock.withLock {
-            storage.removeAll()
-            accessClock = 0
-            lastKey = ""
-            lastSpans = []
-            hits = 0
-            misses = 0
-        }
+        lock.withLock { storage.removeAll(); accessClock = 0; lastKey = ""; lastSpans = []; hits = 0; misses = 0 }
     }
 
     func trimMemory() {
-        lock.withLock {
-            storage.removeAll()
-            lastKey = ""
-            lastSpans = []
-        }
+        lock.withLock { storage.removeAll(); lastKey = ""; lastSpans = [] }
     }
 }
 
-/// Deterministic O(N) inline markdown parser with zero regex backtracking and a UTF-8 plain-text fast path.
-/// Supports `**bold**`, `*italic*`, `***bold italic***`, `` `code` ``, `~~strike~~` (`singleTilde: false`),
-/// `[label](url)` with balanced URL parens, bare `https?://` links stopping at unmatched closing delimiters
-/// (preserving trailing CJK/Korean suffixes such as `(https://example.org/a)입니다.`),
-/// `goat-thread://` monochrome thread reference chips (`INLINE-THREAD-REF-01`), and `\n` preservation.
 /// Reads made by the feed's markdown scans, so tests can bound their work without a clock.
 struct MarkdownScanCounter {
     var steps = 0
 }
 
+/// Deterministic O(N) inline markdown parser facade.
+/// Routes production parsing directly to Rust `markdown_ffi` (`RustRichMarkdownBridge`) under
+/// `#if canImport(GoatClientCore)`, keeping a compact headless SwiftPM fallback ONLY when `GoatClientCore` is absent.
 public enum InlineMarkdownParser {
-    static let allowedSchemes: Set<String> = ["http", "https", "mailto", "goat-thread"]
     private static let cache = InlineMarkdownLRUCache(capacity: 256)
 
-    /// Cached entry point used by SwiftUI views to parse each prose block once per unique text,
-    /// with O(1) incremental suffix extension during live streaming.
     public static func parseCached(_ source: String) -> [MarkdownInlineSpan] {
         guard !source.isEmpty else { return [] }
-        if !containsInlineTriggerByte(source) {
-            return [.text(source)]
-        }
-        if let hit = cache.getOrExtend(source, suffixHasTrigger: containsSuffixBreakByte) {
-            return hit
-        }
+        if !containsInlineTriggerByte(source) { return [.text(source)] }
+        if let hit = cache.getOrExtend(source, suffixHasTrigger: containsSuffixBreakByte) { return hit }
         let parsed = parse(source)
         cache.set(source, value: parsed)
         return parsed
     }
 
-    internal static func cacheStats() -> (hits: Int, misses: Int, count: Int) {
-        cache.stats()
-    }
+    internal static func cacheStats() -> (hits: Int, misses: Int, count: Int) { cache.stats() }
+    internal static func resetCacheForTesting() { cache.reset() }
+    public static func trimMemory() { cache.trimMemory() }
 
-    internal static func resetCacheForTesting() {
-        cache.reset()
-    }
-
-    public static func trimMemory() {
-        cache.trimMemory()
-    }
-
-    /// Fast O(N) UTF-8 byte scan checking whether `source` contains any inline markdown trigger
-    /// (`\`, `` ` ``, `[`, `~`, `*`, `_`, or `:` for URL schemes). Plain prose returns immediately
-    /// without allocating `[Character]`.
     static func containsInlineTriggerByte(_ source: String) -> Bool {
-        for byte in source.utf8 {
-            switch byte {
-            case 0x5C, // '\'
-                 0x60, // '`'
-                 0x5B, // '['
-                 0x7E, // '~'
-                 0x2A, // '*'
-                 0x5F, // '_'
-                 0x24, // '$' (currency-safe inline math)
-                 0x3A: // ':' (for http://, https://, goat-thread://)
-                return true
-            default:
-                continue
-            }
+        source.utf8.contains { byte in
+            byte == 0x5C || byte == 0x60 || byte == 0x5B || byte == 0x7E
+                || byte == 0x2A || byte == 0x5F || byte == 0x24 || byte == 0x3A
         }
-        return false
     }
 
-    /// Conservative check for incremental suffix extension: rejects any byte that could close a prior
-    /// link/bracket/paren or open a new inline span (`\`, `` ` ``, `[`, `]`, `(`, `)`, `~`, `*`, `_`, `$`, `:`).
     static func containsSuffixBreakByte(_ suffix: Substring) -> Bool {
-        for byte in suffix.utf8 {
-            switch byte {
-            case 0x5C, // '\'
-                 0x60, // '`'
-                 0x5B, // '['
-                 0x5D, // ']'
-                 0x28, // '('
-                 0x29, // ')'
-                 0x7E, // '~'
-                 0x2A, // '*'
-                 0x5F, // '_'
-                 0x24, // '$'
-                 0x3A: // ':'
-                return true
-            default:
-                continue
-            }
+        suffix.utf8.contains { byte in
+            byte == 0x5C || byte == 0x60 || byte == 0x5B || byte == 0x5D
+                || byte == 0x28 || byte == 0x29 || byte == 0x7E || byte == 0x2A
+                || byte == 0x5F || byte == 0x24 || byte == 0x3A
         }
-        return false
     }
 
     public static func parse(_ source: String) -> [MarkdownInlineSpan] {
@@ -246,25 +137,75 @@ public enum InlineMarkdownParser {
         return parse(source, counter: &counter)
     }
 
-    struct InlineStyle: OptionSet {
+    static func parse(_ source: String, counter: inout MarkdownScanCounter) -> [MarkdownInlineSpan] {
+        guard !source.isEmpty else { return [] }
+        if !containsInlineTriggerByte(source) { return [.text(source)] }
+        #if canImport(GoatClientCore)
+        counter.steps += source.count
+        return RustRichMarkdownBridge.parseInlineSpansViaRustFFI(source, preserveSoftBreaks: true)
+        #else
+        return parseChars(Array(source), style: [], depth: 0, counter: &counter)
+        #endif
+    }
+
+    /// Single-pass O(N) bracket/paren match table (retained for `ThreadFeedMarkdownScanTests` parity on all platforms).
+    struct LinkMatches {
+        let textClose: [Int: Int]
+        let destinationClose: [Int: Int]
+
+        init(_ chars: [Character], counter: inout MarkdownScanCounter) {
+            textClose = Self.closes(chars, open: "[", close: "]", stops: { $0 == "\n" }, counter: &counter)
+            destinationClose = Self.closes(chars, open: "(", close: ")", stops: { $0.isWhitespace || $0 == "\n" }, counter: &counter)
+        }
+
+        static func closes(
+            _ chars: [Character], open: Character, close: Character, stops: (Character) -> Bool, counter: inout MarkdownScanCounter
+        ) -> [Int: Int] {
+            var found: [Int: Int] = [:], openers: [Int] = [], waiting: [[Int]] = [[]], index = 0
+            while index < chars.count {
+                counter.steps += 1
+                let ch = chars[index]
+                if ch == "\\" {
+                    if index + 1 < chars.count, chars[index + 1] == open { waiting[openers.count].append(index + 1) }
+                    index += 2; continue
+                }
+                if stops(ch) { openers.removeAll(); waiting = [[]] }
+                else if ch == open { openers.append(index); waiting.append([]) }
+                else if ch == close {
+                    for start in waiting[openers.count] { found[start] = index }
+                    if let start = openers.popLast() { found[start] = index; waiting.removeLast() } else { waiting[0].removeAll() }
+                }
+                index += 1
+            }
+            return found
+        }
+    }
+
+    static func markdownLink(in chars: [Character], from start: Int, matches: LinkMatches) -> (label: String, url: String, nextIndex: Int)? {
+        guard start < chars.count, chars[start] == "[", let textEnd = matches.textClose[start], textEnd > start + 1 else { return nil }
+        let openParen = textEnd + 1
+        guard openParen < chars.count, chars[openParen] == "(", let destEnd = matches.destinationClose[openParen] else { return nil }
+        let rawURL = String(chars[(openParen + 1)..<destEnd]).trimmingCharacters(in: .whitespaces)
+        return rawURL.isEmpty ? nil : (String(chars[(start + 1)..<textEnd]), rawURL, destEnd + 1)
+    }
+
+    // MARK: - Headless SwiftPM Fallback (Compiled ONLY when `GoatClientCore` is absent)
+
+    #if !canImport(GoatClientCore)
+    private static let allowedSchemes: Set<String> = ["http", "https", "mailto", "goat-thread"]
+    private static let escapablePunctuation: Set<Character> = [
+        "\\", "`", "*", "_", "{", "}", "[", "]", "(", ")", "#", "+", "-", ".", "!", "~", "|", "$",
+    ]
+    private static let maxNestingDepth = 4
+
+    private struct InlineStyle: OptionSet {
         let rawValue: UInt8
         static let bold = InlineStyle(rawValue: 1 << 0)
         static let italic = InlineStyle(rawValue: 1 << 1)
         static let strikethrough = InlineStyle(rawValue: 1 << 2)
     }
 
-    private static let maxNestingDepth = 4
-
-    /// `parse`, counting the reads of its main loop and of the link match pass, so tests can bound the work without a clock.
-    static func parse(_ source: String, counter: inout MarkdownScanCounter) -> [MarkdownInlineSpan] {
-        guard !source.isEmpty else { return [] }
-        if !containsInlineTriggerByte(source) {
-            return [.text(source)]
-        }
-        return parseChars(Array(source), style: [], depth: 0, counter: &counter)
-    }
-
-    static func makeStyledSpan(_ text: String, style: InlineStyle) -> MarkdownInlineSpan {
+    private static func makeStyledSpan(_ text: String, style: InlineStyle) -> MarkdownInlineSpan {
         if style.contains(.strikethrough) { return .strikethrough(text) }
         if style.contains([.bold, .italic]) { return .boldItalic(text) }
         if style.contains(.bold) { return .bold(text) }
@@ -272,247 +213,302 @@ public enum InlineMarkdownParser {
         return .text(text)
     }
 
-    static func appendStyled(_ span: MarkdownInlineSpan, to spans: inout [MarkdownInlineSpan]) {
+    private static func appendStyled(_ span: MarkdownInlineSpan, to spans: inout [MarkdownInlineSpan]) {
         switch (spans.last, span) {
-        case (.text(let a), .text(let b)):
-            spans[spans.count - 1] = .text(a + b)
-        case (.bold(let a), .bold(let b)):
-            spans[spans.count - 1] = .bold(a + b)
-        case (.italic(let a), .italic(let b)):
-            spans[spans.count - 1] = .italic(a + b)
-        case (.boldItalic(let a), .boldItalic(let b)):
-            spans[spans.count - 1] = .boldItalic(a + b)
-        case (.strikethrough(let a), .strikethrough(let b)):
-            spans[spans.count - 1] = .strikethrough(a + b)
-        default:
-            spans.append(span)
+        case (.text(let a), .text(let b)): spans[spans.count - 1] = .text(a + b)
+        case (.bold(let a), .bold(let b)): spans[spans.count - 1] = .bold(a + b)
+        case (.italic(let a), .italic(let b)): spans[spans.count - 1] = .italic(a + b)
+        case (.boldItalic(let a), .boldItalic(let b)): spans[spans.count - 1] = .boldItalic(a + b)
+        case (.strikethrough(let a), .strikethrough(let b)): spans[spans.count - 1] = .strikethrough(a + b)
+        default: spans.append(span)
         }
     }
 
-    static func parseChars(
-        _ chars: [Character],
-        style: InlineStyle,
-        depth: Int,
-        counter: inout MarkdownScanCounter
+    private static func parseChars(
+        _ chars: [Character], style: InlineStyle, depth: Int, counter: inout MarkdownScanCounter
     ) -> [MarkdownInlineSpan] {
         let count = chars.count
-        var index = 0
-        var spans: [MarkdownInlineSpan] = []
-        var plainBuffer = ""
-        // Every bracket's and parenthesis' match, found in one pass when the first '[' is reached (iOS parity pass 19
-        // P19G-01: scanning forward from each '[' was quadratic on a long line of them).
-        var linkMatches: LinkMatches?
-
-        func flushPlain() {
-            guard !plainBuffer.isEmpty else { return }
-            appendStyled(makeStyledSpan(plainBuffer, style: style), to: &spans)
-            plainBuffer.removeAll(keepingCapacity: true)
+        var index = 0, spans: [MarkdownInlineSpan] = [], plain = "", linkMatches: LinkMatches?
+        func flush() {
+            guard !plain.isEmpty else { return }
+            appendStyled(makeStyledSpan(plain, style: style), to: &spans)
+            plain.removeAll(keepingCapacity: true)
         }
-
-        func appendSpan(_ span: MarkdownInlineSpan) {
-            flushPlain()
-            appendStyled(span, to: &spans)
-        }
-
-        func appendNested(_ slice: ArraySlice<Character>, adding extra: InlineStyle) {
-            let nextStyle = style.union(extra)
-            let content = String(slice)
+        func emit(_ span: MarkdownInlineSpan) { flush(); appendStyled(span, to: &spans) }
+        func emitNested(_ slice: ArraySlice<Character>, adding extra: InlineStyle) {
+            let nextStyle = style.union(extra), content = String(slice)
             if depth < maxNestingDepth, containsInlineTriggerByte(content) {
-                let nested = parseChars(Array(slice), style: nextStyle, depth: depth + 1, counter: &counter)
-                flushPlain()
-                for item in nested {
+                flush()
+                for item in parseChars(Array(slice), style: nextStyle, depth: depth + 1, counter: &counter) {
                     appendStyled(item, to: &spans)
                 }
-            } else {
-                appendSpan(makeStyledSpan(content, style: nextStyle))
-            }
+            } else { emit(makeStyledSpan(content, style: nextStyle)) }
         }
 
         while index < count {
             counter.steps += 1
             let ch = chars[index]
-
-            // 0. Inline LaTeX math \(...\) (checked before backslash-punctuation escape)
-            if ch == "\\", index + 1 < count, chars[index + 1] == "(" {
-                if let (latex, nextIdx) = parseParenInlineMath(in: chars, from: index) {
-                    appendSpan(.inlineMath(latex))
-                    index = nextIdx
-                    continue
-                }
+            if ch == "\\", index + 1 < count, chars[index + 1] == "(", let m = parseParenInlineMath(in: chars, from: index) {
+                emit(.inlineMath(m.latex)); index = m.nextIndex; continue
             }
-
-            // 1. Backslash escape for markdown punctuation
-            if ch == "\\", index + 1 < count, isEscapablePunctuation(chars[index + 1]) {
-                plainBuffer.append(chars[index + 1])
-                index += 2
-                continue
+            if ch == "\\", index + 1 < count, escapablePunctuation.contains(chars[index + 1]) {
+                plain.append(chars[index + 1]); index += 2; continue
             }
-
-            // 1b. Currency-safe inline LaTeX math $...$ (never hijacks $100-$200, $10/$20, $5 and $10)
-            if ch == "$",
-               (index == 0 || !isASCIIAlphanumeric(chars[index - 1])),
-               let (latex, nextIdx) = parseDollarInlineMath(in: chars, from: index)
-            {
-                appendSpan(.inlineMath(latex))
-                index = nextIdx
-                continue
+            if ch == "$", (index == 0 || !isASCIIAlnum(chars[index - 1])), let m = parseDollarInlineMath(in: chars, from: index) {
+                emit(.inlineMath(m.latex)); index = m.nextIndex; continue
             }
-
-            // 2. Inline code (`...` or ``...``)
             if ch == "`" {
-                var tickCount = 0
-                while index + tickCount < count, chars[index + tickCount] == "`" {
-                    tickCount += 1
-                }
-                if let closeStart = findMatchingBackticks(in: chars, from: index + tickCount, count: tickCount) {
-                    var content = String(chars[(index + tickCount)..<closeStart])
+                var ticks = 0; while index + ticks < count, chars[index + ticks] == "`" { ticks += 1 }
+                if let close = findMatchingBackticks(in: chars, from: index + ticks, count: ticks) {
+                    var content = String(chars[(index + ticks)..<close])
                     if content.count >= 2, content.hasPrefix(" "), content.hasSuffix(" "), content.contains(where: { $0 != " " }) {
                         content = String(content.dropFirst().dropLast())
                     }
-                    if !content.isEmpty {
-                        appendSpan(.inlineCode(content))
-                        index = closeStart + tickCount
-                        continue
-                    }
+                    if !content.isEmpty { emit(.inlineCode(content)); index = close + ticks; continue }
                 }
-                plainBuffer.append(contentsOf: chars[index..<(index + tickCount)])
-                index += tickCount
-                continue
+                plain.append(contentsOf: chars[index..<(index + ticks)]); index += ticks; continue
             }
-
-            // 3. Markdown link [label](url)
             if ch == "[" {
                 if linkMatches == nil { linkMatches = LinkMatches(chars, counter: &counter) }
                 if let matches = linkMatches, let (rawLabel, urlStr, nextIdx) = markdownLink(in: chars, from: index, matches: matches) {
-                    let (label, labelWasBold) = Self.stripOuterEmphasisDelimiters(from: rawLabel)
-                    let isBoldLink = style.contains(.bold) || labelWasBold
-                    if let scheme = extractLowercasedScheme(from: urlStr), allowedSchemes.contains(scheme) {
-                        if scheme == "goat-thread" {
-                            appendSpan(.threadReference(label: label, urlString: urlStr))
-                        } else {
-                            appendSpan(isBoldLink ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
-                        }
+                    let (label, labelBold) = stripOuterEmphasisDelimiters(from: rawLabel)
+                    let isBold = style.contains(.bold) || labelBold
+                    if let scheme = urlStr.firstIndex(of: ":").map({ String(urlStr[..<$0]).lowercased() }),
+                       !scheme.isEmpty, allowedSchemes.contains(scheme)
+                    {
+                        emit(scheme == "goat-thread" ? .threadReference(label: label, urlString: urlStr)
+                            : (isBold ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr)))
                     } else if case .file = ThreadFeedLink.classify(urlStr) {
-                        // A workspace path or file: URL stays a link; the renderer decides whether it can open it
-                        // (RN resolveMarkdownLinkPresentation, lib/markdownLinks.ts).
-                        appendSpan(isBoldLink ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
-                    } else {
-                        // Reject unsafe schemes (e.g. javascript:) as plain non-clickable text
-                        plainBuffer.append(label)
-                    }
-                    index = nextIdx
-                    continue
+                        emit(isBold ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
+                    } else { plain.append(label) }
+                    index = nextIdx; continue
                 }
             }
-
-            // 4. Bare URL (https://, http://, goat-thread://)
             if (ch == "h" || ch == "H" || ch == "g" || ch == "G"),
-               (index == 0 || !isAlphanumeric(chars[index - 1])),
+               (index == 0 || !(chars[index - 1].isLetter || chars[index - 1].isNumber)),
                let (cleanURL, trailingIdx) = parseBareURL(in: chars, from: index)
             {
-                let lower = cleanURL.lowercased()
-                if lower.hasPrefix("goat-thread://") {
-                    appendSpan(.threadReference(label: bareThreadDisplayLabel(from: cleanURL), urlString: cleanURL))
-                } else {
-                    appendSpan(.link(label: cleanURL, urlString: cleanURL))
-                }
-                index = trailingIdx
-                continue
+                emit(cleanURL.lowercased().hasPrefix("goat-thread://")
+                    ? .threadReference(label: bareThreadDisplayLabel(from: cleanURL), urlString: cleanURL)
+                    : .link(label: cleanURL, urlString: cleanURL))
+                index = trailingIdx; continue
             }
-
-            // 5. Double-tilde strikethrough ~~...~~ (strictly singleTilde: false per DESIGN.md §9)
-            if !style.contains(.strikethrough), ch == "~", index + 1 < count, chars[index + 1] == "~" {
-                if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["~", "~"], linkMatches: &linkMatches, counter: &counter),
-                   closeIdx > index + 2
-                {
-                    appendNested(chars[(index + 2)..<closeIdx], adding: .strikethrough)
-                    index = closeIdx + 2
-                    continue
-                }
+            if !style.contains(.strikethrough), ch == "~", index + 1 < count, chars[index + 1] == "~",
+               let close = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["~", "~"], linkMatches: &linkMatches, counter: &counter),
+               close > index + 2
+            {
+                emitNested(chars[(index + 2)..<close], adding: .strikethrough); index = close + 2; continue
             }
-
-            // 6. Bold + Italic ***...***
-            if !style.contains([.bold, .italic]), ch == "*", index + 2 < count, chars[index + 1] == "*", chars[index + 2] == "*" {
-                if let closeIdx = findClosingDelimiter(in: chars, from: index + 3, delimiter: ["*", "*", "*"], linkMatches: &linkMatches, counter: &counter),
-                   closeIdx > index + 3
-                {
-                    let slice = chars[(index + 3)..<closeIdx]
-                    if slice.first != " " && slice.last != " " {
-                        appendNested(slice, adding: [.bold, .italic])
-                        index = closeIdx + 3
-                        continue
-                    }
-                }
+            if !style.contains([.bold, .italic]), ch == "*", index + 2 < count, chars[index + 1] == "*", chars[index + 2] == "*",
+               let close = findClosingDelimiter(in: chars, from: index + 3, delimiter: ["*", "*", "*"], linkMatches: &linkMatches, counter: &counter),
+               close > index + 3, chars[index + 3] != " ", chars[close - 1] != " "
+            {
+                emitNested(chars[(index + 3)..<close], adding: [.bold, .italic]); index = close + 3; continue
             }
-
-            // 7. Bold **...**
-            if !style.contains(.bold), ch == "*", index + 1 < count, chars[index + 1] == "*" {
-                if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["*", "*"], linkMatches: &linkMatches, counter: &counter),
-                   closeIdx > index + 2
-                {
-                    let slice = chars[(index + 2)..<closeIdx]
-                    if slice.first != " " && slice.last != " " {
-                        appendNested(slice, adding: .bold)
-                        index = closeIdx + 2
-                        continue
-                    }
-                }
+            if !style.contains(.bold), ch == "*", index + 1 < count, chars[index + 1] == "*",
+               let close = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["*", "*"], linkMatches: &linkMatches, counter: &counter),
+               close > index + 2, chars[index + 2] != " ", chars[close - 1] != " "
+            {
+                emitNested(chars[(index + 2)..<close], adding: .bold); index = close + 2; continue
             }
-
-            // 8. Underscore bold __...__ (ASCII-only intraword guard so snake_case stays intact while Korean __결론__은 works)
             if !style.contains(.bold), ch == "_", index + 1 < count, chars[index + 1] == "_",
-               (index == 0 || !isASCIIAlphanumeric(chars[index - 1]))
+               (index == 0 || !isASCIIAlnum(chars[index - 1])),
+               let close = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["_", "_"], linkMatches: &linkMatches, counter: &counter),
+               close > index + 2, (close + 2 >= count || !isASCIIAlnum(chars[close + 2])),
+               chars[index + 2] != " ", chars[close - 1] != " "
             {
-                if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["_", "_"], linkMatches: &linkMatches, counter: &counter),
-                   closeIdx > index + 2,
-                   (closeIdx + 2 >= count || !isASCIIAlphanumeric(chars[closeIdx + 2]))
-                {
-                    let slice = chars[(index + 2)..<closeIdx]
-                    if slice.first != " " && slice.last != " " {
-                        appendNested(slice, adding: .bold)
-                        index = closeIdx + 2
-                        continue
-                    }
-                }
+                emitNested(chars[(index + 2)..<close], adding: .bold); index = close + 2; continue
             }
-
-            // 9. Italic *...*
-            if !style.contains(.italic), ch == "*", (index + 1 >= count || chars[index + 1] != "*") {
-                if let closeIdx = findSingleItalicClose(in: chars, from: index + 1, marker: "*", linkMatches: &linkMatches, counter: &counter),
-                   closeIdx > index + 1
-                {
-                    let slice = chars[(index + 1)..<closeIdx]
-                    if slice.first != " " && slice.last != " " && !slice.contains("\n") {
-                        appendNested(slice, adding: .italic)
-                        index = closeIdx + 1
-                        continue
-                    }
-                }
-            }
-
-            // 10. Underscore italic _..._ (ASCII-only intraword guard so foo_bar_baz stays intact while Korean _강조_가 works)
-            if !style.contains(.italic), ch == "_",
-               (index + 1 >= count || chars[index + 1] != "_"),
-               (index == 0 || !isASCIIAlphanumeric(chars[index - 1]))
+            if !style.contains(.italic), ch == "*", (index + 1 >= count || chars[index + 1] != "*"),
+               let close = findSingleItalicClose(in: chars, from: index + 1, marker: "*", linkMatches: &linkMatches, counter: &counter),
+               close > index + 1, chars[index + 1] != " ", chars[close - 1] != " ", !chars[(index + 1)..<close].contains("\n")
             {
-                if let closeIdx = findSingleItalicClose(in: chars, from: index + 1, marker: "_", linkMatches: &linkMatches, counter: &counter),
-                   closeIdx > index + 1,
-                   (closeIdx + 1 >= count || !isASCIIAlphanumeric(chars[closeIdx + 1]))
-                {
-                    let slice = chars[(index + 1)..<closeIdx]
-                    if slice.first != " " && slice.last != " " && !slice.contains("\n") {
-                        appendNested(slice, adding: .italic)
-                        index = closeIdx + 1
-                        continue
-                    }
-                }
+                emitNested(chars[(index + 1)..<close], adding: .italic); index = close + 1; continue
             }
-
-            plainBuffer.append(ch)
-            index += 1
+            if !style.contains(.italic), ch == "_", (index + 1 >= count || chars[index + 1] != "_"),
+               (index == 0 || !isASCIIAlnum(chars[index - 1])),
+               let close = findSingleItalicClose(in: chars, from: index + 1, marker: "_", linkMatches: &linkMatches, counter: &counter),
+               close > index + 1, (close + 1 >= count || !isASCIIAlnum(chars[close + 1])),
+               chars[index + 1] != " ", chars[close - 1] != " ", !chars[(index + 1)..<close].contains("\n")
+            {
+                emitNested(chars[(index + 1)..<close], adding: .italic); index = close + 1; continue
+            }
+            plain.append(ch); index += 1
         }
-
-        flushPlain()
+        flush()
         return spans
     }
+
+    private static func isASCIIAlnum(_ ch: Character) -> Bool { ch.isASCII && (ch.isLetter || ch.isNumber) }
+    private static func isASCIIDigit(_ ch: Character) -> Bool { ch.isASCII && ch.isNumber }
+
+    private static func isHangulOrCJK(_ ch: Character) -> Bool {
+        guard let v = ch.unicodeScalars.first?.value else { return false }
+        return (0x1100...0x11FF).contains(v) || (0x3000...0x30FF).contains(v) || (0x3130...0x318F).contains(v)
+            || (0x4E00...0x9FFF).contains(v) || (0xAC00...0xD7AF).contains(v) || (0xFF00...0xFFEF).contains(v)
+    }
+
+    private static func stripOuterEmphasisDelimiters(from raw: String) -> (label: String, isBold: Bool) {
+        var current = raw, isBold = false
+        for marker in ["***", "**", "__", "~~"] {
+            while current.count > marker.count * 2, current.hasPrefix(marker), current.hasSuffix(marker) {
+                let inner = String(current.dropFirst(marker.count).dropLast(marker.count))
+                guard inner.first != " ", inner.last != " ", !inner.isEmpty else { break }
+                if marker != "~~" { isBold = true }
+                current = inner
+            }
+        }
+        return (current, isBold)
+    }
+
+    private static func parseParenInlineMath(in chars: [Character], from start: Int) -> (latex: String, nextIndex: Int)? {
+        guard start + 2 < chars.count, chars[start] == "\\", chars[start + 1] == "(" else { return nil }
+        var i = start + 2
+        while i + 1 < chars.count {
+            if chars[i] == "\n", chars[i + 1] == "\n" { return nil }
+            if chars[i] == "\\", chars[i + 1] == ")" {
+                let content = String(chars[(start + 2)..<i]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return content.isEmpty ? nil : (content, i + 2)
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func parseDollarInlineMath(in chars: [Character], from start: Int) -> (latex: String, nextIndex: Int)? {
+        guard start + 2 < chars.count, chars[start] == "$", chars[start + 1] != "$", !chars[start + 1].isWhitespace else { return nil }
+        var i = start + 1
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\\" { i += 2; continue }
+            if c == "\n" { return nil }
+            if c == "`" {
+                var t = 0; while i + t < chars.count, chars[i + t] == "`" { t += 1 }
+                i = (findMatchingBackticks(in: chars, from: i + t, count: t) ?? i) + t; continue
+            }
+            if c == "$" {
+                guard i > start + 1, !chars[i - 1].isWhitespace else { return nil }
+                if i + 1 < chars.count, (isASCIIDigit(chars[i + 1]) || chars[i + 1] == "$") { return nil }
+                let content = String(chars[(start + 1)..<i]), trimmed = content.trimmingCharacters(in: .whitespaces)
+                if let first = trimmed.first, isASCIIDigit(first),
+                   !trimmed.contains(where: { "\\^_=<> {}+*".contains($0) && $0 != " " }) { return nil }
+                return trimmed.isEmpty ? nil : (content, i + 1)
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func findMatchingBackticks(in chars: [Character], from start: Int, count target: Int) -> Int? {
+        var i = start
+        while i < chars.count {
+            if chars[i] == "`" {
+                var run = 0; while i + run < chars.count, chars[i + run] == "`" { run += 1 }
+                if run == target { return i }
+                i += run
+            } else { i += 1 }
+        }
+        return nil
+    }
+
+    private static func linkEndIndex(
+        in chars: [Character], from open: Int, linkMatches: inout LinkMatches?, counter: inout MarkdownScanCounter
+    ) -> Int? {
+        guard open < chars.count, chars[open] == "[" else { return nil }
+        if linkMatches == nil { linkMatches = LinkMatches(chars, counter: &counter) }
+        guard let m = linkMatches, let textEnd = m.textClose[open], textEnd > open + 1,
+              textEnd + 1 < chars.count, chars[textEnd + 1] == "(",
+              let destEnd = m.destinationClose[textEnd + 1], destEnd > textEnd + 2 else { return nil }
+        return destEnd + 1
+    }
+
+    private static func findClosingDelimiter(
+        in chars: [Character], from start: Int, delimiter: [Character], linkMatches: inout LinkMatches?, counter: inout MarkdownScanCounter
+    ) -> Int? {
+        let dCount = delimiter.count
+        var i = start
+        while i + dCount <= chars.count {
+            if chars[i] == "\\" { i += 2; continue }
+            if chars[i] == "`" {
+                var t = 0; while i + t < chars.count, chars[i + t] == "`" { t += 1 }
+                i = (findMatchingBackticks(in: chars, from: i + t, count: t) ?? i) + t; continue
+            }
+            if chars[i] == "[", let after = linkEndIndex(in: chars, from: i, linkMatches: &linkMatches, counter: &counter) { i = after; continue }
+            if (0..<dCount).allSatisfy({ chars[i + $0] == delimiter[$0] }) {
+                if dCount == 2, delimiter[0] == "*", i + 2 < chars.count, chars[i + 2] == "*" {
+                    var singles = 0, s = start
+                    while s < i {
+                        if chars[s] == "\\" { s += 2; continue }
+                        if chars[s] == "*" {
+                            var r = 0; while s + r < i, chars[s + r] == "*" { r += 1 }
+                            if r == 1 { singles += 1 }; s += r; continue
+                        }
+                        s += 1
+                    }
+                    if singles % 2 == 1 {
+                        var end = i + 2; while end < chars.count, chars[end] == "*" { end += 1 }
+                        return end - 2
+                    }
+                }
+                return i
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func findSingleItalicClose(
+        in chars: [Character], from start: Int, marker: Character, linkMatches: inout LinkMatches?, counter: inout MarkdownScanCounter
+    ) -> Int? {
+        var i = start
+        while i < chars.count {
+            if chars[i] == "\\" { i += 2; continue }
+            if chars[i] == "\n" { return nil }
+            if chars[i] == "`" {
+                var t = 0; while i + t < chars.count, chars[i + t] == "`" { t += 1 }
+                i = (findMatchingBackticks(in: chars, from: i + t, count: t) ?? i) + t; continue
+            }
+            if chars[i] == "[", let after = linkEndIndex(in: chars, from: i, linkMatches: &linkMatches, counter: &counter) { i = after; continue }
+            if chars[i] == marker {
+                if i + 1 < chars.count, chars[i + 1] == marker { i += 2; continue }
+                return i
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func parseBareURL(in chars: [Character], from start: Int) -> (url: String, nextIndex: Int)? {
+        var prefixLen: Int?
+        for prefix in ["https://", "http://", "goat-thread://"] {
+            let p = Array(prefix)
+            guard start + p.count < chars.count else { continue }
+            if (0..<p.count).allSatisfy({ String(chars[start + $0]).lowercased() == String(p[$0]) }) {
+                prefixLen = p.count; break
+            }
+        }
+        guard let pLen = prefixLen else { return nil }
+        var end = start + pLen, parens = 0, brackets = 0, braces = 0
+        while end < chars.count {
+            let c = chars[end]
+            if c.isWhitespace || "<>\"'`）】」』。，、".contains(c) || isHangulOrCJK(c) { break }
+            if c == "(" { parens += 1 } else if c == ")" { if parens == 0 { break }; parens -= 1 }
+            else if c == "[" { brackets += 1 } else if c == "]" { if brackets == 0 { break }; brackets -= 1 }
+            else if c == "{" { braces += 1 } else if c == "}" { if braces == 0 { break }; braces -= 1 }
+            end += 1
+        }
+        var trimmedEnd = end
+        while trimmedEnd > start + pLen, ".,;:!?".contains(chars[trimmedEnd - 1]) { trimmedEnd -= 1 }
+        return trimmedEnd > start + pLen ? (String(chars[start..<trimmedEnd]), trimmedEnd) : nil
+    }
+
+    private static func bareThreadDisplayLabel(from urlString: String) -> String {
+        if let url = URL(string: urlString) {
+            let last = url.lastPathComponent
+            if !last.isEmpty && last != "/" { return last }
+            if let host = url.host, !host.isEmpty { return host }
+        }
+        return urlString.replacingOccurrences(of: "goat-thread://", with: "")
+    }
+    #endif
 }

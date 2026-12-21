@@ -99,4 +99,17 @@
     <string name="threads_priority_mark_all_read">Mark all as read</string>
     <string name="threads_priority_clear_read">Clear read threads</string>
     <string name="threads_untitled">Untitled thread</string>
+    <string name="thread_delivery_report">Remote report</string>
+    <string name="thread_delivery_sent_by">Sent by %1$s</string>
+    <string name="thread_delivery_cross_thread">Cross-thread message</string>
+    <string name="thread_delivery_watchdog">Watchdog</string>
+    <string name="thread_delivery_runtime_note">Runtime note</string>
+    <string name="thread_delivery_decision">Decision</string>
+    <string name="thread_delivery_system">System notice</string>
+    <string name="thread_remote_report_completed">Completed</string>
+    <string name="thread_remote_report_in_progress">In progress</string>
+    <string name="thread_remote_report_needs_input">Needs input</string>
+    <string name="thread_remote_report_failed">Failed</string>
+    <string name="thread_remote_report_fallback">Report</string>
+    <string name="thread_remote_report_observed_by_goat">Observed by GOAT</string>
 </resources>

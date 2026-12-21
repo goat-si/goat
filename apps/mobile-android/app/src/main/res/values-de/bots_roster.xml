@@ -68,4 +68,11 @@
         <item quantity="one">%1$d Eintrag erfordert deine Aufmerksamkeit</item>
         <item quantity="other">%1$d Einträge erfordern deine Aufmerksamkeit</item>
     </plurals>
+    <string name="bot_chat_receipt_queued">Wartet auf Versand</string>
+    <string name="bot_chat_receipt_sending">Wird gesendet…</string>
+    <string name="bot_chat_receipt_sent">Gesendet</string>
+    <string name="bot_chat_receipt_delivered">Zugestellt</string>
+    <string name="bot_chat_receipt_read">Gelesen</string>
+    <string name="bot_chat_receipt_read_time">Gelesen · %1$s</string>
+    <string name="bot_chat_loading_earlier">Ältere Nachrichten werden geladen…</string>
 </resources>

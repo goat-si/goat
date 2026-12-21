@@ -80,6 +80,17 @@ public protocol GoatArtifactsClientProtocol: Sendable {
     func promoteArtifact(machineID: String, threadID: String, path: String, title: String?, kind: String?) async throws -> ArtifactWrite
     func subscribeArtifactChanges(machineID: String) -> AsyncStream<ArtifactChangeEvent>
     func artifactCacheEpoch(machineID: String) -> UInt64
+    func cachedArtifactsList(machineID: String) async -> (records: [ArtifactRecord], savedAt: Date)?
+    func cachedArtifactDetail(machineID: String, artifactID: String) async -> (detail: ArtifactDetail, savedAt: Date)?
+    func cachedArtifactText(
+        machineID: String,
+        artifactID: String,
+        versionID: String,
+        contentSha256: String
+    ) async -> (text: String, savedAt: Date)?
+    func cachedPinnedArtifactIDs(machineID: String, records: [ArtifactRecord]) async -> Set<String>
+    func clearCachedArtifacts(machineID: String) async
+    func removeCachedArtifact(machineID: String, artifactID: String) async
 }
 
 public extension GoatArtifactsClientProtocol {
@@ -96,6 +107,17 @@ public extension GoatArtifactsClientProtocol {
         AsyncStream { $0.finish() }
     }
     func artifactCacheEpoch(machineID: String) -> UInt64 { 0 }
+    func cachedArtifactsList(machineID: String) async -> (records: [ArtifactRecord], savedAt: Date)? { nil }
+    func cachedArtifactDetail(machineID: String, artifactID: String) async -> (detail: ArtifactDetail, savedAt: Date)? { nil }
+    func cachedArtifactText(
+        machineID: String,
+        artifactID: String,
+        versionID: String,
+        contentSha256: String
+    ) async -> (text: String, savedAt: Date)? { nil }
+    func cachedPinnedArtifactIDs(machineID: String, records: [ArtifactRecord]) async -> Set<String> { [] }
+    func clearCachedArtifacts(machineID: String) async {}
+    func removeCachedArtifact(machineID: String, artifactID: String) async {}
 }
 
 public struct UnattachedArtifactsClient: GoatArtifactsClientProtocol {

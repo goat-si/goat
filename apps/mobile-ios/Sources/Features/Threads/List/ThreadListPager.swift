@@ -42,10 +42,19 @@ public final class ThreadListPager {
 
     public init() {}
 
-    /// Host rows still unread for the scope, for the "Show more ({count})" label: RN counts an unfinished host page
-    /// as one row (`usePagedThreadList.ts:222-226,244-245`).
+    /// Remaining unread host rows for the scope, for the "Show more (N)" label.
+    /// Accounts for unique rescued active rows (`max(hostCount, threads.count)`) so rescued active threads
+    /// are never double-counted as still unloaded.
+    /// When `hasMore` is true without a larger `totalCount`, returns `0` and `hasUnknownMore` is `true`
+    /// so the footer reads `"Show more"` instead of a fake `"+1"`.
     public var unloadedCount: Int {
-        hasMore ? 1 : 0
+        guard hasMore else { return 0 }
+        return max(0, totalCount - max(hostCount, threads.count))
+    }
+
+    /// True when the host indicates more rows exist without a known remaining count (`totalCount <= hostCount`).
+    public var hasUnknownMore: Bool {
+        hasMore && totalCount <= hostCount
     }
 
     /// RN asks for `max(50, limit + 50)` rows plus the Show more budget (`useThreadListV2.ts:160-168`).
@@ -76,9 +85,10 @@ public final class ThreadListPager {
         isPending = true
         failed = false
         let limit = requestLimit(pageLimit: pageLimit)
+        let isBrowse = scope.query.isEmpty
         do {
-            let page = try await fetchPage(scope: scope, runStates: nil, limit: limit, fetch: fetch)
-            let active = scope.query.isEmpty ? try await fetchActive(scope: scope, fetch: fetch) : []
+            let page = try await fetchPage(scope: scope, runStates: nil, rootOnly: isBrowse, limit: limit, fetch: fetch)
+            let active = isBrowse ? try await fetchActive(scope: scope, fetch: fetch) : []
             guard current == generation else { return }
             // RN drops a cancelled response (`useRustShellQueries.ts:411-413`); the last page stays.
             guard !Task.isCancelled else {
@@ -113,15 +123,20 @@ public final class ThreadListPager {
     private func fetchActive(scope: Scope, fetch: Fetch) async throws -> [ThreadSummary] {
         var rows: [ThreadSummary] = []
         for state in [ThreadRunState.needsApproval, .running] {
-            rows += try await fetchPage(scope: Scope(machineID: scope.machineID, query: ""), runStates: [state],
-                                        limit: Self.activeLimit, fetch: fetch).items
+            rows += try await fetchPage(
+                scope: Scope(machineID: scope.machineID, query: ""),
+                runStates: [state],
+                rootOnly: true,
+                limit: Self.activeLimit,
+                fetch: fetch
+            ).items
         }
         return rows
     }
 
     /// Follows the host cursor until `limit` rows (RN `queryPagedCardsFromRust` walks 256-row native pages).
     private func fetchPage(
-        scope: Scope, runStates: Set<ThreadRunState>?, limit: Int, fetch: Fetch
+        scope: Scope, runStates: Set<ThreadRunState>?, rootOnly: Bool, limit: Int, fetch: Fetch
     ) async throws -> ThreadPageResult {
         var items: [ThreadSummary] = []
         var seen = Set<String>()
@@ -131,7 +146,8 @@ public final class ThreadListPager {
         repeat {
             let page = try await fetch(ThreadSearchQuery(
                 query: scope.query, machineID: scope.machineID, runState: nil, runStates: runStates,
-                ownedAgentsOnly: false, includeArchived: false, cursor: cursor, limit: limit - items.count))
+                ownedAgentsOnly: false, includeArchived: false, cursor: cursor, limit: limit - items.count,
+                rootOnly: rootOnly))
             let before = items.count
             for item in page.items where items.count < limit && seen.insert(item.id).inserted {
                 items.append(item)
@@ -154,11 +170,30 @@ public struct ThreadListPaging: Equatable, Sendable {
     public let failed: Bool
     public let canShowLess: Bool
     public let offersMore: Bool
+    public let hasUnknownMore: Bool
+
+    public init(
+        hidden: Int,
+        loading: Bool,
+        failed: Bool,
+        canShowLess: Bool,
+        offersMore: Bool,
+        hasUnknownMore: Bool = false
+    ) {
+        self.hidden = hidden
+        self.loading = loading
+        self.failed = failed
+        self.canShowLess = canShowLess
+        self.offersMore = offersMore
+        self.hasUnknownMore = hasUnknownMore
+    }
 
     public var label: String? {
         guard offersMore else { return nil }
         if loading { return "Loading" }
         if failed { return "Load failed · Retry" }
-        return "Show more (\(hidden))"
+        if hidden > 0 { return "Show more (\(hidden))" }
+        if hasUnknownMore { return "Show more" }
+        return nil
     }
 }

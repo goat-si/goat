@@ -91,6 +91,7 @@ export {
   type InboxSnapshotStep,
 } from "../inboxSnapshot.ts";
 export {
+  GOAT2_CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY,
   GOAT2_FLEET_THREAD_PAGES_CAPABILITY,
   GOAT2_LAUNCH_PAGES_CAPABILITY,
   ProjectCardPager,

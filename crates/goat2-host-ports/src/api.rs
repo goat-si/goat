@@ -281,6 +281,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn disconnect_ui(&self, conn_id: u64) {
         let _ = conn_id;
     }
+    /// Acquire a bounded keep-awake activity lease for an active remote web/mobile client session.
+    fn acquire_remote_keep_awake_lease(&self) -> Option<goat2_host_kit::keep_awake::ActivityLease> {
+        None
+    }
     /// Record a fire-and-forget client surface presence heartbeat for `conn_id`.
     /// When `is_phone` is true, the host forces `ClientSurfaceKind::Mobile`.
     fn update_presence(

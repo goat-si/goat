@@ -171,8 +171,11 @@ internal object LiveGoatCoreClientProjections {
         hostRequestIdByItemId: Map<String, String> = emptyMap(),
         runStartMsById: Map<String, Long> = emptyMap(),
         inputHumanByInputId: Map<String, Boolean> = emptyMap(),
+        readAtMsByInputId: Map<String, Long> = emptyMap(),
     ): ThreadFeedItem? =
-        LiveGoatCoreClientFeedParser.parseLogLine(obj, index, hostRequestIdByItemId, runStartMsById, inputHumanByInputId)
+        LiveGoatCoreClientFeedParser.parseLogLine(
+            obj, index, hostRequestIdByItemId, runStartMsById, inputHumanByInputId, readAtMsByInputId,
+        )
 
     fun plainLine(markdown: String): String =
         LiveGoatCoreClientFeedParser.plainLine(markdown)

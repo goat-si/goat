@@ -28,6 +28,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     private val lock = Any()
     private val usageOps = RustWave2UsageQueueAdapter.createHandle()
     private val instanceByEnvAndModel = HashMap<String, LinkedHashMap<String, String>>()
+    private val instancesByEnvAndModel = HashMap<String, HashMap<String, LinkedHashSet<String>>>()
     private val modelsByEnv = HashMap<String, List<ComposerModelOption>>()
     private val configuredWidgetProvidersByEnv = HashMap<String, Set<UsageProviderKind>>()
     private val limitGroupsByEnv = HashMap<String, List<UsageLimitGroup>>()
@@ -39,6 +40,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         usageOps.removeEnvironmentUsage(environmentId)
         synchronized(lock) {
             instanceByEnvAndModel.remove(environmentId)
+            instancesByEnvAndModel.remove(environmentId)
             modelsByEnv.remove(environmentId)
             configuredWidgetProvidersByEnv.remove(environmentId)
             limitGroupsByEnv.remove(environmentId)
@@ -52,6 +54,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val targetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()
             ?.takeIf { it.isNotEmpty() } ?: environmentId
         val instanceMap = LinkedHashMap<String, String>()
+        val instancesMap = HashMap<String, LinkedHashSet<String>>()
         val modelOptions = ArrayList<ComposerModelOption>()
         val seenModels = HashSet<String>()
         val configuredProviders = LinkedHashSet<UsageProviderKind>()
@@ -77,7 +80,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                     if (slug.isEmpty() || instanceId.isEmpty()) continue
                     val previous = instanceMap[slug]
                     instanceMap[slug] = if (previous == null || previous == instanceId) instanceId else ""
-                    if (seenModels.add(slug)) {
+                    instancesMap.getOrPut(slug) { LinkedHashSet() }.add(instanceId)
+                    if (seenModels.add("$instanceId\u0000$slug")) {
                         val displayName = rawModel.optNonNullString("name").trim()
                             .ifEmpty { rawModel.optNonNullString("displayName").trim() }.ifEmpty { slug }
                         val supportsReasoning = rawModel.optJSONObject("capabilities")?.optBoolean("supportsReasoning", false)
@@ -115,7 +119,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
 
         synchronized(lock) {
             instanceByEnvAndModel[targetEnv] = instanceMap
-            modelsByEnv[targetEnv] = modelOptions.filter { !instanceMap[it.id].isNullOrEmpty() }
+            instancesByEnvAndModel[targetEnv] = instancesMap
+            modelsByEnv[targetEnv] = modelOptions
             configuredWidgetProvidersByEnv[targetEnv] = configuredProviders
             limitGroupsByEnv[targetEnv] = limitGroups
         }
@@ -133,8 +138,19 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     fun availableModels(environmentId: String): List<ComposerModelOption> =
         synchronized(lock) { modelsByEnv[environmentId].orEmpty() }
 
-    fun providerInstanceId(environmentId: String, modelId: String): String? =
-        synchronized(lock) { instanceByEnvAndModel[environmentId]?.get(modelId.trim())?.takeIf { it.isNotEmpty() } }
+    fun providerInstanceId(
+        environmentId: String,
+        modelId: String,
+        preferredInstanceId: String? = null,
+    ): String? = synchronized(lock) {
+        val normalizedModel = modelId.trim()
+        val preferred = preferredInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+        if (preferred != null) {
+            val validSet = instancesByEnvAndModel[environmentId]?.get(normalizedModel)
+            return@synchronized if (validSet != null && preferred in validSet) preferred else null
+        }
+        instanceByEnvAndModel[environmentId]?.get(normalizedModel)?.takeIf { it.isNotEmpty() }
+    }
 
     fun buildChangeThreadParams(
         environmentId: String,
@@ -145,11 +161,21 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val params = JSONObject().put("threadId", rawThreadId)
         val modelId = selection.modelId.trim()
         if (modelId.isNotEmpty()) {
-            val instance = current.providerInstanceId?.takeIf { current.modelId == modelId }
-                ?: providerInstanceId(environmentId, modelId) ?: return null
-            val explicit = selection.providerInstanceId
-            if (explicit != null && explicit != instance &&
-                !(explicit == current.providerInstanceId && modelId != current.modelId)) return null
+            val explicit = selection.providerInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+            val instance = when {
+                explicit != null -> {
+                    val allowed = synchronized(lock) { instancesByEnvAndModel[environmentId]?.get(modelId) }
+                    when {
+                        allowed != null && explicit in allowed -> explicit
+                        current.modelId == modelId && current.providerInstanceId == explicit -> explicit
+                        explicit == current.providerInstanceId && modelId != current.modelId ->
+                            providerInstanceId(environmentId, modelId)
+                        else -> null
+                    }
+                }
+                else -> current.providerInstanceId?.takeIf { current.modelId == modelId }
+                    ?: providerInstanceId(environmentId, modelId)
+            } ?: return null
             val selectionObj = JSONObject().put("instanceId", instance).put("model", modelId).apply {
                 mapEffortToWire(selection.effort)?.let { effortWire ->
                     put("options", JSONArray().put(JSONObject().put("id", "reasoningEffort").put("value", effortWire)))

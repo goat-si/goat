@@ -270,6 +270,9 @@ impl ClientFrame {
             | Self::CreateAttachmentUploadUrl {
                 client_request_id, ..
             }
+            | Self::DeleteAttachmentUpload {
+                client_request_id, ..
+            }
             | Self::RemovePhones {
                 client_request_id, ..
             }

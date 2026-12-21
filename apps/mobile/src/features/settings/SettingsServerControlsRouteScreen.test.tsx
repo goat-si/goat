@@ -21,7 +21,19 @@ const { Children, mocks } = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
-  View: Children,
+  View: ({
+    children,
+    testID,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityLabel?: string;
+  }) => (
+    <div data-testid={testID} aria-label={accessibilityLabel}>
+      {children}
+    </div>
+  ),
   Alert: { alert: mocks.alert },
   Pressable: ({
     children,
@@ -37,6 +49,23 @@ vi.mock("react-native", () => ({
     <button disabled={disabled} onClick={onPress} aria-label={accessibilityLabel}>
       {children}
     </button>
+  ),
+}));
+vi.mock("../../components/ui/ListRowLayout", () => ({
+  ListRowLayout: ({
+    label,
+    description,
+    detail,
+  }: {
+    label: string;
+    description?: string;
+    detail?: string;
+  }) => (
+    <div>
+      <span>{label}</span>
+      {detail ? <span>{detail}</span> : null}
+      {description ? <span>{description}</span> : null}
+    </div>
   ),
 }));
 vi.mock("@effect/atom-react", () => ({
@@ -410,10 +439,38 @@ function buttonStartingWith(label: string) {
   return result;
 }
 
-it("offers strict input guards and no typed-text retention a GOAT 2 host does not have", () => {
+it("shows strict input guards read-only with live host value and desktop-app note, and no typed-text retention (#6753)", () => {
   act(() => render(<SettingsEnvironmentAgentBehaviorRouteScreen />));
-  expect(buttonStartingWith("Strict input guards")).toBeTruthy();
+  const switches = Array.from(container.querySelectorAll("button")).filter((element) =>
+    element.textContent?.startsWith("Strict input guards"),
+  );
+  expect(switches).toHaveLength(0);
+  const row = container.querySelector('[data-testid="strict-input-guards-row"]');
+  expect(row).not.toBeNull();
+  expect(row?.textContent).toContain("Strict input guards");
+  expect(row?.textContent).toContain("Off");
+  expect(row?.textContent).toContain("host desktop app");
   expect(container.textContent).not.toContain("Keep typed text");
+
+  // Updating the host value reflects On immediately without any write from mobile.
+  mocks.targets[0]!.serverConfig.settings.cuaStrictInputGuards = true;
+  act(() => {
+    mocks.revision += 1;
+    for (const listener of mocks.listeners) listener();
+  });
+  expect(row?.textContent).toContain("On");
+  expect(mocks.updateSettings).not.toHaveBeenCalled();
+
+  // Mixed host values across multiple environments show Mixed read-only.
+  const second = environment("remote", "Remote");
+  second.serverConfig.settings.cuaStrictInputGuards = false;
+  mocks.targets = [mocks.targets[0]!, second];
+  act(() => {
+    mocks.revision += 1;
+    for (const listener of mocks.listeners) listener();
+  });
+  expect(row?.textContent).toContain("Mixed");
+  expect(mocks.updateSettings).not.toHaveBeenCalled();
 });
 
 it("says why an allowed app could not be removed, and removes it when pressed again (#3556)", async () => {

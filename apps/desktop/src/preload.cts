@@ -17,47 +17,17 @@
 // other sender as well (preview/ipc.ts).
 const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron") as typeof import("electron");
 import type {
-  AvailableEditorsSnapshot,
-  ConfirmUpdateWorkspaceResult,
-  DesktopPasskeyStateSnapshot,
-  DesktopPreviewAnnotationCapturedEvent,
-  DesktopPreviewAnnotationStartOptions,
-  DesktopPreviewAnnotationThemeMode,
-  DesktopPreviewBridge,
-  DesktopPreviewClearDataInput,
-  DesktopPreviewDownloadRecord,
-  DesktopPreviewFindInput,
-  DesktopPreviewFindResult,
-  DesktopPreviewOpenLinkEvent,
-  DesktopPreviewPermissionRequest,
-  DesktopPreviewPermissionResponseDecision,
-  DesktopPreviewPermissionSettledEvent,
-  DesktopPreviewPickStateEvent,
-  DesktopPreviewPromptRequest,
-  DesktopPreviewPromptResponse,
-  DesktopPreviewPromptSettledEvent,
-  DesktopPreviewRecordingInputEvent,
-  DesktopPreviewRecordingPrivateEvent,
-  DesktopPreviewTabState,
-  DesktopRendererDeepLink,
-  DesktopSnapShotEvent,
-  DesktopSnapShotSettingsPatch,
-  DesktopSnapShotState,
-  DesktopUpdateChannel,
-  DesktopUpdateInstallRequest,
-  DesktopUpdateState,
-  MacSnapShotIpcResult,
-  MacSnapShotOptions,
-  OpenInEditorInput,
-  PowerSaveBlockMode,
-  StageModeTilingPreset,
-  StageModeTilingState,
-  StealthClipboardWriteRequest,
-  StealthClipboardWriteResult,
-  ThreadPopoutOpenResult,
-  ThreadPopoutRef,
-  ThreadPopoutRequest,
-  UpdateActionResult,
+  AvailableEditorsSnapshot, ConfirmUpdateWorkspaceResult, DesktopLoginItemState, DesktopPasskeyStateSnapshot,
+  DesktopPreviewAnnotationCapturedEvent, DesktopPreviewAnnotationStartOptions, DesktopPreviewAnnotationThemeMode,
+  DesktopPreviewBridge, DesktopPreviewClearDataInput, DesktopPreviewDownloadRecord, DesktopPreviewFindInput,
+  DesktopPreviewFindResult, DesktopPreviewOpenLinkEvent, DesktopPreviewPermissionRequest,
+  DesktopPreviewPermissionResponseDecision, DesktopPreviewPermissionSettledEvent, DesktopPreviewPickStateEvent,
+  DesktopPreviewPromptRequest, DesktopPreviewPromptResponse, DesktopPreviewPromptSettledEvent,
+  DesktopPreviewRecordingInputEvent, DesktopPreviewRecordingPrivateEvent, DesktopPreviewTabState,
+  DesktopRendererDeepLink, DesktopSnapShotEvent, DesktopSnapShotSettingsPatch, DesktopSnapShotState,
+  DesktopUpdateChannel, DesktopUpdateInstallRequest, DesktopUpdateState, MacSnapShotIpcResult, MacSnapShotOptions,
+  OpenInEditorInput, PowerSaveBlockMode, StageModeTilingPreset, StageModeTilingState, StealthClipboardWriteRequest,
+  StealthClipboardWriteResult, ThreadPopoutOpenResult, ThreadPopoutRef, ThreadPopoutRequest, UpdateActionResult,
 } from "./preloadTypes.ts";
 
 interface Goat2Build {
@@ -773,6 +743,11 @@ const trustedDesktopApi = Object.freeze({
   getCuaMiniHudEnabled: (): Promise<boolean> => ipcRenderer.invoke("goat2:cua-mini-hud-get-enabled"),
   setCuaMiniHudEnabled: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke("goat2:cua-mini-hud-set-enabled", enabled === true),
+  getLoginItemState: (): Promise<DesktopLoginItemState> => ipcRenderer.invoke("goat2:login-item-get-state"),
+  setLoginItemEnabled: (enabled: boolean): Promise<DesktopLoginItemState> =>
+    typeof enabled === "boolean"
+      ? ipcRenderer.invoke("goat2:login-item-set-enabled", enabled)
+      : Promise.resolve({ supported: false, enabled: false, systemState: null, unsupportedReason: null, ok: false, errorCode: "invalid_input" }),
   openSystemSettings: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (!["screen-recording", "accessibility", "input-monitoring", "full-disk-access", "microphone", "notifications", "automation"].includes(pane)) return Promise.resolve(false);
     const normalized = normalizePermissionGuideTarget(target);

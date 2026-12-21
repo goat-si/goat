@@ -87,4 +87,17 @@
     <string name="threads_hub_recovery_offline">%1$s не в сети. Телефон автоматически вернётся к нему, когда он снова появится.</string>
     <string name="threads_hub_recovery_checking">Проверяем, вернулся ли %1$s. Телефон автоматически вернётся к нему.</string>
     <string name="threads_hub_recovery_back">%1$s снова в сети. Скоро переключимся обратно.</string>
+    <string name="thread_delivery_report">Удалённый отчёт</string>
+    <string name="thread_delivery_sent_by">Отправил %1$s</string>
+    <string name="thread_delivery_cross_thread">Сообщение из другой ветки</string>
+    <string name="thread_delivery_watchdog">Наблюдатель</string>
+    <string name="thread_delivery_runtime_note">Заметка среды</string>
+    <string name="thread_delivery_decision">Решение</string>
+    <string name="thread_delivery_system">Системное уведомление</string>
+    <string name="thread_remote_report_completed">Завершено</string>
+    <string name="thread_remote_report_in_progress">В процессе</string>
+    <string name="thread_remote_report_needs_input">Нужен ответ</string>
+    <string name="thread_remote_report_failed">Ошибка</string>
+    <string name="thread_remote_report_fallback">Отчёт</string>
+    <string name="thread_remote_report_observed_by_goat">Подтверждено GOAT</string>
 </resources>

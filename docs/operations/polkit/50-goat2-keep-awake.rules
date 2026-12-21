@@ -1,0 +1,12 @@
+// Least-privilege polkit rule for headless Linux GOAT 2 hosts (polkit >= 0.106).
+// Install to: /etc/polkit-1/rules.d/50-goat2-keep-awake.rules (0644 root:root)
+// Replace "goat2" below with the dedicated Linux user or group running goat2-host.
+polkit.addRule(function (action, subject) {
+  if (
+    (action.id === "org.freedesktop.login1.inhibit-block-sleep" ||
+      action.id === "org.freedesktop.login1.inhibit-block-idle") &&
+    (subject.user === "goat2" || subject.isInGroup("goat2"))
+  ) {
+    return polkit.Result.YES;
+  }
+});

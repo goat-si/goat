@@ -67,4 +67,11 @@
     <plurals name="bot_roster_asks">
         <item quantity="other">対応が必要な項目 %1$d件</item>
     </plurals>
+    <string name="bot_chat_receipt_queued">送信待ち</string>
+    <string name="bot_chat_receipt_sending">送信中…</string>
+    <string name="bot_chat_receipt_sent">送信済み</string>
+    <string name="bot_chat_receipt_delivered">配信済み</string>
+    <string name="bot_chat_receipt_read">既読</string>
+    <string name="bot_chat_receipt_read_time">既読 · %1$s</string>
+    <string name="bot_chat_loading_earlier">以前のメッセージを読み込み中…</string>
 </resources>

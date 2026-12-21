@@ -1,6 +1,7 @@
 package si.goat.mobile
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -483,6 +484,52 @@ class M3IntAndroidCutoverDialTest {
         runCurrent()
         assertEquals("env-alpha", bridge.openedManagedSockets.first().first)
         assertEquals("Alpha Mac", client.workspace.value.activeEnvironmentName)
+    }
+
+    @Test
+    fun cancelActivePenPairingSendsHostCancelBeforePairClose() = runTest {
+        val store = MapSecretStore()
+        val callOrder = mutableListOf<String>()
+        val pollEntered = java.util.concurrent.CountDownLatch(1)
+        val pollRelease = java.util.concurrent.CountDownLatch(1)
+        val bridge = FakeNativeClientBridge()
+        bridge.pairRequestInterceptor = { _, method, path ->
+            if (method == "POST" && path == "/api/pen/pair/cancel") {
+                synchronized(callOrder) { callOrder.add("cancel") }
+                PenPairingHttpResponse(status = 204, body = "")
+            } else if (method == "POST" && path == "/api/pen/pair") {
+                synchronized(callOrder) { callOrder.add("pair") }
+                PenPairingHttpResponse(status = 202, body = "")
+            } else {
+                synchronized(callOrder) { callOrder.add("poll") }
+                pollEntered.countDown()
+                pollRelease.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                PenPairingHttpResponse(status = 204, body = "")
+            }
+        }
+        bridge.pairCloseListener = { _ ->
+            synchronized(callOrder) { callOrder.add("close") }
+        }
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
+            clockMs = { 1_766_112_510_000L },
+        )
+        val pairJob = async {
+            client.pairingHost.runPenPairing(PenPairingRequest.Payload(buildPenQrV2Link(42))) {}
+        }
+        assertTrue("Pairing must reach GET /api/pen/pair/result", pollEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        client.pairingHost.cancelPenPairing(discardPending = true)
+        pollRelease.countDown()
+        pairJob.await()
+        val snapshot = synchronized(callOrder) { callOrder.toList() }
+        assertTrue("Cancel must send POST /api/pen/pair/cancel (#6752): $snapshot", snapshot.contains("cancel"))
+        assertTrue(
+            "POST /api/pen/pair/cancel must precede pairClose (#6752): $snapshot",
+            snapshot.indexOf("cancel") < snapshot.indexOf("close"),
+        )
     }
 
     private fun buildPenQrV2Link(seed: Int): String {

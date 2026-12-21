@@ -48,8 +48,12 @@ pub use remote_id::{
     decode_uri_component, encode_remote_machine_thread_id, encode_uri_component, js_trim,
 };
 pub use shell::{
-    CardQueryCursor, CardQueryFilter, MAX_SHELL_CARDS_PAGE, MachineCardSummary, ShellCardKey,
-    ShellCardRecord, ShellCardsPage, ShellSummary,
+    CardQueryCursor, CardQueryFilter, LauncherCardSummary, MAX_SHELL_CARDS_PAGE,
+    MachineCardSummary, PRIORITY_FLAG_ACTIVE_OVERRIDE, PRIORITY_FLAG_NEEDS_YOU,
+    PRIORITY_FLAG_PINNED, PRIORITY_FLAG_PROVIDER_WAIT, PRIORITY_FLAG_REMOTE_DELEGATED,
+    PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD, PRIORITY_FLAG_WOKE, PRIORITY_RESCUE_MASK,
+    ProjectRootSummary, ShellCardKey, ShellCardRecord, ShellCardsPage, ShellSummary,
+    card_child_sort_rank, card_is_priority, effective_priority_flags,
 };
 
 use card::{delegated_launch, launcher_dependency, view_equal};
@@ -562,9 +566,15 @@ impl CardIndexes {
         self.shell_cards.query_cards(filter, cursor, limit)
     }
 
-    /// Global and per-machine shell card counts in O(machines).
+    /// Global, per-machine, per-launcher, and per-project shell card counts in
+    /// O(machines + launchers + projects).
     pub fn shell_summary(&self) -> ShellSummary {
         self.shell_cards.shell_summary()
+    }
+
+    /// Batched primary-key lookup of held shell cards by `(machine_id, thread_id)` in O(K log N).
+    pub fn get_shell_cards(&self, keys: &[ShellCardKey]) -> Vec<ShellCardRecord> {
+        self.shell_cards.get_cards(keys)
     }
 
     /// The card `thread_id` on machine `node_id`.

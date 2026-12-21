@@ -190,11 +190,7 @@ extension DeferredLiveGoatCoreClient: LivePresenceAndPushClient {
 extension LiveGoatCoreClient: LiveMemoryTrimClient, LiveBackgroundQuiesceClient {
     @discardableResult
     public func trimMemoryForSystemWarning() -> NativeTrimReport {
-        lock.withLock {
-            uploadedAttachmentPreviewsByKey.removeAll()
-            uploadedAttachmentPreviewOrder.removeAll()
-            uploadedAttachmentPreviewTotalBytes = 0
-        }
+        trimVolatileCaches()
         return bridge.trimMemory()
     }
 

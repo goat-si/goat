@@ -6,6 +6,18 @@ use super::*;
 
 const BUNDLED: &str = "pen 0.1.0-nightly.20261207.5";
 
+fn write_exe(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, content).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 fn features(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -81,7 +93,7 @@ fn service_target_keeps_a_link_that_reaches_the_bundled_file() {
     let home = dir.path();
     let bundled = home.join("app").join("goat2-pen");
     std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let bin = home.join(".local").join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let old = home.join("old-goat2-pen");
@@ -157,7 +169,7 @@ fn fake(answer: fn(&str, &[OsString]) -> Result<String, String>) -> Fake {
 async fn launchd_definition_is_repointed_at_the_bundled_file_and_reloaded() {
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let plist = dir.path().join("si.goat.goat2.pen.plist");
     let file = ServiceFile {
         manager: Manager::Launchd,
@@ -185,13 +197,15 @@ async fn launchd_definition_is_repointed_at_the_bundled_file_and_reloaded() {
     assert_eq!(
         calls[1..],
         [
+            format!("launchctl bootout {job}"),
+            format!("launchctl print {job}"),
             format!(
                 "plutil -replace ProgramArguments -json [{},\"up\",\"--foreground\",\"--service\"] {}",
                 // JSON text of the path: Windows' backslashes come escaped
                 serde_json::to_string(&bundled.display().to_string()).unwrap(),
                 plist.display()
             ),
-            format!("launchctl bootout {job}"),
+            format!("launchctl enable {job}"),
             format!("launchctl bootstrap gui/{} {}", uid(), plist.display()),
             format!("launchctl kickstart {job}"),
         ]
@@ -203,7 +217,7 @@ async fn launchd_bootstrap_is_retried_while_the_old_job_still_exits() {
     static TRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let file = ServiceFile {
         manager: Manager::Launchd,
         path: dir.path().join("x.plist"),
@@ -280,7 +294,7 @@ async fn launchd_definition_already_on_the_bundled_file_only_restarts_and_foreig
 async fn systemd_unit_is_rewritten_reloaded_and_restarted() {
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let unit = dir.path().join("goat2-pen.service");
     std::fs::write(
         &unit,
@@ -303,6 +317,7 @@ async fn systemd_unit_is_rewritten_reloaded_and_restarted() {
         *cmds.calls.lock().unwrap(),
         [
             "systemctl --user daemon-reload",
+            "systemctl --user reset-failed goat2-pen.service",
             "systemctl --user restart goat2-pen.service"
         ]
     );
@@ -353,7 +368,7 @@ async fn a_launchd_job_that_will_not_load_the_new_program_goes_back_to_the_old_o
     static TRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let file = ServiceFile {
         manager: Manager::Launchd,
         path: dir.path().join("x.plist"),
@@ -389,7 +404,7 @@ async fn a_systemd_unit_whose_restart_fails_goes_back_to_the_old_program() {
     static RESTARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let unit = dir.path().join("goat2-pen.service");
     let old = "[Service]\nExecStart=\"/old/goat2-pen\" up --foreground --service\n";
     std::fs::write(&unit, old).unwrap();
@@ -440,7 +455,7 @@ fn lasting() -> Temporary {
 async fn a_launchd_job_whose_new_program_never_answers_goes_back_to_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let file = ServiceFile {
         manager: Manager::Launchd,
         path: dir.path().join("x.plist"),
@@ -479,7 +494,7 @@ async fn a_launchd_job_whose_new_program_never_answers_goes_back_to_the_old_one(
 async fn a_systemd_unit_whose_new_program_never_answers_goes_back_to_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
     let bundled = dir.path().join("goat2-pen");
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let unit = dir.path().join("goat2-pen.service");
     let old = "[Service]\nExecStart=\"/old/goat2-pen\" up --foreground --service\n";
     std::fs::write(&unit, old).unwrap();
@@ -568,7 +583,7 @@ async fn a_systemd_unit_is_never_pointed_at_the_appimage_mount() {
     for folder in [bundled.parent().unwrap(), bin.as_path()] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    std::fs::write(&bundled, "new").unwrap();
+    write_exe(&bundled, "new");
     let appimage = Temporary {
         appdir: Some(mount.clone()),
         read_only: |_| false,
@@ -608,7 +623,7 @@ async fn a_systemd_unit_is_never_pointed_at_the_appimage_mount() {
         );
     }
     let lasting_copy = home.join("goat2-pen-copy");
-    std::fs::write(&lasting_copy, "new").unwrap();
+    write_exe(&lasting_copy, "new");
     // The last case above left no link.
     std::os::unix::fs::symlink(&lasting_copy, &link).unwrap();
     std::fs::write(&unit, old).unwrap();
@@ -671,4 +686,158 @@ async fn a_launchd_job_is_never_pointed_at_a_translocated_or_disk_image_copy() {
         assert!(err.contains(why), "{err}");
         assert_eq!(cmds.calls.lock().unwrap().len(), 1, "nothing but the read");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn launchd_polls_print_until_unloaded_and_fast_fails_on_exit_125() {
+    static PRINTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("goat2-pen-rust");
+    write_exe(&bundled, "rust");
+    let file = ServiceFile {
+        manager: Manager::Launchd,
+        path: dir.path().join("si.goat.goat2.pen.plist"),
+        name: "si.goat.goat2.pen",
+    };
+    // First 2 `launchctl print` calls report still loaded, 3rd returns ESRCH/113 (unloaded);
+    // first `bootstrap` fails with 36 (EINPROGRESS), second succeeds.
+    static BOOTSTRAPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let cmds = fake(|program, args| match (program, args[0].to_str().unwrap()) {
+        ("plutil", "-extract") => {
+            Ok(r#"["/old/goat2-pen","up","--foreground","--service"]"#.into())
+        }
+        ("launchctl", "print") if PRINTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 => {
+            Ok("gui/501/si.goat.goat2.pen = {\n\tstate = running\n}\n".into())
+        }
+        ("launchctl", "print") => {
+            Err("Could not find service \"si.goat.goat2.pen\" in domain".into())
+        }
+        ("launchctl", "bootstrap")
+            if BOOTSTRAPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 =>
+        {
+            Err("Bootstrap failed: 36: Operation now in progress".into())
+        }
+        _ => Ok(String::new()),
+    });
+    let done = refresh_service_with(&file, &bundled, dir.path(), &lasting(), &cmds, &ready(&[]))
+        .await
+        .unwrap();
+    assert!(matches!(done, Refreshed::Repointed { .. }));
+    let calls = cmds.calls.lock().unwrap().clone();
+    let bootout_idx = calls
+        .iter()
+        .position(|c| c.starts_with("launchctl bootout"))
+        .unwrap();
+    let replace_idx = calls
+        .iter()
+        .position(|c| c.starts_with("plutil -replace"))
+        .unwrap();
+    assert!(
+        bootout_idx < replace_idx,
+        "bootout must run before plutil -replace: {calls:?}"
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("launchctl print"))
+            .count(),
+        3
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("launchctl bootstrap"))
+            .count(),
+        2
+    );
+
+    // Non-retryable exit 125 (headless SSH without Aqua GUI domain): fails on the very first bootstrap try (no 6x retry).
+    let headless = fake(|program, args| match (program, args[0].to_str().unwrap()) {
+        ("plutil", "-extract") => {
+            Ok(r#"["/old/goat2-pen","up","--foreground","--service"]"#.into())
+        }
+        ("launchctl", "bootstrap") => {
+            Err("Bootstrap failed: 125: Domain does not support specified action".into())
+        }
+        _ => Ok(String::new()),
+    });
+    let err = refresh_service_with(
+        &file,
+        &bundled,
+        dir.path(),
+        &lasting(),
+        &headless,
+        &ready(&[]),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("125"), "{err}");
+    // 1 forward attempt + 1 rollback attempt = 2 total (NOT 12).
+    assert_eq!(
+        headless
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.starts_with("launchctl bootstrap"))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn systemd_bus_unavailable_restores_unit_file_without_futile_rollback_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("goat2-pen-rust");
+    write_exe(&bundled, "rust");
+    let unit = dir.path().join("goat2-pen.service");
+    let old = "[Service]\nExecStart=\"/old/goat2-pen\" up --foreground --service\n";
+    std::fs::write(&unit, old).unwrap();
+    let file = ServiceFile {
+        manager: Manager::Systemd,
+        path: unit.clone(),
+        name: "goat2-pen.service",
+    };
+    let cmds = fake(|_, _| {
+        Err("systemctl --user: Failed to connect to bus: $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined".into())
+    });
+    let err = refresh_service_with(&file, &bundled, dir.path(), &lasting(), &cmds, &ready(&[]))
+        .await
+        .unwrap_err();
+    assert!(err.contains("systemd --user is unavailable"), "{err}");
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), old);
+    assert_eq!(
+        cmds.calls.lock().unwrap().len(),
+        1,
+        "no futile rollback systemctl calls when D-Bus is unavailable"
+    );
+}
+
+#[test]
+fn systemd_user_env_fallback_derives_safe_runtime_dir_and_bus_socket() {
+    let env = systemd_user_env_fallback(
+        None,
+        None,
+        1000,
+        |p| p == Path::new("/run/user/1000"),
+        |p| p == Path::new("/run/user/1000/bus"),
+    );
+    assert_eq!(
+        env,
+        vec![
+            ("XDG_RUNTIME_DIR", OsString::from("/run/user/1000")),
+            (
+                "DBUS_SESSION_BUS_ADDRESS",
+                OsString::from("unix:path=/run/user/1000/bus")
+            ),
+        ]
+    );
+    // Unowned runtime dir -> no fallback injected.
+    assert!(systemd_user_env_fallback(None, None, 1000, |_| false, |_| true).is_empty());
+    // Already-set XDG + DBUS -> untouched.
+    let xdg = OsString::from("/custom/run");
+    let dbus = OsString::from("unix:path=/custom/bus");
+    assert!(
+        systemd_user_env_fallback(Some(&xdg), Some(&dbus), 1000, |_| true, |_| true).is_empty()
+    );
 }

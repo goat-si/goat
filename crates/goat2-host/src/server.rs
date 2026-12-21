@@ -269,8 +269,6 @@ pub async fn start_with_engine(
     start_inner(cfg, engine, false).await
 }
 
-pub(crate) use goat2_host_kit::keep_awake::keep_awake_setting_watch;
-
 async fn start_inner(
     cfg: HostConfig,
     engine: Option<Arc<dyn EngineFactory>>,
@@ -810,31 +808,12 @@ async fn start_inner(
             Err(err) => tracing::error!(%err, "recovery failed: writes and new runs stay closed"),
         }
     });
-    let mut runs = host.watch_active_runs();
-    let (activity_tx, activity_rx) = tokio::sync::watch::channel(*runs.borrow() > 0);
-    let (enabled_rx, settings_bridge) =
-        keep_awake_setting_watch(host.settings_store().watch(), use_keep_awake_setting);
-    let (keep_awake_stop, stop_rx) = tokio::sync::watch::channel(false);
-    let keep_awake = tokio::spawn(async move {
-        let bridge = tokio::spawn(async move {
-            while runs.changed().await.is_ok() {
-                activity_tx.send_if_modified(|old| {
-                    let new = *runs.borrow_and_update() > 0;
-                    if *old == new {
-                        false
-                    } else {
-                        *old = new;
-                        true
-                    }
-                });
-            }
-        });
-        crate::keep_awake::run(enabled_rx, activity_rx, stop_rx).await;
-        settings_bridge.abort();
-        let _ = settings_bridge.await;
-        bridge.abort();
-        let _ = bridge.await;
-    });
+    let (keep_awake_stop, keep_awake) = crate::keep_awake::spawn_host_keep_awake(
+        host.watch_active_runs(),
+        host.keep_awake_activity_leases(),
+        host.settings_store().watch(),
+        use_keep_awake_setting,
+    );
 
     Ok(Running {
         host,

@@ -17,7 +17,7 @@ pub(super) async fn cards(
     // below, frame for frame (lane E condition 5).
     let mut remote = include_remote.and_then(|wait| {
         host.remote_cards()
-            .map(|hub| RemoteSide::new(hub, after.is_some(), wait))
+            .map(|hub| RemoteSide::new(host.clone(), hub, after.is_some(), wait))
     });
     let FeedOptions {
         local_management,
@@ -269,17 +269,9 @@ fn release_launched(
     let Some(pages) = &client.pages else {
         return;
     };
-    let ids: HashSet<ThreadId> = pages.hidden.release(launcher).into_iter().collect();
-    if ids.is_empty() {
+    let released = pages.hidden.release_for_launcher(None, launcher);
+    if released.is_empty() {
         return;
     }
-    for card in host
-        .store()
-        .cards()
-        .into_iter()
-        .filter(|c| ids.contains(&c.id))
-    {
-        let source = Arc::new(card);
-        client.card_frame(tx, sub_id, host.serve_card((*source).clone()), &source);
-    }
+    cards_remote::send_child_keys(host, None, tx, sub_id, client, released);
 }

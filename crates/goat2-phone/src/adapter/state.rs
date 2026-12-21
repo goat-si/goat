@@ -30,7 +30,7 @@ impl Goat2PhoneAdapter {
         self.sidecar_paused_devices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(&key)
+            .contains_key(&key)
     }
 
     /// Returns the current [`ControlLockState`] for `device_id`.
@@ -170,6 +170,36 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             .and_then(|o| o.snapshot_id.clone())
+    }
+
+    /// Finds a safe text-area focus point inside `ref_id` that avoids interactive child controls
+    /// (such as inline attachment chips inside a composer, #6590), keyboard bands, modals, and
+    /// secure elements on the cached snapshot `expected`. Only applies to same-layer cover
+    /// refusals (`is_same_layer_cover_refusal`) so higher-window-layer overlays keep the refusal.
+    pub fn safe_fill_focus_point(
+        &self,
+        device_id: &str,
+        ref_id: &str,
+        expected: Option<&SnapshotId>,
+        refusal_detail: &Value,
+    ) -> Option<(f64, f64)> {
+        if !crate::cover::is_same_layer_cover_refusal(refusal_detail) {
+            return None;
+        }
+        if self.is_adapter_tainted(device_id) || self.privacy_curtain.is_active(device_id) {
+            return None;
+        }
+        let cache = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
+        let observed = cache.get(device_id)?;
+        if expected.is_none() || observed.snapshot_id.as_ref() != expected {
+            return None;
+        }
+        if observed.locked == Some(true) || observed.secure_screen_detected {
+            return None;
+        }
+        let elements = observed.cover_elements.clone()?;
+        drop(cache);
+        crate::cover::find_safe_fill_focus_point(&elements, ref_id)
     }
 
     /// Rechecks a ref tap the sidecar refused with `target_covered` (issue #4777) on the cached
@@ -371,6 +401,13 @@ impl Goat2PhoneAdapter {
         self.privacy_curtain.set_device_curtain(device_id, true);
         if !self.use_sidecar_for(device_id).await {
             let report = self.engine.emergency_stop_device_report(device_id).await;
+            self.engine_pause_sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    device_id.trim().to_ascii_lowercase(),
+                    PauseSource::EmergencyStop,
+                );
             if !was_stopped {
                 self.notify_pause_state_changed();
             }
@@ -384,7 +421,10 @@ impl Goat2PhoneAdapter {
         self.sidecar_paused_devices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(device_id.trim().to_ascii_lowercase());
+            .insert(
+                device_id.trim().to_ascii_lowercase(),
+                PauseSource::EmergencyStop,
+            );
         if !was_stopped {
             self.notify_pause_state_changed();
         }
@@ -432,7 +472,7 @@ impl Goat2PhoneAdapter {
                 .unwrap_or_else(|e| e.into_inner());
             for id in known {
                 self.privacy_curtain.set_device_curtain(&id, true);
-                paused.insert(id.trim().to_ascii_lowercase());
+                paused.insert(id.trim().to_ascii_lowercase(), PauseSource::EmergencyStop);
                 stopped.insert(id);
             }
         }
@@ -691,6 +731,7 @@ impl Goat2PhoneAdapter {
         }
 
         let mut attempt = 0usize;
+        let mut transport_retries = 0usize;
         loop {
             if attempt > 0 {
                 let pre_retry = self.privacy_curtain.snapshot(device_id);
@@ -708,10 +749,18 @@ impl Goat2PhoneAdapter {
             {
                 return (curtain_refusal(), capture_started_gen);
             }
-            if initial_curtain.active
-                || attempt >= max_retries
-                || !self.should_retry_sidecar_observe(device_id, &current).await
-            {
+            if initial_curtain.active || attempt >= max_retries {
+                return (current, capture_started_gen);
+            }
+            // Strictly read-only observe transport recovery (#6587): allow 1 bounded retry when a
+            // system picker / remote-view transition drops the sidecar transport before returning.
+            let retry_transport = current.verdict == CommandVerdict::Refused
+                && current.effect == ActionEffect::NotSent
+                && current.error_code.as_deref() == Some("transport_error")
+                && transport_retries < 1;
+            if retry_transport {
+                transport_retries += 1;
+            } else if !self.should_retry_sidecar_observe(device_id, &current).await {
                 return (current, capture_started_gen);
             }
             attempt += 1;

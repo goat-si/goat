@@ -383,6 +383,13 @@ pub struct HostSettings {
     /// machine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.
     #[serde(default = "default_true")]
     pub keep_awake_while_agents_work: bool,
+    /// Also prevent display sleep (`Level::Display`) while keep-awake assertions are active
+    /// (default false; persisted in settings.json). Left out of the JSON while false so the
+    /// default costs no settings bytes. A person's setting: only the local UI's `update_settings`
+    /// changes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub keep_awake_display: bool,
     /// Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
     /// and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
     /// a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.
@@ -743,6 +750,7 @@ impl Default for HostSettings {
             snooze_limited_threads: false,
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
+            keep_awake_display: false,
             lan_connections: None,
             direct_mode: None,
             pen_impl: crate::PenImplChoice::Go,
@@ -848,6 +856,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         auto_resume_limited_threads: bool,
         #[serde(default = "default_true")]
         keep_awake_while_agents_work: bool,
+        #[serde(default)]
+        keep_awake_display: bool,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         lan_connections: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -963,6 +973,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         snooze_limited_threads: f.snooze_limited_threads,
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
+        keep_awake_display: f.keep_awake_display,
         lan_connections: f.lan_connections,
         direct_mode: f.direct_mode,
         pen_impl: f.pen_impl,

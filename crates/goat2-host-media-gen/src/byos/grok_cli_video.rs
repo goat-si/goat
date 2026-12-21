@@ -5,15 +5,16 @@
 //! - Shares Media Studio's Grok sign-in probe (`grok_launch::probe`, `grok models`) and runs with
 //!   the program, `GROK_HOME` and environment [GrokCliLaunch] resolves from GOAT's Grok slot.
 //! - Scrubs `OCX_*`, `OPENCODEX_*`, and proxy base-URL override environment variables before
-//!   spawning and passes `-m auto` so native Grok Build `GenerateVideo` stays reachable even when
-//!   `~/.grok/config.toml` sets a custom default model.
+//!   spawning and discovers the CLI model via `grok models` (never hardcoding `-m auto`, which
+//!   `grok 1.0.116+` rejects).
 //! - Enforces OS-backed `--sandbox enabled` plus `--disable-web-search --no-subagents --no-memory
 //!   --no-plan --max-turns 4 --deny "Shell(*)" --disallowed-tools "Shell,Execute,Delete,Task"`
 //!   inside an isolated `tempfile::TempDir` (`--cwd <workdir>`), with `stdin(Stdio::null())`,
 //!   `kill_on_drop(true)`, and hard timeout.
-//! - Reads generated videos strictly under `<workdir>` via anchored `openat`/`O_NOFOLLOW`/`fstat`
-//!   (`read_confined_file_under_root` / `find_and_read_generated_video`), bounded by
-//!   `MEDIA_GENERATED_VIDEO_MAX_BYTES` and verified with `sniff_video_mime`.
+//! - Reads generated videos strictly under `<workdir>` or non-symlink `<grok_home>/sessions` via
+//!   anchored `openat`/`O_NOFOLLOW`/`fstat` (`read_confined_file_under_root` /
+//!   `find_and_read_generated_video`), bounded by `MEDIA_GENERATED_VIDEO_MAX_BYTES` and verified
+//!   with `sniff_video_mime`.
 //! - If `GenerateVideo` returns a signed remote video URL without saving locally, downloads it via
 //!   `download_media_url` with `DownloadPolicy::strict()` (SSRF + DNS-pinning + zero credential
 //!   headers + `MEDIA_GENERATED_VIDEO_MAX_BYTES` cap) and verifies `sniff_video_mime`.
@@ -31,10 +32,10 @@ use reqwest::header::HeaderMap;
 use serde_json::Value;
 
 use crate::byos::grok_cli::GROK_CLI_PROVIDER;
-use crate::byos::grok_launch::GrokCliLaunch;
+use crate::byos::grok_launch::{self, GrokCliLaunch};
 use crate::byos::{
-    ByosCliRunner, contains_http_status_code, find_and_read_generated_video, stage_named_image,
-    stage_reference_images,
+    ByosCliRunner, contains_http_status_code, find_and_read_generated_video,
+    is_safe_single_segment, stage_named_image, stage_reference_images,
 };
 use crate::capabilities::{MediaKindSpec, ModelProfile};
 use crate::download::{DownloadPolicy, download_media_url};
@@ -190,31 +191,34 @@ pub async fn run_video(
         &staged_refs,
     );
 
+    let resolved_model = grok_launch::resolve_model(runner, launch).await;
+    let mut args = vec!["--cwd".to_owned(), workdir.path().display().to_string()];
+    if let Some(model) = resolved_model {
+        args.push("-m".to_owned());
+        args.push(model);
+    }
+    args.extend([
+        "--sandbox".to_owned(),
+        "enabled".to_owned(),
+        "--permission-mode".to_owned(),
+        "acceptEdits".to_owned(),
+        "--disable-web-search".to_owned(),
+        "--no-subagents".to_owned(),
+        "--no-memory".to_owned(),
+        "--no-plan".to_owned(),
+        "--max-turns".to_owned(),
+        "4".to_owned(),
+        "--deny".to_owned(),
+        "Shell(*)".to_owned(),
+        "--disallowed-tools".to_owned(),
+        GROK_VIDEO_DISALLOWED_TOOLS.to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "-p".to_owned(),
+        prompt,
+    ]);
     let spec = launch.command(
-        vec![
-            "--cwd".to_owned(),
-            workdir.path().display().to_string(),
-            "-m".to_owned(),
-            "auto".to_owned(),
-            "--sandbox".to_owned(),
-            "enabled".to_owned(),
-            "--permission-mode".to_owned(),
-            "acceptEdits".to_owned(),
-            "--disable-web-search".to_owned(),
-            "--no-subagents".to_owned(),
-            "--no-memory".to_owned(),
-            "--no-plan".to_owned(),
-            "--max-turns".to_owned(),
-            "4".to_owned(),
-            "--deny".to_owned(),
-            "Shell(*)".to_owned(),
-            "--disallowed-tools".to_owned(),
-            GROK_VIDEO_DISALLOWED_TOOLS.to_owned(),
-            "--output-format".to_owned(),
-            "stream-json".to_owned(),
-            "-p".to_owned(),
-            prompt,
-        ],
+        args,
         Some(workdir.path().to_path_buf()),
         GROK_VIDEO_EXEC_TIMEOUT,
     );
@@ -233,10 +237,17 @@ pub async fn run_video(
         ));
     }
 
-    // 1. Prefer the exact video file reported by `GenerateVideo` when confined under `workdir`.
+    let sessions_dir = launch.sessions_dir();
+
+    // 1. Prefer the exact video file reported by `GenerateVideo` when confined under `workdir`
+    //    or under `<grok_home>/sessions` (grok 1.0.116+ saves video outputs in the session folder).
     if let Some(reported_path) = parsed.saved_path.as_deref()
-        && let Some((bytes, mime)) =
-            read_reported_video_under_workdir(workdir.path(), reported_path)
+        && let Some((bytes, mime)) = read_reported_video_under_root(workdir.path(), reported_path)
+            .or_else(|| {
+                sessions_dir
+                    .as_deref()
+                    .and_then(|root| read_reported_video_under_root(root, reported_path))
+            })
     {
         return Ok(ProviderMediaOutput {
             bytes,
@@ -258,7 +269,25 @@ pub async fn run_video(
         });
     }
 
-    // 3. Guarded HTTPS URL fallback when `GenerateVideo` returns a signed video URL without saving.
+    // 3. Fallback: scan `<grok_home>/sessions` (preferring this run's `session_id` subdir when
+    //    present) strictly with anchored `O_NOFOLLOW` + `fstat`, never traversing symlinks.
+    if let Some(sessions_root) = sessions_dir.as_deref()
+        && let Some((bytes, mime)) = find_and_read_video_under_sessions(
+            sessions_root,
+            parsed.session_id.as_deref(),
+            started_at,
+        )?
+    {
+        return Ok(ProviderMediaOutput {
+            bytes,
+            mime_hint: mime.to_owned(),
+            revised_prompt: None,
+            duration_ms,
+            has_audio: None,
+        });
+    }
+
+    // 4. Guarded HTTPS URL fallback when `GenerateVideo` returns a signed video URL without saving.
     if let Some(video_url) = parsed.video_url.as_deref() {
         let bytes = download_media_url(
             video_url,
@@ -292,6 +321,7 @@ pub async fn run_video(
 pub(crate) struct ParsedGrokVideoStream {
     pub saved_path: Option<String>,
     pub video_url: Option<String>,
+    pub session_id: Option<String>,
     pub duration_ms: Option<u32>,
     pub tool_error: Option<String>,
     pub result_error: Option<String>,
@@ -324,6 +354,16 @@ pub(crate) fn parse_grok_video_stream(stdout: &str) -> ParsedGrokVideoStream {
             continue;
         };
         parsed.saw_json_events = true;
+        if parsed.session_id.is_none()
+            && let Some(sid) = val
+                .get("session_id")
+                .or_else(|| val.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| is_safe_single_segment(s))
+        {
+            parsed.session_id = Some(sid.to_owned());
+        }
         match val.get("type").and_then(Value::as_str) {
             Some("error") => {
                 if let Some(msg) = val
@@ -531,15 +571,23 @@ fn is_safe_output_segment(seg: &str) -> bool {
         && !seg.bytes().any(|b| b == 0 || b < 0x20)
 }
 
-fn read_reported_video_under_workdir(
-    workdir: &Path,
+fn is_non_symlink_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+}
+
+fn read_reported_video_under_root(
+    root: &Path,
     reported_path: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
+    if !is_non_symlink_dir(root) {
+        return None;
+    }
     let candidate = Path::new(reported_path);
     let rel = if candidate.is_absolute() {
-        let canon_root = std::fs::canonicalize(workdir).ok()?;
+        let canon_root = std::fs::canonicalize(root).ok()?;
         candidate
-            .strip_prefix(workdir)
+            .strip_prefix(root)
             .or_else(|_| candidate.strip_prefix(&canon_root))
             .ok()?
     } else {
@@ -563,9 +611,104 @@ fn read_reported_video_under_workdir(
         return None;
     }
     let bytes =
-        read_confined_file_under_root(workdir, &segments, MEDIA_GENERATED_VIDEO_MAX_BYTES).ok()?;
+        read_confined_file_under_root(root, &segments, MEDIA_GENERATED_VIDEO_MAX_BYTES).ok()?;
     let mime = sniff_video_mime(&bytes)?;
     Some((bytes, mime))
+}
+
+fn find_and_read_video_under_sessions(
+    sessions_root: &Path,
+    session_id: Option<&str>,
+    started_at: Option<SystemTime>,
+) -> Result<Option<(Vec<u8>, &'static str)>, MediaGenError> {
+    if !is_non_symlink_dir(sessions_root) {
+        return Ok(None);
+    }
+    if let Some(sid) = session_id
+        && is_safe_single_segment(sid)
+    {
+        let prefix = vec![sid.to_owned()];
+        return find_newest_video_confined(sessions_root, &prefix, started_at, 2);
+    }
+    find_newest_video_confined(sessions_root, &[], started_at, 2)
+}
+
+fn find_newest_video_confined(
+    root: &Path,
+    prefix: &[String],
+    not_before: Option<SystemTime>,
+    max_depth: usize,
+) -> Result<Option<(Vec<u8>, &'static str)>, MediaGenError> {
+    let mut best: Option<(SystemTime, Vec<String>)> = None;
+    collect_newest_video_segments(root, prefix, not_before, max_depth, &mut best);
+    let Some((_, segments)) = best else {
+        return Ok(None);
+    };
+    let bytes = read_confined_file_under_root(root, &segments, MEDIA_GENERATED_VIDEO_MAX_BYTES)?;
+    let mime = sniff_video_mime(&bytes).ok_or_else(|| {
+        MediaGenError::Provider("CLI generated file is not a valid MP4, WebM, or MOV video.".into())
+    })?;
+    Ok(Some((bytes, mime)))
+}
+
+fn collect_newest_video_segments(
+    root: &Path,
+    rel: &[String],
+    not_before: Option<SystemTime>,
+    depth_left: usize,
+    best: &mut Option<(SystemTime, Vec<String>)>,
+) {
+    let mut dir = root.to_path_buf();
+    for seg in rel {
+        dir.push(seg);
+        if !is_non_symlink_dir(&dir) {
+            return;
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_safe_output_segment(&name) {
+            continue;
+        }
+        let mut next = rel.to_vec();
+        next.push(name.clone());
+        if file_type.is_dir() {
+            if depth_left > 0 {
+                collect_newest_video_segments(root, &next, not_before, depth_left - 1, best);
+            }
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".mp4") || lower.ends_with(".webm") || lower.ends_with(".mov")) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if let Some(floor) = not_before
+            && mtime < floor
+        {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(prev, _)| mtime >= *prev) {
+            *best = Some((mtime, next));
+        }
+    }
 }
 
 fn rel_posix(workdir: &Path, path: &Path) -> Option<String> {
@@ -739,8 +882,7 @@ pub(crate) fn classify_grok_video_error(
     } else {
         "Grok CLI completed without producing a generated video file."
     };
-    let safe = goat2_secret_redaction::redact_text(raw);
-    let snippet: String = safe.chars().take(240).collect();
+    let snippet = grok_launch::extract_primary_error_snippet(raw, 200);
     MediaGenError::Provider(format!("Grok CLI video generation failed: {snippet}"))
 }
 

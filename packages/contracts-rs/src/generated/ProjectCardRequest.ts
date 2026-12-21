@@ -15,7 +15,12 @@ sort?: string,
  * [LAUNCH_PAGE_INITIAL], and a `card_page` with `parentThreadId` counts the rest
  * ([LAUNCH_PAGES_CAPABILITY]). Omitted when false.
  */
-launchChildren?: boolean, } | { "kind": "next", projectId: string | null, nodeId?: string,
+launchChildren?: boolean,
+/**
+ * Also fold and page quiet launched threads across local and linked remote machines
+ * ([CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.
+ */
+crossMachineLaunchChildren?: boolean, } | { "kind": "next", projectId: string | null, nodeId?: string,
 /**
  * Opaque page cursor. Pass null to start a different sort order.
  */
