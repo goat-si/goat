@@ -279,13 +279,20 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
 
+        let preparedContext = ComposerContextSerializer.prepareForSend(
+            text: trimmed,
+            currentEnvironmentID: target.threadEnvironmentID
+        )
         var payload: [String: Any] = [
             "threadId": rawThreadID,
-            "text": trimmed,
+            "text": preparedContext.text,
             "mode": LiveGoatCoreClientProjections.wireInputMode(for: resolvedConfig, dispatchMode: dispatchMode),
         ]
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine
+        }
+        if !preparedContext.wireContextRecords.isEmpty {
+            payload["contextRecords"] = preparedContext.wireContextRecords
         }
         if !uploadedWire.isEmpty {
             payload["attachments"] = uploadedWire

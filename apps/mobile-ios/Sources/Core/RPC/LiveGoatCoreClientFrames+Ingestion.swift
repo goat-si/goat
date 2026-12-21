@@ -395,6 +395,9 @@ extension LiveGoatCoreClientFrames {
         case "temporary_web_session_alert":
             handleTemporaryWebSessionAlertFrame(root, environmentID: environmentID)
 
+        case "prompt_suggestion":
+            handlePromptSuggestionFrame(root, environmentID: environmentID)
+
         case "error":
             let code = (root["code"] as? String) ?? "unknown"
             let msg = (root["message"] as? String) ?? ""

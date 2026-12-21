@@ -1,6 +1,7 @@
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
+import UniformTypeIdentifiers
 #endif
 
 /// Modifier keys held with a hardware Return.
@@ -287,6 +288,8 @@ struct ComposerTextEditor: UIViewRepresentable {
     /// False while the composer slot is hidden (a question is pending): the text view takes no focus, no typing and no
     /// hardware Return.
     var acceptsInput = true
+    /// Called when the person pastes one or more clipboard images without plain text (`W5-P1-2`).
+    var onPasteImages: ([ComposerPastedImagePayload]) -> Void = { _ in }
     let onSubmit: (_ alternate: Bool) -> Void
 
     static let font = UIFont.systemFont(ofSize: 16)
@@ -428,6 +431,7 @@ struct ComposerTextEditor: UIViewRepresentable {
             view.accessibilityLabel = placeholder
             coordinator.lastAppliedAccessibilityLabel = placeholder
         }
+        view.onPasteImages = onPasteImages
         view.onReturn = { [weak coordinator] modifiers in
             let decision = ComposerReturnKeyDecision.decide(enterBehavior: enterBehavior, modifiers: modifiers)
             switch decision {
@@ -536,10 +540,12 @@ struct ComposerTextEditor: UIViewRepresentable {
     }
 }
 
-/// `UITextView` exposing Return / Shift-Return / Command-Return / Command-Shift-Return as priority key commands.
+/// `UITextView` exposing Return / Shift-Return / Command-Return / Command-Shift-Return as priority key commands
+/// and supporting clipboard image paste (`W5-P1-2`).
 final class ComposerKeyTextView: UITextView {
     let placeholderLabel = UILabel()
     var onReturn: ((ComposerReturnKeyModifiers) -> Void)?
+    var onPasteImages: (([ComposerPastedImagePayload]) -> Void)?
     /// False while the composer slot is hidden: no focus (hardware Tab included), no typing, no Return key commands.
     var acceptsInput = true {
         didSet {
@@ -551,6 +557,102 @@ final class ComposerKeyTextView: UITextView {
 
     override var canBecomeFirstResponder: Bool {
         acceptsInput && super.canBecomeFirstResponder
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponderStandardEditActions.paste(_:)),
+           acceptsInput,
+           Self.pasteboardHasImageContent(UIPasteboard.general) {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard acceptsInput else { return }
+        let pasteboard = UIPasteboard.general
+        let hasPlainText = Self.pasteboardHasPlainText(pasteboard)
+        let hasImages = Self.pasteboardHasImageContent(pasteboard)
+        if ComposerClipboardPastePolicy.shouldInterceptImagePaste(hasImages: hasImages, hasPlainText: hasPlainText) {
+            let payloads = Self.extractPastedImages(from: pasteboard)
+            if !payloads.isEmpty {
+                onPasteImages?(payloads)
+                return
+            }
+        }
+        super.paste(sender)
+    }
+
+    private static func pasteboardHasPlainText(_ pasteboard: UIPasteboard) -> Bool {
+        if let text = pasteboard.string, !text.isEmpty {
+            return true
+        }
+        return pasteboard.contains(pasteboardTypes: [UTType.plainText.identifier, UTType.utf8PlainText.identifier])
+    }
+
+    private static func pasteboardHasImageContent(_ pasteboard: UIPasteboard) -> Bool {
+        if pasteboard.hasImages { return true }
+        return pasteboard.contains(pasteboardTypes: [
+            UTType.png.identifier,
+            UTType.jpeg.identifier,
+            UTType.gif.identifier,
+            UTType.webP.identifier,
+            UTType.heic.identifier,
+            UTType.image.identifier,
+        ])
+    }
+
+    private static func extractPastedImages(from pasteboard: UIPasteboard) -> [ComposerPastedImagePayload] {
+        var results: [ComposerPastedImagePayload] = []
+        let typedCandidates: [(typeID: String, mime: String, ext: String)] = [
+            (UTType.png.identifier, "image/png", "png"),
+            (UTType.jpeg.identifier, "image/jpeg", "jpg"),
+            (UTType.gif.identifier, "image/gif", "gif"),
+            (UTType.webP.identifier, "image/webp", "webp"),
+        ]
+        for itemDict in pasteboard.items.prefix(ComposerClipboardPastePolicy.maxImagesPerPaste) {
+            var extracted: ComposerPastedImagePayload?
+            for candidate in typedCandidates {
+                if let rawData = itemDict[candidate.typeID] as? Data,
+                   !rawData.isEmpty,
+                   rawData.count <= ComposerClipboardPastePolicy.maxImageBytes {
+                    extracted = ComposerPastedImagePayload(
+                        data: rawData,
+                        mimeType: candidate.mime,
+                        fileExtension: candidate.ext
+                    )
+                    break
+                }
+            }
+            if extracted == nil {
+                for value in itemDict.values {
+                    if let image = value as? UIImage,
+                       let png = image.pngData(),
+                       !png.isEmpty,
+                       png.count <= ComposerClipboardPastePolicy.maxImageBytes {
+                        extracted = ComposerPastedImagePayload(
+                            data: png,
+                            mimeType: "image/png",
+                            fileExtension: "png"
+                        )
+                        break
+                    }
+                }
+            }
+            if let extracted {
+                results.append(extracted)
+            }
+        }
+        if results.isEmpty, let images = pasteboard.images {
+            for image in images.prefix(ComposerClipboardPastePolicy.maxImagesPerPaste) {
+                if let png = image.pngData(),
+                   !png.isEmpty,
+                   png.count <= ComposerClipboardPastePolicy.maxImageBytes {
+                    results.append(ComposerPastedImagePayload(data: png, mimeType: "image/png", fileExtension: "png"))
+                }
+            }
+        }
+        return results
     }
 
     override var keyCommands: [UIKeyCommand]? {

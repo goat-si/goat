@@ -35,11 +35,14 @@ public struct ComposerSlashContext: Sendable, Equatable {
     public var canClear: Bool = false
     public var hasCompactableConversation: Bool = true
     public var providerCommands: [ComposerProviderSlashCommand] = []
+    /// User-invocable skills appended to the `/` menu as `/skill:<name>` (inserting `$<name> `).
+    public var skills: [ComposerSkillEntry] = []
 
     public init() {}
 }
 
-/// Ordered `/` catalog. Built-ins first in RN order, then provider commands in host order.
+/// Ordered `/` catalog. Built-ins first in RN order, then provider commands in host order,
+/// followed by `/skill:<name>` rows in `triggerRows`.
 public enum ComposerSlashCommandCatalog {
     public static func commands(_ context: ComposerSlashContext) -> [ComposerSlashCommand] {
         var result: [ComposerSlashCommand] = [
@@ -83,15 +86,24 @@ public enum ComposerSlashCommandCatalog {
             }
         }
         let offersClear = context.atMessageStart && context.canClear
-        let builtInNames = Set(result.map(\.name))
+        let builtInNames = Set(result.map { $0.name.lowercased() })
+        let visibleSkillNames = Set(
+            context.skills
+                .filter(\.isMenuEligible)
+                .map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
         // Providers expand commands only at the start of a message (RN use-composer-command-menu.ts:228-230).
         if context.atMessageStart {
+            var seenProvider = Set<String>()
             for command in context.providerCommands {
-                if command.name == "compact" && !context.hasCompactableConversation { continue }
-                if command.name == "fork" && context.reservesFork { continue }
-                if command.name == "clear" && offersClear { continue }
-                if command.name == "board" && offersBoard { continue }
-                if builtInNames.contains(command.name) { continue }
+                let lower = command.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !lower.isEmpty, seenProvider.insert(lower).inserted else { continue }
+                if lower == "compact" && !context.hasCompactableConversation { continue }
+                if lower == "fork" && context.reservesFork { continue }
+                if lower == "clear" && offersClear { continue }
+                if lower == "board" && offersBoard { continue }
+                if builtInNames.contains(lower) { continue }
+                if visibleSkillNames.contains(lower) { continue }
                 result.append(
                     ComposerSlashCommand(name: command.name, description: command.description, action: .insert("/\(command.name) "))
                 )
@@ -114,9 +126,76 @@ public enum ComposerSlashCommandCatalog {
             .map(\.0)
     }
 
+    /// Full `/` trigger rows combining ranked built-in + provider commands with `/skill:<name>` rows
+    /// (RN `use-composer-command-menu.ts:694-738` & `ComposerTriggerRanking.swift:183-218`).
+    public static func triggerRows(
+        _ context: ComposerSlashContext,
+        query: String,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> [ComposerTriggerRow] {
+        let normalizedQuery = normalize(query)
+        let matchedCommands = matches(context, query: query)
+        let commandRows = matchedCommands.map(triggerRow(for:))
+
+        let eligibleSkills = context.skills.filter(\.isMenuEligible)
+        guard !eligibleSkills.isEmpty else { return commandRows }
+
+        let skillQuery: String
+        if normalizedQuery == "skill" {
+            skillQuery = ""
+        } else if normalizedQuery.hasPrefix("skill:") {
+            skillQuery = String(normalizedQuery.dropFirst("skill:".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            skillQuery = normalizedQuery
+        }
+
+        let matchedSkills: [ComposerSkillEntry]
+        if skillQuery.isEmpty {
+            matchedSkills = eligibleSkills
+        } else {
+            matchedSkills = eligibleSkills.compactMap { skill -> (ComposerSkillEntry, Double)? in
+                let candidate = skill.triggerCandidate(locale: locale)
+                let secondary = candidate.subtitle.map { [($0, 0.6)] } ?? []
+                guard let match = scoreTriggerCandidate(
+                    query: skillQuery,
+                    primary: skill.name,
+                    aliases: candidate.aliases,
+                    secondary: secondary
+                ) else {
+                    return nil
+                }
+                return (skill, 100 * match + 6)
+            }
+            .sorted { $0.1 == $1.1 ? $0.0.name < $1.0.name : $0.1 > $1.1 }
+            .map(\.0)
+        }
+
+        func skillRow(_ skill: ComposerSkillEntry) -> ComposerTriggerRow {
+            ComposerTriggerRow(
+                id: "skill:\(skill.name)",
+                section: "Skills",
+                title: "/skill:\(skill.name)",
+                subtitle: skill.description?.isEmpty == false ? skill.description : nil,
+                symbol: "cube",
+                action: .insert("$\(skill.name)"),
+                trailingBadge: skill.localizedScopeBadge(locale: locale)
+            )
+        }
+
+        var rows = commandRows + matchedSkills.map(skillRow)
+        if !normalizedQuery.isEmpty,
+           normalizedQuery != "skill",
+           !normalizedQuery.hasPrefix("skill:"),
+           "skill".hasPrefix(normalizedQuery) {
+            let seen = Set(matchedSkills.map(\.id))
+            rows += eligibleSkills.filter { !seen.contains($0.id) }.map(skillRow)
+        }
+        return rows
+    }
+
     /// RN `scoreMobileSlashCommand` (`composerTriggerParity.ts:738-749`): name first, description at >= 2
-    /// characters weighted 0.45. Tiers follow `scoreSingleFieldToken`; the fuzzy tier's gap penalty is approximated
-    /// by skipped characters.
+    /// characters weighted 0.45.
     public static func score(name: String, description: String, query: String) -> Double? {
         let normalized = normalize(query)
         guard !normalized.isEmpty else { return 1 }
@@ -229,9 +308,11 @@ public enum ComposerSlashCommandCatalog {
 }
 
 /// Mounts `ComposerTriggerMenuView` above the capsule while a `/` trigger is active at the editor caret
-/// (RN `ComposerCommandPopover.tsx:397-488`, `use-composer-command-menu.ts:155-313`).
+/// (RN `ComposerCommandPopover.tsx:397-488`, `use-composer-command-menu.ts:155-313,694-738`).
 struct ComposerSlashMenu: View {
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: ThreadDetailViewModel
+    let skillCatalog: ComposerSkillCatalogController
     let cursorUTF16: Int
     let onOpenStatus: (() -> Void)?
     let onOpenBoard: (() -> Void)?
@@ -250,7 +331,8 @@ struct ComposerSlashMenu: View {
             canOpenBoard: onOpenBoard != nil,
             offersFork: onFork != nil,
             canClear: onClear != nil && viewModel.connection.phase == .connected,
-            cursorUTF16: cursorUTF16
+            cursorUTF16: cursorUTF16,
+            skills: skillCatalog.skills
         )
     }
 
@@ -258,15 +340,22 @@ struct ComposerSlashMenu: View {
         Group {
             if let trigger, trigger.rangeStart != dismissedStart {
                 let commands = ComposerSlashCommandCatalog.matches(context, query: trigger.query)
+                let rows = ComposerSlashCommandCatalog.triggerRows(context, query: trigger.query, locale: locale)
                 ComposerTriggerMenuView(
                     kind: .slashCommand,
-                    rows: commands.map(ComposerSlashCommandCatalog.triggerRow(for:)),
+                    rows: rows,
                     emptyMessage: composerTriggerEmptyMessage(
                         kind: .slashCommand,
                         isLoading: false,
                         query: trigger.query
                     ),
                     onSelect: { row in
+                        if row.id.hasPrefix("skill:") {
+                            let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.draftText)
+                            viewModel.draftText = applied.text
+                            onApplyCursor(applied.cursorUTF16)
+                            return
+                        }
                         guard let command = commands.first(where: { "slash:\($0.name)" == row.id }) else { return }
                         let applied = viewModel.applySlashCommand(command, cursorUTF16: cursorUTF16)
                         onApplyCursor(applied.cursorUTF16)
@@ -280,6 +369,9 @@ struct ComposerSlashMenu: View {
                     },
                     onDismiss: { dismissedStart = trigger.rangeStart }
                 )
+                .task(id: "\(viewModel.resolvedComposerEnvironmentID)::\(viewModel.resolvedWorkspaceRoot ?? "")::\(trigger.rangeStart)") {
+                    await skillCatalog.ensureLoaded(for: viewModel)
+                }
             }
         }
         .onChange(of: trigger?.rangeStart) { _, start in
