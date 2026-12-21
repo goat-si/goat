@@ -5,6 +5,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.storage.BotPinnedStore
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.features.bots.botStatusLine
+import si.goat.mobile.features.bots.rosterSections
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

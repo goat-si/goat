@@ -8,8 +8,21 @@ use goat2_contracts::{ProjectId, StartMode, ThreadKind, WorkspaceStrategy};
 // The /mesh/rpc wire types and the PeerDialer transport abstraction (goat2-host-peer), as at the old path.
 pub use goat2_host_peer::rpc::*;
 
+mod auto_host;
+pub use auto_host::auto_resolve_dispatched_peer;
 mod board_call;
 pub use board_call::serve_board_call;
+mod repo_infer;
+pub use repo_infer::{
+    InferredRemoteRepo, apply_inferred_worktree_strategy, infer_caller_remote_repo,
+    local_task_result, options_to_vec, resolve_remote_task_workspace_strategy,
+    sanitize_origin_url_to_https, should_infer_remote_launch_repo, should_infer_remote_task_repo,
+};
+mod state_types;
+pub use state_types::{
+    MAX_ORGANIZE_RECEIPTS, ORGANIZE_RECEIPT_HOLD_SECS, OrganizeReceipt, PersistedState,
+    UiLaunchReceipt, args_fingerprint, manifest_digest,
+};
 
 use crate::api::{
     Caller, ErrorCode, OriginReportArgs, SurfaceResult, TaskCreateArgs, ThreadLaunchArgs,
@@ -279,21 +292,6 @@ pub fn validate_and_resolve_peer_launch_repo_root(
     resolve_managed_repo_root(data_dir, workspace_strategy)
 }
 
-/// The refusal of a worktree launch without cwd or projectId, unless this host's default folder
-/// is inside a Git repository.
-pub async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
-    crate::core::worktree_folder::worktree_folder_refusal(
-        default_cwd,
-        "A worktree launch without cwd or projectId uses this host's default folder.",
-        "target_required",
-        || format!(
-            "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
-            default_cwd.display()
-        ),
-    )
-    .await
-}
-
 /// Validates and normalizes `workspace_strategy` for a remote `UiStartThread` RPC before sending.
 pub fn prepare_ui_remote_repo_strategy(
     workspace_strategy: Option<WorkspaceStrategy>,
@@ -437,9 +435,9 @@ pub fn require_remote_launch_folder(
         return Ok(());
     }
     let lead = if worktree {
-        "A worktree launch on another host needs cwd or projectId naming a Git repository there, or repoUrl/githubRepo on workspaceStrategy."
+        "A worktree launch on another host could not infer a public Git origin remote from the caller's workspace; pass workspaceStrategy with githubRepo or repoUrl, or cwd or projectId naming a Git repository there."
     } else {
-        "thread.launch on another host needs cwd or projectId (a folder or project on that host), or scratch: true for a thread outside any project in that host's default folder."
+        "thread.launch on another host needs cwd or projectId (a folder or project on that host), workspaceStrategy with githubRepo/repoUrl, or scratch: true for a thread outside any project in that host's default folder."
     };
     Err(SurfaceResult::err(
         ErrorCode::InvalidRequest,
@@ -534,6 +532,12 @@ pub fn precheck_task_create(caller: &Caller, args: &TaskCreateArgs) -> Result<()
             false,
         ));
     }
+    validate_worktree_repo_source_args(
+        None,
+        args.cwd.as_deref(),
+        None,
+        args.workspace_strategy.as_ref(),
+    )?;
     Ok(())
 }
 
@@ -545,6 +549,18 @@ pub fn precheck_thread_send(args: &ThreadSendArgs) -> Result<(), SurfaceResult> 
             ErrorCode::InvalidRequest,
             "invalid_params",
             "host must not be blank",
+            false,
+        ));
+    }
+    let has_attachments = args
+        .attachments
+        .as_ref()
+        .is_some_and(|a| a.iter().any(|p| !p.trim().is_empty()));
+    if args.text.trim().is_empty() && !has_attachments {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "text must not be empty unless attachments are provided",
             false,
         ));
     }

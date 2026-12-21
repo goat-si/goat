@@ -133,7 +133,7 @@ final class MachinesSheetTabFilterTests: XCTestCase {
     func testBotsTabReadsTheSharedSelectionForItsPill() throws {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots/BotsTabView.swift"), encoding: .utf8)
+            .appendingPathComponent("Sources/Features/Bots/Tab/BotsTabView.swift"), encoding: .utf8)
         XCTAssertTrue(source.contains("MachinePillSelection.name(selectedID: workspace.fleetUI.selectedEnvironmentId"))
     }
 }

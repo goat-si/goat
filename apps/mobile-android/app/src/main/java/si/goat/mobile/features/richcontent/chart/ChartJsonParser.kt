@@ -3,10 +3,12 @@ package si.goat.mobile.features.richcontent.chart
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
+import si.goat.mobile.features.richcontent.genui.GenUiJsonValue
 
 /**
- * Structured `chart-json` parser and normalizer ported 1:1 from
- * `packages/shared/src/chartJson.ts` (`parseChartJson` and `normalizeParsedSpec`).
+ * Structured `chart-json` parser and normalizer routing through Rust Wave-2 `rich_parse_chart_json`
+ * when bound, with a pure-Kotlin fallback matching `packages/shared/src/chartJson.ts`.
  */
 
 private val SAFE_HEX_COLOR_RE =
@@ -14,15 +16,16 @@ private val SAFE_HEX_COLOR_RE =
 private val MULTI_WHITESPACE_RE = Regex("\\s+")
 private val TYPE_SEP_RE = Regex("[_\\s]+")
 private val DEFAULT_X_KEYS = setOf("label", "name", "category", "x", "date", "month", "quarter")
+private val BANNED_CHART_KEYS = setOf("__proto__", "constructor", "prototype")
 
 fun parseChartJson(
     raw: String,
     streaming: Boolean = false,
 ): ChartJsonParseResult {
+    RustWave2RichContentAdapter.parseChartJsonOrNull(raw, streaming)?.let { return it }
+
     val trimmed = raw.trim()
-    if (trimmed.isEmpty()) {
-        return ChartJsonParseResult.Error("Empty chart-json block")
-    }
+    if (trimmed.isEmpty()) return ChartJsonParseResult.Error("Empty chart-json block")
     if (trimmed.toByteArray(Charsets.UTF_8).size > CHART_JSON_MAX_BYTES) {
         return ChartJsonParseResult.Error("Chart JSON exceeds $CHART_JSON_MAX_BYTES byte limit")
     }
@@ -38,33 +41,23 @@ fun parseChartJson(
     if (streaming) {
         val repairedStr = tryRepairPartialJson(trimmed)
         if (repairedStr != null) {
-            val repaired = safeReadJson(repairedStr)
+            val repaired = safeReadJson(repairedStr, maxBytes = CHART_JSON_MAX_BYTES + CHART_MAX_JSON_DEPTH + 4)
             if (repaired is RawJsonReadResult.Ok) {
                 val normalized = normalizeParsedSpec(repaired.value)
-                if (normalized is ChartJsonParseResult.Ok) {
-                    return normalized.copy(repaired = true)
-                }
+                if (normalized is ChartJsonParseResult.Ok) return normalized.copy(repaired = true)
             }
         }
     }
 
-    val reason = (strict as RawJsonReadResult.Error).message
-    return ChartJsonParseResult.Error(reason)
+    return ChartJsonParseResult.Error((strict as RawJsonReadResult.Error).message)
 }
 
-private fun ChartJsonValue.Obj.getOwn(key: String): ChartJsonValue? = entries[key]
+private fun GenUiJsonValue.Obj.getOwn(key: String): GenUiJsonValue? =
+    if (key in BANNED_CHART_KEYS) null else entries[key]
 
-private fun sanitizeColor(value: ChartJsonValue?): String? {
-    val str = (value as? ChartJsonValue.Str)?.value ?: return null
-    val trimmed = str.trim()
+private fun sanitizeColor(value: GenUiJsonValue?): String? {
+    val trimmed = (value as? GenUiJsonValue.Str)?.value?.trim() ?: return null
     return if (SAFE_HEX_COLOR_RE.matches(trimmed)) trimmed else null
-}
-
-private fun clampString(value: ChartJsonValue?, maxChars: Int): String? {
-    val str = (value as? ChartJsonValue.Str)?.value ?: return null
-    val trimmed = MULTI_WHITESPACE_RE.replace(str, " ").trim()
-    if (trimmed.isEmpty()) return null
-    return if (trimmed.length > maxChars) trimmed.substring(0, maxChars) else trimmed
 }
 
 private fun clampRawString(value: String, maxChars: Int): String? {
@@ -73,34 +66,53 @@ private fun clampRawString(value: String, maxChars: Int): String? {
     return if (trimmed.length > maxChars) trimmed.substring(0, maxChars) else trimmed
 }
 
-private fun readFiniteNumber(value: ChartJsonValue?): Double? = when (value) {
-    is ChartJsonValue.Num -> if (value.value.isFinite()) value.value else null
-    is ChartJsonValue.Str -> {
-        val trimmed = value.value.trim()
-        if (trimmed.isEmpty()) null else trimmed.toDoubleOrNull()?.takeIf { it.isFinite() }
-    }
+private fun clampString(value: GenUiJsonValue?, maxChars: Int): String? =
+    (value as? GenUiJsonValue.Str)?.value?.let { clampRawString(it, maxChars) }
+
+private fun readFiniteNumber(value: GenUiJsonValue?): Double? = when (value) {
+    is GenUiJsonValue.Num -> value.value?.takeIf { it.isFinite() }
+    is GenUiJsonValue.Str -> value.value.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()?.takeIf { it.isFinite() }
     else -> null
 }
 
-private fun formatRawNumericLabel(value: Double): String {
-    if (value == floor(value) && value >= Long.MIN_VALUE.toDouble() && value <= Long.MAX_VALUE.toDouble()) {
-        return value.toLong().toString()
-    }
-    return value.toString()
+private fun readLabelValue(value: GenUiJsonValue?, fallbackIndex: Int): String = when (value) {
+    is GenUiJsonValue.Str -> clampString(value, MAX_LABEL_CHARS) ?: "#${fallbackIndex + 1}"
+    is GenUiJsonValue.Num -> value.value?.takeIf { it.isFinite() }?.let(::formatRawNumericLabel) ?: "#${fallbackIndex + 1}"
+    else -> "#${fallbackIndex + 1}"
 }
 
-private data class ChartTypeInfo(
-    val type: ChartJsonType,
-    val orientation: ChartOrientation,
+private fun formatRawNumericLabel(value: Double): String =
+    if (value == floor(value) && value >= Long.MIN_VALUE.toDouble() && value <= Long.MAX_VALUE.toDouble()) {
+        value.toLong().toString()
+    } else {
+        value.toString()
+    }
+
+private data class ChartTypeInfo(val type: ChartJsonType, val orientation: ChartOrientation)
+
+private data class SeriesMeta(
+    val name: String,
+    val color: String?,
+    val colorIndex: Int,
+    val valuePrefix: String?,
+    val valueSuffix: String?,
+)
+
+private fun parseSeriesMeta(entry: GenUiJsonValue.Obj, fallbackName: String, sIdx: Int): SeriesMeta = SeriesMeta(
+    name = clampString(entry.getOwn("name") ?: entry.getOwn("label"), MAX_LABEL_CHARS) ?: fallbackName,
+    color = sanitizeColor(entry.getOwn("color")),
+    colorIndex = sIdx % CHART_COLOR_TOKENS.size,
+    valuePrefix = clampString(entry.getOwn("valuePrefix"), 16),
+    valueSuffix = clampString(entry.getOwn("valueSuffix"), 16),
 )
 
 private fun normalizeChartType(
-    rawType: ChartJsonValue?,
-    rawOrientation: ChartJsonValue?,
-    rawLayout: ChartJsonValue?,
-    rawHorizontal: ChartJsonValue?,
+    rawType: GenUiJsonValue?,
+    rawOrientation: GenUiJsonValue?,
+    rawLayout: GenUiJsonValue?,
+    rawHorizontal: GenUiJsonValue?,
 ): ChartTypeInfo? {
-    val typeStr = (rawType as? ChartJsonValue.Str)?.value ?: return null
+    val typeStr = (rawType as? GenUiJsonValue.Str)?.value ?: return null
     val key = TYPE_SEP_RE.replace(typeStr.trim().lowercase(), "-")
     var orientation = ChartOrientation.VERTICAL
     val type = when (key) {
@@ -118,41 +130,22 @@ private fun normalizeChartType(
         "scatter" -> ChartJsonType.SCATTER
         else -> return null
     }
+    val isBarLike = type == ChartJsonType.BAR || type == ChartJsonType.GROUPED_BAR || type == ChartJsonType.STACKED_BAR
+    val orientationStr = (rawOrientation as? GenUiJsonValue.Str)?.value?.trim()?.lowercase()
+    val layoutStr = (rawLayout as? GenUiJsonValue.Str)?.value?.trim()?.lowercase()
+    val isHorizontalFlag = (rawHorizontal as? GenUiJsonValue.Bool)?.value == true
 
-    val orientationStr = (rawOrientation as? ChartJsonValue.Str)?.value?.trim()?.lowercase()
-    val layoutStr = (rawLayout as? ChartJsonValue.Str)?.value?.trim()?.lowercase()
-    val isHorizontalFlag = (rawHorizontal as? ChartJsonValue.Bool)?.value == true
-
-    if (orientationStr == "horizontal") {
-        orientation = ChartOrientation.HORIZONTAL
-    } else if (isHorizontalFlag) {
-        orientation = ChartOrientation.HORIZONTAL
-    } else if (
-        (type == ChartJsonType.BAR ||
-            type == ChartJsonType.GROUPED_BAR ||
-            type == ChartJsonType.STACKED_BAR) &&
-        layoutStr == "vertical"
-    ) {
-        // charts_widget_v2 / Recharts convention: layout: "vertical" means horizontal bars.
+    if (orientationStr == "horizontal" || isHorizontalFlag || (isBarLike && layoutStr == "vertical")) {
         orientation = ChartOrientation.HORIZONTAL
     }
-
-    if (type != ChartJsonType.BAR &&
-        type != ChartJsonType.GROUPED_BAR &&
-        type != ChartJsonType.STACKED_BAR
-    ) {
-        orientation = ChartOrientation.VERTICAL
-    }
-
+    if (!isBarLike) orientation = ChartOrientation.VERTICAL
     return ChartTypeInfo(type = type, orientation = orientation)
 }
 
-private fun normalizeParsedSpec(rawValue: ChartJsonValue): ChartJsonParseResult {
-    val rawObj = rawValue as? ChartJsonValue.Obj
+private fun normalizeParsedSpec(rawValue: GenUiJsonValue): ChartJsonParseResult {
+    val rawObj = rawValue as? GenUiJsonValue.Obj
         ?: return ChartJsonParseResult.Error("Chart JSON root must be an object")
-
-    val meta = rawObj.getOwn("meta") as? ChartJsonValue.Obj
-
+    val meta = rawObj.getOwn("meta") as? GenUiJsonValue.Obj
     val typeInfo = normalizeChartType(
         rawType = rawObj.getOwn("type") ?: rawObj.getOwn("chartType"),
         rawOrientation = rawObj.getOwn("orientation"),
@@ -162,336 +155,155 @@ private fun normalizeParsedSpec(rawValue: ChartJsonValue): ChartJsonParseResult 
 
     val title = clampString(rawObj.getOwn("title") ?: meta?.getOwn("title"), MAX_TITLE_CHARS)
     val subtitle = clampString(
-        rawObj.getOwn("subtitle")
-            ?: rawObj.getOwn("description")
-            ?: meta?.getOwn("description")
-            ?: meta?.getOwn("subtitle"),
+        rawObj.getOwn("subtitle") ?: rawObj.getOwn("description") ?: meta?.getOwn("description") ?: meta?.getOwn("subtitle"),
         MAX_TITLE_CHARS,
     )
     val footer = clampString(rawObj.getOwn("footer") ?: meta?.getOwn("footer"), MAX_TITLE_CHARS)
-    val unit = clampString(
-        rawObj.getOwn("unit")
-            ?: rawObj.getOwn("valueSuffix")
-            ?: meta?.getOwn("unit"),
-        MAX_LABEL_CHARS,
-    )
-    val xLabel = clampString(
-        rawObj.getOwn("xLabel")
-            ?: rawObj.getOwn("xAxisLabel")
-            ?: meta?.getOwn("xAxisLabel"),
-        MAX_LABEL_CHARS,
-    )
-    val yLabel = clampString(
-        rawObj.getOwn("yLabel")
-            ?: rawObj.getOwn("yAxisLabel")
-            ?: meta?.getOwn("yAxisLabel"),
-        MAX_LABEL_CHARS,
-    )
+    val unit = clampString(rawObj.getOwn("unit") ?: rawObj.getOwn("valueSuffix") ?: meta?.getOwn("unit"), MAX_LABEL_CHARS)
+    val xLabel = clampString(rawObj.getOwn("xLabel") ?: rawObj.getOwn("xAxisLabel") ?: meta?.getOwn("xAxisLabel"), MAX_LABEL_CHARS)
+    val yLabel = clampString(rawObj.getOwn("yLabel") ?: rawObj.getOwn("yAxisLabel") ?: meta?.getOwn("yAxisLabel"), MAX_LABEL_CHARS)
+    val showValues = (rawObj.getOwn("showValues") as? GenUiJsonValue.Bool)?.value == true
+    val explicitLegend = (rawObj.getOwn("showLegend") as? GenUiJsonValue.Bool)?.value
 
-    val showValues = (rawObj.getOwn("showValues") as? ChartJsonValue.Bool)?.value == true
-    val explicitLegend = (rawObj.getOwn("showLegend") as? ChartJsonValue.Bool)?.value
+    val rawData = (rawObj.getOwn("data") as? GenUiJsonValue.Arr)?.items?.filterIsInstance<GenUiJsonValue.Obj>()
+    val rawSeries = (rawObj.getOwn("series") as? GenUiJsonValue.Arr)?.items?.filterIsInstance<GenUiJsonValue.Obj>()
+    val rawSlices = (rawObj.getOwn("slices") as? GenUiJsonValue.Arr)?.items?.filterIsInstance<GenUiJsonValue.Obj>()
+    val xKey = clampString(rawObj.getOwn("xKey") ?: rawObj.getOwn("nameKey") ?: rawObj.getOwn("labelKey"), MAX_LABEL_CHARS)
+    val valueKey = clampString(rawObj.getOwn("valueKey") ?: rawObj.getOwn("yKey"), MAX_LABEL_CHARS)
 
-    val rawData = (rawObj.getOwn("data") as? ChartJsonValue.Arr)
-        ?.items
-        ?.filterIsInstance<ChartJsonValue.Obj>()
-    val rawSeries = (rawObj.getOwn("series") as? ChartJsonValue.Arr)
-        ?.items
-        ?.filterIsInstance<ChartJsonValue.Obj>()
-    val rawSlices = (rawObj.getOwn("slices") as? ChartJsonValue.Arr)
-        ?.items
-        ?.filterIsInstance<ChartJsonValue.Obj>()
-
-    val xKey = clampString(
-        rawObj.getOwn("xKey") ?: rawObj.getOwn("nameKey") ?: rawObj.getOwn("labelKey"),
-        MAX_LABEL_CHARS,
-    )
-    val valueKey = clampString(
-        rawObj.getOwn("valueKey") ?: rawObj.getOwn("yKey"),
-        MAX_LABEL_CHARS,
-    )
-
-    var labels = mutableListOf<String>()
-    val rawLabels = rawObj.getOwn("labels") as? ChartJsonValue.Arr
-    if (rawLabels != null) {
-        val limit = min(rawLabels.items.size, MAX_POINTS)
-        for (idx in 0 until limit) {
-            val item = rawLabels.items[idx]
-            val resolved = when (item) {
-                is ChartJsonValue.Str -> clampString(item, MAX_LABEL_CHARS) ?: "#${idx + 1}"
-                is ChartJsonValue.Num -> if (item.value.isFinite()) formatRawNumericLabel(item.value) else "#${idx + 1}"
-                else -> "#${idx + 1}"
-            }
-            labels.add(resolved)
-        }
-    }
-
+    var labels = ((rawObj.getOwn("labels") as? GenUiJsonValue.Arr)?.items?.take(MAX_POINTS) ?: emptyList())
+        .mapIndexed { idx, item -> readLabelValue(item, idx) }
+        .toMutableList()
     var series = mutableListOf<NormalizedChartSeries>()
 
-    if (typeInfo.type == ChartJsonType.SCATTER) {
-        if (!rawSeries.isNullOrEmpty()) {
-            val limitedSeries = rawSeries.take(MAX_SERIES)
-            val maxPtsPerSeries = min(
-                MAX_POINTS,
-                max(1, MAX_TOTAL_PRIMITIVES / max(1, limitedSeries.size)),
-            )
-            for (sIdx in limitedSeries.indices) {
-                val entry = limitedSeries[sIdx]
-                val name = clampString(entry.getOwn("name") ?: entry.getOwn("label"), MAX_LABEL_CHARS)
-                    ?: "Series ${sIdx + 1}"
-                val color = sanitizeColor(entry.getOwn("color"))
-                val valuePrefix = clampString(entry.getOwn("valuePrefix"), 16)
-                val valueSuffix = clampString(entry.getOwn("valueSuffix"), 16)
-                val rawPoints = (entry.getOwn("points") ?: entry.getOwn("data")) as? ChartJsonValue.Arr
-                val points = mutableListOf<NormalizedChartPoint>()
-                if (rawPoints != null) {
-                    val limit = min(rawPoints.items.size, maxPtsPerSeries)
-                    for (pIdx in 0 until limit) {
-                        val pt = rawPoints.items[pIdx]
-                        if (pt is ChartJsonValue.Arr && pt.items.size >= 2) {
-                            val x = readFiniteNumber(pt.items[0])
-                            val y = readFiniteNumber(pt.items[1])
-                            if (x != null && y != null) {
-                                points.add(NormalizedChartPoint(x = x, y = y))
-                            }
-                        } else if (pt is ChartJsonValue.Obj) {
-                            val x = readFiniteNumber(pt.getOwn(xKey ?: "x"))
-                            val y = readFiniteNumber(pt.getOwn(valueKey ?: "y"))
-                            val ptLabel = clampString(pt.getOwn("label") ?: pt.getOwn("name"), MAX_LABEL_CHARS)
-                            if (x != null && y != null) {
-                                points.add(NormalizedChartPoint(x = x, y = y, label = ptLabel))
-                            }
-                        }
+    when {
+        typeInfo.type == ChartJsonType.SCATTER -> {
+            if (!rawSeries.isNullOrEmpty()) {
+                val limited = rawSeries.take(MAX_SERIES)
+                val maxPts = min(MAX_POINTS, max(1, MAX_TOTAL_PRIMITIVES / max(1, limited.size)))
+                limited.forEachIndexed { sIdx, entry ->
+                    val sMeta = parseSeriesMeta(entry, "Series ${sIdx + 1}", sIdx)
+                    val points = buildScatterPoints((entry.getOwn("points") ?: entry.getOwn("data")) as? GenUiJsonValue.Arr, maxPts, xKey, valueKey)
+                    if (points.isNotEmpty()) {
+                        series.add(
+                            NormalizedChartSeries(
+                                name = sMeta.name,
+                                values = points.map { it.y },
+                                points = points,
+                                color = sMeta.color,
+                                colorIndex = sMeta.colorIndex,
+                                valuePrefix = sMeta.valuePrefix,
+                                valueSuffix = sMeta.valueSuffix,
+                            ),
+                        )
                     }
                 }
+            } else if (!rawData.isNullOrEmpty()) {
+                val points = rawData.take(MAX_POINTS).mapNotNull { row ->
+                    val x = readFiniteNumber(row.getOwn(xKey ?: "x"))
+                    val y = readFiniteNumber(row.getOwn(valueKey ?: "y"))
+                    if (x != null && y != null) {
+                        NormalizedChartPoint(x, y, clampString(row.getOwn("label") ?: row.getOwn("name"), MAX_LABEL_CHARS))
+                    } else null
+                }
                 if (points.isNotEmpty()) {
+                    series.add(NormalizedChartSeries(yLabel ?: title ?: "Points", points.map { it.y }, points, colorIndex = 0))
+                }
+            }
+        }
+        !rawData.isNullOrEmpty() -> {
+            val firstRow = rawData[0]
+            val firstRowKeys = firstRow.entries.keys.filter { it !in BANNED_CHART_KEYS }
+            val resolvedXKey = xKey
+                ?: firstRowKeys.firstOrNull { it.lowercase() in DEFAULT_X_KEYS }
+                ?: firstRowKeys.firstOrNull { firstRow.entries[it] is GenUiJsonValue.Str }
+                ?: firstRowKeys.firstOrNull()
+            val rows = rawData.take(MAX_POINTS)
+            if (labels.isEmpty() && resolvedXKey != null) {
+                labels = rows.mapIndexed { idx, row -> readLabelValue(row.getOwn(resolvedXKey), idx) }.toMutableList()
+            }
+            if (!rawSeries.isNullOrEmpty()) {
+                val limited = rawSeries.take(MAX_SERIES)
+                val maxPts = min(rows.size, min(MAX_POINTS, max(1, MAX_TOTAL_PRIMITIVES / max(1, limited.size))))
+                labels = labels.take(maxPts).toMutableList()
+                limited.forEachIndexed { sIdx, entry ->
+                    val dataKey = clampString(entry.getOwn("dataKey") ?: entry.getOwn("key"), MAX_LABEL_CHARS)
+                    val sMeta = parseSeriesMeta(entry, dataKey ?: "Series ${sIdx + 1}", sIdx)
+                    val vals = (0 until maxPts).map { i -> if (dataKey != null) readFiniteNumber(rows[i].getOwn(dataKey)) else null }
+                    series.add(NormalizedChartSeries(sMeta.name, vals, null, sMeta.color, sMeta.colorIndex, sMeta.valuePrefix, sMeta.valueSuffix))
+                }
+            } else {
+                val resolvedValueKey = valueKey
+                    ?: firstRowKeys.firstOrNull { k -> k != resolvedXKey && readFiniteNumber(firstRow.entries[k]) != null }
+                if (resolvedValueKey != null) {
                     series.add(
                         NormalizedChartSeries(
-                            name = name,
-                            values = points.map { it.y },
-                            points = points,
-                            color = color,
-                            colorIndex = sIdx % CHART_COLOR_TOKENS.size,
-                            valuePrefix = valuePrefix,
-                            valueSuffix = valueSuffix,
+                            name = yLabel ?: clampRawString(resolvedValueKey, MAX_LABEL_CHARS) ?: "Value",
+                            values = rows.map { readFiniteNumber(it.getOwn(resolvedValueKey)) },
+                            colorIndex = 0,
                         ),
                     )
                 }
             }
-        } else if (!rawData.isNullOrEmpty()) {
-            val points = mutableListOf<NormalizedChartPoint>()
-            val limit = min(rawData.size, MAX_POINTS)
-            for (i in 0 until limit) {
-                val row = rawData[i]
-                val x = readFiniteNumber(row.getOwn(xKey ?: "x"))
-                val y = readFiniteNumber(row.getOwn(valueKey ?: "y"))
-                val ptLabel = clampString(row.getOwn("label") ?: row.getOwn("name"), MAX_LABEL_CHARS)
-                if (x != null && y != null) {
-                    points.add(NormalizedChartPoint(x = x, y = y, label = ptLabel))
-                }
-            }
-            if (points.isNotEmpty()) {
-                series.add(
-                    NormalizedChartSeries(
-                        name = yLabel ?: title ?: "Points",
-                        values = points.map { it.y },
-                        points = points,
-                        colorIndex = 0,
-                    ),
-                )
-            }
         }
-    } else if (!rawData.isNullOrEmpty()) {
-        // charts_widget_v2 table format: `data: Record<string, string|number>[]`
-        val firstRow = rawData[0]
-        val firstRowKeys = firstRow.entries.keys.toList()
-        val resolvedXKey = xKey
-            ?: firstRowKeys.firstOrNull { it.lowercase() in DEFAULT_X_KEYS }
-            ?: firstRowKeys.firstOrNull { firstRow.entries[it] is ChartJsonValue.Str }
-            ?: firstRowKeys.firstOrNull()
-
-        val sliceLimit = if (typeInfo.type == ChartJsonType.PIE || typeInfo.type == ChartJsonType.DONUT) {
-            MAX_POINTS
-        } else {
-            min(MAX_POINTS, MAX_TOTAL_PRIMITIVES)
-        }
-        val rows = rawData.take(sliceLimit)
-
-        if (labels.isEmpty() && resolvedXKey != null) {
-            labels = rows.mapIndexed { idx, row ->
-                when (val rawVal = row.getOwn(resolvedXKey)) {
-                    is ChartJsonValue.Str -> clampString(rawVal, MAX_LABEL_CHARS) ?: "#${idx + 1}"
-                    is ChartJsonValue.Num -> if (rawVal.value.isFinite()) formatRawNumericLabel(rawVal.value) else "#${idx + 1}"
-                    else -> "#${idx + 1}"
-                }
+        !rawSlices.isNullOrEmpty() && (typeInfo.type == ChartJsonType.PIE || typeInfo.type == ChartJsonType.DONUT) -> {
+            val limited = rawSlices.take(MAX_POINTS)
+            labels = limited.mapIndexed { i, slice ->
+                clampString(slice.getOwn("label") ?: slice.getOwn("name"), MAX_LABEL_CHARS) ?: "#${i + 1}"
             }.toMutableList()
+            series.add(NormalizedChartSeries(title ?: "Share", limited.map { readFiniteNumber(it.getOwn("value")) }, colorIndex = 0))
         }
-
-        if (!rawSeries.isNullOrEmpty()) {
-            val limitedSeries = rawSeries.take(MAX_SERIES)
-            val maxPtsPerSeries = min(
-                rows.size,
-                min(MAX_POINTS, max(1, MAX_TOTAL_PRIMITIVES / max(1, limitedSeries.size))),
-            )
-            labels = labels.take(maxPtsPerSeries).toMutableList()
-            for (sIdx in limitedSeries.indices) {
-                val entry = limitedSeries[sIdx]
-                val dataKey = clampString(entry.getOwn("dataKey") ?: entry.getOwn("key"), MAX_LABEL_CHARS)
-                val name = clampString(entry.getOwn("name") ?: entry.getOwn("label"), MAX_LABEL_CHARS)
-                    ?: dataKey
-                    ?: "Series ${sIdx + 1}"
-                val color = sanitizeColor(entry.getOwn("color"))
-                val valuePrefix = clampString(entry.getOwn("valuePrefix"), 16)
-                val valueSuffix = clampString(entry.getOwn("valueSuffix"), 16)
-                val vals = ArrayList<Double?>(maxPtsPerSeries)
-                for (i in 0 until maxPtsPerSeries) {
-                    vals.add(if (dataKey != null) readFiniteNumber(rows[i].getOwn(dataKey)) else null)
-                }
-                series.add(
-                    NormalizedChartSeries(
-                        name = name,
-                        values = vals,
-                        color = color,
-                        colorIndex = sIdx % CHART_COLOR_TOKENS.size,
-                        valuePrefix = valuePrefix,
-                        valueSuffix = valueSuffix,
-                    ),
-                )
+        !rawSeries.isNullOrEmpty() -> {
+            val limited = rawSeries.take(MAX_SERIES)
+            val maxPts = min(MAX_POINTS, max(1, MAX_TOTAL_PRIMITIVES / max(1, limited.size)))
+            limited.forEachIndexed { sIdx, entry ->
+                val sMeta = parseSeriesMeta(entry, "Series ${sIdx + 1}", sIdx)
+                val rawVals = (entry.getOwn("values") ?: entry.getOwn("data")) as? GenUiJsonValue.Arr
+                val vals = (rawVals?.items?.take(maxPts) ?: emptyList()).map(::readFiniteNumber)
+                series.add(NormalizedChartSeries(sMeta.name, vals, null, sMeta.color, sMeta.colorIndex, sMeta.valuePrefix, sMeta.valueSuffix))
             }
-        } else {
-            val resolvedValueKey = valueKey
-                ?: firstRowKeys.firstOrNull { k -> k != resolvedXKey && readFiniteNumber(firstRow.entries[k]) != null }
-            if (resolvedValueKey != null) {
-                val vals = rows.map { row -> readFiniteNumber(row.getOwn(resolvedValueKey)) }
+            if (labels.size > maxPts) labels = labels.take(maxPts).toMutableList()
+        }
+        else -> {
+            val rawVals = rawObj.getOwn("values") as? GenUiJsonValue.Arr
+            if (rawVals != null) {
+                val limited = rawVals.items.take(MAX_POINTS)
                 series.add(
                     NormalizedChartSeries(
-                        name = yLabel ?: clampRawString(resolvedValueKey, MAX_LABEL_CHARS) ?: "Value",
-                        values = vals,
+                        name = yLabel ?: title ?: "Value",
+                        values = limited.map(::readFiniteNumber),
+                        color = sanitizeColor(rawObj.getOwn("color")),
                         colorIndex = 0,
                     ),
                 )
-            }
-        }
-    } else if (!rawSlices.isNullOrEmpty() && (typeInfo.type == ChartJsonType.PIE || typeInfo.type == ChartJsonType.DONUT)) {
-        val sliceLabels = mutableListOf<String>()
-        val sliceVals = mutableListOf<Double?>()
-        val limit = min(rawSlices.size, MAX_POINTS)
-        for (i in 0 until limit) {
-            val slice = rawSlices[i]
-            sliceLabels.add(
-                clampString(slice.getOwn("label") ?: slice.getOwn("name"), MAX_LABEL_CHARS) ?: "#${i + 1}",
-            )
-            sliceVals.add(readFiniteNumber(slice.getOwn("value")))
-        }
-        labels = sliceLabels
-        series.add(
-            NormalizedChartSeries(
-                name = title ?: "Share",
-                values = sliceVals,
-                colorIndex = 0,
-            ),
-        )
-    } else if (!rawSeries.isNullOrEmpty()) {
-        val limitedSeries = rawSeries.take(MAX_SERIES)
-        val maxPtsPerSeries = min(
-            MAX_POINTS,
-            max(1, MAX_TOTAL_PRIMITIVES / max(1, limitedSeries.size)),
-        )
-        for (sIdx in limitedSeries.indices) {
-            val entry = limitedSeries[sIdx]
-            val name = clampString(entry.getOwn("name") ?: entry.getOwn("label"), MAX_LABEL_CHARS)
-                ?: "Series ${sIdx + 1}"
-            val color = sanitizeColor(entry.getOwn("color"))
-            val valuePrefix = clampString(entry.getOwn("valuePrefix"), 16)
-            val valueSuffix = clampString(entry.getOwn("valueSuffix"), 16)
-            val rawVals = (entry.getOwn("values") ?: entry.getOwn("data")) as? ChartJsonValue.Arr
-            val vals = mutableListOf<Double?>()
-            if (rawVals != null) {
-                val limit = min(rawVals.items.size, maxPtsPerSeries)
-                for (i in 0 until limit) {
-                    vals.add(readFiniteNumber(rawVals.items[i]))
-                }
-            }
-            series.add(
-                NormalizedChartSeries(
-                    name = name,
-                    values = vals,
-                    color = color,
-                    colorIndex = sIdx % CHART_COLOR_TOKENS.size,
-                    valuePrefix = valuePrefix,
-                    valueSuffix = valueSuffix,
-                ),
-            )
-        }
-        if (labels.size > maxPtsPerSeries) {
-            labels = labels.take(maxPtsPerSeries).toMutableList()
-        }
-    } else {
-        val rawVals = rawObj.getOwn("values") as? ChartJsonValue.Arr
-        if (rawVals != null) {
-            val maxPts = min(rawVals.items.size, MAX_POINTS)
-            val vals = ArrayList<Double?>(maxPts)
-            for (i in 0 until maxPts) {
-                vals.add(readFiniteNumber(rawVals.items[i]))
-            }
-            val color = sanitizeColor(rawObj.getOwn("color"))
-            series.add(
-                NormalizedChartSeries(
-                    name = yLabel ?: title ?: "Value",
-                    values = vals,
-                    color = color,
-                    colorIndex = 0,
-                ),
-            )
-            if (labels.size > maxPts) {
-                labels = labels.take(maxPts).toMutableList()
+                if (labels.size > limited.size) labels = labels.take(limited.size).toMutableList()
             }
         }
     }
 
-    // Pie / donut normalization: clamp negatives to 0, merge tail > MAX_PIE_SLICES into "Other"
     if (typeInfo.type == ChartJsonType.PIE || typeInfo.type == ChartJsonType.DONUT) {
-        val first = series.firstOrNull()
-            ?: return ChartJsonParseResult.Error("Pie chart requires numeric values")
+        val first = series.firstOrNull() ?: return ChartJsonParseResult.Error("Pie chart requires numeric values")
         val count = max(labels.size, first.values.size)
-        val pairs = ArrayList<Pair<String, Double>>(count)
-        for (i in 0 until count) {
+        val pairs = (0 until count).map { i ->
             val v = first.values.getOrNull(i)
-            val clamped = if (v != null && v > 0.0) v else 0.0
-            val lbl = labels.getOrNull(i) ?: "#${i + 1}"
-            pairs.add(lbl to clamped)
+            (labels.getOrNull(i) ?: "#${i + 1}") to (if (v != null && v > 0.0) v else 0.0)
         }
-        if (pairs.none { it.second > 0.0 }) {
-            return ChartJsonParseResult.Error("Pie chart has no positive values")
-        }
+        if (pairs.none { it.second > 0.0 }) return ChartJsonParseResult.Error("Pie chart has no positive values")
         val finalPairs = if (pairs.size > MAX_PIE_SLICES) {
             val head = pairs.take(MAX_PIE_SLICES - 1)
             val otherTotal = pairs.drop(MAX_PIE_SLICES - 1).sumOf { it.second }
             if (otherTotal > 0.0) head + ("Other" to otherTotal) else head
-        } else {
-            pairs
-        }
+        } else pairs
         labels = finalPairs.map { it.first }.toMutableList()
         series = mutableListOf(first.copy(values = finalPairs.map { it.second }))
     } else if (typeInfo.type != ChartJsonType.SCATTER) {
-        val maxSeriesLen = series.maxOfOrNull { it.values.size } ?: 0
-        val maxLen = min(MAX_POINTS, max(labels.size, maxSeriesLen))
-        if (maxLen == 0 || series.isEmpty()) {
-            return ChartJsonParseResult.Error("Chart has no data series")
-        }
-        while (labels.size < maxLen) {
-            labels.add("#${labels.size + 1}")
-        }
-        if (labels.size > maxLen) {
-            labels = labels.take(maxLen).toMutableList()
-        }
+        val maxLen = min(MAX_POINTS, max(labels.size, series.maxOfOrNull { it.values.size } ?: 0))
+        if (maxLen == 0 || series.isEmpty()) return ChartJsonParseResult.Error("Chart has no data series")
+        while (labels.size < maxLen) labels.add("#${labels.size + 1}")
+        if (labels.size > maxLen) labels = labels.take(maxLen).toMutableList()
         series = series.map { s ->
-            if (s.values.size == maxLen) {
-                s
-            } else {
-                val padded = s.values.take(maxLen).toMutableList()
-                while (padded.size < maxLen) padded.add(null)
-                s.copy(values = padded)
-            }
+            if (s.values.size == maxLen) s
+            else s.copy(values = s.values.take(maxLen) + List((maxLen - s.values.size).coerceAtLeast(0)) { null })
         }.toMutableList()
     }
 
@@ -500,14 +312,9 @@ private fun normalizeParsedSpec(rawValue: ChartJsonValue): ChartJsonParseResult 
     } else {
         series.any { s -> s.values.any { it != null } }
     }
-    if (!hasAnyValue) {
-        return ChartJsonParseResult.Error("Chart contains no finite numeric values")
-    }
+    if (!hasAnyValue) return ChartJsonParseResult.Error("Chart contains no finite numeric values")
 
-    val defaultLegend =
-        typeInfo.type == ChartJsonType.PIE || typeInfo.type == ChartJsonType.DONUT || series.size > 1
-    val showLegend = explicitLegend ?: defaultLegend
-
+    val defaultLegend = typeInfo.type == ChartJsonType.PIE || typeInfo.type == ChartJsonType.DONUT || series.size > 1
     return ChartJsonParseResult.Ok(
         spec = NormalizedChartSpec(
             type = typeInfo.type,
@@ -519,10 +326,37 @@ private fun normalizeParsedSpec(rawValue: ChartJsonValue): ChartJsonParseResult 
             xLabel = xLabel,
             yLabel = yLabel,
             showValues = showValues,
-            showLegend = showLegend,
+            showLegend = explicitLegend ?: defaultLegend,
             labels = labels,
             series = series,
         ),
         repaired = false,
     )
+}
+
+private fun buildScatterPoints(
+    rawPoints: GenUiJsonValue.Arr?,
+    maxPts: Int,
+    xKey: String?,
+    valueKey: String?,
+): List<NormalizedChartPoint> {
+    if (rawPoints == null) return emptyList()
+    val points = mutableListOf<NormalizedChartPoint>()
+    for (pt in rawPoints.items.take(maxPts)) {
+        when {
+            pt is GenUiJsonValue.Arr && pt.items.size >= 2 -> {
+                val x = readFiniteNumber(pt.items[0])
+                val y = readFiniteNumber(pt.items[1])
+                if (x != null && y != null) points.add(NormalizedChartPoint(x, y))
+            }
+            pt is GenUiJsonValue.Obj -> {
+                val x = readFiniteNumber(pt.getOwn(xKey ?: "x"))
+                val y = readFiniteNumber(pt.getOwn(valueKey ?: "y"))
+                if (x != null && y != null) {
+                    points.add(NormalizedChartPoint(x, y, clampString(pt.getOwn("label") ?: pt.getOwn("name"), MAX_LABEL_CHARS)))
+                }
+            }
+        }
+    }
+    return points
 }

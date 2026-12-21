@@ -1,5 +1,8 @@
 package si.goat.mobile.features.usage
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -49,19 +52,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UsageChartKind
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageLongRangeView
-import si.goat.mobile.core.UsageMetric
-import si.goat.mobile.core.UsageRange
-import si.goat.mobile.core.UsageTab
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetStore
 import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
 import si.goat.mobile.features.usage.widget.buildWidgetTheme
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 @Composable
 fun UsageScreen(
@@ -226,13 +223,13 @@ fun UsageScreenContent(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
+                        contentDescription = stringResource(R.string.action_back),
                         tint = colors.foreground,
                     )
                 }
             }
             Text(
-                text = "Usage",
+                text = stringResource(R.string.usage_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
                 modifier = Modifier
@@ -420,7 +417,7 @@ private fun UsageEnvironmentFilterMenu(
         DropdownMenuItem(
             text = {
                 Text(
-                    text = "All environments",
+                    text = stringResource(R.string.settings_suite_scope_all_envs),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foreground,
                 )
@@ -447,7 +444,7 @@ private fun UsageEnvironmentFilterMenu(
                 text = {
                     Column {
                         Text(
-                            text = "All machines",
+                            text = stringResource(R.string.fleet_all_machines),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foreground,
                         )
@@ -531,7 +528,7 @@ private fun UsageEnvironmentFilterMenu(
                         )
                         if (!peer.online) {
                             Text(
-                                text = "Offline",
+                                text = stringResource(R.string.common_offline),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )

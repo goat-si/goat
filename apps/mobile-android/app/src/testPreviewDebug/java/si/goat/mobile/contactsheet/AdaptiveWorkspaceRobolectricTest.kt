@@ -22,15 +22,15 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.ui.adaptive.FoldAxis
-import si.goat.mobile.ui.adaptive.FoldRect
-import si.goat.mobile.ui.adaptive.RailDestination
-import si.goat.mobile.ui.adaptive.WindowFold
-import si.goat.mobile.ui.adaptive.resetToRailDestination
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.adaptive.FoldAxis
+import si.goat.mobile.features.adaptive.FoldRect
+import si.goat.mobile.features.adaptive.RailDestination
+import si.goat.mobile.features.adaptive.WindowFold
+import si.goat.mobile.features.adaptive.resetToRailDestination
+import si.goat.mobile.navigation.WorkspaceTab
 
 /**
  * The adaptive workspace with the app's real tab screens and preview data (pass-2 U6-01..U6-21 except U6-06):

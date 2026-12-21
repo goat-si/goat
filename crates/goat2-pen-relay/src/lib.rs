@@ -41,6 +41,7 @@ pub mod serve;
 pub mod service;
 pub mod transport;
 pub mod tunnel;
+pub mod webhook_ingress;
 
 pub use clock::{Clock, SystemClock};
 pub use config::Config;

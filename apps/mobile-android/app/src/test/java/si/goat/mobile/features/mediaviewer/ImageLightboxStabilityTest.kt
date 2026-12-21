@@ -35,7 +35,12 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.media.viewer.ImageLightboxState
+import si.goat.mobile.features.media.viewer.ImageLightboxView
+import si.goat.mobile.features.media.viewer.LightboxImageItem
+import si.goat.mobile.features.media.viewer.LightboxImageSource
+import si.goat.mobile.features.media.viewer.LightboxMath
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

@@ -3,7 +3,7 @@
 use super::*;
 
 impl Inner {
-    pub(super) fn on_control_request(&self, request_id: &str, request: &Value) {
+    pub(super) fn on_control_request(self: &Arc<Self>, request_id: &str, request: &Value) {
         if self.bot_api_confined {
             self.decline_confined_control(request_id, request);
             return;
@@ -32,14 +32,8 @@ impl Inner {
             "ui_push" => {
                 self.write(&protocol::control_success(request_id, json!({})));
             }
-            // Interactive CLI UI requests without a dedicated bridge are cancelled cleanly rather
-            // than returning a hard protocol error.
-            "ui_request" => {
-                self.write(&protocol::control_success(
-                    request_id,
-                    json!({"action": "cancel"}),
-                ));
-            }
+            // Fail-closed interactive bridge for CLI UI requests (eligible owner threads only).
+            "ui_request" => self.on_ui_request(request_id, request),
             other => {
                 self.write(&protocol::control_error(
                     request_id,
@@ -72,7 +66,7 @@ impl Inner {
             "ui_request" => {
                 self.write(&protocol::control_success(
                     request_id,
-                    json!({"action": "cancel"}),
+                    typed_ui_request_decline("ui_request_confined", "confined"),
                 ));
             }
             "ui_push" => {

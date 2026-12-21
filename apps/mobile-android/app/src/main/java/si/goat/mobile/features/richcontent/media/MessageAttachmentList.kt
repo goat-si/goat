@@ -57,10 +57,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.DirectDiskRichMediaHost
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.MessageAttachmentRef
-import si.goat.mobile.features.media.attachmentMediaCacheKey
+import si.goat.mobile.core.media.DirectDiskRichMediaHost
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.MessageAttachmentRef
+import si.goat.mobile.features.media.studio.attachmentMediaCacheKey
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
@@ -68,8 +68,8 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private val FILE_CARD_MAX_WIDTH = 280.dp
 

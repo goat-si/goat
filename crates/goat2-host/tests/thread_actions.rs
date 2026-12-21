@@ -348,6 +348,326 @@ async fn git_branch_record_does_not_undo_a_concurrent_workspace_rebind() {
     t.host.shutdown().await;
 }
 
+/// The person's public delete_thread command (not Host::delete_thread).
+async fn public_delete(t: &T, key: &str, id: &ThreadId) -> goat2_host::api::CommandReply {
+    t.host
+        .command(frame("delete_thread", key, id, serde_json::json!({})))
+        .await
+}
+
+#[tokio::test]
+async fn public_delete_refuses_a_thread_that_is_still_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    t.fake.hold_starts(true);
+    let id = start_thread(&t, "busy-delete", Some("go")).await;
+    eventually("the engine is starting", || t.fake.starts_in_flight() == 1).await;
+    let refused = public_delete(&t, "busy-del", &id).await.unwrap_err();
+    assert_eq!(refused.reason, "not_allowed", "{refused:?}");
+    assert!(refused.message.contains("Stop"), "{}", refused.message);
+    assert!(t.host.store().card(&id).is_some(), "a busy thread stays");
+    assert_eq!(
+        t.fake.starts_in_flight(),
+        1,
+        "public delete must not stop the start"
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_delete_refuses_running_then_accepts_finished_and_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let idle = start_thread(&t, "delete-idle", None).await;
+    public_delete(&t, "delete-idle-key", &idle).await.unwrap();
+    assert!(t.host.store().card(&idle).is_none());
+
+    let id = start_thread(&t, "delete-running", Some("go")).await;
+    eventually("turn running", || t.fake.active_turn(&id).is_some()).await;
+    let refused = public_delete(&t, "delete-running-key", &id)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "not_allowed");
+    assert!(t.fake.active_turn(&id).is_some());
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("run settled", || {
+        t.host.runtime_of(&id).is_some_and(|r| !r.busy)
+    })
+    .await;
+    public_delete(&t, "delete-running-key", &id).await.unwrap();
+    assert!(t.host.store().card(&id).is_none());
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_delete_refuses_poisoned_child_reservations() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "delete-poisoned-reservation", None).await;
+    let host = t.host.clone();
+    assert!(
+        std::thread::spawn(move || {
+            let _guard = host.child_reservations_table().lock().unwrap();
+            panic!("poison child reservations for test");
+        })
+        .join()
+        .is_err()
+    );
+
+    let refused = public_delete(&t, "delete-poisoned", &id).await.unwrap_err();
+    assert_eq!(refused.reason, "internal");
+    assert_eq!(refused.message, "child reservations lock is poisoned");
+    assert!(t.host.store().card(&id).is_some());
+    assert!(t.host.child_reservations_table().is_poisoned());
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_delete_cleans_own_sentinel_when_reservations_poisoned_during_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "delete-poisoned-on-drop", None).await;
+    let other = ThreadId::from("other-reservation");
+    let other_for_hook = other.clone();
+    let host = t.host.clone();
+    *t.before_delete.lock().unwrap() = Some(Box::new(move |_, _| {
+        let host = host.clone();
+        let other = other_for_hook.clone();
+        assert!(
+            std::thread::spawn(move || {
+                let mut reservations = host.child_reservations_table().lock().unwrap();
+                reservations.insert(other, 1);
+                panic!("poison child reservations during delete");
+            })
+            .join()
+            .is_err()
+        );
+    }));
+
+    public_delete(&t, "delete-poisoned-on-drop-request", &id)
+        .await
+        .unwrap();
+    assert!(t.host.store().card(&id).is_none());
+    {
+        let poisoned = t.host.child_reservations_table().lock().unwrap_err();
+        let reservations = poisoned.into_inner();
+        assert!(!reservations.contains_key(&id));
+        assert_eq!(reservations.get(&other), Some(&1));
+    }
+    assert!(t.host.child_reservations_table().is_poisoned());
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_delete_serializes_with_child_reservations() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "delete-reservation", None).await;
+    let reservation = t.host.reserve_child(&id).unwrap();
+    let refused = public_delete(&t, "delete-reserved", &id).await.unwrap_err();
+    assert_eq!(refused.reason, "not_allowed");
+    assert!(t.host.store().card(&id).is_some());
+    drop(reservation);
+    let host = t.host.clone();
+    let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = observed.clone();
+    *t.before_delete.lock().unwrap() = Some(Box::new(move |_, parent| {
+        assert!(
+            host.reserve_child(parent).is_none(),
+            "delete must fence new reservations"
+        );
+        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+    }));
+    public_delete(&t, "delete-reserved", &id).await.unwrap();
+    assert!(observed.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(t.host.reserve_child(&id).is_none());
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_delete_refuses_a_linked_child_before_and_after_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 2, None).await;
+    let parent = start_thread(&t, "parent-delete", None).await;
+    let child = t
+        .host
+        .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "r-child-delete".into(),
+            client_request_id: "child-delete".into(),
+            kind: ThreadKind::Worker,
+            title: Some("child".into()),
+            bot_id: None,
+            parent: Some(parent.clone()),
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("go".into()),
+            mode: None,
+            side_chat_of: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("child running", || t.fake.active_turn(&child).is_some()).await;
+    assert_eq!(
+        public_delete(&t, "parent-busy-child", &parent)
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    t.host
+        .command(frame(
+            "stop_thread",
+            "stop-parent",
+            &parent,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    assert!(t.fake.active_turn(&child).is_some());
+    assert_eq!(
+        public_delete(&t, "parent-stopped-child-running", &parent)
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    t.host
+        .command(frame(
+            "stop_thread",
+            "stop-child",
+            &child,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    eventually("child idle", || {
+        t.host.runtime_of(&child).is_some_and(|r| !r.busy)
+    })
+    .await;
+    assert_eq!(
+        public_delete(&t, "parent-idle-child", &parent)
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    public_delete(&t, "remove-child", &child).await.unwrap();
+    public_delete(&t, "remove-parent", &parent).await.unwrap();
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_delete_accepts_failed_preparation_with_queued_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "delete-failed-setup", None).await;
+    let workspace = serde_json::from_value(serde_json::json!({
+        "mode":"local", "root":dir.path(), "worktreePath":null,
+        "branch":null, "baseRef":null, "managed":false, "preparation":"failed"
+    }))
+    .unwrap();
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                workspace: Some(Some(workspace)),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+    send_text(&t, &id, "failed-input").await;
+    assert!(!t.host.store().fold(&id).unwrap().queued_inputs.is_empty());
+    public_delete(&t, "delete-failed", &id).await.unwrap();
+    assert!(t.host.store().card(&id).is_none());
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_delete_refuses_local_launch_even_without_parent_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 2, None).await;
+    let parent = start_thread(&t, "launch-owner", None).await;
+    let lineage = goat2_contracts::LaunchLineage {
+        kind: goat2_contracts::LaunchLineageKind::Launch,
+        thread_id: goat2_contracts::ProjectText::parse(parent.as_str()).unwrap(),
+        environment_id: None,
+        environment_label: None,
+        thread_title: None,
+        via: Some(goat2_contracts::LaunchLineageVia::ThreadLaunch),
+        work_kind: None,
+        run_id: None,
+    };
+    let child = ThreadId::new("launch-child");
+    let source = card(&t, &parent);
+    t.host
+        .store()
+        .create(
+            &child,
+            ThreadCreated {
+                capability_ceiling: None,
+                kind: ThreadKind::User,
+                title: "launch-child".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: Some(lineage),
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: source.engine,
+                follow_up_mode: source.follow_up_mode,
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+    send_text(&t, &child, "launch-input").await;
+    eventually("launch running", || t.fake.active_turn(&child).is_some()).await;
+    assert_eq!(
+        public_delete(&t, "launch-owner-busy", &parent)
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    assert!(t.fake.finish_turn(&child, "done"));
+    eventually("launch idle", || {
+        t.host.runtime_of(&child).is_some_and(|r| !r.busy)
+    })
+    .await;
+    assert_eq!(
+        public_delete(&t, "launch-owner-idle", &parent)
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    public_delete(&t, "delete-launch-child", &child)
+        .await
+        .unwrap();
+    public_delete(&t, "delete-launch-owner", &parent)
+        .await
+        .unwrap();
+    t.host.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn git_branch_record_refuses_a_retargeted_symlink() {

@@ -1166,6 +1166,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: goat2-release-v2-${{ matrix.key }}
+          add-job-id-key: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
 
       - name: Setup pinned Zig + cargo-zigbuild (Linux glibc 2.28 floor)
@@ -2187,6 +2189,23 @@ jobs:
             guard_args+=(--trusted-key-file "$key")
           fi
           node "${guard_args[@]}"
+
+      - name: Release manifest preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          preflight_args=(
+            scripts/release/release-manifest-preflight.ts
+            --dir release
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --tag "$TAG"
+            --sha "$SHA"
+          )
+          if [ "$CHANNEL" = "stable" ] && [ "${STAGE:-stable}" = "rc" ]; then
+            preflight_args+=(--stage rc)
+          fi
+          node "${preflight_args[@]}"
 
       - name: Publish release and sync feeds
         id: publish

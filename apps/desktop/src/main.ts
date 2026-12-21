@@ -666,6 +666,7 @@ function createWindow(): BrowserWindow {
   });
 
   lazy.attachMainWindowNavigation(win, { isAppUrl, isAllowedSubframeUrl, openExternalIfSafe, log });
+  lazy.installAppWindowContextMenu(win, log, { openExternal: openExternalIfSafe, isAppUrl });
   // #5630: scroll end, the update quit past beforeunload and wheel zoom, shared with thread popouts.
   attachAppWindowLifecycle(win, {
     platform: process.platform,
@@ -959,8 +960,9 @@ app.on("window-all-closed", () => {
 // stopped or detached) and every window closed, so nothing is left to run; a second app.quit() from here was
 // ignored and left the main process alive with no window and no host (the Dev install could not replace it).
 const mainQuit = createMainQuit({
-  log,
+  app, dialog, log,
   isInstalled: () => subsystemsInstalled,
+  classifyMacTccQuit: (e) => subsystemsInstalled ? lazy.classifyMacTccQuitEvent(e, { platform: process.platform, permissionGuideOpen: lazy.isPermissionGuideOpen(), appFocused: BrowserWindow.getFocusedWindow() !== null }) : { isTccQuit: false, source: "none" },
   abandonSubsystems: () => {
     subsystemsAbandoned = true;
   },

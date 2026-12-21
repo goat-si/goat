@@ -87,6 +87,12 @@ impl EngineSession for PiSession {
         if let Some(refused) = self.idle_barrier().await {
             return refused;
         }
+        let gate = gate.or_else(|| self.gate.clone());
+        if compact.is_none()
+            && let Some(declined) = self.maybe_run_pre_compaction(gate.as_ref()).await
+        {
+            return declined;
+        }
         let command_candidate = message.trim_start().starts_with('/');
         let mut preamble = self.preamble.lock().await;
         if compact.is_none()
@@ -100,7 +106,6 @@ impl EngineSession for PiSession {
             self.next_turn.fetch_add(1, Ordering::Relaxed)
         );
         let id = self.client.next_id();
-        let gate = gate.or_else(|| self.gate.clone());
         let (permit, mut state) =
             match turn_control::permitted_state(&self.shared, &self.client, gate.as_ref()).await {
                 Ok(permitted) => permitted,
@@ -617,6 +622,99 @@ pub(super) async fn wait_steer(
             SteerResult::Unknown {
                 reason: "Pi did not acknowledge the steer".into(),
             }
+        }
+    }
+}
+
+struct PiRpcPreCompactionRunner {
+    client: Arc<Client>,
+    gate: Option<Arc<dyn SendGate>>,
+}
+
+#[async_trait]
+impl crate::pi::pre_compaction::PreCompactionRunner for PiRpcPreCompactionRunner {
+    async fn run_compact(
+        &self,
+        request: &crate::pi::pre_compaction::PreCompactionRequest,
+    ) -> Result<
+        crate::pi::pre_compaction::PreCompactionReport,
+        crate::pi::pre_compaction::PreCompactionRunError,
+    > {
+        use crate::pi::pre_compaction::{
+            PreCompactionRunError, classify_rpc_compact_error, extract_compact_report,
+        };
+        let record = json!({"type": "compact"});
+        let outcome = match &self.gate {
+            Some(gate) => {
+                self.client
+                    .call_gated_bounded(record, Arc::clone(gate), request.timeout)
+                    .await
+            }
+            None => self.client.call_bounded(record, request.timeout).await,
+        };
+        match outcome {
+            Ok(data) => Ok(extract_compact_report(&data)),
+            Err(CallError::SendRefused) => Err(PreCompactionRunError::SendRefused),
+            Err(CallError::Timeout(_)) => Err(PreCompactionRunError::TimedOut),
+            Err(CallError::Remote(remote)) => Err(classify_rpc_compact_error(&remote.message)),
+            Err(CallError::Transport(_) | CallError::NotSent(_)) => {
+                Err(PreCompactionRunError::Transport)
+            }
+        }
+    }
+}
+
+impl PiSession {
+    async fn maybe_run_pre_compaction(
+        &self,
+        gate: Option<&Arc<dyn SendGate>>,
+    ) -> Option<TurnStartResult> {
+        use crate::pi::pre_compaction::PreCompactionOutcome;
+
+        let (usage, gen_before, session_key) = {
+            let state = self.shared.lock().await;
+            if state.exited || state.wake.is_some() {
+                return None;
+            }
+            let usage = state.translator.latest_context_usage()?;
+            (
+                usage,
+                state.translator.compaction_generation(),
+                state.session_file.clone(),
+            )
+        };
+
+        let runner = PiRpcPreCompactionRunner {
+            client: Arc::clone(&self.client),
+            gate: gate.cloned(),
+        };
+        match self
+            .pre_compaction
+            .maybe_pre_compact(
+                &self.pre_compaction_policy,
+                &self.provider_instance_id,
+                &session_key,
+                usage,
+                &runner,
+            )
+            .await
+        {
+            PreCompactionOutcome::SendRefused => Some(TurnStartResult::Declined {
+                reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
+            }),
+            PreCompactionOutcome::Compacted(report) => {
+                let mut state = self.shared.lock().await;
+                if state.translator.compaction_generation() == gen_before {
+                    state
+                        .translator
+                        .record_pre_compaction_after(report.tokens_after);
+                }
+                None
+            }
+            PreCompactionOutcome::Skipped(_)
+            | PreCompactionOutcome::TimedOut
+            | PreCompactionOutcome::UnsupportedLatched
+            | PreCompactionOutcome::Failed(_) => None,
         }
     }
 }

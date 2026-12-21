@@ -1,0 +1,24 @@
+[package]
+name = "goat2-client-rich"
+version = "0.0.0"
+description = "GOAT 2 pure Layer-0 rich content engine: linear-time fence detector, GenUI zero-egress validator, CSP-wrapped LiveHTML document builder, and chart-json normalizer."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Keeps schemars/ts-rs host schemas out of the mobile hot compile path; pins GenUI zero-egress vectors directly.
+goat2-client-markdown.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true
+
+# Layer 0: pure stateless rich-content scanners and validators with zero host reverse dependencies (scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0
+same_layer_deps = ["goat2-contracts", "goat2-client-markdown"]

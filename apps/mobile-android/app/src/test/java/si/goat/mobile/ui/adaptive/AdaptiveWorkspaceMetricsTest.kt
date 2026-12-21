@@ -5,6 +5,27 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.adaptive.ChatColumn
+import si.goat.mobile.features.adaptive.FoldAxis
+import si.goat.mobile.features.adaptive.FoldPosture
+import si.goat.mobile.features.adaptive.FoldRect
+import si.goat.mobile.features.adaptive.HingeSafePlacement
+import si.goat.mobile.features.adaptive.OverlaySpan
+import si.goat.mobile.features.adaptive.SPLIT_SIDEBAR_MIN_WIDTH
+import si.goat.mobile.features.adaptive.VerticalHinge
+import si.goat.mobile.features.adaptive.WindowFold
+import si.goat.mobile.features.adaptive.alignListPaneToHinge
+import si.goat.mobile.features.adaptive.androidExpandedRailWidth
+import si.goat.mobile.features.adaptive.androidRailWidth
+import si.goat.mobile.features.adaptive.computeRailVerticalLayout
+import si.goat.mobile.features.adaptive.deriveAndroidLayout
+import si.goat.mobile.features.adaptive.deriveChatColumn
+import si.goat.mobile.features.adaptive.deriveFoldWorkspaceBand
+import si.goat.mobile.features.adaptive.deriveHingeSafeContentPlacement
+import si.goat.mobile.features.adaptive.deriveOverlaySpan
+import si.goat.mobile.features.adaptive.foldPosture
+import si.goat.mobile.features.adaptive.inboxBadgeText
+import si.goat.mobile.features.adaptive.normalizeFold
 
 /** RN lib/layout.ts and lib/adaptive-viewport.ts, Android path (pass-1 TICKET-69, TICKET-73; pass-2 U6-01..03, U6-16). */
 class AdaptiveWorkspaceMetricsTest {

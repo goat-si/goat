@@ -8,6 +8,7 @@ fn every_registered_built_in_skill_validates_in_built_in_scope() {
         "artifacts",
         "browser",
         "goat-docs",
+        "genui",
     ] {
         assert_eq!(
             validate_skill_set_enabled(name, Some("built_in")),

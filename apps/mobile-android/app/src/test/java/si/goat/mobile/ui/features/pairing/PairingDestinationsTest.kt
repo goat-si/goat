@@ -3,12 +3,16 @@ package si.goat.mobile.ui.features.pairing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.pairing.ConnectHubIntent
+import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.features.pairing.flow.PairingRouteParams
+import si.goat.mobile.features.pairing.flow.openAddEnvironment
+import si.goat.mobile.features.pairing.flow.pairingScreenCopy
+import si.goat.mobile.features.pairing.flow.resolveConnectHubIntent
 
 /** RN `navigation.navigate("SettingsEnvironmentNew", { intent: "add-server" })` (SettingsEnvironmentsRouteScreen.tsx:271). */
 class PairingDestinationsTest {

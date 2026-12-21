@@ -257,3 +257,48 @@ async fn a_replay_holds_its_parents_child_slot_while_it_decides() {
     };
     assert_eq!(value["completedSteps"], serde_json::json!(["first input"]));
 }
+
+#[tokio::test]
+async fn new_worktree_child_rejects_non_repository_before_creation() {
+    let (_dir, host, caller) = host_with_parent();
+    let before = host.store().cards().len();
+    let mut args = thread_start_input("new worktree child");
+    args.isolation = Some(goat2_contracts::ThreadStartMcpIsolation::Worktree);
+    let result = host.mcp().thread_start(&caller, args).await;
+    assert!(
+        matches!(result, SurfaceResult::Error { .. }),
+        "expected refusal: {result:?}"
+    );
+    assert_eq!(host.store().cards().len(), before);
+}
+
+#[tokio::test]
+async fn worktree_child_rejects_explicit_non_repository_and_missing_folder() {
+    let (dir, host, caller) = host_with_parent();
+    let before = host.store().cards().len();
+    for (path, reason) in [
+        (dir.path().to_path_buf(), "not_a_git_repository"),
+        (dir.path().join("missing"), "folder_missing"),
+    ] {
+        let mut args = thread_start_input("child");
+        args.cwd = Some(path.display().to_string());
+        args.isolation = Some(goat2_contracts::ThreadStartMcpIsolation::Worktree);
+        let result = host.mcp().thread_start(&caller, args).await;
+        let SurfaceResult::Error { error } = result else {
+            panic!("expected refusal")
+        };
+        assert_eq!(error.reason, reason);
+        if reason == "not_a_git_repository" {
+            assert!(error.message.contains("not one"), "{}", error.message);
+            assert!(
+                error.message.contains("Pass a cwd inside a repository"),
+                "{}",
+                error.message
+            );
+            assert!(!error.retryable);
+        } else {
+            assert!(error.retryable);
+        }
+        assert_eq!(host.store().cards().len(), before);
+    }
+}

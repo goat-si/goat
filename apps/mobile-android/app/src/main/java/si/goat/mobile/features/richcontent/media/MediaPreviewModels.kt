@@ -2,7 +2,7 @@ package si.goat.mobile.features.richcontent.media
 
 import android.content.res.Resources
 import si.goat.mobile.R
-import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.core.media.MessageAttachmentRef
 import java.util.Locale
 
 /**

@@ -194,6 +194,15 @@ impl RepoMapper {
                 "the workspace root is not a folder".into(),
             ));
         }
+        if root.components().any(|c| {
+            matches!(c, Component::Normal(seg) if walk::sensitive_dir_name(&seg.to_string_lossy()))
+        }) || root
+            .file_name()
+            .is_some_and(|name| walk::sensitive_name(&name.to_string_lossy()))
+            || deny(&root, true)
+        {
+            return Err(RepoMapError::SensitivePath);
+        }
         let (target, scope) = resolve_target(&root, &request.root, request.path.as_deref(), deny)?;
         let (candidates, scan_truncated) = walk::walk(&root, &target, deny);
 
@@ -377,6 +386,22 @@ fn resolve_target(
         return Ok((root.to_path_buf(), ".".into()));
     };
     let requested = Path::new(raw);
+    if matches!(raw.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+        || requested.components().any(|c| {
+            matches!(
+                c,
+                Component::Prefix(p)
+                    if matches!(
+                        p.kind(),
+                        std::path::Prefix::UNC(..)
+                            | std::path::Prefix::VerbatimUNC(..)
+                            | std::path::Prefix::DeviceNS(..)
+                    )
+            )
+        })
+    {
+        return Err(RepoMapError::OutsideRoot);
+    }
     let joined = if requested.is_absolute() {
         requested.to_path_buf()
     } else {
@@ -609,6 +634,59 @@ mod outcome_tests {
             tags.iter().all(Option::is_some),
             "every file has an outcome this call"
         );
+    }
+
+    #[test]
+    fn root_itself_is_checked_against_sensitive_names_and_deny_even_when_path_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let hg = dir.path().join(".hg");
+        std::fs::create_dir_all(&hg).unwrap();
+        std::fs::write(hg.join("a.rs"), "pub fn hidden() {}\n").unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("a.rs"), "pub fn visible() {}\n").unwrap();
+
+        let mapper = RepoMapper::new(RepoMapConfig::default());
+        let allow_all: DenyFn = Arc::new(|_: &Path, _| false);
+        assert!(matches!(
+            mapper.map(
+                &RepoMapRequest {
+                    root: hg,
+                    ..RepoMapRequest::default()
+                },
+                &allow_all,
+            ),
+            Err(RepoMapError::SensitivePath)
+        ));
+
+        let deny_repo: DenyFn =
+            Arc::new(|p: &Path, is_dir: bool| is_dir && p.file_name().is_some_and(|n| n == "repo"));
+        assert!(matches!(
+            mapper.map(
+                &RepoMapRequest {
+                    root: repo.clone(),
+                    ..RepoMapRequest::default()
+                },
+                &deny_repo,
+            ),
+            Err(RepoMapError::SensitivePath)
+        ));
+        for unc in [r"\\attacker\share\x", "//attacker/share/x", r"/\attacker\x"] {
+            assert!(
+                matches!(
+                    mapper.map(
+                        &RepoMapRequest {
+                            root: repo.clone(),
+                            path: Some(unc.into()),
+                            ..RepoMapRequest::default()
+                        },
+                        &allow_all,
+                    ),
+                    Err(RepoMapError::OutsideRoot)
+                ),
+                "UNC path {unc} must be refused lexically"
+            );
+        }
     }
 }
 

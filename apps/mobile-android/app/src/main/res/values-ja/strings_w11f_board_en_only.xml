@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_board_unavailable">ボードを利用できません。</string>
+    <string name="w11f_board_conflicting_machine">スレッドとボードは同じマシン上にある必要があります。</string>
+</resources>

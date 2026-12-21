@@ -87,7 +87,33 @@ pub(super) fn render_connect_human(
             }
             Some(lines.join("\n"))
         }
-        ConnectCommand::Invite { phone, .. } => {
+        ConnectCommand::Invite { phone, wait, .. } => {
+            if *phone && *wait {
+                let device = value
+                    .get("deviceName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Phone");
+                let platform = value
+                    .get("platform")
+                    .and_then(Value::as_str)
+                    .unwrap_or("mobile");
+                let pairing_id = value
+                    .get("pairingId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let accepted = value
+                    .get("accepted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if accepted {
+                    return Some(format!(
+                        "Paired phone {device} ({platform}, pairing ID {pairing_id})."
+                    ));
+                }
+                return Some(format!(
+                    "Declined phone pairing for {device} ({platform}, pairing ID {pairing_id})."
+                ));
+            }
             let invite = value.get("invite").unwrap_or(value);
             let invite_id = invite.get("inviteId")?.as_str()?;
             let expires_at = invite
@@ -113,6 +139,7 @@ pub(super) fn render_connect_human(
                     format!("Expires: {expires_at}"),
                     format!("Status: {status}"),
                     "Scan this QR/URI in the GOAT mobile app and confirm the pairing code on this host.".to_owned(),
+                    "On a headless host, run `goat2 connect invite --phone --wait` or inspect/approve with `goat2 connect phone pending`.".to_owned(),
                 ];
                 return Some(lines.join("\n"));
             }
@@ -125,6 +152,7 @@ pub(super) fn render_connect_human(
             lines.push(format!("Status: {status}"));
             Some(lines.join("\n"))
         }
+        ConnectCommand::Phone(phone_cmd) => render_phone_human(value, phone_cmd),
         ConnectCommand::Join { .. } => {
             let mesh = value.get("meshId").and_then(Value::as_str).unwrap_or("-");
             let node = value.get("nodeId").and_then(Value::as_str).unwrap_or("-");
@@ -207,6 +235,99 @@ WARNING: Target was revoked as COMPROMISED. Mandatory key & credential rotation 
                 Some("Waiting for approval. When the QR above expires, run goat2 connect join-qr again for a new one.".to_owned())
             } else {
                 Some("This machine waits for approval. The approval QR and its code are shown only when you run goat2 connect join-qr yourself, at a terminal in your own SSH session; never in a pipe, --json output or a GOAT agent's shell.".to_owned())
+            }
+        }
+    }
+}
+
+fn render_phone_human(value: &Value, cmd: &crate::connect::ConnectPhoneCommand) -> Option<String> {
+    use crate::connect::ConnectPhoneCommand;
+    match cmd {
+        ConnectPhoneCommand::List => {
+            let phones = value.get("phones")?.as_array()?;
+            if phones.is_empty() {
+                return Some("No paired phones.".to_owned());
+            }
+            let mut lines = Vec::new();
+            for p in phones {
+                let id = p.get("id").and_then(Value::as_str).unwrap_or("-");
+                let name = p.get("name").and_then(Value::as_str).unwrap_or("Phone");
+                let platform = p
+                    .get("platform")
+                    .and_then(Value::as_str)
+                    .unwrap_or("mobile");
+                let connected = p.get("connected").and_then(Value::as_bool).unwrap_or(false);
+                let state = if connected { "connected" } else { "offline" };
+                let paired_at = p.get("pairedAt").and_then(Value::as_str).unwrap_or("-");
+                lines.push(format!(
+                    "{id}  {name} ({platform}, {state}, paired {paired_at})"
+                ));
+            }
+            Some(lines.join("\n"))
+        }
+        ConnectPhoneCommand::Pending => {
+            let requests = value.get("requests")?.as_array()?;
+            if requests.is_empty() {
+                return Some("No pending phone pairing or admission requests.".to_owned());
+            }
+            if value.get("shownOnTerminal").and_then(Value::as_bool) == Some(true) {
+                let count = requests.len();
+                let noun = if count == 1 { "request" } else { "requests" };
+                return Some(format!(
+                    "Shown {count} pending phone {noun} on your terminal. Verify the 6-digit code on your phone before approving."
+                ));
+            }
+            let mut lines = Vec::new();
+            for req in requests {
+                let id = req.get("id").and_then(Value::as_str).unwrap_or("-");
+                let kind = req
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("account_admit");
+                let device = req
+                    .get("deviceName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Phone");
+                let platform = req
+                    .get("platform")
+                    .and_then(Value::as_str)
+                    .unwrap_or("mobile");
+                let expires_at = req.get("expiresAt").and_then(Value::as_str).unwrap_or("-");
+                let mut detail = format!(
+                    "Request {id} [{kind}]: {device} ({platform})\n  Verification code: <shown only on an interactive terminal>"
+                );
+                if let Some(email) = req.get("email").and_then(Value::as_str) {
+                    detail.push_str(&format!("\n  Account: {email}"));
+                }
+                if let Some(fp) = req.get("fingerprint").and_then(Value::as_str) {
+                    detail.push_str(&format!("\n  Fingerprint: {fp}"));
+                }
+                detail.push_str(&format!(
+                    "\n  Expires: {expires_at}\n  Approve: goat2 connect phone approve {id} --verify-code <6-digit>\n  Deny:    goat2 connect phone deny {id}"
+                ));
+                lines.push(detail);
+            }
+            Some(lines.join("\n\n"))
+        }
+        ConnectPhoneCommand::Approve { .. } | ConnectPhoneCommand::Deny { .. } => {
+            let id = value.get("id").and_then(Value::as_str).unwrap_or("-");
+            let state = value.get("state").and_then(Value::as_str).unwrap_or("-");
+            let device = value
+                .get("deviceName")
+                .and_then(Value::as_str)
+                .unwrap_or("Phone");
+            let platform = value
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or("mobile");
+            if let Some(device_id) = value.get("deviceId").and_then(Value::as_str) {
+                Some(format!(
+                    "Phone request {id} ({device}, {platform}) {state} (device ID: {device_id})."
+                ))
+            } else {
+                Some(format!(
+                    "Phone request {id} ({device}, {platform}) {state}."
+                ))
             }
         }
     }

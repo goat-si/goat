@@ -32,6 +32,7 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "apps/web/src/components/files/BrowserDocumentFrame.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's Cmd/Ctrl-click on a link in a document frame" },
   "apps/web/src/components/settings/ProviderAuthenticationSection.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's sign-in button opens the provider's login page" },
   "apps/web/src/components/usage/UsageLimitsPooled.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on a usage-page link" },
+  "apps/web/src/browser/openEnvironmentUrl.ts": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on a chat, browser, document, or terminal external link (#6817)" },
   "apps/web/src/browser/useOpenLink.ts": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on an external link" },
   "apps/web/src/components/chat/LiveVisualFrame.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's Cmd/Ctrl-click on a link in a live visual" },
   "apps/web/src/components/settings/ProviderAuthTerminal.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on the sign-in URL a provider printed" },

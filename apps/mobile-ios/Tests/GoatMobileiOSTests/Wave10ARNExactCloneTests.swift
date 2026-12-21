@@ -45,7 +45,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
     @MainActor
     func testWorkspaceTabHeaderAndMuseDockSourceMatchRNExactSpec() throws {
-        let headerSource = try readSource("Features/Workspace/WorkspaceTabHeader.swift")
+        let headerSource = try readSource("Navigation/WorkspaceTabHeader.swift")
         XCTAssertTrue(headerSource.contains(".frame(width: 38, height: 38)"), "Leading avatar must be 38x38 solid bg-primary circle")
         XCTAssertTrue(headerSource.contains(".font(.system(size: 16, weight: .semibold))"), "Leading avatar initial must be 16pt semibold")
         XCTAssertTrue(headerSource.contains(".tracking(0.72)"), "CompactBrandTitle GOAT wordmark must use +0.72 tracking")
@@ -53,9 +53,9 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(headerSource.contains("cornerRadius: 24"), "WorkspaceSearchField must use 24pt pill corner radius")
         XCTAssertFalse(headerSource.contains("Divider()"), "WorkspaceTabHeader must NOT render a full-width bottom divider border")
 
-        let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
-        let dockSource = try readSource("Features/Workspace/WorkspaceMuseDock.swift")
-        let stripSource = try readSource("Features/Workspace/WorkspaceRetainedSlots.swift")
+        let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
+        let dockSource = try readSource("Navigation/WorkspaceMuseDock.swift")
+        let stripSource = try readSource("Navigation/WorkspaceRetainedSlots.swift")
         XCTAssertTrue(stripSource.contains("RNWorkspaceSurfaces.threadSelected(for: palette)"), "Muse dock active pill must use RN threadSelected fill")
         XCTAssertTrue(stripSource.contains("matchedGeometryEffect(id: \"workspace-tab-strip-pill\""), "Muse dock active indicator must slide across slots")
         XCTAssertTrue(dockSource.contains(".padding(7)"), "Muse dock inner padding must be 7pt")
@@ -74,7 +74,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
             Text("Title")
         }
 
-        let primitivesSource = try readSource("Features/Workspace/WorkspaceCardPrimitives.swift")
+        let primitivesSource = try readSource("Navigation/WorkspaceCardPrimitives.swift")
         XCTAssertTrue(primitivesSource.contains("0x2C3038"), "Dark threadSelected fill must be #2C3038")
         XCTAssertTrue(primitivesSource.contains("0xFFFFFF"), "Light threadSelected fill must be #FFFFFF")
         XCTAssertTrue(primitivesSource.contains("cornerRadius: 24"), "RNInsetListSection must use 24pt iOS group corner radius")
@@ -83,8 +83,8 @@ final class Wave10ARNExactCloneTests: XCTestCase {
     // MARK: - 2. Zero Non-RN Bloat Across All 4 Tabs
 
     func testThreadsTabUsesFlatBorderlessRowsAndCollapsibleHeaderSearch() throws {
-        let tabSource = try readSource("Features/Threads/ThreadsTabView.swift")
-        let compSource = try readSource("Features/Threads/ThreadRowView.swift")
+        let tabSource = try readSource("Features/Threads/List/ThreadsTabView.swift")
+        let compSource = try readSource("Features/Threads/List/ThreadRowView.swift")
 
         XCTAssertTrue(tabSource.contains("WorkspaceCompactBrandTitle"), "Threads header must display RN CompactBrandTitle")
         XCTAssertTrue(tabSource.contains("viewModel.isSearchPresented ? \"xmark\" : \"magnifyingglass\""), "Threads trailing button must toggle magnifyingglass / xmark")
@@ -97,8 +97,8 @@ final class Wave10ARNExactCloneTests: XCTestCase {
     }
 
     func testBotsTabEliminatesDashboardCardsAndQuickPromptButtons() throws {
-        let tabSource = try readSource("Features/Bots/BotsTabView.swift")
-        let compSource = try readSource("Features/Bots/BotsComponents.swift")
+        let tabSource = try readSource("Features/Bots/Tab/BotsTabView.swift")
+        let compSource = try readSource("Features/Bots/Tab/BotsComponents.swift")
 
         XCTAssertFalse(tabSource.contains("GoatSearchField("), "Bots tab must NOT render a permanent search bar")
         XCTAssertFalse(tabSource.contains("GoatFilterChip("), "Bots tab must NOT render an Owned only filter chip")
@@ -113,10 +113,10 @@ final class Wave10ARNExactCloneTests: XCTestCase {
     @MainActor
     func testAccountAvatarOnAllFourTabsOpensRNAccountMenuInsteadOfMachineSwitcher() async throws {
         for tabFile in [
-            "Features/Bots/BotsTabView.swift",
-            "Features/Threads/ThreadsTabView.swift",
+            "Features/Bots/Tab/BotsTabView.swift",
+            "Features/Threads/List/ThreadsTabView.swift",
             "Features/Inbox/InboxTabView.swift",
-            "Features/Library/LibraryTabView.swift",
+            "Features/Library/Memory/LibraryTabView.swift",
         ] {
             let source = try readSource(tabFile)
             XCTAssertTrue(
@@ -129,7 +129,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
             )
         }
 
-        let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
+        let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
         XCTAssertTrue(shellSource.contains("AccountMenuPopover("), "Shell must mount the RN AccountMenuPopover overlay")
         XCTAssertTrue(shellSource.contains("viewModel.isAccountMenuPresented"), "Shell must drive the popover from isAccountMenuPresented")
 
@@ -223,7 +223,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
     @MainActor
     func testSettingsOpensFromAccountMenuAndIsAbsentFromLibrary() async throws {
-        let librarySource = try readSource("Features/Library/LibraryTabView.swift")
+        let librarySource = try readSource("Features/Library/Memory/LibraryTabView.swift")
         for misplaced in [
             "\"Appearance\"",
             "\"Notification privacy\"",
@@ -241,7 +241,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
             XCTAssertFalse(librarySource.contains(misplaced), "LibraryTabView must not contain \(misplaced); it is not part of RN LibraryTabScreen")
         }
 
-        let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
+        let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
         XCTAssertFalse(shellSource.contains("WorkspaceSettingsView("), "Settings is RN's Settings tab, not a sheet")
         let destinationsSource = try readSource("App/Navigation/GoatAppDestinations.swift")
         XCTAssertTrue(destinationsSource.contains("register(.settings)"), "The Settings route is registered so the account menu shows Settings")

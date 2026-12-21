@@ -8,12 +8,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import java.util.Locale
 import kotlin.math.roundToInt
-import si.goat.mobile.core.AppPreferences
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatThemePaletteId
-import si.goat.mobile.ui.theme.GoatThemePalettes
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.core.auth.AppPreferences
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatThemePaletteId
+import si.goat.mobile.designsystem.theme.GoatThemePalettes
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private val WIDGET_HEX_COLOR_REGEX = Regex("^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
 

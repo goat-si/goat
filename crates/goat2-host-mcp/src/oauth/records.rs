@@ -76,6 +76,7 @@ impl McpOAuthBroker {
             &rec.server,
             Self::http_url(&settings, &rec.server).as_deref(),
         );
+        self.clear_challenge(storage_key);
         self.drop_server_grants(&rec.server);
         let pending = self.enqueue_pending_revocation(&rec)?;
         self.store

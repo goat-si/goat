@@ -27,18 +27,18 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.pairing.ConnectionPhase
-import si.goat.mobile.core.pairing.PenPairingView
-import si.goat.mobile.core.pairing.PullRequestRouting
-import si.goat.mobile.core.pairing.SavedEnvironment
-import si.goat.mobile.ui.features.fleet.FleetMachineStatus
-import si.goat.mobile.ui.features.fleet.FleetMachineSummary
-import si.goat.mobile.ui.features.fleet.FleetSwitcherSheetContent
-import si.goat.mobile.ui.features.pairing.IncomingPenLinkCard
-import si.goat.mobile.ui.features.pairing.PairingViewCard
-import si.goat.mobile.ui.features.pairing.PullRequestRoutingSection
-import si.goat.mobile.ui.features.snooze.CustomSnoozeCard
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.pairing.pairing.ConnectionPhase
+import si.goat.mobile.features.pairing.pairing.PenPairingView
+import si.goat.mobile.features.pairing.pairing.PullRequestRouting
+import si.goat.mobile.features.pairing.pairing.SavedEnvironment
+import si.goat.mobile.features.pairing.fleet.FleetMachineStatus
+import si.goat.mobile.features.pairing.fleet.FleetMachineSummary
+import si.goat.mobile.features.pairing.fleet.FleetSwitcherSheetContent
+import si.goat.mobile.features.pairing.flow.IncomingPenLinkCard
+import si.goat.mobile.features.pairing.flow.PairingViewCard
+import si.goat.mobile.features.pairing.flow.PullRequestRoutingSection
+import si.goat.mobile.features.inbox.snooze.CustomSnoozeCard
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

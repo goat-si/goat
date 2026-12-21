@@ -92,12 +92,24 @@ pub fn note(text: String) -> InventoryNote {
 
 /// One line of `git` output, or None.
 pub async fn line(git: &Git, cwd: &Path, args: &[&str], secs: u64) -> Option<String> {
+    line_with_env(git, cwd, args, Vec::new(), secs).await
+}
+
+/// One line of `git` output with extra environment variables (e.g. `GIT_INDEX_FILE`), or None.
+pub async fn line_with_env(
+    git: &Git,
+    cwd: &Path,
+    args: &[&str],
+    env: Vec<(String, String)>,
+    secs: u64,
+) -> Option<String> {
     let out = git
         .run(
             "worktree.remove",
             cwd,
             args,
             GitOptions {
+                env,
                 allow_non_zero_exit: true,
                 timeout: Some(std::time::Duration::from_secs(secs)),
                 ..Default::default()

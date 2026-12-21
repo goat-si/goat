@@ -15,24 +15,24 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.InboxBucket
-import si.goat.mobile.core.InboxItemKind
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.LiveGoatCoreClientProjections
-import si.goat.mobile.core.NativeActivityItemRecord
-import si.goat.mobile.core.PairingLinkParser
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenPairingHttpResponse
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.UniFFIPenSocketProxy
-import si.goat.mobile.core.pairing.ConnectHubIntent
-import si.goat.mobile.core.pairing.ConnectionPhase
-import si.goat.mobile.core.pairing.PenIdentityOutcome
-import si.goat.mobile.core.pairing.PenPairingOutcome
-import si.goat.mobile.core.pairing.PenPairingRequest
-import si.goat.mobile.core.pairing.PenPairingView
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.models.InboxBucket
+import si.goat.mobile.core.models.InboxItemKind
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.core.ffi.NativeActivityItemRecord
+import si.goat.mobile.core.transport.PairingLinkParser
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenPairingHttpResponse
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
+import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
+import si.goat.mobile.features.pairing.pairing.ConnectionPhase
+import si.goat.mobile.features.pairing.pairing.PenIdentityOutcome
+import si.goat.mobile.features.pairing.pairing.PenPairingOutcome
+import si.goat.mobile.features.pairing.pairing.PenPairingRequest
+import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatRoute
 import java.io.ByteArrayOutputStream
@@ -42,6 +42,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.app.MainActivity
 
 /**
  * Round-4 regression suite for Android `#6558`:
@@ -107,8 +109,7 @@ class M3IntAndroidRound4FixesTest {
             val closeLatch = CountDownLatch(1)
             val syncDuringCallback = AtomicBoolean(false)
 
-            val proxy = UniFFIPenSocketProxy.build(
-                listenerInterface = SimulatedPenSocketListener::class.java,
+            val dispatcher = UniFFIPenSocketProxy.Dispatcher(
                 environmentId = "env-mac",
                 callbackExecutor = executor,
                 onAttach = { socketId, _ ->
@@ -133,7 +134,17 @@ class M3IntAndroidRound4FixesTest {
                     threads.add(Thread.currentThread().name)
                     events.add("inbound:$socketId:$text")
                 },
-            ) as SimulatedPenSocketListener
+            )
+            val proxy = object : SimulatedPenSocketListener {
+                override fun onOpen(socketId: String, generation: Long, path: String) =
+                    dispatcher.onOpen(socketId, path)
+                override fun onTextFrame(socketId: String, generation: Long, text: String) =
+                    dispatcher.onTextFrame(socketId, text)
+                override fun onBinaryFrame(socketId: String, generation: Long, data: ByteArray) =
+                    dispatcher.onBinaryFrame(socketId, data)
+                override fun onClose(event: SimulatedCloseEvent) =
+                    dispatcher.onClose(event.socketId, event.code, event.reason, event.clean, event.refusalReason, event.error)
+            }
 
             val jnaDone = CountDownLatch(1)
             val simulatedTokioThread = Thread({

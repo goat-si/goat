@@ -8,7 +8,10 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskLoad
 
 /** Review finding 4: a model load that outlives or loses the screen that started it. */
 @OptIn(ExperimentalCoroutinesApi::class)

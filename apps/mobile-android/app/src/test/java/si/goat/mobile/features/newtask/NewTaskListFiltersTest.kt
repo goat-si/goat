@@ -2,11 +2,14 @@ package si.goat.mobile.features.newtask
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskEnvironment
-import si.goat.mobile.core.NewTaskProject
-import si.goat.mobile.core.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.features.threads.newtask.NewTaskEntry
+import si.goat.mobile.features.threads.newtask.NewTaskListFilters
+import si.goat.mobile.features.threads.newtask.resolveNewTaskEntry
 
 /** Review finding 1: the entry A1 calls takes the Threads list's current filters (AdaptiveWorkspaceLayout.tsx:515-534). */
 class NewTaskListFiltersTest {

@@ -24,24 +24,24 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.ui.components.GoatAccountAvatarButton
-import si.goat.mobile.ui.components.GoatCapsuleDock
-import si.goat.mobile.ui.components.GoatCard
-import si.goat.mobile.ui.components.GoatChip
-import si.goat.mobile.ui.components.GoatComposerAttachButton
-import si.goat.mobile.ui.components.GoatComposerSendButton
-import si.goat.mobile.ui.components.GoatDockComposer
-import si.goat.mobile.ui.components.GoatFilterPill
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
-import si.goat.mobile.ui.components.GoatHeaderTitle
-import si.goat.mobile.ui.components.GoatIconButton
-import si.goat.mobile.ui.components.GoatListRow
-import si.goat.mobile.ui.components.GoatPrimaryButton
-import si.goat.mobile.ui.components.GoatSearchField
-import si.goat.mobile.ui.components.GoatSecondaryButton
-import si.goat.mobile.ui.components.GoatSegmentedControl
-import si.goat.mobile.ui.components.GoatSheetSurface
-import si.goat.mobile.ui.components.GoatTabHeader
+import si.goat.mobile.designsystem.components.GoatAccountAvatarButton
+import si.goat.mobile.designsystem.components.GoatCapsuleDock
+import si.goat.mobile.designsystem.components.GoatCard
+import si.goat.mobile.designsystem.components.GoatChip
+import si.goat.mobile.designsystem.components.GoatComposerAttachButton
+import si.goat.mobile.designsystem.components.GoatComposerSendButton
+import si.goat.mobile.designsystem.components.GoatDockComposer
+import si.goat.mobile.designsystem.components.GoatFilterPill
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.GoatHeaderTitle
+import si.goat.mobile.designsystem.components.GoatIconButton
+import si.goat.mobile.designsystem.components.GoatListRow
+import si.goat.mobile.designsystem.components.GoatPrimaryButton
+import si.goat.mobile.designsystem.components.GoatSearchField
+import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.components.GoatSegmentedControl
+import si.goat.mobile.designsystem.components.GoatSheetSurface
+import si.goat.mobile.designsystem.components.GoatTabHeader
 
 /**
  * TalkBack semantics and touch targets of the shared look components: role, selected state,

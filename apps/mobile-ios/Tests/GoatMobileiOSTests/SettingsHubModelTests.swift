@@ -107,7 +107,7 @@ struct SettingsHubModelTests {
             return SettingsHubModel.sections(SettingsHubInput(machines: [], capabilities: .notExposed, preferences: document))[1]
                 .rows.first { $0.title == "Language" }?.value
         }
-        #expect(value(nil) == "English")
+        #expect(value(nil) == "System default")
         #expect(value("ko") == "한국어")
         #expect(value("pt-BR") == "Português (Brasil)")
         #expect(value("zh") == "中文（简体）")
@@ -183,7 +183,7 @@ struct SettingsHubModelTests {
 
         let source = try String(
             contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent("Sources/Features/SettingsSuite/SettingsHubView.swift"),
+                .deletingLastPathComponent().appendingPathComponent("Sources/Features/Settings/SettingsHubView.swift"),
             encoding: .utf8
         )
         #expect(source.contains("SettingsScopeMenu(model: model)"))

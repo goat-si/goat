@@ -12,7 +12,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/widget_ink_primary"
-        android:textSize="11sp"
+        android:textSize="12sp"
         android:textStyle="bold" />
 
     <ProgressBar
@@ -44,7 +44,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/widget_ink_muted"
-        android:textSize="10sp"
+        android:textSize="12sp"
         android:visibility="gone" />
 
     <TextView
@@ -55,5 +55,5 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/widget_ink_muted"
-        android:textSize="10sp" />
+        android:textSize="12sp" />
 </LinearLayout>

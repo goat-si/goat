@@ -28,18 +28,18 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowTrace
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.features.devicepreview.DeviceInput
-import si.goat.mobile.features.devicepreview.DeviceLiveAccess
-import si.goat.mobile.features.devicepreview.DevicePlatform
-import si.goat.mobile.features.devicepreview.DevicePreview
-import si.goat.mobile.features.devicepreview.DevicePreviewClient
-import si.goat.mobile.features.devicepreview.DevicePreviewHostState
-import si.goat.mobile.features.devicepreview.DevicePreviewKey
-import si.goat.mobile.features.devicepreview.DevicePreviewSource
-import si.goat.mobile.features.devicepreview.DevicePreviewViewModel
-import si.goat.mobile.features.wave11f.Wave11FText
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.liveview.devicepreview.DeviceInput
+import si.goat.mobile.features.liveview.devicepreview.DeviceLiveAccess
+import si.goat.mobile.features.liveview.devicepreview.DevicePlatform
+import si.goat.mobile.features.liveview.devicepreview.DevicePreview
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewClient
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewHostState
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKey
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
+import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -47,9 +47,9 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /**
  * N5-205: ThreadDevicePreview carries optional `deviceKey` (RN DevicePreviewRouteScreen.tsx:61-83,107)

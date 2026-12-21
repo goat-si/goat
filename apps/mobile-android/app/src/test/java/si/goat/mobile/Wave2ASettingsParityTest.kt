@@ -17,42 +17,42 @@ import org.junit.Before
 import org.junit.Test
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import si.goat.mobile.core.AppPreferences
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.settingssuite.SettingsAppThemeStore
-import si.goat.mobile.features.settingssuite.withAppTheme
-import si.goat.mobile.features.settingssuite.EnvironmentDetailData
-import si.goat.mobile.features.settingssuite.EnvironmentDirectMode
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsAgentAlertScope
-import si.goat.mobile.features.settingssuite.SettingsAppearanceModel
-import si.goat.mobile.features.settingssuite.SettingsChannel
-import si.goat.mobile.features.settingssuite.SettingsChannelPlatform
-import si.goat.mobile.features.settingssuite.SettingsControl
-import si.goat.mobile.features.settingssuite.SettingsControlIds
-import si.goat.mobile.features.settingssuite.SettingsDiagnosticsViewModel
-import si.goat.mobile.features.settingssuite.SettingsEnvironmentDetailViewModel
-import si.goat.mobile.features.settingssuite.SettingsHubNodesLogic
-import si.goat.mobile.features.settingssuite.SettingsMachine
-import si.goat.mobile.features.settingssuite.SettingsMicrophoneModel
-import si.goat.mobile.features.settingssuite.SettingsMutation
-import si.goat.mobile.features.settingssuite.SettingsPageUi
-import si.goat.mobile.features.settingssuite.SettingsPages
-import si.goat.mobile.features.settingssuite.SettingsReturnKeyBehavior
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
-import si.goat.mobile.features.settingssuite.SettingsSuiteLoadState
-import si.goat.mobile.features.settingssuite.SettingsSuiteRoutes
-import si.goat.mobile.features.settingssuite.SettingsSuiteUiState
-import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
-import si.goat.mobile.features.settingssuite.SettingsThreadStreamDiagnosticsRegistry
-import si.goat.mobile.features.settingssuite.SettingsVoiceBenchmark
-import si.goat.mobile.features.settingssuite.SettingsVoiceModel
-import si.goat.mobile.features.settingssuite.applyDeletionSnapshot
-import si.goat.mobile.features.settingssuite.builtInIntegrationsFor
-import si.goat.mobile.features.settingssuite.registerSettingsSuite
+import si.goat.mobile.core.auth.AppPreferences
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.settings.pages.SettingsAppThemeStore
+import si.goat.mobile.features.settings.pages.withAppTheme
+import si.goat.mobile.features.settings.machines.EnvironmentDetailData
+import si.goat.mobile.features.settings.machines.EnvironmentDirectMode
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
+import si.goat.mobile.features.settings.pages.SettingsAppearanceModel
+import si.goat.mobile.features.settings.SettingsChannel
+import si.goat.mobile.features.settings.SettingsChannelPlatform
+import si.goat.mobile.features.settings.pages.SettingsControl
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsViewModel
+import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailViewModel
+import si.goat.mobile.features.settings.machines.SettingsHubNodesLogic
+import si.goat.mobile.features.settings.SettingsMachine
+import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.pages.SettingsPageUi
+import si.goat.mobile.features.settings.pages.SettingsPages
+import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.preview.SettingsSuiteFixtures
+import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsSuiteRoutes
+import si.goat.mobile.features.settings.SettingsSuiteUiState
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
+import si.goat.mobile.features.settings.pages.SettingsVoiceBenchmark
+import si.goat.mobile.features.settings.pages.SettingsVoiceModel
+import si.goat.mobile.features.settings.applyDeletionSnapshot
+import si.goat.mobile.features.settings.bot.builtInIntegrationsFor
+import si.goat.mobile.features.settings.registerSettingsSuite
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRouteName
 
@@ -166,6 +166,7 @@ class Wave2ASettingsParityTest {
 
         assertNotNull(vm.addDirectAddress("http://10.0.0.1"))
         assertNull(vm.addDirectAddress("studio.ts.net:47022"))
+        advanceUntilIdle()
         assertNotNull(vm.addDirectAddress("studio.ts.net:47022"))
         val afterAdd = vm.uiState.value.detail!!.directConnection.savedAddresses
         assertEquals(1, afterAdd.size)
@@ -176,9 +177,11 @@ class Wave2ASettingsParityTest {
         assertEquals("Direct", vm.uiState.value.detail!!.directConnection.activePath)
 
         vm.removeDirectAddress("studio.ts.net:47022")
+        advanceUntilIdle()
         assertTrue(vm.uiState.value.detail!!.directConnection.savedAddresses.isEmpty())
 
         vm.updateConnectionDetails("Demo Mac", "demo.local")
+        advanceUntilIdle()
         assertEquals("Demo Mac", vm.uiState.value.detail!!.label)
         assertEquals("demo.local", vm.uiState.value.detail!!.displayUrl)
     }

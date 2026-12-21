@@ -104,7 +104,7 @@ pub fn title_messages<E: From<std::io::Error>>(
                                 attachments: input
                                     .attachments
                                     .into_iter()
-                                    .map(|a| a.name)
+                                    .map(|a| crate::media_turn::format_attachment_descriptor(&a))
                                     .collect(),
                             },
                         ));
@@ -184,7 +184,7 @@ pub fn title_messages<E: From<std::io::Error>>(
                                 attachments: input
                                     .attachments
                                     .into_iter()
-                                    .map(|a| a.name)
+                                    .map(|a| crate::media_turn::format_attachment_descriptor(&a))
                                     .collect(),
                             },
                         );

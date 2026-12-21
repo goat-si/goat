@@ -28,14 +28,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitGroup
-import si.goat.mobile.core.UsageLimitOriginKind
-import si.goat.mobile.core.UsageProviderKind
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * Pass-5 N6-107 verification: UsageAccountScreen surfaces not-attached and load error states

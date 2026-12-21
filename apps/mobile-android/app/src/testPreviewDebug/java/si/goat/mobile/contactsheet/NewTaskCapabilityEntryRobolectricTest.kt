@@ -15,13 +15,13 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.GoatWorkspaceApp
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.GoatWorkspaceApp
 
 /**
  * N18-201: WorkspaceShell's dock (phone) and rail (tablet) New thread buttons must fall back to

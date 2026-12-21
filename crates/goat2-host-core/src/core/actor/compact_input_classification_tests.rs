@@ -53,6 +53,9 @@ fn classifies_raw_queued_input_before_rendering_for_both_drivers() {
                 mime_type: "image/png".into(),
                 size_bytes: 3,
                 blob: None,
+                duration_ms: None,
+                width: None,
+                height: None,
             });
         let batch = [plain, context, attachment];
         let mut inputs: Vec<_> = batch.iter().map(engine).collect();

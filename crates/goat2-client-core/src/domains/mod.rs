@@ -4,15 +4,21 @@
 //! (`prs`, `files`, `git_write`, `notes`, `memory`, `media_studio`, `live_view`)
 //! execute in strictly disjoint subdirectories without modifying this file.
 
+pub mod artifacts;
+pub mod bot_session;
+pub mod conversation_find;
 pub mod diff_read;
 pub mod files;
 pub mod git_write;
 pub mod live_view;
+pub mod live_voice;
 pub mod media_studio;
 pub mod memory;
 pub mod notes;
 pub mod prs;
+pub mod settings_suite;
 pub mod terminal;
+pub mod usage_queue;
 
 use crate::contracts::CoreContractError;
 use serde::{Deserialize, Serialize};

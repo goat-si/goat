@@ -1197,6 +1197,9 @@ mod tests {
                     mime_type: "text/plain".into(),
                     size_bytes: 1,
                     blob: None,
+                    duration_ms: None,
+                    width: None,
+                    height: None,
                 }]
             } else {
                 Vec::new()

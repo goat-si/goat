@@ -1,0 +1,322 @@
+import Foundation
+
+extension LiveGoatCoreClient {
+    public func selectMachine(id: String) async throws -> WorkspaceSnapshot {
+        let (machineToConnect, shouldPersistActive): (PersistedPairedMachineRecord?, Bool) = try lock.withLock {
+            if let found = pairedMachines[id] {
+                activeMachineID = id
+                if let queuedIdx = botRefreshPendingQueue.firstIndex(where: { $0.envID == id }), queuedIdx > 0 {
+                    let prioritized = botRefreshPendingQueue.remove(at: queuedIdx)
+                    botRefreshPendingQueue.insert(prioritized, at: 0)
+                }
+                return (found, true)
+            }
+            let connected = Set(socketIDByEnv.keys)
+            if let peer = frames.catalog.fleetPeer(nodeID: id, connectedTransports: connected) {
+                activeMachineID = peer.nodeID
+                // Never persist a transient fleet peer ID into Keychain activeMachineID.
+                return (pairedMachines[peer.transportEnvironmentID], false)
+            }
+            throw GoatCoreError.rpcFailure(message: "Machine '\(id)' is not paired.")
+        }
+        if shouldPersistActive {
+            machineStore.saveActiveMachineID(id)
+        }
+        if let machine = machineToConnect, lock.withLock({
+            socketIDByEnv[machine.environmentID] == nil
+                && pendingSocketIDByEnv[machine.environmentID] == nil
+                && reconnectWorkItemByEnv[machine.environmentID] == nil
+                && !revokedEnvIDs.contains(machine.environmentID)
+        }) {
+            _ = try? connectMachineSocket(machine)
+        }
+        return try await loadWorkspaceSnapshot()
+    }
+
+    public func reconnectMachine(id: String) async throws -> MachineSummary {
+        let machine = try lock.withLock { () -> PersistedPairedMachineRecord in
+            guard let found = pairedMachines[id] else {
+                throw GoatCoreError.rpcFailure(message: "Machine '\(id)' is not paired.")
+            }
+            return found
+        }
+        resetReconnectBackoff(for: id)
+        if let oldSocket = lock.withLock({
+            let sock = socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
+            lastDrainedSocketIDByEnv.removeValue(forKey: id)
+            invalidateOfflineShellSummaryLocked()
+            return sock
+        }) {
+            bridge.closeManagedSocket(socketID: oldSocket, reason: "reconnect")
+            lock.withLock { _ = subscribedThreadsByEnv.removeValue(forKey: id) }
+        }
+        try connectMachineSocket(machine)
+        let liveStatus = lock.withLock { connectionStatusByEnv[id] ?? .connecting }
+        return machine.toMachineSummary(status: liveStatus, activeThreadCount: 0)
+    }
+
+    public func removeMachine(id: String) async throws -> WorkspaceSnapshot {
+        let oldSockets: [String] = lock.withLock {
+            pairedMachines.removeValue(forKey: id)
+            machineOrder.removeAll { $0 == id }
+            connectionStatusByEnv.removeValue(forKey: id)
+            subscribedThreadsByEnv.removeValue(forKey: id)
+            cachedBotsRawJSONByEnv.removeValue(forKey: id)
+            cachedRemotePoolBotsByHub.removeValue(forKey: id)
+            if let hubOwner = frames.catalog.poolOwner(for: id) {
+                cachedRemotePoolBotsByHub.removeValue(forKey: hubOwner.nodeID)
+            }
+            botsCacheGenerationByEnv[id] = (botsCacheGenerationByEnv[id] ?? 0) &+ 1
+            reconnectWorkItemByEnv.removeValue(forKey: id)?.cancel()
+            reconnectTokenByEnv.removeValue(forKey: id)
+            reconnectAttemptByEnv.removeValue(forKey: id)
+            revokedEnvIDs.remove(id)
+            outboxEmptyConfirmedEnvs.remove(id)
+            outboxGenerationByEnv[id] = (outboxGenerationByEnv[id] ?? 0) &+ 1
+            lastDrainedSocketIDByEnv.removeValue(forKey: id)
+            invalidateOfflineShellSummaryLocked()
+            if activeMachineID == id { activeMachineID = machineOrder.first }
+            if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
+            var socks: [String] = []
+            if let activeSock = socketIDByEnv.removeValue(forKey: id) { socks.append(activeSock) }
+            if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: id) { socks.append(pendingSock) }
+            return socks
+        }
+        for oldSocket in oldSockets {
+            bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
+        }
+        frames.clearEnvironment(id)
+        historyPages.clearEnvironment(id)
+        clearCachedTerminals(environmentID: id)
+        notifyTerminalsChanged()
+        fileTreeCache.clearEnvironment(id)
+        presenceAndPush.clearEnvironment(id)
+        lock.withLock {
+            cachedUsageLedgerByEnv.removeValue(forKey: id)
+            cachedPRListPagesByKey.removeAll()
+            cachedPRStatsByKey.removeAll()
+            if let existingHotShell = cachedHotShellSnapshot {
+                let pruned = existingHotShell.removingMachine(id: id)
+                cachedHotShellSnapshot = pruned
+                hotShellLastPersistKey = ""
+                hotShellStore.writeAsync(pruned)
+            }
+            // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
+            if let active = activeMachineID, pairedMachines[active] == nil,
+               frames.catalog.fleetPeer(nodeID: active, connectedTransports: Set(socketIDByEnv.keys)) == nil {
+                activeMachineID = machineOrder.first
+            }
+        }
+        pruneStaleRemotePoolBots()
+        failPendingRPCs(for: id, error: GoatCoreError.environmentOffline(environmentID: id))
+        persistMachinesSnapshot()
+        let persistedActive = lock.withLock { activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } }
+        machineStore.saveActiveMachineID(persistedActive)
+        return try await loadWorkspaceSnapshot()
+    }
+
+    public func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
+        try await pairMachineInternal(input: input, externalIsCurrent: nil, onVerificationCode: nil)
+    }
+
+    public func pairPenLink(
+        _ link: String,
+        isCurrent: (@Sendable () -> Bool)? = nil,
+        onVerificationCode: @escaping @Sendable (String) -> Void
+    ) async throws -> MachineSummary {
+        try await pairMachineInternal(input: .pairingURI(link), externalIsCurrent: isCurrent, onVerificationCode: onVerificationCode)
+    }
+
+    public func cancelActivePenPairing() {
+        let handleToClose = lock.withLock { () -> String? in
+            activePairingGeneration &+= 1
+            let handle = activePairingHandleID
+            activePairingHandleID = nil
+            activePairingHandleGeneration = 0
+            return handle
+        }
+        if let handleToClose {
+            bridge.pairClose(handleID: handleToClose)
+        }
+    }
+
+    private func beginPairingAttempt(externalIsCurrent: (@Sendable () -> Bool)?) throws -> UInt64 {
+        let (attemptGen, staleHandle) = try lock.withLock { () -> (UInt64, String?) in
+            guard !Task.isCancelled, externalIsCurrent?() ?? true else {
+                throw CancellationError()
+            }
+            activePairingGeneration &+= 1
+            let next = activePairingGeneration
+            let handle = activePairingHandleID
+            activePairingHandleID = nil
+            activePairingHandleGeneration = 0
+            return (next, handle)
+        }
+        if let staleHandle {
+            bridge.pairClose(handleID: staleHandle)
+        }
+        return attemptGen
+    }
+
+    private func cancelPairingAttemptIfCurrent(_ attemptGen: UInt64) {
+        let handleToClose = lock.withLock { () -> String? in
+            guard activePairingGeneration == attemptGen else { return nil }
+            activePairingGeneration &+= 1
+            guard activePairingHandleGeneration == attemptGen else { return nil }
+            let handle = activePairingHandleID
+            activePairingHandleID = nil
+            activePairingHandleGeneration = 0
+            return handle
+        }
+        if let handleToClose {
+            bridge.pairClose(handleID: handleToClose)
+        }
+    }
+
+    private func isPairingAttemptCurrent(
+        _ attemptGen: UInt64,
+        externalIsCurrent: (@Sendable () -> Bool)? = nil
+    ) -> Bool {
+        guard externalIsCurrent?() ?? true else { return false }
+        return lock.withLock { activePairingGeneration == attemptGen }
+    }
+
+    private func registerOpenedPairingHandle(
+        _ handleID: String,
+        generation: UInt64,
+        externalIsCurrent: (@Sendable () -> Bool)?
+    ) -> Bool {
+        lock.withLock {
+            guard activePairingGeneration == generation, externalIsCurrent?() ?? true else {
+                return false
+            }
+            activePairingHandleID = handleID
+            activePairingHandleGeneration = generation
+            return true
+        }
+    }
+
+    private func clearOpenedPairingHandle(_ handleID: String, generation: UInt64) -> Bool {
+        lock.withLock {
+            guard activePairingHandleID == handleID, activePairingHandleGeneration == generation else {
+                return false
+            }
+            activePairingHandleID = nil
+            activePairingHandleGeneration = 0
+            return true
+        }
+    }
+
+    private func pairMachineInternal(
+        input: PairingMethodInput,
+        externalIsCurrent: (@Sendable () -> Bool)?,
+        onVerificationCode: (@Sendable (String) -> Void)?
+    ) async throws -> MachineSummary {
+        let attemptGen = try beginPairingAttempt(externalIsCurrent: externalIsCurrent)
+        let rawInput: String
+        switch input {
+        case .qrPayload(let value), .pairingURI(let value), .manualCode(let value):
+            rawInput = value
+        }
+        let compiledRelays = bridge.compiledRelays()
+        let parsed = try PairingLinkParser.parse(rawInput, compiledRelays: compiledRelays)
+        switch parsed {
+        case .penQR(let qr):
+            let bridgeRef = bridge
+            let storeRef = machineStore
+            let record = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PersistedPairedMachineRecord, any Error>) in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            let paired = try LiveGoatCoreClientPairing.pairWithPenQR(
+                                qr: qr,
+                                bridge: bridgeRef,
+                                store: storeRef,
+                                onSasCode: { code in
+                                    guard self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) else { return }
+                                    onVerificationCode?(code)
+                                },
+                                isCurrent: { self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) },
+                                onHandleOpened: { handleID in
+                                    self.registerOpenedPairingHandle(
+                                        handleID,
+                                        generation: attemptGen,
+                                        externalIsCurrent: externalIsCurrent
+                                    )
+                                },
+                                onHandleClosed: { handleID in
+                                    self.clearOpenedPairingHandle(handleID, generation: attemptGen)
+                                }
+                            )
+                            continuation.resume(returning: paired)
+                        } catch {
+                            if !self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) {
+                                continuation.resume(throwing: CancellationError())
+                            } else {
+                                continuation.resume(throwing: error)
+                            }
+                        }
+                    }
+                }
+            } onCancel: {
+                self.cancelPairingAttemptIfCurrent(attemptGen)
+            }
+            let (evictedEnvIDs, evictedSockets) = try lock.withLock { () -> ([String], [String]) in
+                guard activePairingGeneration == attemptGen,
+                      !Task.isCancelled,
+                      externalIsCurrent?() ?? true else {
+                    throw CancellationError()
+                }
+                var closedSockets: [String] = []
+                let stale = pairedMachines.values
+                    .filter { $0.nodeID == record.nodeID && $0.environmentID != record.environmentID }
+                    .map(\.environmentID)
+                for oldEnv in stale {
+                    pairedMachines.removeValue(forKey: oldEnv)
+                    machineOrder.removeAll { $0 == oldEnv }
+                    connectionStatusByEnv.removeValue(forKey: oldEnv)
+                    subscribedThreadsByEnv.removeValue(forKey: oldEnv)
+                    cachedBotsRawJSONByEnv.removeValue(forKey: oldEnv)
+                    reconnectWorkItemByEnv.removeValue(forKey: oldEnv)?.cancel()
+                    reconnectTokenByEnv.removeValue(forKey: oldEnv)
+                    reconnectAttemptByEnv.removeValue(forKey: oldEnv)
+                    revokedEnvIDs.remove(oldEnv)
+                    if let oldActive = socketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldActive) }
+                    if let oldPending = pendingSocketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldPending) }
+                }
+                if pairedMachines[record.environmentID] != nil {
+                    if let oldActive = socketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldActive) }
+                    if let oldPending = pendingSocketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldPending) }
+                }
+                pairedMachines[record.environmentID] = record
+                if !machineOrder.contains(record.environmentID) {
+                    machineOrder.append(record.environmentID)
+                }
+                activeMachineID = record.environmentID
+                connectionStatusByEnv[record.environmentID] = .connecting
+                reconnectWorkItemByEnv.removeValue(forKey: record.environmentID)?.cancel()
+                reconnectTokenByEnv.removeValue(forKey: record.environmentID)
+                reconnectAttemptByEnv.removeValue(forKey: record.environmentID)
+                revokedEnvIDs.remove(record.environmentID)
+                return (stale, closedSockets)
+            }
+            for oldSock in evictedSockets {
+                bridge.closeManagedSocket(socketID: oldSock, reason: "replaced")
+            }
+            for oldEnv in evictedEnvIDs {
+                frames.clearEnvironment(oldEnv)
+            }
+            persistMachinesSnapshot()
+            machineStore.saveActiveMachineID(record.environmentID)
+            try connectMachineSocket(record)
+            notifyWorkspaceChanged()
+            let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
+            return record.toMachineSummary(status: liveStatus, activeThreadCount: 0)
+
+        case .pairingURI(_, _), .manualCode(_):
+            throw GoatCoreError.invalidPairingInput(
+                reason: "Scan or paste a GOAT Pen QR pairing link (`goat2://pair?pen=...`) to pair with a real host."
+            )
+        }
+    }
+}

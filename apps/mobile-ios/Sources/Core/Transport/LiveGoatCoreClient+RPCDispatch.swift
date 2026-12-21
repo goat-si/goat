@@ -1,0 +1,459 @@
+import Foundation
+
+extension LiveGoatCoreClient {
+    private static func unwrapStructuredRPCError(_ error: any Error, preserveStructuredReason: Bool) -> any Error {
+        if let structured = error as? LiveStructuredRPCError, !preserveStructuredReason {
+            return GoatCoreError.rpcFailure(message: structured.message)
+        }
+        return error
+    }
+
+    func pairedWireHostsSnapshot() -> [MobileWirePairedHost] {
+        lock.withLock {
+            machineOrder.compactMap { envID -> MobileWirePairedHost? in
+                guard let rec = pairedMachines[envID] else { return nil }
+                return MobileWirePairedHost(
+                    environmentID: rec.environmentID,
+                    penNodeID: rec.nodeID.isEmpty ? nil : rec.nodeID,
+                    displayName: frames.hostLabel(for: envID) ?? rec.displayName
+                )
+            }
+        }
+    }
+
+    func resolveWireMachineRef(targetEnvID: String) throws -> RemoteMachineWireTarget {
+        try MobileWireRoutingBridge.resolveWireMachineRef(
+            targetEnvID: targetEnvID,
+            pairedHosts: pairedWireHostsSnapshot()
+        )
+    }
+
+    func resolvePenHttpTarget(targetEnvID: String, routePath: String, fleetHub: String? = nil) throws -> MobileWirePenHttpTarget {
+        try MobileWireRoutingBridge.resolvePenHttpTarget(
+            targetEnvID: targetEnvID,
+            routePath: routePath,
+            pairedHosts: pairedWireHostsSnapshot(),
+            fleetHub: fleetHub
+        )
+    }
+    func performCanonicalRPCWithStructuredError(
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String? = nil,
+        timeoutMs: UInt64 = LiveGoatCoreClient.defaultRpcTimeoutMs,
+        expectedSocketID: String? = nil
+    ) async throws -> String? {
+        try await performCanonicalRPCInternal(
+            environmentID: environmentID,
+            method: method,
+            paramsJSON: paramsJSON,
+            clientRequestID: clientRequestID,
+            timeoutMs: timeoutMs,
+            expectedSocketID: expectedSocketID,
+            preserveStructuredReason: true
+        )
+    }
+
+    func performCanonicalRPC(
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String? = nil,
+        timeoutMs: UInt64 = LiveGoatCoreClient.defaultRpcTimeoutMs,
+        expectedSocketID: String? = nil
+    ) async throws -> String? {
+        try await performCanonicalRPCInternal(
+            environmentID: environmentID,
+            method: method,
+            paramsJSON: paramsJSON,
+            clientRequestID: clientRequestID,
+            timeoutMs: timeoutMs,
+            expectedSocketID: expectedSocketID,
+            preserveStructuredReason: false
+        )
+    }
+
+    /// Strict allowlist of pure read-only RPCs eligible for global single-flight deduplication
+    /// (writes, mutations, token creators, and `refresh: true` requests are NEVER deduplicated).
+    private static let singleFlightReadOnlyMethods: Set<String> = [
+        "query_usage",
+        "read_page",
+        "get_turn_item",
+        "search_threads",
+        "workspace_list_entries",
+        "workspace_read_file",
+        "workspace_search_entries",
+        "browse_directory",
+        "list_refs",
+        "git_status",
+        "vcs_diff",
+        "vcs_diff_file_contents",
+        "vcs_patch",
+        "terminal_list",
+        "list_scheduled_tasks",
+        "read_appearance",
+        "computer_use_permissions",
+        "pull_request_list",
+        "pull_request_get",
+        "pull_request_capabilities",
+        "pull_request_timeline",
+        "pull_request_diff",
+        "pull_request_viewed_files",
+        "pull_request_linked_threads",
+        "pull_request_search",
+        "pull_request_label_candidates",
+        "pull_request_reviewer_candidates",
+        "pull_request_check_log",
+        "thread_pull_request",
+        "forge_providers",
+        "artifact_list",
+        "artifact_get",
+        "artifact_read_text",
+        "memory_list_files",
+        "memory_read_file",
+        "memory_list_history_runs",
+        "memory_effective_prompt",
+        "memory_external_sources",
+        "memory_search",
+        "get_machine_new_thread_options",
+    ]
+
+    private static func normalizedSingleFlightKey(
+        environmentID: String,
+        socketID: String,
+        method: String,
+        paramsJSON: String
+    ) -> ReadRPCFlightKey? {
+        guard singleFlightReadOnlyMethods.contains(method) else { return nil }
+        let trimmed = paramsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("\"refresh\":true") || trimmed.contains("\"refresh\": true") {
+            return nil
+        }
+        let normalizedParams: String
+        if trimmed.isEmpty || trimmed == "{}" {
+            normalizedParams = "{}"
+        } else if let obj = LiveGoatCoreClientProjections.parseJSONObject(trimmed) {
+            if (obj["refresh"] as? Bool) == true { return nil }
+            normalizedParams = LiveGoatCoreClientProjections.encodeJSON(obj)
+        } else {
+            normalizedParams = trimmed
+        }
+        return ReadRPCFlightKey(
+            environmentID: environmentID,
+            socketID: socketID,
+            method: method,
+            paramsJSON: normalizedParams
+        )
+    }
+
+    private func performCanonicalRPCInternal(
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String?,
+        timeoutMs: UInt64,
+        expectedSocketID: String?,
+        preserveStructuredReason: Bool
+    ) async throws -> String? {
+        let socketID = try requireAttachedSocket(for: environmentID)
+        if let expectedSocketID, socketID != expectedSocketID {
+            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+        }
+        if let flightKey = Self.normalizedSingleFlightKey(
+            environmentID: environmentID,
+            socketID: socketID,
+            method: method,
+            paramsJSON: paramsJSON
+        ) {
+            return try await performSingleFlightReadRPC(
+                key: flightKey,
+                paramsJSON: paramsJSON,
+                clientRequestID: clientRequestID,
+                timeoutMs: timeoutMs,
+                preserveStructuredReason: preserveStructuredReason
+            )
+        }
+
+        let quotaToken = try frames.rpcSession.beginPendingRequest(
+            environmentID: environmentID,
+            socketID: socketID,
+            method: method,
+            paramsJSON: paramsJSON,
+            clientRequestID: clientRequestID,
+            timeoutMs: timeoutMs
+        )
+        defer { frames.rpcSession.completePendingRequest(environmentID: environmentID, requestID: quotaToken) }
+
+        let requestID = try bridge.sendRpcRequest(
+            socketID: socketID,
+            environmentID: environmentID,
+            method: method,
+            paramsJSON: paramsJSON,
+            clientRequestID: clientRequestID,
+            timeoutMs: timeoutMs
+        )
+
+        let timeoutTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: timeoutMs * 1_000_000)
+            } catch {
+                return
+            }
+            self?.bridge.cancelRpcRequest(requestID: requestID)
+            self?.resolvePendingRPCOnly(
+                requestID: requestID,
+                result: .failure(GoatCoreError.rpcFailure(message: "RPC '\(method)' timed out after \(timeoutMs)ms."))
+            )
+        }
+        defer { timeoutTask.cancel() }
+
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    enum RegistrationAction {
+                        case immediate(Result<String?, any Error>)
+                        case registered
+                    }
+                    let action: RegistrationAction = lock.withLock {
+                        if let early = earlyRPCResponses.removeValue(forKey: requestID) {
+                            earlyRPCOrder.removeAll { $0 == requestID }
+                            return .immediate(early)
+                        }
+                        if Task.isCancelled {
+                            return .immediate(.failure(CancellationError()))
+                        }
+                        // Guard against disconnect racing between `sendRpcRequest` and registration.
+                        guard socketIDByEnv[environmentID] == socketID else {
+                            return .immediate(.failure(GoatCoreError.environmentOffline(environmentID: environmentID)))
+                        }
+                        pendingRPCs[requestID] = (environmentID: environmentID, continuation: continuation)
+                        return .registered
+                    }
+                    if case .immediate(let result) = action {
+                        continuation.resume(with: result)
+                    }
+                }
+            } onCancel: { [weak self] in
+                self?.bridge.cancelRpcRequest(requestID: requestID)
+                self?.resolvePendingRPCOnly(requestID: requestID, result: .failure(CancellationError()))
+            }
+        } catch {
+            throw Self.unwrapStructuredRPCError(error, preserveStructuredReason: preserveStructuredReason)
+        }
+    }
+
+    /// Idempotently completes a `SharedReadRPCFlight` under `self.lock`, storing `completedResult`
+    /// so any waiter still in `pendingRegistrations` observes the terminal outcome without losing it.
+    func finishSharedFlightLocked(
+        _ flight: SharedReadRPCFlight,
+        result: Result<String?, any Error>
+    ) -> [CheckedContinuation<String?, any Error>] {
+        guard flight.completedResult == nil else { return [] }
+        flight.completedResult = result
+        flight.isSending = false
+        if inFlightReadRPCs[flight.key] === flight {
+            inFlightReadRPCs.removeValue(forKey: flight.key)
+        }
+        if let reqID = flight.requestID, sharedFlightByRequestID[reqID] === flight {
+            sharedFlightByRequestID.removeValue(forKey: reqID)
+        }
+        let waiters = Array(flight.waiters.values)
+        flight.waiters.removeAll()
+        return waiters
+    }
+
+    private func performSingleFlightReadRPC(
+        key: ReadRPCFlightKey,
+        paramsJSON: String,
+        clientRequestID: String?,
+        timeoutMs: UInt64,
+        preserveStructuredReason: Bool
+    ) async throws -> String? {
+        let waiterID = UUID()
+        let (flight, isLeader, sendTimeoutMs): (SharedReadRPCFlight, Bool, UInt64) = lock.withLock {
+            if let existing = inFlightReadRPCs[key], existing.completedResult == nil {
+                existing.maxTimeoutMs = max(existing.maxTimeoutMs, timeoutMs)
+                existing.pendingRegistrations += 1
+                return (existing, false, existing.maxTimeoutMs)
+            }
+            let created = SharedReadRPCFlight(key: key, timeoutMs: timeoutMs)
+            created.pendingRegistrations = 1
+            inFlightReadRPCs[key] = created
+            return (created, true, created.maxTimeoutMs)
+        }
+
+        if isLeader {
+            // Never call `bridge.sendRpcRequest` while holding `self.lock` (avoids lock-order inversion).
+            var quotaToken: String?
+            do {
+                let token = try frames.rpcSession.beginPendingRequest(
+                    environmentID: key.environmentID,
+                    socketID: key.socketID,
+                    method: key.method,
+                    paramsJSON: paramsJSON,
+                    clientRequestID: clientRequestID,
+                    timeoutMs: sendTimeoutMs
+                )
+                quotaToken = token
+                let requestID = try bridge.sendRpcRequest(
+                    socketID: key.socketID,
+                    environmentID: key.environmentID,
+                    method: key.method,
+                    paramsJSON: paramsJSON,
+                    clientRequestID: clientRequestID,
+                    timeoutMs: sendTimeoutMs
+                )
+                frames.rpcSession.bindExternalRequestID(requestID, environmentID: key.environmentID, quotaToken: token)
+                quotaToken = nil
+                enum LeaderOutcome {
+                    case attached
+                    case immediate(Result<String?, any Error>, [CheckedContinuation<String?, any Error>], cancelRequestID: String?)
+                }
+                let outcome: LeaderOutcome = lock.withLock {
+                    flight.isSending = false
+                    flight.requestID = requestID
+                    if let alreadyDone = flight.completedResult {
+                        flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                        return .immediate(alreadyDone, [], cancelRequestID: requestID)
+                    }
+                    if let early = earlyRPCResponses.removeValue(forKey: requestID) {
+                        earlyRPCOrder.removeAll { $0 == requestID }
+                        flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                        let waiters = finishSharedFlightLocked(flight, result: early)
+                        return .immediate(early, waiters, cancelRequestID: nil)
+                    }
+                    guard socketIDByEnv[key.environmentID] == key.socketID else {
+                        flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                        let err: Result<String?, any Error> = .failure(
+                            GoatCoreError.environmentOffline(environmentID: key.environmentID)
+                        )
+                        let waiters = finishSharedFlightLocked(flight, result: err)
+                        return .immediate(err, waiters, cancelRequestID: requestID)
+                    }
+                    sharedFlightByRequestID[requestID] = flight
+                    return .attached
+                }
+                if case .immediate(let result, let joinedWaiters, let cancelReqID) = outcome {
+                    frames.rpcSession.completeExternalRequestID(requestID)
+                    if let cancelReqID {
+                        bridge.cancelRpcRequest(requestID: cancelReqID)
+                    }
+                    for cont in joinedWaiters {
+                        cont.resume(with: result)
+                    }
+                    switch result {
+                    case .success(let value):
+                        return value
+                    case .failure(let err):
+                        throw Self.unwrapStructuredRPCError(err, preserveStructuredReason: preserveStructuredReason)
+                    }
+                }
+            } catch {
+                if let quotaToken {
+                    frames.rpcSession.completePendingRequest(environmentID: key.environmentID, requestID: quotaToken)
+                }
+                let joinedWaiters: [CheckedContinuation<String?, any Error>] = lock.withLock {
+                    flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                    return finishSharedFlightLocked(flight, result: .failure(error))
+                }
+                for cont in joinedWaiters {
+                    cont.resume(throwing: error)
+                }
+                throw Self.unwrapStructuredRPCError(error, preserveStructuredReason: preserveStructuredReason)
+            }
+        }
+
+        let timeoutTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: timeoutMs * 1_000_000)
+            } catch {
+                return
+            }
+            self?.cancelSingleFlightWaiter(
+                flight: flight,
+                waiterID: waiterID,
+                error: GoatCoreError.rpcFailure(message: "RPC '\(key.method)' timed out after \(timeoutMs)ms.")
+            )
+        }
+        defer { timeoutTask.cancel() }
+
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let (immediateResult, cancelRequestID): (Result<String?, any Error>?, String?) = lock.withLock {
+                        flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
+                        if Task.isCancelled {
+                            var reqToCancel: String?
+                            if flight.completedResult == nil,
+                               !flight.isSending,
+                               flight.waiters.isEmpty,
+                               flight.pendingRegistrations == 0 {
+                                reqToCancel = flight.requestID
+                                _ = finishSharedFlightLocked(flight, result: .failure(CancellationError()))
+                            }
+                            return (.failure(CancellationError()), reqToCancel)
+                        }
+                        if let done = flight.completedResult {
+                            return (done, nil)
+                        }
+                        guard socketIDByEnv[key.environmentID] == key.socketID else {
+                            let err = GoatCoreError.environmentOffline(environmentID: key.environmentID)
+                            return (.failure(err), nil)
+                        }
+                        flight.waiters[waiterID] = continuation
+                        return (nil, nil)
+                    }
+                    if let cancelRequestID {
+                        frames.rpcSession.completeExternalRequestID(cancelRequestID)
+                        bridge.cancelRpcRequest(requestID: cancelRequestID)
+                    }
+                    if let immediateResult {
+                        continuation.resume(with: immediateResult)
+                    }
+                }
+            } onCancel: { [weak self] in
+                self?.cancelSingleFlightWaiter(flight: flight, waiterID: waiterID, error: CancellationError())
+            }
+        } catch {
+            throw Self.unwrapStructuredRPCError(error, preserveStructuredReason: preserveStructuredReason)
+        }
+    }
+
+    private func cancelSingleFlightWaiter(
+        flight: SharedReadRPCFlight,
+        waiterID: UUID,
+        error: any Error
+    ) {
+        let (continuation, cancelRequestID): (CheckedContinuation<String?, any Error>?, String?) = lock.withLock {
+            let cont = flight.waiters.removeValue(forKey: waiterID)
+            var reqToCancel: String?
+            if flight.completedResult == nil,
+               !flight.isSending,
+               flight.waiters.isEmpty,
+               flight.pendingRegistrations == 0 {
+                reqToCancel = flight.requestID
+                _ = finishSharedFlightLocked(flight, result: .failure(error))
+            }
+            return (cont, reqToCancel)
+        }
+        if let cancelRequestID {
+            frames.rpcSession.completeExternalRequestID(cancelRequestID)
+            bridge.cancelRpcRequest(requestID: cancelRequestID)
+        }
+        continuation?.resume(throwing: error)
+    }
+
+    func sendFireAndForgetFrame(environmentID: String, frameJSON: String) throws {
+        let socketID = try requireAttachedSocket(for: environmentID)
+        try bridge.sendRawText(socketID: socketID, text: frameJSON)
+    }
+
+    func requireAttachedSocket(for environmentID: String) throws -> String {
+        // Strict host isolation: NEVER fall back to another connected machine.
+        guard let socketID = lock.withLock({ socketIDByEnv[environmentID] }) else {
+            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+        }
+        return socketID
+    }
+}

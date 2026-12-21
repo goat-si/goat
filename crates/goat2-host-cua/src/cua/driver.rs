@@ -23,6 +23,7 @@ use super::cursor_sync::{FrameOutcome, HOST_CURSOR_SESSION, HostCursorFrame};
 use super::{manifest, pin};
 
 mod calls;
+mod capabilities;
 #[cfg(unix)]
 mod child_process;
 mod daemon;

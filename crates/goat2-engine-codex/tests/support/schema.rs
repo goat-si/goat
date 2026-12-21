@@ -1,5 +1,5 @@
 //! Shared by tests and `examples/record_codex.rs`: validate frames against the pinned codex
-//! 0.167.0 schema bundle.
+//! schema bundle (`goat2_engine_codex::CODEX_SCHEMA_VERSION`).
 
 #![allow(dead_code)]
 
@@ -10,8 +10,10 @@ use goat2_engine_codex::transcript::{Entry, Transcript};
 use serde_json::{Value, json};
 
 pub fn bundle_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("schema/codex-0.167.0/codex_app_server_protocol.schemas.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "schema/codex-{}/codex_app_server_protocol.schemas.json",
+        goat2_engine_codex::CODEX_SCHEMA_VERSION
+    ))
 }
 
 /// Compiled validators keyed by definition path (`ClientRequest`, `v2/TurnStartResponse`, ...).
@@ -68,11 +70,17 @@ pub fn response_def_for_client_method(method: &str) -> Option<&'static str> {
         "initialize" => "InitializeResponse",
         "thread/start" => "v2/ThreadStartResponse",
         "thread/resume" => "v2/ThreadResumeResponse",
+        "thread/fork" => "v2/ThreadForkResponse",
         "thread/turns/list" => "v2/ThreadTurnsListResponse",
+        "thread/items/read" => "v2/ThreadItemsReadResponse",
+        "thread/metadata/list" => "v2/ThreadMetadataListResponse",
         "turn/start" => "v2/TurnStartResponse",
         "turn/steer" => "v2/TurnSteerResponse",
         "turn/interrupt" => "v2/TurnInterruptResponse",
         "config/read" => "v2/ConfigReadResponse",
+        "hooks/list" => "v2/HooksListResponse",
+        "thread/realtime/start" => "v2/ThreadRealtimeStartResponse",
+        "thread/realtime/listVoices" => "v2/ThreadRealtimeListVoicesResponse",
         _ => return None,
     })
 }

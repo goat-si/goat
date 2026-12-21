@@ -1195,7 +1195,12 @@ impl Host {
             .lock()
             .expect("reservations");
         let pending = reserved.get(parent).copied().unwrap_or(0);
-        if self.busy_children(parent) + pending >= self.inner.opts.max_children {
+        // The parent may have been deleted after child admission read its card. Deletion holds
+        // this table's sentinel until the card is gone, so this check closes both sides of that race.
+        if self.inner.store.card(parent).is_none()
+            || pending >= self.inner.opts.max_children
+            || self.busy_children(parent) >= self.inner.opts.max_children - pending
+        {
             return None;
         }
         *reserved.entry(parent.clone()).or_default() += 1;

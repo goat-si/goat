@@ -14,23 +14,23 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.features.remotebrowser.RemoteBrowserClient
-import si.goat.mobile.features.remotebrowser.RemoteBrowserControlQueue
-import si.goat.mobile.features.remotebrowser.RemoteBrowserControlState
-import si.goat.mobile.features.remotebrowser.RemoteBrowserController
-import si.goat.mobile.features.remotebrowser.RemoteBrowserInput
-import si.goat.mobile.features.remotebrowser.RemoteBrowserOpenResult
-import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
-import si.goat.mobile.features.remotebrowser.RemoteBrowserUiState
-import si.goat.mobile.features.remotebrowser.RemoteBrowserViewModel
-import si.goat.mobile.features.threadboard.BoardMembership
-import si.goat.mobile.features.threadboard.BoardPlanInput
-import si.goat.mobile.features.threadboard.BoardPlanView
-import si.goat.mobile.features.threadboard.BoardPostInput
-import si.goat.mobile.features.threadboard.BoardReceiptState
-import si.goat.mobile.features.threadboard.BoardWriteResult
-import si.goat.mobile.features.threadboard.ThreadBoardClient
-import si.goat.mobile.features.threadboard.ThreadBoardViewModel
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlQueue
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserOpenResult
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserUiState
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
+import si.goat.mobile.features.threads.board.BoardMembership
+import si.goat.mobile.features.threads.board.BoardPlanInput
+import si.goat.mobile.features.threads.board.BoardPlanView
+import si.goat.mobile.features.threads.board.BoardPostInput
+import si.goat.mobile.features.threads.board.BoardReceiptState
+import si.goat.mobile.features.threads.board.BoardWriteResult
+import si.goat.mobile.features.threads.board.ThreadBoardClient
+import si.goat.mobile.features.threads.board.ThreadBoardViewModel
 
 /**
  * Parity tests for N5-210:

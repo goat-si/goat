@@ -120,23 +120,13 @@
     <string name="a8_notes_toolbar_show_markdown">마크다운 보기</string>
     <string name="a8_notes_toolbar_hide_keyboard">키보드 숨기기</string>
     <string name="a8_notes_open_thread">스레드 열기</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
-    <!-- RN untranslated (NotesRouteScreen.tsx placeholder (not wrapped in gt())) -->
     <string name="a8_notes_path_placeholder">folder/note.md</string>
-    <!-- RN untranslated (note-editor-support.ts:13) -->
-    <string name="a8_notes_editor_source_cr">This note uses carriage-return line breaks, so it opens as markdown source.</string>
-    <!-- RN untranslated (note-editor-support.ts:19) -->
-    <string name="a8_notes_editor_source_mixed">This note mixes Windows and Unix line breaks, so it opens as markdown source.</string>
-    <!-- RN untranslated (rpc/delivery.ts:10) -->
-    <string name="a8_notes_err_could_not_load">Notes could not be loaded. Try again when connected.</string>
-    <!-- RN untranslated (outbox-controller.ts:198) -->
-    <string name="a8_notes_err_could_not_sync">Note could not sync.</string>
-    <!-- RN untranslated (useNoteFiles.ts:132) -->
-    <string name="a8_notes_err_could_not_open_file">Could not open file</string>
-    <!-- RN untranslated (Android multiline editor placeholder (not in RN en.json)) -->
-    <string name="a8_notes_editor_placeholder">Write markdown…</string>
-    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
-    <string name="a8_notes_checkbox_checked">Checked: %1$s</string>
-    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
-    <string name="a8_notes_checkbox_unchecked">Unchecked: %1$s</string>
+    <string name="a8_notes_editor_source_cr">이 노트는 캐리지 리턴 줄바꿈을 사용하므로 마크다운 원본으로 열립니다.</string>
+    <string name="a8_notes_editor_source_mixed">이 노트는 Windows와 Unix 줄바꿈이 섞여 있으므로 마크다운 원본으로 열립니다.</string>
+    <string name="a8_notes_err_could_not_load">노트를 불러올 수 없어요. 연결된 상태에서 다시 시도해 주세요.</string>
+    <string name="a8_notes_err_could_not_sync">노트를 동기화할 수 없어요.</string>
+    <string name="a8_notes_err_could_not_open_file">파일을 열 수 없어요</string>
+    <string name="a8_notes_editor_placeholder">마크다운으로 작성…</string>
+    <string name="a8_notes_checkbox_checked">선택됨: %1$s</string>
+    <string name="a8_notes_checkbox_unchecked">선택 안 됨: %1$s</string>
 </resources>

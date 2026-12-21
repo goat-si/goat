@@ -3,6 +3,10 @@ package si.goat.mobile.ui.features.bots
 import org.junit.Assert.*
 import androidx.compose.ui.graphics.Color
 import org.junit.Test
+import si.goat.mobile.features.bots.tab.RosterPathOp
+import si.goat.mobile.features.bots.tab.RosterSvgPath
+import si.goat.mobile.features.bots.tab.botAvatarArt
+import si.goat.mobile.features.bots.tab.botFaceShapes
 
 class BotFacePathsTest {
     @Test fun workingAndNeedsYouUseTheirOwnEyeShapes() {

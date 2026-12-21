@@ -202,17 +202,23 @@ struct UsageTokensPane: View {
 
 struct UsageCostSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     var viewModel: UsageViewModel
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let totals = viewModel.merged.totals
         if viewModel.showsCostBreakdown {
             Section {
                 let category = totals.categoryCost ?? UsageCategoryCost(unsplit: totals.costUsd)
                 if category.input > 0 || category.cacheRead > 0 || category.cacheWrite > 0 || category.output > 0 || category.unsplit >= 0.005 {
-                    costRows("By type", [("Input", category.input), ("Cache read", category.cacheRead),
-                                         ("Cache write", category.cacheWrite), ("Output", category.output),
-                                         ("Other", category.unsplit >= 0.005 ? category.unsplit : 0)])
+                    costRows("By type", [
+                        ("Input", category.input),
+                        (GoatL10n.string(.usageCacheRead, locale: effectiveLocale), category.cacheRead),
+                        (GoatL10n.string(.usageCacheWrite, locale: effectiveLocale), category.cacheWrite),
+                        ("Output", category.output),
+                        ("Other", category.unsplit >= 0.005 ? category.unsplit : 0),
+                    ])
                         .listRowBackground(palette.card.color)
                 }
                 if let speed = totals.speedCost, speed.fast + speed.ultrafast > 0 {
@@ -221,7 +227,7 @@ struct UsageCostSection: View {
                         .listRowBackground(palette.card.color)
                 }
             } header: {
-                Text("Cost")
+                Text(GoatL10n.string(.usageCost, locale: effectiveLocale))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textCase(nil)
@@ -333,9 +339,11 @@ struct UsageProvidersSection: View {
 
 struct UsageTotalsSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     var viewModel: UsageViewModel
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let totals = viewModel.merged.totals
         let active = viewModel.range == .oneDay ? viewModel.merged.activeHourCount : viewModel.merged.activeDayCount
         let observed = totals.uncachedInputTokens + totals.cachedInputTokens
@@ -349,8 +357,8 @@ struct UsageTotalsSection: View {
         Section {
             totalsGrid([
                 ("Processed tokens", UsageFormatting.formatTokens(totals.totalTokens), perPeriod),
-                ("Cache savings", UsageFormatting.formatUsd(totals.cacheSavingsUsd), savingsDetail),
-                ("Cached input", UsageFormatting.formatTokens(totals.cachedInputTokens), "\(UsageFormatting.formatPercent(cachedShare)) of observed input"),
+                (GoatL10n.string(.usageCacheSavings, locale: effectiveLocale), UsageFormatting.formatUsd(totals.cacheSavingsUsd), savingsDetail),
+                (GoatL10n.string(.usageCachedInput, locale: effectiveLocale), UsageFormatting.formatTokens(totals.cachedInputTokens), "\(UsageFormatting.formatPercent(cachedShare)) of observed input"),
                 ("Uncached input", UsageFormatting.formatTokens(totals.uncachedInputTokens), "\(UsageFormatting.formatTokens(totals.cacheCreationTokens)) cache writes"),
                 ("Output", UsageFormatting.formatTokens(totals.outputTokens), "incl. \(UsageFormatting.formatTokens(totals.reasoningTokens)) reasoning"),
                 ("Unpriced", UsageFormatting.formatPercent(totals.unpricedShare), "of records, excluded from cost"),

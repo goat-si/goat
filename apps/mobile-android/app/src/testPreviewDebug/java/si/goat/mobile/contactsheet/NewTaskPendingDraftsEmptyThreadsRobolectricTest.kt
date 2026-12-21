@@ -15,20 +15,20 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.features.newtask.NewTaskFlowHolder
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.threads.newtask.NewTaskFlowHolder
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.features.threads.ThreadsScreen
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.list.ThreadsScreen
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /**
  * Review P1-6: saved pending drafts are visible in ThreadsScreen even when allThreads is empty,

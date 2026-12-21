@@ -7,6 +7,9 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.media.studio.MEDIA_MAX_IMAGE_BYTES
+import si.goat.mobile.features.media.studio.PickedImageReadResult
+import si.goat.mobile.features.media.studio.readBoundedImageStream
 
 class MediaImagePickBoundTest {
 

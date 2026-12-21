@@ -42,17 +42,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.DirectDiskRichMediaHost
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.HostMediaPayload
-import si.goat.mobile.features.media.CachedDecodedMedia
-import si.goat.mobile.features.media.UnifiedMediaCache
-import si.goat.mobile.features.media.decodeBoundedAndroidBitmapFromFile
-import si.goat.mobile.features.mediaviewer.ImageLightboxView
-import si.goat.mobile.features.mediaviewer.LightboxImageItem
-import si.goat.mobile.features.mediaviewer.LightboxImageSource
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.core.media.DirectDiskRichMediaHost
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
+import si.goat.mobile.features.media.studio.CachedDecodedMedia
+import si.goat.mobile.features.media.studio.UnifiedMediaCache
+import si.goat.mobile.features.media.studio.decodeBoundedAndroidBitmapFromFile
+import si.goat.mobile.features.media.viewer.ImageLightboxView
+import si.goat.mobile.features.media.viewer.LightboxImageItem
+import si.goat.mobile.features.media.viewer.LightboxImageSource
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 internal data class GalleryEntry(
     val id: String,
@@ -159,7 +159,7 @@ private fun storeUnifiedDecodedMedia(cacheKey: String, media: DecodedMedia, disk
                 CachedDecodedMedia.Raster(
                     bitmap = media.bitmap,
                     imageBitmap = media.imageBitmap,
-                    byteCount = si.goat.mobile.features.media.safeBitmapByteCount(media.bitmap),
+                    byteCount = si.goat.mobile.features.media.studio.safeBitmapByteCount(media.bitmap),
                     name = media.name,
                     mimeType = media.mimeType,
                     diskFile = diskFile ?: media.diskFile,

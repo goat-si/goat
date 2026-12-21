@@ -29,11 +29,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
-import si.goat.mobile.ui.components.GoatHairline
-import si.goat.mobile.ui.components.GoatModalSheet
-import si.goat.mobile.ui.components.GoatTextField
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.components.GoatHairline
+import si.goat.mobile.designsystem.components.GoatModalSheet
+import si.goat.mobile.designsystem.components.GoatTextField
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,11 +100,10 @@ internal fun ArtifactShareSheet(
             label = stringResource(R.string.files_save_file),
             enabled = true,
             onClick = {
-                val fileName = artifactExportFileName(viewer.artifact)
-                val mimeType = artifactMimeType(viewer.artifact.kind)
+                val exported = ArtifactExporter.export(viewer.artifact, readyText)
                 // RN shareAsync writes the file off the UI thread (ArtifactsBrowser.tsx:110-120).
                 scope.launch {
-                    if (!RichContentSharing.shareBytesInBackground(context, fileName, mimeType, readyText.toByteArray(Charsets.UTF_8))) {
+                    if (!RichContentSharing.shareBytesInBackground(context, exported.fileName, exported.mimeType, exported.bytes)) {
                         onActionError(context.getString(R.string.artifacts_save_failed))
                     }
                 }

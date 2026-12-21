@@ -62,6 +62,7 @@ public struct GitBranchesSheetView: View {
         .task {
             if loadOnAppear {
                 await viewModel.load()
+                await viewModel.observeLiveBranchChanges()
             }
         }
     }

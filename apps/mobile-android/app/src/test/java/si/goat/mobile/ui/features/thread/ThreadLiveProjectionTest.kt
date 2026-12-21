@@ -5,7 +5,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.*
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.core.media.TurnArtifactTarget
+import si.goat.mobile.features.threads.matchesInlineApp
+import si.goat.mobile.features.threads.openApprovals
+import si.goat.mobile.features.threads.openQuestions
+import si.goat.mobile.features.threads.resolveApprovalPresentation
+import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
+import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
+import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

@@ -582,11 +582,14 @@ async fn run(bound: Bound, flow: Arc<Flow>, ttl: Duration, slot: SlotGuard, live
             },
         }
     };
-    // Connections first (aborted), then the socket, then the slot.
+    // Connections first (aborted), then the socket, then the slot, then the live count so
+    // `live == 0` implies both the socket and its registry slot are already gone.
     drop(open);
     drop(connections);
-    drop(bound);
+    let Bound { listener, _live } = bound;
+    drop(listener);
     drop(slot);
+    drop(_live);
     tracing::info!(machine = %flow.machine, server = %flow.server, reason, "MCP sign-in callback listener closed");
 }
 

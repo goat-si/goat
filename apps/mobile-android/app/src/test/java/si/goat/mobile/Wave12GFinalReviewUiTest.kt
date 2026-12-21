@@ -21,10 +21,14 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.agentawareness.*
-import si.goat.mobile.features.cloudprojects.*
-import si.goat.mobile.features.reviewdecisions.*
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.threads.agents.*
+import si.goat.mobile.features.library.projects.*
+import si.goat.mobile.features.prs.review.PRInlineReviewScreen
+import si.goat.mobile.features.inbox.PreviewReviewDecisionsRepository
+import si.goat.mobile.features.prs.review.ReviewAndDecisionsViewModel
+import si.goat.mobile.features.prs.review.ReviewDiffParser
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.app.MainActivity
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")

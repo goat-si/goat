@@ -15,20 +15,20 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.features.goatbotfull.GoatBotViewModelHolder
-import si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService
-import si.goat.mobile.features.goatbotfull.registerGoatBot
-import si.goat.mobile.features.settingssuite.SettingsHubRow
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsSuiteRoutes
-import si.goat.mobile.features.settingssuite.SettingsSuiteViewModelHolder
-import si.goat.mobile.features.settingssuite.SettingsTarget
-import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
-import si.goat.mobile.features.settingssuite.hubTarget
-import si.goat.mobile.features.settingssuite.registerSettingsSuite
-import si.goat.mobile.features.settingssuite.settingsActions
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
+import si.goat.mobile.features.bots.chat.UnconfiguredGoatBotFullService
+import si.goat.mobile.features.bots.chat.registerGoatBot
+import si.goat.mobile.features.settings.SettingsHubRow
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.SettingsSuiteRoutes
+import si.goat.mobile.features.settings.SettingsSuiteViewModelHolder
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.settings.machines.hubTarget
+import si.goat.mobile.features.settings.registerSettingsSuite
+import si.goat.mobile.features.settings.settingsActions
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -77,7 +77,7 @@ class Wave12F2SettingsNavigationTest {
         assertFalse(registry.isRegistered(GoatRouteName.SettingsDecisionInbox))
         assertFalse(registry.isRegistered(GoatRouteName.SettingsProjectOverview))
         // Each name is registered once: the generic page loop skips the pages with their own screen.
-        assertFalse(si.goat.mobile.features.settingssuite.REGISTERED_PAGES.contains(SettingsRoute.OPEN_SOURCE_LICENSES))
+        assertFalse(si.goat.mobile.features.settings.REGISTERED_PAGES.contains(SettingsRoute.OPEN_SOURCE_LICENSES))
         assertFalse(registry.isRegistered(GoatRouteName.SettingsUsage))
     }
 
@@ -151,10 +151,10 @@ class Wave12F2SettingsNavigationTest {
     @Test
     fun aboutPageHasNoAppUpdateRows() {
         // Owner ruling: RN's "Check for app updates" / "Install app update" rows are not ported (U4-24 exception).
-        val page = si.goat.mobile.features.settingssuite.SettingsPages.build(
+        val page = si.goat.mobile.features.settings.pages.SettingsPages.build(
             SettingsRoute.ABOUT,
-            si.goat.mobile.features.settingssuite.SettingsSuiteFixtures.snapshot(),
-            si.goat.mobile.features.settingssuite.SettingsSuiteUiState().pageUi(),
+            si.goat.mobile.preview.SettingsSuiteFixtures.snapshot(),
+            si.goat.mobile.features.settings.SettingsSuiteUiState().pageUi(),
         )
         val rendered = page.sections.flatMap { it.controls }.joinToString(separator = " | ")
         assertFalse(rendered.contains("Check for app updates"))

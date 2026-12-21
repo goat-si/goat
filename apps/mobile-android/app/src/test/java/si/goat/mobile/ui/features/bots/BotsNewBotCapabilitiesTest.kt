@@ -8,14 +8,14 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertArrayEquals
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.flow.MutableStateFlow
-import si.goat.mobile.core.GoatBotRosterClient
-import si.goat.mobile.core.BotRosterSnapshot
-import si.goat.mobile.core.BotCreationAvailability
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.BotCreationProfile
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.BotCreationCapabilities
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.bots.GoatBotRosterClient
+import si.goat.mobile.features.bots.BotRosterSnapshot
+import si.goat.mobile.features.bots.BotCreationAvailability
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.bots.BotCreationProfile
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.bots.BotCreationCapabilities
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 class BotsNewBotCapabilitiesTest {
     @Test fun unsupportedCapabilitiesHideAdditionalControls() {

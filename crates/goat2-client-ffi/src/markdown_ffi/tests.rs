@@ -592,3 +592,206 @@ fn session_enforces_input_size_cap_without_mutating_state() {
     ));
     assert_eq!(session.revision().unwrap(), 1);
 }
+
+#[test]
+fn currency_ranges_never_hijack_inline_math_in_parse_markdown_or_rich_ast() {
+    let md = concat!(
+        "Prices $100-$200, ratio $10/$20, range $100–$200, tags $100-$USD $10/$mo, ",
+        "mixed $100-$200($x^2$) and $100은($y+1$) and $100-$ and $10/$.\n",
+    );
+    let doc = parse_markdown(md.to_owned()).expect("parse currency doc");
+    let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    let texes: Vec<&str> = text.math_ranges.iter().map(|m| m.tex.as_str()).collect();
+    assert_eq!(texes, vec!["x^2", "y+1"]);
+
+    let rich = super::session::parse_rich_markdown(md.to_owned()).expect("parse rich currency doc");
+    let super::types::FfiRichMarkdownNodeKind::Paragraph { text: rtext } =
+        &rich.blocks[0].nodes[0].kind
+    else {
+        panic!("expected rich paragraph");
+    };
+    let rtexes: Vec<&str> = rtext.math_ranges.iter().map(|m| m.tex.as_str()).collect();
+    assert_eq!(rtexes, vec!["x^2", "y+1"]);
+
+    // P1-2 & P2-2 regressions: `\\` inside `$...$` keeps `\(...\)` / `\$` aligned, and
+    // non-ASCII math symbols (`$2π$`, `$2×3$`, `$10°$`) work in both `parse_markdown` and `parse_rich_markdown`.
+    let matrix_and_symbols =
+        r"$\begin{pmatrix} 1 \\ 2 \end{pmatrix}$ and \(x + 1\) plus \$not\$ and $2π$ $2×3$ $10°$";
+    let doc2 = parse_markdown(matrix_and_symbols.to_owned()).expect("parse matrix+symbols");
+    let FfiMarkdownNodeKind::Paragraph { text: t2 } = &doc2.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    let texes2: Vec<&str> = t2.math_ranges.iter().map(|m| m.tex.as_str()).collect();
+    assert_eq!(
+        texes2,
+        vec![
+            r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}",
+            "x + 1",
+            "2π",
+            "2×3",
+            "10°"
+        ]
+    );
+}
+
+#[test]
+fn rich_markdown_ffi_end_to_end_cjk_urls_tables_blocks_and_security_gate() {
+    use super::session::{
+        default_rich_markdown_options, mask_markdown_frontmatter, parse_rich_markdown,
+        toggle_markdown_task_checkbox,
+    };
+    use super::types::{
+        FfiMarkdownGithubAlertKind, FfiRichMarkdownNodeKind, FfiRichMarkdownRunKind,
+    };
+
+    let md = concat!(
+        "---\n",
+        "title: 통합 테스트\n",
+        "---\n",
+        "**하느냐?**가 **장점)**은 **12시...:**가 __결론__은 **A****B** 2 * 3 + 4 * 5 https://goat.si/docs에서\n\n",
+        "> [!WARNING]\n",
+        "> 경고 [xss](javascript:alert(1)) 및 ![img](file:///etc/passwd)\n\n",
+        "<details open>\n",
+        "<summary>세부 항목</summary>\n\n",
+        "- [ ] 할 일 1\n",
+        "- [x] 할 일 2\n\n",
+        "| Type | Path |\n",
+        "|:---|---:|\n",
+        "| `string | number` | C:\\Users\\goat |\n\n",
+        "\\[\n\\int_0^1 x\\,dx\n\\]\n\n",
+        "</details>\n",
+    );
+
+    let doc = parse_rich_markdown(md.to_owned()).expect("parse rich markdown");
+    assert_eq!(
+        doc.frontmatter.as_ref().map(|f| f.yaml.as_str()),
+        Some("title: 통합 테스트")
+    );
+    assert_eq!(doc.blocks.len(), 3);
+
+    // Block 0: CJK emphasis + arithmetic + Hangul-stopping bare URL.
+    let FfiRichMarkdownNodeKind::Paragraph { text: p0 } = &doc.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph 0");
+    };
+    assert_eq!(
+        p0.text,
+        "하느냐?가 장점)은 12시...:가 결론은 AB 2 * 3 + 4 * 5 https://goat.si/docs에서"
+    );
+    assert!(!p0.text.contains("**"));
+    assert!(!p0.text.contains("__"));
+    assert_eq!(p0.links.len(), 1);
+    assert_eq!(
+        p0.links[0].target,
+        FfiMarkdownLinkTarget::Web {
+            url: "https://goat.si/docs".to_owned(),
+        }
+    );
+
+    // Block 1: GitHub Warning Alert + strict link/image security gate.
+    assert!(matches!(
+        doc.blocks[1].nodes[0].kind,
+        FfiRichMarkdownNodeKind::BlockQuote {
+            alert: Some(FfiMarkdownGithubAlertKind::Warning)
+        }
+    ));
+    let FfiRichMarkdownNodeKind::Paragraph { text: alert_body } = &doc.blocks[1].nodes[1].kind
+    else {
+        panic!("expected alert body paragraph");
+    };
+    assert_eq!(alert_body.links.len(), 2);
+    for blocked in &alert_body.links {
+        assert_eq!(
+            blocked.target,
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::DangerousScheme,
+            }
+        );
+    }
+
+    // Block 2: <details open> with task checkboxes (exact byte offsets), backtick-safe table, and display math block.
+    assert!(matches!(
+        &doc.blocks[2].nodes[0].kind,
+        FfiRichMarkdownNodeKind::Details {
+            summary: Some(s),
+            open: true,
+            closed: true,
+            ..
+        } if s == "세부 항목"
+    ));
+
+    let tasks: Vec<_> = doc.blocks[2]
+        .nodes
+        .iter()
+        .filter_map(|n| match n.kind {
+            FfiRichMarkdownNodeKind::ListItem { task: Some(t) } => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tasks.len(), 2);
+    assert!(!tasks[0].checked);
+    assert!(tasks[1].checked);
+    let toggled =
+        toggle_markdown_task_checkbox(md.to_owned(), tasks[0].marker_span.byte_start, true);
+    assert!(toggled.contains("- [x] 할 일 1"));
+    assert!(toggled.starts_with("---\ntitle: 통합 테스트\n---"));
+
+    let masked = mask_markdown_frontmatter(md.to_owned());
+    assert_eq!(masked.len(), md.len());
+    assert_eq!(
+        &masked[tasks[0].marker_span.byte_start as usize..tasks[0].marker_span.byte_end as usize],
+        "[ ]"
+    );
+
+    let table = doc.blocks[2]
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, FfiRichMarkdownNodeKind::Table { .. }))
+        .expect("table inside details");
+    let FfiRichMarkdownNodeKind::Table {
+        alignments, rows, ..
+    } = &table.kind
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        alignments,
+        &vec![FfiMarkdownAlignment::Left, FfiMarkdownAlignment::Right]
+    );
+    assert_eq!(rows[0].cells[0].text.text, "string | number");
+    assert!(
+        rows[0].cells[0]
+            .text
+            .runs
+            .iter()
+            .any(|r| r.kind == FfiRichMarkdownRunKind::Code)
+    );
+    assert_eq!(rows[0].cells[1].text.text, "C:\\Users\\goat");
+
+    let math_block = doc.blocks[2]
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, FfiRichMarkdownNodeKind::MathBlock { .. }))
+        .expect("math block inside details");
+    assert!(matches!(
+        &math_block.kind,
+        FfiRichMarkdownNodeKind::MathBlock { tex, closed: true, .. } if tex == "\\int_0^1 x\\,dx"
+    ));
+
+    // StreamingMarkdownSession::rich_snapshot produces identical rich AST.
+    let session = StreamingMarkdownSession::new();
+    let d1 = session.append_delta(0, md.to_owned()).unwrap();
+    let _ = session.finish(d1.revision).unwrap();
+    let snap = session
+        .rich_snapshot(default_rich_markdown_options())
+        .unwrap();
+    assert_eq!(snap, doc);
+
+    // Oversized input rejected without panicking.
+    let huge = "a".repeat((MAX_MARKDOWN_DOCUMENT_BYTES as usize) + 1);
+    assert!(matches!(
+        parse_rich_markdown(huge),
+        Err(FfiMarkdownError::InputTooLarge { .. })
+    ));
+}

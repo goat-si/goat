@@ -44,6 +44,12 @@ pub enum GatewayStoreError {
     Sqlite,
     #[error("corrupt gateway database row: {0}")]
     CorruptData(&'static str),
+    /// The bounded webhook outbox (count or bytes) is full: a retryable `503`, never a `504`.
+    #[error("gateway webhook outbox is full")]
+    OutboxFull,
+    /// The webhook is fenced by an Auto-Hub transfer: a retryable `503` until the transfer finishes or aborts.
+    #[error("gateway webhook is fenced by a transfer")]
+    TransferFenced,
 }
 
 impl GatewayStoreError {
@@ -54,6 +60,8 @@ impl GatewayStoreError {
             Self::Io => "io_error",
             Self::Sqlite => "sqlite_error",
             Self::CorruptData(_) => "corrupt_data",
+            Self::OutboxFull => "outbox_full",
+            Self::TransferFenced => "webhook_migrating",
         }
     }
 }
@@ -69,7 +77,7 @@ const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
 pub struct GatewayStore {
     pub(super) conn: Mutex<Connection>,
     pub(super) path: PathBuf,
-    secrets: FileSecretStore,
+    pub(super) secrets: FileSecretStore,
     writes_since_maintenance: AtomicU64,
 }
 
@@ -122,6 +130,28 @@ impl GatewayStore {
                 .map_err(|_| GatewayStoreError::Sqlite)?;
             }
         }
+        // Auto-Hub transfer claim (B-02): 1 once the consumer has started a delivery (it then keeps retrying it even
+        // under a transfer fence); 0 for a delivery nobody has started, which a fence holds back for the transfer.
+        // Rows already in the outbox when the column is added came from a consumer without claims and may have
+        // been admitted: the same transaction marks them started, so they drain here and are never exported.
+        {
+            let has_claimed: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_outbox') WHERE name = 'claimed')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| GatewayStoreError::Sqlite)?;
+            if !has_claimed {
+                conn.execute_batch(
+                    "BEGIN IMMEDIATE; \
+                     ALTER TABLE webhook_outbox ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0; \
+                     UPDATE webhook_outbox SET claimed = 1; \
+                     COMMIT;",
+                )
+                .map_err(|_| GatewayStoreError::Sqlite)?;
+            }
+        }
         harden_sqlite_files(&path)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -131,8 +161,10 @@ impl GatewayStore {
         })
     }
 
-    /// Atomically claim replay keys with independent expirations and persist the delivery,
-    /// with the delivery's own proof that a signature scheme (not a URL token alone) verified it.
+    /// Atomically claim replay keys with independent expirations and persist the delivery, with the delivery's own
+    /// proof that a signature scheme (not a URL token alone) verified it. The only path into `webhook_outbox` for
+    /// new deliveries ([`Self::enqueue_webhook`] calls it): a webhook fenced by an Auto-Hub transfer is refused
+    /// (`TransferFenced`, a retryable 503) and a full outbox is `OutboxFull` (also 503).
     pub(super) fn enqueue_webhook_with_replay_expirations(
         &self,
         delivery: &PendingWebhook,
@@ -155,6 +187,9 @@ impl GatewayStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| GatewayStoreError::Sqlite)?;
+        if fenced(&tx, &delivery.webhook_id)? {
+            return Err(GatewayStoreError::TransferFenced);
+        }
         tx.execute(
             "DELETE FROM webhook_replay_nonces WHERE webhook_id = ?1 AND expires_at_ms <= ?2",
             params![delivery.webhook_id, now],
@@ -187,9 +222,7 @@ impl GatewayStore {
         if count >= MAX_PENDING_WEBHOOKS
             || bytes.saturating_add(incoming) > MAX_PENDING_WEBHOOK_BYTES
         {
-            return Err(GatewayStoreError::CorruptData(
-                "webhook outbox capacity reached",
-            ));
+            return Err(GatewayStoreError::OutboxFull);
         }
         let inserted = tx.execute("INSERT OR IGNORE INTO webhook_outbox (delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![delivery.delivery_id, delivery.webhook_id, delivery.body, received, headers_json, delivery.path, delivery.query]).map_err(|_| GatewayStoreError::Sqlite)?;
         if inserted == 0 {
@@ -517,6 +550,12 @@ impl GatewayStore {
             .create(&secret_ref, endpoint.secret.as_bytes())
             .map_err(|_| GatewayStoreError::Io)?;
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        // A webhook fenced by an Auto-Hub transfer keeps its endpoint generation until the transfer ends.
+        if fenced(&conn, &cfg.webhook_id)? {
+            drop(conn);
+            let _ = self.secrets.remove(&secret_ref);
+            return Err(GatewayStoreError::TransferFenced);
+        }
         let old_ref: Option<String> = conn
             .query_row(
                 "SELECT secret_ref FROM webhook_endpoints WHERE webhook_id = ?1",
@@ -581,6 +620,9 @@ impl GatewayStore {
         held: bool,
     ) -> Result<(), GatewayStoreError> {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        if fenced(&conn, webhook_id)? {
+            return Err(GatewayStoreError::TransferFenced);
+        }
         conn.execute(
             "UPDATE webhook_endpoints SET held = ?1 WHERE webhook_id = ?2",
             params![i64::from(held), webhook_id],
@@ -594,6 +636,9 @@ impl GatewayStore {
     /// Delete a webhook endpoint and its cascaded replay nonces.
     pub fn delete_webhook_endpoint(&self, webhook_id: &str) -> Result<(), GatewayStoreError> {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        if fenced(&conn, webhook_id)? {
+            return Err(GatewayStoreError::TransferFenced);
+        }
         let old_ref: Option<String> = conn
             .query_row(
                 "SELECT secret_ref FROM webhook_endpoints WHERE webhook_id = ?1",
@@ -709,6 +754,16 @@ impl GatewayStore {
     }
 }
 
+/// Whether an Auto-Hub transfer fences `webhook_id` (see `transfer.rs`).
+pub(super) fn fenced(conn: &Connection, webhook_id: &str) -> Result<bool, GatewayStoreError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM webhook_transfer_fences WHERE webhook_id = ?1)",
+        params![webhook_id],
+        |r| r.get(0),
+    )
+    .map_err(|_| GatewayStoreError::Sqlite)
+}
+
 fn upsert_guest_share_in_tx(
     tx: &rusqlite::Transaction<'_>,
     record: &GuestShareRecord,
@@ -795,7 +850,7 @@ fn decode_share_status(raw: &str) -> Result<GuestShareStatus, GatewayStoreError>
     }
 }
 
-fn encode_webhook_scheme(scheme: WebhookAuthScheme) -> &'static str {
+pub(super) fn encode_webhook_scheme(scheme: WebhookAuthScheme) -> &'static str {
     match scheme {
         WebhookAuthScheme::Standard => "standard",
         WebhookAuthScheme::GitHub => "github",
@@ -806,7 +861,7 @@ fn encode_webhook_scheme(scheme: WebhookAuthScheme) -> &'static str {
     }
 }
 
-fn encode_webhook_auth_mode(scheme: WebhookAuthScheme) -> Option<&'static str> {
+pub(super) fn encode_webhook_auth_mode(scheme: WebhookAuthScheme) -> Option<&'static str> {
     match scheme {
         WebhookAuthScheme::Standard | WebhookAuthScheme::GitHub | WebhookAuthScheme::Slack => None,
         WebhookAuthScheme::BodyHmac => Some("body_hmac"),
@@ -815,7 +870,7 @@ fn encode_webhook_auth_mode(scheme: WebhookAuthScheme) -> Option<&'static str> {
     }
 }
 
-fn decode_webhook_scheme(raw: &str) -> Result<WebhookAuthScheme, GatewayStoreError> {
+pub(super) fn decode_webhook_scheme(raw: &str) -> Result<WebhookAuthScheme, GatewayStoreError> {
     match raw {
         "standard" => Ok(WebhookAuthScheme::Standard),
         "github" => Ok(WebhookAuthScheme::GitHub),
@@ -824,14 +879,32 @@ fn decode_webhook_scheme(raw: &str) -> Result<WebhookAuthScheme, GatewayStoreErr
     }
 }
 
-fn encode_signature_encoding(encoding: WebhookSignatureEncoding) -> &'static str {
+/// The full scheme from the `scheme` and `auth_mode` columns (the newer schemes are stored as `standard` plus
+/// an auth mode; see [`encode_webhook_auth_mode`]).
+pub(super) fn decode_webhook_scheme_with_auth_mode(
+    scheme_raw: &str,
+    auth_mode: Option<&str>,
+) -> Result<WebhookAuthScheme, GatewayStoreError> {
+    let persisted = decode_webhook_scheme(scheme_raw)?;
+    match auth_mode {
+        None => Ok(persisted),
+        Some("body_hmac") => Ok(WebhookAuthScheme::BodyHmac),
+        Some("standard_webhooks") => Ok(WebhookAuthScheme::StandardWebhooks),
+        Some("bearer_or_path_secret") => Ok(WebhookAuthScheme::BearerOrPathSecret),
+        Some(_) => Err(GatewayStoreError::CorruptData("unknown webhook auth mode")),
+    }
+}
+
+pub(super) fn encode_signature_encoding(encoding: WebhookSignatureEncoding) -> &'static str {
     match encoding {
         WebhookSignatureEncoding::Hex => "hex",
         WebhookSignatureEncoding::Base64 => "base64",
     }
 }
 
-fn decode_signature_encoding(raw: &str) -> Result<WebhookSignatureEncoding, GatewayStoreError> {
+pub(super) fn decode_signature_encoding(
+    raw: &str,
+) -> Result<WebhookSignatureEncoding, GatewayStoreError> {
     match raw {
         "hex" => Ok(WebhookSignatureEncoding::Hex),
         "base64" => Ok(WebhookSignatureEncoding::Base64),

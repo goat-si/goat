@@ -4,30 +4,25 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import java.time.ZoneId
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.ScopedLedgerResultStatus
-import si.goat.mobile.core.ScopedUsageLedgerData
-import si.goat.mobile.core.UsageChartKind
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageLimitGroup
-import si.goat.mobile.core.UsageLongRangeView
-import si.goat.mobile.core.UsageMetric
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.core.UsageRange
-import si.goat.mobile.core.UsageResetCreditStatus
-import si.goat.mobile.core.UsageScopedTarget
-import si.goat.mobile.core.UsageSnapshotData
-import si.goat.mobile.core.UsageTab
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import org.json.JSONObject
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 
 sealed interface UsageScope {
     data object Connected : UsageScope
@@ -292,6 +287,38 @@ class UsageViewModel(
                                 .firstOrNull { it.connected && it.localNodeId == currentScope.nodeId }
                                 ?.let { setOf(it.environmentId) }
                             UsageScope.Connected, UsageScope.Fleet -> snapshotBefore.selectedEnvironmentIds
+                        }
+                        // S10-05: Trigger live `refresh_providers` with bounded concurrency + supervisor isolation
+                        // so one slow/offline host never stalls or cancels the other 19 hosts.
+                        val liveRpc = coreClient as? LiveViewHostRpc
+                        if (liveRpc != null) {
+                            val refreshTargets = (envIds ?: snapshotBefore.environments
+                                .filter { it.connected }
+                                .map { it.environmentId }
+                                .toSet())
+                            if (refreshTargets.isNotEmpty()) {
+                                val semaphore = Semaphore(MAX_CONCURRENT_HOST_RPCS)
+                                supervisorScope {
+                                    refreshTargets.map { envId ->
+                                        async {
+                                            semaphore.withPermit {
+                                                try {
+                                                    liveRpc.performLiveViewRpc(
+                                                        environmentId = envId,
+                                                        method = "refresh_providers",
+                                                        params = JSONObject().put("refreshModels", false),
+                                                        clientRequestId = "crq-${UUID.randomUUID()}",
+                                                    )
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (_: Throwable) {
+                                                    // Isolate per-host failure so sibling hosts still refresh.
+                                                }
+                                            }
+                                        }
+                                    }.awaitAll()
+                                }
+                            }
                         }
                         coreClient.refreshUsageLimits(environmentIds = envIds)
                     } else {
@@ -595,5 +622,9 @@ class UsageViewModel(
             }
             return UsageViewModel(coreClient, initialTabParam, clock, zoneId, autoLoad) as T
         }
+    }
+
+    companion object {
+        private const val MAX_CONCURRENT_HOST_RPCS = 4
     }
 }

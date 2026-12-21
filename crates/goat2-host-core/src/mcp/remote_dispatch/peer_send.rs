@@ -399,6 +399,14 @@ pub(super) async fn handle_remote_send(
     if matches!(mode, Some(InputMode::Unknown(_))) {
         return crate::core::peer_exec::thread_send_refusal(crate::core::actor::unknown_send_mode());
     }
+    if text.trim().is_empty() && files.attachments.is_empty() {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "text must not be empty unless attachments are provided",
+            false,
+        );
+    }
     if text.len() > BLOB_THRESHOLD_BYTES {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,

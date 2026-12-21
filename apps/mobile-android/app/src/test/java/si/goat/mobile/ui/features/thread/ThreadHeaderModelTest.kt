@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -13,6 +13,30 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.features.threads.detail.AndroidHeaderActionBudget
+import si.goat.mobile.features.threads.detail.THREAD_ACTIONS_MENU_TITLE
+import si.goat.mobile.features.threads.detail.ThreadBoardEntrySummary
+import si.goat.mobile.features.threads.detail.ThreadChromeDestinations
+import si.goat.mobile.features.threads.detail.ThreadChromeSnapshot
+import si.goat.mobile.features.threads.detail.ThreadContentKind
+import si.goat.mobile.features.threads.detail.ThreadHeaderIcon
+import si.goat.mobile.features.threads.detail.ThreadProjectScript
+import si.goat.mobile.features.threads.detail.ThreadSideChatRole
+import si.goat.mobile.features.threads.detail.ThreadSyncStatus
+import si.goat.mobile.features.threads.detail.ThreadUiState
+import si.goat.mobile.features.threads.detail.headerProjection
+import si.goat.mobile.features.threads.detail.mergeAndroidHeaderOverflowMenu
+import si.goat.mobile.features.threads.detail.orderThreadHeaderPillActions
+import si.goat.mobile.features.threads.detail.resolveAndroidHeaderDirectActionLimit
+import si.goat.mobile.features.threads.detail.resolveThreadRef
+import si.goat.mobile.features.threads.detail.splitAndroidHeaderActions
+import si.goat.mobile.features.threads.detail.splitThreadHeaderPillActions
+import si.goat.mobile.features.threads.detail.threadActionsMenuItems
+import si.goat.mobile.features.threads.detail.threadChipCopyText
+import si.goat.mobile.features.threads.detail.threadHeaderActions
+import si.goat.mobile.features.threads.detail.threadHeaderSubtitle
+import si.goat.mobile.features.threads.detail.threadHeaderTitle
+import si.goat.mobile.features.threads.detail.threadLinkOpener
 
 class ThreadHeaderModelTest {
 

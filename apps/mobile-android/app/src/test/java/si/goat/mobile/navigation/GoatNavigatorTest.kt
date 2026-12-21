@@ -5,7 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.ui.workspace.WorkspaceTab
 
 /** RN's Android root-stack rules, one behavior per test (citations in GoatNavigator.kt). */
 class GoatNavigatorTest {

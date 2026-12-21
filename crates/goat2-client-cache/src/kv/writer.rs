@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, InterruptHandle, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::error::{CacheError, is_busy};
-use crate::kv::engine::Shared;
+use crate::kv::engine::{Shared, SiblingDbEngine};
+use crate::kv::ops::{self, KvSealFence, SealedKvEntry};
 use crate::sibling_store::{SchemaHook, configure_sibling_wal_connection, ensure_sibling_schema};
-use crate::{CacheConfig, CheckpointResult};
+use crate::{CacheConfig, CheckpointResult, ReadClass, WriteClass};
 
 /// Commits between bounded PASSIVE checkpoints outside transactions and outside the epoch gate.
 const CHECKPOINT_EVERY: u32 = 128;
@@ -425,4 +426,524 @@ fn wal_path(db: &Path) -> PathBuf {
 
 fn wal_bytes(wal: &Path) -> u64 {
     std::fs::metadata(wal).map_or(0, |m| m.len())
+}
+
+impl SiblingDbEngine {
+    /// Writes a sealed, account/pairing-fenced volatile KV entry with TTL (defaults to 7 days)
+    /// inside a single `BEGIN IMMEDIATE` transaction on the `0xdead10cc`-safe writer thread.
+    #[allow(clippy::too_many_arguments)] // -- mirrors explicit generation/class/KV args on SiblingShellStore
+    pub fn kv_set_with_ttl(
+        &self,
+        generation: u64,
+        class: WriteClass,
+        namespace: String,
+        key: String,
+        value: String,
+        fence: KvSealFence,
+        now_ms: i64,
+        ttl_ms: Option<i64>,
+    ) -> Result<i64, CacheError> {
+        self.write(generation, class, move |conn| {
+            ops::kv_set_with_ttl(conn, &namespace, &key, &value, &fence, now_ms, ttl_ms)
+        })
+    }
+
+    /// Reads and verifies a sealed KV entry (TTL + account/pairing/environment fence) on a pooled
+    /// `query_only` reader connection. Fails closed (`Ok(None)`) on expiry or fence mismatch.
+    pub fn kv_get_valid(
+        &self,
+        generation: u64,
+        class: ReadClass,
+        namespace: &str,
+        key: &str,
+        expected_fence: &KvSealFence,
+        now_ms: i64,
+    ) -> Result<Option<SealedKvEntry>, CacheError> {
+        self.read(generation, class, |conn| {
+            ops::kv_get_valid(conn, namespace, key, expected_fence, now_ms)
+        })
+    }
+
+    /// Purges all volatile environment-scoped KV entries for `environment_id` (optionally scoped
+    /// to one non-protected `namespace`) inside one writer transaction.
+    pub fn kv_purge_environment_prefix(
+        &self,
+        generation: u64,
+        class: WriteClass,
+        namespace: Option<String>,
+        environment_id: String,
+    ) -> Result<u64, CacheError> {
+        self.write(generation, class, move |conn| {
+            ops::kv_purge_environment_prefix(conn, namespace.as_deref(), &environment_id)
+        })
+    }
+}
+
+#[cfg(test)]
+mod sealed_writer_tests {
+    use std::sync::Arc;
+
+    use rusqlite::Connection;
+
+    use crate::kv::engine::SiblingDbEngine;
+    use crate::kv::kv_schema_sql;
+    use crate::kv::ops::{DEFAULT_SEALED_KV_TTL_MS, KvSealFence};
+    use crate::sibling_store::{SHELL_STORE_FILENAME, SchemaHook};
+    use crate::{
+        CacheConfig, CacheError, LifecycleOutcome, Phase, QuiesceOutcome, ReadClass, WriteClass,
+    };
+
+    struct TestKvSchema;
+
+    impl SchemaHook for TestKvSchema {
+        fn schema_version(&self) -> i64 {
+            1
+        }
+        fn apply_schema(&self, conn: &Connection) -> Result<(), CacheError> {
+            conn.execute_batch(kv_schema_sql())?;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sibling_engine_sealed_kv_roundtrip_purge_and_suspension_lifecycle() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = SiblingDbEngine::open_lazy(
+            dir.path().join(SHELL_STORE_FILENAME),
+            1,
+            CacheConfig::default(),
+            Arc::new(TestKvSchema),
+        );
+        let f_env1 = KvSealFence {
+            account_id: "acct-live".into(),
+            pairing_id: "pair-v1".into(),
+            environment_id: "env-studio".into(),
+        };
+        let f_env2 = KvSealFence {
+            account_id: "acct-live".into(),
+            pairing_id: "pair-v1".into(),
+            environment_id: "env-laptop".into(),
+        };
+        let t0 = 1_750_000_000_000i64;
+
+        let exp = engine
+            .kv_set_with_ttl(
+                1,
+                WriteClass::Optional,
+                "bot_roster".into(),
+                "summary".into(),
+                r#"[{"id":"bot-1"}]"#.into(),
+                f_env1.clone(),
+                t0,
+                None,
+            )
+            .expect("write bot roster");
+        assert_eq!(exp, t0 + DEFAULT_SEALED_KV_TTL_MS);
+
+        engine
+            .kv_set_with_ttl(
+                1,
+                WriteClass::Optional,
+                "artifacts".into(),
+                "doc-1".into(),
+                "artifact-body".into(),
+                f_env2.clone(),
+                t0,
+                Some(120_000),
+            )
+            .expect("write env2 artifact");
+
+        // Pause admits Required reads, refuses Optional writes.
+        assert_eq!(engine.pause_writes(1), LifecycleOutcome::Applied);
+        assert!(matches!(
+            engine.kv_set_with_ttl(
+                1,
+                WriteClass::Optional,
+                "pr_cache".into(),
+                "pr-1".into(),
+                "{}".into(),
+                f_env1.clone(),
+                t0,
+                None,
+            ),
+            Err(CacheError::Paused)
+        ));
+        let hit = engine
+            .kv_get_valid(
+                1,
+                ReadClass::Required,
+                "bot_roster",
+                "summary",
+                &f_env1,
+                t0 + 5,
+            )
+            .expect("required read while paused")
+            .expect("entry present");
+        assert_eq!(hit.value, r#"[{"id":"bot-1"}]"#);
+
+        // Quiesce closes all connections (0xdead10cc invariant).
+        let report = engine.quiesce_and_close(1, 200);
+        assert_eq!(report.outcome, QuiesceOutcome::Closed);
+        assert_eq!(engine.open_connection_count(), 0);
+        assert_eq!(engine.phase(), Phase::Quiescent);
+
+        // Resume advances generation; stale generation fails.
+        assert_eq!(engine.resume_writes(2), LifecycleOutcome::Applied);
+        assert!(matches!(
+            engine.kv_get_valid(
+                1,
+                ReadClass::Required,
+                "bot_roster",
+                "summary",
+                &f_env1,
+                t0 + 10
+            ),
+            Err(CacheError::StaleGeneration { .. })
+        ));
+
+        // Reopen lazily on generation 2, verify fence & purge for env1 only.
+        let wrong_pairing = KvSealFence {
+            account_id: "acct-live".into(),
+            pairing_id: "pair-v2".into(),
+            environment_id: "env-studio".into(),
+        };
+        assert!(
+            engine
+                .kv_get_valid(
+                    2,
+                    ReadClass::Required,
+                    "bot_roster",
+                    "summary",
+                    &wrong_pairing,
+                    t0 + 10
+                )
+                .expect("wrong pairing")
+                .is_none()
+        );
+        assert_eq!(
+            engine
+                .kv_purge_environment_prefix(2, WriteClass::Essential, None, "env-studio".into())
+                .expect("purge env1"),
+            1
+        );
+        assert!(
+            engine
+                .kv_get_valid(
+                    2,
+                    ReadClass::Required,
+                    "bot_roster",
+                    "summary",
+                    &f_env1,
+                    t0 + 10
+                )
+                .expect("env1 purged")
+                .is_none()
+        );
+        assert!(
+            engine
+                .kv_get_valid(
+                    2,
+                    ReadClass::Required,
+                    "artifacts",
+                    "doc-1",
+                    &f_env2,
+                    t0 + 10
+                )
+                .expect("env2 preserved")
+                .is_some()
+        );
+    }
+
+    fn mem_conn() -> Connection {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        conn.execute_batch(kv_schema_sql()).expect("kv schema");
+        conn
+    }
+
+    fn fence(account: &str, pairing: &str, env: &str) -> KvSealFence {
+        KvSealFence {
+            account_id: account.into(),
+            pairing_id: pairing.into(),
+            environment_id: env.into(),
+        }
+    }
+
+    #[test]
+    fn sealed_kv_default_7d_ttl_roundtrip_and_exact_expiry_boundary() {
+        let conn = mem_conn();
+        let f = fence("acct-1", "pair-1", "env-mbp");
+        let t0 = 1_700_000_000_000i64;
+        let exp = crate::kv::ops::kv_set_with_ttl(
+            &conn,
+            "artifacts",
+            "art-42",
+            r#"{"title":"Spec"}"#,
+            &f,
+            t0,
+            None,
+        )
+        .expect("set sealed artifact");
+        assert_eq!(exp, t0 + DEFAULT_SEALED_KV_TTL_MS);
+        assert_eq!(DEFAULT_SEALED_KV_TTL_MS, 7 * 24 * 60 * 60 * 1000);
+
+        let hit = crate::kv::ops::kv_get_valid(&conn, "artifacts", "art-42", &f, exp - 1)
+            .expect("get before expiry")
+            .expect("live entry");
+        assert_eq!(hit.value, r#"{"title":"Spec"}"#);
+        assert_eq!(hit.updated_at_ms, t0);
+        assert_eq!(hit.expires_at_ms, exp);
+        assert_eq!(hit.fence, f);
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "artifacts", "art-42", &f, exp)
+                .expect("get at exact expiry")
+                .is_none()
+        );
+        assert_eq!(
+            crate::kv::ops::purge_expired(&conn, exp).expect("purge expired"),
+            1
+        );
+    }
+
+    #[test]
+    fn sealed_kv_enforces_account_pairing_and_environment_fence_fail_closed() {
+        let conn = mem_conn();
+        let owner = fence("acct-A", "pair-1", "env-mac");
+        let t0 = 5_000i64;
+        crate::kv::ops::kv_set_with_ttl(
+            &conn,
+            "pr_cache",
+            "pr:123",
+            r#"{"number":123}"#,
+            &owner,
+            t0,
+            Some(60_000),
+        )
+        .expect("set pr");
+
+        for bad in [
+            fence("acct-B", "pair-1", "env-mac"),
+            fence("acct-A", "pair-2", "env-mac"),
+            fence("acct-A", "pair-1", "env-linux"),
+        ] {
+            assert!(
+                crate::kv::ops::kv_get_valid(&conn, "pr_cache", "pr:123", &bad, t0 + 1)
+                    .expect("wrong fence")
+                    .is_none()
+            );
+        }
+
+        let scoped =
+            crate::kv::ops::scoped_environment_key("env-mac", "pr:123").expect("scoped key");
+        conn.execute(
+            "UPDATE kv_entries SET value = '{\"raw\":true}' WHERE namespace = 'pr_cache' AND key = ?1",
+            rusqlite::params![scoped],
+        )
+        .expect("tamper unsealed");
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "pr_cache", "pr:123", &owner, t0 + 1)
+                .expect("unsealed fails closed")
+                .is_none()
+        );
+
+        crate::kv::ops::kv_set_with_ttl(
+            &conn,
+            "pr_cache",
+            "pr:123",
+            "ok",
+            &owner,
+            t0,
+            Some(60_000),
+        )
+        .expect("re-set");
+        conn.execute(
+            "UPDATE kv_entries SET expires_at_ms = NULL WHERE namespace = 'pr_cache' AND key = ?1",
+            rusqlite::params![scoped],
+        )
+        .expect("clear expires_at_ms");
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "pr_cache", "pr:123", &owner, t0 + 1)
+                .expect("null ttl fails closed")
+                .is_none()
+        );
+
+        // Tamper: durable = 1 row is rejected by kv_get_valid (strict volatile isolation).
+        crate::kv::ops::kv_set_with_ttl(
+            &conn,
+            "pr_cache",
+            "pr:123",
+            "ok",
+            &owner,
+            t0,
+            Some(60_000),
+        )
+        .expect("re-set");
+        conn.execute(
+            "UPDATE kv_entries SET durable = 1 WHERE namespace = 'pr_cache' AND key = ?1",
+            rusqlite::params![scoped],
+        )
+        .expect("mark durable");
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "pr_cache", "pr:123", &owner, t0 + 1)
+                .expect("durable row rejected")
+                .is_none()
+        );
+
+        // Tamper: TTL exceeding MAX_SEALED_KV_TTL_MS or severe backward clock skew fails closed.
+        crate::kv::ops::kv_set_with_ttl(
+            &conn,
+            "pr_cache",
+            "pr:123",
+            "ok",
+            &owner,
+            t0,
+            Some(60_000),
+        )
+        .expect("re-set");
+        let far_future = t0 + crate::kv::ops::MAX_SEALED_KV_TTL_MS + 10;
+        let forged = serde_json::json!({
+            "v": 1, "namespace": "pr_cache", "key": "pr:123",
+            "accountId": "acct-A", "pairingId": "pair-1", "environmentId": "env-mac",
+            "expiresAtMs": far_future, "payload": "forged"
+        })
+        .to_string();
+        conn.execute(
+            "UPDATE kv_entries SET value = ?1, expires_at_ms = ?2 WHERE namespace = 'pr_cache' AND key = ?3",
+            rusqlite::params![forged, far_future, scoped],
+        )
+        .expect("forge far future");
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "pr_cache", "pr:123", &owner, t0 + 1)
+                .expect("tampered TTL ceiling fails closed")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn sealed_kv_purge_environment_prefix_isolates_similar_env_ids_and_preserves_durable() {
+        let conn = mem_conn();
+        let f_mac = fence("acct-1", "pair-1", "mac");
+        let f_mac2 = fence("acct-1", "pair-1", "mac:2");
+        let f_wild = fence("acct-1", "pair-1", "100%_env");
+        let t0 = 1_000i64;
+
+        for (ns, k, v, f) in [
+            ("pr_cache", "pr:1", "p1", &f_mac),
+            ("artifacts", "a:1", "art1", &f_mac),
+            ("bot_roster", "bots", "[1]", &f_mac),
+            ("pr_cache", "pr:2", "p2", &f_mac2),
+            ("bot_roster", "bots", "[2]", &f_mac2),
+            ("artifacts", "a:wild", "w", &f_wild),
+        ] {
+            crate::kv::ops::kv_set_with_ttl(&conn, ns, k, v, f, t0, None).expect("seed");
+        }
+
+        let durable_key = crate::kv::ops::scoped_environment_key("mac", "pinned").expect("scoped");
+        for (ns, dur) in [
+            ("artifacts", crate::kv::KvDurability::Durable),
+            ("preferences", crate::kv::KvDurability::Volatile),
+        ] {
+            crate::kv::ops::set(
+                &conn,
+                &crate::kv::KvWrite {
+                    namespace: ns.into(),
+                    key: durable_key.clone(),
+                    value: "keep".into(),
+                    durability: dur,
+                    expires_at_ms: None,
+                    updated_at_ms: t0,
+                },
+            )
+            .expect("seed durable");
+        }
+
+        assert_eq!(
+            crate::kv::ops::kv_purge_environment_prefix(&conn, Some("pr_cache"), "mac")
+                .expect("purge pr_cache"),
+            1
+        );
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "pr_cache", "pr:1", &f_mac, t0 + 1)
+                .expect("gone")
+                .is_none()
+        );
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "artifacts", "a:1", &f_mac, t0 + 1)
+                .expect("still there")
+                .is_some()
+        );
+        assert_eq!(
+            crate::kv::ops::kv_purge_environment_prefix(&conn, None, "mac").expect("purge all mac"),
+            2
+        );
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "pr_cache", "pr:2", &f_mac2, t0 + 1)
+                .expect("mac:2 intact")
+                .is_some()
+        );
+        assert!(
+            crate::kv::ops::kv_get_valid(&conn, "artifacts", "a:wild", &f_wild, t0 + 1)
+                .expect("wild intact")
+                .is_some()
+        );
+        assert!(
+            crate::kv::ops::get(&conn, "artifacts", &durable_key, t0 + 1)
+                .expect("durable kept")
+                .is_some()
+        );
+        assert!(
+            crate::kv::ops::get(&conn, "preferences", &durable_key, t0 + 1)
+                .expect("pref kept")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn sealed_kv_rejects_invalid_inputs_protected_namespaces_and_ttl_bounds() {
+        let conn = mem_conn();
+        let valid = fence("acct-1", "pair-1", "env-1");
+        let max_ttl = crate::kv::ops::MAX_SEALED_KV_TTL_MS;
+        for res in [
+            crate::kv::ops::kv_set_with_ttl(&conn, "cutover", "k", "v", &valid, 10, None),
+            crate::kv::ops::kv_set_with_ttl(&conn, "preferences", "k", "v", &valid, 10, None),
+            crate::kv::ops::kv_set_with_ttl(
+                &conn,
+                "artifacts",
+                "k",
+                "v",
+                &fence("", "p", "e"),
+                10,
+                None,
+            ),
+            crate::kv::ops::kv_set_with_ttl(
+                &conn,
+                "artifacts",
+                "k",
+                "v",
+                &fence("a", "p\n1", "e"),
+                10,
+                None,
+            ),
+            crate::kv::ops::kv_set_with_ttl(&conn, "artifacts", "k", "v", &valid, 10, Some(0)),
+            crate::kv::ops::kv_set_with_ttl(
+                &conn,
+                "artifacts",
+                "k",
+                "v",
+                &valid,
+                10,
+                Some(max_ttl + 1),
+            ),
+            crate::kv::ops::kv_set_with_ttl(&conn, "artifacts", "k", "v", &valid, i64::MAX, None),
+        ] {
+            assert!(matches!(res, Err(CacheError::InvalidInput(_))));
+        }
+        assert!(matches!(
+            crate::kv::ops::kv_purge_environment_prefix(&conn, Some("cutover"), "env-1"),
+            Err(CacheError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            crate::kv::ops::kv_purge_environment_prefix(&conn, Some("preferences"), "env-1"),
+            Err(CacheError::InvalidInput(_))
+        ));
+    }
 }

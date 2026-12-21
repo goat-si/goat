@@ -10,6 +10,7 @@ pub mod decommission;
 pub mod desktop_app;
 pub mod identity;
 pub mod label;
+pub mod linux_pressure;
 pub mod memory;
 pub mod naming;
 pub mod placement;

@@ -7,35 +7,42 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.ComposerModelOption
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.core.InlineApprovalPayload
-import si.goat.mobile.core.InlineDecisionState
-import si.goat.mobile.core.PendingApproval
-import si.goat.mobile.core.PendingUserInput
-import si.goat.mobile.core.ProviderApprovalDecision
-import si.goat.mobile.core.ProviderRequestKind
-import si.goat.mobile.core.RequestResponseCapability
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.UserInputOption
-import si.goat.mobile.core.UserInputQuestion
-import si.goat.mobile.core.resolveApprovalPresentation
-import si.goat.mobile.features.agentawareness.SubagentEntry
-import si.goat.mobile.features.agentawareness.SubagentRowTone
-import si.goat.mobile.features.agentawareness.SubagentStatus
-import si.goat.mobile.features.agentawareness.ThreadAgentsPresentation
-import si.goat.mobile.features.agentawareness.registerThreadAgentsDestination
-import si.goat.mobile.features.remotebrowser.remoteBrowserStopFillColor
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.InlineApprovalPayload
+import si.goat.mobile.features.threads.InlineDecisionState
+import si.goat.mobile.features.threads.PendingApproval
+import si.goat.mobile.features.threads.PendingUserInput
+import si.goat.mobile.features.threads.ProviderApprovalDecision
+import si.goat.mobile.features.threads.ProviderRequestKind
+import si.goat.mobile.features.threads.RequestResponseCapability
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.UserInputOption
+import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.features.threads.resolveApprovalPresentation
+import si.goat.mobile.features.threads.agents.SubagentEntry
+import si.goat.mobile.features.threads.agents.SubagentRowTone
+import si.goat.mobile.features.threads.agents.SubagentStatus
+import si.goat.mobile.features.threads.agents.ThreadAgentsPresentation
+import si.goat.mobile.features.threads.agents.registerThreadAgentsDestination
+import si.goat.mobile.features.liveview.remotebrowser.remoteBrowserStopFillColor
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
+import si.goat.mobile.features.threads.detail.ModelPickerState
+import si.goat.mobile.features.threads.detail.ThreadPendingRequestsState
+import si.goat.mobile.features.threads.detail.ThreadUiState
+import si.goat.mobile.features.threads.detail.canRespondToApproval
+import si.goat.mobile.features.threads.detail.composerPlaceholderText
+import si.goat.mobile.features.threads.detail.shortEffortStepLabel
 
 /**
  * Focused W2C RN 1:1 parity tests across all six thread sheet/picker/card surfaces:
@@ -167,7 +174,7 @@ class ThreadSheetsParityTest {
 
     @Test
     fun modelPickerSourceIncludesFilterMenuAndPinnedFooterParity() {
-        val sheets = readMainSource("ui/features/thread/ThreadComposerSheets.kt")
+        val sheets = readMainSource("features/threads/detail/ThreadComposerSheets.kt")
         assertTrue(sheets.contains("\"Model & reasoning\""))
         assertTrue(sheets.contains("\"Model filters\""))
         assertTrue(sheets.contains("\"Manage hidden models\""))
@@ -189,7 +196,7 @@ class ThreadSheetsParityTest {
                 ratio >= 4.5,
             )
         }
-        val source = readMainSource("features/remotebrowser/RemoteBrowserScreen.kt")
+        val source = readMainSource("features/liveview/remotebrowser/RemoteBrowserScreen.kt")
         assertTrue(source.contains("unavailableIconTint("))
         assertTrue(source.contains("remoteBrowserStopFillColor("))
         assertTrue(source.contains("HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)"))
@@ -254,7 +261,7 @@ class ThreadSheetsParityTest {
 
     @Test
     fun historySearchSheetMatchesRnCleanInputAndMaxLengthCap() {
-        val source = readMainSource("features/conversationfind/HistorySearchSheet.kt")
+        val source = readMainSource("features/threads/find/HistorySearchSheet.kt")
         assertTrue(source.contains("dragHandle = null"))
         assertTrue(source.contains("HISTORY_SEARCH_QUERY_MAX_LENGTH"))
         assertFalse("RN HistorySearchSheet input has no leading search icon", source.contains("Icons.Rounded.Search"))
@@ -390,8 +397,8 @@ class ThreadSheetsParityTest {
         multiState.selectUserInputOption("req-2", multiQuestion, "Compact")
         assertEquals(listOf("Comfortable"), multiState.selectedValues("req-2", "q2"))
 
-        val approvalPresentation = readMainSource("core/ThreadApprovalPresentation.kt")
-        val questionCard = readMainSource("ui/features/thread/ThreadPendingQuestionCard.kt")
+        val approvalPresentation = readMainSource("features/threads/ThreadApprovalPresentation.kt")
+        val questionCard = readMainSource("features/threads/detail/ThreadPendingQuestionCard.kt")
         assertTrue(approvalPresentation.contains("\"Allow session\""))
         assertTrue(approvalPresentation.contains("\"Decline\""))
         assertTrue(questionCard.contains("\"User input needed\""))

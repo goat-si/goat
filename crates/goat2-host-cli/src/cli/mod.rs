@@ -207,6 +207,37 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
                 interactive.then_some(&mut stderr as _);
             crate::connect::execute_join_qr(&data_dir, terminal).await
         }
+        args::CliCommand::Connect(crate::connect::ConnectCommand::Invite {
+            ttl_secs,
+            phone: true,
+            wait: true,
+        }) => {
+            use std::io::IsTerminal as _;
+            let interactive = crate::connect::person_at_terminal(
+                parsed.json,
+                std::io::stdin().is_terminal(),
+                std::io::stderr().is_terminal(),
+                |name: &str| std::env::var_os(name),
+            );
+            if !interactive {
+                CliOutcome::error(
+                    "interactive_terminal_required",
+                    "goat2 connect invite --phone --wait requires an interactive terminal (run without --json in your own terminal, never in a pipe or a GOAT agent's shell)",
+                )
+            } else {
+                crate::connect::execute_phone_invite_wait(&data_dir, *ttl_secs).await
+            }
+        }
+        args::CliCommand::Connect(crate::connect::ConnectCommand::Phone(phone_cmd)) => {
+            use std::io::IsTerminal as _;
+            let interactive = crate::connect::person_at_terminal(
+                parsed.json,
+                std::io::stdin().is_terminal(),
+                std::io::stderr().is_terminal(),
+                |name: &str| std::env::var_os(name),
+            );
+            crate::connect::execute_phone_command(&data_dir, phone_cmd, interactive).await
+        }
         _ => client::execute(&data_dir, &parsed.command).await,
     };
     output::format_outcome(&outcome, Some(&parsed.command), parsed.json)

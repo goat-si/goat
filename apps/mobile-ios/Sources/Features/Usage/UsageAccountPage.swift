@@ -160,6 +160,7 @@ final class UsageAccountViewModel {
 
 struct UsageAccountPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @State var model: UsageAccountViewModel
     var body: some View {
         // Freshness and countdowns move with the minute, as RN useNowMinuteMs (UsageLimitsSection.tsx:323).
@@ -203,7 +204,7 @@ struct UsageAccountPage: View {
                 .background(palette.screen.color)
             }
         }
-        .navigationTitle("Account")
+        .navigationTitle(GoatL10n.string(.settingsAccount, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

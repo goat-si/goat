@@ -15,6 +15,8 @@ pub struct CodexEngineFactory {
     routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     /// Per-config-home hook config generations and salted `hookId` derivation (src/hooks.rs).
     hooks_generations: std::sync::Arc<crate::hooks::HooksGenerations>,
+    /// Per-instance failure latch for native background pre-compaction (src/compaction.rs).
+    async_compaction_latch: std::sync::Arc<crate::compaction::AsyncCompactionLatch>,
 }
 
 impl CodexEngineFactory {
@@ -25,6 +27,7 @@ impl CodexEngineFactory {
             auth: Default::default(),
             routes: Default::default(),
             hooks_generations: Default::default(),
+            async_compaction_latch: Default::default(),
         }
     }
 
@@ -70,6 +73,7 @@ impl CodexEngineFactory {
             Arc::clone(&self.auth.rejected),
             super::start::CodexOpenMode::Normal,
             Arc::clone(&self.hooks_generations),
+            Arc::clone(&self.async_compaction_latch),
             self.warm.clone(),
         )
         .await
@@ -97,6 +101,7 @@ impl EngineFactory for CodexEngineFactory {
             Arc::clone(&self.auth.rejected),
             super::start::CodexOpenMode::Normal,
             Arc::clone(&self.hooks_generations),
+            Arc::clone(&self.async_compaction_latch),
             self.warm.clone(),
         )
         .await
@@ -132,6 +137,7 @@ impl EngineFactory for CodexEngineFactory {
             Arc::clone(&self.auth.rejected),
             super::start::CodexOpenMode::StrictMcp(allowed_goat_mcp_tools),
             Arc::clone(&self.hooks_generations),
+            Arc::clone(&self.async_compaction_latch),
             None,
         )
         .await
@@ -161,6 +167,7 @@ impl EngineFactory for CodexEngineFactory {
             Arc::clone(&self.auth.rejected),
             super::start::CodexOpenMode::BotApiConfined,
             Arc::clone(&self.hooks_generations),
+            Arc::clone(&self.async_compaction_latch),
             None,
         )
         .await

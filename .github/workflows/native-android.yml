@@ -17,6 +17,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'apps/mobile-android/**'
+      - 'scripts/check-native-mobile-ratchets.ts'
+      - 'scripts/lib/ratchet-native-mobile.ts'
       - '.github/workflows/native-android.yml'
   push:
     branches: [goat2]
@@ -51,6 +53,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Check native Android ratchets
+        working-directory: .
+        run: node scripts/check-native-mobile-ratchets.ts --android
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -89,6 +99,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Check native Android ratchets
+        working-directory: .
+        run: node scripts/check-native-mobile-ratchets.ts --android
 
       # compileOptions and jvmTarget are 17 (app/build.gradle.kts).
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

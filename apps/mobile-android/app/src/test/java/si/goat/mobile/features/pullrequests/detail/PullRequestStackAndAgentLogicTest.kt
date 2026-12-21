@@ -5,19 +5,24 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.ChangeRequestTerminology
-import si.goat.mobile.features.pullrequests.data.PreviewPullRequestFixtures
-import si.goat.mobile.features.pullrequests.data.PullRequestAction
-import si.goat.mobile.features.pullrequests.data.PullRequestCheck
-import si.goat.mobile.features.pullrequests.data.PullRequestCheckStatus
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestLinkedThread
-import si.goat.mobile.features.pullrequests.data.PullRequestMergeability
-import si.goat.mobile.features.pullrequests.data.PullRequestReaction
-import si.goat.mobile.features.pullrequests.data.PullRequestReactionContent
-import si.goat.mobile.features.pullrequests.data.PullRequestStack
-import si.goat.mobile.features.pullrequests.data.PullRequestState
-import si.goat.mobile.features.pullrequests.data.PullRequestViewerPermissions
+import si.goat.mobile.features.prs.data.ChangeRequestTerminology
+import si.goat.mobile.features.prs.data.PreviewPullRequestFixtures
+import si.goat.mobile.features.prs.data.PullRequestAction
+import si.goat.mobile.features.prs.data.PullRequestCheck
+import si.goat.mobile.features.prs.data.PullRequestCheckStatus
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestLinkedThread
+import si.goat.mobile.features.prs.data.PullRequestMergeability
+import si.goat.mobile.features.prs.data.PullRequestReaction
+import si.goat.mobile.features.prs.data.PullRequestReactionContent
+import si.goat.mobile.features.prs.data.PullRequestStack
+import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.data.PullRequestViewerPermissions
+import si.goat.mobile.features.prs.detail.PullRequestAgentLogic
+import si.goat.mobile.features.prs.detail.PullRequestAgentTask
+import si.goat.mobile.features.prs.detail.PullRequestChecksLogic
+import si.goat.mobile.features.prs.detail.PullRequestReactionsLogic
+import si.goat.mobile.features.prs.detail.PullRequestStackLogic
 
 class PullRequestStackAndAgentLogicTest {
     private val prTerm = ChangeRequestTerminology.forProvider("github")

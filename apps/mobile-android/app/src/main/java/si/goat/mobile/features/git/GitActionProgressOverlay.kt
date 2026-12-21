@@ -39,12 +39,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
-import si.goat.mobile.core.GitSourceControlProviderKind
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /** RN `GitActionProgressPhase` (state/use-vcs-action-state.ts:87). */
 enum class GitActionProgressPhase { IDLE, RUNNING, SUCCESS, ERROR }

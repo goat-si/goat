@@ -286,6 +286,7 @@ pub struct FfiAppGroupEntry {
 pub struct FfiLegacyImportSources {
     pub hot_shell_db_path: Option<String>,
     pub client_db_path: Option<String>,
+    pub conversations_db_path: Option<String>,
     pub thread_outbox_dir: Option<String>,
     pub app_group_entries: Vec<FfiAppGroupEntry>,
 }

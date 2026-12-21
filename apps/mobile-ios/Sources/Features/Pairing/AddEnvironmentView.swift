@@ -15,6 +15,7 @@ public struct AddEnvironmentView: View {
     }
 
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Bindable var viewModel: PairingViewModel
@@ -101,11 +102,14 @@ public struct AddEnvironmentView: View {
         // Mid-attempt the card's Back and the sheet's Close (the sheet cannot be swiped away then) ask
         // "Cancel pairing?", as RN's leave guard does for every pairing route.
         if let control = Self.leaveControl(presentation: presentation, penPairingActive: viewModel.penPairingActive) {
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            let backLabel = GoatL10n.string(.actionBack, locale: effectiveLocale)
+            let closeLabel = GoatL10n.string(.actionClose, locale: effectiveLocale)
             ToolbarItem(placement: .cancellationAction) {
                 Button { showsLeaveConfirm = true } label: {
                     Image(systemName: control == .back ? "chevron.backward" : "xmark")
                 }
-                .accessibilityLabel(control == .back ? "Back" : "Close")
+                .accessibilityLabel(control == .back ? backLabel : closeLabel)
             }
         }
         if viewModel.showsHeaderSubmit {
@@ -196,16 +200,18 @@ struct AddEnvironmentContent: View {
 
 /// Camera access, Change machine removal and leave-while-pairing confirmations.
 struct AddEnvironmentAlerts: ViewModifier {
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
     @Binding var showsLeaveConfirm: Bool
     let onOpenSettings: () -> Void
     let onLeave: () -> Void
 
     func body(content: Content) -> some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         content
             .alert(PairingCopy.cameraAlertTitle, isPresented: $viewModel.showsCameraAccessAlert) {
-                Button("Cancel", role: .cancel) {}
-                Button("Open Settings", action: onOpenSettings)
+                Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
+                Button(GoatL10n.string(.paletteOpenSettings, locale: effectiveLocale), action: onOpenSettings)
             } message: {
                 Text(PairingCopy.cameraAlertMessage)
             }
@@ -225,7 +231,7 @@ struct AddEnvironmentAlerts: ViewModifier {
             }
             .alert(viewModel.leaveConfirmation?.title ?? "Cancel pairing?", isPresented: $showsLeaveConfirm) {
                 Button("Keep waiting", role: .cancel) {}
-                Button("Cancel pairing", role: .destructive) {
+                Button(GoatL10n.string(.pairingCancel, locale: effectiveLocale), role: .destructive) {
                     viewModel.penCancel()
                     onLeave()
                 }

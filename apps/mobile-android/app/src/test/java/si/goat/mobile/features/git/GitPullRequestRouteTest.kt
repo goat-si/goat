@@ -4,10 +4,10 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
-import si.goat.mobile.features.pullrequests.data.ThreadPullRequestLink
-import si.goat.mobile.features.pullrequests.data.ThreadPullRequestLinkSource
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.data.PullRequestCoreCalls
+import si.goat.mobile.features.prs.data.ThreadPullRequestLink
+import si.goat.mobile.features.prs.data.ThreadPullRequestLinkSource
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 

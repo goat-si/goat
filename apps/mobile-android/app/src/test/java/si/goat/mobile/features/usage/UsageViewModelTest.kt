@@ -19,22 +19,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ScopedLedgerResultStatus
-import si.goat.mobile.core.ScopedUsageLedgerData
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.core.UsageChartKind
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageLongRangeView
-import si.goat.mobile.core.UsageMetric
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.core.UsageRange
-import si.goat.mobile.core.UsageSnapshotData
-import si.goat.mobile.core.UsageTab
-import si.goat.mobile.core.UsageWindowRequest
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class UsageViewModelTest {
@@ -364,8 +353,8 @@ class UsageViewModelTest {
                 } else {
                     scopedRefreshCount += 1
                     when (target) {
-                        si.goat.mobile.core.UsageScopedTarget.Fleet -> fleetRefreshGate.await()
-                        is si.goat.mobile.core.UsageScopedTarget.Machine -> machineRefreshGate.await()
+                        si.goat.mobile.features.usage.UsageScopedTarget.Fleet -> fleetRefreshGate.await()
+                        is si.goat.mobile.features.usage.UsageScopedTarget.Machine -> machineRefreshGate.await()
                     }
                 }
             },
@@ -535,7 +524,7 @@ class UsageViewModelTest {
     private class RecordingUsageCoreClient(
         private val delegate: GoatCoreClient = PreviewGoatCoreClient(),
         private val onLoadSummary: suspend (UsageWindowRequest, Boolean) -> CoreValueResult<UsageSnapshotData>,
-        private val onLoadScoped: (suspend (si.goat.mobile.core.UsageScopedTarget, Boolean) -> CoreValueResult<ScopedUsageLedgerData>)? = null,
+        private val onLoadScoped: (suspend (si.goat.mobile.features.usage.UsageScopedTarget, Boolean) -> CoreValueResult<ScopedUsageLedgerData>)? = null,
     ) : GoatCoreClient by delegate {
         var summaryCallCount: Int = 0
             private set
@@ -561,7 +550,7 @@ class UsageViewModelTest {
         }
 
         override suspend fun loadScopedUsageLedger(
-            target: si.goat.mobile.core.UsageScopedTarget,
+            target: si.goat.mobile.features.usage.UsageScopedTarget,
             refresh: Boolean,
         ): CoreValueResult<ScopedUsageLedgerData> =
             onLoadScoped?.invoke(target, refresh) ?: delegate.loadScopedUsageLedger(target, refresh)

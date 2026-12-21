@@ -6,10 +6,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.list.PullRequestMenuNode
-import si.goat.mobile.features.pullrequests.list.pullRequestMenuItems
-import si.goat.mobile.ui.components.GoatMenuAction
-import si.goat.mobile.ui.components.GoatMenuGroup
+import si.goat.mobile.features.prs.list.PullRequestMenuNode
+import si.goat.mobile.features.prs.list.pullRequestMenuItems
+import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.components.GoatMenuGroup
+import si.goat.mobile.features.prs.ui.PullRequestMenuItem
+import si.goat.mobile.features.prs.ui.toGoatMenuAction
 
 /** The pull request menus draw through lane A4's GoatMenu: check marks, destructive rows, submenus and search. */
 class PullRequestMenuMappingTest {

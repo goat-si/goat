@@ -30,9 +30,48 @@ describe("localFileOpenGuard (Workstream 1d)", () => {
     assert.equal(posixExec.action, "reveal");
     assert.equal(posixExec.reason, "posix_executable_bit");
 
-    // Non-executable plain text file is safe to open
+    // Non-executable plain text file and directories are safe to open
     const plain = classifyLocalFileOpen("/tmp/notes.txt", { isFile: true, isDirectory: false, mode: 0o644 }, "linux");
     assert.equal(plain.action, "open");
+    const folder = classifyLocalFileOpen("/tmp/workspace", { isFile: false, isDirectory: true, mode: 0o755 }, "linux");
+    assert.equal(folder.action, "open");
+  });
+
+  it("normalizes case, trailing dots/spaces, and Windows ADS on all dangerous executable extensions", () => {
+    const dangerousExtensions = [
+      ".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".js", ".jse", ".mjs", ".cjs",
+      ".wsf", ".hta", ".scr", ".pif", ".msi", ".msp", ".lnk", ".url", ".app",
+      ".command", ".tool", ".sh", ".pkg", ".dmg", ".desktop", ".AppImage",
+    ];
+    for (const ext of dangerousExtensions) {
+      for (const variant of [
+        `C:\\Users\\alice\\payload${ext}`,
+        `C:\\Users\\alice\\payload${ext.toUpperCase()}`,
+        `C:\\Users\\alice\\payload${ext}.`,
+        `C:\\Users\\alice\\payload${ext}   `,
+        `C:\\Users\\alice\\payload${ext}. . `,
+        `C:\\Users\\alice\\payload${ext}::$DATA`,
+      ]) {
+        const verdict = classifyLocalFileOpen(variant, { isFile: true, isDirectory: false }, "win32");
+        assert.equal(verdict.action, "reveal", `expected win32 guard to block ${variant}`);
+      }
+      for (const posixVariant of [
+        `/tmp/payload${ext}`,
+        `/tmp/payload${ext.toUpperCase()}`,
+        `/tmp/payload${ext}. `,
+      ]) {
+        const verdict = classifyLocalFileOpen(posixVariant, { isFile: true, isDirectory: false, mode: 0o644 }, "darwin");
+        assert.equal(verdict.action, "reveal", `expected posix guard to block ${posixVariant}`);
+      }
+    }
+
+    // Windows Alternate Data Stream on an otherwise benign filename must also be blocked
+    const adsSmuggle = classifyLocalFileOpen("C:\\tmp\\notes.txt:evil.exe", { isFile: true, isDirectory: false }, "win32");
+    assert.equal(adsSmuggle.action, "reveal");
+
+    // Safe document with dots/spaces in parent directory name remains safe to open
+    const safeWin = classifyLocalFileOpen("C:\\dir.exe\\readme.pdf", { isFile: true, isDirectory: false }, "win32");
+    assert.equal(safeWin.action, "open");
   });
 
   it("rejects explicit userGesture === false and resolves symlinks before deciding open vs reveal", async () => {

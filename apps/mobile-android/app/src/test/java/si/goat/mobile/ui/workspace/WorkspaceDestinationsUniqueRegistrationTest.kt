@@ -3,26 +3,27 @@ package si.goat.mobile.ui.workspace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.diffviewer.registerDevToolsDestinations
-import si.goat.mobile.features.newtask.registerNewTaskDestinations
-import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
-import si.goat.mobile.features.goatbotfull.registerGoatBot
-import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.diff.registerDevToolsDestinations
+import si.goat.mobile.features.threads.newtask.registerNewTaskDestinations
+import si.goat.mobile.navigation.registerGitNotesMediaDestinations
+import si.goat.mobile.features.bots.chat.registerGoatBot
+import si.goat.mobile.features.prs.registerPullRequestDestinations
 import si.goat.mobile.features.richcontent.registerRichContentDestinations
-import si.goat.mobile.features.settingssuite.registerSettingsSuite
+import si.goat.mobile.features.settings.registerSettingsSuite
 import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.ui.features.pairing.registerPairingDestinations
-import si.goat.mobile.ui.features.inbox.registerInboxDestinations
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.features.thread.registerProjectOverviewDestination
-import si.goat.mobile.ui.features.thread.registerThreadAgentsForClient
-import si.goat.mobile.ui.features.thread.registerThreadSheetDestinations
+import si.goat.mobile.features.pairing.flow.registerPairingDestinations
+import si.goat.mobile.features.inbox.registerInboxDestinations
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.detail.registerProjectOverviewDestination
+import si.goat.mobile.features.threads.detail.registerThreadAgentsForClient
+import si.goat.mobile.features.threads.detail.registerThreadSheetDestinations
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /**
  * [GoatDestinationRegistry.register] replaces an earlier screen for the same route without a warning, so two lanes

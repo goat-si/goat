@@ -38,6 +38,7 @@ import { formatWorkspaceFileReadError } from "../../files/fileReadError.ts";
 import { sanitizeMediaUrl } from "../../timeline/assetUrl.ts";
 import { MediaRevealFrame } from "../../motion/index.ts";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation.ts";
+import { trimEndChars } from "@goat2/client/linear-text";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery.ts";
 
@@ -58,7 +59,8 @@ export function assetMediaActionsSource(input: {
     resource._tag === "media-file"
       ? resource.path
       : resource._tag === "workspace-file" && input.workspaceRoot
-        ? `${input.workspaceRoot.replace(/[\\/]+$/, "")}/${resource.path}`
+        // One backward pass replaces the unanchored trailing-separator regex.
+        ? `${trimEndChars(input.workspaceRoot, "/\\")}/${resource.path}`
         : undefined;
   const reference = path
     ? mediaFileReference(path, input.workspaceRoot)

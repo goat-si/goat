@@ -13,9 +13,9 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
-import si.goat.mobile.ui.workspace.WorkspaceFleetSelection
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.designsystem.components.fleet.LocalFleetSelectionStore
+import si.goat.mobile.navigation.WorkspaceFleetSelection
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

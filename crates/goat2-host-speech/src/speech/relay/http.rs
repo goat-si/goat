@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::{Body, BodyDataStream};
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Version, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
@@ -69,8 +69,18 @@ pub(super) async fn models_http(
     response
 }
 
+fn query_includes_opt_in(raw_query: Option<&str>) -> bool {
+    raw_query.is_some_and(|query| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .any(|(key, value)| key == "includeOptIn" && matches!(value, "true" | "1"))
+    })
+}
+
 pub(super) async fn catalog_http(
     State(state): State<SpeechRouteState>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let mut response = if !is_bearer_authorized(&state.service, &headers) {
@@ -80,13 +90,48 @@ pub(super) async fn catalog_http(
             "valid bearer token is required",
         )
     } else if let Ok(catalog) = crate::speech::catalog::catalog() {
+        let engine_version = crate::speech::worker::native::ENGINE_VERSION;
+        let include_opt_in = query_includes_opt_in(raw_query.as_deref());
         let selected = state.service.settings().model_id;
-        let models: Vec<_> = catalog.models.iter().map(|m| serde_json::json!({
-            "id": m.id, "name": m.name, "description": m.description, "size": m.size,
-            "languages": m.languages, "recommended": m.recommended, "supportsStreaming": m.supports_streaming,
-            "installed": state.service.model_installed(m), "selected": m.id == selected,
-        })).collect();
-        Json(serde_json::json!({"models": models, "selectedModelId": selected, "download": state.service.download_snapshot()})).into_response()
+        let models: Vec<_> = catalog
+            .visible_models(engine_version, include_opt_in)
+            .into_iter()
+            .map(|m| {
+                let mut item = serde_json::json!({
+                    "id": m.id,
+                    "name": m.name,
+                    "description": m.description,
+                    "size": m.size,
+                    "languages": m.languages,
+                    "recommended": m.recommended,
+                    "supportsStreaming": m.supports_streaming,
+                    "installed": state.service.model_installed(m),
+                    "selected": m.id == selected,
+                    "compatible": m.compatible_with_engine(engine_version),
+                });
+                if let Some(obj) = item.as_object_mut() {
+                    if let Some(min) = &m.min_engine_version {
+                        obj.insert("minEngineVersion".into(), serde_json::json!(min));
+                    }
+                    if m.opt_in {
+                        obj.insert("optIn".into(), serde_json::json!(true));
+                    }
+                }
+                item
+            })
+            .collect();
+        let mut payload = serde_json::json!({
+            "models": models,
+            "selectedModelId": selected,
+            "download": state.service.download_snapshot(),
+        });
+        if include_opt_in && let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "apiModels".into(),
+                serde_json::json!(catalog.opt_in_api_models()),
+            );
+        }
+        Json(payload).into_response()
     } else {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -151,7 +196,9 @@ pub(super) async fn model_action_http(
             ),
             "cancel" => service.cancel_download(&request.model_id),
             "select" => {
-                if !service.model_installed(&model) {
+                if !model.compatible_with_engine(crate::speech::worker::native::ENGINE_VERSION) {
+                    Err("engine_upgrade_required")
+                } else if !service.model_installed(&model) {
                     Err("not_installed")
                 } else {
                     let mut settings = service.settings();

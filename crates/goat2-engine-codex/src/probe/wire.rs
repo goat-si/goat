@@ -51,7 +51,7 @@ pub(super) fn decodes_as<T: serde::de::DeserializeOwned>(
     serde_json::from_value::<Obj<T>>(value.clone()).map(|_| ())
 }
 
-/// The pinned `InitializeResponse` (schema/codex-0.167.0/v1/InitializeResponse.json): v1 decodes every
+/// The pinned `InitializeResponse` (schema/codex-0.179.0/v1/InitializeResponse.json): v1 decodes every
 /// client response with Codex's schema (packages/effect-codex-app-server/src/client.ts:276-288),
 /// so a missing required field fails the probe.
 #[derive(Deserialize)]
@@ -73,7 +73,7 @@ pub(super) struct AccountResponse {
     pub(super) requires_openai_auth: bool,
 }
 
-/// `account/read` checked by the pinned `GetAccountResponse` (schema/codex-0.167.0/v2/
+/// `account/read` checked by the pinned `GetAccountResponse` (schema/codex-0.179.0/v2/
 /// GetAccountResponse.json) for what the probe reads, as v1 decodes it (packages/effect-codex-app-server/
 /// src/client.ts:276-288): `requiresOpenaiAuth` required, `account` null or one of the tagged variants,
 /// a ChatGPT account with `email` present (may be null) and a string `planType`. Written difference
@@ -116,7 +116,7 @@ where
     Option::<T>::deserialize(deserializer)
 }
 
-/// `config/read` checked by the pinned `ConfigReadResponse` (schema/codex-0.167.0/v2/
+/// `config/read` checked by the pinned `ConfigReadResponse` (schema/codex-0.179.0/v2/
 /// ConfigReadResponse.json) for its required fields (`config` object, `origins` with each layer's `name`
 /// and `version`) and the typed config fields the probe reads (`model_provider`, `service_tier`). An
 /// answer that fails counts as an unread config, as v1's failed decode does. Written difference
