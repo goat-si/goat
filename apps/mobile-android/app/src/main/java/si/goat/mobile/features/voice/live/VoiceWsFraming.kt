@@ -9,6 +9,8 @@ import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -17,10 +19,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import si.goat.mobile.core.ffi.*
 
 private const val MAX_CONTROL_PAYLOAD_BYTES = 125
@@ -41,37 +45,149 @@ internal fun isValidLiveVoicePcm16Chunk(pcm16Bytes: ByteArray): Boolean {
 /**
  * R-19D Rust FFI-backed [LiveVoiceWebSocketConnection] delegating binary PCM16 framing, chunking,
  * barge-in cut suppression, and JSON control validation to [RustLiveVoiceV2TransportBinding].
+ *
+ * Projects Rust `LiveVoiceTransitionResult` + `snapshotJson()` envelopes into canonical v2
+ * `LiveV2ServerFrame` JSON so [LiveVoiceV2StateHolder] receives phase/caption/snapshot/error/close
+ * events and `activeOutputGeneration` seamlessly without dropping downlink PCM16 audio.
  */
 internal class RustLiveVoiceV2WsConnection(
     private val binding: RustLiveVoiceV2TransportBinding,
+    private val initialBinding: LiveV2Binding? = null,
     private val onBargeInCutCallback: ((String?) -> Unit)? = null,
+    private val onEnvelopeCallback: ((FfiLiveVoiceEnvelope) -> Unit)? = null,
 ) : LiveVoiceWebSocketConnection {
+    private class QueuedFrame(val frame: LiveVoiceWsFrame, val audioEpoch: Long = 0L)
+
     private val closed = AtomicBoolean(false)
+    private val handleDisposed = AtomicBoolean(false)
     private val terminalEmitted = AtomicBoolean(false)
     private val pendingAudio = AtomicInteger(0)
-    private val incomingChannel = Channel<LiveVoiceWsFrame>(capacity = Channel.UNLIMITED)
+    private val currentAudioEpoch = AtomicLong(0L)
+    private val projectedSeq = AtomicLong(0L)
+    private val incomingChannel = Channel<QueuedFrame>(capacity = Channel.UNLIMITED)
 
-    override val incomingFrames: Flow<LiveVoiceWsFrame> = incomingChannel.receiveAsFlow().onEach { frame ->
-        if (frame is LiveVoiceWsFrame.BinaryAudio) pendingAudio.updateAndGet { (it - 1).coerceAtLeast(0) }
+    internal val openReady = CompletableDeferred<Unit>()
+
+    override val incomingFrames: Flow<LiveVoiceWsFrame> = incomingChannel.receiveAsFlow().transform { queued ->
+        if (queued.frame is LiveVoiceWsFrame.BinaryAudio) {
+            pendingAudio.updateAndGet { (it - 1).coerceAtLeast(0) }
+            if (queued.audioEpoch < currentAudioEpoch.get()) return@transform
+        }
+        emit(queued.frame)
     }
 
     internal val listener: RustLiveVoiceV2TransportListener = object : RustLiveVoiceV2TransportListener {
-        override fun onOpen(path: String) = Unit
+        override fun onOpen(path: String) {
+            openReady.complete(Unit)
+        }
+
         override fun onAudioDownlink(chunk: RustLiveVoiceAudioChunk) {
             if (closed.get() || chunk.pcm16.isEmpty()) return
-            if (pendingAudio.incrementAndGet() > MAX_PENDING_RUST_AUDIO_CHUNKS) { pendingAudio.decrementAndGet(); return }
-            if (!incomingChannel.trySend(LiveVoiceWsFrame.BinaryAudio(chunk.pcm16)).isSuccess) pendingAudio.decrementAndGet()
+            val epoch = currentAudioEpoch.get()
+            if (pendingAudio.incrementAndGet() > MAX_PENDING_RUST_AUDIO_CHUNKS) {
+                pendingAudio.decrementAndGet()
+                return
+            }
+            if (!incomingChannel.trySend(QueuedFrame(LiveVoiceWsFrame.BinaryAudio(chunk.pcm16), epoch)).isSuccess) {
+                pendingAudio.decrementAndGet()
+            }
         }
+
         override fun onEvent(envelope: FfiLiveVoiceEnvelope) {
-            if (!closed.get()) incomingChannel.trySend(LiveVoiceWsFrame.Text(envelope.payloadJson))
+            if (closed.get()) return
+            onEnvelopeCallback?.invoke(envelope)
+            val parsed = runCatching { JSONObject(envelope.payloadJson) }.getOrNull()
+            if (parsed != null && parsed.optInt("v", 0) == 2) {
+                incomingChannel.trySend(QueuedFrame(LiveVoiceWsFrame.Text(envelope.payloadJson)))
+                return
+            }
+            for (projected in projectRustEnvelopeToV2Frames(envelope)) {
+                incomingChannel.trySend(QueuedFrame(LiveVoiceWsFrame.Text(projected)))
+            }
         }
+
         override fun onBargeInCut(outputGeneration: String?) {
-            pendingAudio.set(0)
+            currentAudioEpoch.incrementAndGet()
             onBargeInCutCallback?.invoke(outputGeneration)
         }
+
         override fun onClose(event: RustLiveVoiceTransportClose) {
-            closed.set(true); emitTerminalClose(event.code, event.reason)
+            closed.set(true)
+            if (!openReady.isCompleted) {
+                val unauthorized = event.code == 4401 || !event.refusalReason.isNullOrBlank()
+                openReady.completeExceptionally(
+                    LiveVoiceV2Error(
+                        code = if (unauthorized) LiveV2ErrorCode.NOT_ALLOWED else LiveV2ErrorCode.DISCONNECTED,
+                        recoverable = !unauthorized,
+                        detail = event.reason.ifBlank { "Live Voice WebSocket closed before open (${event.code})." },
+                    ),
+                )
+            }
+            disposeHandleOnce()
+            emitTerminalClose(event.code, event.reason)
         }
+    }
+
+    private fun projectRustEnvelopeToV2Frames(envelope: FfiLiveVoiceEnvelope): List<String> {
+        val snap = runCatching { JSONObject(binding.snapshotJson().payloadJson) }.getOrNull()
+        val bObj = snap?.optJSONObject("binding")
+        val sid = bObj?.optStringOrNull("sessionId") ?: initialBinding?.sessionId ?: return emptyList()
+        val epoch = bObj?.optStringOrNull("epoch") ?: initialBinding?.epoch ?: return emptyList()
+        val scopeRev = bObj?.optLong("scopeRevision", initialBinding?.scopeRevision ?: 0L) ?: initialBinding?.scopeRevision ?: 0L
+        val lastSeq = snap?.optLong("lastSeq", 0L)?.coerceAtLeast(0L) ?: 0L
+        fun nextSeq(): Long = projectedSeq.updateAndGet { cur -> maxOf(cur + 1L, lastSeq, 1L) }
+        fun wrap(payload: JSONObject): String = JSONObject()
+            .put("v", 2).put("sessionId", sid).put("epoch", epoch)
+            .put("seq", nextSeq()).put("scopeRevision", scopeRev).put("payload", payload).toString()
+
+        if (envelope.state == RustLiveVoiceState.ENDED) {
+            val code = LiveV2ErrorCode.fromWire(snap?.optStringOrNull("endReason")) ?: LiveV2ErrorCode.USER_END
+            return listOf(wrap(JSONObject().put("kind", "closed").put("code", code.wireValue).put("recoverable", false)))
+        }
+        if (envelope.state == RustLiveVoiceState.FAILED) {
+            val code = LiveV2ErrorCode.fromWire(snap?.optStringOrNull("errorCode")) ?: LiveV2ErrorCode.PROVIDER_ERROR
+            return listOf(wrap(JSONObject().put("kind", "error").put("code", code.wireValue).put("recoverable", false)))
+        }
+        val frames = ArrayList<String>(2)
+        val activeGen = snap?.optStringOrNull("activeOutputGeneration")
+        val turns = snap?.optJSONArray("transcriptTurns")
+        if (turns != null && turns.length() > 0) {
+            val active = JSONArray(); val finals = JSONArray(); val gens = JSONArray()
+            val max = minOf(turns.length(), LIVE_V2_MAX_CARDS)
+            for (i in 0 until max) {
+                val t = turns.optJSONObject(i) ?: continue
+                val role = LiveV2Role.fromWire(t.optStringOrNull("role"))?.wireValue ?: continue
+                val text = t.optStringOrNull("text") ?: continue
+                val isFinal = t.optBoolean("isFinal", false)
+                val cap = JSONObject()
+                    .put("turnId", t.optStringOrNull("turnId")?.ifBlank { null } ?: "turn-${i + 1}")
+                    .put("segmentId", t.optStringOrNull("segmentId")?.ifBlank { null } ?: "seg-${i + 1}")
+                    .put("utteranceId", t.optStringOrNull("segmentId")?.ifBlank { null } ?: "utt-${i + 1}")
+                    .put("role", role).put("op", if (isFinal) "final" else "replace")
+                    .put("rev", maxOf(1L, envelope.revision)).put("text", text)
+                val seg = JSONObject().put("firstSeq", i + 1).put("caption", cap)
+                if (isFinal) finals.put(seg) else active.put(seg)
+            }
+            if (activeGen != null) {
+                gens.put(JSONObject().put("turnId", "turn-${maxOf(1L, snap.optLong("activeTurnId", 1L))}").put("outputGeneration", activeGen).put("cut", snap.optBoolean("cutActive", false)))
+            }
+            frames += wrap(JSONObject().put("kind", "snapshot").put("throughSeq", maxOf(lastSeq, 1L)).put("activeSegments", active).put("recentFinals", finals).put("generations", gens))
+        }
+        val muted = snap?.optBoolean("muted", false) == true
+        val inputPhase = if (muted) "muted" else "listening"
+        val outputPhase = when (envelope.state) {
+            RustLiveVoiceState.SPEAKING -> "playing"
+            RustLiveVoiceState.THINKING -> "thinking"
+            RustLiveVoiceState.INTERRUPTED -> "cut"
+            else -> "idle"
+        }
+        val phase = JSONObject()
+            .put("kind", "phase")
+            .put("turnId", "turn-${maxOf(1L, snap?.optLong("activeTurnId", 1L) ?: 1L)}")
+            .put("input", inputPhase).put("output", outputPhase)
+        if (activeGen != null) phase.put("outputGeneration", activeGen)
+        frames += wrap(phase)
+        return frames
     }
 
     override suspend fun sendText(payload: String): Boolean =
@@ -88,15 +204,20 @@ internal class RustLiveVoiceV2WsConnection(
     fun stats(): RustLiveVoiceTransportStats = binding.stats()
 
     override suspend fun close(code: Int, reason: String) {
-        if (!closed.compareAndSet(false, true)) return
-        runCatching { binding.endSession(reason) }
-        runCatching { binding.close() }
-        emitTerminalClose(code, reason)
+        val firstClose = closed.compareAndSet(false, true)
+        if (firstClose) runCatching { binding.endSession(reason) }
+        disposeHandleOnce()
+        if (!openReady.isCompleted) openReady.cancel()
+        if (firstClose) emitTerminalClose(code, reason)
+    }
+
+    private fun disposeHandleOnce() {
+        if (handleDisposed.compareAndSet(false, true)) runCatching { binding.close() }
     }
 
     private fun emitTerminalClose(code: Int, reason: String) {
         if (terminalEmitted.compareAndSet(false, true)) {
-            incomingChannel.trySend(LiveVoiceWsFrame.Closed(code, reason))
+            incomingChannel.trySend(QueuedFrame(LiveVoiceWsFrame.Closed(code, reason)))
             incomingChannel.close()
         }
     }

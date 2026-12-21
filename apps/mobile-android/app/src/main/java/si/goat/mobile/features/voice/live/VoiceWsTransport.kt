@@ -19,7 +19,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.ffi.DirectWave19BinaryWsAndPushUniFfi
 import si.goat.mobile.core.ffi.PenOpenSocketRequest
@@ -63,6 +66,7 @@ data class RustLiveVoiceSessionBootstrap(
     val startedJson: String,
     val sampleRateHz: Int = 16_000,
     val onBargeInCut: ((String?) -> Unit)? = null,
+    val onEnvelope: ((FfiLiveVoiceEnvelope) -> Unit)? = null,
 )
 
 /** Clean binary/text WebSocket transport boundary for Live Voice v2 (R-19D Rust FFI first). */
@@ -147,6 +151,31 @@ private fun classifyWsUpgradeHttpError(status: Int): LiveVoiceV2Error = when (st
     else -> LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, status >= 500, status, detail = "WebSocket upgrade rejected (HTTP $status).")
 }
 
+internal fun mapRustLiveVoiceError(err: RustLiveVoiceError): LiveVoiceV2Error = when (err) {
+    is RustLiveVoiceError.AuthRejected -> LiveVoiceV2Error(LiveV2ErrorCode.NOT_ALLOWED, false, detail = err.reason)
+    is RustLiveVoiceError.InvalidInput -> LiveVoiceV2Error(
+        if (err.field == "transport") LiveV2ErrorCode.TRANSPORT_UNAVAILABLE else LiveV2ErrorCode.INVALID_FRAME,
+        recoverable = false,
+        detail = err.reason,
+    )
+    is RustLiveVoiceError.InvalidTransition -> LiveVoiceV2Error(LiveV2ErrorCode.START_FAILED, false, detail = err.reason)
+    is RustLiveVoiceError.ProtocolError -> when {
+        err.code == "frame_too_large" || err.code == "limit" ->
+            LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, false, detail = err.reason)
+        err.code == "invalid_frame" || err.code.startsWith("invalid_") ->
+            LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false, detail = err.reason)
+        else ->
+            LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, true, detail = err.reason)
+    }
+}
+
+private fun parseBindingFromStartedJson(startedJson: String): LiveV2Binding? = runCatching {
+    val j = JSONObject(startedJson)
+    val sid = j.optStringOrNull("sessionId")?.takeIf(::isValidLiveV2SocketId) ?: return null
+    val epoch = j.optStringOrNull("epoch")?.takeIf { it.isNotBlank() } ?: return null
+    LiveV2Binding(sid, epoch, j.optLong("scopeRevision", 0L).coerceAtLeast(0L))
+}.getOrNull()
+
 /**
  * R-19D Rust FFI Pen WebSocket transport backed by [DirectWave19BinaryWsAndPushUniFfi.createLiveVoiceV2Transport]
  * (`LiveVoiceV2TransportHandle`) for bidirectional binary PCM16 + JSON control over Pen.
@@ -167,18 +196,32 @@ class RustPenVoiceWsTransport(
         val binding = try {
             transportFactory(rawPenTransportProvider(), environmentId, bootstrap.sampleRateHz)
         } catch (err: RustLiveVoiceError) {
-            throw LiveVoiceV2Error(LiveV2ErrorCode.START_FAILED, false, detail = err.message ?: "Live Voice transport init failed.")
+            throw mapRustLiveVoiceError(err)
         } ?: throw LiveVoiceV2Error(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, false, detail = "Rust LiveVoiceV2TransportHandle unavailable.")
-        val conn = RustLiveVoiceV2WsConnection(binding, bootstrap.onBargeInCut)
+        val conn = RustLiveVoiceV2WsConnection(
+            binding = binding,
+            initialBinding = parseBindingFromStartedJson(bootstrap.startedJson),
+            onBargeInCutCallback = bootstrap.onBargeInCut,
+            onEnvelopeCallback = bootstrap.onEnvelope,
+        )
         try {
             binding.openSession(bootstrap.openOptions.copy(wsPath = path), bootstrap.targetRef, bootstrap.startedJson, conn.listener)
+            withTimeout(bootstrap.openOptions.timeoutMs.coerceAtLeast(1_000L)) { conn.openReady.await() }
             return conn
+        } catch (e: TimeoutCancellationException) {
+            conn.close(1000, "open_timeout")
+            throw LiveVoiceV2Error(LiveV2ErrorCode.HOST_OFFLINE, true, detail = "Timed out opening Live Voice WebSocket.")
+        } catch (c: CancellationException) {
+            conn.close(1000, "cancelled")
+            throw c
+        } catch (err: LiveVoiceV2Error) {
+            conn.close(1000, "open_failed")
+            throw err
         } catch (err: RustLiveVoiceError) {
-            runCatching { binding.close() }
-            val code = if (err is RustLiveVoiceError.InvalidInput) LiveV2ErrorCode.INVALID_FRAME else LiveV2ErrorCode.DISCONNECTED
-            throw LiveVoiceV2Error(code, recoverable = err is RustLiveVoiceError.ProtocolError, detail = err.message ?: "Rust Live Voice open failed.")
+            conn.close(1000, "open_failed")
+            throw mapRustLiveVoiceError(err)
         } catch (t: Throwable) {
-            runCatching { binding.close() }
+            conn.close(1000, "open_failed")
             throw LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, true, detail = t.message?.take(160) ?: "Rust Live Voice open failed.")
         }
     }

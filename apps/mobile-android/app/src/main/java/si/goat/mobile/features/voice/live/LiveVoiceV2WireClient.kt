@@ -270,6 +270,18 @@ class LiveVoiceV2WireClient(
     private fun httpError(res: LiveVoiceHttpResponse): LiveVoiceV2Error =
         classifyLiveVoiceHttpError(res.status, boundedBody(res.body, 16 * 1024).orEmpty())
 
+    private fun validateRustHttpResponse(rustResponseKind: String?, status: Int, text: String): LiveVoiceV2Error? {
+        if (rustResponseKind == null || !DirectWave19BinaryWsAndPushUniFfi.IS_DIRECT_COMPILED) return null
+        return try {
+            voiceAdapter.parseVoiceHttpResponseJson(rustResponseKind, status, text)
+            null
+        } catch (err: RustLiveVoiceError) {
+            mapRustLiveVoiceError(err)
+        } catch (_: Throwable) {
+            LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false, status)
+        }
+    }
+
     private suspend fun <T> requestAndDecode(
         method: String,
         path: String,
@@ -282,30 +294,42 @@ class LiveVoiceV2WireClient(
         val response = runHttp(method, path, contentType, body).getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) return Result.failure(httpError(response))
         val text = boundedBody(response.body, maxBytes) ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, false))
-        if (rustResponseKind != null && DirectWave19BinaryWsAndPushUniFfi.IS_DIRECT_COMPILED) {
-            runCatching { voiceAdapter.parseVoiceHttpResponseJson(rustResponseKind, response.status, text) }
-                .onFailure { return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false)) }
-        }
+        validateRustHttpResponse(rustResponseKind, response.status, text)?.let { return Result.failure(it) }
         return decode(text)
     }
 
-    private fun byokPath(kind: String, provider: LiveVoiceByokProvider? = null): String {
-        val req = JSONObject().put("kind", kind).apply { provider?.let { put("provider", it.wireSlug) } }
-        return JSONObject(voiceAdapter.buildByokRequestJson(req.toString()).payloadJson).getJSONObject("request").getString("path")
+    private fun byokPath(kind: String, provider: LiveVoiceByokProvider? = null, settings: JSONObject? = null): Result<String> = try {
+        val req = JSONObject().put("kind", kind).apply {
+            provider?.let { put("provider", it.wireSlug) }
+            settings?.let { put("settings", it) }
+        }
+        Result.success(JSONObject(voiceAdapter.buildByokRequestJson(req.toString()).payloadJson).getJSONObject("request").getString("path"))
+    } catch (err: RustLiveVoiceError) {
+        Result.failure(mapRustLiveVoiceError(err))
+    } catch (_: Throwable) {
+        Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
     }
 
-    private fun voicePath(kind: String): String =
-        JSONObject(voiceAdapter.buildVoiceHttpRequestJson(JSONObject().put("kind", kind).toString()).payloadJson)
-            .getJSONObject("request").getString("path")
+    private fun voicePath(kind: String, requestObj: JSONObject? = null): Result<String> = try {
+        val cmd = JSONObject().put("kind", kind).apply { requestObj?.let { put("request", it) } }
+        Result.success(JSONObject(voiceAdapter.buildVoiceHttpRequestJson(cmd.toString()).payloadJson).getJSONObject("request").getString("path"))
+    } catch (err: RustLiveVoiceError) {
+        Result.failure(mapRustLiveVoiceError(err))
+    } catch (_: Throwable) {
+        Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+    }
 
-    suspend fun fetchCapabilities(): Result<LiveV2Capabilities> =
-        requestAndDecode("GET", voicePath("live_v2_capabilities"), rustResponseKind = "live_v2_capabilities") { t ->
+    suspend fun fetchCapabilities(): Result<LiveV2Capabilities> {
+        val path = voicePath("live_v2_capabilities").getOrElse { return Result.failure(it) }
+        return requestAndDecode("GET", path, rustResponseKind = "live_v2_capabilities") { t ->
             LiveVoiceV2Codec.decodeCapabilities(t)?.let { Result.success(it) } ?: Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
         }
+    }
 
     suspend fun startSession(request: LiveV2StartRequest): Result<LiveV2StartedSession> {
         val body = LiveVoiceV2Codec.encodeStartRequest(request) ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
-        return requestAndDecode("POST", voicePath("live_v2_start"), "application/json", body.toByteArray(Charsets.UTF_8), rustResponseKind = "live_v2_started") { t ->
+        val path = voicePath("live_v2_start", JSONObject(body)).getOrElse { return Result.failure(it) }
+        return requestAndDecode("POST", path, "application/json", body.toByteArray(Charsets.UTF_8), rustResponseKind = "live_v2_started") { t ->
             LiveVoiceV2Codec.decodeStartedSession(t)?.let { Result.success(it) } ?: Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
         }
     }
@@ -380,8 +404,10 @@ class LiveVoiceV2WireClient(
         return if (res.status in 200..299) Result.success(Unit) else Result.failure(httpError(res))
     }
 
-    suspend fun fetchByokProviders(): Result<LiveVoiceByokConfigSnapshot> =
-        requestAndDecode("GET", byokPath("providers"), rustResponseKind = "byok_config_snapshot", decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
+    suspend fun fetchByokProviders(): Result<LiveVoiceByokConfigSnapshot> {
+        val path = byokPath("providers").getOrElse { return Result.failure(it) }
+        return requestAndDecode("GET", path, rustResponseKind = "byok_config_snapshot", decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
+    }
 
     suspend fun saveByokProviderKey(provider: LiveVoiceByokProvider, secret: LiveVoiceByokSecret): Result<LiveVoiceByokConfigSnapshot> {
         if (secret.isCleared()) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
@@ -390,17 +416,25 @@ class LiveVoiceV2WireClient(
             .getOrElse { return Result.failure(it) }
         if (res.status !in 200..299) return Result.failure(httpError(res))
         val text = boundedBody(res.body) ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, false))
+        validateRustHttpResponse("byok_config_snapshot", res.status, text)?.let { return Result.failure(it) }
         return LiveVoiceV2Codec.decodeByokConfigSnapshot(text)
     }
 
-    suspend fun removeByokProviderKey(provider: LiveVoiceByokProvider): Result<LiveVoiceByokConfigSnapshot> =
-        requestAndDecode("DELETE", byokPath("key_delete", provider), rustResponseKind = "byok_config_snapshot", decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
+    suspend fun removeByokProviderKey(provider: LiveVoiceByokProvider): Result<LiveVoiceByokConfigSnapshot> {
+        val path = byokPath("key_delete", provider).getOrElse { return Result.failure(it) }
+        return requestAndDecode("DELETE", path, rustResponseKind = "byok_config_snapshot", decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
+    }
 
-    suspend fun updateByokSettings(settings: LiveVoiceByokSettings): Result<LiveVoiceByokConfigSnapshot> =
-        requestAndDecode("PUT", LIVE_BYOK_SETTINGS_PATH, "application/json", LiveVoiceV2Codec.encodeByokSettings(settings).toByteArray(Charsets.UTF_8), rustResponseKind = "byok_config_snapshot", decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
+    suspend fun updateByokSettings(settings: LiveVoiceByokSettings): Result<LiveVoiceByokConfigSnapshot> {
+        val bodyJson = LiveVoiceV2Codec.encodeByokSettings(settings)
+        val path = byokPath("settings_put", settings = JSONObject(bodyJson)).getOrElse { return Result.failure(it) }
+        return requestAndDecode("PUT", path, "application/json", bodyJson.toByteArray(Charsets.UTF_8), rustResponseKind = "byok_config_snapshot", decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
+    }
 
-    suspend fun fetchByokVoices(provider: LiveVoiceByokProvider): Result<List<LiveVoiceVoiceOption>> =
-        requestAndDecode("GET", byokPath("voices", provider)) { Result.success(LiveVoiceV2Codec.decodeVoiceOptions(it)) }
+    suspend fun fetchByokVoices(provider: LiveVoiceByokProvider): Result<List<LiveVoiceVoiceOption>> {
+        val path = byokPath("voices", provider).getOrElse { return Result.failure(it) }
+        return requestAndDecode("GET", path, rustResponseKind = "byok_provider_voices") { Result.success(LiveVoiceV2Codec.decodeVoiceOptions(it)) }
+    }
 
     private suspend fun runHttp(method: String, path: String, contentType: String? = null, body: ByteArray? = null): Result<LiveVoiceHttpResponse> =
         try { Result.success(http.request(method, path, contentType, body)) } catch (_: Throwable) { Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.HOST_OFFLINE, true)) }

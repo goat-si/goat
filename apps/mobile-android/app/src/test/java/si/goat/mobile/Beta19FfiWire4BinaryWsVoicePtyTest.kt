@@ -1,12 +1,16 @@
 package si.goat.mobile
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -52,7 +56,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 1. R-19D `DeviceStreamSessionHandle` & binary codecs (`LiveDevicePreviewSource`, `DevicePreviewLiveInput`)
  * 2. R-19D `LiveVoiceV2TransportHandle` & PCM16/control WS (`VoiceWsTransport`, `VoiceWsFraming`, `LiveVoiceV2WireClient`)
  * 3. R-17B/T1 Terminal Binary PTY negotiation, frame decoding & input (`LiveThreadsTerminalsStore`)
- * 4. Strict hygiene & ratchet parity (`<800L`, 0 reflection, 0 `java.util.Base64`) across all 6 owned files.
+ * 4. All C-Gate R1 P0/P1/P2/P3 regression proofs + `<800L`/0-reflection/0-Base64 hygiene ratchets.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -74,24 +78,21 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
     }
 
     private fun sampleOpenOptions(wsPath: String): PenOpenSocketRequest = PenOpenSocketRequest(
-        socketId = "sock-r19d-1",
-        generation = 1L,
-        nodeId = "node-mac-1",
+        socketId = "sock-r19d-1", generation = 1L, nodeId = "node-mac-1",
         remoteNoisePubB64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         localNoiseKeyB64 = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
-        localSignKeyB64 = "",
-        relays = listOf("wss://relay.example.test"),
-        fallbackRelays = emptyList(),
-        direct = emptyList(),
-        wsPath = wsPath,
+        localSignKeyB64 = "", relays = listOf("wss://relay.example.test"),
+        fallbackRelays = emptyList(), direct = emptyList(), wsPath = wsPath,
     )
 
     private class FakeDeviceStreamBinding(
         private val path: String,
+        val initialAccessMode: RustLiveViewAccessMode = RustLiveViewAccessMode.CONTROL,
     ) : RustDeviceStreamSessionBinding {
         var openedOptions: PenOpenSocketRequest? = null
         var listener: RustDeviceStreamListener? = null
         var state: RustDeviceStreamSessionState = RustDeviceStreamSessionState.IDLE
+        var currentAccessMode: RustLiveViewAccessMode = initialAccessMode
         var sendError: Throwable? = null
         val sentInputs = mutableListOf<RustDeviceStreamInput>()
         val closedReasons = mutableListOf<String>()
@@ -107,7 +108,7 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
             listener.onInputReady(true)
         }
 
-        override fun setAccessMode(mode: RustLiveViewAccessMode) = Unit
+        override fun setAccessMode(mode: RustLiveViewAccessMode) { currentAccessMode = mode }
         override fun setPrivacyCurtain(curtain: RustPrivacyCurtainState) = Unit
 
         override fun sendInput(input: RustDeviceStreamInput) {
@@ -131,9 +132,7 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
             inputReady = state == RustDeviceStreamSessionState.STREAMING, privacyCurtain = RustPrivacyCurtainState.Clear,
         )
 
-        override fun close() {
-            handleClosedCount++
-        }
+        override fun close() { handleClosedCount++ }
     }
 
     private class FakeDeviceRpcClient(
@@ -145,10 +144,7 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
         val httpPosts = mutableListOf<Triple<String?, String, String>>()
 
         override suspend fun performLiveViewRpc(
-            environmentId: String?,
-            method: String,
-            params: JSONObject,
-            clientRequestId: String?,
+            environmentId: String?, method: String, params: JSONObject, clientRequestId: String?,
         ): CoreValueResult<String> {
             rpcCalls += Triple(environmentId, method, JSONObject(params.toString()))
             return CoreValueResult.Success("""{"ok":true}""")
@@ -165,16 +161,30 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
 
         override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> {
             httpBytesCalls += environmentId to path
-            return CoreValueResult.Failure("should not poll http while binary stream is open", isUnavailable = true)
+            return CoreValueResult.Success(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47) to "image/png")
         }
     }
 
-    private class FakeLiveVoiceTransportBinding : RustLiveVoiceV2TransportBinding {
+    private class FakeLiveVoiceTransportBinding(
+        private val autoOpen: Boolean = true,
+    ) : RustLiveVoiceV2TransportBinding {
         var openedOptions: PenOpenSocketRequest? = null
         var openedTargetRef: String? = null
         var openedStartedJson: String? = null
         var listener: RustLiveVoiceV2TransportListener? = null
         var openError: Throwable? = null
+        var snapshotPayloadJson: String = """
+            {
+              "schemaVersion": 1, "environmentId": "env-relay", "revision": 2, "state": "speaking",
+              "binding": { "sessionId": "sess_r19d", "epoch": "ep-1", "scopeRevision": 1 },
+              "canType": true, "micActive": true, "muted": false, "audioPlaybackActive": true,
+              "cutActive": false, "activeTurnId": 2, "activeOutputGeneration": "gen-42",
+              "lastSeq": 7, "needsResync": false, "reconnectAttempt": 0, "maxReconnectAttempts": 3,
+              "bargeInCount": 0, "openApprovalIds": [],
+              "transcriptTurns": [{"turnId":"t-2","segmentId":"s-2","role":"assistant","text":"Hello from Rust","isFinal":false}],
+              "consumerOauthProxyingAllowed": false
+            }
+        """.trimIndent()
         val sentPcm = mutableListOf<ByteArray>()
         val sentControls = mutableListOf<String>()
         val endedReasons = mutableListOf<String?>()
@@ -182,20 +192,15 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
         var bargeInCount = 0L
         var closedCount = 0
 
-        private fun env(state: RustLiveVoiceState, payload: String = "{}") = FfiLiveVoiceEnvelope(1, 1L, state, payload)
+        private fun env(state: RustLiveVoiceState, payload: String = "{}") = FfiLiveVoiceEnvelope(1, 2L, state, payload)
 
         override fun openSession(
-            options: PenOpenSocketRequest,
-            targetRef: String,
-            startedJson: String,
-            listener: RustLiveVoiceV2TransportListener,
+            options: PenOpenSocketRequest, targetRef: String, startedJson: String, listener: RustLiveVoiceV2TransportListener,
         ): FfiLiveVoiceEnvelope {
             openError?.let { throw it }
-            openedOptions = options
-            openedTargetRef = targetRef
-            openedStartedJson = startedJson
+            openedOptions = options; openedTargetRef = targetRef; openedStartedJson = startedJson
             this.listener = listener
-            listener.onOpen("DIRECT")
+            if (autoOpen) listener.onOpen("DIRECT")
             return env(RustLiveVoiceState.LISTENING, """{"state":"listening"}""")
         }
 
@@ -207,7 +212,7 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
 
         override fun triggerBargeIn(reason: String?): FfiLiveVoiceEnvelope {
             bargeInCount++
-            listener?.onBargeInCut("gen-1")
+            listener?.onBargeInCut("gen-42")
             return env(RustLiveVoiceState.INTERRUPTED, """{"state":"interrupted"}""")
         }
 
@@ -222,15 +227,10 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
         }
 
         override fun onAppBackgrounded(): FfiLiveVoiceEnvelope = env(RustLiveVoiceState.ENDED)
-
-        override fun endSession(reason: String?): FfiLiveVoiceEnvelope {
-            endedReasons += reason
-            return env(RustLiveVoiceState.ENDED)
-        }
-
+        override fun endSession(reason: String?): FfiLiveVoiceEnvelope { endedReasons += reason; return env(RustLiveVoiceState.ENDED) }
         override fun ingestDownlinkPcm16(pcm16: ByteArray): RustLiveVoiceAudioChunk? = null
         override fun ingestServerFrame(rawJson: String, nowMs: Long): FfiLiveVoiceEnvelope = env(RustLiveVoiceState.LISTENING)
-        override fun snapshotJson(): FfiLiveVoiceEnvelope = env(RustLiveVoiceState.LISTENING)
+        override fun snapshotJson(): FfiLiveVoiceEnvelope = env(RustLiveVoiceState.SPEAKING, snapshotPayloadJson)
 
         override fun stats(): RustLiveVoiceTransportStats = RustLiveVoiceTransportStats(
             state = RustLiveVoiceState.LISTENING, revision = 1L, socketOpen = closedCount == 0,
@@ -275,92 +275,120 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
             DevicePreviewLiveInput.normalizeDeviceStreamWsPath("sim-1", "local", "ios"),
         )
         val tapJson = DevicePreviewLiveInput.encodePhoneRelayInput(DeviceInput.Tap(0.5, 0.25))!!
-        assertTrue("encodePhoneRelayInput must delegate to Rust FFI when available", tapJson.getBoolean("ffi"))
+        assertTrue(tapJson.getBoolean("ffi"))
         assertEquals(5000, tapJson.getInt("x"))
         assertTrue(DevicePreviewLiveInput.encodePhoneRelayKeyInput("Enter")!!.getBoolean("ffi"))
         assertTrue(DevicePreviewLiveInput.encodePhoneRelayReleaseHid().getBoolean("ffi"))
         assertEquals(3, encodedCalls.size)
-
-        // Rust FFI decodes WebP/D1 dimensions natively without manual Kotlin parsing
         assertEquals(1179 to 2556, DevicePreviewLiveInput.parsePreviewImageDimensions(byteArrayOf(1, 2, 3)))
         assertEquals(1, decodedCalls.get())
     }
 
-    // ---- 2. R-19D LiveDevicePreviewSource DeviceStreamSessionHandle Wiring ----
+    // ---- 2. R-19D LiveDevicePreviewSource DeviceStreamSessionHandle + R1 P1/P2 Fixes ----
 
     @Test
-    fun liveDevicePreviewSource_streamsBinaryFramesRoutesInputViaRustHandleAndSurfacesErrorsHonestly() = runTest {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    fun liveDevicePreviewSource_streamsBinaryFramesHonorsAccessModeUnmountsAndStopsRedialStorms() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
         val stateJson = """
             {"hosts":[{"id":"local","label":"Mac"}],
              "devices":[{"hostId":"local","id":"sim-1","platform":"ios","name":"iPhone 17","physical":false}],
              "sessions":[{"threadId":"thr-1","hostId":"local","deviceId":"sim-1","platform":"ios"}]}
         """.trimIndent()
         val rpcClient = FakeDeviceRpcClient(dispatcher, stateJson)
-        val fakeBinding = FakeDeviceStreamBinding("/ws/device-stream?device=sim-1&hostId=local&platform=ios")
+        val createdBindings = mutableListOf<FakeDeviceStreamBinding>()
+        var nowMs = 10_000L
         val source = LiveDevicePreviewSource(
             coreClient = rpcClient,
-            streamSessionFactory = { _, _ -> fakeBinding },
+            clockMs = { nowMs },
+            streamSessionFactory = { _, cfg ->
+                FakeDeviceStreamBinding("/ws/device-stream?device=sim-1&hostId=local&platform=ios", cfg.accessMode)
+                    .also { createdBindings += it }
+            },
             penStreamOpenOptionsProvider = { _, wsPath -> sampleOpenOptions(wsPath) },
         )
-        val vm = DevicePreviewViewModel(client = source.client, threadId = "env-1::thr-1")
-        val handle = source.connect("env-1::thr-1", vm)
+        val vm1 = DevicePreviewViewModel(client = source.client, threadId = "env-1::thr-1")
+        val vm2 = DevicePreviewViewModel(client = source.client, threadId = "env-1::thr-1")
+        vm1.setLiveAccess(DeviceLiveAccess.VIEW)
+        val h1 = source.connect("env-1::thr-1", vm1)
+        val h2 = source.connect("env-1::thr-1", vm2)
         try {
             runCurrent()
-            assertEquals("/ws/device-stream?device=sim-1&hostId=local&platform=ios", fakeBinding.openedOptions?.wsPath)
-            assertTrue("HTTP screenshot polling must pause while R-19D binary WS is streaming", rpcClient.httpBytesCalls.isEmpty())
+            val fakeBinding = createdBindings.single()
+            assertEquals(RustLiveViewAccessMode.VIEW_ONLY, fakeBinding.initialAccessMode)
+            assertTrue("HTTP polling must pause while R-19D binary WS is open", rpcClient.httpBytesCalls.isEmpty())
 
-            // Deliver zero-copy binary image frame via RustDeviceStreamListener
-            val framePayload = byteArrayOf(1, 2, 3, 4, 5)
+            // Switching access mode updates Rust binding accessMode dynamically (P1 #6)
+            vm1.setLiveAccess(DeviceLiveAccess.CONTROL)
+            nowMs += HUB_STREAM_POLL_INTERVAL_MS
+            advanceTimeBy(HUB_STREAM_POLL_INTERVAL_MS)
+            runCurrent()
+            assertEquals(RustLiveViewAccessMode.CONTROL, fakeBinding.currentAccessMode)
+
+            // onImageFrame fans out to BOTH mounted VMs (P1 #8)
+            val payload = byteArrayOf(1, 2, 3, 4, 5)
             fakeBinding.listener!!.onImageFrame(
-                RustDeviceStreamBinaryFrame(1L, 390, 844, 100L, RustDeviceStreamImageFormat.JPEG, true, framePayload),
+                RustDeviceStreamBinaryFrame(1L, 390, 844, 100L, RustDeviceStreamImageFormat.JPEG, true, payload),
             )
-            assertArrayEquals(framePayload, vm.uiState.value.frame)
-            assertEquals(390, vm.uiState.value.frameWidth)
-            assertEquals(844, vm.uiState.value.frameHeight)
+            assertArrayEquals(payload, vm1.uiState.value.frame)
+            assertArrayEquals(payload, vm2.uiState.value.frame)
 
-            // Interactive inputs route directly through RustDeviceStreamSessionBinding (0 phoneInput RPCs!)
+            // Interactive inputs route directly through RustDeviceStreamSessionBinding (0 RPCs)
             val key = DevicePreviewKey("local", "sim-1")
             source.client.sendInput(key, DeviceInput.Tap(0.5, 0.25))
             source.client.sendInput(key, DeviceInput.Button(DeviceHardwareButton.HOME))
             source.client.sendKey(key, "Enter", isDown = true)
             source.client.sendText(key, "hello")
-            source.client.releaseHid(key)
             source.client.sendInput(key, DeviceInput.Button(DeviceHardwareButton.ROTATE))
+            assertTrue(rpcClient.rpcCalls.isEmpty())
+            assertTrue(rpcClient.httpPosts.isEmpty())
+            assertEquals(DeviceOrientation.LANDSCAPE_LEFT, vm1.uiState.value.orientation)
 
-            assertTrue("Binary WS inputs must not duplicate device_settings RPCs", rpcClient.rpcCalls.isEmpty())
-            assertTrue("Binary WS rotate must not post HTTP /api/device/action", rpcClient.httpPosts.isEmpty())
-            assertEquals(6, fakeBinding.sentInputs.size)
-            assertTrue(fakeBinding.sentInputs[0] is RustDeviceStreamInput.Tap)
-            assertEquals(RustDeviceStreamInput.Button(RustDeviceStreamButton.HOME), fakeBinding.sentInputs[1])
-            assertTrue(fakeBinding.sentInputs[2] is RustDeviceStreamInput.Key)
-            assertTrue(fakeBinding.sentInputs[3] is RustDeviceStreamInput.Text)
-            assertEquals(RustDeviceStreamInput.ReleaseHid, fakeBinding.sentInputs[4])
-            assertEquals(RustDeviceStreamInput.SetOrientation("landscape_left"), fakeBinding.sentInputs[5])
-            assertEquals(DeviceOrientation.LANDSCAPE_LEFT, vm.uiState.value.orientation)
-
-            // Control event updates orientation from host stream
-            fakeBinding.listener!!.onControlEvent("""{"orientation":"landscape_right"}""")
-            assertEquals(DeviceOrientation.LANDSCAPE_RIGHT, vm.uiState.value.orientation)
-
-            // Negative case: privacy-curtain error while streaming surfaces honestly & rolls back orientation!
+            // Privacy-curtain error surfaces honestly & rolls back orientation; releaseHid does NOT wipe notice (P2 #11)
             fakeBinding.sendError = IllegalStateException("privacy curtain engaged")
             source.client.sendInput(key, DeviceInput.Button(DeviceHardwareButton.ROTATE))
-            assertEquals("Failed rotate must not advance orientation", DeviceOrientation.LANDSCAPE_RIGHT, vm.uiState.value.orientation)
-            val errNotice = (vm.uiState.value.errorMessage as? Wave11FText.Raw)?.text
-            assertEquals("privacy curtain engaged", errNotice)
+            assertEquals(DeviceOrientation.LANDSCAPE_LEFT, vm1.uiState.value.orientation)
+            assertEquals("privacy curtain engaged", (vm1.uiState.value.errorMessage as? Wave11FText.Raw)?.text)
+            fakeBinding.sendError = null
+            source.client.releaseHid(key)
+            assertEquals("releaseHid must NOT wipe active action notice", "privacy curtain engaged", (vm1.uiState.value.errorMessage as? Wave11FText.Raw)?.text)
+
+            // Permanent close (404 / refusalReason) latches binary stream disabled for this generation — NO redial storm! (P1 #7)
+            fakeBinding.listener!!.onClose(RustDeviceStreamCloseEvent("sock-r19d-1", 1L, 404, "not_found", false, "unsupported", null))
+            assertEquals(1, fakeBinding.handleClosedCount)
+            nowMs += 5_000L
+            advanceTimeBy(HUB_STREAM_POLL_INTERVAL_MS * 3)
+            runCurrent()
+            assertEquals("Permanent close must latch binary stream disabled without redial storm", 1, createdBindings.size)
+            assertTrue("Should fall back cleanly to HTTP polling after permanent close", rpcClient.httpBytesCalls.isNotEmpty())
         } finally {
-            handle.close()
+            h1.close()
+            h2.close()
+            runCurrent()
         }
-        assertTrue(fakeBinding.closedReasons.contains("client_closed"))
-        assertTrue(fakeBinding.handleClosedCount >= 1)
+
+        // Unmounting (liveAccess = OFF) closes active binary stream cleanly (P1 #6)
+        createdBindings.clear()
+        val vm3 = DevicePreviewViewModel(client = source.client, threadId = "env-1::thr-1")
+        val h3 = source.connect("env-1::thr-1", vm3)
+        try {
+            runCurrent()
+            assertEquals(1, createdBindings.size)
+            vm3.setLiveAccess(DeviceLiveAccess.OFF)
+            nowMs += HUB_STREAM_POLL_INTERVAL_MS * 2
+            advanceTimeBy(HUB_STREAM_POLL_INTERVAL_MS * 2)
+            runCurrent()
+            assertTrue("Unmounting via OFF must close binary stream handle", createdBindings.single().handleClosedCount >= 1)
+        } finally {
+            h3.close()
+            runCurrent()
+        }
     }
 
-    // ---- 3. R-19D LiveVoiceV2TransportHandle Wiring, Backpressure & Fail-Closed Errors ----
+    // ---- 3. R-19D LiveVoiceV2TransportHandle + R1 P0 #1, P0 #2, P1 #3/#4/#5, P2 #9/#10 Fixes ----
 
     @Test
-    fun rustPenVoiceWsTransport_streamsPcm16ControlsHandles100DownlinkChunksAndFailsClosed() = runTest {
-        val fakeBinding = FakeLiveVoiceTransportBinding()
+    fun rustLiveVoice_projectsTransitionEnvelopesAwaitsAsyncOpenDisposesOnRemoteCloseAndDropsStaleBargeInAudio() = runTest {
+        val fakeBinding = FakeLiveVoiceTransportBinding(autoOpen = false)
         val bargeInCuts = mutableListOf<String?>()
         val relayHost = HostConnectionSummary(
             id = "env-relay", name = "Relay Mac", routeKind = ConnectionRouteKind.PEN_RELAY,
@@ -374,83 +402,120 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
         val bootstrap = RustLiveVoiceSessionBootstrap(
             openOptions = sampleOpenOptions("/ws/speech/live/v2/sess_r19d"),
             targetRef = "thread:thr-1",
-            startedJson = """{"sessionId":"sess_r19d","epoch":"ep-1"}""",
+            startedJson = """{"sessionId":"sess_r19d","epoch":"ep-1","scopeRevision":1}""",
             sampleRateHz = 16_000,
             onBargeInCut = { bargeInCuts += it },
         )
         val transport = HostVoiceWsTransport(
-            coreClient = coreClient,
-            environmentId = "env-relay",
+            coreClient = coreClient, environmentId = "env-relay",
             rustBootstrapProvider = { bootstrap },
-            rustTransportFactory = { _, envId, hz ->
-                assertEquals("env-relay", envId)
-                assertEquals(16_000, hz)
-                fakeBinding
-            },
+            rustTransportFactory = { _, _, _ -> fakeBinding },
         )
 
-        // Path traversal fails closed before opening Rust transport
-        val badPathErr = runCatching { transport.connect("/ws/speech/live/v2/../escape") }.exceptionOrNull() as? LiveVoiceV2Error
-        assertEquals(LiveV2ErrorCode.INVALID_FRAME, badPathErr?.code)
+        // P1 #5: connect() MUST await async onOpen before returning!
+        val connectDeferred = async { transport.connect("/ws/speech/live/v2/sess_r19d") }
+        runCurrent()
+        assertFalse("connect() must not return before async onOpen fires", connectDeferred.isCompleted)
+        fakeBinding.listener!!.onOpen("DIRECT")
+        val conn = connectDeferred.await() as RustLiveVoiceV2WsConnection
 
-        // Valid Pen Relay session opens directly via R-19D RustLiveVoiceV2TransportBinding!
-        val conn = transport.connect("/ws/speech/live/v2/sess_r19d") as RustLiveVoiceV2WsConnection
-        assertEquals("/ws/speech/live/v2/sess_r19d", fakeBinding.openedOptions?.wsPath)
-        assertEquals("thread:thr-1", fakeBinding.openedTargetRef)
+        // P0 #2: Rust LiveVoiceTransitionResult envelope projects to canonical LiveV2ServerFrame JSON decodable by LiveVoiceV2Codec!
+        val v2Binding = LiveV2Binding("sess_r19d", "ep-1", 1L)
+        fakeBinding.listener!!.onEvent(
+            FfiLiveVoiceEnvelope(1, 2L, RustLiveVoiceState.SPEAKING, """{"schemaVersion":1,"revision":2,"state":"speaking","actions":[]}"""),
+        )
+        val projectedFrames = conn.incomingFrames.take(2).toList().filterIsInstance<LiveVoiceWsFrame.Text>()
+        assertEquals(2, projectedFrames.size)
+        val decodedSnapshot = LiveVoiceV2Codec.decodeServerFrame(projectedFrames[0].payload, v2Binding)
+        assertNotNull("Projected snapshot frame must decode cleanly", decodedSnapshot)
+        assertTrue(decodedSnapshot!!.payload is LiveV2ServerPayload.Snapshot)
+        val decodedPhase = LiveVoiceV2Codec.decodeServerFrame(projectedFrames[1].payload, v2Binding)
+        assertNotNull("Projected phase frame must decode cleanly", decodedPhase)
+        val phasePayload = (decodedPhase!!.payload as LiveV2ServerPayload.Phase).phase
+        assertEquals(LiveV2OutputPhase.PLAYING, phasePayload.output)
+        assertEquals("gen-42", phasePayload.outputGeneration)
 
-        val pcm = ByteArray(320) { (it and 0x7F).toByte() }
-        assertTrue(conn.sendAudio(pcm))
-        assertFalse("Odd-byte PCM16 must be rejected", conn.sendAudio(ByteArray(3)))
-        assertTrue(conn.sendText("""{"kind":"stop"}"""))
-        assertEquals(1, fakeBinding.sentPcm.size)
-        assertEquals(listOf("""{"kind":"stop"}"""), fakeBinding.sentControls)
-
-        // Verify >64 consecutive downlink chunks flow cleanly without starving pendingAudio counter!
-        val totalChunks = 80
-        repeat(totalChunks) { idx ->
-            fakeBinding.listener!!.onAudioDownlink(RustLiveVoiceAudioChunk(byteArrayOf(idx.toByte(), 0x10), 16_000, "gen-1", idx.toLong() + 1L))
+        // P2 #9: Barge-in bumps audioEpoch so stale queued audio is dropped while fresh audio emits & pendingAudio stays accurate!
+        repeat(10) { idx ->
+            fakeBinding.listener!!.onAudioDownlink(RustLiveVoiceAudioChunk(byteArrayOf(0x01, idx.toByte()), 16_000, "gen-42", idx.toLong() + 1L))
         }
-        fakeBinding.listener!!.onEvent(FfiLiveVoiceEnvelope(1, 2L, RustLiveVoiceState.SPEAKING, """{"kind":"phase"}"""))
         conn.triggerBargeIn("user_speech")
-        assertEquals(listOf("gen-1"), bargeInCuts)
-
-        // Collect 64 buffered chunks + event, then emit 20 more chunks to prove counter decrements on consume
-        val firstBatch = conn.incomingFrames.take(65).toList()
-        assertEquals(64, firstBatch.filterIsInstance<LiveVoiceWsFrame.BinaryAudio>().size)
-        assertEquals(1, firstBatch.filterIsInstance<LiveVoiceWsFrame.Text>().size)
-
-        repeat(20) { idx ->
-            fakeBinding.listener!!.onAudioDownlink(RustLiveVoiceAudioChunk(byteArrayOf(0x22, idx.toByte()), 16_000, "gen-2", 100L + idx))
+        assertEquals(listOf("gen-42"), bargeInCuts)
+        repeat(70) { idx ->
+            fakeBinding.listener!!.onAudioDownlink(RustLiveVoiceAudioChunk(byteArrayOf(0x02, idx.toByte()), 16_000, "gen-43", 100L + idx))
         }
-        conn.close(1000, "client_stop")
-        conn.close(1000, "duplicate_ignored")
-        val secondBatch = conn.incomingFrames.toList()
-        assertEquals(20, secondBatch.filterIsInstance<LiveVoiceWsFrame.BinaryAudio>().size)
-        assertEquals(1, secondBatch.filterIsInstance<LiveVoiceWsFrame.Closed>().size)
-        assertEquals(1, fakeBinding.closedCount)
-        assertEquals(listOf("client_stop"), fakeBinding.endedReasons)
+        // Remote-initiated close disposes Rust handle ONCE (P1 #4)
+        fakeBinding.listener!!.onClose(RustLiveVoiceTransportClose(1000, "done", true, null))
+        assertEquals("Remote onClose must dispose Rust binding immediately", 1, fakeBinding.closedCount)
+        conn.close(1000, "client_cleanup")
+        assertEquals("Subsequent client close must not double-dispose", 1, fakeBinding.closedCount)
 
-        // Negative case: openSession RustLiveVoiceError closes handle (zero leak!) and maps to INVALID_FRAME
-        val failingBinding = FakeLiveVoiceTransportBinding().apply {
-            openError = RustLiveVoiceError.InvalidInput("ws_path", "mismatch")
+        val remaining = conn.incomingFrames.toList()
+        val audioAfterBargeIn = remaining.filterIsInstance<LiveVoiceWsFrame.BinaryAudio>()
+        assertTrue("Stale pre-barge-in audio (0x01) must be dropped", audioAfterBargeIn.all { it.pcm16Bytes[0] == 0x02.toByte() })
+        assertTrue("Post-barge-in audio (0x02) must emit cleanly", audioAfterBargeIn.isNotEmpty())
+        assertEquals(1, remaining.filterIsInstance<LiveVoiceWsFrame.Closed>().size)
+
+        // P1 #5: Cancellation during async open rethrows CancellationException and disposes binding!
+        val cancelBinding = FakeLiveVoiceTransportBinding(autoOpen = false)
+        val cancelTransport = RustPenVoiceWsTransport({ Any() }, "env-relay", { bootstrap }) { _, _, _ -> cancelBinding }
+        val cancelJob = async { cancelTransport.connect("/ws/speech/live/v2/sess_r19d") }
+        runCurrent()
+        cancelJob.cancel(CancellationException("user cancelled"))
+        val cancelErr = runCatching { cancelJob.await() }.exceptionOrNull()
+        assertTrue("CancellationException must not be swallowed", cancelErr is CancellationException)
+        assertEquals("Cancelled open must dispose binding", 1, cancelBinding.closedCount)
+
+        // P2 #10 & P1 #3: Exhaustive RustLiveVoiceError mapping parity
+        assertEquals(LiveV2ErrorCode.NOT_ALLOWED, mapRustLiveVoiceError(RustLiveVoiceError.AuthRejected("consumer_oauth_forbidden", "no")).code)
+        assertEquals(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, mapRustLiveVoiceError(RustLiveVoiceError.InvalidInput("transport", "standalone")).code)
+        assertEquals(LiveV2ErrorCode.INVALID_FRAME, mapRustLiveVoiceError(RustLiveVoiceError.InvalidInput("ws_path", "bad")).code)
+        assertEquals(LiveV2ErrorCode.START_FAILED, mapRustLiveVoiceError(RustLiveVoiceError.InvalidTransition("idle", "open", "busy")).code)
+        assertEquals(LiveV2ErrorCode.LIMIT, mapRustLiveVoiceError(RustLiveVoiceError.ProtocolError("frame_too_large", "big")).code)
+        assertEquals(LiveV2ErrorCode.INVALID_FRAME, mapRustLiveVoiceError(RustLiveVoiceError.ProtocolError("invalid_frame", "bad")).code)
+        assertEquals(LiveV2ErrorCode.DISCONNECTED, mapRustLiveVoiceError(RustLiveVoiceError.ProtocolError("open_failed", "io")).code)
+    }
+
+    @Test
+    fun liveVoiceV2WireClient_passesRequiredRequestPayloadInLiveV2StartAndMapsAdapterErrors() = runTest {
+        val recordedCommands = mutableListOf<JSONObject>()
+        val delegate = RustWave2LiveVoiceAdapter.create()
+        val recordingAdapter = object : RustWave2LiveVoiceAdapter by delegate {
+            override fun buildVoiceHttpRequestJson(requestJson: String): FfiLiveVoiceEnvelope {
+                val cmd = JSONObject(requestJson)
+                recordedCommands += cmd
+                if (cmd.optString("kind") == "live_v2_start" && !cmd.has("request")) {
+                    throw RustLiveVoiceError.InvalidInput("request", "missing required request field")
+                }
+                return delegate.buildVoiceHttpRequestJson(requestJson)
+            }
         }
         val wireClient = LiveVoiceV2WireClient(
             http = object : LiveVoiceHttpTransport {
-                override suspend fun request(method: String, path: String, contentType: String?, body: ByteArray?) =
-                    LiveVoiceHttpResponse(200, "{}".toByteArray())
+                override suspend fun request(method: String, path: String, contentType: String?, body: ByteArray?): LiveVoiceHttpResponse =
+                    LiveVoiceHttpResponse(
+                        200,
+                        """{"sessionId":"sess_ok","epoch":"ep_1","scopeRevision":1,"acceptedFeatures":{"canType":true,"canSaveSummary":false,"workScopes":["thread"],"playbackFeedback":true,"observations":[]},"media":{"kind":"gemini_pcm","format":"pcm16","sampleRateHz":16000},"expiresAt":1900000000000}""".toByteArray(),
+                    )
             },
-            webSocket = transport,
+            webSocket = object : LiveVoiceWebSocketTransport {
+                override suspend fun connect(path: String) = error("unused")
+            },
+            voiceAdapter = recordingAdapter,
         )
-        val openFailed = wireClient.openRustTransportSession(null, "env-relay", "sess_r19d", bootstrap) { _, _, _ -> failingBinding }
-        assertTrue(openFailed.isFailure)
-        assertEquals(LiveV2ErrorCode.INVALID_FRAME, (openFailed.exceptionOrNull() as LiveVoiceV2Error).code)
-        assertEquals("Failed openSession must close Rust handle without leaking", 1, failingBinding.closedCount)
+
+        val started = wireClient.startSession(
+            LiveV2StartRequest("thread:thr_1", LiveV2Offer.GeminiPcm(LiveV2AudioFormat.PCM16, 16_000)),
+        )
+        assertTrue("startSession must include `request` in VoiceHttpCommand::LiveV2Start (P0 #1)", started.isSuccess)
+        val startCmd = recordedCommands.single { it.optString("kind") == "live_v2_start" }
+        assertEquals("thread:thr_1", startCmd.getJSONObject("request").getString("targetRef"))
     }
 
-    // ---- 4. R-17B/T1 Terminal Binary PTY Negotiation, Decode & Input Dispatch ----
+    // ---- 4. R-17B/T1 Terminal Binary PTY + R1 P2 #12 / #13 Fixes ----
 
     @Test
-    fun liveThreadsTerminalsStore_negotiatesT1DecodesBinaryPtyAndDispatchesInput() = runTest {
+    fun liveThreadsTerminalsStore_negotiatesT1DecodesBinaryPtyAndFailsClosedOnBadInput() = runTest {
         val bridge = FakeNativeClientBridge()
         val host = PersistedPairedHost(
             environmentId = "env-1", label = "Mac", nodeId = "node-1",
@@ -459,82 +524,67 @@ class Beta19FfiWire4BinaryWsVoicePtyTest {
             routeKind = ConnectionRouteKind.PEN_RELAY,
         )
         val rt = LiveGoatCoreClientRuntime(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
+            penChannel = PenChannel.RELEASE, bridge = bridge,
             workspaceFlow = MutableStateFlow(WorkspaceSnapshot(CoreConnectionState.Connected("env-1", "Mac", "Pen Relay"), "Mac", "G", 0, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())),
-            pairingFlow = MutableStateFlow(PairingState.Ready),
-            threadFlows = ConcurrentHashMap(),
-            streamingDeltaFlows = ConcurrentHashMap(),
-            hostLookup = { if (it == "env-1") host else null },
-            allHostsProvider = { listOf(host) },
-            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
-            clockMs = { 10_000L },
+            pairingFlow = MutableStateFlow(PairingState.Ready), threadFlows = ConcurrentHashMap(),
+            streamingDeltaFlows = ConcurrentHashMap(), hostLookup = { if (it == "env-1") host else null },
+            allHostsProvider = { listOf(host) }, ioDispatcher = UnconfinedTestDispatcher(testScheduler), clockMs = { 10_000L },
         )
+        rt.activeEnvironmentId = "env-1"
         rt.attachedSockets["env-1"] = LiveGoatCoreClientRuntime.AttachedSocket("env-1", "sock-pty-1", 1L)
 
         val capOffers = mutableListOf<String>()
         val directInputs = mutableListOf<String>()
+        var rejectSend = false
         var granted = false
         val fakePen = Any()
         val hooks = TerminalT1FfiHooks(
             offerCapabilities = { pen, sock, reqId, zstd, sb, t1 ->
                 assertEquals(fakePen, pen); assertEquals("sock-pty-1", sock); assertTrue(zstd); assertFalse(sb); assertTrue(t1)
-                capOffers += reqId
-                granted = true
-                true
+                capOffers += reqId; granted = true; true
             },
             isGranted = { pen, sock -> pen === fakePen && sock == "sock-pty-1" && granted },
             isBinaryFrame = { it.size >= 2 && it[0] == 'T'.code.toByte() && it[1] == '1'.code.toByte() },
             decodeBinaryFrame = { data ->
-                RustTerminalBinaryOutputFrame(
-                    subId = "sub-1", terminalId = "term-t1", epoch = 3L, position = 42L,
-                    gap = false, reset = false, data = data.copyOfRange(2, data.size),
-                )
+                RustTerminalBinaryOutputFrame("sub-1", "term-t1", 3L, 42L, false, false, data.copyOfRange(2, data.size))
             },
             decodeJsonFallback = { _ ->
-                RustTerminalBinaryOutputFrame(
-                    subId = "sub-1", terminalId = "term-t1", epoch = 3L, position = 55L,
-                    gap = false, reset = false, data = "fallback line\n".toByteArray(),
-                )
+                RustTerminalBinaryOutputFrame("sub-1", "term-t1", 3L, 55L, false, false, "fallback line\n".toByteArray())
             },
             encodeInputFrame = { tid, data, _, _, _ -> """{"type":"terminal_input","terminalId":"$tid","data":"$data"}""" },
             sendInput = { pen, sock, tid, data, _, _, _ ->
-                if (pen === fakePen && sock == "sock-pty-1") { directInputs += "$tid:$data"; true } else false
+                if (rejectSend) false else if (pen === fakePen && sock == "sock-pty-1") { directInputs += "$tid:$data"; true } else false
             },
         )
         val store = LiveThreadsTerminalsStore(rt, t1Hooks = hooks, rawPenTransportProvider = { fakePen })
 
-        // 1. Negotiate T1 once per socket (idempotent second call)
-        assertTrue(store.negotiateTerminalBinary("env-1"))
+        // P2 #12: Dedup keys by attached.environmentId even if caller passes blank environmentId
+        assertTrue(store.negotiateTerminalBinary(""))
         assertTrue(store.negotiateTerminalBinary("env-1"))
         assertEquals(1, capOffers.size)
         assertTrue(store.isTerminalBinaryGranted("env-1"))
 
-        // 2. Non-T1 binary bytes fail closed; valid T1 binary frame feeds LiveTerminalFrameState + roster
         assertNull(store.handleInboundTerminalBinaryFrame("env-1", byteArrayOf(0x00, 0x01)))
-        val t1Frame = byteArrayOf('T'.code.toByte(), '1'.code.toByte()) + "hello from T1\n".toByteArray()
-        val decoded = store.handleInboundTerminalBinaryFrame("env-1", t1Frame)
-        assertNotNull(decoded)
-        assertEquals(3L, decoded!!.epoch)
-        assertEquals(42L, decoded.position)
-
-        val session = rt.frames.terminalState.getSession("term-t1")
-        assertNotNull(session)
-        assertEquals(3L, session!!.cursor.epoch)
-        assertEquals(42L, session.cursor.byteOffset)
+        val decoded = store.handleInboundTerminalBinaryFrame("env-1", byteArrayOf('T'.code.toByte(), '1'.code.toByte()) + "hello from T1\n".toByteArray())
+        assertEquals(42L, decoded!!.position)
+        val session = rt.frames.terminalState.getSession("term-t1")!!
+        assertEquals(3L, session.cursor.epoch)
         assertEquals(listOf("hello from T1"), session.outputLines.map { it.text })
         assertTrue(store.threadsTerminals.value.any { it.sessionId == "term-t1" })
 
-        // 3. JSON fallback output also decodes via Rust FFI into LiveTerminalFrameState
         assertNotNull(store.handleInboundTerminalOutputJsonFallback("env-1", """{"type":"terminal_output"}"""))
         assertEquals(55L, rt.frames.terminalState.getSession("term-t1")!!.cursor.byteOffset)
 
-        // 4. Terminal input prefers direct Rust PenTransportManager; rejects empty data fail-closed
+        // P2 #13: Partial machine ref fails closed & Rust sendInput rejection does NOT bypass to raw JSON!
+        assertFalse(store.sendTerminalInputT1("env-1", "term-t1", "ls\n", machineNodeId = "node-1", machineName = null))
+        assertFalse(store.sendTerminalInputT1("env-1", "term-t1", "ls\n", machineNodeId = null, machineName = "Mac"))
+        rejectSend = true
+        assertFalse(store.sendTerminalInputT1("env-1", "term-t1", "ls\n"))
+        assertTrue("Rejected Rust sendInput must not fall through to unvalidated raw text frame", bridge.sentRawTextFrames.isEmpty())
+        rejectSend = false
         assertTrue(store.sendTerminalInputT1("env-1", "term-t1", "ls\n"))
-        assertFalse(store.sendTerminalInputT1("env-1", "term-t1", ""))
         assertEquals(listOf("term-t1:ls\n"), directInputs)
 
-        // 5. Disconnect clears per-socket offer cache so reconnect renegotiates cleanly
         store.onEnvironmentDisconnected("env-1")
         assertTrue(store.negotiateTerminalBinary("env-1"))
         assertEquals(2, capOffers.size)

@@ -48,7 +48,8 @@ internal class LiveThreadsTerminalsStore(
     private val lastScanAtMs = AtomicLong(Long.MIN_VALUE)
     private val lastSnapshotPushAtMsByEnv = ConcurrentHashMap<String, Long>()
     private val coldStartScannedEnvs = ConcurrentHashMap.newKeySet<String>()
-    private val offeredT1SocketByEnv = ConcurrentHashMap<String, String>()
+    private val t1OfferLock = Any()
+    private val offeredT1SocketByEnv = HashMap<String, String>()
     private val coldStartQueueLock = Any()
     private val pendingColdStartEnvs = ArrayDeque<String>()
     private val coldStartWorkerRunning = AtomicBoolean(false)
@@ -63,15 +64,18 @@ internal class LiveThreadsTerminalsStore(
     fun negotiateTerminalBinary(environmentId: String, includeZstd: Boolean = true, includeSchemaBinary: Boolean = false): Boolean {
         val attached = runtime.resolveAttachedSocket(environmentId) ?: return false
         val rawPen = rawPenTransportProvider() ?: return false
-        if (offeredT1SocketByEnv[environmentId] == attached.socketId) return true
-        val reqId = "term-t1-${attached.socketId}"
-        val offered = if (!includeZstd && !includeSchemaBinary) {
-            t1Hooks.offerTerminalBinary(rawPen, attached.socketId, reqId)
-        } else {
-            t1Hooks.offerCapabilities(rawPen, attached.socketId, reqId, includeZstd, includeSchemaBinary, true)
+        val envKey = attached.environmentId.ifBlank { environmentId }
+        synchronized(t1OfferLock) {
+            if (offeredT1SocketByEnv[envKey] == attached.socketId) return true
+            val reqId = "term-t1-${attached.socketId}"
+            val offered = if (!includeZstd && !includeSchemaBinary) {
+                t1Hooks.offerTerminalBinary(rawPen, attached.socketId, reqId)
+            } else {
+                t1Hooks.offerCapabilities(rawPen, attached.socketId, reqId, includeZstd, includeSchemaBinary, true)
+            }
+            if (offered) offeredT1SocketByEnv[envKey] = attached.socketId
+            return offered
         }
-        if (offered) offeredT1SocketByEnv[environmentId] = attached.socketId
-        return offered
     }
 
     fun isTerminalBinaryGranted(environmentId: String): Boolean =
@@ -94,15 +98,21 @@ internal class LiveThreadsTerminalsStore(
         machineName: String? = null,
     ): Boolean {
         if (terminalId.isBlank() || data.isEmpty()) return false
+        val hasNode = machineNodeId != null
+        val hasName = machineName != null
+        if (hasNode != hasName) return false
+        if (hasNode && (machineNodeId.isNullOrBlank() || machineName.isNullOrBlank())) return false
         val attached = runtime.resolveAttachedSocket(environmentId) ?: return false
         val rawPen = rawPenTransportProvider()
-        if (rawPen != null && t1Hooks.sendInput(rawPen, attached.socketId, terminalId, data, threadId, machineNodeId, machineName)) return true
+        if (rawPen != null) {
+            return t1Hooks.sendInput(rawPen, attached.socketId, terminalId, data, threadId, machineNodeId, machineName)
+        }
         val encoded = t1Hooks.encodeInputFrame(terminalId, data, threadId, machineNodeId, machineName) ?: JSONObject().apply {
             put("type", LiveGoatCoreClientDevSurfaces.METHOD_TERMINAL_INPUT); put("terminalId", terminalId); put("data", data)
             threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
-            if (!machineNodeId.isNullOrBlank()) put("machine", JSONObject().put("nodeId", machineNodeId).apply { machineName?.let { put("name", it) } })
+            if (hasNode) put("machine", JSONObject().put("nodeId", machineNodeId).put("name", machineName))
         }.toString()
-        return runCatching { JSONObject(encoded) }.getOrNull()?.let { runtime.sendFireAndForgetFrame(environmentId, it) } ?: false
+        return runCatching { JSONObject(encoded) }.getOrNull()?.let { runtime.sendFireAndForgetFrame(attached.environmentId, it) } ?: false
     }
 
     private fun deliverDecodedOutput(environmentId: String, frame: RustTerminalBinaryOutputFrame) {
@@ -120,7 +130,7 @@ internal class LiveThreadsTerminalsStore(
     fun onEnvironmentDisconnected(environmentId: String) {
         if (environmentId.isNotBlank()) {
             coldStartScannedEnvs.remove(environmentId)
-            offeredT1SocketByEnv.remove(environmentId)
+            synchronized(t1OfferLock) { offeredT1SocketByEnv.remove(environmentId) }
             synchronized(coldStartQueueLock) { pendingColdStartEnvs.remove(environmentId) }
         }
     }

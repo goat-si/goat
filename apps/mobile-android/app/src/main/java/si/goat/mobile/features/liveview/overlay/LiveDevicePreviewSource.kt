@@ -32,12 +32,19 @@ internal fun parsePreviewImageDimensions(bytes: ByteArray): Pair<Int, Int>? =
 
 private val DEVICE_ORIENTATION_CYCLE = listOf("portrait", "landscape_left", "portrait_upside_down", "landscape_right")
 private const val SIMULATOR_STREAM_INPUT_NOTICE = "Simulator and emulator touch/button input requires the host device-hub stream."
+private val PERMANENT_STREAM_CLOSE_CODES = setOf(404, 1002, 1003, 4401)
 
 private fun toDeviceOrientation(wire: String): DeviceOrientation = when (wire) {
     "landscape_left" -> DeviceOrientation.LANDSCAPE_LEFT
     "portrait_upside_down" -> DeviceOrientation.PORTRAIT_UPSIDE_DOWN
     "landscape_right" -> DeviceOrientation.LANDSCAPE_RIGHT
     else -> DeviceOrientation.PORTRAIT
+}
+
+private fun toRustAccessMode(access: DeviceLiveAccess): RustLiveViewAccessMode = when (access) {
+    DeviceLiveAccess.OFF -> RustLiveViewAccessMode.OFF
+    DeviceLiveAccess.VIEW -> RustLiveViewAccessMode.VIEW_ONLY
+    DeviceLiveAccess.CONTROL -> RustLiveViewAccessMode.CONTROL
 }
 
 /**
@@ -72,8 +79,15 @@ internal class LiveDevicePreviewSource(
         val key: DevicePreviewKey,
         val generation: Long,
         val binding: RustDeviceStreamSessionBinding,
+        @Volatile var accessMode: RustLiveViewAccessMode,
         @Volatile var open: Boolean = false,
         @Volatile var inputReady: Boolean = false,
+    )
+
+    private data class StreamAttemptState(
+        var failures: Int = 0,
+        var nextAllowedAtMs: Long = 0L,
+        var permanentlyDisabled: Boolean = false,
     )
 
     // AND-P0-4: Start as null (unloaded) so DevicePreviewDestination never auto-closes on Frame 1.
@@ -81,9 +95,11 @@ internal class LiveDevicePreviewSource(
     private val _loadError = MutableStateFlow<String?>(null)
     private val _hostState = MutableStateFlow(DevicePreviewHostState())
     private val connectionLock = Any()
+    private val streamLock = Any()
     private val activeConnections = ConcurrentHashMap<DevicePreviewViewModel, ActiveConnection>()
     private val activeViewModels = Collections.newSetFromMap(ConcurrentHashMap<DevicePreviewViewModel, Boolean>())
-    private val activeBinaryStreams = ConcurrentHashMap<DevicePreviewKey, ActiveBinaryStream>()
+    private val activeBinaryStreams = HashMap<DevicePreviewKey, ActiveBinaryStream>()
+    private val streamAttempts = HashMap<Pair<DevicePreviewKey, Long>, StreamAttemptState>()
     private val environmentByDeviceKey = ConcurrentHashMap<DevicePreviewKey, String>()
     private val orientationByDeviceKey = ConcurrentHashMap<DevicePreviewKey, String>()
     private val touchSynthesizer = DeviceTouchGestureSynthesizer()
@@ -126,8 +142,12 @@ internal class LiveDevicePreviewSource(
         }
     }
 
-    private fun trySendViaBinaryStream(key: DevicePreviewKey, input: RustDeviceStreamInput): BinarySendResult {
-        val stream = activeBinaryStreams[key] ?: return BinarySendResult.NOT_STREAMING
+    private fun trySendViaBinaryStream(
+        key: DevicePreviewKey,
+        input: RustDeviceStreamInput,
+        surfaceNotice: Boolean = true,
+    ): BinarySendResult {
+        val stream = synchronized(streamLock) { activeBinaryStreams[key] } ?: return BinarySendResult.NOT_STREAMING
         val state = runCatching { stream.binding.stats().state }.getOrDefault(RustDeviceStreamSessionState.CLOSED)
         if (state == RustDeviceStreamSessionState.CLOSED || state == RustDeviceStreamSessionState.ERROR) {
             closeBinaryStream(key, "stale_stream")
@@ -136,7 +156,7 @@ internal class LiveDevicePreviewSource(
         if (!stream.open && state != RustDeviceStreamSessionState.STREAMING) return BinarySendResult.NOT_STREAMING
         return try {
             stream.binding.sendInput(input)
-            matchingVms(key).forEach { it.clearActionNotice() }
+            if (surfaceNotice) matchingVms(key).forEach { it.clearActionNotice() }
             BinarySendResult.SENT
         } catch (err: Throwable) {
             val postState = runCatching { stream.binding.stats().state }.getOrDefault(RustDeviceStreamSessionState.ERROR)
@@ -144,40 +164,114 @@ internal class LiveDevicePreviewSource(
                 closeBinaryStream(key, "send_failed")
                 BinarySendResult.NOT_STREAMING
             } else {
-                val msg = err.message?.trim().takeIf { !it.isNullOrEmpty() } ?: SIMULATOR_STREAM_INPUT_NOTICE
-                matchingVms(key).forEach { it.onActionNotice(msg) }
+                if (surfaceNotice) {
+                    val msg = err.message?.trim().takeIf { !it.isNullOrEmpty() } ?: SIMULATOR_STREAM_INPUT_NOTICE
+                    matchingVms(key).forEach { it.onActionNotice(msg) }
+                }
                 BinarySendResult.FAILED_SURFACE_ONLY
             }
         }
     }
 
-    private fun ensureBinaryStream(conn: ActiveConnection, selected: DevicePreview, gen: Long): ActiveBinaryStream? {
-        for (staleKey in activeBinaryStreams.keys.toList()) {
-            if (staleKey != selected.key && matchingVms(staleKey).isEmpty()) closeBinaryStream(staleKey, "switched_device")
+    private fun sweepOrphanedBinaryStreams(reason: String) {
+        val toClose = synchronized(streamLock) {
+            activeBinaryStreams.keys.filter { k -> matchingVms(k).none { it.uiState.value.isStreamMounted } }
+                .mapNotNull { activeBinaryStreams.remove(it) }
         }
-        if (selected.physical) return null
+        for (s in toClose) disposeStream(s, reason)
+    }
+
+    private fun disposeStream(s: ActiveBinaryStream, reason: String) {
+        s.open = false
+        s.inputReady = false
+        runCatching { s.binding.closeStream(reason) }
+        runCatching { s.binding.close() }
+    }
+
+    private fun recordStreamFailure(key: DevicePreviewKey, gen: Long, permanent: Boolean) {
+        synchronized(streamLock) {
+            val st = streamAttempts.getOrPut(key to gen) { StreamAttemptState() }
+            if (permanent) {
+                st.permanentlyDisabled = true
+            } else {
+                st.failures++
+                st.nextAllowedAtMs = clockMs() + physicalIosRetryDelayMs(st.failures)
+            }
+        }
+    }
+
+    private fun ensureBinaryStream(conn: ActiveConnection, selected: DevicePreview, snap: DevicePreviewUiState): ActiveBinaryStream? {
+        sweepOrphanedBinaryStreams("unmounted_or_switched")
+        if (selected.physical || !snap.isStreamMounted) return null
+        val gen = snap.streamGeneration
+        val desiredAccess = toRustAccessMode(snap.liveAccess)
+        if (desiredAccess == RustLiveViewAccessMode.OFF) {
+            closeBinaryStream(selected.key, "access_off")
+            return null
+        }
         val envId = resolveEnv(selected.key) ?: conn.environmentId ?: return null
-        activeBinaryStreams[selected.key]?.takeIf { it.generation == gen }?.let { return it }
         val optsProvider = penStreamOpenOptionsProvider ?: return null
+        var existingToSync: ActiveBinaryStream? = null
+        val nowMs = clockMs()
+        synchronized(streamLock) {
+            if (conn.closed) return null
+            val existing = activeBinaryStreams[selected.key]
+            if (existing != null && existing.generation == gen) {
+                existingToSync = existing
+            } else {
+                val attempt = streamAttempts[selected.key to gen]
+                if (attempt != null && (attempt.permanentlyDisabled || nowMs < attempt.nextAllowedAtMs)) return null
+            }
+        }
+        existingToSync?.let { cur ->
+            if (cur.accessMode != desiredAccess) {
+                cur.accessMode = desiredAccess
+                runCatching { cur.binding.setAccessMode(desiredAccess) }
+            }
+            return cur
+        }
+
         val plat = selected.platform.name.lowercase()
-        val cfg = RustDeviceStreamSessionConfig(envId, selected.deviceId, selected.hostId, plat, RustLiveViewAccessMode.CONTROL)
+        val cfg = RustDeviceStreamSessionConfig(envId, selected.deviceId, selected.hostId, plat, desiredAccess)
         val binding = streamSessionFactory(rawPenTransport, cfg) ?: return null
         val wsPath = runCatching { binding.wsPath() }.getOrNull()
             ?: DevicePreviewLiveInput.normalizeDeviceStreamWsPath(selected.deviceId, selected.hostId, plat)
             ?: return binding.run { close(); null }
         val openOpts = optsProvider(envId, wsPath) ?: return binding.run { close(); null }
-        closeBinaryStream(selected.key, "superseded")
-        val stream = ActiveBinaryStream(selected.key, gen, binding)
-        activeBinaryStreams[selected.key] = stream
+
+        val stream = ActiveBinaryStream(selected.key, gen, binding, desiredAccess)
+        val superseded: ActiveBinaryStream?
+        synchronized(streamLock) {
+            if (conn.closed || matchingVms(selected.key).none { it.uiState.value.isStreamMounted }) {
+                runCatching { binding.close() }
+                return null
+            }
+            val current = activeBinaryStreams[selected.key]
+            if (current != null && current.generation == gen) {
+                runCatching { binding.close() }
+                return current
+            }
+            superseded = activeBinaryStreams.put(selected.key, stream)
+            streamAttempts.keys.removeAll { it.first == selected.key && it.second != gen }
+        }
+        superseded?.let { disposeStream(it, "superseded") }
+
         val listener = object : RustDeviceStreamListener {
-            override fun onOpen(path: String) { stream.open = true }
+            override fun onOpen(path: String) {
+                stream.open = true
+                synchronized(streamLock) { streamAttempts.remove(selected.key to gen) }
+            }
             override fun onInputReady(ready: Boolean) { stream.inputReady = ready }
             override fun onImageFrame(frame: RustDeviceStreamBinaryFrame) {
                 stream.open = true
                 if (frame.data.isEmpty()) return
                 val dims = if (frame.width > 0 && frame.height > 0) frame.width to frame.height else parsePreviewImageDimensions(frame.data)
-                if (dims != null) conn.viewModel.onScreenSize(dims.first, dims.second)
-                conn.viewModel.onFrame(selected.key, gen, frame.data, dims?.first ?: 0, dims?.second ?: 0)
+                for (vm in matchingVms(selected.key)) {
+                    val vmSnap = vm.uiState.value
+                    if (!vmSnap.isStreamMounted) continue
+                    if (dims != null) vm.onScreenSize(dims.first, dims.second)
+                    vm.onFrame(selected.key, vmSnap.streamGeneration, frame.data, dims?.first ?: 0, dims?.second ?: 0)
+                }
             }
             override fun onControlEvent(eventJson: String) {
                 runCatching { JSONObject(eventJson) }.getOrNull()?.optString("orientation", "")?.trim()?.takeIf { it.isNotEmpty() }?.let { o ->
@@ -187,27 +281,32 @@ internal class LiveDevicePreviewSource(
             }
             override fun onClose(event: RustDeviceStreamCloseEvent) {
                 stream.open = false; stream.inputReady = false
-                activeBinaryStreams.remove(selected.key, stream)
+                val removed = synchronized(streamLock) {
+                    if (activeBinaryStreams[selected.key] === stream) { activeBinaryStreams.remove(selected.key); true } else false
+                }
+                val permanent = event.code in PERMANENT_STREAM_CLOSE_CODES || !event.refusalReason.isNullOrBlank()
+                if (removed && !event.clean) recordStreamFailure(selected.key, gen, permanent)
+                else if (removed && permanent) recordStreamFailure(selected.key, gen, true)
                 runCatching { binding.close() }
-                conn.refreshSignal.trySend(Unit)
             }
         }
         return try {
             binding.open(openOpts, listener)
-            stream
+            val aborted = synchronized(streamLock) {
+                if (conn.closed && activeBinaryStreams[selected.key] === stream) { activeBinaryStreams.remove(selected.key); true } else false
+            }
+            if (aborted) { disposeStream(stream, "connection_closed"); null } else stream
         } catch (_: Throwable) {
-            activeBinaryStreams.remove(selected.key, stream)
+            synchronized(streamLock) { if (activeBinaryStreams[selected.key] === stream) activeBinaryStreams.remove(selected.key) }
+            recordStreamFailure(selected.key, gen, permanent = false)
             runCatching { binding.close() }
             null
         }
     }
 
     private fun closeBinaryStream(key: DevicePreviewKey, reason: String) {
-        activeBinaryStreams.remove(key)?.let { s ->
-            s.open = false; s.inputReady = false
-            runCatching { s.binding.closeStream(reason) }
-            runCatching { s.binding.close() }
-        }
+        val removed = synchronized(streamLock) { activeBinaryStreams.remove(key) }
+        removed?.let { disposeStream(it, reason) }
     }
 
     private suspend fun dispatchPhoneRelayInput(key: DevicePreviewKey, relayInput: JSONObject, surfaceNotice: Boolean = true): Boolean {
@@ -215,7 +314,7 @@ internal class LiveDevicePreviewSource(
             resolveEnv(key), "device_settings", DevicePreviewLiveInput.encodePhoneInputRpcParams(key, relayInput), "crq-${UUID.randomUUID()}",
         ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
         return when (res) {
-            is CoreValueResult.Success -> { matchingVms(key).forEach { it.clearActionNotice() }; triggerFrameRefresh(key); true }
+            is CoreValueResult.Success -> { if (surfaceNotice) matchingVms(key).forEach { it.clearActionNotice() }; triggerFrameRefresh(key); true }
             is CoreValueResult.Failure -> {
                 if (surfaceNotice) {
                     val msg = if (res.isUnavailable || DevicePreviewLiveInput.isStreamRelayUnavailableMessage(res.message)) SIMULATOR_STREAM_INPUT_NOTICE else res.message
@@ -281,7 +380,7 @@ internal class LiveDevicePreviewSource(
         override suspend fun releaseHid(key: DevicePreviewKey) {
             touchSynthesizer.clear(key)
             if (isPhysicalIos(_devices.value.orEmpty().firstOrNull { it.key == key })) return
-            if (trySendViaBinaryStream(key, RustDeviceStreamInput.ReleaseHid) != BinarySendResult.NOT_STREAMING) return
+            if (trySendViaBinaryStream(key, RustDeviceStreamInput.ReleaseHid, surfaceNotice = false) != BinarySendResult.NOT_STREAMING) return
             dispatchPhoneRelayInput(key, DevicePreviewLiveInput.encodePhoneRelayReleaseHid(), surfaceNotice = false)
         }
 
@@ -306,6 +405,7 @@ internal class LiveDevicePreviewSource(
 
     override fun retryLoad() {
         _loadError.value = null
+        synchronized(streamLock) { streamAttempts.clear() }
         val conns = synchronized(connectionLock) { activeConnections.values.filterNot { it.closed } }
         if (conns.isNotEmpty()) { conns.forEach { it.viewModel.setLoadError(null); restartPollJob(it) }; return }
         activeViewModels.forEach { it.setLoadError(null) }
@@ -324,7 +424,7 @@ internal class LiveDevicePreviewSource(
                 val selected = snap.selected
                 if (snap.isStreamMounted && selected != null) {
                     val gen = snap.streamGeneration
-                    val binary = ensureBinaryStream(conn, selected, gen)
+                    val binary = ensureBinaryStream(conn, selected, snap)
                     if (binary != null && binary.open) {
                         val wake = withTimeoutOrNull(HUB_STREAM_POLL_INTERVAL_MS) { conn.refreshSignal.receiveCatching() }
                         if (wake != null && wake.isClosed) break
@@ -358,7 +458,10 @@ internal class LiveDevicePreviewSource(
                         val wake = withTimeoutOrNull(delayMs) { conn.refreshSignal.receiveCatching() }
                         if (wake != null && wake.isClosed) break
                     } else delay(delayMs)
-                } else delay(PHYSICAL_IOS_POLL_INTERVAL_MS)
+                } else {
+                    sweepOrphanedBinaryStreams("stream_unmounted")
+                    delay(PHYSICAL_IOS_POLL_INTERVAL_MS)
+                }
             }
         }
     }
@@ -381,10 +484,9 @@ internal class LiveDevicePreviewSource(
                 if (activeConnections[viewModel] === conn) { activeConnections.remove(viewModel); activeViewModels.remove(viewModel) }
                 conn.pollJob?.cancel(); conn.pollJob = null; conn.refreshSignal.close()
             }
-            viewModel.uiState.value.selectedKey?.let { key ->
-                touchSynthesizer.clear(key)
-                if (matchingVms(key).isEmpty()) closeBinaryStream(key, "client_closed")
-            }
+            viewModel.uiState.value.selectedKey?.let { touchSynthesizer.clear(it) }
+            sweepOrphanedBinaryStreams("client_closed")
+            if (activeViewModels.isEmpty()) synchronized(streamLock) { streamAttempts.clear() }
             connScope.cancel()
         }
     }
