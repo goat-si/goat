@@ -615,14 +615,34 @@ class Beta16ThreadScrollSoakTest {
         advanceUntilIdle()
         assertEquals(6, caughtUpCalls.get())
 
-        // 5. In-flight publish generation barrier defers NO_FLUSH_NEEDED until snapshot completes, and disconnect drops stale callbacks.
+        // 5. Contiguous in-flight publish watermark defers out-of-order completions, drops disconnected hosts, and recovers on abort.
         val guard = LiveGoatCoreClientCardsCatchupGuard()
+        guard.onPublishStarted(1L)
+        guard.onPublishStarted(2L)
         assertTrue("Snapshot gen 1 still in-flight must defer env-a", guard.deferCaughtUpUntilPublished("env-a", 1L))
         assertTrue("Snapshot gen 2 still in-flight must defer env-b", guard.deferCaughtUpUntilPublished("env-b", 2L))
         assertTrue("Snapshot gen 1 still in-flight must defer env-c", guard.deferCaughtUpUntilPublished("env-c", 1L))
         guard.onEnvironmentDisconnected("env-c")
-        assertEquals(listOf("env-a"), guard.onPublishCompleted(1L))
-        assertEquals(listOf("env-b"), guard.onPublishCompleted(2L))
+        assertEquals(
+            "Out-of-order completion of gen 2 while gen 1 is still sorting must NOT advance watermark prematurely",
+            emptyList<String>(),
+            guard.onPublishCompleted(2L),
+        )
+        assertEquals(
+            "Completing gen 1 advances contiguous watermark to 2 and drains both env-a and env-b",
+            listOf("env-a", "env-b"),
+            guard.onPublishCompleted(1L),
+        )
         assertFalse("Already-published gen 2 must allow immediate inline invocation", guard.deferCaughtUpUntilPublished("env-d", 2L))
+
+        guard.onPublishStarted(3L)
+        guard.onPublishStarted(4L)
+        assertTrue(guard.deferCaughtUpUntilPublished("env-e", 4L))
+        guard.onPublishAborted(3L)
+        assertEquals(
+            "Aborting gen 3 must not strand gen 4 from advancing the watermark",
+            listOf("env-e"),
+            guard.onPublishCompleted(4L),
+        )
     }
 }
