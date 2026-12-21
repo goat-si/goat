@@ -18,6 +18,7 @@ import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnost
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Parsers
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
 import si.goat.mobile.features.settings.notifications.SettingsKeyboardPrefs
+import si.goat.mobile.features.settings.notifications.SettingsPreviewSuppression
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsProjectCheckout
@@ -28,6 +29,7 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
     val ws = runtime.workspaceFlow.value
     val targetEnvId = targetEnvironmentId()
     val hostSettings = targetEnvId?.let { runtime.frames.hostSettingsFor(it) }
+    mirrorLiveHostModelFavoritesIfPresent(targetEnvId, hostSettings)
     val hostToggles = confirmedHostTogglesFor(targetEnvId, hostSettings)
     val rustPrefs = preferencesStore.snapshot()
     val (toggles, choices, steps) = snapshotLocalPrefs()
@@ -179,6 +181,10 @@ private fun LiveSettingsSuiteService.buildNotificationsPrefs(targetEnvId: String
     }
     val confirmedBotAlerts = confirmedHostTogglesFor(targetEnvId, hostSettings)[SettingsControlIds.NOTIFICATIONS_BOT_ALERTS]
     val botAlertsOn = confirmedBotAlerts ?: if (hostSettings?.optString("goatBotAlerts") == "off") false else localAlertsEnabled
+    val hidePreviews = notifObj.optBoolean("hidePreviews", false)
+    if (!targetEnvId.isNullOrBlank() && hasConnectedHost) {
+        SettingsPreviewSuppression.record(targetEnvId, hidePreviews)
+    }
     return SettingsNotificationPrefs(
         botAlertsOnDevice = botAlertsOn,
         lockScreenHideContent = preferencesStore.snapshot().notificationPrivacy != RustNotificationPrivacyMode.FULL_PREVIEW,
@@ -192,6 +198,7 @@ private fun LiveSettingsSuiteService.buildNotificationsPrefs(targetEnvId: String
         desktopGrace = grace,
         agentScope = if (hasConnectedHost) agentScope else null,
         canWriteNotifications = hasConnectedHost,
+        hidePreviews = hidePreviews,
     )
 }
 

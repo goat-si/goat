@@ -79,6 +79,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
 import si.goat.mobile.designsystem.components.GoatProviderGlyph
@@ -134,6 +137,12 @@ internal fun ComposerModelPickerSheet(
                 hiddenModelIds = loadedHidden,
             ),
         )
+    }
+    val syncedFavorites by ModelPickerFavoritesStore.favoritesFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(initialFavoriteModelIds, syncedFavorites) {
+        if (initialFavoriteModelIds == null && syncedFavorites != picker.favoriteModelIds) {
+            picker = picker.copy(favoriteModelIds = syncedFavorites)
+        }
     }
     var finished by remember { mutableStateOf(false) }
 
@@ -212,10 +221,13 @@ internal fun ComposerModelPickerSheet(
                             ?: ModelPickerFavoritesStore.saveHidden(context, next.hiddenModelIds)
                     },
                     onToggleFavorite = { modelId ->
-                        val next = picker.toggleFavorite(modelId)
-                        picker = next
-                        onFavoritesChanged?.invoke(next.favoriteModelIds)
-                            ?: ModelPickerFavoritesStore.save(context, next.favoriteModelIds)
+                        if (onFavoritesChanged != null) {
+                            val next = picker.toggleFavorite(modelId)
+                            picker = next
+                            onFavoritesChanged.invoke(next.favoriteModelIds)
+                        } else {
+                            picker = ModelPickerFavoritesStore.toggleAndSync(context, picker, models, modelId)
+                        }
                     },
                 )
             }

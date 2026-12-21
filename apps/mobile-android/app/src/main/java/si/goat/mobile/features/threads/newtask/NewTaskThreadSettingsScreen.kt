@@ -124,6 +124,12 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
             ).openModelList(),
         )
     }
+    val syncedFavorites by ModelPickerFavoritesStore.favoritesFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(syncedFavorites) {
+        if (syncedFavorites != picker.favoriteModelIds) {
+            picker = picker.copy(favoriteModelIds = syncedFavorites)
+        }
+    }
     val activeModel = si.goat.mobile.features.threads.ComposerModelOption.resolve(
         models = state.availableModels,
         modelId = picker.draft.modelId,
@@ -159,9 +165,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
                 ModelPickerFavoritesStore.saveHidden(context, next.hiddenModelIds)
             },
             onToggleFavorite = { modelId ->
-                val next = picker.toggleFavorite(modelId)
-                picker = next
-                ModelPickerFavoritesStore.save(context, next.favoriteModelIds)
+                picker = ModelPickerFavoritesStore.toggleAndSync(context, picker, state.availableModels, modelId)
             },
             modifier = Modifier.weight(1f),
             listModifier = Modifier.weight(1f),

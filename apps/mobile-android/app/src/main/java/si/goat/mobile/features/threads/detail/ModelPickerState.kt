@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import android.content.Context
 import androidx.compose.ui.graphics.Color
 import kotlin.math.roundToInt
 import si.goat.mobile.designsystem.theme.GoatColorTokens
@@ -403,52 +402,5 @@ internal data class ModelPickerState(
             if (count <= 0) return -1
             return value.roundToInt().coerceIn(0, count - 1)
         }
-    }
-}
-
-// Lane A9 hook: internal so the new-thread draft's registered NewTaskThreadSettings and NewTaskModelPicker routes
-// (RN Stack.tsx:884-892) host this picker's two stages instead of copying them.
-internal object ModelPickerFavoritesStore {
-    private const val PREFS_NAME = "goat2_model_picker_prefs"
-    private const val KEY_FAVORITE_MODEL_IDS = "favorite_model_ids"
-    private const val KEY_HIDDEN_MODEL_IDS = "hidden_model_ids"
-
-    @Volatile
-    private var memoryFavorites: Set<String>? = null
-
-    @Volatile
-    private var memoryHidden: Set<String>? = null
-
-    private fun readSet(context: Context, key: String): Set<String> = runCatching {
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getStringSet(key, null)
-            ?.toSet()
-    }.getOrNull() ?: emptySet()
-
-    private fun writeSet(context: Context, key: String, next: Set<String>) {
-        runCatching {
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putStringSet(key, next.toSet())
-                .apply()
-        }
-    }
-
-    fun load(context: Context): Set<String> =
-        memoryFavorites ?: readSet(context, KEY_FAVORITE_MODEL_IDS).also { memoryFavorites = it }
-
-    fun save(context: Context, next: Set<String>) {
-        memoryFavorites = next
-        writeSet(context, KEY_FAVORITE_MODEL_IDS, next)
-    }
-
-    fun loadHidden(context: Context): Set<String> =
-        memoryHidden ?: readSet(context, KEY_HIDDEN_MODEL_IDS).also { memoryHidden = it }
-
-    fun saveHidden(context: Context, next: Set<String>) {
-        memoryHidden = next
-        writeSet(context, KEY_HIDDEN_MODEL_IDS, next)
     }
 }

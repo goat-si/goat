@@ -204,6 +204,7 @@ object SettingsControlIds {
     const val NOTIFICATIONS_QUIET = "notifications.quietHours"
     const val NOTIFICATIONS_NEEDS_YOU = "notifications.needsYouBypasses"
     const val NOTIFICATIONS_ONLY_AWAY = "notifications.onlyWhenAway"
+    const val NOTIFICATIONS_HIDE_PREVIEWS = "notifications.hidePreviews"
     const val NOTIFICATIONS_FINISHED = "notifications.finishedTurns"
     const val NOTIFICATIONS_GRACE = "notifications.desktopGrace"
     const val NOTIFICATIONS_ALLOW = "notifications.allow"

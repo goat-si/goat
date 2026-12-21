@@ -52,6 +52,7 @@ internal object LiveSettingsSuiteRuntimeBindings {
         if (client != null) {
             liveViewHttp = client as? LiveViewHostRpc
             cloudCalls = client as? Wave12GCloudCoreCalls
+            (client.settingsSuite as? LiveSettingsSuiteService)?.attachComposerModelFavoritesSyncBridge()
         }
     }
 
@@ -88,8 +89,8 @@ internal class LiveSettingsSuiteService(
     internal val versionLabelProvider: () -> String = { defaultVersionLabel() },
     internal val preferencesStore: RustPreferencesStoreBinding = RustPreferencesStoreAdapter.open(),
     internal val settingsStore: RustSettingsSuiteStoreBinding = RustWave2SettingsAdapter.openSettingsStore(),
-    internal val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : SettingsSuiteService, SettingsBeta16Service {
+    internal val ioDispatcher: CoroutineDispatcher = runtime.ioDispatcher,
+) : SettingsSuiteService, SettingsBeta16Service, SettingsBeta17Service {
 
     internal data class CachedServerMeta(val serverVersion: String? = null, val platform: String? = null, val availableVersion: String? = null)
     internal data class PlannedHostRpc(val method: String, val params: JSONObject, val onSuccess: ((String) -> Unit)? = null)
@@ -104,7 +105,7 @@ internal class LiveSettingsSuiteService(
 
     private val confirmedHostTogglesByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, Boolean>>()
     private val lastHostSettingsRawByEnv = ConcurrentHashMap<String, String>()
-    private val lastHydratedNotifsRawByEnv = ConcurrentHashMap<String, String>()
+    internal val beta17 = LiveSettingsBeta17State()
     internal val cachedFallbacksByBot = ConcurrentHashMap<String, List<BotFallbackEntry>>()
     internal val cachedBotFastRoutingByKey = ConcurrentHashMap<String, Boolean>()
     internal val cachedBotExcludeSharedMemoryByKey = ConcurrentHashMap<String, Boolean>()
@@ -270,10 +271,10 @@ internal class LiveSettingsSuiteService(
         if (envId.isNullOrBlank()) {
             return JSONObject(settingsStore.snapshotSectionJson("default", RustSettingsSection.NOTIFICATIONS).payloadJson).optJSONObject("data") ?: JSONObject()
         }
-        val hostRawStr = runtime.frames.hostSettingsFor(envId)?.optJSONObject("notifications")?.toString()
-        if (hostRawStr != null && hostRawStr != lastHydratedNotifsRawByEnv[envId]) {
-            lastHydratedNotifsRawByEnv[envId] = hostRawStr
-            runCatching { settingsStore.mergeNotificationPreferencesJson(envId, hostRawStr) }
+        val hostNotifs = runtime.frames.hostSettingsFor(envId)?.optJSONObject("notifications")
+        if (hostNotifs != null && beta17.lastHostNotifsObjByEnv[envId] !== hostNotifs) {
+            beta17.lastHostNotifsObjByEnv[envId] = hostNotifs
+            runCatching { settingsStore.mergeNotificationPreferencesJson(envId, normalizeHostNotificationsJsonForHydration(hostNotifs).toString()) }
         }
         return JSONObject(settingsStore.snapshotSectionJson(envId, RustSettingsSection.NOTIFICATIONS).payloadJson).optJSONObject("data") ?: JSONObject()
     }
@@ -294,6 +295,7 @@ internal class LiveSettingsSuiteService(
         val envId = targetEnvironmentId()
         val tasks = mutableListOf<SettingsScheduledTask>()
         if (envId != null && runtime.isConnected(envId)) {
+            if (runtime.frames.hostSettingsFor(envId) == null) ensureLiveHostSettings(envId, timeoutMs = 250L)
             (performScopedRpc(envId, "list_scheduled_tasks", JSONObject()) as? CoreValueResult.Success)?.let { res ->
                 val root = runCatching { JSONObject(res.value) }.getOrNull()
                 (root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks")).mapObjects { t ->
@@ -444,6 +446,7 @@ internal class LiveSettingsSuiteService(
         id == SettingsControlIds.NOTIFICATIONS_QUIET -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("quietHours", JSONObject().put("enabled", value)))))
         id == SettingsControlIds.NOTIFICATIONS_NEEDS_YOU -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("muteExemptNeedsYou", value))))
         id == SettingsControlIds.NOTIFICATIONS_ONLY_AWAY -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("phoneOnlyWhenAway", value))))
+        id == SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS -> planHidePreviewsToggleImpl(envId, value)
         id == SettingsControlIds.GOAT_BOT_SESSION_ROUTING -> {
             val botId = resolvedMainBotId(envId)
             PlannedHostRpc("update_bot", JSONObject().put("botId", botId).put("fastRouting", JSONObject().put("enabled", !value))) { cachedBotFastRoutingByKey[botCacheKey(envId, botId)] = value }
@@ -775,22 +778,18 @@ internal class LiveSettingsSuiteService(
     override suspend fun loadComputerUseReadiness(environmentId: String) = loadComputerUseReadinessImpl(environmentId)
     override suspend fun updateServerControls(environmentId: String, patch: si.goat.mobile.features.settings.pages.ServerControlsPatch) = updateServerControlsImpl(environmentId, patch)
     override suspend fun loadGlobalAndBuiltInSkills(environmentId: String) = loadGlobalAndBuiltInSkillsImpl(environmentId)
+    override suspend fun loadHostModelFavorites(environmentId: String?) = loadHostModelFavoritesImpl(environmentId)
+    override suspend fun updateHostModelFavorites(environmentId: String, changes: List<HostModelFavoriteChange>) = updateHostModelFavoritesImpl(environmentId, changes)
 
     companion object {
         private const val CANONICAL_MAIN_BOT_ID = "goat"
         private val HTTP_STATUS_REGEX = Regex("""HTTP (\d{3})""")
         private val MACHINE_ROUTABLE_RPCS = setOf(
-            "update_settings", "update_bot", "archive_bot", "restore_bot", "reset_bot_memory",
-            "list_bots", "clear_session", "memory_list_files", "memory_read_file", "memory_write_file",
-            "memory_remove_file", "memory_forget", "bot_channel", "slack_channel", "archive_thread",
-            "delete_thread", "refresh_providers", "list_refs", "list_computer_use_apps",
-            "resume_computer_use", "stop_computer_use", "revoke_computer_use_app",
-            "computer_use_permissions", "rescan_global_skills",
+            "update_settings", "update_bot", "archive_bot", "restore_bot", "reset_bot_memory", "list_bots", "clear_session",
+            "memory_list_files", "memory_read_file", "memory_write_file", "memory_remove_file", "memory_forget",
+            "bot_channel", "slack_channel", "archive_thread", "delete_thread", "refresh_providers", "list_refs",
+            "list_computer_use_apps", "resume_computer_use", "stop_computer_use", "revoke_computer_use_app", "computer_use_permissions", "rescan_global_skills",
         )
-
-        internal fun defaultVersionLabel(): String {
-            val name = BuildConfig.VERSION_NAME.trim().ifEmpty { "0.0.0" }
-            return if (BuildConfig.VERSION_CODE > 0) "$name (${BuildConfig.VERSION_CODE})" else name
-        }
+        internal fun defaultVersionLabel(): String = BuildConfig.VERSION_NAME.trim().ifEmpty { "0.0.0" }.let { n -> if (BuildConfig.VERSION_CODE > 0) "$n (${BuildConfig.VERSION_CODE})" else n }
     }
 }

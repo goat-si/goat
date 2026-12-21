@@ -331,12 +331,13 @@ class UnconfiguredSettingsSuiteService : SettingsSuiteService {
 class PreviewSettingsSuiteService(
     initial: SettingsSuiteSnapshot = SettingsSuiteFixtures.snapshot(),
     private val deletionPollsUntilDeleted: Int? = null,
-) : SettingsSuiteService, SettingsBeta16Service {
+) : SettingsSuiteService, SettingsBeta16Service, SettingsBeta17Service {
     private var current = initial
     private var remainingPolls: Int? = null
     private val envDetailPreview = SettingsEnvironmentDetailPreviewStore({ current }, { current = it })
     internal val scheduledTaskPreview = SettingsScheduledTaskPreviewStore({ current }, { current = it })
     private val beta16Preview = PreviewSettingsBeta16Store()
+    private val beta17Preview = PreviewHostModelFavoritesStore()
 
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
         val remaining = remainingPolls
@@ -673,4 +674,6 @@ class PreviewSettingsSuiteService(
     override suspend fun loadComputerUseReadiness(environmentId: String) = M4CResult.Success(si.goat.mobile.features.settings.pages.ServerControlsComputerUseReadiness("Computer Use is ready on this computer.", emergencyStopped = previewComputerUseStopped))
     override suspend fun updateServerControls(environmentId: String, patch: si.goat.mobile.features.settings.pages.ServerControlsPatch): M4CResult<SettingsServerControls> { val next = beta16Preview.updateServerControls(environmentId, current.server, patch); current = current.copy(server = next); return M4CResult.Success(next) }
     override suspend fun loadGlobalAndBuiltInSkills(environmentId: String) = M4CResult.Success(beta16Preview.loadSkills(environmentId))
+    override suspend fun loadHostModelFavorites(environmentId: String?) = beta17Preview.load(current, environmentId)
+    override suspend fun updateHostModelFavorites(environmentId: String, changes: List<HostModelFavoriteChange>) = beta17Preview.update(environmentId, changes)
 }

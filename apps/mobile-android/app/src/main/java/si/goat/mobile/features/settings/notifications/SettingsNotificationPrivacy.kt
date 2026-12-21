@@ -183,6 +183,7 @@ internal class SettingsNotificationPrivacyController(
             SettingsControlIds.NOTIFICATIONS_QUIET_PRESET,
             SettingsControlIds.NOTIFICATIONS_NEEDS_YOU,
             SettingsControlIds.NOTIFICATIONS_ONLY_AWAY,
+            SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS,
             SettingsControlIds.NOTIFICATIONS_FINISHED,
             SettingsControlIds.NOTIFICATIONS_GRACE,
         )

@@ -1,5 +1,9 @@
 package si.goat.mobile.features.settings.notifications
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.pages.SettingsControl
@@ -75,6 +79,13 @@ internal fun applyNotificationsPreviewMutation(
     snapshot: SettingsSuiteSnapshot,
     mutation: SettingsMutation,
 ): M4CResult<SettingsSuiteSnapshot>? {
+    if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS) {
+        val next = snapshot.notifications.copy(hidePreviews = mutation.value)
+        snapshot.environments.firstOrNull { it.connected }?.id?.let { envId ->
+            SettingsPreviewSuppression.record(envId, mutation.value)
+        }
+        return M4CResult.Success(snapshot.copy(notifications = next))
+    }
     if (mutation is SettingsMutation.Choose && mutation.id == SettingsControlIds.NOTIFICATIONS_QUIET_PRESET) {
         val preset = SettingsNotificationsModel.QUIET_WINDOW_PRESETS.getOrNull(mutation.index)
             ?: return M4CResult.Failure(
@@ -84,6 +95,49 @@ internal fun applyNotificationsPreviewMutation(
         return M4CResult.Success(snapshot.copy(notifications = next))
     }
     return null
+}
+
+/**
+ * Reactive host-synced `hidePreviews` registry (`PR #6886`, `HostNotificationSettings.hidePreviews`).
+ * Updated from live `subscribe_settings` frames and confirmed `update_settings` RPC responses so
+ * notification builders and thread-list preview renderers suppress sensitive message snippets
+ * consistently per paired environment.
+ */
+object SettingsPreviewSuppression {
+    const val GENERIC_PREVIEW_PLACEHOLDER = "New update"
+
+    private val _hidePreviewsByEnv = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val hidePreviewsByEnv: StateFlow<Map<String, Boolean>> = _hidePreviewsByEnv.asStateFlow()
+
+    fun record(environmentId: String, hidePreviews: Boolean) {
+        val env = environmentId.trim()
+        if (env.isEmpty()) return
+        _hidePreviewsByEnv.update { current ->
+            if (current[env] == hidePreviews) current else current + (env to hidePreviews)
+        }
+    }
+
+    fun clearEnvironment(environmentId: String) {
+        val env = environmentId.trim()
+        if (env.isEmpty()) return
+        _hidePreviewsByEnv.update { it - env }
+    }
+
+    fun shouldHidePreviews(environmentId: String?): Boolean {
+        val env = environmentId?.trim().orEmpty()
+        if (env.isEmpty()) return false
+        return _hidePreviewsByEnv.value[env] == true
+    }
+
+    fun suppressPreviewText(
+        environmentId: String?,
+        rawPreview: String,
+        genericPlaceholder: String = GENERIC_PREVIEW_PLACEHOLDER,
+    ): String = if (shouldHidePreviews(environmentId)) genericPlaceholder else rawPreview
+
+    internal fun resetForTesting() {
+        _hidePreviewsByEnv.value = emptyMap()
+    }
 }
 
 /**
