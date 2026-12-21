@@ -43,7 +43,7 @@ pub use blob::{
     seal_file_change_patch_text, seal_tool_output, seal_tool_outputs,
 };
 /// Blocking store work from async code without parking a Tokio worker.
-pub use blocking::off_async_workers;
+pub use blocking::{lock_off_async_workers, off_async_workers};
 pub use error::{Result, StoreError};
 pub use find::{FIND_MATCHES_MAX_BYTES, ThreadFindScan};
 /// The Windows device-name rule the store applies to new thread folders, for callers naming files.

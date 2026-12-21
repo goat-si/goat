@@ -7,6 +7,7 @@
 //! [off_async_workers] first moves the worker's queue to another thread, so the wait parks only the
 //! calling task.
 
+use std::sync::{LockResult, Mutex, MutexGuard, TryLockError};
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 /// Run blocking `work` without holding a Tokio worker. On a multi-thread runtime it runs under
@@ -26,9 +27,21 @@ pub fn off_async_workers<R>(work: impl FnOnce() -> R) -> R {
     }
 }
 
+/// Lock `mutex`, waiting for it off the async workers: an uncontended lock is taken in place, a
+/// contended one (its holder may be in a disk sync) is waited for in [off_async_workers].
+pub fn lock_off_async_workers<T>(mutex: &Mutex<T>) -> LockResult<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Err(poisoned),
+        Err(TryLockError::WouldBlock) => off_async_workers(|| mutex.lock()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::off_async_workers;
+    use super::{lock_off_async_workers, off_async_workers};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     #[test]
     fn runs_inline_outside_a_runtime_and_on_a_current_thread_runtime() {
@@ -53,5 +66,43 @@ mod tests {
         assert_eq!(rt.block_on(worker).unwrap(), 2);
         let pool = rt.spawn_blocking(|| off_async_workers(|| 3));
         assert_eq!(rt.block_on(pool).unwrap(), 3);
+    }
+
+    /// Two tasks wait for a held lock on a 2-worker runtime; a third task still runs.
+    #[test]
+    fn a_contended_lock_is_waited_for_off_the_workers() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .build()
+            .unwrap();
+        let lock = Arc::new(Mutex::new(0));
+        let held = lock.lock().unwrap();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let waiters: Vec<_> = (0..2)
+            .map(|_| {
+                let (lock, entered) = (lock.clone(), entered_tx.clone());
+                rt.spawn(async move {
+                    entered.send(()).unwrap();
+                    *lock_off_async_workers(&lock).unwrap() += 1;
+                })
+            })
+            .collect();
+        for _ in 0..2 {
+            entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        rt.spawn(async move {
+            let _ = tx.send(());
+        });
+        let ran = rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        for waiter in waiters {
+            rt.block_on(waiter).unwrap();
+        }
+        assert!(
+            ran.is_ok(),
+            "a task could not run while two tasks waited for a lock"
+        );
+        assert_eq!(*lock_off_async_workers(&lock).unwrap(), 2);
     }
 }

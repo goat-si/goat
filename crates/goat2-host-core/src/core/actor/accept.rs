@@ -751,7 +751,8 @@ impl Actor {
         };
         if let Some(boundary) = &input.target_boundary {
             let order = self.host.publish_order(&self.id);
-            let _ordered = crate::core::host_publish::wait_publish_order(&order);
+            let _ordered =
+                goat2_thread_store::lock_off_async_workers(&order).expect("publish order");
             let mut archived = false;
             let mut caller_ended = false;
             let appended = self
