@@ -190,22 +190,21 @@ extension UniFFINativeClientBridge {
                         if let dict = delivery.preParsed?.dict {
                             bridge.recordInboundRpcErrorIfPresent(dict)
                         }
-                        let ingested = bridge.ffiLifecycleLock.withLock { () -> Bool in
-                            guard !bridge.isStaleSocket(
-                                environmentID: delivery.environmentID,
-                                socketID: delivery.socketID,
-                                epoch: delivery.attachmentEpoch
-                            ) else { return false }
-                            _ = try? bridge.handle.ingestRawFrame(
-                                environmentId: delivery.environmentID,
-                                socketId: delivery.socketID,
-                                attachmentEpoch: delivery.attachmentEpoch,
-                                rawJson: delivery.rawJSON,
-                                nowMs: UniFFINativeClientBridge.nowMs()
-                            )
-                            return true
-                        }
-                        guard ingested, !bridge.isStaleSocket(
+                        guard !bridge.isStaleSocket(
+                            environmentID: delivery.environmentID,
+                            socketID: delivery.socketID,
+                            epoch: delivery.attachmentEpoch
+                        ) else { return }
+                        // Run off `ffiLifecycleLock`: `NativeClientHandle` is internally `Send + Sync`
+                        // and epoch-fenced in Rust, so bulk SQLite/FTS5 upserts never stall urgent RPCs or `onOpen`.
+                        _ = try? bridge.handle.ingestRawFrame(
+                            environmentId: delivery.environmentID,
+                            socketId: delivery.socketID,
+                            attachmentEpoch: delivery.attachmentEpoch,
+                            rawJson: delivery.rawJSON,
+                            nowMs: UniFFINativeClientBridge.nowMs()
+                        )
+                        guard !bridge.isStaleSocket(
                             environmentID: delivery.environmentID,
                             socketID: delivery.socketID,
                             epoch: delivery.attachmentEpoch
@@ -229,18 +228,17 @@ extension UniFFINativeClientBridge {
                     if let parsedRoot {
                         bridge.recordInboundRpcErrorIfPresent(parsedRoot)
                     }
-                    let ingested = bridge.ffiLifecycleLock.withLock { () -> Bool in
-                        guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return false }
-                        _ = try? bridge.handle.ingestRawFrame(
-                            environmentId: envID,
-                            socketId: socketId,
-                            attachmentEpoch: epoch,
-                            rawJson: text,
-                            nowMs: UniFFINativeClientBridge.nowMs()
-                        )
-                        return true
-                    }
-                    guard ingested, !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
+                    guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
+                    // Run off `ffiLifecycleLock`: `NativeClientHandle` is internally `Send + Sync`
+                    // and epoch-fenced in Rust so urgent RPC replies never wait on bulk SQLite/FTS5 writes.
+                    _ = try? bridge.handle.ingestRawFrame(
+                        environmentId: envID,
+                        socketId: socketId,
+                        attachmentEpoch: epoch,
+                        rawJson: text,
+                        nowMs: UniFFINativeClientBridge.nowMs()
+                    )
+                    guard !bridge.isStaleSocket(environmentID: envID, socketID: socketId, epoch: epoch) else { return }
                     bridge.notifyInboundFrame(
                         environmentID: envID,
                         socketID: socketId,

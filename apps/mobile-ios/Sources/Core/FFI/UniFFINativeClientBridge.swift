@@ -107,6 +107,45 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         let byStatus: [ShellCardStatusBucket]
     }
 
+    /// Single-query projection of Rust `NativeClientHandle::shell_cards_summary()` (`FfiShellCardCounts`)
+    /// into `NativeShellSummaryRecord`, eliminating the 1+M per-environment SQLite `cardsCounts` loop.
+    static func buildShellSummaryFromSingleQuery(
+        total: UInt64,
+        byStatus: [ShellCardStatusBucket],
+        byEnvironment: [ShellCardStatusBucket]
+    ) -> NativeShellSummaryRecord {
+        let globalCounts = aggregateStatusCounts(byStatus)
+        let envBuckets: [ShellCardEnvironmentBuckets]
+        if byEnvironment.count == 1, let only = byEnvironment.first {
+            envBuckets = [
+                ShellCardEnvironmentBuckets(
+                    environmentID: only.key,
+                    total: only.count,
+                    byStatus: byStatus
+                ),
+            ]
+        } else if globalCounts.running == 0 && globalCounts.needsYou == 0 && globalCounts.archived == 0 {
+            // Every environment has exact zero status counts when global status buckets are all zero.
+            envBuckets = byEnvironment.map { env in
+                ShellCardEnvironmentBuckets(
+                    environmentID: env.key,
+                    total: env.count,
+                    byStatus: []
+                )
+            }
+        } else {
+            // Per-environment running/needsYou breakdown is unavailable from one global query; leave
+            // `machines` empty so `LiveGoatCoreClient+WorkspaceSnapshot` preserves `hotMachine?.waiting`
+            // / `hotMachine?.running` fallback counts instead of clobbering them with fabricated zeros.
+            envBuckets = []
+        }
+        return buildShellSummary(
+            total: total,
+            byStatus: byStatus,
+            byEnvironment: envBuckets
+        )
+    }
+
     /// Maps Rust `NativeClientHandle::shell_cards_summary()` (`FfiShellCardCounts`) into
     /// `NativeShellSummaryRecord` without touching legacy `ConversationCache::shell_summary`.
     static func buildShellSummary(
@@ -168,9 +207,9 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     let pairingService: GoatClientCore.PenPairingService
     let penChannel: GoatPenChannel
     let lock = NSLock()
-    /// Serializes `(isStaleSocket + handle.ingestRawFrame)` against `handle.onSocketClosed` so an
-    /// offloaded inbound frame can never enter Rust after `onClose` finishes (strict lock order:
-    /// `ffiLifecycleLock` -> `lock`).
+    /// Serializes socket attach/close lifecycle (`attachSocket` + `recordAttachmentEpoch`,
+    /// `onSocketClosed`, `closeManagedSocket`); `handle.ingestRawFrame` runs lock-free outside this
+    /// mutex using `isStaleSocket` + Rust `NativeClientHandle`'s internal Send+Sync epoch fencing.
     let ffiLifecycleLock = NSLock()
     let inboundFrameDispatcher = InboundFrameDispatcher()
     var penHttpMediaStorage: PenHttpMedia?
@@ -410,47 +449,13 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         let globalStatusBuckets = counts.byStatus.map {
             ShellCardStatusBucket(key: $0.key, count: $0.count)
         }
-        let envBuckets: [ShellCardEnvironmentBuckets]
-        if counts.byEnvironment.count == 1, let only = counts.byEnvironment.first {
-            envBuckets = [
-                ShellCardEnvironmentBuckets(
-                    environmentID: only.key,
-                    total: only.count,
-                    byStatus: globalStatusBuckets
-                ),
-            ]
-        } else {
-            let shell = handle.shellCache()
-            var mapped: [ShellCardEnvironmentBuckets] = []
-            mapped.reserveCapacity(counts.byEnvironment.count)
-            for env in counts.byEnvironment {
-                let filter = FfiShellCardCountFilter(
-                    environmentId: env.key,
-                    kind: nil,
-                    ownedOnly: false
-                )
-                guard let envCounts = try? shell.cardsCounts(
-                    generation: shell.generation(),
-                    class: .required,
-                    filter: filter
-                ) else {
-                    return nil
-                }
-                let statusBuckets = envCounts.byStatus.map {
-                    ShellCardStatusBucket(key: $0.key, count: $0.count)
-                }
-                mapped.append(ShellCardEnvironmentBuckets(
-                    environmentID: env.key,
-                    total: env.count,
-                    byStatus: statusBuckets
-                ))
-            }
-            envBuckets = mapped
+        let environmentBuckets = counts.byEnvironment.map {
+            ShellCardStatusBucket(key: $0.key, count: $0.count)
         }
-        return Self.buildShellSummary(
+        return Self.buildShellSummaryFromSingleQuery(
             total: counts.total,
             byStatus: globalStatusBuckets,
-            byEnvironment: envBuckets
+            byEnvironment: environmentBuckets
         )
     }
 
