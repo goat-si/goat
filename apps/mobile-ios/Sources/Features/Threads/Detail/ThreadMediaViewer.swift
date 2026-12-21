@@ -169,8 +169,11 @@ struct ThreadMediaViewer: View {
                 #if canImport(AVKit)
                 ThreadVideoPage(
                     url: url,
+                    revision: loader.revision(for: item),
                     title: item.title,
                     isRetrying: loader.isRetrying(item),
+                    onLoaded: { loader.markLoaded(item) },
+                    onFailed: { loader.markFailed(item) },
                     onRetry: { Task { await loader.retry(item) } }
                 )
                 #endif
@@ -263,16 +266,31 @@ struct ThreadMediaViewerHeader: View {
 
 #if canImport(AVKit)
 /// A video page; keeps `AVPlayer` in state across drag/page re-renders, replaces the item cleanly
-/// when retry refreshes the authenticated URL, and surfaces a retryable error state on failure.
+/// when retry refreshes the authenticated URL (including identical `.localExport`/`pen.invalid` URLs
+/// keyed by `revision` + `localRetryCount`), and clears `ThreadMediaLoader.retrying` on load/failure.
 private struct ThreadVideoPage: View {
+    private struct LoadKey: Hashable {
+        let url: URL
+        let revision: Int
+        let localRetryCount: Int
+    }
+
     let url: URL
+    let revision: Int
     let title: String
     let isRetrying: Bool
+    let onLoaded: () -> Void
+    let onFailed: () -> Void
     let onRetry: () -> Void
     @State private var player: AVPlayer?
-    @State private var loadedURL: URL?
+    @State private var loadedKey: LoadKey?
+    @State private var localRetryCount = 0
     @State private var playbackFailed = false
     @State private var statusObservation: NSKeyValueObservation?
+
+    private var currentKey: LoadKey {
+        LoadKey(url: url, revision: revision, localRetryCount: localRetryCount)
+    }
 
     var body: some View {
         Group {
@@ -282,7 +300,8 @@ private struct ThreadVideoPage: View {
                         .foregroundStyle(.white.opacity(0.8))
                     Button(isRetrying ? "Retrying…" : "Retry") {
                         playbackFailed = false
-                        loadedURL = nil
+                        loadedKey = nil
+                        localRetryCount &+= 1
                         onRetry()
                     }
                     .foregroundStyle(.white)
@@ -297,9 +316,10 @@ private struct ThreadVideoPage: View {
                 ProgressView().tint(.white)
             }
         }
-        .task(id: url) {
-            guard loadedURL != url || player == nil else { return }
-            loadPlayer(for: url)
+        .task(id: currentKey) {
+            let key = currentKey
+            guard loadedKey != key || player == nil else { return }
+            loadPlayer(for: key)
         }
         .onDisappear {
             statusObservation?.invalidate()
@@ -308,25 +328,34 @@ private struct ThreadVideoPage: View {
         }
     }
 
-    private func loadPlayer(for targetURL: URL) {
+    private func loadPlayer(for key: LoadKey) {
         statusObservation?.invalidate()
         statusObservation = nil
         player?.pause()
         playbackFailed = false
-        let item = AVPlayerItem(url: targetURL)
+        let item = AVPlayerItem(url: key.url)
         let activePlayer = player ?? AVPlayer()
         activePlayer.replaceCurrentItem(with: item)
-        statusObservation = item.observe(\.status, options: [.new]) { observedItem, _ in
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { observedItem, _ in
             let status = observedItem.status
             Task { @MainActor in
-                if status == .failed {
+                guard activePlayer.currentItem === observedItem else { return }
+                switch status {
+                case .readyToPlay:
+                    onLoaded()
+                case .failed:
                     playbackFailed = true
                     activePlayer.pause()
+                    onFailed()
+                case .unknown:
+                    break
+                @unknown default:
+                    break
                 }
             }
         }
         player = activePlayer
-        loadedURL = targetURL
+        loadedKey = key
         activePlayer.play()
     }
 }

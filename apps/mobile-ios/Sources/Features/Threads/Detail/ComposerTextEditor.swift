@@ -117,14 +117,14 @@ public enum ComposerIMESyncEngine {
 
     /// Stateful external-update guard preventing SwiftUI re-renders (such as incoming tool calls or
     /// `read_page` refreshes) from clobbering active typing, jumping the caret, or unmarking Korean
-    /// Hangul IME composition when `bindingText` lags one event behind `UITextView.text`.
+    /// Hangul IME composition when `bindingText` lags behind `UITextView.text`.
     public struct ExternalSyncState: Sendable, Equatable {
         public private(set) var lastSyncedText: String
         public private(set) var lastObservedBindingText: String
         public private(set) var recentLocalSyncs: [String]
         public private(set) var lastAppliedExternalRevision: UInt64
 
-        public static let maxRecentLocalSyncs = 16
+        public static let maxRecentLocalSyncs = 64
 
         public init(initialText: String = "", initialExternalRevision: UInt64 = 0) {
             self.lastSyncedText = initialText
@@ -150,14 +150,17 @@ public enum ComposerIMESyncEngine {
         }
 
         /// Resolves whether `updateUIView` should mutate `UITextView.text` / `markedTextRange`.
-        /// Guarantees that tool-call re-renders with stale or unchanged `bindingText` NEVER call
-        /// `unmarkText()`, NEVER overwrite `view.text`, and NEVER move `selectedRange`.
+        /// When `tracksExternalMutations == true` (Thread & NewTask composers), ONLY an explicit
+        /// `externalMutationRevision` change may overwrite a focused editor — guaranteeing that even
+        /// heavy tool-call stalls after 16+ Hangul keystrokes NEVER call `unmarkText()`, NEVER
+        /// overwrite `view.text`, and NEVER move `selectedRange`.
         public mutating func resolveExternalUpdate(
             bindingText: String,
             viewText: String,
             hasMarkedText: Bool,
             isFirstResponder: Bool,
-            externalMutationRevision: UInt64
+            externalMutationRevision: UInt64,
+            tracksExternalMutations: Bool = false
         ) -> ExternalTextAction {
             if externalMutationRevision != lastAppliedExternalRevision {
                 lastAppliedExternalRevision = externalMutationRevision
@@ -180,6 +183,11 @@ public enum ComposerIMESyncEngine {
             }
 
             if isFirstResponder {
+                if tracksExternalMutations {
+                    // Caller bumps `externalMutationRevision` on every genuine programmatic draft mutation;
+                    // any unversioned mismatch while focused is strictly a stale SwiftUI render.
+                    return .noop
+                }
                 if bindingText == lastObservedBindingText {
                     return .noop
                 }
@@ -189,12 +197,6 @@ public enum ComposerIMESyncEngine {
                     return .noop
                 }
                 if hasMarkedText {
-                    if bindingText.isEmpty {
-                        lastObservedBindingText = bindingText
-                        lastSyncedText = bindingText
-                        recentLocalSyncs.removeAll()
-                        return .unmarkAndSetText(bindingText)
-                    }
                     return .noop
                 }
                 lastObservedBindingText = bindingText
@@ -214,6 +216,44 @@ public enum ComposerIMESyncEngine {
             recentLocalSyncs.removeAll()
             return .setText(bindingText)
         }
+    }
+}
+
+/// Non-observable `@MainActor` tracker distinguishing user-typed `ComposerTextEditor` edits from
+/// programmatic external `draftText` mutations (Send clear, `restoreFailedDraft`, `startSideChat`,
+/// `releaseResolvedDecisions`, "Use template", Mention/Slash/Dictation, queued edit) without
+/// causing extra SwiftUI re-renders or false bumps on unrelated `sendErrorMessage` updates.
+@MainActor
+public final class ComposerDraftOriginTracker {
+    private var pendingEditorEmits: [String] = []
+    private static let maxPending = 64
+
+    public init() {}
+
+    /// Records a value written by `ComposerTextEditor`'s binding setter during user typing.
+    public func recordEditorEmit(_ text: String) {
+        if pendingEditorEmits.last != text {
+            pendingEditorEmits.append(text)
+            if pendingEditorEmits.count > Self.maxPending {
+                pendingEditorEmits.removeFirst(pendingEditorEmits.count - Self.maxPending)
+            }
+        }
+    }
+
+    /// Returns `true` if `observedDraft` matches a pending editor-emitted value (consuming up to it),
+    /// or `false` if `observedDraft` came from an external programmatic mutation (clearing pending emits).
+    public func consumeEditorEmitIfMatching(_ observedDraft: String) -> Bool {
+        if let idx = pendingEditorEmits.firstIndex(of: observedDraft) {
+            pendingEditorEmits.removeFirst(idx + 1)
+            return true
+        }
+        pendingEditorEmits.removeAll()
+        return false
+    }
+
+    /// Clears pending editor emits after an explicit programmatic reset (e.g. Send).
+    public func resetPending() {
+        pendingEditorEmits.removeAll()
     }
 }
 
@@ -238,9 +278,12 @@ struct ComposerTextEditor: UIViewRepresentable {
     /// Each new value asks this text view, and nothing else, to give up the keyboard (a feed tap, RN collapseComposer).
     var blurRequests = 0
     /// Monotonic counter bumped only on explicit programmatic draft mutations (Send clear, Mention/Slash insert,
-    /// Dictation commit, template fill, queued-message edit/cancel) so SwiftUI tool-call re-renders never clobber
-    /// active typing or Korean Hangul IME composition.
+    /// Dictation commit, template fill, queued-message edit/cancel, side-chat clear, failed-send restore) so
+    /// SwiftUI tool-call re-renders never clobber active typing or Korean Hangul IME composition.
     var externalMutationRevision: UInt64 = 0
+    /// True when the host view wires `ComposerDraftOriginTracker` and bumps `externalMutationRevision` on every
+    /// programmatic mutation, allowing `updateUIView` to unconditionally ignore unversioned stale bindings while focused.
+    var tracksExternalMutations: Bool = false
     /// False while the composer slot is hidden (a question is pending): the text view takes no focus, no typing and no
     /// hardware Return.
     var acceptsInput = true
@@ -303,7 +346,8 @@ struct ComposerTextEditor: UIViewRepresentable {
             viewText: view.text ?? "",
             hasMarkedText: hasMarked,
             isFirstResponder: view.isFirstResponder,
-            externalMutationRevision: externalMutationRevision
+            externalMutationRevision: externalMutationRevision,
+            tracksExternalMutations: tracksExternalMutations
         ) {
         case .noop:
             break
@@ -348,7 +392,7 @@ struct ComposerTextEditor: UIViewRepresentable {
                     view.selectedRange = desired
                 }
                 coordinator.lastReportedSelectionUTF16 = offset
-                onSelectionChange(offset)
+                DispatchQueue.main.async { onSelectionChange(offset) }
             }
             let requestID = request.id
             DispatchQueue.main.async { onFocusApplied(requestID) }

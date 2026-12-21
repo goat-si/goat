@@ -73,6 +73,7 @@ enum ThreadMarkdownStandaloneVideoParser {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !label.contains("["), !label.contains("]"),
                   !destination.isEmpty,
+                  !destination.contains("("), !destination.contains(")"),
                   destination.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
             else { return nil }
             guard isPlayableVideoDestination(destination) else { return nil }
@@ -130,9 +131,9 @@ final class ThreadVideoPosterCache {
 
     private let capacity: Int
     private var storage: [String: (entry: Entry, stamp: UInt64)] = [:]
-    private var inFlight: [String: Task<Entry?, Never>] = [:]
+    private var inFlight: [String: (token: UUID, task: Task<Entry?, Never>)] = [:]
     private var clock: UInt64 = 0
-    private var observers: [any NSObjectProtocol] = []
+    private nonisolated(unsafe) var observers: [any NSObjectProtocol] = []
 
     init(capacity: Int = 48) {
         self.capacity = max(8, capacity)
@@ -156,8 +157,19 @@ final class ThreadVideoPosterCache {
         observers.append(trim)
     }
 
-    func cachedEntry(for url: URL) -> Entry? {
-        let key = url.absoluteString
+    deinit {
+        for token in observers {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    private static func cacheKey(for url: URL, maxPixelDimension: CGFloat) -> String {
+        let clampedMax = Int(max(120, min(1440, maxPixelDimension)).rounded())
+        return "\(url.absoluteString)|\(clampedMax)"
+    }
+
+    func cachedEntry(for url: URL, maxPixelDimension: CGFloat = 960) -> Entry? {
+        let key = Self.cacheKey(for: url, maxPixelDimension: maxPixelDimension)
         guard let found = storage[key] else { return nil }
         clock &+= 1
         storage[key] = (found.entry, clock)
@@ -165,24 +177,31 @@ final class ThreadVideoPosterCache {
     }
 
     func loadPoster(for url: URL, maxPixelDimension: CGFloat = 960) async -> Entry? {
-        let key = url.absoluteString
-        if let hit = cachedEntry(for: url) {
+        let clampedMax = max(120, min(1440, maxPixelDimension))
+        let key = Self.cacheKey(for: url, maxPixelDimension: clampedMax)
+        if let hit = cachedEntry(for: url, maxPixelDimension: clampedMax) {
             return hit
         }
+        let token: UUID
         let task: Task<Entry?, Never>
         if let existing = inFlight[key] {
-            task = existing
+            token = existing.token
+            task = existing.task
         } else {
-            let clampedMax = max(120, min(1440, maxPixelDimension))
+            let newToken = UUID()
             let created = Task.detached(priority: .utility) { () -> Entry? in
                 await Self.extractPoster(url: url, maxPixelDimension: clampedMax)
             }
-            inFlight[key] = created
+            inFlight[key] = (newToken, created)
+            token = newToken
             task = created
         }
         let result = await task.value
-        inFlight[key] = nil
-        if let result {
+        if inFlight[key]?.token == token {
+            inFlight[key] = nil
+        }
+        // Only cache entries that yielded a decoded poster image so transient network/auth failures can retry.
+        if let result, result.image != nil {
             clock &+= 1
             storage[key] = (result, clock)
             if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
@@ -199,6 +218,7 @@ final class ThreadVideoPosterCache {
     private nonisolated static func extractPoster(url: URL, maxPixelDimension: CGFloat) async -> Entry? {
         let asset = AVURLAsset(url: url)
         var resolvedRatio = ThreadMarkdownVideoLayout.defaultAspectRatio
+        var foundTrackRatio = false
         if let tracks = try? await asset.loadTracks(withMediaType: .video), let track = tracks.first {
             if let (naturalSize, preferredTransform) = try? await track.load(.naturalSize, .preferredTransform) {
                 let transformed = naturalSize.applying(preferredTransform)
@@ -206,6 +226,7 @@ final class ThreadVideoPosterCache {
                 let height = abs(transformed.height)
                 if width > 0, height > 0 {
                     resolvedRatio = ThreadMarkdownVideoLayout.clampAspectRatio(width / height)
+                    foundTrackRatio = true
                 }
             }
         }
@@ -219,11 +240,10 @@ final class ThreadVideoPosterCache {
         } catch {
             cgImage = nil
         }
-        if let cgImage, cgImage.width > 0, cgImage.height > 0,
-           resolvedRatio == ThreadMarkdownVideoLayout.defaultAspectRatio
-        {
+        if let cgImage, cgImage.width > 0, cgImage.height > 0, !foundTrackRatio {
             resolvedRatio = ThreadMarkdownVideoLayout.clampAspectRatio(CGFloat(cgImage.width) / CGFloat(cgImage.height))
         }
+        guard cgImage != nil || foundTrackRatio else { return nil }
         return Entry(image: cgImage, aspectRatio: resolvedRatio)
     }
 }
@@ -277,6 +297,14 @@ struct ThreadMarkdownVideoView: View {
             } else if let player {
                 VideoPlayer(player: player)
                     .accessibilityLabel(title)
+                    .overlay {
+                        if isPreparingPlayback {
+                            ProgressView()
+                                .tint(.white)
+                                .accessibilityLabel("Loading video")
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         fullscreenButton
                     }
@@ -320,61 +348,53 @@ struct ThreadMarkdownVideoView: View {
     }
 
     private func posterCard(url: URL) -> some View {
-        ZStack {
-            Button {
-                startPlayback(url: url)
-            } label: {
-                ZStack {
-                    if let cgImage = poster?.image {
-                        Image(decorative: cgImage, scale: 1.0)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    if isPreparingPlayback {
-                        ProgressView()
-                            .tint(.white)
-                            .accessibilityLabel("Loading video")
-                    } else {
-                        ZStack {
-                            Circle()
-                                .fill(Color.black.opacity(0.6))
-                                .frame(width: 48, height: 48)
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .offset(x: 1.5)
-                        }
+        Button {
+            startPlayback(url: url)
+        } label: {
+            ZStack {
+                if let cgImage = poster?.image {
+                    Image(decorative: cgImage, scale: 1.0)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if isPreparingPlayback {
+                    ProgressView()
+                        .tint(.white)
+                        .accessibilityLabel("Loading video")
+                } else {
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.6))
+                            .frame(width: 48, height: 48)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .offset(x: 1.5)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(isPreparingPlayback)
-            .accessibilityLabel("Play \(title)")
-            .accessibilityHint("Touch and hold for media actions")
-
-            VStack {
-                HStack {
-                    Spacer(minLength: 0)
-                    fullscreenButton
-                }
-                Spacer(minLength: 0)
-                HStack {
-                    Spacer(minLength: 0)
-                    Text(title)
-                        .font(.caption)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .padding(8)
-                }
-            }
-            .allowsHitTesting(true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isPreparingPlayback)
+        .accessibilityLabel("Play \(title)")
+        .accessibilityHint("Touch and hold for media actions")
+        .overlay(alignment: .topTrailing) {
+            fullscreenButton
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(8)
+                .allowsHitTesting(false)
         }
     }
 
@@ -424,20 +444,24 @@ struct ThreadMarkdownVideoView: View {
     }
 
     private func startPlayback(url: URL) {
-        guard !isPreparingPlayback else { return }
+        stopPlayback()
         playbackFailed = false
         isPreparingPlayback = true
         let playerItem = AVPlayerItem(url: url)
         let newPlayer = AVPlayer(playerItem: playerItem)
-        statusObservation = playerItem.observe(\.status, options: [.new]) { observedItem, _ in
+        let mediaItem = item
+        statusObservation = playerItem.observe(\.status, options: [.initial, .new]) { observedItem, _ in
             let status = observedItem.status
             Task { @MainActor in
+                guard self.player === newPlayer, newPlayer.currentItem === observedItem else { return }
                 switch status {
                 case .readyToPlay:
                     isPreparingPlayback = false
+                    loader.markLoaded(mediaItem)
                 case .failed:
                     isPreparingPlayback = false
                     playbackFailed = true
+                    loader.markFailed(mediaItem)
                     stopPlayback()
                 case .unknown:
                     break
@@ -447,15 +471,24 @@ struct ThreadMarkdownVideoView: View {
             }
         }
         player = newPlayer
-        isPreparingPlayback = false
         newPlayer.play()
     }
 
     private func retryLoad() {
         stopPlayback()
         playbackFailed = false
+        let mediaItem = item
         Task {
-            await loader.retry(item)
+            await loader.retry(mediaItem)
+            guard !Task.isCancelled else { return }
+            if loader.hasFailed(mediaItem) {
+                return
+            }
+            if let freshURL = loader.url(for: mediaItem) {
+                startPlayback(url: freshURL)
+            } else {
+                loader.markFailed(mediaItem)
+            }
         }
     }
 

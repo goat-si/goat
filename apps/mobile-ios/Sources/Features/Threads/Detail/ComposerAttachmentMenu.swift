@@ -183,6 +183,14 @@ struct ComposerAttachmentPickers: ViewModifier {
         }
         if !pickedURLs.isEmpty {
             viewModel.stageImportedFileURLs(pickedURLs)
+            await viewModel.waitForPendingAttachmentStaging()
+            let toRemove = pickedURLs
+            Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                for url in toRemove {
+                    try? fm.removeItem(at: url)
+                }
+            }
         }
     }
 
@@ -215,6 +223,7 @@ struct ComposerAttachmentPickers: ViewModifier {
         }()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-composer-picks", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        Self.sweepStaleTempPicks(in: dir)
         return try await withCheckedThrowingContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: resolved.type.identifier) { url, error in
                 if let error {
@@ -236,6 +245,25 @@ struct ComposerAttachmentPickers: ViewModifier {
                     continuation.resume(returning: dest)
                 } catch {
                     continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private static func sweepStaleTempPicks(in dir: URL, olderThan seconds: TimeInterval = 300) {
+        let cutoff = Date().addingTimeInterval(-seconds)
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            for file in files {
+                if let modDate = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                   modDate < cutoff
+                {
+                    try? fm.removeItem(at: file)
                 }
             }
         }
@@ -262,9 +290,7 @@ struct ComposerAttachmentPickers: ViewModifier {
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else { continue }
                 let contentType = item.supportedContentTypes.first
-                let isVideo = item.supportedContentTypes.contains(where: {
-                    $0.conforms(to: .movie) || $0.conforms(to: .video) || $0.identifier.lowercased().contains("webm")
-                })
+                let isVideo = DraftAttachmentMediaMIME.isPickedVideoContentTypes(item.supportedContentTypes)
                 let ext = DraftAttachmentMediaMIME.preferredFileExtension(
                     forMimeType: contentType?.preferredMIMEType,
                     isVideoHint: isVideo,

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -48,6 +49,14 @@ final class Build18ComposerBounceVideoTests: XCTestCase {
         XCTAssertTrue(
             barSource.contains("externalMutationRevision"),
             "ThreadComposerBarView must pass externalMutationRevision into ComposerTextEditor"
+        )
+        XCTAssertTrue(
+            barSource.contains("ComposerDraftOriginTracker"),
+            "ThreadComposerBarView must use ComposerDraftOriginTracker to separate user typing from external draft mutations"
+        )
+        XCTAssertFalse(
+            barSource.contains(".onChange(of: viewModel.sendErrorMessage)"),
+            "Unrelated sendErrorMessage changes must NEVER bump externalMutationRevision and disturb IME"
         )
         let columnSource = try readSource("Features/Threads/Detail/ThreadComposerColumn.swift")
         XCTAssertTrue(
@@ -110,9 +119,54 @@ final class Build18ComposerBounceVideoTests: XCTestCase {
             viewText: "네 확인",
             hasMarkedText: true,
             isFirstResponder: true,
-            externalMutationRevision: 1
+            externalMutationRevision: 1,
+            tracksExternalMutations: true
         )
         XCTAssertEqual(sendClear, .unmarkAndSetText(""))
+    }
+
+    func testLongHangulTypingBurstOver30EventsNeverClobbersOnDelayedStaleBindingAndOriginTrackerSeparatesExternalMutations() {
+        var state = ComposerIMESyncEngine.ExternalSyncState(initialText: "", initialExternalRevision: 0)
+        // Simulate 30 Hangul jamo/syllable mutations (exceeding old 16-entry buffer) while tool calls stall SwiftUI.
+        var composed = ""
+        for i in 1...30 {
+            composed += (i % 2 == 0) ? "가" : "ㄱ"
+            state.recordLocalChange(composed)
+        }
+        // Delayed stale empty binding arrives while markedTextRange is active: MUST NOT wipe draft.
+        XCTAssertEqual(
+            state.resolveExternalUpdate(
+                bindingText: "",
+                viewText: composed,
+                hasMarkedText: true,
+                isFirstResponder: true,
+                externalMutationRevision: 0,
+                tracksExternalMutations: true
+            ),
+            .noop
+        )
+        // Delayed stale non-empty binding arrives after syllable commits: MUST NOT revert draft.
+        XCTAssertEqual(
+            state.resolveExternalUpdate(
+                bindingText: "ㄱ가",
+                viewText: composed,
+                hasMarkedText: false,
+                isFirstResponder: true,
+                externalMutationRevision: 0,
+                tracksExternalMutations: true
+            ),
+            .noop
+        )
+
+        // ComposerDraftOriginTracker cleanly distinguishes user keystrokes vs external mutations.
+        let tracker = ComposerDraftOriginTracker()
+        tracker.recordEditorEmit("안")
+        tracker.recordEditorEmit("안녕")
+        XCTAssertTrue(tracker.consumeEditorEmitIfMatching("안"))
+        XCTAssertTrue(tracker.consumeEditorEmitIfMatching("안녕"))
+        // External clear (Send / startSideChat) or restore (restoreFailedDraft) returns false -> bumps revision.
+        XCTAssertFalse(tracker.consumeEditorEmitIfMatching(""))
+        XCTAssertFalse(tracker.consumeEditorEmitIfMatching("Restored after failure"))
     }
 
     func testExternalSyncStateProtectsRapidNonIMETypingAndBackspaceFromStaleRerenders() {
@@ -341,9 +395,10 @@ final class Build18ComposerBounceVideoTests: XCTestCase {
             ThreadMarkdownStandaloneVideoParser.video(in: "<https://cdn.example.com/out/capture.m4v>"),
             ThreadMarkdownImage(alt: "capture.m4v", source: "https://cdn.example.com/out/capture.m4v")
         )
-        // Line-anchored file link and loopback URL stay out of inline video embeds.
+        // Line-anchored file link, loopback URL, and multi-link line stay out of inline video embeds.
         XCTAssertNil(ThreadMarkdownStandaloneVideoParser.video(in: "[Clip](clips/demo.mp4#L10)"))
         XCTAssertNil(ThreadMarkdownStandaloneVideoParser.video(in: "http://localhost:8080/clip.mp4"))
+        XCTAssertNil(ThreadMarkdownStandaloneVideoParser.video(in: "[a](foo.mp4)[b](bar.mp4)"))
 
         let blocks: [MarkdownBlock] = [
             .paragraph(id: 0, text: "Before video"),
@@ -424,6 +479,30 @@ final class Build18ComposerBounceVideoTests: XCTestCase {
         XCTAssertTrue(SentAttachmentMediaClassifier.isVideo(octetWebm))
         XCTAssertTrue(SentAttachmentMediaClassifier.isVideo(octetMp4))
         XCTAssertFalse(SentAttachmentMediaClassifier.isVideo(pdf))
+
+        // Live Photos (image + movie companion types) must NEVER be misclassified as videos.
+        XCTAssertFalse(DraftAttachmentMediaMIME.isPickedVideoContentTypes([.image, .movie]))
+        XCTAssertFalse(DraftAttachmentMediaMIME.isPickedVideoContentTypes([.livePhoto, .quickTimeMovie]))
+        XCTAssertTrue(DraftAttachmentMediaMIME.isPickedVideoContentTypes([.mpeg4Movie]))
+        XCTAssertTrue(DraftAttachmentMediaMIME.isPickedVideoContentTypes([.quickTimeMovie]))
+        XCTAssertTrue(DraftAttachmentMediaMIME.isPickedVideoContentTypes([.movie]))
+
+        // Verify zero-copy video transfer, retry completion hooks, and non-nested SentVideoPosterCard buttons.
+        let photoPickerSource = try readSource("Features/Threads/Detail/PhotoAttachmentPickerView.swift")
+        XCTAssertTrue(photoPickerSource.contains("PickedVideoFileTransferable"))
+        XCTAssertTrue(photoPickerSource.contains("onCommitVideos != nil"))
+
+        let videoViewSource = try readSource("Features/Threads/Detail/ThreadMarkdownVideoView.swift")
+        XCTAssertTrue(videoViewSource.contains("loader.markLoaded(mediaItem)"))
+        XCTAssertTrue(videoViewSource.contains("loader.markFailed(mediaItem)"))
+
+        let viewerSource = try readSource("Features/Threads/Detail/ThreadMediaViewer.swift")
+        XCTAssertTrue(viewerSource.contains("loader.markLoaded(item)"))
+        XCTAssertTrue(viewerSource.contains("loader.markFailed(item)"))
+
+        let sentSource = try readSource("Features/Threads/Detail/SentAttachmentActions.swift")
+        XCTAssertTrue(sentSource.contains("onPlay: { operation = .play }"))
+        XCTAssertTrue(sentSource.contains(".onChange(of: isFullscreenPresented)"))
     }
 
     func testInlineMarkdownVideoRendersHeadlessInLightAndDark() throws {

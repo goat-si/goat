@@ -74,6 +74,21 @@ public enum DraftAttachmentMediaMIME {
         return baseMime.isEmpty ? "application/octet-stream" : baseMime
     }
 
+    /// Returns `true` only for pure video `PhotosPickerItem` content types, excluding Live Photos
+    /// (which expose companion movie types alongside `.image` / `.livePhoto`).
+    public static func isPickedVideoContentTypes(_ types: [UTType]) -> Bool {
+        guard !types.isEmpty else { return false }
+        if types.contains(where: { $0.conforms(to: .image) || $0.conforms(to: .livePhoto) }) {
+            return false
+        }
+        return types.contains(where: {
+            $0.conforms(to: .movie)
+                || $0.conforms(to: .video)
+                || $0.conforms(to: .audiovisualContent)
+                || $0.identifier.lowercased().contains("webm")
+        })
+    }
+
     /// Returns a safe file extension for picked media temp copies (never falling back to `.jpg` for a video).
     public static func preferredFileExtension(
         forMimeType mimeType: String?,

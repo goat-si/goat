@@ -29,6 +29,7 @@ public struct ThreadComposerBarView: View {
     @State private var cursorUTF16: Int = 0
     @State private var cursorRequest: Int?
     @State private var externalMutationRevision: UInt64 = 0
+    @State private var draftOriginTracker = ComposerDraftOriginTracker()
     @State private var voice: VoiceInputViewModel
     @State private var wrappedCompactLatchLength: Int?
     #if !os(iOS)
@@ -158,24 +159,24 @@ public struct ThreadComposerBarView: View {
         }
         .onChange(of: viewModel.draftText) { _, newDraft in
             updateWrapLatch(draftLength: newDraft.count, editorHeight: measuredEditorHeight)
-        }
-        .onChange(of: viewModel.isSending) { _, isSending in
-            // Send clears `draftText = ""` synchronously before suspending; bump external revision so
-            // active IME text clears immediately without bumping during subsequent typing.
-            if isSending {
+            if !draftOriginTracker.consumeEditorEmitIfMatching(newDraft) {
                 externalMutationRevision &+= 1
             }
         }
-        .onChange(of: viewModel.sendErrorMessage) { _, error in
-            if error != nil {
+        .onChange(of: viewModel.isSending) { _, isSending in
+            // Covers synchronous Send clear even if SwiftUI coalesces `"" -> typed -> ""` before `.onChange(of: draftText)`.
+            if isSending {
+                draftOriginTracker.resetPending()
                 externalMutationRevision &+= 1
             }
         }
         .onChange(of: viewModel.editingQueuedEntry?.id) { _, _ in
+            draftOriginTracker.resetPending()
             externalMutationRevision &+= 1
         }
         .onChange(of: viewModel.composerFocusRequest?.id) { _, requestID in
             if requestID != nil {
+                draftOriginTracker.resetPending()
                 externalMutationRevision &+= 1
             }
         }
@@ -279,6 +280,7 @@ public struct ThreadComposerBarView: View {
                     Spacer(minLength: 0)
                     Button("Cancel") {
                         viewModel.cancelEditingQueuedMessage()
+                        draftOriginTracker.resetPending()
                         externalMutationRevision &+= 1
                     }
                     .font(GoatTokens.Typography.caption.weight(.medium))
@@ -306,6 +308,7 @@ public struct ThreadComposerBarView: View {
         // The '@' and '/' menus float above the composer, out of its layout (RN ComposerPopoverAnchor.tsx:16-23).
         .composerFloatingMenus {
             ComposerMentionMenu(viewModel: viewModel, cursorUTF16: composerCursor) { text, cursor in
+                draftOriginTracker.resetPending()
                 viewModel.draftText = text
                 externalMutationRevision &+= 1
                 cursorUTF16 = cursor
@@ -320,6 +323,7 @@ public struct ThreadComposerBarView: View {
                 onFork: onFork,
                 onClear: onClear
             ) { cursor in
+                draftOriginTracker.resetPending()
                 externalMutationRevision &+= 1
                 cursorUTF16 = cursor
                 cursorRequest = cursor
@@ -389,7 +393,13 @@ public struct ThreadComposerBarView: View {
     private var plainComposerField: some View {
         #if os(iOS)
         ComposerTextEditor(
-            text: $viewModel.draftText,
+            text: Binding(
+                get: { viewModel.draftText },
+                set: { next in
+                    draftOriginTracker.recordEditorEmit(next)
+                    viewModel.draftText = next
+                }
+            ),
             placeholder: viewModel.composerPlaceholder,
             textColor: UIColor(palette.foreground.color),
             placeholderColor: UIColor(palette.iconMuted.color),
@@ -404,6 +414,7 @@ public struct ThreadComposerBarView: View {
             onFocusApplied: { viewModel.consumeComposerFocusRequest(id: $0) },
             blurRequests: viewModel.composerBlurRequests,
             externalMutationRevision: externalMutationRevision,
+            tracksExternalMutations: true,
             acceptsInput: !viewModel.isComposerSlotHidden,
             onSubmit: { alternate in
                 guard viewModel.canSendDraft else { return }
@@ -460,6 +471,7 @@ public struct ThreadComposerBarView: View {
     }
 
     private func commitTranscript(_ text: String, _ cursor: Int) {
+        draftOriginTracker.resetPending()
         viewModel.draftText = text
         externalMutationRevision &+= 1
     }

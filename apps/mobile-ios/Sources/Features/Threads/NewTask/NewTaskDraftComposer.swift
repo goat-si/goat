@@ -20,6 +20,7 @@ struct NewTaskDraftComposer: View {
     @State private var measuredEditorHeight: CGFloat = 0
     @State private var wrappedCompactLatchLength: Int?
     @State private var externalMutationRevision: UInt64 = 0
+    @State private var draftOriginTracker = ComposerDraftOriginTracker()
     @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
 
     /// Matches RN `NewTaskDraftScreen`: allows videos alongside photos whenever attachment import is enabled.
@@ -91,6 +92,15 @@ struct NewTaskDraftComposer: View {
         }
         .onChange(of: viewModel.text) { _, nextText in
             updateWrapLatch(draftLength: nextText.count, editorHeight: measuredEditorHeight)
+            if !draftOriginTracker.consumeEditorEmitIfMatching(nextText) {
+                externalMutationRevision &+= 1
+            }
+        }
+        .onChange(of: viewModel.isSubmitting) { _, submitting in
+            if submitting {
+                draftOriginTracker.resetPending()
+                externalMutationRevision &+= 1
+            }
         }
         .modifier(
             NewTaskDraftAttachmentPickers(
@@ -123,13 +133,20 @@ struct NewTaskDraftComposer: View {
     private var draftTextEditor: some View {
         #if os(iOS)
         ComposerTextEditor(
-            text: $viewModel.text,
+            text: Binding(
+                get: { viewModel.text },
+                set: { next in
+                    draftOriginTracker.recordEditorEmit(next)
+                    viewModel.text = next
+                }
+            ),
             placeholder: "Ask anything",
             textColor: UIColor(palette.foreground.color),
             placeholderColor: UIColor(palette.iconMuted.color),
             tintColor: UIColor(palette.focus.color),
             enterBehavior: ComposerPreferences.load().enterBehavior,
             externalMutationRevision: externalMutationRevision,
+            tracksExternalMutations: true,
             onSubmit: { _ in
                 guard viewModel.canSend else { return }
                 Task { await viewModel.send() }
@@ -140,6 +157,7 @@ struct NewTaskDraftComposer: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
         } action: { _, newHeight in
+            guard abs(measuredEditorHeight - newHeight) > 0.5 else { return }
             measuredEditorHeight = newHeight
             updateWrapLatch(draftLength: viewModel.text.count, editorHeight: newHeight)
         }
@@ -213,6 +231,7 @@ struct NewTaskDraftComposer: View {
     }
 
     private func commitTranscript(_ text: String, _ cursor: Int) {
+        draftOriginTracker.resetPending()
         viewModel.text = text
         externalMutationRevision &+= 1
     }
@@ -298,7 +317,12 @@ struct NewTaskDraftComposer: View {
     private func handleAttachmentAction(_ action: ComposerAttachmentAction) {
         switch action {
         case .photoLibrary:
-            isPhotoPickerPresented = true
+            // Defer presentation by one turn so SwiftUI's Menu UIContextMenuInteraction finishes
+            // dismissing before presenting PHPickerViewController (matches ThreadComposerBarView).
+            Task { @MainActor in
+                await Task.yield()
+                isPhotoPickerPresented = true
+            }
         case .takePhoto:
             Task {
                 if let refusal = await ComposerAttachmentPickers.cameraRefusalBeforePresenting() {
@@ -439,9 +463,7 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else { continue }
                 let contentType = item.supportedContentTypes.first
-                let isVideo = item.supportedContentTypes.contains(where: {
-                    $0.conforms(to: .movie) || $0.conforms(to: .video) || $0.identifier.lowercased().contains("webm")
-                })
+                let isVideo = DraftAttachmentMediaMIME.isPickedVideoContentTypes(item.supportedContentTypes)
                 let ext = DraftAttachmentMediaMIME.preferredFileExtension(
                     forMimeType: contentType?.preferredMIMEType,
                     isVideoHint: isVideo,

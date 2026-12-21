@@ -53,6 +53,7 @@ struct SentAttachmentActions<Label: View>: View {
     @State private var playingFile: SentAttachmentFile?
     @State private var poster: ThreadVideoPosterCache.Entry?
     @State private var isFullscreenPresented = false
+    @State private var isRowVisible = true
     @State private var shareFile: SentAttachmentFile?
     @State private var failed = false
     @StateObject private var viewerLoader = ThreadMediaLoader(loadWorkspace: nil)
@@ -84,25 +85,26 @@ struct SentAttachmentActions<Label: View>: View {
                         .frame(height: 72)
                         .accessibilityLabel(item.name)
                 }
+            } else if isVideo {
+                SentVideoPosterCard(
+                    name: item.name,
+                    sizeLabel: ThreadMessageAttachmentsView.formatSize(item.sizeBytes),
+                    poster: poster,
+                    isLoading: operation == .play || operation == .fullscreen,
+                    onPlay: { operation = .play },
+                    onFullscreen: {
+                        if playingFile != nil {
+                            isFullscreenPresented = true
+                        } else {
+                            operation = .fullscreen
+                        }
+                    }
+                )
             } else {
                 Button {
                     if playable { operation = .play } else { open() }
                 } label: {
-                    if isVideo {
-                        SentVideoPosterCard(
-                            name: item.name,
-                            sizeLabel: ThreadMessageAttachmentsView.formatSize(item.sizeBytes),
-                            poster: poster,
-                            isLoading: operation == .play || operation == .fullscreen,
-                            onFullscreen: {
-                                if playingFile != nil {
-                                    isFullscreenPresented = true
-                                } else {
-                                    operation = .fullscreen
-                                }
-                            }
-                        )
-                    } else if isAudio {
+                    if isAudio {
                         LabelView(name: item.name, video: false)
                     } else {
                         label()
@@ -176,11 +178,20 @@ struct SentAttachmentActions<Label: View>: View {
                 if !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled { failed = true }
             }
         }
+        .onAppear {
+            isRowVisible = true
+        }
         .onDisappear {
+            isRowVisible = false
             operation = nil
             player?.pause()
             player = nil
             if !isFullscreenPresented {
+                playingFile = nil
+            }
+        }
+        .onChange(of: isFullscreenPresented) { _, presented in
+            if !presented && !isRowVisible {
                 playingFile = nil
             }
         }
@@ -225,6 +236,7 @@ struct SentAttachmentActions<Label: View>: View {
         let sizeLabel: String
         let poster: ThreadVideoPosterCache.Entry?
         let isLoading: Bool
+        let onPlay: () -> Void
         let onFullscreen: () -> Void
 
         private var aspectRatio: CGFloat {
@@ -234,27 +246,35 @@ struct SentAttachmentActions<Label: View>: View {
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
             ZStack {
-                Color.black
-                if let cgImage = poster?.image {
-                    Image(decorative: cgImage, scale: 1.0)
-                        .resizable()
-                        .scaledToFill()
-                }
-                if isLoading {
-                    ProgressView()
-                        .tint(.white)
-                        .accessibilityLabel("Opening video")
-                } else {
+                Button(action: onPlay) {
                     ZStack {
-                        Circle()
-                            .fill(Color.black.opacity(0.6))
-                            .frame(width: 48, height: 48)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .offset(x: 1.5)
+                        Color.black
+                        if let cgImage = poster?.image {
+                            Image(decorative: cgImage, scale: 1.0)
+                                .resizable()
+                                .scaledToFill()
+                        }
+                        if isLoading {
+                            ProgressView()
+                                .tint(.white)
+                                .accessibilityLabel("Opening video")
+                        } else {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.black.opacity(0.6))
+                                    .frame(width: 48, height: 48)
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 1.5)
+                            }
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Play \(name)")
             }
             .frame(maxWidth: min(300, ThreadMarkdownVideoLayout.resolveInlineMaxWidth(aspectRatio: aspectRatio)))
             .aspectRatio(aspectRatio, contentMode: .fit)
@@ -285,6 +305,7 @@ struct SentAttachmentActions<Label: View>: View {
                 .padding(.vertical, 4)
                 .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .padding(8)
+                .allowsHitTesting(false)
             }
             .clipShape(shape)
             .overlay(shape.strokeBorder(palette.hairlineColor, lineWidth: GoatTokens.Layout.hairlineWidth))

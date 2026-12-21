@@ -209,7 +209,7 @@ public struct PhotoAttachmentPickerView: View {
     }
 
     private var allowsVideos: Bool {
-        Self.allowsVideoSelection(for: attachmentCapabilities)
+        onCommitVideos != nil && Self.allowsVideoSelection(for: attachmentCapabilities)
     }
 
     private var totalStagedCount: Int {
@@ -481,45 +481,53 @@ public struct PhotoAttachmentPickerView: View {
                 stripState.recordExternalError(.attachmentCapReached(maxCount: limits.maxAttachments))
                 break
             }
-            let isVideo = item.supportedContentTypes.contains(where: {
-                $0.conforms(to: .movie) || $0.conforms(to: .video) || $0.identifier.lowercased().contains("webm")
-            })
+            let isVideo = DraftAttachmentMediaMIME.isPickedVideoContentTypes(item.supportedContentTypes)
             if isVideo, allowsVideos {
                 do {
-                    guard let rawData = try await item.loadTransferable(type: Data.self), !rawData.isEmpty else {
+                    guard let transferred = try await item.loadTransferable(type: PickedVideoFileTransferable.self) else {
                         continue
                     }
+                    let sourceURL = transferred.url
                     let contentType = item.supportedContentTypes.first
                     let ext = DraftAttachmentMediaMIME.preferredFileExtension(
                         forMimeType: contentType?.preferredMIMEType,
                         isVideoHint: true,
-                        existingExtension: contentType?.preferredFilenameExtension ?? ""
+                        existingExtension: sourceURL.pathExtension.isEmpty
+                            ? (contentType?.preferredFilenameExtension ?? "")
+                            : sourceURL.pathExtension
                     )
                     let fileName = item.itemIdentifier.map { "video-\($0.prefix(8)).\(ext)" } ?? "video-\(offset + 1).\(ext)"
                     let mimeType = DraftAttachmentMediaMIME.resolvedMimeType(
                         rawMimeType: contentType?.preferredMIMEType ?? "",
-                        fileName: fileName
+                        fileName: fileName,
+                        localURI: sourceURL.absoluteString
                     )
                     let stagingDir = stagingDirectory
                     let fileID = "vid-\(UUID().uuidString.prefix(8))"
-                    let persistedURL = try await Task.detached(priority: .userInitiated) { () throws -> URL in
+                    let staged = try await Task.detached(priority: .userInitiated) { () throws -> (url: URL, sizeBytes: Int64) in
+                        defer { try? FileManager.default.removeItem(at: sourceURL) }
                         try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
                         let dest = stagingDir.appendingPathComponent("\(fileID)-\(fileName)")
-                        try rawData.write(to: dest, options: .atomic)
-                        return dest
+                        if FileManager.default.fileExists(atPath: dest.path) {
+                            try FileManager.default.removeItem(at: dest)
+                        }
+                        try FileManager.default.copyItem(at: sourceURL, to: dest)
+                        let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path)
+                        let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                        return (dest, sizeBytes)
                     }.value
                     guard !isViewDismissed else {
-                        await processor.removeStagedFile(atURI: persistedURL.absoluteString)
+                        await processor.removeStagedFile(atURI: staged.url.absoluteString)
                         return
                     }
-                    ownedStagedURIs.insert(persistedURL.absoluteString)
+                    ownedStagedURIs.insert(staged.url.absoluteString)
                     stagedVideos.append(
                         ComposerAttachmentItem(
                             id: fileID,
                             fileName: fileName,
                             mimeType: mimeType,
-                            sizeLabel: StorageCacheBreakdown.formatBytes(Int64(rawData.count)),
-                            localURI: persistedURL.absoluteString
+                            sizeLabel: StorageCacheBreakdown.formatBytes(staged.sizeBytes),
+                            localURI: staged.url.absoluteString
                         )
                     )
                 } catch {
@@ -573,6 +581,32 @@ public struct PhotoAttachmentPickerView: View {
 }
 
 public typealias PhotoAttachmentPicker = PhotoAttachmentPickerView
+
+/// Zero-copy disk `Transferable` for picked videos so large iPhone clips never buffer in RAM via `Data.self`.
+private struct PickedVideoFileTransferable: Transferable, Sendable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            try Self.copyReceivedFile(received.file, fallbackExtension: "mp4")
+        }
+        FileRepresentation(importedContentType: .video) { received in
+            try Self.copyReceivedFile(received.file, fallbackExtension: "mp4")
+        }
+        FileRepresentation(importedContentType: .audiovisualContent) { received in
+            try Self.copyReceivedFile(received.file, fallbackExtension: "mp4")
+        }
+    }
+
+    private static func copyReceivedFile(_ file: URL, fallbackExtension: String) throws -> Self {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-picked-videos", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let ext = file.pathExtension.isEmpty ? fallbackExtension : file.pathExtension
+        let dest = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
+        try FileManager.default.copyItem(at: file, to: dest)
+        return Self(url: dest)
+    }
+}
 
 private struct PhotoAttachmentSourceRowView: View {
     @Environment(\.goatPalette) private var palette
