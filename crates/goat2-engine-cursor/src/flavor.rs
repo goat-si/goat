@@ -154,6 +154,16 @@ impl AcpFlavor for Cursor {
             || message.contains("authentication"))
         .then(|| "Sign in with Cursor or add CURSOR_API_KEY in provider settings.".into())
     }
+    fn prompt_usage_limit(
+        &self,
+        error: &PromptError,
+        extra_secrets: &[String],
+    ) -> Option<(String, Option<String>)> {
+        if self.is_prompt_auth_error(error).is_some() {
+            return None;
+        }
+        goat2_engine_acp::usage_limit::classify_prompt_usage_limit("Cursor", error, extra_secrets)
+    }
     fn ext_request_action(&self, method: &str, params: &Value) -> ExtRequest {
         match method {
             "cursor/update_todos" => crate::ext::update_todos_request(params, &self.todos),

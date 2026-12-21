@@ -247,6 +247,34 @@ impl Shared {
                     self.settle(&turn_id, seq, Err(message));
                 }
             }
+            FlavorEvent::PromptUsageLimited {
+                session_id,
+                prompt_id,
+                message,
+                reset_at,
+            } => {
+                if self.session_id.get() != Some(&session_id) {
+                    return;
+                }
+                let current = self
+                    .state
+                    .lock()
+                    .expect("state")
+                    .turn
+                    .as_ref()
+                    .map(|t| (t.turn_id.clone(), t.prompt_seq));
+                if let Some((turn_id, seq)) = current
+                    && prompt_id.is_none_or(|id| id == prompt_id_of(&turn_id, seq))
+                {
+                    self.settle_with_options(
+                        &turn_id,
+                        seq,
+                        Err(message.clone()),
+                        false,
+                        Some((message, reset_at)),
+                    );
+                }
+            }
             FlavorEvent::FinishSubagent {
                 session_id,
                 child_session_id,
@@ -563,11 +591,7 @@ impl Shared {
             let mut user_wake_text: Option<String> = None;
             let mut substantive_turn_output = false;
             let mut assistant_message_output = false;
-            let mut pending_usage_update: Option<(
-                u64,
-                Option<u64>,
-                Option<goat2_contracts::TokenUsageCost>,
-            )> = None;
+            let mut pending_usage_update: Option<prompt_usage::PendingUsageUpdate> = None;
             // The agent's own update of the root session (not a subagent's or a child session's).
             let root_update = subagent_event.is_none() && child.is_none();
             if root_update && let Some(turn) = state.turn.as_mut() {
@@ -608,6 +632,13 @@ impl Shared {
                             {
                                 state.config_options = options.clone();
                                 state.config_options_from_update = true;
+                                if let Some(current_model) =
+                                    crate::wire::find_model_config_option(options)
+                                        .and_then(|o| text_field(o, "currentValue"))
+                                    && let Some(models) = state.setup.models.as_mut()
+                                {
+                                    models.current_model_id = current_model;
+                                }
                                 updated_config_options = Some(options.clone());
                             }
                             self.advertised.send_modify(|n| *n += 1);
@@ -649,14 +680,26 @@ impl Shared {
                                 if let Some(size) = size {
                                     state.context_size = Some(size);
                                 }
-                                if let Some(used) = update.get("used").and_then(Value::as_u64) {
-                                    let cost = update.get("cost").and_then(|c| {
-                                        serde_json::from_value::<goat2_contracts::TokenUsageCost>(
-                                            c.clone(),
-                                        )
-                                        .ok()
+                                let used = update.get("used").and_then(Value::as_u64);
+                                let cost = update.get("cost").and_then(|c| {
+                                    serde_json::from_value::<goat2_contracts::TokenUsageCost>(
+                                        c.clone(),
+                                    )
+                                    .ok()
+                                });
+                                let breakdown = update
+                                    .get("usage")
+                                    .and_then(|u| prompt_usage::parse_acp_usage(u, flavor.driver()))
+                                    .or_else(|| {
+                                        prompt_usage::parse_acp_usage(update, flavor.driver())
                                     });
-                                    pending_usage_update = Some((used, size, cost));
+                                if used.is_some() || breakdown.is_some() {
+                                    pending_usage_update = Some(prompt_usage::PendingUsageUpdate {
+                                        used,
+                                        size,
+                                        cost,
+                                        breakdown,
+                                    });
                                 }
                             }
                             if let Some(turn) = turn.as_mut() {
@@ -755,41 +798,12 @@ impl Shared {
                             .record(&self.session_id(), &active.turn_id, message_id);
                     }
                 }
-                if let Some((used, size, cost)) = pending_usage_update
+                if let Some(update) = pending_usage_update
                     && !active.token_usage_emitted
                 {
                     let existing = active.pending_token_usage.take();
-                    let max_tokens = size
-                        .or(state.context_size)
-                        .or_else(|| existing.as_ref().and_then(|u| u.max_tokens));
-                    let mut snapshot = existing.unwrap_or(ThreadTokenUsageSnapshot {
-                        used_tokens: used,
-                        total_processed_tokens: None,
-                        max_tokens,
-                        input_tokens: None,
-                        cached_input_tokens: None,
-                        output_tokens: None,
-                        reasoning_output_tokens: None,
-                        last_used_tokens: None,
-                        last_input_tokens: None,
-                        last_cached_input_tokens: None,
-                        last_output_tokens: None,
-                        last_reasoning_output_tokens: None,
-                        tool_uses: None,
-                        duration_ms: None,
-                        auto_compact_threshold: None,
-                        cache_miss_cause: None,
-                        compacts_automatically: None,
-                        cost: None,
-                    });
-                    snapshot.used_tokens = used;
-                    if max_tokens.is_some() {
-                        snapshot.max_tokens = max_tokens;
-                    }
-                    if cost.is_some() {
-                        snapshot.cost = cost;
-                    }
-                    active.pending_token_usage = Some(snapshot);
+                    active.pending_token_usage =
+                        prompt_usage::merge_usage_update(existing, update, state.context_size);
                 }
                 let mut completed_tool_step: Option<u64> = None;
                 if root_update && kind == "usage_update" {

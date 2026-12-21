@@ -334,13 +334,21 @@ pub enum FlavorEvent {
         prompt_id: Option<String>,
         stop_reason: String,
     },
-    /// The agent ended the prompt with a failure by extension (xAI `stopReason` `rate_limit` /
-    /// `error`, v1 `xaiAcpExtension.ts:1283-1301`): fail the turn with `message`. Stale prompt ids
+    /// The agent ended the prompt with a failure by extension (xAI `stopReason` `error`,
+    /// v1 `xaiAcpExtension.ts:1283-1301`): fail the turn with `message`. Stale prompt ids
     /// are ignored as for [Self::PromptComplete].
     PromptFailed {
         session_id: String,
         prompt_id: Option<String>,
         message: String,
+    },
+    /// The agent ended the prompt due to a usage or rate limit (e.g. xAI `stopReason: "rate_limit"`):
+    /// fail the turn with `message` and emit `EngineEvent::UsageLimited` with optional `reset_at`.
+    PromptUsageLimited {
+        session_id: String,
+        prompt_id: Option<String>,
+        message: String,
+        reset_at: Option<String>,
     },
     /// v1 `AcpAdapterV2ExtensionContext.finishSubagent` (`adapterFlavor.ts:78-83`): an extension
     /// reported that the child session of a native subagent ended (Copilot `subagent.completed`, xAI
