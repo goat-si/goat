@@ -78,6 +78,14 @@ extension LiveGoatCoreClient: ThreadDetailParityActionsClient {
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
                 clientRequestID: UUID().uuidString
             )
+        case .complete:
+            payload["outcome"] = ThreadApprovalDecision.accept.rawValue
+            _ = try await performCanonicalRPC(
+                environmentID: target.transportEnvironmentID,
+                method: "resolve_request",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+                clientRequestID: UUID().uuidString
+            )
         case .decline, .cancel:
             payload["outcome"] = ThreadApprovalDecision.cancel.rawValue
             _ = try await performCanonicalRPC(

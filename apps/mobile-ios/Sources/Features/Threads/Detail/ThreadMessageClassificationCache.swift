@@ -8,7 +8,7 @@ enum ThreadMessageClassificationResult: Sendable, Equatable {
     case remoteReports(ThreadRemoteReportsMessage)
     case prWatch(ThreadPrWatchWake)
     case boardWake(ThreadBoardWakePresentation)
-    case automation(ThreadAutomationMessagePresentation)
+    case automation(ThreadFoldedPromptPresentation)
     case internalDelivery(ThreadInternalDeliveryPresentation)
     case standard(sanitizedBody: String)
 }
