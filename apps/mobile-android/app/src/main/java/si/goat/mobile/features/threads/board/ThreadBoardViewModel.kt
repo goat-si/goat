@@ -359,11 +359,7 @@ class ThreadBoardViewModel(
             return
         }
         val staleItems = snapshot.staleAttention
-        val eventIds = staleItems.flatMap { item ->
-            item.entries
-                .filter { isBoardAttentionEntryStale(it, snapshot.events, snapshot.memberships) }
-                .map { it.eventId }
-        }
+        val eventIds = staleItems.flatMap { item -> item.entries.map { it.eventId } }
         if (eventIds.isEmpty()) return
         val roots = staleItems.map { it.rootEventId }.toSet()
         _uiState.update { it.copy(resolvingRoots = it.resolvingRoots + roots, errorMessage = null) }
@@ -470,7 +466,7 @@ class ThreadBoardViewModel(
         val activeClient = clientOverride ?: rescueClient ?: return
         val snapshot = _uiState.value
         if (!snapshot.isReady || !snapshot.canWrite) return
-        val row = snapshot.rescueRows.firstOrNull { it.memberId == memberId } ?: return
+        val row = snapshot.resolvedProjection.rescueRowByMemberId[memberId] ?: return
         val runId = row.activeRunId
         if (!row.canStop || runId == null) return
         val threadId = row.threadId
@@ -513,7 +509,7 @@ class ThreadBoardViewModel(
     fun requestForceStopMember(memberId: String) {
         val snapshot = _uiState.value
         if (!snapshot.isReady || !snapshot.canWrite) return
-        val row = snapshot.rescueRows.firstOrNull { it.memberId == memberId } ?: return
+        val row = snapshot.resolvedProjection.rescueRowByMemberId[memberId] ?: return
         val runId = row.activeRunId
         if (!row.canForceStop || runId == null) return
         _uiState.update {
@@ -538,7 +534,7 @@ class ThreadBoardViewModel(
         val snapshot = _uiState.value
         val pending = snapshot.rescue.pendingForceStop ?: return
         val activeClient = clientOverride ?: rescueClient
-        val row = snapshot.rescueRows.firstOrNull { it.memberId == pending.memberId }
+        val row = snapshot.resolvedProjection.rescueRowByMemberId[pending.memberId]
         val eligible = activeClient != null &&
             snapshot.isReady &&
             snapshot.canWrite &&

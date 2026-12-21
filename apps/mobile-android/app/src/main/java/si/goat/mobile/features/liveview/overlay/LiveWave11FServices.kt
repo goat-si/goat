@@ -403,6 +403,7 @@ internal class LiveWave11FThreadServices(
                             messageId = h.optString("messageId", "").trim().ifEmpty { null },
                             messageCreatedAt = if (h.isNull("messageCreatedAt")) null else h.optString("messageCreatedAt", "").ifBlank { null },
                             hostName = hostNamesById[hitEnv],
+                            environmentId = hitEnv.ifBlank { null },
                         ),
                     )
                 }
@@ -424,12 +425,16 @@ internal class LiveWave11FThreadServices(
                 }
                 val hits = res.value
                     .filter { match ->
-                        request.scope != HistorySearchScope.THREAD ||
-                            HostScopedThreadId.parse(match.threadId, match.environmentId).threadId == rawTarget
+                        if (request.scope != HistorySearchScope.THREAD) return@filter true
+                        val parsed = HostScopedThreadId.parse(match.threadId, match.environmentId)
+                        parsed.threadId == rawTarget &&
+                            (parsed.environmentId.isEmpty() || target.transportEnvironmentId == null || parsed.environmentId == target.transportEnvironmentId)
                     }
                     .map { match ->
                         val parsed = HostScopedThreadId.parse(match.threadId, match.environmentId)
-                        val scopedTid = if (parsed.environmentId.isNotEmpty() && request.threadId.contains("::")) {
+                        val crossHost = parsed.environmentId.isNotEmpty() &&
+                            parsed.environmentId != target.transportEnvironmentId
+                        val scopedTid = if (parsed.environmentId.isNotEmpty() && (crossHost || request.threadId.contains("::"))) {
                             HostScopedThreadId.format(parsed.environmentId, parsed.threadId)
                         } else {
                             match.threadId
@@ -442,6 +447,7 @@ internal class LiveWave11FThreadServices(
                             messageId = match.messageId,
                             messageCreatedAt = match.messageCreatedAt,
                             hostName = hostNamesById[parsed.environmentId],
+                            environmentId = parsed.environmentId.ifBlank { null },
                         )
                     }
                 HistorySearchResult(hits = hits, localOnly = false)
@@ -495,6 +501,7 @@ internal class LiveWave11FThreadServices(
                         messageId = entryId,
                         messageCreatedAt = null,
                         hostName = hostName,
+                        environmentId = target.transportEnvironmentId,
                     ),
                 )
             }

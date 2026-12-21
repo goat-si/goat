@@ -43,6 +43,7 @@ import si.goat.mobile.features.threads.board.projectBoardAttention
 import java.util.concurrent.ConcurrentHashMap
 
 private const val BOARD_RECONCILE_INTERVAL_MS = 4_000L
+internal const val BOARD_SYNTHETIC_ACTIVE_RUN_ID = "__board_active_run__"
 
 /**
  * Live `PAR-04` + `RS-9` [Wave11FBoardBinding] wired to `subscribe_board`, `unsubscribe_board`,
@@ -306,7 +307,52 @@ internal class RustProjectedThreadBoardBinding(
             }
         }
 
-        override suspend fun forceStop(threadId: String, runId: String): BoardRescueResult = stop(threadId, runId)
+        override suspend fun forceStop(threadId: String, runId: String): BoardRescueResult {
+            val decoded = decodeWave11FRemoteTarget(
+                threadId = threadId,
+                fallbackEnvironmentId = target.transportEnvironmentId,
+                hosts = coreClient.workspace.value.hosts,
+            )
+            val remoteHostNodeId = decoded.remoteNodeId ?: target.remoteNodeId
+            val transportEnv = decoded.transportEnvironmentId ?: target.transportEnvironmentId
+            val wireRunId = runId.trim().takeIf { it.isNotEmpty() && it != BOARD_SYNTHETIC_ACTIVE_RUN_ID }
+            val rpc = liveRpc
+            if (rpc != null) {
+                val cid = freshCid()
+                val params = si.goat.mobile.core.rpc.LiveGoatCoreClientActions.buildForceStopOrchestrationParams(
+                    rawThreadId = decoded.rawThreadId,
+                    runId = wireRunId,
+                    reason = null,
+                    remoteHostNodeId = remoteHostNodeId,
+                    clientRequestId = cid,
+                )
+                return when (
+                    val res = rpc.performLiveViewRpc(
+                        transportEnv,
+                        si.goat.mobile.core.rpc.LiveGoatCoreClientActions.METHOD_ORCHESTRATION_CHANGE,
+                        params,
+                        cid,
+                    )
+                ) {
+                    is CoreValueResult.Success -> BoardRescueResult.Ok
+                    is CoreValueResult.Failure -> BoardRescueResult.Failure(res.message)
+                }
+            }
+            val forceClient = coreClient as? si.goat.mobile.features.threads.detail.ThreadForceStopClient
+                ?: return BoardRescueResult.Failure("Force stop is not supported on this host.")
+            val rawOrRemote = if (remoteHostNodeId != null && !threadId.startsWith("goat2-remote:")) {
+                si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId(remoteHostNodeId, decoded.rawThreadId)
+            } else {
+                threadId
+            }
+            val scopedKey = transportEnv?.let { coreClient.threadKey(it, rawOrRemote) } ?: rawOrRemote
+            return when (val res = forceClient.forceStopThreadRun(scopedKey, runId = wireRunId)) {
+                si.goat.mobile.core.auth.CoreActionResult.Accepted -> BoardRescueResult.Ok
+                is si.goat.mobile.core.auth.CoreActionResult.QueuedOffline -> BoardRescueResult.Ok
+                is si.goat.mobile.core.auth.CoreActionResult.Unavailable -> BoardRescueResult.Failure(res.reason)
+                is si.goat.mobile.core.auth.CoreActionResult.Rejected -> BoardRescueResult.Failure(res.message)
+            }
+        }
     }
 
     fun onBoardUpdateFrame(rawJson: String) {
@@ -571,9 +617,40 @@ internal class RustProjectedThreadBoardBinding(
     private fun pushSnapshotToViewModels() {
         val snap = synchronized(lock) { snapshot }
         _summary.value = snap.summary()
-        val titles = coreClient.workspace.value.threads.associate { t ->
-            HostScopedThreadId.parse(t.id, t.environmentId).threadId to t.title
+        val workspaceThreads = coreClient.workspace.value.threads
+        val titles = HashMap<String, String>(workspaceThreads.size * 2)
+        val runningThreadKeys = HashSet<String>()
+        for (thread in workspaceThreads) {
+            val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
+            titles[parsed.threadId] = thread.title
+            if (thread.isRunning) {
+                val envMatches = target.transportEnvironmentId == null ||
+                    parsed.environmentId.isBlank() ||
+                    parsed.environmentId == target.transportEnvironmentId
+                if (envMatches) {
+                    runningThreadKeys.add(parsed.threadId)
+                    val decoded = decodeWave11FRemoteTarget(thread.id, fallbackEnvironmentId = thread.environmentId)
+                    if (decoded.remoteNodeId == target.remoteNodeId) {
+                        runningThreadKeys.add(decoded.rawThreadId)
+                    }
+                }
+            }
         }
+        val activeRunIds = buildMap {
+            for (member in snap.memberships) {
+                if (!member.active) continue
+                val memberThreadId = si.goat.mobile.features.threads.board.resolveBoardMemberThreadId(
+                    member.threadKey,
+                    target.remoteNodeId,
+                )
+                if (memberThreadId in runningThreadKeys || member.threadKey in runningThreadKeys) {
+                    put(memberThreadId, BOARD_SYNTHETIC_ACTIVE_RUN_ID)
+                    put(member.threadKey, BOARD_SYNTHETIC_ACTIVE_RUN_ID)
+                }
+            }
+        }
+        val supportsForceStop = liveRpc != null ||
+            coreClient is si.goat.mobile.features.threads.detail.ThreadForceStopClient
         for (vm in connectedViewModels) {
             vm.applySnapshot(
                 events = snap.events,
@@ -583,6 +660,9 @@ internal class RustProjectedThreadBoardBinding(
                 channels = snap.channels,
                 threadTitles = titles,
                 plan = snap.plan,
+                activeRunIds = activeRunIds,
+                forceStopAllowed = canWrite,
+                threadForceStopSupported = supportsForceStop,
             )
         }
     }

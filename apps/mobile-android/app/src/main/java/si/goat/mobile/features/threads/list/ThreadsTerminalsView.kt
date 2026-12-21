@@ -15,17 +15,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,6 +70,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
  * Passing null for [onNewTerminal] hides the "New terminal" and "Open new terminal" buttons;
  * passing null for [onOpenTerminal] renders terminal rows without a tap target.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ThreadsTerminalsView(
     terminals: List<ThreadsTerminalSummary>,
@@ -74,98 +79,124 @@ internal fun ThreadsTerminalsView(
     onNewTerminal: (() -> Unit)?,
     onOpenTerminal: ((ThreadsTerminalSummary) -> Unit)?,
     modifier: Modifier = Modifier,
+    isRefreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    scrollToTopNonce: Int = 0,
 ) {
     val colors = GoatTheme.colors
     var statusFilter by rememberSaveable { mutableStateOf(TerminalStatusFilter.ALL) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(scrollToTopNonce) {
+        if (scrollToTopNonce > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     val counts = countTerminalsByStatus(terminals)
     val filtered = filterTerminalsByStatus(terminals, statusFilter)
     val groups = groupTerminalsByMachine(filtered, connectedMachines)
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.screen),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "terminals-header", contentType = "terminals-header") {
-            TerminalsRosterHeaderCard(
-                connectedMachines = connectedMachines,
-                terminals = terminals,
-                onNewTerminal = onNewTerminal,
-            )
-        }
-
-        if (terminals.isNotEmpty()) {
-            item(key = "terminals-filter-chips", contentType = "terminals-filter-chips") {
-                TerminalsStatusFilterStrip(
-                    selected = statusFilter,
-                    counts = counts,
-                    onSelect = { statusFilter = it },
+    val listContent: @Composable (Modifier) -> Unit = { listModifier ->
+        LazyColumn(
+            state = listState,
+            modifier = listModifier
+                .fillMaxSize()
+                .background(colors.screen),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "terminals-header", contentType = "terminals-header") {
+                TerminalsRosterHeaderCard(
+                    connectedMachines = connectedMachines,
+                    terminals = terminals,
+                    onNewTerminal = onNewTerminal,
                 )
             }
-        }
 
-        when {
-            terminals.isEmpty() -> {
-                item(key = "terminals-empty", contentType = "terminals-empty") {
-                    GoatEmptyState(
-                        title = stringResource(R.string.threads_terminals_empty_title),
-                        detail = stringResource(R.string.threads_terminals_empty_detail),
-                        variant = GoatEmptyStateVariant.CARD,
-                        actionLabel = if (onNewTerminal != null) {
-                            stringResource(R.string.threads_terminals_open_new)
-                        } else {
-                            null
-                        },
-                        actionIcon = if (onNewTerminal != null) Icons.Outlined.Terminal else null,
-                        onAction = onNewTerminal,
+            if (terminals.isNotEmpty()) {
+                item(key = "terminals-filter-chips", contentType = "terminals-filter-chips") {
+                    TerminalsStatusFilterStrip(
+                        selected = statusFilter,
+                        counts = counts,
+                        onSelect = { statusFilter = it },
                     )
                 }
             }
 
-            groups.isEmpty() -> {
-                item(key = "terminals-filter-empty", contentType = "terminals-filter-empty") {
-                    GoatSurfaceCard(
-                        modifier = Modifier.testTag("threads-terminals-filter-empty"),
-                        contentPadding = PaddingValues(16.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+            when {
+                terminals.isEmpty() -> {
+                    item(key = "terminals-empty", contentType = "terminals-empty") {
+                        GoatEmptyState(
+                            title = stringResource(R.string.threads_terminals_empty_title),
+                            detail = stringResource(R.string.threads_terminals_empty_detail),
+                            variant = GoatEmptyStateVariant.CARD,
+                            actionLabel = if (onNewTerminal != null) {
+                                stringResource(R.string.threads_terminals_open_new)
+                            } else {
+                                null
+                            },
+                            actionIcon = if (onNewTerminal != null) Icons.Outlined.Terminal else null,
+                            onAction = onNewTerminal,
+                        )
+                    }
+                }
+
+                groups.isEmpty() -> {
+                    item(key = "terminals-filter-empty", contentType = "terminals-filter-empty") {
+                        GoatSurfaceCard(
+                            modifier = Modifier.testTag("threads-terminals-filter-empty"),
+                            contentPadding = PaddingValues(16.dp),
                         ) {
-                            Text(
-                                text = stringResource(R.string.threads_terminals_filter_empty),
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                color = colors.foregroundMuted,
-                                textAlign = TextAlign.Center,
-                            )
-                            GoatSecondaryPillButton(
-                                label = stringResource(R.string.threads_terminals_show_all),
-                                compact = true,
-                                onClick = { statusFilter = TerminalStatusFilter.ALL },
-                            )
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.threads_terminals_filter_empty),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    color = colors.foregroundMuted,
+                                    textAlign = TextAlign.Center,
+                                )
+                                GoatSecondaryPillButton(
+                                    label = stringResource(R.string.threads_terminals_show_all),
+                                    compact = true,
+                                    onClick = { statusFilter = TerminalStatusFilter.ALL },
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            else -> {
-                items(
-                    items = groups,
-                    key = { "terminal-machine:${it.machine.id}" },
-                    contentType = { "terminal-machine-group" },
-                ) { group ->
-                    TerminalsMachineSection(
-                        group = group,
-                        threadTitles = threadTitles,
-                        onOpenTerminal = onOpenTerminal,
-                    )
+                else -> {
+                    items(
+                        items = groups,
+                        key = { "terminal-machine:${it.machine.id}" },
+                        contentType = { "terminal-machine-group" },
+                    ) { group ->
+                        TerminalsMachineSection(
+                            group = group,
+                            threadTitles = threadTitles,
+                            onOpenTerminal = onOpenTerminal,
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (onRefresh != null) {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.screen),
+        ) {
+            listContent(Modifier)
+        }
+    } else {
+        listContent(modifier)
     }
 }
 

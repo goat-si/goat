@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 
 /** Wait after a keystroke before asking the host (RN HistorySearchSheet.tsx:18). */
@@ -79,6 +80,7 @@ data class HistorySearchHit(
     val messageId: String? = null,
     val messageCreatedAt: String? = null,
     val hostName: String? = null,
+    val environmentId: String? = null,
 )
 
 /** Host history search response (matches `Goat2HistorySearchResult`). */
@@ -137,8 +139,9 @@ data class HistorySearchUiState(
  * (ConversationFind.tsx:64,169).
  */
 fun isRemoteMachineThreadId(threadId: String): Boolean {
-    if (!threadId.startsWith(REMOTE_MACHINE_ID_PREFIX)) return false
-    val rest = threadId.removePrefix(REMOTE_MACHINE_ID_PREFIX)
+    val raw = HostScopedThreadId.parse(threadId).threadId
+    if (!raw.startsWith(REMOTE_MACHINE_ID_PREFIX)) return false
+    val rest = raw.removePrefix(REMOTE_MACHINE_ID_PREFIX)
     val sep = rest.indexOf(':')
     if (sep <= 0 || sep == rest.lastIndex) return false
     return try {

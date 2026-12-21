@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import si.goat.mobile.R
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -415,7 +416,11 @@ fun ConversationFindBar(
             onClose = { historySheetQuery = null },
             onOpenHit = { hit, query ->
                 historySheetQuery = null
-                if (hit.threadId == threadId) {
+                val parsedCurrent = HostScopedThreadId.parse(threadId)
+                val parsedHit = HostScopedThreadId.parse(hit.threadId, hit.environmentId.orEmpty())
+                val sameThread = parsedHit.threadId == parsedCurrent.threadId &&
+                    (parsedCurrent.environmentId.isBlank() || parsedHit.environmentId.isBlank() || parsedHit.environmentId == parsedCurrent.environmentId)
+                if (sameThread) {
                     val updated = state.openFromHistoryHit(query = query, startEntryId = hit.messageId)
                     state = updated
                     onQueryChange(updated.query)
