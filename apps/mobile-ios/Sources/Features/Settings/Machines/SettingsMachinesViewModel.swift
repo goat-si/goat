@@ -9,10 +9,14 @@ public final class SettingsMachinesViewModel {
     public private(set) var catalogReady = false
     public private(set) var routingSaveAlert: SettingsNotice?
     public private(set) var actionError: String?
+    public private(set) var preferredHubID: String?
+    public private(set) var activeStandbyHubID: String?
+    public private(set) var hubFailedOver = false
 
     @ObservationIgnored private let client: any SettingsMachinesClienting
     @ObservationIgnored private let hostExecutionService: (any SettingsHostExecutionMachineServing)?
     @ObservationIgnored private let routingService: (any SettingsPullRequestRoutingServing)?
+    @ObservationIgnored private let overridesStore: SettingsMachineDeviceOverridesStore
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     /// The pairing lane's fleet sheet (RN FleetSwitcherSheet). Nil until it is mounted: the pill is then a summary.
     @ObservationIgnored private let onOpenFleet: (@MainActor () -> Void)?
@@ -32,6 +36,7 @@ public final class SettingsMachinesViewModel {
         client: any SettingsMachinesClienting,
         hostExecution: (any SettingsHostExecutionMachineServing)? = nil,
         pullRequestRouting: (any SettingsPullRequestRoutingServing)? = nil,
+        overridesStore: SettingsMachineDeviceOverridesStore = .shared,
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
         onOpenFleet: (@MainActor () -> Void)? = nil
@@ -39,15 +44,19 @@ public final class SettingsMachinesViewModel {
         self.client = client
         self.hostExecutionService = hostExecution
         self.routingService = pullRequestRouting
+        self.overridesStore = overridesStore
+        self.preferredHubID = overridesStore.selectedHubID
         self.onOpen = onOpen
         self.onOpenFleet = onOpenFleet
         self.canOpen = canOpen
     }
 
     public func load() async {
+        preferredHubID = overridesStore.selectedHubID
         do {
             records = try await client.loadMachines()
             catalogReady = true
+            reconcileStandbyFailback()
         } catch {
             records = []
             catalogReady = false
@@ -58,6 +67,61 @@ public final class SettingsMachinesViewModel {
         }
         if let routingService {
             routingMachines = (try? await routingService.load()) ?? []
+        }
+    }
+
+    public func syncPreferredHubFromOverrides() {
+        preferredHubID = overridesStore.selectedHubID
+        if preferredHubID == activeStandbyHubID {
+            hubFailedOver = false
+            activeStandbyHubID = nil
+        }
+        reconcileStandbyFailback()
+    }
+
+    public var offlineHubRecoveryEnvironments: [OfflineHubBannerEnvironment] {
+        records.map(OfflineHubBannerEnvironment.from)
+    }
+
+    public var resolvedPreferredHubID: String? {
+        FleetModel.selectHubEnvironmentId(
+            environments: offlineHubRecoveryEnvironments,
+            storedHubId: preferredHubID
+        )
+    }
+
+    public var offlineHubRecoveryState: OfflineHubRecoveryState {
+        FleetModel.evaluateOfflineHubRecovery(
+            catalogReady: catalogReady,
+            environments: offlineHubRecoveryEnvironments,
+            preferredHubId: resolvedPreferredHubID,
+            activeHubId: activeStandbyHubID,
+            failedOver: hubFailedOver
+        )
+    }
+
+    public func switchToStandbyMachine(_ environmentID: String) {
+        guard records.contains(where: { $0.id == environmentID && $0.enabled && $0.isOnline }) else { return }
+        activeStandbyHubID = environmentID
+        hubFailedOver = true
+    }
+
+    public func promoteToHub(_ environmentID: String) {
+        guard records.contains(where: { $0.id == environmentID }) else { return }
+        overridesStore.setSelectedHubID(environmentID)
+        preferredHubID = environmentID
+        hubFailedOver = false
+        activeStandbyHubID = nil
+    }
+
+    private func reconcileStandbyFailback() {
+        if FleetModel.shouldFailbackToPreferredHub(
+            preferredHubId: preferredHubID,
+            environments: offlineHubRecoveryEnvironments,
+            failedOver: hubFailedOver
+        ) {
+            hubFailedOver = false
+            activeStandbyHubID = nil
         }
     }
 
@@ -74,12 +138,19 @@ public final class SettingsMachinesViewModel {
     public func localizedRetryTitle(locale: Locale = GoatL10n.activeLocale) -> String {
         MobileFeatureL10n.string(.actionTryAgain, locale: locale)
     }
-    public var pairingHubLabel: String? { records.first?.label }
+    private var effectiveHubRecord: SettingsMachineRecord? {
+        if let preferredHubID, let match = records.first(where: { $0.id == preferredHubID }) {
+            return match
+        }
+        return records.first
+    }
+
+    public var pairingHubLabel: String? { effectiveHubRecord?.label }
     public var showsEmptyHeader: Bool { catalogReady && records.isEmpty }
     public var emptyTitle: String { SettingsMachineCopy.emptyTitle }
     public var emptyDetail: String { SettingsMachineCopy.emptyDetail }
     public var showsHubCard: Bool { records.count > 1 }
-    public var hubLabel: String { records.first?.label ?? SettingsMachineCopy.noHub }
+    public var hubLabel: String { effectiveHubRecord?.label ?? SettingsMachineCopy.noHub }
     public var hubCopy: String { SettingsMachineCopy.hubCopy }
     public var showsFleet: Bool { records.count > 1 }
     public var onlineSummary: String { "\(onlineCount)/\(records.count) online" }
@@ -94,7 +165,7 @@ public final class SettingsMachinesViewModel {
     public var retryMachineID: String? { records.first { $0.status == .authExpired }?.id }
 
     public var rows: [SettingsMachineRowModel] {
-        let hubID = records.first?.id
+        let hubID = effectiveHubRecord?.id
         let several = records.count >= 2
         return records.map { record in
             SettingsMachineRowModel(
@@ -153,7 +224,7 @@ public final class SettingsMachinesViewModel {
 
     public func openPairing() {
         guard pairingEnabled else { return }
-        if let hubID = records.first?.id {
+        if let hubID = effectiveHubRecord?.id {
             onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "change-hub", "replaceEnvironmentId": hubID]))
         } else {
             onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "hub"]))
@@ -179,6 +250,7 @@ public final class SettingsMachinesViewModel {
             if let index = records.firstIndex(where: { $0.id == id }) {
                 records[index] = updated
             }
+            reconcileStandbyFailback()
         } catch {
             actionError = SettingsHostErrorText.message(error)
         }
@@ -232,15 +304,24 @@ public final class SettingsMachinesViewModel {
                 executionFailure = SettingsMachineCopy.executionFailed
             }
         } catch {
-            executionFailure = SettingsMachineCopy.executionFailed
+            let hostMessage = SettingsHostErrorText.message(error)
+            executionFailure = hostMessage == SettingsHostErrorText.genericFallback
+                ? SettingsMachineCopy.executionFailed
+                : hostMessage
         }
     }
 }
 
 enum SettingsHostErrorText {
+    static let genericFallback = "The action could not be completed. Try again."
+
     static func message(_ error: any Error) -> String {
+        if case let .rpcFailure(message) = error as? GoatCoreError {
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
         let described = (error as? any LocalizedError)?.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let described, !described.isEmpty { return described }
-        return "The action could not be completed. Try again."
+        return genericFallback
     }
 }

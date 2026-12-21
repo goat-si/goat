@@ -252,4 +252,231 @@ public enum FleetModel {
         guard let standby = sorted.first?.element else { return nil }
         return (hub, standby)
     }
+
+    /// RN `QUIET_RESUME_MS` (`features/home/workspace-connection-status.ts:9`).
+    public static let offlineHubQuietResumeDelayMs: UInt64 = 5_000
+
+    /// RN `isSleepProneMachine` (`packages/goat2-client/src/hubPolicy.ts:20-42`).
+    public static func isSleepProneMachine(name: String, machineKind: String? = nil) -> Bool {
+        let normalizedKind = (machineKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedKind == "laptop" { return true }
+        if ["desktop", "imac", "studio", "mini", "server", "linux", "cloud", "vm"].contains(normalizedKind) {
+            return false
+        }
+        return MachineFormFactor.isSleepProne(name)
+    }
+
+    /// RN `selectHubEnvironmentId` (`features/connection/connectHubIntent.ts:37-47`).
+    public static func selectHubEnvironmentId(
+        environments: [OfflineHubBannerEnvironment],
+        storedHubId: String?
+    ) -> String? {
+        if let storedHubId, let match = environments.first(where: { $0.environmentId == storedHubId }) {
+            return match.environmentId
+        }
+        return environments.first?.environmentId
+    }
+
+    /// RN `standbyHubRecovery` (`features/home/workspace-connection-status.ts:38-51`).
+    public static func standbyHubRecovery(
+        preferredConnectionState: String?,
+        probing: Bool
+    ) -> StandbyHubRecovery {
+        if preferredConnectionState == "connected" { return .back }
+        if probing || preferredConnectionState == "connecting" || preferredConnectionState == "reconnecting" {
+            return .checking
+        }
+        return .offline
+    }
+
+    /// Exact 1:1 port of RN `evaluateMobileOfflineHubRecovery` & Android `evaluateOfflineHubRecovery`
+    /// (`packages/goat2-client/src/hubPolicy.ts:375-455`, `OfflineHubRecoveryBanner.kt:104-174`).
+    public static func evaluateOfflineHubRecovery(
+        catalogReady: Bool,
+        environments: [OfflineHubBannerEnvironment],
+        preferredHubId: String?,
+        activeHubId: String? = nil,
+        failedOver: Bool = false
+    ) -> OfflineHubRecoveryState {
+        guard catalogReady, !environments.isEmpty else {
+            return OfflineHubRecoveryState(kind: .none)
+        }
+        guard let preferred = environments.first(where: { $0.environmentId == preferredHubId }) ?? environments.first else {
+            return OfflineHubRecoveryState(kind: .none)
+        }
+        // If the phone itself is offline (all connections report "offline"), no machine is at fault.
+        if environments.allSatisfy({ $0.connectionState == "offline" }) {
+            return OfflineHubRecoveryState(kind: .none)
+        }
+        let preferredOnline = preferred.isEnabled && preferred.connectionState == "connected"
+        if preferredOnline && !failedOver {
+            return OfflineHubRecoveryState(kind: .none)
+        }
+        let onlineAlternatives = environments.filter { env in
+            env.environmentId != preferred.environmentId
+                && env.isEnabled
+                && env.connectionState == "connected"
+                && !env.serverUpdateRequired
+        }
+        let sortedStandbys = onlineAlternatives.enumerated().sorted { left, right in
+            let leftSleep = isSleepProneMachine(name: left.element.label, machineKind: left.element.machineKind) ? 1 : 0
+            let rightSleep = isSleepProneMachine(name: right.element.label, machineKind: right.element.machineKind) ? 1 : 0
+            if leftSleep != rightSleep { return leftSleep < rightSleep }
+            return left.offset < right.offset
+        }.map(\.element)
+
+        let activeStandby: OfflineHubBannerEnvironment? = if failedOver,
+           let activeHubId, activeHubId != preferred.environmentId {
+            onlineAlternatives.first(where: { $0.environmentId == activeHubId })
+        } else {
+            nil
+        }
+
+        if let activeStandby {
+            return OfflineHubRecoveryState(
+                kind: .failedOverToStandby,
+                offlineHubId: preferred.environmentId,
+                offlineHubLabel: preferred.label,
+                activeStandby: activeStandby,
+                recommendedStandby: activeStandby,
+                onlineAlternatives: sortedStandbys
+            )
+        }
+
+        if let recommended = sortedStandbys.first {
+            return OfflineHubRecoveryState(
+                kind: .hubOfflineStandbyAvailable,
+                offlineHubId: preferred.environmentId,
+                offlineHubLabel: preferred.label,
+                activeStandby: nil,
+                recommendedStandby: recommended,
+                onlineAlternatives: sortedStandbys
+            )
+        }
+
+        return OfflineHubRecoveryState(
+            kind: .hubOfflineNoStandby,
+            offlineHubId: preferred.environmentId,
+            offlineHubLabel: preferred.label
+        )
+    }
+
+    /// True when the phone is currently failed over to a standby Hub and the preferred Hub has returned online.
+    public static func shouldFailbackToPreferredHub(
+        preferredHubId: String?,
+        environments: [OfflineHubBannerEnvironment],
+        failedOver: Bool
+    ) -> Bool {
+        guard failedOver,
+              let resolved = selectHubEnvironmentId(environments: environments, storedHubId: preferredHubId),
+              let preferred = environments.first(where: { $0.environmentId == resolved }) else {
+            return false
+        }
+        return preferred.isEnabled && preferred.connectionState == "connected"
+    }
+}
+
+/// RN `OfflineHubBannerEnvironment` (`features/connection/OfflineHubRecoveryBanner.tsx:16-23`).
+public struct OfflineHubBannerEnvironment: Identifiable, Sendable, Equatable {
+    public let environmentId: String
+    public let label: String
+    public let isOnline: Bool
+    public let isEnabled: Bool
+    public let connectionState: String
+    public let machineKind: String?
+    public let serverUpdateRequired: Bool
+
+    public var id: String { environmentId }
+
+    public init(
+        environmentId: String,
+        label: String,
+        isOnline: Bool,
+        isEnabled: Bool = true,
+        connectionState: String? = nil,
+        machineKind: String? = nil,
+        serverUpdateRequired: Bool = false
+    ) {
+        self.environmentId = environmentId
+        self.label = label
+        self.isOnline = isOnline
+        self.isEnabled = isEnabled
+        self.connectionState = connectionState ?? (isOnline ? "connected" : "error")
+        self.machineKind = machineKind
+        self.serverUpdateRequired = serverUpdateRequired
+    }
+
+    public static func from(_ summary: MachineSummary) -> OfflineHubBannerEnvironment {
+        let state: String = switch summary.status {
+        case .online, .degraded: "connected"
+        case .connecting: "connecting"
+        case .offline: "offline"
+        case .authExpired: "error"
+        }
+        return OfflineHubBannerEnvironment(
+            environmentId: summary.id,
+            label: summary.name,
+            isOnline: summary.status.countsAsOnline,
+            isEnabled: true,
+            connectionState: state
+        )
+    }
+
+    public static func from(_ record: SettingsMachineRecord) -> OfflineHubBannerEnvironment {
+        let state: String = if !record.enabled {
+            "offline"
+        } else {
+            switch record.status {
+            case .online, .degraded: "connected"
+            case .connecting: "connecting"
+            case .offline: "offline"
+            case .authExpired: "error"
+            }
+        }
+        return OfflineHubBannerEnvironment(
+            environmentId: record.id,
+            label: record.label,
+            isOnline: record.enabled && record.isOnline,
+            isEnabled: record.enabled,
+            connectionState: state
+        )
+    }
+}
+
+public enum OfflineHubRecoveryKind: String, Sendable, Equatable {
+    case none
+    case hubOfflineStandbyAvailable
+    case hubOfflineNoStandby
+    case failedOverToStandby
+}
+
+public enum StandbyHubRecovery: String, Sendable, Equatable {
+    case offline
+    case checking
+    case back
+}
+
+public struct OfflineHubRecoveryState: Sendable, Equatable {
+    public let kind: OfflineHubRecoveryKind
+    public let offlineHubId: String?
+    public let offlineHubLabel: String?
+    public let activeStandby: OfflineHubBannerEnvironment?
+    public let recommendedStandby: OfflineHubBannerEnvironment?
+    public let onlineAlternatives: [OfflineHubBannerEnvironment]
+
+    public init(
+        kind: OfflineHubRecoveryKind,
+        offlineHubId: String? = nil,
+        offlineHubLabel: String? = nil,
+        activeStandby: OfflineHubBannerEnvironment? = nil,
+        recommendedStandby: OfflineHubBannerEnvironment? = nil,
+        onlineAlternatives: [OfflineHubBannerEnvironment] = []
+    ) {
+        self.kind = kind
+        self.offlineHubId = offlineHubId
+        self.offlineHubLabel = offlineHubLabel
+        self.activeStandby = activeStandby
+        self.recommendedStandby = recommendedStandby
+        self.onlineAlternatives = onlineAlternatives
+    }
 }

@@ -307,4 +307,61 @@ extension LiveGoatCoreClient {
         guard result.botId == botID else { throw GoatCoreError.rpcFailure(message: "Host returned a different bot.") }
         return result
     }
+
+    public func revertMemoryRun(environmentID: String, runID: String) async throws -> GoatCoreMemoryRevertResult {
+        let cleanRunID = runID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanRunID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "History run ID is required.")
+        }
+        return try await memoryCommand(
+            environmentID, "memory_revert_run", "memoryRevert", ["runId": cleanRunID], write: true
+        )
+    }
 }
+
+/// Wire model for `MemoryRevertResult` returned by `memory_revert_run` (`crates/goat2-contracts/src/memory.rs:587`).
+public struct GoatCoreMemoryRevertResult: Codable, Equatable, Sendable {
+    public let revertRunId: String
+    public let targetRunId: String
+    public let restoredFiles: [String]
+    public let skippedTombstoned: Int
+    public let mergedWithLaterEdits: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case revertRunId
+        case targetRunId
+        case restoredFiles
+        case skippedTombstoned
+        case mergedWithLaterEdits
+    }
+
+    public init(
+        revertRunId: String,
+        targetRunId: String,
+        restoredFiles: [String] = [],
+        skippedTombstoned: Int = 0,
+        mergedWithLaterEdits: [String] = []
+    ) {
+        self.revertRunId = revertRunId
+        self.targetRunId = targetRunId
+        self.restoredFiles = restoredFiles
+        self.skippedTombstoned = skippedTombstoned
+        self.mergedWithLaterEdits = mergedWithLaterEdits
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        revertRunId = try container.decode(String.self, forKey: .revertRunId)
+        targetRunId = try container.decode(String.self, forKey: .targetRunId)
+        restoredFiles = try container.decodeIfPresent([String].self, forKey: .restoredFiles) ?? []
+        skippedTombstoned = try container.decodeIfPresent(Int.self, forKey: .skippedTombstoned) ?? 0
+        mergedWithLaterEdits = try container.decodeIfPresent([String].self, forKey: .mergedWithLaterEdits) ?? []
+    }
+}
+
+/// Optional capability protocol for reverting GOAT 2 Memory V2 history runs (`S1-P1-8`).
+public protocol GoatCoreMemoryRunReverting: Sendable {
+    func revertMemoryRun(environmentID: String, runID: String) async throws -> GoatCoreMemoryRevertResult
+}
+
+extension LiveGoatCoreClient: GoatCoreMemoryRunReverting {}

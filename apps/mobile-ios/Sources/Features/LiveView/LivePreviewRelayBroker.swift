@@ -363,6 +363,18 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         }
     }
 
+    func computerUseEmergencyStopped(for environmentID: String) -> Bool {
+        lock.withLock { envStates[environmentID]?.emergencyStopped ?? false }
+    }
+
+    func setComputerUseEmergencyStopped(_ stopped: Bool, for environmentID: String) {
+        lock.withLock {
+            var st = envStates[environmentID] ?? EnvState()
+            st.emergencyStopped = stopped
+            envStates[environmentID] = st
+        }
+    }
+
     func browserTabs(environmentID: String, rawThreadID: String, remoteNodeID: String? = nil) -> [RemoteBrowserTab] {
         lock.withLock { Self.sortedTabsLocked(browserTabsByEnvThread[Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)] ?? [:]) }
     }

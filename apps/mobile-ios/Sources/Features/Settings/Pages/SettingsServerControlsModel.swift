@@ -32,6 +32,8 @@ public final class SettingsServerControlsModel {
 
     private var writeInFlight = false
     private var queuedPatch: ServerControlsPatch?
+    private var loadGeneration: UInt64 = 0
+    private var mutationGeneration: UInt64 = 0
 
     public init(
         page: ServerControlsPage,
@@ -48,12 +50,22 @@ public final class SettingsServerControlsModel {
     public var isWriteDisabled: Bool { !canWriteSettings || isSaving || !hasConnectedSelection }
 
     public func load() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        let startMutationGen = mutationGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if loadGeneration == generation {
+                isLoading = false
+            }
+        }
         do {
-            targets = try await service.loadEnvironments(environmentIDs: environmentIDs)
+            let loaded = try await service.loadEnvironments(environmentIDs: environmentIDs)
+            guard loadGeneration == generation, !writeInFlight, mutationGeneration == startMutationGen else { return }
+            targets = loaded
         } catch {
+            guard loadGeneration == generation else { return }
             errorMessage = Self.readableError(error, fallback: "Could not load server settings.")
         }
     }
@@ -285,6 +297,7 @@ public final class SettingsServerControlsModel {
 
     public func setBuiltInSkill(_ skill: ServerBuiltInSkillName, enabled: Bool) async {
         guard canWriteSettings, !writeInFlight else { return }
+        mutationGeneration &+= 1
         writeInFlight = true
         isSaving = true
         errorMessage = nil
@@ -364,6 +377,7 @@ public final class SettingsServerControlsModel {
 
     public func removeAllowedApp(environmentID: String, app: String) async {
         guard canWriteSettings, !writeInFlight else { return }
+        mutationGeneration &+= 1
         writeInFlight = true
         isSaving = true
         defer {
@@ -387,6 +401,7 @@ public final class SettingsServerControlsModel {
     }
 
     public func resumeComputerUse(environmentID: String) async {
+        mutationGeneration &+= 1
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
@@ -466,6 +481,7 @@ public final class SettingsServerControlsModel {
             queuedPatch = nextQueued
             return
         }
+        mutationGeneration &+= 1
         writeInFlight = true
         isSaving = true
         errorMessage = nil

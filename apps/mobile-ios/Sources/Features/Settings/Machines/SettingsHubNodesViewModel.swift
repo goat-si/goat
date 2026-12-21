@@ -17,6 +17,12 @@ public final class SettingsHubNodesViewModel {
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private var refreshGeneration: Int = 0
+    @ObservationIgnored private var autoJoinMutationGenByHub: [String: Int] = [:]
+    @ObservationIgnored private var pendingAutoJoinByHub: [String: (generation: Int, value: Bool, baseline: Bool)] = [:]
+    @ObservationIgnored private var connectProxyMutationGenByHub: [String: Int] = [:]
+    @ObservationIgnored private var pendingConnectProxyByHub: [String: (generation: Int, value: Bool, baseline: Bool)] = [:]
+    @ObservationIgnored private var checkingAllHubs: Set<String> = []
+    @ObservationIgnored private var busyNodeIDsByHub: [String: Set<String>] = [:]
 
     public init(
         service: any SettingsHubNodesServing,
@@ -70,15 +76,18 @@ public final class SettingsHubNodesViewModel {
 
     public func selectHub(_ id: String) async {
         selectedHubID = id
+        actionError = nil
         if snapshot?.hubID != id {
             snapshot = nil
         }
+        syncHubBusyState()
         await refreshSelectedHub()
     }
 
     public func refreshSelectedHub() async {
         refreshGeneration &+= 1
         let generation = refreshGeneration
+        syncHubBusyState()
         guard let target = selectedTarget, target.connected else {
             snapshot = nil
             loading = false
@@ -92,8 +101,14 @@ public final class SettingsHubNodesViewModel {
             }
         }
         do {
-            let loaded = try await service.loadSnapshot(hubID: target.id, hubLabel: target.label, hubConnected: target.connected)
+            var loaded = try await service.loadSnapshot(hubID: target.id, hubLabel: target.label, hubConnected: target.connected)
             guard refreshGeneration == generation, selectedTarget?.id == target.id else { return }
+            if let pending = pendingAutoJoinByHub[target.id] {
+                loaded.autoJoinCloudMachines = pending.value
+            }
+            if let pending = pendingConnectProxyByHub[target.id] {
+                loaded.connectProxyEnabled = pending.value
+            }
             snapshot = loaded
         } catch is CancellationError {
             guard refreshGeneration == generation, selectedTarget?.id == target.id else { return }
@@ -113,79 +128,142 @@ public final class SettingsHubNodesViewModel {
 
     public func setAutoJoinCloudMachines(_ enabled: Bool) async {
         guard let hubID = snapshot?.hubID else { return }
+        let baseline = pendingAutoJoinByHub[hubID]?.baseline ?? (snapshot?.autoJoinCloudMachines ?? !enabled)
+        let gen = (autoJoinMutationGenByHub[hubID] ?? 0) &+ 1
+        autoJoinMutationGenByHub[hubID] = gen
+        pendingAutoJoinByHub[hubID] = (gen, enabled, baseline)
+        actionError = nil
         snapshot?.autoJoinCloudMachines = enabled
         do {
             try await service.setAutoJoinCloudMachines(hubID: hubID, enabled: enabled)
+            if pendingAutoJoinByHub[hubID]?.generation == gen {
+                pendingAutoJoinByHub.removeValue(forKey: hubID)
+            } else if var current = pendingAutoJoinByHub[hubID] {
+                current.baseline = enabled
+                pendingAutoJoinByHub[hubID] = current
+            }
         } catch {
-            snapshot?.autoJoinCloudMachines = !enabled
-            actionError = SettingsHostErrorText.message(error)
+            guard let pending = pendingAutoJoinByHub[hubID], pending.generation == gen else { return }
+            pendingAutoJoinByHub.removeValue(forKey: hubID)
+            if snapshot?.hubID == hubID {
+                snapshot?.autoJoinCloudMachines = pending.baseline
+            }
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
     }
 
     public func setAttachDisposableMachines(_ enabled: Bool) async {
         guard let hubID = snapshot?.hubID else { return }
+        actionError = nil
         do {
             try await service.setAttachDisposableMachines(hubID: hubID, enabled: enabled)
-            await refreshSelectedHub()
+            if selectedTarget?.id == hubID {
+                await refreshSelectedHub()
+            }
         } catch {
-            actionError = SettingsHostErrorText.message(error)
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
     }
 
     public func refreshDisposableMachines() async {
         guard let hubID = snapshot?.hubID else { return }
+        actionError = nil
         do {
             try await service.refreshDisposableMachines(hubID: hubID)
-            await refreshSelectedHub()
+            if selectedTarget?.id == hubID {
+                await refreshSelectedHub()
+            }
         } catch {
-            actionError = SettingsHostErrorText.message(error)
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
     }
 
     public func setConnectProxy(_ enabled: Bool) async {
         guard let hubID = snapshot?.hubID else { return }
+        let baseline = pendingConnectProxyByHub[hubID]?.baseline ?? (snapshot?.connectProxyEnabled ?? !enabled)
+        let gen = (connectProxyMutationGenByHub[hubID] ?? 0) &+ 1
+        connectProxyMutationGenByHub[hubID] = gen
+        pendingConnectProxyByHub[hubID] = (gen, enabled, baseline)
+        actionError = nil
         snapshot?.connectProxyEnabled = enabled
         do {
             try await service.setConnectProxy(hubID: hubID, enabled: enabled)
+            if pendingConnectProxyByHub[hubID]?.generation == gen {
+                pendingConnectProxyByHub.removeValue(forKey: hubID)
+            } else if var current = pendingConnectProxyByHub[hubID] {
+                current.baseline = enabled
+                pendingConnectProxyByHub[hubID] = current
+            }
         } catch {
-            snapshot?.connectProxyEnabled = !enabled
-            actionError = SettingsHostErrorText.message(error)
+            guard let pending = pendingConnectProxyByHub[hubID], pending.generation == gen else { return }
+            pendingConnectProxyByHub.removeValue(forKey: hubID)
+            if snapshot?.hubID == hubID {
+                snapshot?.connectProxyEnabled = pending.baseline
+            }
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
     }
 
     public func checkAll() async {
-        guard let hubID = snapshot?.hubID, !checkingAll else { return }
-        checkingAll = true
-        defer { checkingAll = false }
+        guard let hubID = snapshot?.hubID, !checkingAllHubs.contains(hubID) else { return }
+        checkingAllHubs.insert(hubID)
+        syncHubBusyState()
+        actionError = nil
+        defer {
+            checkingAllHubs.remove(hubID)
+            syncHubBusyState()
+        }
         do {
             try await service.checkAll(hubID: hubID)
-            await refreshSelectedHub()
+            if selectedTarget?.id == hubID {
+                await refreshSelectedHub()
+            }
         } catch {
-            actionError = SettingsHostErrorText.message(error)
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
     }
 
     public func checkNode(_ nodeID: String) async {
-        guard let hubID = snapshot?.hubID, !busyNodeIDs.contains(nodeID) else { return }
-        busyNodeIDs.insert(nodeID)
-        defer { busyNodeIDs.remove(nodeID) }
+        guard let hubID = snapshot?.hubID, !(busyNodeIDsByHub[hubID]?.contains(nodeID) ?? false) else { return }
+        markNodeBusy(nodeID, hubID: hubID, busy: true)
+        actionError = nil
+        defer { markNodeBusy(nodeID, hubID: hubID, busy: false) }
         do {
             try await service.checkNode(hubID: hubID, nodeID: nodeID)
-            await refreshSelectedHub()
+            if selectedTarget?.id == hubID {
+                await refreshSelectedHub()
+            }
         } catch {
-            actionError = SettingsHostErrorText.message(error)
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
     }
 
     public func removeNode(_ nodeID: String) async {
-        guard let hubID = snapshot?.hubID, !busyNodeIDs.contains(nodeID) else { return }
-        busyNodeIDs.insert(nodeID)
-        defer { busyNodeIDs.remove(nodeID) }
+        guard let hubID = snapshot?.hubID, !(busyNodeIDsByHub[hubID]?.contains(nodeID) ?? false) else { return }
+        markNodeBusy(nodeID, hubID: hubID, busy: true)
+        actionError = nil
+        defer { markNodeBusy(nodeID, hubID: hubID, busy: false) }
         do {
             try await service.removeNode(hubID: hubID, nodeID: nodeID)
-            snapshot?.nodes.removeAll { $0.id == nodeID }
+            if snapshot?.hubID == hubID {
+                snapshot?.nodes.removeAll { $0.id == nodeID }
+            }
         } catch {
-            actionError = SettingsHostErrorText.message(error)
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
     }
 
@@ -202,29 +280,59 @@ public final class SettingsHubNodesViewModel {
                 let insertAt = min(removedIndex ?? 0, snapshot?.importNotices.count ?? 0)
                 snapshot?.importNotices.insert(removedNotice, at: insertAt)
             }
-            actionError = SettingsHostErrorText.message(error)
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
     }
 
     public func setChildOptIn(nodeID: String, enabled: Bool) async {
         guard let hubID = snapshot?.hubID else { return }
+        actionError = nil
         do {
             try await service.setChildOptIn(hubID: hubID, nodeID: nodeID, enabled: enabled)
-            await refreshSelectedHub()
+            if selectedTarget?.id == hubID {
+                await refreshSelectedHub()
+            }
         } catch {
-            actionError = SettingsHostErrorText.message(error)
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
     }
 
     public func triggerChildSetup(nodeID: String) async {
-        guard let hubID = snapshot?.hubID else { return }
-        busyNodeIDs.insert(nodeID)
-        defer { busyNodeIDs.remove(nodeID) }
+        guard let hubID = snapshot?.hubID, !(busyNodeIDsByHub[hubID]?.contains(nodeID) ?? false) else { return }
+        markNodeBusy(nodeID, hubID: hubID, busy: true)
+        actionError = nil
+        defer { markNodeBusy(nodeID, hubID: hubID, busy: false) }
         do {
             try await service.triggerChildSetup(hubID: hubID, nodeID: nodeID)
-            await refreshSelectedHub()
+            if selectedTarget?.id == hubID {
+                await refreshSelectedHub()
+            }
         } catch {
-            actionError = SettingsHostErrorText.message(error)
+            if selectedTarget?.id == hubID {
+                actionError = SettingsHostErrorText.message(error)
+            }
         }
+    }
+
+    private func markNodeBusy(_ nodeID: String, hubID: String, busy: Bool) {
+        if busy {
+            busyNodeIDsByHub[hubID, default: []].insert(nodeID)
+        } else {
+            busyNodeIDsByHub[hubID]?.remove(nodeID)
+            if busyNodeIDsByHub[hubID]?.isEmpty == true {
+                busyNodeIDsByHub.removeValue(forKey: hubID)
+            }
+        }
+        syncHubBusyState()
+    }
+
+    private func syncHubBusyState() {
+        let activeHubID = selectedTarget?.id
+        checkingAll = activeHubID.map { checkingAllHubs.contains($0) } ?? false
+        busyNodeIDs = activeHubID.flatMap { busyNodeIDsByHub[$0] } ?? []
     }
 }

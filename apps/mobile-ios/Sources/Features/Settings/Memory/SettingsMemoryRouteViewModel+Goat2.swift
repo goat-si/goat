@@ -14,7 +14,8 @@ extension SettingsMemoryRouteViewModel {
                     do {
                         for try await status in stream {
                             guard !Task.isCancelled, let self, gen == self.connectionGeneration else { break }
-                            try await self.refresh(environmentID: environmentID, status: status)
+                            try await self.refresh(environmentID: environmentID, status: status, generation: gen)
+                            guard gen == self.connectionGeneration else { break }
                             self.state = .connected
                             await self.syncV2()
                             if !responded {
@@ -96,7 +97,8 @@ extension SettingsMemoryRouteViewModel {
         try? await client.loadMemoryExternalSources(environmentID: environmentID)
     }
 
-    func refresh(environmentID: String, status: GoatCoreMemoryLiveStatus) async throws {
+    func refresh(environmentID: String, status: GoatCoreMemoryLiveStatus, generation: Int? = nil) async throws {
+        let expectedGen = generation ?? connectionGeneration
         async let filesTask = client.listMemoryFiles(environmentID: environmentID, includeConflicts: true)
         async let runsTask = client.listMemoryHistoryRuns(environmentID: environmentID, limit: 100)
         async let promptTask = client.loadMemoryEffectivePrompt(environmentID: environmentID)
@@ -106,6 +108,7 @@ extension SettingsMemoryRouteViewModel {
         let prompt = try await promptTask
         let external = await externalTask
         try Task.checkCancellation()
+        guard expectedGen == connectionGeneration else { return }
         liveStatus = status
         snapshot = GoatCoreMemorySnapshot(status: nil, files: files, available: true)
         baseV2Snapshot = SettingsMemoryV2Builder.buildSnapshot(
@@ -234,6 +237,28 @@ extension SettingsMemoryRouteViewModel {
                     hits: result.hits.map { SettingsMemoryV2SearchHit(path: $0.path, line: $0.line, endLine: $0.endLine, excerpt: $0.excerpt) },
                     incomplete: result.incomplete
                 )
+            },
+            onRevertRun: { [weak self] runID in
+                guard let self else { throw GoatCoreError.rpcFailure(message: "Connection closed.") }
+                let gen = self.connectionGeneration
+                let result: GoatCoreMemoryRevertResult
+                if let directReverter = self.client as? any GoatCoreMemoryRunReverting {
+                    result = try await directReverter.revertMemoryRun(environmentID: environmentID, runID: runID)
+                } else {
+                    let live = try await mobileLiveClient(self.client)
+                    result = try await live.revertMemoryRun(environmentID: environmentID, runID: runID)
+                }
+                if gen == self.connectionGeneration, let status = self.liveStatus {
+                    try? await self.refresh(environmentID: environmentID, status: status, generation: gen)
+                    if gen == self.connectionGeneration {
+                        await self.syncV2()
+                    }
+                }
+                return SettingsMemoryV2RevertFeedback(
+                    restoredCount: result.restoredFiles.count,
+                    skippedTombstoned: result.skippedTombstoned,
+                    mergedPaths: result.mergedWithLaterEdits
+                )
             }
         )
         if accessSnapshot?.allows(.write) != true {
@@ -241,6 +266,7 @@ extension SettingsMemoryRouteViewModel {
             actions.onRemoveFile = nil
             actions.onUndoRemove = nil
             actions.onPermanentForgetFile = nil
+            actions.onRevertRun = nil
         }
         if isSettingsWritable {
             actions.onToggleMemory = { [weak self] enabled in
