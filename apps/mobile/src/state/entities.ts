@@ -20,7 +20,7 @@ import {
 } from "@goat2/contracts";
 import { decodeRemoteMachineThreadId } from "@goat2/client";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
-import { hasThreadLinks, relabelThreadLinks } from "@goat2/shared/threadLinks";
+import { hasThreadLinks, percentDecodedThreadLinkId, relabelThreadLinks } from "@goat2/shared/threadLinks";
 import { formatComposerContextHref } from "@goat2/shared/composerContextReferences";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -67,11 +67,73 @@ const EMPTY_THREAD_TITLES: ReadonlyMap<ThreadId, string> = new Map();
 const EMPTY_THREAD_TITLES_ATOM = Atom.make(EMPTY_THREAD_TITLES).pipe(
   Atom.withLabel("mobile-thread-titles:empty"),
 );
-const EMPTY_HELD_THREAD_IDS: ReadonlySet<string> = new Set();
 const EMPTY_RAW_THREAD_ID_INDEX: ReadonlyMap<string, ReadonlyArray<ScopedThreadRef>> = new Map();
 const EMPTY_RAW_THREAD_ID_INDEX_ATOM = Atom.make(EMPTY_RAW_THREAD_ID_INDEX).pipe(
   Atom.withLabel("mobile-raw-thread-id-index:empty"),
 );
+
+function buildRawThreadIdIndex(
+  refs: ReadonlyArray<ScopedThreadRef>,
+): ReadonlyMap<string, ReadonlyArray<ScopedThreadRef>> {
+  if (refs.length === 0) return EMPTY_RAW_THREAD_ID_INDEX;
+  const index = new Map<string, Array<ScopedThreadRef>>();
+  for (const ref of refs) {
+    const rawId = decodeRemoteMachineThreadId(ref.threadId)?.threadId ?? ref.threadId;
+    let bucket = index.get(rawId);
+    if (bucket === undefined) {
+      bucket = [];
+      index.set(rawId, bucket);
+    }
+    bucket.push(ref);
+    if (rawId !== ref.threadId) {
+      let exactBucket = index.get(ref.threadId);
+      if (exactBucket === undefined) {
+        exactBucket = [];
+        index.set(ref.threadId, exactBucket);
+      }
+      exactBucket.push(ref);
+    }
+  }
+  return index;
+}
+
+function collectCandidateRefs(
+  index: ReadonlyMap<string, ReadonlyArray<ScopedThreadRef>>,
+  threadId: string,
+): ReadonlyArray<ScopedThreadRef> {
+  const decoded = percentDecodedThreadLinkId(ThreadId.make(threadId));
+  const lookupIds: string[] = [threadId];
+  const rawPrimary = decodeRemoteMachineThreadId(threadId)?.threadId;
+  if (rawPrimary !== undefined && rawPrimary !== threadId) lookupIds.push(rawPrimary);
+  if (decoded !== null && decoded !== threadId) {
+    lookupIds.push(decoded);
+    const rawDecoded = decodeRemoteMachineThreadId(decoded)?.threadId;
+    if (rawDecoded !== undefined && rawDecoded !== decoded) lookupIds.push(rawDecoded);
+  }
+  let firstBucket: ReadonlyArray<ScopedThreadRef> | undefined;
+  let merged: Array<ScopedThreadRef> | null = null;
+  let seen: Set<string> | null = null;
+  for (const id of lookupIds) {
+    const bucket = index.get(id);
+    if (bucket === undefined || bucket.length === 0) continue;
+    if (firstBucket === undefined) {
+      firstBucket = bucket;
+      continue;
+    }
+    if (merged === null) {
+      merged = [...firstBucket];
+      seen = new Set(firstBucket.map((r) => `${r.environmentId}\0${r.threadId}`));
+    }
+    for (const ref of bucket) {
+      const k = `${ref.environmentId}\0${ref.threadId}`;
+      if (!seen!.has(k)) {
+        seen!.add(k);
+        merged.push(ref);
+      }
+    }
+  }
+  return merged ?? firstBucket ?? [];
+}
 
 function readEnvironmentThreadRefs(
   get: Atom.AtomContext,
@@ -89,31 +151,21 @@ function readEnvironmentThreadRefs(
     .map((shell) => scopeThreadRef(shell.environmentId, shell.id));
 }
 
-/** Memoized set of held thread IDs in an environment (avoids per-row 9,639-element Set allocation). */
-export const environmentHeldThreadIdSetAtom = Atom.family((environmentId: EnvironmentId) => {
-  let previous: ReadonlySet<string> = EMPTY_HELD_THREAD_IDS;
-  return Atom.make((get): ReadonlySet<string> => {
-    const held = readEnvironmentThreadRefs(get, environmentId);
-    if (held.length === 0) {
-      previous = EMPTY_HELD_THREAD_IDS;
-      return previous;
-    }
-    if (held.length === previous.size) {
-      let unchanged = true;
-      for (const ref of held) {
-        if (!previous.has(ref.threadId)) {
-          unchanged = false;
-          break;
-        }
-      }
-      if (unchanged) return previous;
-    }
-    const next = new Set<string>();
-    for (const ref of held) next.add(ref.threadId);
-    previous = next;
-    return previous;
-  }).pipe(Atom.withLabel(`mobile-held-thread-ids:${environmentId}`));
-});
+/**
+ * Memoized workspace-wide reverse index from raw/exact thread ID to matching held `ScopedThreadRef`s
+ * across all environments (preserves cross-environment chip icon resolution in O(1)).
+ */
+const workspaceRawThreadIdIndexAtom = (() => {
+  let previousRefs: ReadonlyArray<ScopedThreadRef> | null = null;
+  let previousIndex: ReadonlyMap<string, ReadonlyArray<ScopedThreadRef>> = EMPTY_RAW_THREAD_ID_INDEX;
+  return Atom.make((get): ReadonlyMap<string, ReadonlyArray<ScopedThreadRef>> => {
+    const refs = get(environmentThreadShells.threadRefsAtom);
+    if (refs === previousRefs) return previousIndex;
+    previousRefs = refs;
+    previousIndex = buildRawThreadIdIndex(refs);
+    return previousIndex;
+  }).pipe(Atom.withLabel("mobile-workspace-raw-thread-id-index"));
+})();
 
 /**
  * Memoized per-environment reverse index from raw (unscoped) thread ID to matching held
@@ -127,29 +179,7 @@ export const environmentRawThreadIdIndexAtom = Atom.family((environmentId: Envir
     const held = readEnvironmentThreadRefs(get, environmentId);
     if (held === previousRefs) return previousIndex;
     previousRefs = held;
-    if (held.length === 0) {
-      previousIndex = EMPTY_RAW_THREAD_ID_INDEX;
-      return previousIndex;
-    }
-    const index = new Map<string, Array<ScopedThreadRef>>();
-    for (const ref of held) {
-      const rawId = decodeRemoteMachineThreadId(ref.threadId)?.threadId ?? ref.threadId;
-      let bucket = index.get(rawId);
-      if (bucket === undefined) {
-        bucket = [];
-        index.set(rawId, bucket);
-      }
-      bucket.push(ref);
-      if (rawId !== ref.threadId) {
-        let exactBucket = index.get(ref.threadId);
-        if (exactBucket === undefined) {
-          exactBucket = [];
-          index.set(ref.threadId, exactBucket);
-        }
-        exactBucket.push(ref);
-      }
-    }
-    previousIndex = index;
+    previousIndex = buildRawThreadIdIndex(held);
     return previousIndex;
   }).pipe(Atom.withLabel(`mobile-raw-thread-id-index:${environmentId}`));
 });
@@ -165,8 +195,7 @@ const remoteReportCandidateShellsAtom = boundedAtomFamily(
     let previous: ReadonlyArray<EnvironmentThreadShell> = EMPTY_CANDIDATE_SHELLS;
     return Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
       const rawIndex = get(environmentRawThreadIdIndexAtom(environmentId));
-      const rawId = decodeRemoteMachineThreadId(threadId)?.threadId ?? threadId;
-      const refs = rawIndex.get(threadId) ?? rawIndex.get(rawId) ?? [];
+      const refs = collectCandidateRefs(rawIndex, threadId);
       if (refs.length === 0) {
         previous = EMPTY_CANDIDATE_SHELLS;
         return previous;
@@ -295,9 +324,8 @@ export const threadChipIconsAtom = boundedAtomFamily(THREAD_CHIP_ICONS_CACHE_SIZ
       const source = scopeThreadRef(target.environmentId, target.threadId);
       let ref = source;
       if (target.link) {
-        const rawIndex = get(environmentRawThreadIdIndexAtom(target.environmentId));
-        const rawId = decodeRemoteMachineThreadId(target.threadId)?.threadId ?? target.threadId;
-        const candidates = rawIndex.get(target.threadId) ?? rawIndex.get(rawId) ?? [];
+        const workspaceIndex = get(workspaceRawThreadIdIndexAtom);
+        const candidates = collectCandidateRefs(workspaceIndex, target.threadId);
         const resolved = resolveMobileThreadLink({
           environmentId: target.environmentId,
           threadId: target.threadId,
@@ -453,9 +481,8 @@ export function useLiveThreadLinkLabels(
     if (!linked || (titles.size === 0 && Object.keys(lookedUp).length === 0)) return markdown;
     // A thread another machine relays is held under its machine-scoped id, which the link's own id never equals.
     const relayedTitle = (threadId: ThreadId) => {
-      const rawId = decodeRemoteMachineThreadId(threadId)?.threadId ?? threadId;
-      const candidates = rawIndex.get(threadId) ?? rawIndex.get(rawId);
-      if (candidates === undefined || candidates.length === 0) return undefined;
+      const candidates = collectCandidateRefs(rawIndex, threadId);
+      if (candidates.length === 0) return undefined;
       const resolved = resolveMobileThreadLink({
         environmentId,
         threadId,

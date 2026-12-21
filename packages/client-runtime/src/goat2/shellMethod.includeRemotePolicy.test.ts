@@ -108,11 +108,22 @@ describe("subscribeGoat2Shell includeRemote policy & failover promotion", () => 
           expect(hubSnap?.kind === "snapshot" && hubSnap.snapshot.threads.length).toBe(2);
 
           // Direct peer subscribes via policy -> includeRemote: false (no 2x fleet relay flood!)
+          // Wire a persisted local-only baseline/cursor to prove failover promotion bypasses it.
+          const staleLocalBaseline = {
+            cursor: { epoch: "env-peer-ep", cardSeq: 1 },
+            cards: [makeCard("env-peer-local", 1)],
+          };
           const peerQueue = yield* Queue.unbounded<unknown>();
           const peerFiber = yield* subscribeGoat2Shell(
             peerWire,
             {},
-            { cursorStore, includeRemote: "policy", cardUpdateBatchMs: 0 },
+            {
+              cursorStore,
+              includeRemote: "policy",
+              cardUpdateBatchMs: 0,
+              loadBaseline: () => staleLocalBaseline,
+              loadCursor: () => staleLocalBaseline.cursor,
+            },
           ).pipe(
             Stream.runForEach((item) => Queue.offer(peerQueue, item)),
             Effect.forkScoped,
@@ -129,7 +140,8 @@ describe("subscribeGoat2Shell includeRemote policy & failover promotion", () => 
           expect(initialSnap.kind).toBe("snapshot");
           expect(initialSnap.snapshot?.threads).toHaveLength(1);
 
-          // Hub fails over to env-peer -> policy promotes peer to includeRemote: true with cleared cursor
+          // Hub fails over to env-peer -> policy promotes peer to includeRemote: true,
+          // bypassing both in-memory and disk local-only baselines with after: null!
           activeHome = "env-peer";
           notifyGoat2ShellIncludeRemotePolicyChanged();
 
@@ -143,6 +155,22 @@ describe("subscribeGoat2Shell includeRemote policy & failover promotion", () => 
           expect(peerCardSubsAfter[1]).toMatchObject({ includeRemote: true, after: null });
           expect(promotedSnap.kind).toBe("snapshot");
           expect(promotedSnap.snapshot?.threads).toHaveLength(2);
+
+          // Hub fails back to env-hub -> policy demotes peer to includeRemote: false,
+          // performing a clean local-only resync (after: null) and dropping remote cards!
+          activeHome = "env-hub";
+          notifyGoat2ShellIncludeRemotePolicyChanged();
+
+          const demotedSnap = (yield* Queue.take(peerQueue)) as {
+            kind: string;
+            snapshot?: { threads: unknown[] };
+          };
+          yield* Queue.take(peerQueue); // synchronized
+          const peerCardSubsDemoted = peerHost.sent.filter((f) => f.type === "subscribe_cards");
+          expect(peerCardSubsDemoted).toHaveLength(3);
+          expect(peerCardSubsDemoted[2]).toMatchObject({ includeRemote: false, after: null });
+          expect(demotedSnap.kind).toBe("snapshot");
+          expect(demotedSnap.snapshot?.threads).toHaveLength(1);
 
           yield* Fiber.interrupt(peerFiber);
         }),

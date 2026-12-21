@@ -1,13 +1,25 @@
 import { rewriteAssistantInsights } from "@goat2/shared/markdownAssistantInsights";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 
-import { parseMarkdownDocument } from "./markdownDocument";
 import { registerMemoryWarningEviction } from "./memoryWarningHooks";
+
+// Must parse the raw (un-normalized) markdown so AST byte offsets align with `rewriteAssistantInsights`'s
+// raw `protectedRanges` checks even when HTML tags, Windows paths, or CJK emphasis precede a block.
+const parser = unified().use(remarkParse).use(remarkGfm);
 
 const INSIGHT_CACHE_CAPACITY = 24;
 const insightCache: Array<{ readonly raw: string; readonly rewritten: string }> = [];
+let insightParseCountForTesting = 0;
 
 export function clearAssistantInsightsCache(): void {
   insightCache.length = 0;
+  insightParseCountForTesting = 0;
+}
+
+export function getAssistantInsightsParseCountForTesting(): number {
+  return insightParseCountForTesting;
 }
 
 registerMemoryWarningEviction(clearAssistantInsightsCache);
@@ -28,7 +40,8 @@ export function markdownWithAssistantInsights(markdown: string): string {
       return entry.rewritten;
     }
   }
-  const rewritten = rewriteAssistantInsights(markdown, parseMarkdownDocument(markdown));
+  insightParseCountForTesting += 1;
+  const rewritten = rewriteAssistantInsights(markdown, parser.parse(markdown));
   const result =
     rewritten === null
       ? markdown

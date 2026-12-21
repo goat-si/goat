@@ -390,15 +390,21 @@ export function subscribeGoat2Shell(
     if (shellIncludeRemotePolicy === null) {
       return subscribeGoat2ShellOnce(wire, input, { ...options, includeRemote: true });
     }
+    let initialRosterReleased = false;
+    const releaseInitialRoster = (initialRoster: ReturnType<ReturnType<typeof goat2HubRoster>["open"]>) => {
+      if (initialRosterReleased) return;
+      initialRosterReleased = true;
+      initialRoster.answer.close();
+      endGoat2BotsSync(wire);
+    };
     const outerClaim = Effect.acquireRelease(
       Effect.sync(() => {
         beginGoat2BotsSync(wire);
         return goat2HubRoster(wire).open();
       }),
-      ({ answer }) =>
+      (initialRoster) =>
         Effect.sync(() => {
-          answer.close();
-          endGoat2BotsSync(wire);
+          releaseInitialRoster(initialRoster);
         }),
     );
     return Stream.unwrap(
@@ -422,12 +428,19 @@ export function subscribeGoat2Shell(
                 const listener = () => {
                   const nextValue = resolveShellIncludeRemote(envId);
                   if (nextValue === current) return;
-                  const promotedToRemote = !current && nextValue;
                   current = nextValue;
                   generation += 1;
-                  if (promotedToRemote) {
-                    (options.cursorStore ?? defaultShellCursorStore).delete(envId);
-                  }
+                  // Tombstone with cursor:null on EVERY includeRemote transition (both promotion
+                  // false->true and demotion true->false) so generation N+1 bypasses both stale
+                  // in-memory cursors AND persisted local-only disk baselines, runs clearGoat2ThreadCards,
+                  // and performs a clean full resync for the new scope.
+                  (options.cursorStore ?? defaultShellCursorStore).set(envId, {
+                    cursor: null,
+                    cards: new Map(),
+                    realProjects: new Map(),
+                    inbox: [],
+                    lastSequence: 0,
+                  });
                   Queue.offerUnsafe(queue, [generation, nextValue] as const);
                 };
                 shellIncludeRemoteListeners.add(listener);
@@ -449,9 +462,13 @@ export function subscribeGoat2Shell(
                 input,
                 { ...options, includeRemote },
                 reuseRoster,
+                myGen > 0,
               ).pipe(
                 Stream.ensuring(
                   Effect.sync(() => {
+                    if (reuseRoster !== undefined) {
+                      releaseInitialRoster(reuseRoster);
+                    }
                     if (myGen === generation && policyQueue !== null) {
                       Queue.endUnsafe(policyQueue);
                     }
@@ -472,6 +489,7 @@ function subscribeGoat2ShellOnce(
   input: OrchestrationV2SubscribeShellInput,
   options?: Omit<SubscribeGoat2ShellOptions, "includeRemote"> & { readonly includeRemote?: boolean },
   preclaimedRoster?: ReturnType<ReturnType<typeof goat2HubRoster>["open"]>,
+  forceFullResync = false,
 ): Stream.Stream<OrchestrationV2ShellStreamItem, unknown> {
   // Claim on subscription, before Stream.callback forks its producer or loads persistence.
   const claim = preclaimedRoster !== undefined
@@ -536,8 +554,9 @@ function subscribeGoat2ShellOnce(
         const saveBaselineHook = options?.saveBaseline ?? defaultShellCursorPersistence?.saveBaseline;
 
         if (retired()) return yield* Effect.interrupt;
-        const saved = cursorStore.get(envId);
+        const saved = forceFullResync ? undefined : cursorStore.get(envId);
         const exactResume =
+          !forceFullResync &&
           input.afterSequence !== undefined &&
           saved !== undefined &&
           saved.cursor !== null &&
@@ -546,13 +565,13 @@ function subscribeGoat2ShellOnce(
         // governor closes sockets cleanly (code 1000) and its shell state subscribes again without
         // afterSequence, and the persisted baseline is only a copy of this entry that the phone drops
         // past 512 KiB. The consumer still gets a full snapshot below; only the wire payload shrinks.
-        const memoryResume = !exactResume && saved !== undefined && saved.cursor !== null;
+        const memoryResume = !forceFullResync && !exactResume && saved !== undefined && saved.cursor !== null;
         const resumingWire = exactResume || memoryResume;
-        let candidateBaseline: Goat2ShellBaseline | undefined = options?.initialCards;
+        let candidateBaseline: Goat2ShellBaseline | undefined = forceFullResync ? undefined : options?.initialCards;
         // A null in-memory cursor invalidates the previous on-disk pair, even
         // while an asynchronous delete of that pair is still pending.
-        if (saved?.cursor === null) candidateBaseline = undefined;
-        if (saved === undefined && candidateBaseline === undefined && loadBaselineHook !== undefined) {
+        if (forceFullResync || saved?.cursor === null) candidateBaseline = undefined;
+        if (!forceFullResync && saved === undefined && candidateBaseline === undefined && loadBaselineHook !== undefined) {
           candidateBaseline = yield* Effect.tryPromise({
             try: async () => {
               const loaded = loadBaselineHook(envId);

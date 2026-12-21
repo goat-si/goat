@@ -220,6 +220,7 @@ export function useTerminalWakeReconnect(input: {
   const routeFocused = useRouteFocused();
   const paneVisible = usePaneVisible();
   const screenVisible = routeFocused && paneVisible;
+  const wasHiddenRef = useRef(false);
 
   // oxlint-disable-next-line goat/react-effect-budget -- cleans up pending FIFO input when the terminal route unmounts
   useEffect(() => {
@@ -234,6 +235,7 @@ export function useTerminalWakeReconnect(input: {
   // oxlint-disable-next-line goat/react-effect-budget -- 2s wake timer and AppState subscription trigger immediate link probes after sleep or roaming
   useEffect(() => {
     if (!input.enabled) {
+      wasHiddenRef.current = false;
       targetTokenRef.current += 1;
       queue.clear();
       setProbing(false);
@@ -242,11 +244,16 @@ export function useTerminalWakeReconnect(input: {
     }
 
     if (!screenVisible) {
+      wasHiddenRef.current = true;
       wakeDetector.markBackground(Date.now());
       return;
     }
 
-    wakeDetector.reset(Date.now());
+    const returningFromHidden = wasHiddenRef.current;
+    wasHiddenRef.current = false;
+    if (!returningFromHidden) {
+      wakeDetector.reset(Date.now());
+    }
 
     const triggerWake = (event: TerminalWakeEvent) => {
       const epoch = ++probeEpochRef.current;
@@ -291,6 +298,10 @@ export function useTerminalWakeReconnect(input: {
     };
 
     if (AppState.currentState === "active") {
+      if (returningFromHidden) {
+        const wake = wakeDetector.onForeground(Date.now());
+        if (wake !== null) triggerWake(wake);
+      }
       startTimer();
     } else {
       wakeDetector.markBackground(Date.now());

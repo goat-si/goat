@@ -233,7 +233,7 @@ describe("splitGoatBotReply", () => {
     }
   });
 
-  it("skips multi-AST definition carrying while streaming:true to avoid O(L^2) per-frame reparsing", () => {
+  it("skips multi-AST definition carrying while streaming:true without discarding detected tables", () => {
     const text = [
       "See [ref].",
       "",
@@ -243,10 +243,15 @@ describe("splitGoatBotReply", () => {
       "",
       "[ref]: https://example.com",
     ].join("\n");
-    // Streaming skips carryDefinitions and keeps the reply as one prose chunk.
-    expect(splitGoatBotReply(text, { streaming: true })).toEqual([{ kind: "prose", text }]);
-    // Settled reply still splits the table and carries definitions.
+    // Streaming preserves the table part (so native fallback still detects "table") while skipping carryDefinitions.
+    const streaming = splitGoatBotReply(text, { streaming: true });
+    const streamingTable = streaming.find((part) => part.kind === "table");
+    expect(streamingTable?.kind).toBe("table");
+    expect(streamingTable?.definitions).toBeUndefined();
+    // Settled reply splits the table and carries definitions onto `part.definitions`.
     const settled = splitGoatBotReply(text);
-    expect(settled.some((part) => part.kind === "table")).toBe(true);
+    const settledTable = settled.find((part) => part.kind === "table");
+    expect(settledTable?.kind).toBe("table");
+    expect(settledTable?.definitions).toContain("[ref]: https://example.com");
   });
 });

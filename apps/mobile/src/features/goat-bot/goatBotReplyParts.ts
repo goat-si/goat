@@ -208,8 +208,10 @@ export function splitGoatBotReply(
   flushProse();
   if (parts.length === 0) return [{ kind: "prose", text }];
   if (definitionLines === 0) return parts;
+  // While streaming, skip the multi-AST carryDefinitions pass without discarding detected tables
+  // so native fallback detection still catches GFM tables immediately.
+  if (options?.streaming === true) return parts;
   if (
-    options?.streaming === true ||
     parts.length === 1 ||
     text.length > MAX_CARRIED_TEXT ||
     parts.length > MAX_CARRIED_PARTS ||

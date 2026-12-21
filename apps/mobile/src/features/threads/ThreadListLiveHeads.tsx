@@ -24,9 +24,13 @@ function liveHeadsSignature(snapshots: ReadonlyArray<MobileFleetSnapshot>): stri
     parts.push(`${snap.environmentId}\0${snap.localNodeId}`);
     for (const machine of snap.machines) {
       const online = fleetMachineOnline(machine.status);
-      const heads = online && machine.cached !== true ? fleetLiveHeadsOf(machine)?.heads : undefined;
-      if (!heads || heads.length === 0) continue;
-      parts.push(`${machine.status.machine.nodeId}:${machine.status.machine.name}:${JSON.stringify(heads)}`);
+      const liveHeads = online && machine.cached !== true ? fleetLiveHeadsOf(machine) : undefined;
+      if (liveHeads === undefined) continue;
+      parts.push(
+        `${machine.status.machine.nodeId}:${machine.status.machine.name}:${
+          liveHeads.heads.length === 0 ? "0" : JSON.stringify(liveHeads.heads)
+        }`,
+      );
     }
   }
   return parts.join("\0");

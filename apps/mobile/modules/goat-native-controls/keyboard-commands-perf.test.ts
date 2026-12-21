@@ -21,5 +21,7 @@ describe("GoatKeyboardCommandsModule iOS CPU spin guards", () => {
     expect(source).toContain(
       "guard let window = self.window, !self.isFirstResponder, window.goatFirstResponder == nil",
     );
+    expect(source).toContain("UIWindow.didBecomeKeyNotification");
+    expect(source).toContain("UIResponder.keyboardDidHideNotification");
   });
 });

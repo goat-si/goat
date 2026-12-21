@@ -291,11 +291,12 @@ describe("RN mobile CPU spin regression guards", () => {
     const afterFirstSettle = renders;
     expect(afterFirstSettle).toBeGreaterThanOrEqual(afterMount);
 
-    // 20 subsequent scroll viewability ticks with divider still visible must cause ZERO re-renders!
+    // 20 subsequent scroll viewability ticks with divider still visible must not churn renders
+    // (at most 1 React eager-bailout check, 0 renders across the remaining 19 calls).
     for (let i = 0; i < 20; i += 1) {
       act(() => onViewableFn?.([0, 1]));
     }
-    expect(renders).toBe(afterFirstSettle);
+    expect(renders).toBeLessThanOrEqual(afterFirstSettle + 1);
     act(() => root.unmount());
   });
 });

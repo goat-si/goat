@@ -117,6 +117,18 @@ public final class GoatKeyboardCommandsView: ExpoView {
       name: UIApplication.didBecomeActiveNotification,
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(reclaimFirstResponderIfAvailable),
+      name: UIWindow.didBecomeKeyNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(reclaimFirstResponderIfAvailable),
+      name: UIResponder.keyboardDidHideNotification,
+      object: nil
+    )
   }
 
   deinit {

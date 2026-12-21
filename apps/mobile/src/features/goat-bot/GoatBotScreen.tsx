@@ -832,7 +832,6 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     [onUnreadViewable],
   );
   const onNewBelowScroll = newBelow.onScroll;
-  const lastAtEndRef = useRef<boolean | null>(null);
   const handleFeedScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -841,15 +840,13 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
         viewportHeight: layoutMeasurement.height,
         contentHeight: contentSize.height,
       });
-      const atEnd = goatBotListAtEnd({
-        offsetY: contentOffset.y,
-        viewportHeight: layoutMeasurement.height,
-        contentHeight: contentSize.height,
-      });
-      if (lastAtEndRef.current !== atEnd) {
-        lastAtEndRef.current = atEnd;
-        onNewBelowScroll(atEnd);
-      }
+      onNewBelowScroll(
+        goatBotListAtEnd({
+          offsetY: contentOffset.y,
+          viewportHeight: layoutMeasurement.height,
+          contentHeight: contentSize.height,
+        }),
+      );
       earlierHistoryScroll(event);
     },
     [earlierHistoryScroll, measureList, onNewBelowScroll],
