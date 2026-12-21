@@ -1,6 +1,6 @@
 import type { MarkdownLinkHandlers, MarkdownStyleSet } from "../AssistantMarkdownBlocks";
 import * as Haptics from "expo-haptics";
-import type { OrchestrationMessageContext, EnvironmentId, ScheduledTaskId } from "@goat2/contracts";
+import type { OrchestrationMessageContext, EnvironmentId, ScheduledTaskId, ThreadId } from "@goat2/contracts";
 import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { useNavigation } from "@react-navigation/native";
@@ -22,6 +22,7 @@ import { UserMessageContent } from "./UserMessageContent";
 /** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
 export function ThreadAutomationMessageRow(props: {
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | null;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
@@ -95,6 +96,7 @@ export function ThreadAutomationMessageRow(props: {
               <UserMessageContent
                 text={renderAssistantCitationsAsText(props.text)}
                 environmentId={props.environmentId}
+                threadId={props.threadId}
                 context={props.context}
                 markdownStyles={props.markdownStyles}
                 reviewCommentColors={props.reviewCommentColors}

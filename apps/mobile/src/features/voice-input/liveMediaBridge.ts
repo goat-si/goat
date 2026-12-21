@@ -62,15 +62,39 @@ export function decodeMediaEvent(raw: string): MediaEvent | null {
 // flag, which arrives together with the answer, so nothing is sent before mute is known.
 export const LIVE_MEDIA_SCRIPT = `
 const notify = data => window.ReactNativeWebView.postMessage(JSON.stringify(data));
-let peer, stream, meter, context, stopped = false, muted = true, speaker = true, cut = false;
+let peer, stream, meter = null, context, analyser = null, samples = null, stopped = false, muted = true, speaker = true, cut = false;
 const audio = document.querySelector('audio');
+function stopMeter(emitZero) {
+  if (meter !== null) {
+    clearInterval(meter);
+    meter = null;
+    if (emitZero && !stopped) notify({rms:0});
+  }
+}
+function syncMeter() {
+  if (!analyser || stopped || muted || document.visibilityState === 'hidden') {
+    stopMeter(true);
+    return;
+  }
+  if (meter !== null) return;
+  meter = setInterval(() => {
+    analyser.getFloatTimeDomainData(samples);
+    let energy = 0;
+    for (const s of samples) energy += s*s;
+    notify({rms:Math.sqrt(energy/samples.length)});
+  },100);
+}
 function apply() {
   audio.muted = cut || !speaker;
   if (stream) stream.getAudioTracks().forEach(t => { t.enabled = !muted; });
+  syncMeter();
 }
 function stop() {
   stopped = true;
-  clearInterval(meter);
+  document.removeEventListener?.('visibilitychange', syncMeter);
+  stopMeter(false);
+  analyser = null;
+  samples = null;
   if (stream) stream.getTracks().forEach(t => t.stop());
   if (peer) peer.close();
   if (context) context.close();
@@ -90,6 +114,7 @@ function receive(e) {
   if (typeof m.answer === 'string' && peer) peer.setRemoteDescription({type:'answer',sdp:m.answer}).catch(() => failed());
 }
 document.addEventListener('message',receive);
+document.addEventListener('visibilitychange',syncMeter);
 window.addEventListener('message',receive);
 window.addEventListener('pagehide',stop);
 async function start() {
@@ -113,15 +138,10 @@ async function start() {
   if (stopped) return;
   notify({offer:offer.sdp});
   context = new AudioContext();
-  const analyser = context.createAnalyser();
+  analyser = context.createAnalyser();
   context.createMediaStreamSource(stream).connect(analyser);
-  const samples = new Float32Array(512);
-  meter = setInterval(() => {
-    analyser.getFloatTimeDomainData(samples);
-    let energy = 0;
-    for (const s of samples) energy += s*s;
-    notify({rms:Math.sqrt(energy/samples.length)});
-  },100);
+  samples = new Float32Array(512);
+  syncMeter();
 }
 start().catch(e => failed(e && (e.name === 'NotAllowedError' || e.name === 'NotReadableError') ? e.name : undefined));
 `;

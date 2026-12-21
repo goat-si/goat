@@ -13,7 +13,7 @@ import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { ThreadId as ThreadIdSchema } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import * as Haptics from "expo-haptics";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -21,7 +21,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { resolveMobileThreadLink } from "../../lib/mobileThreadLinks";
-import { useQuietThreadShells } from "../../state/entities";
+import { useRemoteReportCandidateShells } from "../../state/entities";
 import { ThreadDisclosureChevron } from "./thread-work-log";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { decodeRemoteMachineThreadId } from "@goat2/client";
@@ -88,7 +88,7 @@ export function remoteReportTarget(input: {
   };
 }
 
-export function RemoteReportCard(props: {
+export const RemoteReportCard = memo(function RemoteReportCard(props: {
   readonly environmentId: EnvironmentId;
   readonly contextThreadId: ThreadId | null;
   readonly report: RemoteReport;
@@ -98,7 +98,7 @@ export function RemoteReportCard(props: {
   readonly renderBody: (markdown: string) => ReactNode;
 }) {
   const gt = useSafeGT();
-  const shells = useQuietThreadShells();
+  const shells = useRemoteReportCandidateShells(props.environmentId, props.report.threadId);
   const openLinkedThread = useOpenLinkedThread();
   const { report } = props;
   const { source, target } = remoteReportTarget({
@@ -204,4 +204,4 @@ export function RemoteReportCard(props: {
       )}
     </View>
   );
-}
+});

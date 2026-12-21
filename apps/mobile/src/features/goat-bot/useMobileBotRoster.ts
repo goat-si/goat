@@ -9,6 +9,7 @@ import { queryDenied } from "../../persistence/queryDenied";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useAppActive } from "../../lib/appState";
 import { useDeadlinePassed } from "../../lib/clock";
+import { useOptionalScreenActive as useScreenActive } from "../../lib/routeFocusContext";
 import { useSyncExternalStoreWhileVisible } from "../../lib/useSyncExternalStoreWhileVisible";
 import { KEPT_SUMMARY_TTL, summarize } from "./keptSummaryStore";
 import { connectionRefusedAtom } from "./keptPerComputerStore";
@@ -92,6 +93,7 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
   // A secondary forwards cards, but the Hub roster comes from a one-shot list_bots read.
   // Only reread the mounted owner key, never the secondary's ordinary roster or disk cache.
   const active = useAppActive();
+  const screenActive = useScreenActive();
   const remote = owner !== undefined && owner.nodeId !== environmentId;
   const selection = useMemo(() => JSON.stringify([
     environmentId, supportsMembers, home.pickedEnvironmentId, home.botRef?.threadId,
@@ -192,14 +194,14 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     // A sibling may already have replaced this settlement in the same commit.
     if (registry.get(list) === result) revalidate();
   }, [revalidate, poolRoute, list, rosterSession, isReadCurrent, registry, result]);
-  const refreshRemote = active && list && remote && !staleResult && !profiles.isPending && !queryDenied(profiles.cause)
+  const refreshRemote = screenActive && list && remote && !staleResult && !profiles.isPending && !queryDenied(profiles.cause)
     ? profiles.refresh : null;
-  // oxlint-disable-next-line goat/react-effect-budget -- Match Web poolMainBot's interval. Cancel on owner change, background or pending query.
+  // oxlint-disable-next-line goat/react-effect-budget -- Match Web poolMainBot's interval. Cancel on owner change, background, off-screen or pending query.
   useEffect(() => {
-    if (!refreshRemote) return;
+    if (!screenActive || !refreshRemote) return;
     const timer = setInterval(refreshRemote, 60_000);
     return () => clearInterval(timer);
-  }, [refreshRemote, rosterSession]);
+  }, [screenActive, refreshRemote, rosterSession]);
   const isRosterCurrent = () => {
     if (!isReadCurrent()) return false;
     if (!poolRoute) return true;

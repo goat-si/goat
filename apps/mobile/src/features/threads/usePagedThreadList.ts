@@ -37,6 +37,8 @@ export function projectSearchScope(refs: Input["projectRefs"]) {
   return { projectIds: [...new Set(ids)] };
 }
 
+const NO_PAGER_SUBSCRIBE = () => () => {};
+
 // Keep one subscription per transport. A remote project uses the same qualified
 // id as its shell, even when both machines have a project with the same raw id.
 function pageStore(key: string) {
@@ -105,10 +107,14 @@ export function usePagedThreadList(input: Input) {
     (transport === null || id === transport) && (!refs || refs.some(ref => ref.environmentId === id)),
   ).sort());
   const store = useMemo(() => pageStore(key), [key]);
-  const sources = useSyncExternalStore(store.subscribe, store.snapshot);
+  const sources = useSyncExternalStore(
+    input.visible ? store.subscribe : NO_PAGER_SUBSCRIBE,
+    store.snapshot,
+  );
   const launchPages = useMemo(() => launchPagesByRowKey(sources), [sources]);
   const list = useThreadListV2({
     ...input,
+    visible: input.visible,
     pageProjectThreads: true,
     settledLimit: limit,
     launchUnsent: launchPages.unsent,

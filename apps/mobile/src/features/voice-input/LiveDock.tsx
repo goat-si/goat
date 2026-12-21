@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useSafeGT } from "../../i18n/safeGT";
+import { useLiveClock } from "../../lib/useLiveClock";
 import { LiveGlyph, type LiveGlyphName } from "./LivePresenceOrb";
 
 /** mm:ss, or h:mm:ss after an hour. Digits keep their width. */
@@ -12,15 +12,9 @@ export function formatLiveElapsed(ms: number) {
   return hours > 0 ? hours + ":" + rest : rest;
 }
 
-/** The only timer of a quiet call: one tick a second while the dock is on screen. */
+/** The only timer of a quiet call: one tick a second while the dock is on screen and active. */
 export function useLiveElapsed(startedAtMs: number | undefined) {
-  const [now, setNow] = useState(() => Date.now());
-  // A wall-clock label has to be refreshed by a timer; it stops with the dock.
-  useEffect(() => {
-    if (startedAtMs === undefined) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [startedAtMs]);
+  const [now] = useLiveClock(startedAtMs !== undefined, Date.now, 1000);
   return startedAtMs === undefined ? "" : formatLiveElapsed(now - startedAtMs);
 }
 
@@ -80,7 +74,7 @@ export function LiveDock(props: {
   readonly onEnd: () => void;
 }) {
   const gt = useSafeGT();
-  const elapsed = useLiveElapsed(props.startedAtMs);
+  const elapsed = useLiveElapsed(props.compact ? undefined : props.startedAtMs);
   return (
     <View className={props.compact ? "border-t border-border-subtle px-4 pt-2" : "gap-3 border-t border-border-subtle px-4 pt-3"}>
       {props.compact ? null : <View className="min-h-6 flex-row items-center justify-center gap-2">

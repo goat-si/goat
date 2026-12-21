@@ -72,20 +72,29 @@ export function useGoatBotUnread(
   }, [rows, mark]);
   const dividerIndex = mark === null ? -1 : items.findIndex((item) => item.kind === "unread");
   const firstId = mark?.firstId ?? null;
+  const seenDivider = settled !== null && settled.visit === visit && settled.firstId === firstId;
   const settleHere = useCallback(() => {
-    if (firstId !== null) setSettled({ visit, firstId });
-  }, [visit, firstId]);
+    if (firstId !== null && !seenDivider) {
+      setSettled((prev) =>
+        prev !== null && prev.visit === visit && prev.firstId === firstId ? prev : { visit, firstId },
+      );
+    }
+  }, [visit, firstId, seenDivider]);
   /** Called with the list's viewable indexes; the divider is above when it lies before them. */
   const onViewable = useCallback(
     (indexes: ReadonlyArray<number>) => {
       if (dividerIndex < 0 || indexes.length === 0) return;
-      setDividerShown(indexes.includes(dividerIndex));
-      if (indexes.includes(dividerIndex)) {
-        setAbove(false);
+      const shown = indexes.includes(dividerIndex);
+      if (shown !== dividerShown) setDividerShown(shown);
+      if (shown) {
+        if (above) setAbove(false);
         settleHere();
-      } else setAbove(dividerIndex < Math.min(...indexes));
+      } else {
+        const nextAbove = dividerIndex < Math.min(...indexes);
+        if (nextAbove !== above) setAbove(nextAbove);
+      }
     },
-    [dividerIndex, settleHere],
+    [above, dividerIndex, dividerShown, settleHere],
   );
   /** The pill was used or dismissed: it stays away while this divider stands. */
   const settle = settleHere;
@@ -101,7 +110,6 @@ export function useGoatBotUnread(
     setCleared({ visit, away: awaySoFar });
     setKept({ visit, ids: NONE });
   }, [visit, awaySoFar]);
-  const seenDivider = settled !== null && settled.visit === visit && settled.firstId === firstId;
   return {
     items,
     dividerIndex,

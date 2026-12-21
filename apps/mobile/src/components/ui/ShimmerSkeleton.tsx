@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Animated, Easing, View, type StyleProp, type ViewStyle } from "react-native";
 
 import { useSafeGT } from "../../i18n/safeGT";
-import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
+import { useReduceMotionEnabled } from "../../lib/appState";
+import { useOptionalScreenActive as useScreenActive } from "../../lib/routeFocusContext";
 import { cn } from "../../lib/cn";
 import { AppText as Text } from "./AppText";
 
@@ -48,8 +49,8 @@ export function ShimmerBlock(props: {
   readonly animated?: boolean;
 }) {
   const reduceMotion = useReduceMotionEnabled();
-  const appActive = useAppActive();
-  const shouldAnimate = (props.animated ?? true) && !reduceMotion && appActive;
+  const screenActive = useScreenActive();
+  const shouldAnimate = (props.animated ?? true) && !reduceMotion && screenActive;
   const opacity = usePulseOpacity(shouldAnimate);
 
   if (!shouldAnimate) {

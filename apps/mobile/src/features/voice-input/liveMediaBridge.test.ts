@@ -136,3 +136,122 @@ it("names a denied microphone and carries no credentials or chat in the document
   expect(LIVE_MEDIA_HTML).toContain("default-src 'none'");
   expect(LIVE_MEDIA_HTML).not.toMatch(/fetch\(|XMLHttpRequest|localStorage|cookie|Authorization/);
 });
+
+it("pauses the 10Hz audio level meter when muted or document is hidden and resumes when unmuted and visible", async () => {
+  const posted: unknown[] = [];
+  const listeners: Record<string, (e: { data?: string }) => void> = {};
+  const offered = Promise.withResolvers<void>();
+  const track = { enabled: true, stop: vi.fn(), onended: null as null | (() => void) };
+  const audio = { muted: false, srcObject: null as unknown, play: () => Promise.resolve() };
+  const win = {
+    ReactNativeWebView: {
+      postMessage: (raw: string) => {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        posted.push(parsed);
+        if (parsed.offer) offered.resolve();
+      },
+    },
+    addEventListener: (name: string, fn: (e: { data?: string }) => void) => {
+      listeners[name] = fn;
+    },
+  };
+  let visibilityState: "visible" | "hidden" = "visible";
+  const doc = {
+    get visibilityState() {
+      return visibilityState;
+    },
+    querySelector: () => audio,
+    addEventListener: (name: string, fn: (e: { data?: string }) => void) => {
+      listeners[name] = fn;
+    },
+    removeEventListener: (name: string) => {
+      delete listeners[name];
+    },
+  };
+  const peer = {
+    connectionState: "new",
+    onconnectionstatechange: null as null | (() => void),
+    ontrack: null as null | ((e: unknown) => void),
+    createDataChannel: vi.fn(),
+    addTrack: vi.fn(),
+    createOffer: vi.fn(async () => ({ sdp: "offer-sdp" })),
+    setLocalDescription: vi.fn(async () => {}),
+    setRemoteDescription: vi.fn(async () => {}),
+    close: vi.fn(),
+  };
+  const nav = {
+    mediaDevices: {
+      getUserMedia: vi.fn(async () => ({
+        getAudioTracks: () => [track],
+        getTracks: () => [track],
+      })),
+    },
+  };
+  class Peer {
+    constructor() {
+      return peer;
+    }
+  }
+  const analyserSamples = vi.fn((arr: Float32Array) => {
+    arr.fill(0.5);
+  });
+  class Context {
+    createAnalyser = () => ({ getFloatTimeDomainData: analyserSamples });
+    createMediaStreamSource = () => ({ connect: () => {} });
+    close = vi.fn();
+  }
+  let nextTimerId = 1;
+  const activeIntervals = new Map<number, () => void>();
+  const fakeSetInterval = vi.fn((cb: () => void) => {
+    const id = nextTimerId++;
+    activeIntervals.set(id, cb);
+    return id;
+  });
+  const fakeClearInterval = vi.fn((id: number) => {
+    activeIntervals.delete(id);
+  });
+  // oxlint-disable-next-line no-new-func -- static WebView script exercised in isolation
+  new Function(
+    "window",
+    "document",
+    "navigator",
+    "RTCPeerConnection",
+    "AudioContext",
+    "MediaStream",
+    "setInterval",
+    "clearInterval",
+    LIVE_MEDIA_SCRIPT,
+  )(win, doc, nav, Peer, Context, class {}, fakeSetInterval, fakeClearInterval);
+  await offered.promise;
+  await Promise.resolve();
+
+  // Starts muted: meter interval must NOT be armed yet.
+  expect(activeIntervals.size).toBe(0);
+  expect(fakeSetInterval).not.toHaveBeenCalled();
+
+  // Unmute while visible -> arms 100ms meter.
+  listeners.message!({ data: JSON.stringify({ mute: false }) });
+  expect(activeIntervals.size).toBe(1);
+  for (const cb of activeIntervals.values()) cb();
+  expect(analyserSamples).toHaveBeenCalledTimes(1);
+
+  // Backgrounding (visibilityState -> hidden) pauses meter and posts { rms: 0 } once.
+  visibilityState = "hidden";
+  listeners.visibilitychange!({});
+  expect(activeIntervals.size).toBe(0);
+  expect(posted.at(-1)).toEqual({ rms: 0 });
+
+  // Returning visible while unmuted resumes meter.
+  visibilityState = "visible";
+  listeners.visibilitychange!({});
+  expect(activeIntervals.size).toBe(1);
+
+  // Muting pauses meter again.
+  listeners.message!({ data: JSON.stringify({ mute: true }) });
+  expect(activeIntervals.size).toBe(0);
+  expect(posted.at(-1)).toEqual({ rms: 0 });
+
+  // Stopping cleans up without throwing.
+  listeners.message!({ data: JSON.stringify({ stop: true }) });
+  expect(activeIntervals.size).toBe(0);
+});

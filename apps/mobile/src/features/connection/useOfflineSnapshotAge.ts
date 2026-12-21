@@ -3,7 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useState } from "react";
 
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
-import { useAppActive } from "../../lib/appState";
+import { useOptionalScreenActive as useScreenActive } from "../../lib/routeFocusContext";
 import { environmentShell } from "../../state/shell";
 
 export function localizedOfflineSnapshotAgeLabel(
@@ -34,7 +34,7 @@ export function useOfflineSnapshotAge(
   const capturedAt = useAtomValue(environmentShell.offlineSnapshotAge(environmentId));
   const [nowMs, setNowMs] = useState(() => Date.now());
   const visible = !hidden && capturedAt !== null;
-  const appActive = useAppActive();
+  const appActive = useScreenActive();
   useEffect(() => {
     if (!visible || !appActive) return;
     // Refresh right away when the label appears, then once a minute while it stays.

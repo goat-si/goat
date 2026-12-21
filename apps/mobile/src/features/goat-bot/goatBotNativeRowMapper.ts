@@ -73,9 +73,9 @@ function hasMediaAttachment(row: Extract<GoatBotRow, { kind: "user" }>): boolean
 }
 
 /** Text the RN reply draws with a viewer the native cells lack: a live visual, table card or inline media. */
-function replyFallback(text: string): GoatBotNativeFallback | null {
+function replyFallback(text: string, streaming = false): GoatBotNativeFallback | null {
   if (hasGoatBotLiveVisual(text)) return "live-visual";
-  if (splitGoatBotReply(text).some((part) => part.kind === "table")) return "table";
+  if (splitGoatBotReply(text, { streaming }).some((part) => part.kind === "table")) return "table";
   if (hasGoatBotInlineMedia(text)) return "markdown-media";
   return null;
 }
@@ -452,7 +452,7 @@ export function createNativeChatMapper() {
       if (tail && tail.id === mapped.rows.at(-1)?.id && validateRow(tail) !== null) {
         const rows = mapped.rows.slice();
         rows[rows.length - 1] = tail;
-        return { ...mapped, rows, fallback: replyFallback(liveText.get(last.id)!) };
+        return { ...mapped, rows, fallback: replyFallback(liveText.get(last.id)!, true) };
       }
     }
 

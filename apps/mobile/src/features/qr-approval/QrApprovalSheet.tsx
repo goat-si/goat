@@ -13,6 +13,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { ModalSheet } from "../../components/ui/ModalSheet";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
+import { useAppActive } from "../../lib/appState";
 import { cn } from "../../lib/cn";
 import { useEnvironments } from "../../state/environments";
 import { DEFAULT_MOBILE_LOGIN_URL } from "../cloud/mobileOAuth";
@@ -327,11 +328,14 @@ export function QrApprovalSheet(props: QrApprovalSheetProps) {
       : (webInspect?.expiresAtMs ?? props.request.payload.expSec * 1000);
   const remainingSec = Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000));
   const isExpired = remainingSec <= 0;
+  const appActive = useAppActive();
 
   useEffect(() => {
+    if (!appActive || isExpired || approved) return;
+    setNowMs(deps.nowMs());
     const timer = setInterval(() => setNowMs(deps.nowMs()), 1000);
     return () => clearInterval(timer);
-  }, [deps]);
+  }, [appActive, isExpired, approved, deps]);
 
   const loadInspect = useCallback(async () => {
     setLoading(true);

@@ -322,24 +322,18 @@ export function syncLiveShellThreadsToRustIndex(
     const upserts: Array<RustShellCardRecord> = [];
     const upsertMeta: Array<{ readonly k: string; readonly shell: EnvironmentThreadShell; readonly cardKey: RustShellCardKey }> = [];
     const seen = new Set<string>();
-    const nextTracked = new Map<string, EnvironmentThreadShell>();
-    const nextKeys = new Map<string, RustShellCardKey>();
-
     for (const shell of threads) {
       const k = canonicalThreadLookupKey(String(shell.environmentId), String(shell.id));
       seen.add(k);
-      nextTracked.set(k, shell);
       if (
         st.tracked.get(k) === shell &&
         st.keys.has(k) &&
         (options?.nowMs === undefined || shell.snoozedUntil == null)
       ) {
-        nextKeys.set(k, st.keys.get(k)!);
         continue;
       }
       const record = projectLiveShellToRustCard(shell, options?.nowMs);
       const cardKey = { machineId: record.machineId, threadId: record.threadId };
-      nextKeys.set(k, cardKey);
       upserts.push(record);
       upsertMeta.push({ k, shell, cardKey });
     }
@@ -437,14 +431,17 @@ export function syncLiveShellThreadsToRustIndex(
         if (isStaleClear()) return false;
         if (outcome.status !== "saved") return false;
       }
+      for (const entry of upsertMeta) {
+        st.keys.set(entry.k, entry.cardKey);
+        st.tracked.set(entry.k, entry.shell);
+      }
+      for (const entry of deleteMeta) {
+        st.keys.delete(entry.k);
+        st.tracked.delete(entry.k);
+      }
       store.bumpRevision();
     }
     if (isStaleClear()) return false;
-
-    st.tracked.clear();
-    for (const [k, v] of nextTracked) st.tracked.set(k, v);
-    st.keys.clear();
-    for (const [k, v] of nextKeys) st.keys.set(k, v);
     return true;
   };
   const next = st.queue.then(run);

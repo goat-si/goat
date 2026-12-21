@@ -1,10 +1,13 @@
 import { useEffect, useState, type ComponentProps } from "react";
 import { AccessibilityInfo, Pressable, View } from "react-native";
 import Animated, {
+  cancelAnimation,
   FadeIn,
   ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
+  withRepeat,
+  withSequence,
   withTiming,
 } from "react-native-reanimated";
 import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
@@ -17,6 +20,7 @@ import {
 } from "@goat2/client";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
+import { useOptionalScreenActive as useScreenActive } from "../../lib/routeFocusContext";
 import { ThreadMarkdownImage } from "../threads/ThreadMarkdownImage";
 import { ThreadMarkdownVideo } from "../threads/ThreadMarkdownVideo";
 import { openMobileMediaStudio, updateMobileMediaStudioDraft } from "./events";
@@ -96,27 +100,30 @@ function CardRunningPlaceholder({
     };
   }, []);
 
+  const screenActive = useScreenActive();
+  const shouldAnimate = screenActive && !reduceMotion;
+
   useEffect(() => {
-    if (reduceMotion) {
+    if (!shouldAnimate) {
+      cancelAnimation(pulse);
       pulse.set(MEDIA_STUDIO_MOTION.shimmerMinOpacity);
       return;
     }
-    let high = true;
     const timing = mediaTimingConfig(MEDIA_STUDIO_MOTION.shimmerHalfCycleMs);
-    pulse.set(withTiming(MEDIA_STUDIO_MOTION.shimmerMaxOpacity, timing));
-    const timer = setInterval(() => {
-      high = !high;
-      pulse.set(
-        withTiming(
-          high ? MEDIA_STUDIO_MOTION.shimmerMaxOpacity : MEDIA_STUDIO_MOTION.shimmerMinOpacity,
-          timing,
+    pulse.set(
+      withRepeat(
+        withSequence(
+          withTiming(MEDIA_STUDIO_MOTION.shimmerMaxOpacity, timing),
+          withTiming(MEDIA_STUDIO_MOTION.shimmerMinOpacity, timing),
         ),
-      );
-    }, MEDIA_STUDIO_MOTION.shimmerHalfCycleMs);
+        -1,
+        false,
+      ),
+    );
     return () => {
-      clearInterval(timer);
+      cancelAnimation(pulse);
     };
-  }, [pulse, reduceMotion]);
+  }, [pulse, shouldAnimate]);
 
   const shimmerStyle = useAnimatedStyle(() => ({
     opacity: pulse.value,

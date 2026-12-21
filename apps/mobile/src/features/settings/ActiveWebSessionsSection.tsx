@@ -11,6 +11,7 @@ import { ActivityIndicator, Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
+import { useOptionalScreenActive as useScreenActive } from "../../lib/routeFocusContext";
 import { environmentSession } from "../../state/session";
 import {
   listActiveWebSessions,
@@ -133,10 +134,15 @@ export function ActiveWebSessionsSection(props: {
     };
   }, [loadSessions, props.refreshNonce]);
 
+  const screenActive = useScreenActive();
+  const hasSessions = sessions.length > 0;
+
   useEffect(() => {
+    if (!screenActive || !hasSessions) return;
+    setNowMs(deps.nowMs());
     const timer = setInterval(() => setNowMs(deps.nowMs()), 30_000);
     return () => clearInterval(timer);
-  }, [deps]);
+  }, [screenActive, hasSessions, deps]);
 
   useEffect(() => {
     const subscribe = deps.subscribeAlerts;

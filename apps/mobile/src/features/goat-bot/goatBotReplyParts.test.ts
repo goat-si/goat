@@ -232,4 +232,21 @@ describe("splitGoatBotReply", () => {
       expect(splitGoatBotReply(text).at(-1)).toEqual({ kind: "prose", text: code });
     }
   });
+
+  it("skips multi-AST definition carrying while streaming:true to avoid O(L^2) per-frame reparsing", () => {
+    const text = [
+      "See [ref].",
+      "",
+      "| A | B |",
+      "| --- | --- |",
+      "| [ref] | 2 |",
+      "",
+      "[ref]: https://example.com",
+    ].join("\n");
+    // Streaming skips carryDefinitions and keeps the reply as one prose chunk.
+    expect(splitGoatBotReply(text, { streaming: true })).toEqual([{ kind: "prose", text }]);
+    // Settled reply still splits the table and carries definitions.
+    const settled = splitGoatBotReply(text);
+    expect(settled.some((part) => part.kind === "table")).toBe(true);
+  });
 });

@@ -3,6 +3,7 @@ import {
   EnvironmentRegistry,
   EnvironmentSupervisor,
   flushGoat2PendingPersistence,
+  notifyGoat2ShellIncludeRemotePolicyChanged,
   retireGoat2ShellCursor,
   setDefaultGoat2ShellCursorPersistence,
   retireGoat2ThreadCursor,
@@ -92,6 +93,7 @@ import {
 import {
   handleMobileSocketEviction,
   releaseEvictedPeer,
+  installMobileShellIncludeRemotePolicy,
   runMobileOneHopDemand,
   syncMobileRegistryDemandEffect,
   type MobileDemandState,
@@ -811,6 +813,7 @@ const demandState: MobileDemandState = {
   focusedEnvironmentId: null,
   focusedNodeId: null,
 };
+installMobileShellIncludeRemotePolicy(demandState);
 
 const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.provide(Runtime.layer));
 
@@ -951,7 +954,10 @@ export function setMobileHomeEnvironment(
   environmentId: EnvironmentId | null,
   _nodeId?: string | null,
 ): void {
+  const prevHome = demandState.homeEnvironmentId;
+  if (prevHome === null && environmentId !== null) demandState.homeEnvironmentId = environmentId;
   mobileOneHopDemand.setHome(environmentId);
+  if (prevHome !== demandState.homeEnvironmentId) notifyGoat2ShellIncludeRemotePolicyChanged();
 }
 
 /** An explicit pick of a machine (thread opened, machine chosen): dial it on demand now. */

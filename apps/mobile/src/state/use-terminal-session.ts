@@ -23,6 +23,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 
+import { usePaneVisible } from "../lib/paneVisibility";
+import { useOptionalRouteFocused as useRouteFocused } from "../lib/routeFocusContext";
 import { useEnvironmentQuery } from "./query";
 import { terminalEnvironment } from "./terminal";
 import { useEnvironmentScope } from "./session";
@@ -215,6 +217,10 @@ export function useTerminalWakeReconnect(input: {
     input.writeLive,
   ]);
 
+  const routeFocused = useRouteFocused();
+  const paneVisible = usePaneVisible();
+  const screenVisible = routeFocused && paneVisible;
+
   // oxlint-disable-next-line goat/react-effect-budget -- cleans up pending FIFO input when the terminal route unmounts
   useEffect(() => {
     mountedRef.current = true;
@@ -232,6 +238,11 @@ export function useTerminalWakeReconnect(input: {
       queue.clear();
       setProbing(false);
       setAwaitingConfirmedReconnect(false);
+      return;
+    }
+
+    if (!screenVisible) {
+      wakeDetector.markBackground(Date.now());
       return;
     }
 
@@ -301,7 +312,7 @@ export function useTerminalWakeReconnect(input: {
       stopTimer();
       appStateSubscription.remove();
     };
-  }, [input.enabled, queue, wakeDetector]);
+  }, [input.enabled, queue, screenVisible, wakeDetector]);
 
   // Invalidate pending input on confirmed exit, restart, epoch change, or host PTY replacement;
   // preserve pending input across transient transport disconnects and flush only after the SAME

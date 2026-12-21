@@ -70,7 +70,10 @@ function isDelimiterRow(line: string): boolean {
  * row with as many cells, at most three spaces in and outside any list, quote, HTML or code block,
  * then rows up to a blank line or another block. Definitions go to the parts that use them.
  */
-export function splitGoatBotReply(text: string): GoatBotReplyPart[] {
+export function splitGoatBotReply(
+  text: string,
+  options?: { readonly streaming?: boolean },
+): GoatBotReplyPart[] {
   const whole = [{ kind: "prose" as const, text }];
   if (!text.includes("|")) return whole;
   const lines = text.split("\n");
@@ -206,6 +209,7 @@ export function splitGoatBotReply(text: string): GoatBotReplyPart[] {
   if (parts.length === 0) return [{ kind: "prose", text }];
   if (definitionLines === 0) return parts;
   if (
+    options?.streaming === true ||
     parts.length === 1 ||
     text.length > MAX_CARRIED_TEXT ||
     parts.length > MAX_CARRIED_PARTS ||

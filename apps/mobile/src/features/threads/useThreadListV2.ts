@@ -22,6 +22,7 @@ import {
   type RustExpandedLauncherRequest,
 } from "../../state/useRustShellQueries";
 import { launchSubagentRowsAtom } from "../../state/threads";
+import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { hiddenGoatBotThreadKeysAtom } from "./goatBotThreadVisibility";
 import { useRemoteLauncherReads } from "./remoteLauncherReads";
@@ -120,6 +121,7 @@ function observeInbox(
 const EMPTY_THREAD_BY_KEY: ReadonlyMap<string, EnvironmentThreadShell> = new Map();
 const EMPTY_THREADS: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
 const isRustShellStoreActive = () => getActiveRustShellStore() !== null;
+const NO_PRIORITY_SUBSCRIBE = () => () => {};
 
 /**
  * Home's and the thread sidebar's thread list. Its result is one value a screen only reads:
@@ -155,26 +157,33 @@ export function useThreadListV2(input: {
   readonly launchHostTotal?: ReadonlyMap<string, number>;
   /** Per launcher row key, whether the host pager supports cross-machine launch rollups (`launch_pages/2`). */
   readonly launchHostCrossMachine?: ReadonlyMap<string, boolean>;
+  /** When false (hidden retained iOS tab), pauses store subscriptions and SQLite queries off-screen. */
+  readonly visible?: boolean;
 }) {
   const { threads, workingShelfEnabled } = input;
-  const hiddenBotThreadKeys = useAtomValue(hiddenGoatBotThreadKeysAtom);
-  const launchOwners = useAtomValue(launchSubagentRowsAtom);
+  const visible = input.visible !== false;
+  const hiddenBotThreadKeys = useAtomValueWhileVisible(hiddenGoatBotThreadKeysAtom, visible);
+  const launchOwners = useAtomValueWhileVisible(launchSubagentRowsAtom, visible);
   const launchGroups = useThreadListV2LaunchGroups(input.selectedThreadKey);
   useRemoteLauncherReads();
   const priority = usePriorityHolds();
   // Other lists' held rows; this list's own Priority rows come from its layout below.
-  useSyncExternalStore(subscribeHeldPriorityKeys, () => heldPriorityKeys(priority.listId));
+  useSyncExternalStore(
+    visible ? subscribeHeldPriorityKeys : NO_PRIORITY_SUBSCRIBE,
+    () => heldPriorityKeys(priority.listId),
+  );
   const rustActive = useSyncExternalStore(subscribeActiveRustShellStore, isRustShellStoreActive);
   const threadByKey = useMemo(
-    () => (rustActive ? buildThreadByKeyMap(threads) : EMPTY_THREAD_BY_KEY),
-    [rustActive, threads],
+    () => (rustActive && visible ? buildThreadByKeyMap(threads) : EMPTY_THREAD_BY_KEY),
+    [rustActive, visible, threads],
   );
   const rustCardQuery = useRustShellThreadListQuery({
+    enabled: visible,
     environmentId: input.environmentId,
     projectRefs: input.projectRefs,
     searchQuery: input.searchQuery,
     limit: Math.max(50, Number.isFinite(input.settledLimit) ? input.settledLimit + 50 : 256),
-    liveThreads: rustActive ? threads : undefined,
+    liveThreads: rustActive && visible ? threads : undefined,
     threadByKey,
   });
   const rustPage = rustCardQuery.page;
@@ -230,6 +239,7 @@ export function useThreadListV2(input: {
     threadByKey,
   ]);
   const expandedLauncherQuery = useRustShellExpandedLauncherChildren({
+    enabled: visible,
     expandedRequests: expandedLauncherRequests,
     threadByKey,
   });

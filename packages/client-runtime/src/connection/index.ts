@@ -43,9 +43,12 @@ export {
   type ReconnectBackoffController,
 } from "./reconnectBackoff.ts";
 export {
+  notifyGoat2ShellIncludeRemotePolicyChanged,
   retireGoat2ShellCursor,
   setDefaultGoat2ShellCursorPersistence,
+  setGoat2ShellIncludeRemotePolicy,
   type Goat2ShellCursorPersistence,
+  type Goat2ShellIncludeRemotePolicy,
 } from "../goat2/shellMethod.ts";
 export { goat2BotRosterListWaitMs, setGoat2BotRosterListWaitMs } from "../goat2/botMethods.ts";
 export {
