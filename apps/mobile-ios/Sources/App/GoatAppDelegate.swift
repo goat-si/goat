@@ -490,6 +490,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     private let tokenLock = NSLock()
     private var cachedApnsTokenHex: String?
     nonisolated(unsafe) private var dismissObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var tempWebAlertObserver: (any NSObjectProtocol)?
 
     public override init() {
         self.bootstrap = GoatAppBootstrap(
@@ -504,6 +505,9 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     deinit {
         if let dismissObserver {
             NotificationCenter.default.removeObserver(dismissObserver)
+        }
+        if let tempWebAlertObserver {
+            NotificationCenter.default.removeObserver(tempWebAlertObserver)
         }
     }
 
@@ -529,6 +533,14 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         ) { notification in
             guard let event = notification.userInfo?["event"] as? HostNotificationDismissEvent else { return }
             Self.applyHostNotificationDismiss(event)
+        }
+        tempWebAlertObserver = NotificationCenter.default.addObserver(
+            forName: .goatLiveTemporaryWebSessionAlert,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let alert = notification.userInfo?["alert"] as? HostTemporaryWebSessionAlertEvent else { return }
+            Self.postTemporaryWebSessionLocalNotification(alert)
         }
         center.getNotificationSettings { settings in
             let authorized: Bool
@@ -642,6 +654,21 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     #if canImport(UserNotifications)
+    nonisolated private static func postTemporaryWebSessionLocalNotification(_ alert: HostTemporaryWebSessionAlertEvent) {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "New temporary web session"
+        let detail = [alert.browserLabel, alert.ipRegion]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        content.body = detail.isEmpty ? alert.origin : "\(alert.origin) · \(detail)"
+        content.sound = .default
+        content.userInfo = ["v": 1, "kind": "temporary_web_session_alert", "environmentId": alert.environmentID, "sessionId": alert.sessionID]
+        let req = UNNotificationRequest(identifier: "goat-temp-web-\(alert.sessionID)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
     nonisolated private static func applyHostNotificationDismiss(_ event: HostNotificationDismissEvent) {
         switch event.reason {
         case .requestResolved:

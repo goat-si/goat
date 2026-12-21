@@ -65,6 +65,34 @@ public final class ComposerDraftStore: @unchecked Sendable {
 
     public static func key(environmentID: String?, threadID: String) -> String { "\(environmentID ?? "default")::\(threadID)" }
 
+    public struct ContainerRoots: Sendable, Equatable {
+        public let documentsURI: String?
+        public let cachesURI: String?
+        public let temporaryURI: String?
+        public let applicationSupportURI: String?
+
+        public init(
+            documentsURI: String? = nil,
+            cachesURI: String? = nil,
+            temporaryURI: String? = nil,
+            applicationSupportURI: String? = nil
+        ) {
+            self.documentsURI = documentsURI
+            self.cachesURI = cachesURI
+            self.temporaryURI = temporaryURI
+            self.applicationSupportURI = applicationSupportURI
+        }
+
+        public static func current(fileManager: FileManager = .default) -> ContainerRoots {
+            ContainerRoots(
+                documentsURI: fileManager.urls(for: .documentDirectory, in: .userDomainMask).first?.absoluteString,
+                cachesURI: fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first?.absoluteString,
+                temporaryURI: fileManager.temporaryDirectory.absoluteString,
+                applicationSupportURI: fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.absoluteString
+            )
+        }
+    }
+
     /// Strict iOS container-UUID attachment rebaser backed by Rust `composer_rebase_ios_attachment_path`.
     public static func rebaseAttachmentPathOrThrow(_ attachmentURI: String, currentDocumentsURI: String) throws -> String {
         #if canImport(GoatClientCore)
@@ -75,15 +103,35 @@ public final class ComposerDraftStore: @unchecked Sendable {
     }
 
     public static func rebaseAttachmentPath(_ attachmentURI: String, currentDocumentsURI: String) -> String {
-        (try? rebaseAttachmentPathOrThrow(attachmentURI, currentDocumentsURI: currentDocumentsURI)) ?? attachmentURI
+        if let docsRebased = try? rebaseAttachmentPathOrThrow(attachmentURI, currentDocumentsURI: currentDocumentsURI) {
+            return docsRebased
+        }
+        let derived = Self.siblingContainerRoots(fromDocumentsURI: currentDocumentsURI)
+        return rebaseStagedContainerAttachmentPath(attachmentURI, roots: derived) ?? attachmentURI
+    }
+
+    /// Rebases staged attachments across iOS app container relocations for `Documents`, `Library/Caches`,
+    /// `tmp`, and `Library/Application Support` app-owned staging directories while rejecting path traversal
+    /// and unowned directories.
+    public static func rebaseAttachmentPath(_ attachmentURI: String, roots: ContainerRoots) -> String {
+        if let docsURI = roots.documentsURI,
+           let docsRebased = try? rebaseAttachmentPathOrThrow(attachmentURI, currentDocumentsURI: docsURI) {
+            return docsRebased
+        }
+        return rebaseStagedContainerAttachmentPath(attachmentURI, roots: roots) ?? attachmentURI
     }
 
     public func rebaseDraftAttachments(for key: String, currentDocumentsURI: String, now: Date = Date()) -> ComposerDraftRecord? {
+        let roots = Self.siblingContainerRoots(fromDocumentsURI: currentDocumentsURI)
+        return rebaseDraftAttachments(for: key, roots: roots, now: now)
+    }
+
+    public func rebaseDraftAttachments(for key: String, roots: ContainerRoots, now: Date = Date()) -> ComposerDraftRecord? {
         let (record, shouldSchedule): (ComposerDraftRecord?, Bool) = lock.withLock {
             guard let existing = drafts[key] else { return (nil, false) }
             var changed = false
             let rebased = existing.attachments.map { att -> ComposerDraftRecord.Attachment in
-                let uri = Self.rebaseAttachmentPath(att.localURI, currentDocumentsURI: currentDocumentsURI)
+                let uri = Self.rebaseAttachmentPath(att.localURI, roots: roots)
                 if uri != att.localURI { changed = true }
                 return ComposerDraftRecord.Attachment(
                     ComposerAttachmentItem(id: att.id, fileName: att.fileName, mimeType: att.mimeType, sizeLabel: att.sizeLabel, localURI: uri), localURI: uri
@@ -104,13 +152,12 @@ public final class ComposerDraftStore: @unchecked Sendable {
             do {
                 let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
                 loaded = try d.decode(FileShape.self, from: Data(contentsOf: fileURL)).drafts
-                if let docsURI = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.absoluteString {
-                    loaded = loaded.mapValues { rec in
-                        ComposerDraftRecord(text: rec.text, attachments: rec.attachments.map { att in
-                            let uri = Self.rebaseAttachmentPath(att.localURI, currentDocumentsURI: docsURI)
-                            return ComposerDraftRecord.Attachment(ComposerAttachmentItem(id: att.id, fileName: att.fileName, mimeType: att.mimeType, sizeLabel: att.sizeLabel, localURI: uri), localURI: uri)
-                        }, updatedAt: rec.updatedAt)
-                    }
+                let roots = Self.ContainerRoots.current()
+                loaded = loaded.mapValues { rec in
+                    ComposerDraftRecord(text: rec.text, attachments: rec.attachments.map { att in
+                        let uri = Self.rebaseAttachmentPath(att.localURI, roots: roots)
+                        return ComposerDraftRecord.Attachment(ComposerAttachmentItem(id: att.id, fileName: att.fileName, mimeType: att.mimeType, sizeLabel: att.sizeLabel, localURI: uri), localURI: uri)
+                    }, updatedAt: rec.updatedAt)
                 }
             } catch { readError = "Composer drafts could not be read: \(error.localizedDescription)" }
         }
@@ -314,6 +361,156 @@ public final class ComposerDraftStore: @unchecked Sendable {
         let dir = keyDirectory(key)
         for id in ids { try? FileManager.default.removeItem(at: dir.appendingPathComponent(safeComponent(id))) }
         if let rem = try? FileManager.default.contentsOfDirectory(atPath: dir.path), rem.isEmpty { try? FileManager.default.removeItem(at: dir) }
+    }
+
+    private static func siblingContainerRoots(fromDocumentsURI currentDocumentsURI: String) -> ContainerRoots {
+        var trimmed = currentDocumentsURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        let suffix = "/Documents"
+        guard trimmed.lowercased().hasSuffix(suffix.lowercased()) else {
+            return ContainerRoots(documentsURI: currentDocumentsURI)
+        }
+        let containerBase = String(trimmed.dropLast(suffix.count))
+        let isFileURI = containerBase.lowercased().hasPrefix("file:")
+        let appSupportSuffix = isFileURI ? "/Library/Application%20Support" : "/Library/Application Support"
+        return ContainerRoots(
+            documentsURI: trimmed,
+            cachesURI: "\(containerBase)/Library/Caches",
+            temporaryURI: "\(containerBase)/tmp",
+            applicationSupportURI: "\(containerBase)\(appSupportSuffix)"
+        )
+    }
+
+    private static func parseValidatedLocalPath(_ raw: String) -> (path: String, isFileURI: Bool)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("\\"),
+              !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else {
+            return nil
+        }
+        if trimmed.lowercased().hasPrefix("file:") {
+            guard trimmed.lowercased().hasPrefix("file:///"),
+                  !trimmed.contains("?"),
+                  !trimmed.contains("#"),
+                  let url = URL(string: trimmed),
+                  url.isFileURL else {
+                return nil
+            }
+            for seg in String(trimmed.dropFirst("file://".count)).split(separator: "/") {
+                guard let decoded = String(seg).removingPercentEncoding else { return nil }
+                guard seg != ".", seg != "..", decoded != ".", decoded != "..",
+                      !decoded.contains("/"), !decoded.contains("\\"),
+                      !decoded.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else {
+                    return nil
+                }
+            }
+            let normalized = url.path.hasPrefix("/private/var/") ? "/var/" + url.path.dropFirst("/private/var/".count) : url.path
+            return (normalized, true)
+        }
+        guard !trimmed.hasPrefix("//"),
+              !trimmed.contains(":"),
+              !trimmed.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
+            return nil
+        }
+        let normalized = trimmed.hasPrefix("/private/var/") ? "/var/" + trimmed.dropFirst("/private/var/".count) : trimmed
+        return (normalized, false)
+    }
+
+    private static func splitIOSContainerPath(_ path: String) -> (prefix: String, uuid: String, rest: String)? {
+        let lower = path.lowercased()
+        let marker = "/containers/data/application/"
+        guard let markerRange = lower.range(of: marker) else { return nil }
+        let afterMarker = path[markerRange.upperBound...]
+        guard let slashIdx = afterMarker.firstIndex(of: "/") else { return nil }
+        let uuidPart = String(afterMarker[..<slashIdx])
+        guard UUID(uuidString: uuidPart) != nil else { return nil }
+        let rest = String(afterMarker[afterMarker.index(after: slashIdx)...])
+        guard !rest.isEmpty else { return nil }
+        return (String(lower[..<markerRange.upperBound]), uuidPart, rest)
+    }
+
+    private static func isAllowedStagedSubpath(_ subpath: String, allowedRoots: [(prefix: String, singleFileOnly: Bool)]) -> Bool {
+        let segments = subpath.split(separator: "/").map(String.init)
+        guard !segments.isEmpty, !segments.contains("."), !segments.contains("..") else { return false }
+        for rule in allowedRoots {
+            let prefixSegments = rule.prefix.split(separator: "/").map(String.init)
+            guard segments.count > prefixSegments.count,
+                  Array(segments.prefix(prefixSegments.count)) == prefixSegments else { continue }
+            let remainder = Array(segments.dropFirst(prefixSegments.count))
+            if rule.singleFileOnly {
+                guard remainder.count == 1, !remainder[0].isEmpty else { return false }
+            }
+            return true
+        }
+        return false
+    }
+
+    private static func rebaseStagedContainerAttachmentPath(_ attachmentURI: String, roots: ContainerRoots) -> String? {
+        guard let parsedSrc = parseValidatedLocalPath(attachmentURI),
+              let srcContainer = splitIOSContainerPath(parsedSrc.path) else {
+            return nil
+        }
+        struct RootRule {
+            let containerSubpath: String
+            let targetRootURI: String?
+            let allowedSubpaths: [(prefix: String, singleFileOnly: Bool)]
+        }
+        let rules: [RootRule] = [
+            RootRule(
+                containerSubpath: "Library/Caches/",
+                targetRootURI: roots.cachesURI,
+                allowedSubpaths: [("t3-composer-attachments", true)]
+            ),
+            RootRule(
+                containerSubpath: "tmp/",
+                targetRootURI: roots.temporaryURI,
+                allowedSubpaths: [
+                    ("t3-composer-attachments", true),
+                    ("goat-review-attachments", true),
+                    ("goat-composer-picks", false),
+                    ("goat-newtask-picks", false),
+                ]
+            ),
+            RootRule(
+                containerSubpath: "Library/Application Support/",
+                targetRootURI: roots.applicationSupportURI,
+                allowedSubpaths: [("composer-drafts/attachments", false)]
+            ),
+        ]
+        for rule in rules {
+            guard let targetRootURI = rule.targetRootURI?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !targetRootURI.isEmpty,
+                  srcContainer.rest.lowercased().hasPrefix(rule.containerSubpath.lowercased()) else {
+                continue
+            }
+            let relativeSubpath = String(srcContainer.rest.dropFirst(rule.containerSubpath.count))
+            guard isAllowedStagedSubpath(relativeSubpath, allowedRoots: rule.allowedSubpaths),
+                  let parsedDst = parseValidatedLocalPath(targetRootURI) else {
+                return nil
+            }
+            var dstPath = parsedDst.path
+            while dstPath.count > 1 && dstPath.hasSuffix("/") { dstPath.removeLast() }
+            let expectedDstRest = rule.containerSubpath.hasSuffix("/")
+                ? String(rule.containerSubpath.dropLast())
+                : rule.containerSubpath
+            guard let dstContainer = splitIOSContainerPath(dstPath),
+                  dstContainer.prefix == srcContainer.prefix,
+                  dstContainer.rest.lowercased() == expectedDstRest.lowercased() else {
+                return nil
+            }
+            var base = targetRootURI
+            while base.hasSuffix("/") { base.removeLast() }
+            if base.lowercased().hasPrefix("file:") {
+                let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.~"))
+                let encoded = relativeSubpath
+                    .split(separator: "/")
+                    .map { String($0).addingPercentEncoding(withAllowedCharacters: allowed) ?? String($0) }
+                    .joined(separator: "/")
+                return "\(base)/\(encoded)"
+            }
+            return "\(base)/\(relativeSubpath)"
+        }
+        return nil
     }
 
     #if !canImport(GoatClientCore)

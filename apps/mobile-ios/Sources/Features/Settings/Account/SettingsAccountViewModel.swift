@@ -18,21 +18,35 @@ public struct SettingsWebSessionRow: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct SettingsWebSessionLiveAlert: Equatable, Sendable {
+    public var sessionID: String
+    public var origin: String
+    public var detail: String?
+
+    public init(sessionID: String, origin: String, detail: String? = nil) {
+        self.sessionID = sessionID
+        self.origin = origin
+        self.detail = detail
+    }
+}
+
 public struct SettingsWebSessionsPresentation: Equatable, Sendable {
     public var intro: String
     public var empty: String?
     public var error: String?
     public var notice: String?
     public var pendingNotice: String?
+    public var liveAlert: SettingsWebSessionLiveAlert?
     public var showsRevokeAll: Bool
     public var revokeAllLabel: String
     public var rows: [SettingsWebSessionRow]
-    public init(intro: String, empty: String?, error: String?, notice: String?, pendingNotice: String?, showsRevokeAll: Bool, revokeAllLabel: String, rows: [SettingsWebSessionRow]) {
+    public init(intro: String, empty: String?, error: String?, notice: String?, pendingNotice: String?, liveAlert: SettingsWebSessionLiveAlert? = nil, showsRevokeAll: Bool, revokeAllLabel: String, rows: [SettingsWebSessionRow]) {
         self.intro = intro
         self.empty = empty
         self.error = error
         self.notice = notice
         self.pendingNotice = pendingNotice
+        self.liveAlert = liveAlert
         self.showsRevokeAll = showsRevokeAll
         self.revokeAllLabel = revokeAllLabel
         self.rows = rows
@@ -90,14 +104,18 @@ public final class SettingsAccountViewModel {
     @ObservationIgnored private let now: @MainActor () -> Date
     /// Whether a route's page exists; a row whose page cannot open is not drawn (Delete account).
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
+    @ObservationIgnored private let notificationCenter: NotificationCenter
+    @ObservationIgnored nonisolated(unsafe) private var tempWebAlertObserver: (any NSObjectProtocol)?
 
     private var status: SettingsAccountStatus?
     private var copiedResetTask: Task<Void, Never>?
+    private var webAlertReloadTask: Task<Void, Never>?
     private var isLoading = false
     private var busy: Busy?
     private var webState = SettingsWebSessionsState()
     private var webError: String?
     private var webNotice: String?
+    private var liveWebAlert: SettingsWebSessionLiveAlert?
     private var revokingSessionID: String?
     private var revokingAll = false
     private var devices: [SettingsMeshDevice] = []
@@ -114,7 +132,8 @@ public final class SettingsAccountViewModel {
         copier: any SettingsTextCopying,
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
         now: @escaping @MainActor () -> Date = { Date() },
-        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true }
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.canOpen = canOpen
         self.machine = machine
@@ -122,6 +141,62 @@ public final class SettingsAccountViewModel {
         self.copier = copier
         self.onOpen = onOpen
         self.now = now
+        self.notificationCenter = notificationCenter
+        attachTemporaryWebSessionAlertObserver()
+    }
+
+    deinit {
+        if let observer = tempWebAlertObserver {
+            notificationCenter.removeObserver(observer)
+        }
+    }
+
+    private func attachTemporaryWebSessionAlertObserver() {
+        guard tempWebAlertObserver == nil else { return }
+        tempWebAlertObserver = notificationCenter.addObserver(
+            forName: .goatLiveTemporaryWebSessionAlert,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let alert = notification.userInfo?["alert"] as? HostTemporaryWebSessionAlertEvent else { return }
+            Task { @MainActor [weak self] in
+                self?.handleTemporaryWebSessionAlert(alert)
+            }
+        }
+    }
+
+    private func handleTemporaryWebSessionAlert(_ alert: HostTemporaryWebSessionAlertEvent) {
+        guard let machine else { return }
+        if !alert.environmentID.isEmpty && alert.environmentID != machine.id {
+            return
+        }
+        let detailText = [alert.browserLabel, alert.ipRegion]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        liveWebAlert = SettingsWebSessionLiveAlert(
+            sessionID: alert.sessionID,
+            origin: alert.origin,
+            detail: detailText.isEmpty ? nil : detailText
+        )
+        if webSessions != nil {
+            publishSideData()
+        }
+        guard let service, status?.authenticated == true, status?.account != nil else { return }
+        let machineID = machine.id
+        webAlertReloadTask?.cancel()
+        webAlertReloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                self.webState = try await service.loadWebSessions(machineID: machineID)
+                self.webError = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                self.webError = SettingsHostErrorText.message(error, fallback: "Could not load active web sessions.")
+            }
+            self.publishSideData()
+        }
     }
 
     public func load() async { await reload(initial: true) }
@@ -325,6 +400,7 @@ public final class SettingsAccountViewModel {
         webSessions = nil
         meshDevices = nil
         webState = SettingsWebSessionsState()
+        liveWebAlert = nil
         devices = []
     }
 
@@ -346,6 +422,7 @@ public final class SettingsAccountViewModel {
             error: webError,
             notice: webNotice,
             pendingNotice: webState.pendingRevoke ? "Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest." : nil,
+            liveAlert: liveWebAlert,
             showsRevokeAll: !rows.isEmpty,
             revokeAllLabel: revokingAll ? "Revoking…" : "Revoke all",
             rows: rows
@@ -380,6 +457,7 @@ public final class SettingsAccountViewModel {
             } else {
                 webNotice = "Temporary web session revoked."
                 webState.sessions.removeAll { $0.id == id }
+                if liveWebAlert?.sessionID == id { liveWebAlert = nil }
             }
             webError = nil
         } catch {
@@ -399,6 +477,7 @@ public final class SettingsAccountViewModel {
             } else {
                 webNotice = "All temporary web sessions revoked."
                 webState.sessions = []
+                liveWebAlert = nil
             }
             webError = nil
         } catch {
