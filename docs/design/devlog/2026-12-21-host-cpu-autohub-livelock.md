@@ -70,3 +70,68 @@ before delivery. Delivery: push the branch or, if the push is refused, a verifie
   ones left out when the budget runs out.
 - (agent) Board uploads stay fail-closed in this slice; the export backoff bounds their CPU cost.
 - (agent) No heartbeat suppression in Raft (see F).
+
+## Audit
+
+Self-audit (P>A): `BlobRef` is only `path` and `size_bytes`; the receiver's `restore` re-projects each
+line and `project` never looks at attachments, so a shorter attachment list is accepted by current
+and older receivers alike. Board uploads cannot be left out without a receiver change (journal hash
+and `Boards::validate` require every named upload). Existing tests call `claim_due_with` several times
+at one instant and expect each to reach the Hub, so only the ticker path backs off. Raft heartbeat
+suppression was rejected (direct timings: heartbeat 300 ms, election minimum 1 s).
+
+Independent review: Codex `gpt-6.1-terra` at xhigh, read-only, on `26f7b37f8f`. No P0/P1. Three P2s,
+all fixed in `fff32329b5`:
+
+1. A record whose size disagrees with its blob, or a missing blob file, still failed the export.
+   Now left out like any attachment that cannot travel (`archive/attach.rs` `place`, `Deferred`).
+2. `archive::ready` missed channel threads. `capture` and `ready` now share `conversations`.
+3. Solo adoption exports (`transfer/adoption.rs`) bypassed the export backoff. They now use their
+   own `Gates::solo` backoff.
+
+The reviewer found no GOAT 1 counterpart for these retry paths. The nearest is the filtered bot
+package export in GOAT 1 `apps/server/src/channels/channelBotPackages.ts:76-131`.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `fix/host-cpu-autohub-attachment-livelock-and-peer-backoff` | host CPU livelock lane | A-F above | see the delivery report (2026-12-21); not merged |
+
+## Verification Proofs
+
+On `26f7b37f8f` (all six changes):
+
+- `cargo test --locked -p goat2-host-bot -p goat2-host-scheduler -p goat2-host-ports -p goat2-host-mesh -p goat2-control`:
+  exit 0. goat2-control lib 152, failover 23, hardening 3, pool 3, pool_brain 6; goat2-host-bot 441;
+  goat2-host-mesh 365 (1 ignored: `pen_dial::e2e_tests` needs a built `goat2-pen`); goat2-host-ports
+  554 + 1; goat2-host-scheduler 152. 0 failed.
+- Regressions fail on the old behaviour (temporary revert, restored after):
+  `nonportable_attachments_are_left_out_and_the_copy_still_installs` panicked at the `export` unwrap
+  when `place` failed the export again; `refused_hub_timer_claims_back_off_while_plain_timers_keep_firing`
+  saw the Hub asked at every 5 s tick (`[0, 5, 10, ..., 160]` vs `[0, 15, 45, 105]`).
+
+On `fff32329b5` (review fixes, `goat2-host-bot` only):
+
+- `cargo fmt --all -- --check`: ok.
+- `cargo test --locked -p goat2-host-bot`: 441 passed, 0 failed.
+- `cargo clippy --locked -p goat2-host-bot -p goat2-host-scheduler -p goat2-host-mesh -p goat2-host-ports -p goat2-control --all-targets -- -D warnings`: exit 0.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- `node scripts/check-ratchets.ts`: every ratchet PASS or LOWERABLE; `rust-file-lines-over-1000` 134/134.
+
+NOT RUN: a live macOS Hub host before/after CPU sample (no such host from this VM); the other-OS
+post-merge host run; PR opt-in CI (`ci:rust-test`, `ci:rust-full`); `scripts/disk-preflight.sh` refused
+this VM as a lane machine (no kache, no OpenSSL dev headers; disk was not the reason), and the
+builds ran without kache.
+
+## Open Gaps
+
+1. (P2) Board uploads that cannot travel still fail the Hub copy. The export backoff now bounds
+   the CPU cost. Leaving one out needs the receiver to accept a missing upload (a manifest contract
+   change). Next step: a board-manifest field for left-out uploads, read by receivers first.
+2. (P3) openraft logs `HeartbeatWorker ... failed to send a heartbeat` at warn level on every
+   heartbeat to an unreachable peer. That line comes from inside openraft, so this slice does not
+   reduce it. Next step: a rate-limiting filter for that target in the host log layer
+   (`crates/goat2-host/src/logging.rs`), within the goat2-host line budget.
+3. (P3) Attachments are placed newest first within each conversation, not across all
+   conversations, so an early conversation in roster order can use the room first.
