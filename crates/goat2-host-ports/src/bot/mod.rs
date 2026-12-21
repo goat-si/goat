@@ -18,6 +18,7 @@ pub mod models;
 pub mod prompts;
 pub mod registry;
 pub mod reply_sink;
+pub mod roster_admit;
 pub mod waits;
 pub mod watchdog;
 pub mod work_ledger;
