@@ -83,7 +83,8 @@ class InboxViewModel(
         queueSnapshot: InboxQueueSnapshot?,
         localState: LocalInboxState,
     ): InboxUiState {
-        val items = workspace.inboxItems
+        val items = InboxFleetFanInDedup.deduplicateWorkspaceItems(workspace.inboxItems)
+        val dedupedQueue = queueSnapshot?.let { InboxFleetFanInDedup.deduplicateQueueItems(it.items) }
         val machineNames = (items.map { it.environmentName } + workspace.hosts.map { it.name })
             .filter { it.isNotBlank() }
             .distinct()
@@ -93,7 +94,7 @@ class InboxViewModel(
         } else {
             items.filter { it.environmentName == effectiveMachine }
         }
-        val agentRoutedIds = queueSnapshot?.items
+        val agentRoutedIds = dedupedQueue
             ?.asSequence()
             ?.filter { it.routedToAgent }
             ?.mapTo(HashSet()) { it.id }

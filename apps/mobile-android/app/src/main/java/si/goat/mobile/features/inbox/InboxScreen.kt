@@ -97,7 +97,10 @@ fun InboxScreen(
     val emptyActions = remember { mutableStateOf(InboxActionState()) }
     val actionState by (actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
-    val queue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    val rawQueue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    val queue = remember(rawQueue) {
+        rawQueue.copy(items = InboxFleetFanInDedup.deduplicateQueueItems(rawQueue.items))
+    }
     val emptyPresentation = remember { mutableStateOf(InboxPresentationState()) }
     val presentation by (actions?.presentation?.collectAsStateWithLifecycle() ?: emptyPresentation)
     val mode = presentation.mode

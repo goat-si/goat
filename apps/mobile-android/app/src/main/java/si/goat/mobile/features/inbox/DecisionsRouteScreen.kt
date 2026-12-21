@@ -124,7 +124,10 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
     }
     val session: DecisionsSession = viewModel(factory = factory)
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
-    val queue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    val rawQueue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
+    val queue = remember(rawQueue) {
+        rawQueue.copy(items = InboxFleetFanInDedup.deduplicateQueueItems(rawQueue.items))
+    }
     val emptyActions = remember { mutableStateOf(InboxActionState()) }
     val actionState by (session.actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val ordered = queue.items.filterNot { it.id in session.skipped } +
