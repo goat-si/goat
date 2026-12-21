@@ -568,26 +568,40 @@ final class ComposerKeyTextView: UITextView {
         return super.canPerformAction(action, withSender: sender)
     }
 
+    private enum ClipboardImageInput: Sendable {
+        case typedData(data: Data, mimeType: String, fileExtension: String)
+        case heicData(Data)
+        case uiImage(UIImage)
+    }
+
     override func paste(_ sender: Any?) {
         guard acceptsInput else { return }
         let pasteboard = UIPasteboard.general
         let hasPlainText = Self.pasteboardHasPlainText(pasteboard)
         let hasImages = Self.pasteboardHasImageContent(pasteboard)
         if ComposerClipboardPastePolicy.shouldInterceptImagePaste(hasImages: hasImages, hasPlainText: hasPlainText) {
-            let payloads = Self.extractPastedImages(from: pasteboard)
-            if !payloads.isEmpty {
-                onPasteImages?(payloads)
+            let rawInputs = Self.snapshotClipboardImages(from: pasteboard)
+            guard !rawInputs.isEmpty else {
+                super.paste(sender)
                 return
             }
+            let onPaste = onPasteImages
+            Task.detached(priority: .userInitiated) {
+                let payloads = Self.encodeClipboardImagesOffMain(rawInputs)
+                guard !payloads.isEmpty else { return }
+                await MainActor.run {
+                    onPaste?(payloads)
+                }
+            }
+            return
         }
         super.paste(sender)
     }
 
     private static func pasteboardHasPlainText(_ pasteboard: UIPasteboard) -> Bool {
-        if let text = pasteboard.string, !text.isEmpty {
-            return true
-        }
-        return pasteboard.contains(pasteboardTypes: [UTType.plainText.identifier, UTType.utf8PlainText.identifier])
+        if let text = pasteboard.string, !text.isEmpty { return true }
+        if let strings = pasteboard.strings, strings.contains(where: { !$0.isEmpty }) { return true }
+        return false
     }
 
     private static func pasteboardHasImageContent(_ pasteboard: UIPasteboard) -> Bool {
@@ -602,8 +616,8 @@ final class ComposerKeyTextView: UITextView {
         ])
     }
 
-    private static func extractPastedImages(from pasteboard: UIPasteboard) -> [ComposerPastedImagePayload] {
-        var results: [ComposerPastedImagePayload] = []
+    private static func snapshotClipboardImages(from pasteboard: UIPasteboard) -> [ClipboardImageInput] {
+        var inputs: [ClipboardImageInput] = []
         let typedCandidates: [(typeID: String, mime: String, ext: String)] = [
             (UTType.png.identifier, "image/png", "png"),
             (UTType.jpeg.identifier, "image/jpeg", "jpg"),
@@ -611,48 +625,70 @@ final class ComposerKeyTextView: UITextView {
             (UTType.webP.identifier, "image/webp", "webp"),
         ]
         for itemDict in pasteboard.items.prefix(ComposerClipboardPastePolicy.maxImagesPerPaste) {
-            var extracted: ComposerPastedImagePayload?
+            var matched: ClipboardImageInput?
             for candidate in typedCandidates {
-                if let rawData = itemDict[candidate.typeID] as? Data,
-                   !rawData.isEmpty,
-                   rawData.count <= ComposerClipboardPastePolicy.maxImageBytes {
-                    extracted = ComposerPastedImagePayload(
-                        data: rawData,
-                        mimeType: candidate.mime,
-                        fileExtension: candidate.ext
-                    )
+                if let rawData = itemDict[candidate.typeID] as? Data, !rawData.isEmpty {
+                    matched = .typedData(data: rawData, mimeType: candidate.mime, fileExtension: candidate.ext)
                     break
                 }
             }
-            if extracted == nil {
+            if matched == nil, let heicData = itemDict[UTType.heic.identifier] as? Data, !heicData.isEmpty {
+                matched = .heicData(heicData)
+            }
+            if matched == nil {
                 for value in itemDict.values {
-                    if let image = value as? UIImage,
-                       let png = image.pngData(),
-                       !png.isEmpty,
-                       png.count <= ComposerClipboardPastePolicy.maxImageBytes {
-                        extracted = ComposerPastedImagePayload(
-                            data: png,
-                            mimeType: "image/png",
-                            fileExtension: "png"
-                        )
+                    if let image = value as? UIImage {
+                        matched = .uiImage(image)
                         break
                     }
                 }
             }
-            if let extracted {
-                results.append(extracted)
-            }
+            if let matched { inputs.append(matched) }
         }
-        if results.isEmpty, let images = pasteboard.images {
+        if inputs.isEmpty, let images = pasteboard.images {
             for image in images.prefix(ComposerClipboardPastePolicy.maxImagesPerPaste) {
-                if let png = image.pngData(),
-                   !png.isEmpty,
-                   png.count <= ComposerClipboardPastePolicy.maxImageBytes {
-                    results.append(ComposerPastedImagePayload(data: png, mimeType: "image/png", fileExtension: "png"))
-                }
+                inputs.append(.uiImage(image))
             }
         }
-        return results
+        return inputs
+    }
+
+    private nonisolated static func encodeUIImagePayload(_ image: UIImage, preferJPEG: Bool = false) -> ComposerPastedImagePayload {
+        if !preferJPEG, let png = image.pngData(), !png.isEmpty, png.count <= ComposerClipboardPastePolicy.maxImageBytes {
+            return ComposerPastedImagePayload(data: png, mimeType: "image/png", fileExtension: "png")
+        }
+        if let jpeg = image.jpegData(compressionQuality: 0.85), !jpeg.isEmpty {
+            if jpeg.count <= ComposerClipboardPastePolicy.maxImageBytes {
+                return ComposerPastedImagePayload(data: jpeg, mimeType: "image/jpeg", fileExtension: "jpg")
+            }
+            return ComposerPastedImagePayload(data: Data(), mimeType: "image/jpeg", fileExtension: "jpg", wasOversized: true)
+        }
+        return ComposerPastedImagePayload(data: Data(), mimeType: "image/png", fileExtension: "png", wasOversized: true)
+    }
+
+    private nonisolated static func encodeClipboardImagesOffMain(_ inputs: [ClipboardImageInput]) -> [ComposerPastedImagePayload] {
+        inputs.map { input in
+            switch input {
+            case .typedData(let rawData, let mime, let ext):
+                if rawData.count <= ComposerClipboardPastePolicy.maxImageBytes {
+                    return ComposerPastedImagePayload(data: rawData, mimeType: mime, fileExtension: ext)
+                }
+                if let img = UIImage(data: rawData) {
+                    return encodeUIImagePayload(img, preferJPEG: true)
+                }
+                return ComposerPastedImagePayload(data: Data(), mimeType: mime, fileExtension: ext, wasOversized: true)
+            case .heicData(let heicData):
+                if let img = UIImage(data: heicData) {
+                    return encodeUIImagePayload(img, preferJPEG: true)
+                }
+                if heicData.count <= ComposerClipboardPastePolicy.maxImageBytes {
+                    return ComposerPastedImagePayload(data: heicData, mimeType: "image/heic", fileExtension: "heic")
+                }
+                return ComposerPastedImagePayload(data: Data(), mimeType: "image/heic", fileExtension: "heic", wasOversized: true)
+            case .uiImage(let image):
+                return encodeUIImagePayload(image)
+            }
+        }
     }
 
     override var keyCommands: [UIKeyCommand]? {

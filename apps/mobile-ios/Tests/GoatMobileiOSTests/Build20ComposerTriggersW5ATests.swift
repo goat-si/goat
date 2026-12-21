@@ -653,4 +653,201 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         XCTAssertEqual(sideRecords[0]["appBundleId"] as? String, "com.apple.Safari")
         XCTAssertEqual(sideRecords[1]["threadId"] as? String, "thr-ref-9")
     }
+
+    // MARK: - C-Gate R1 Regressions (P1-1..P1-5, P2-1..P2-6)
+
+    @MainActor
+    func testRemoteMachineThreadRoutingAndPromptSuggestionNormalization() throws {
+        // P1-1: resolvedComposerEnvironmentID prefers parsed goat2-remote:<node>:<raw> over hub scope.
+        let vm = ThreadDetailViewModel(
+            threadID: "env-hub::goat2-remote:node-studio:thr-42",
+            machineID: "env-hub",
+            client: PreviewGoatCoreClient()
+        )
+        XCTAssertEqual(vm.resolvedComposerEnvironmentID, "node-studio")
+
+        // PromptSuggestionStore normalizes goat2-remote: keys consistently with handlePromptSuggestionFrame.
+        let store = ThreadPromptSuggestionStore()
+        let frames = LiveGoatCoreClientFrames()
+        frames.promptSuggestionStore = store
+        frames.handleInboundFrame(
+            environmentID: "env-hub",
+            rawJSON: "",
+            preParsedRoot: [
+                "type": "prompt_suggestion",
+                "subId": "sub-r",
+                "threadId": "thr-42",
+                "machine": ["nodeId": "node-studio", "name": "Mac Studio"],
+                "suggestion": [
+                    "text": "Deploy studio build",
+                    "sourceRunId": "run-r1",
+                    "generatedAt": "2026-12-21T19:00:00Z",
+                ],
+            ],
+            machineNameLookup: { $0 }
+        )
+        let fetched = try XCTUnwrap(
+            store.suggestion(environmentID: "env-hub", threadID: "env-hub::goat2-remote:node-studio:thr-42")
+        )
+        XCTAssertEqual(fetched.text, "Deploy studio build")
+
+        // P2-5: thread_reset clears suggestion.
+        frames.handleInboundFrame(
+            environmentID: "env-hub",
+            rawJSON: "",
+            preParsedRoot: [
+                "type": "thread_reset",
+                "threadId": "thr-42",
+                "machine": ["nodeId": "node-studio", "name": "Mac Studio"],
+            ],
+            machineNameLookup: { $0 }
+        )
+        XCTAssertNil(store.suggestion(environmentID: "node-studio", threadID: "thr-42"))
+
+        // P1-1: threadCandidates strips goat2-remote:<node>: for pure wire threadId & self-exclusion.
+        let remoteOther = ThreadSummary(
+            id: "env-hub::goat2-remote:node-studio:thr-99",
+            title: "Studio Build",
+            projectName: "goat",
+            machineName: "Mac Studio",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            isArchived: false,
+            machineID: "env-hub"
+        )
+        let remoteSelf = ThreadSummary(
+            id: "env-hub::goat2-remote:node-studio:thr-42",
+            title: "Current Remote",
+            projectName: "goat",
+            machineName: "Mac Studio",
+            previewText: "",
+            runState: .idle,
+            unreadCount: 0,
+            isPinned: false,
+            isArchived: false,
+            machineID: "env-hub"
+        )
+        let candidates = ComposerMentionSource.threadCandidates(
+            [remoteOther, remoteSelf],
+            excludingThreadID: "node-studio::thr-42"
+        )
+        XCTAssertEqual(candidates.count, 1)
+        XCTAssertEqual(candidates[0].action, .insert("[Studio Build](goat-thread://v1/thr-99)"))
+
+        let preparedOnHub = ComposerContextSerializer.prepareForSend(
+            text: "See [Studio Build](goat-thread://v1/thr-99)",
+            currentEnvironmentID: "env-hub"
+        )
+        XCTAssertEqual(preparedOnHub.contextRecords.first?.threadID, "thr-99")
+        XCTAssertEqual(preparedOnHub.contextRecords.first?.machine?.nodeID, "node-studio")
+
+        let preparedOnSameNode = ComposerContextSerializer.prepareForSend(
+            text: "See [Studio Build](goat-thread://v1/thr-99)",
+            currentEnvironmentID: "node-studio"
+        )
+        XCTAssertEqual(preparedOnSameNode.contextRecords.first?.threadID, "thr-99")
+        XCTAssertNil(preparedOnSameNode.contextRecords.first?.machine, "Same-machine thread mention must omit machine")
+    }
+
+    func testUnclosedCodeFenceAndStrayBacktickDoNotSwallowContextChipsAndScalarTruncationHolds() throws {
+        // P1-4: Stray backtick & unclosed fence must NOT drop later chips.
+        let strayDraft = "Fix `foo and [Phone](goat-context://v1/phone-capability/capability_phone)"
+        XCTAssertEqual(ComposerContextSerializer.extractChips(from: strayDraft).map(\.label), ["Phone"])
+        let strayPrepared = ComposerContextSerializer.prepareForSend(text: strayDraft)
+        XCTAssertTrue(strayPrepared.text.contains("[Capability: Phone; ref=capability_phone]"))
+        XCTAssertTrue(strayPrepared.text.contains(#"<goat_context version="1">"#))
+
+        let unclosedFenceDraft = "```swift\nlet x = 1\n[Browser](goat-context://v1/capability/capability_browser)"
+        XCTAssertEqual(ComposerContextSerializer.extractChips(from: unclosedFenceDraft).map(\.label), ["Browser"])
+        let unclosedPrepared = ComposerContextSerializer.prepareForSend(text: unclosedFenceDraft)
+        XCTAssertTrue(unclosedPrepared.text.contains("[Capability: Browser; ref=capability_browser]"))
+
+        // P2-3: Emoji ZWJ cluster truncation enforces Rust <=200 unicode scalar bound.
+        let zwjEmoji = "👨‍👩‍👧‍👦" // 7 Unicode scalars per Character
+        let longTitle = String(repeating: zwjEmoji, count: 60) // 60 Characters, 420 scalars
+        let emojiDraft = "[\(longTitle)](goat-thread://v1/thr-emoji)"
+        let emojiPrepared = ComposerContextSerializer.prepareForSend(text: emojiDraft, currentEnvironmentID: "env-1")
+        let title = try XCTUnwrap(emojiPrepared.contextRecords.first?.title)
+        XCTAssertLessThanOrEqual(title.unicodeScalars.count, ComposerContextSerializer.maxContextLabelChars)
+    }
+
+    @MainActor
+    func testDesktopAppsReasonsMatchRustContractFileErrorDoesNotBlockThreadsAndProviderMatchingIsStrict() async throws {
+        // P2-1: All 4 Rust DesktopAppsUnavailableReason variants localize cleanly in EN/KO.
+        for raw in ["computer_use_disabled", "unsupported_platform", "permissions_needed", "helper_unavailable"] {
+            let en = LiveGoatCoreClient.localizedDesktopAppsUnavailableReason(raw, computerUseEnabled: true, locale: Locale(identifier: "en_US"))
+            let ko = LiveGoatCoreClient.localizedDesktopAppsUnavailableReason(raw, computerUseEnabled: true, locale: Locale(identifier: "ko_KR"))
+            XCTAssertNotNil(en)
+            XCTAssertNotNil(ko)
+            XCTAssertFalse(en?.contains("_") == true, "Must not leak raw snake_case \(raw)")
+            XCTAssertNotEqual(en, ko)
+        }
+
+        // P2-2: Uncaught file search error must NOT abort thread or app results.
+        struct DummyFileError: LocalizedError { var errorDescription: String? { "No workspace root" } }
+        let search = ComposerMentionSearch(
+            debounceDuration: .zero,
+            search: { _ in throw DummyFileError() },
+            searchThreads: { _ in
+                [ThreadSummary(
+                    id: "env-1::thr-ok",
+                    title: "Surviving Thread",
+                    projectName: "goat",
+                    machineName: "Mac",
+                    previewText: "",
+                    runState: .idle,
+                    unreadCount: 0,
+                    isPinned: false,
+                    isArchived: false,
+                    machineID: "env-1"
+                )]
+            },
+            fetchApps: {
+                ComposerDesktopAppsResult(
+                    apps: [],
+                    computerUseEnabled: true,
+                    unavailableReason: "Computer use needs permissions on this host."
+                )
+            }
+        )
+        await search.load(fileQuery: "auth", threadQuery: "auth", fetchApps: true)
+        XCTAssertEqual(search.candidates.map(\.title), ["Surviving Thread"])
+
+        // P2-1: When @app: only and computerUseEnabled == true with empty apps, unavailableReason surfaces.
+        await search.load(fileQuery: nil, threadQuery: nil, fetchApps: true)
+        XCTAssertEqual(search.errorMessage, "Computer use needs permissions on this host.")
+
+        // P2-4: Strict provider matching must not leak another provider's commands or planMode.
+        let store = LiveHostCatalogStore()
+        store.updateProviders(
+            from: [
+                "providers": [
+                    [
+                        "instanceId": "claude-1",
+                        "driver": "claude",
+                        "enabled": true,
+                        "showInteractionModeToggle": true,
+                        "slashCommands": [["name": "claude-only", "description": "Claude"]],
+                    ],
+                ],
+            ],
+            environmentID: "env-1"
+        )
+        XCTAssertTrue(
+            store.providerSlashCommands(environmentID: "env-1", providerInstanceID: "codex-1", driver: "codex", cwd: nil).isEmpty
+        )
+        XCTAssertFalse(
+            store.providerOffersPlan(environmentID: "env-1", providerInstanceID: "codex-1", driver: "codex")
+        )
+
+        // P1-5: Oversized pasted image surfaces explicit error instead of silently dropping.
+        let vm = ThreadDetailViewModel(threadID: "thr-1", machineID: "env-1", client: PreviewGoatCoreClient())
+        let staged = vm.stagePastedImages([
+            ComposerPastedImagePayload(data: Data(), mimeType: "image/jpeg", fileExtension: "jpg", wasOversized: true),
+        ])
+        XCTAssertEqual(staged, 0)
+        XCTAssertNotNil(vm.sendErrorMessage)
+    }
 }

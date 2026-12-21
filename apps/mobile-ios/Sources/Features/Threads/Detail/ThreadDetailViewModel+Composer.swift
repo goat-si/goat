@@ -84,9 +84,14 @@ extension ThreadDetailViewModel {
         resumeFailureTitle = nil
     }
 
-    /// Canonical environment ID for composer catalog RPCs (`rescanGlobalSkills`, `list_desktop_apps`,
+    /// Canonical logical environment ID for composer catalog RPCs (`rescanGlobalSkills`, `list_desktop_apps`,
     /// `computer_use_permissions`, `HostFrame::Providers` lookup, and `prompt_suggestion`).
+    /// Prefers parsed `goat2-remote:<node>:<id>` node ID over hub transport scope (`C-Gate P1-1`).
     public var resolvedComposerEnvironmentID: String {
+        let parsed = ComposerRemoteThreadIDParser.parse(threadID)
+        if let remoteNode = parsed.remoteNodeID, !remoteNode.isEmpty {
+            return remoteNode
+        }
         if let explicit = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
             return explicit
         }
@@ -94,7 +99,7 @@ extension ThreadDetailViewModel {
             let loaded = detail.summary.machineID.trimmingCharacters(in: .whitespacesAndNewlines)
             if !loaded.isEmpty { return loaded }
         }
-        if let scoped = HostScopedThreadID.environmentID(from: threadID), !scoped.isEmpty {
+        if let scoped = parsed.scopedEnvironmentID, !scoped.isEmpty {
             return scoped
         }
         return "default"
@@ -126,10 +131,18 @@ extension ThreadDetailViewModel {
         _ payloads: [ComposerPastedImagePayload],
         stagingDirectory: URL? = nil
     ) -> Int {
+        let oversizedCount = payloads.filter {
+            $0.wasOversized || $0.data.count > ComposerClipboardPastePolicy.maxImageBytes
+        }.count
         let validPayloads = payloads.filter {
-            !$0.data.isEmpty && $0.data.count <= ComposerClipboardPastePolicy.maxImageBytes
+            !$0.wasOversized && !$0.data.isEmpty && $0.data.count <= ComposerClipboardPastePolicy.maxImageBytes
         }
-        guard !validPayloads.isEmpty else { return 0 }
+        guard !validPayloads.isEmpty else {
+            if oversizedCount > 0 {
+                sendErrorMessage = ComposerClipboardPastePolicy.oversizedErrorMessage(count: oversizedCount)
+            }
+            return 0
+        }
         let remaining = ComposerAttachmentMenuModel.remainingSlots(staged: stagedAttachments.count)
         guard remaining > 0 else {
             sendErrorMessage = ComposerAttachmentMenuModel.attachmentLimitMessage()
@@ -169,6 +182,9 @@ extension ThreadDetailViewModel {
                 sendErrorMessage = "Could not stage pasted image: \(error.localizedDescription)"
             }
         }
+        if oversizedCount > 0 {
+            sendErrorMessage = ComposerClipboardPastePolicy.oversizedErrorMessage(count: oversizedCount)
+        }
         return stagedCount
     }
 }
@@ -178,11 +194,13 @@ public struct ComposerPastedImagePayload: Sendable, Equatable {
     public let data: Data
     public let mimeType: String
     public let fileExtension: String
+    public let wasOversized: Bool
 
-    public init(data: Data, mimeType: String, fileExtension: String) {
+    public init(data: Data, mimeType: String, fileExtension: String, wasOversized: Bool = false) {
         self.data = data
         self.mimeType = mimeType
         self.fileExtension = fileExtension
+        self.wasOversized = wasOversized
     }
 }
 
@@ -193,6 +211,17 @@ public enum ComposerClipboardPastePolicy {
 
     public static func shouldInterceptImagePaste(hasImages: Bool, hasPlainText: Bool) -> Bool {
         hasImages && !hasPlainText
+    }
+
+    public static func oversizedErrorMessage(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+        if GoatL10n.isKoreanLocale(locale) {
+            return count > 1
+                ? "붙여넣은 이미지 \(count)장이 20 MB 제한을 초과하여 건너뛰었습니다."
+                : "붙여넣은 이미지가 20 MB 제한을 초과했습니다."
+        }
+        return count > 1
+            ? "\(count) pasted images exceeded the 20 MB limit and were skipped."
+            : "Pasted image exceeds the 20 MB limit."
     }
 }
 

@@ -407,7 +407,10 @@ struct ComposerSkillMenu: View {
             }
         }
         .onChange(of: trigger?.rangeStart) { _, start in
-            if start == nil { dismissedStart = nil }
+            if start != dismissedStart { dismissedStart = nil }
+        }
+        .onChange(of: viewModel.threadID) { _, _ in
+            dismissedStart = nil
         }
     }
 }

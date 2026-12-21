@@ -115,8 +115,11 @@ struct ThreadPromptSuggestionChipView: View {
         .onChange(of: "\(environmentID)::\(threadID)") { _, _ in
             refreshSuggestion()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .goatLivePromptSuggestionDidChange)) { note in
-            let rawThread = HostScopedThreadID.rawThreadID(from: threadID)
+        .onReceive(
+            NotificationCenter.default.publisher(for: .goatLivePromptSuggestionDidChange)
+                .receive(on: DispatchQueue.main)
+        ) { note in
+            let rawThread = ComposerRemoteThreadIDParser.parse(threadID).rawThreadID
             if let noteThread = note.userInfo?["threadId"] as? String, noteThread != rawThread {
                 return
             }

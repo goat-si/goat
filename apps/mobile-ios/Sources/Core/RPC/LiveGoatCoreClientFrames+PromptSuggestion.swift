@@ -147,22 +147,36 @@ public final class ThreadPromptSuggestionStore: @unchecked Sendable {
     }
 
     private static func makeKey(environmentID: String, threadID: String) -> Key? {
-        let env = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let raw = HostScopedThreadID.rawThreadID(from: threadID)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = ComposerRemoteThreadIDParser.parse(threadID)
+        let raw = parsed.rawThreadID
         guard !raw.isEmpty else { return nil }
-        return Key(environmentID: env.isEmpty ? "default" : env, rawThreadID: raw)
+        let explicitEnv = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedEnv: String
+        if let remoteNode = parsed.remoteNodeID, !remoteNode.isEmpty {
+            resolvedEnv = remoteNode
+        } else if !explicitEnv.isEmpty {
+            resolvedEnv = explicitEnv
+        } else if let scopedEnv = parsed.scopedEnvironmentID, !scopedEnv.isEmpty {
+            resolvedEnv = scopedEnv
+        } else {
+            resolvedEnv = "default"
+        }
+        return Key(environmentID: resolvedEnv, rawThreadID: raw)
     }
 
     private func postChangeNotification(for key: Key) {
-        NotificationCenter.default.post(
-            name: .goatLivePromptSuggestionDidChange,
-            object: self,
-            userInfo: [
-                "environmentId": key.environmentID,
-                "threadId": key.rawThreadID,
-            ]
-        )
+        let info: [String: String] = [
+            "environmentId": key.environmentID,
+            "threadId": key.rawThreadID,
+        ]
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: .goatLivePromptSuggestionDidChange, object: self, userInfo: info)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                NotificationCenter.default.post(name: .goatLivePromptSuggestionDidChange, object: self, userInfo: info)
+            }
+        }
     }
 }
 

@@ -25,7 +25,7 @@ extension LiveGoatCoreClient {
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedPrompt.isEmpty {
-            ComposerContextSerializer.applyToSideChatPayload(&payload, prompt: trimmedPrompt, currentEnvironmentID: envID)
+            ComposerContextSerializer.applyToSideChatPayload(&payload, prompt: trimmedPrompt, currentEnvironmentID: target.logicalEnvironmentID)
         }
         let raw = try await performCanonicalRPC(
             environmentID: envID,

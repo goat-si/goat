@@ -161,12 +161,6 @@ public struct ThreadComposerBarView: View {
         }
         .onChange(of: viewModel.draftText) { _, newDraft in
             updateWrapLatch(draftLength: newDraft.count, editorHeight: measuredEditorHeight)
-            if !newDraft.isEmpty {
-                ThreadPromptSuggestionStore.shared.dismiss(
-                    environmentID: viewModel.resolvedComposerEnvironmentID,
-                    threadID: viewModel.threadID
-                )
-            }
             if !draftOriginTracker.consumeEditorEmitIfMatching(newDraft) {
                 externalMutationRevision &+= 1
             }
@@ -458,6 +452,12 @@ public struct ThreadComposerBarView: View {
                 get: { viewModel.draftText },
                 set: { next in
                     draftOriginTracker.recordEditorEmit(next)
+                    if !next.isEmpty && !viewModel.isRestoringDraft {
+                        ThreadPromptSuggestionStore.shared.dismiss(
+                            environmentID: viewModel.resolvedComposerEnvironmentID,
+                            threadID: viewModel.threadID
+                        )
+                    }
                     viewModel.draftText = next
                 }
             ),
@@ -496,7 +496,18 @@ public struct ThreadComposerBarView: View {
         #else
         TextField(
             "",
-            text: $viewModel.draftText,
+            text: Binding(
+                get: { viewModel.draftText },
+                set: { next in
+                    if !next.isEmpty && !viewModel.isRestoringDraft {
+                        ThreadPromptSuggestionStore.shared.dismiss(
+                            environmentID: viewModel.resolvedComposerEnvironmentID,
+                            threadID: viewModel.threadID
+                        )
+                    }
+                    viewModel.draftText = next
+                }
+            ),
             prompt: Text(viewModel.composerPlaceholder).foregroundStyle(palette.iconMuted.color),
             axis: .vertical
         )

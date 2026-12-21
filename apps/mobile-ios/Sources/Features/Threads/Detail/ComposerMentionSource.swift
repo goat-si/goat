@@ -100,15 +100,16 @@ public enum ComposerMentionSource {
     }
 
     /// Maps live thread summaries into `@thread:` mention candidates inserting `[Title](goat-thread://v1/<rawThreadID>)`
-    /// and registering machine metadata in `ComposerThreadMentionRegistry` so `ComposerContextSerializer` emits
-    /// `kind: "thread"` `ComposerContextRecord` payloads (including remote `machine` when cross-host).
+    /// with pure raw thread IDs (stripping `goat2-remote:<node>:`) and registering origin machine metadata in
+    /// `ComposerThreadMentionRegistry` so `ComposerContextSerializer` emits `kind: "thread"` with `machine` when remote.
     public static func threadCandidates(
         _ threads: [ThreadSummary],
         excludingThreadID: String? = nil
     ) -> [ComposerTriggerCandidate] {
-        let excludedRaw = excludingThreadID.map { HostScopedThreadID.rawThreadID(from: $0) }
+        let excludedRaw = excludingThreadID.map { ComposerRemoteThreadIDParser.parse($0).rawThreadID }
         return threads.compactMap { thread in
-            let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+            let parsed = ComposerRemoteThreadIDParser.parse(thread.id)
+            let rawID = parsed.rawThreadID
             guard !rawID.isEmpty, rawID != excludedRaw else { return nil }
             let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayTitle = title.isEmpty ? rawID : title
@@ -118,10 +119,12 @@ public enum ComposerMentionSource {
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
             let safeLabel = displayTitle.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+            let resolvedMachineID = parsed.remoteNodeID
+                ?? (thread.machineID.isEmpty ? parsed.scopedEnvironmentID : thread.machineID)
             ComposerThreadMentionRegistry.shared.register(
                 rawThreadID: rawID,
                 title: displayTitle,
-                machineID: thread.machineID.isEmpty ? nil : thread.machineID,
+                machineID: resolvedMachineID,
                 machineName: machine.isEmpty ? nil : machine
             )
             return ComposerTriggerCandidate(
@@ -235,8 +238,7 @@ final class ComposerMentionSearch {
     @ObservationIgnored private let searchThreads: (@Sendable (String) async throws -> [ThreadSummary])?
     @ObservationIgnored private let fetchApps: (@Sendable () async throws -> ComposerDesktopAppsResult)?
     @ObservationIgnored private let fetchCuaAvailability: (@Sendable () async -> ComposerComputerUseAvailability)?
-    @ObservationIgnored private let excludingThreadID: String?
-    private var hasCheckedCuaAvailability = false
+    @ObservationIgnored private let excludingThreadID: @MainActor () -> String?
 
     init(
         debounceDuration: Duration = ComposerMentionSearch.debounceDuration,
@@ -253,18 +255,48 @@ final class ComposerMentionSearch {
         self.searchThreads = searchThreads
         self.fetchApps = fetchApps
         self.fetchCuaAvailability = fetchCuaAvailability
-        self.excludingThreadID = excludingThreadID
+        self.excludingThreadID = { excludingThreadID }
+    }
+
+    init(
+        debounceDuration: Duration = ComposerMentionSearch.debounceDuration,
+        sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
+        search: @escaping @Sendable (String) async throws -> [FileSearchMatchItem],
+        searchThreads: (@Sendable (String) async throws -> [ThreadSummary])? = nil,
+        fetchApps: (@Sendable () async throws -> ComposerDesktopAppsResult)? = nil,
+        fetchCuaAvailability: (@Sendable () async -> ComposerComputerUseAvailability)? = nil,
+        excludingThreadIDProvider: @escaping @MainActor () -> String?
+    ) {
+        self.debounceDuration = debounceDuration
+        self.sleep = sleep
+        self.search = search
+        self.searchThreads = searchThreads
+        self.fetchApps = fetchApps
+        self.fetchCuaAvailability = fetchCuaAvailability
+        self.excludingThreadID = excludingThreadIDProvider
     }
 
     var canRetry: Bool {
         errorMessage != nil && (lastQuery != nil || lastThreadQuery != nil || lastFetchApps)
     }
 
-    func checkComputerUseAvailabilityIfNeeded() async {
-        guard !hasCheckedCuaAvailability, let fetchCuaAvailability else { return }
-        hasCheckedCuaAvailability = true
+    /// Refreshes host CUA availability (backed by `ComputerUseAvailabilityCache`'s 30s TTL so
+    /// Settings changes and offline recoveries are picked up without latching permanently).
+    func refreshComputerUseAvailability() async {
+        guard let fetchCuaAvailability else { return }
         let availability = await fetchCuaAvailability()
         computerUnavailableReason = availability.isAvailable ? nil : availability.unavailableReason
+    }
+
+    func reset() {
+        generation &+= 1
+        candidates = []
+        errorMessage = nil
+        isLoading = false
+        computerUnavailableReason = nil
+        lastQuery = nil
+        lastThreadQuery = nil
+        lastFetchApps = false
     }
 
     func load(_ query: String?) async {
@@ -304,52 +336,86 @@ final class ComposerMentionSearch {
                 try await sleep(debounceDuration)
                 guard current == generation, !Task.isCancelled else { return }
             }
+
+            let fileClosure = search
+            let threadClosure = searchThreads
+            let appsClosure = fetchApps
+            let excludeID = excludingThreadID()
+
+            async let fileOutcome: Result<[FileSearchMatchItem], any Error>? = {
+                guard let fileQuery else { return nil }
+                do { return .success(try await fileClosure(fileQuery)) }
+                catch { return .failure(error) }
+            }()
+            async let threadOutcome: Result<[ThreadSummary], any Error>? = {
+                guard let effectiveThreadQuery, let threadClosure else { return nil }
+                do { return .success(try await threadClosure(effectiveThreadQuery)) }
+                catch { return .failure(error) }
+            }()
+            async let appsOutcome: Result<ComposerDesktopAppsResult, any Error>? = {
+                guard effectiveFetchApps, let appsClosure else { return nil }
+                do { return .success(try await appsClosure()) }
+                catch { return .failure(error) }
+            }()
+
+            let (filesRes, threadsRes, appsRes) = await (fileOutcome, threadOutcome, appsOutcome)
+            guard current == generation, !Task.isCancelled else { return }
+
             var combined: [ComposerTriggerCandidate] = []
-            if let fileQuery {
-                let matches = try await search(fileQuery)
-                guard current == generation, !Task.isCancelled else { return }
-                combined.append(contentsOf: ComposerMentionSource.fileCandidates(matches))
-            }
-            if let effectiveThreadQuery, let searchThreads {
-                do {
-                    let threads = try await searchThreads(effectiveThreadQuery)
-                    guard current == generation, !Task.isCancelled else { return }
-                    combined.append(contentsOf: ComposerMentionSource.threadCandidates(
-                        threads,
-                        excludingThreadID: excludingThreadID
-                    ))
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    if fileQuery == nil && !effectiveFetchApps {
-                        throw error
-                    }
-                    GoatCoreLog.warning("ComposerMentionSearch secondary thread lookup failed: \(error.localizedDescription)")
+            var firstError: (any Error)?
+            var anySourceSucceeded = false
+
+            if let filesRes {
+                switch filesRes {
+                case .success(let matches):
+                    anySourceSucceeded = true
+                    combined.append(contentsOf: ComposerMentionSource.fileCandidates(matches))
+                case .failure(let error):
+                    if error is CancellationError { return }
+                    firstError = firstError ?? error
+                    GoatCoreLog.warning("ComposerMentionSearch file lookup failed: \(error.localizedDescription)")
                 }
             }
-            if effectiveFetchApps, let fetchApps {
-                do {
-                    let appsResult = try await fetchApps()
-                    guard current == generation, !Task.isCancelled else { return }
-                    if !appsResult.computerUseEnabled, let reason = appsResult.unavailableReason {
-                        computerUnavailableReason = reason
+            if let threadsRes {
+                switch threadsRes {
+                case .success(let threads):
+                    anySourceSucceeded = true
+                    combined.append(contentsOf: ComposerMentionSource.threadCandidates(
+                        threads,
+                        excludingThreadID: excludeID
+                    ))
+                case .failure(let error):
+                    if error is CancellationError { return }
+                    firstError = firstError ?? error
+                    GoatCoreLog.warning("ComposerMentionSearch thread lookup failed: \(error.localizedDescription)")
+                }
+            }
+            if let appsRes {
+                switch appsRes {
+                case .success(let appsResult):
+                    anySourceSucceeded = true
+                    if let reason = appsResult.unavailableReason {
+                        if !appsResult.computerUseEnabled {
+                            computerUnavailableReason = reason
+                        }
+                        if appsResult.apps.isEmpty && fileQuery == nil && effectiveThreadQuery == nil {
+                            errorMessage = reason
+                        }
                     }
                     if appsResult.computerUseEnabled {
                         combined.append(contentsOf: ComposerMentionSource.appCandidates(appsResult.apps))
-                    } else if fileQuery == nil && effectiveThreadQuery == nil, let reason = appsResult.unavailableReason {
-                        errorMessage = reason
                     }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    if fileQuery == nil && effectiveThreadQuery == nil {
-                        throw error
-                    }
-                    GoatCoreLog.warning("ComposerMentionSearch secondary desktop-app lookup failed: \(error.localizedDescription)")
+                case .failure(let error):
+                    if error is CancellationError { return }
+                    firstError = firstError ?? error
+                    GoatCoreLog.warning("ComposerMentionSearch desktop-app lookup failed: \(error.localizedDescription)")
                 }
             }
-            guard current == generation, !Task.isCancelled else { return }
+
             candidates = combined
+            if errorMessage == nil, let firstError, (!anySourceSucceeded || (fileQuery != nil && effectiveThreadQuery == nil && !effectiveFetchApps)) {
+                errorMessage = firstError.localizedDescription
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -383,41 +449,50 @@ struct ComposerMentionMenu: View {
         self.skillCatalog = skillCatalog
         self.cursorUTF16 = cursorUTF16
         self.onApply = onApply
-        let client = viewModel.client
-        let threadID = viewModel.threadID
-        let machineID = viewModel.machineID
-        let envID = viewModel.resolvedComposerEnvironmentID
+        let vm = viewModel
+        let fetchFiles: @Sendable (String) async throws -> [FileSearchMatchItem] = { query in
+            let (client, threadID) = await MainActor.run { (vm.client, vm.threadID) }
+            return try await client.searchFiles(threadID: threadID, query: query, limit: 20)
+        }
+        let fetchThreads: @Sendable (String) async throws -> [ThreadSummary] = { query in
+            let client = await MainActor.run { vm.client }
+            // Pass machineID: nil so cross-host `@thread:` mentions work across paired/fleet hosts.
+            let page = try await client.searchThreads(
+                query: ThreadSearchQuery(query: query, machineID: nil, cursor: nil, limit: 12)
+            )
+            return page.items
+        }
         let fetchAppsClosure: (@Sendable () async throws -> ComposerDesktopAppsResult)?
         let fetchCuaClosure: (@Sendable () async -> ComposerComputerUseAvailability)?
-        if let catalog = client as? any GoatCoreComposerCatalogProviding {
+        if viewModel.client is any GoatCoreComposerCatalogProviding {
             fetchAppsClosure = {
-                try await catalog.listDesktopAppsForComposer(environmentID: envID, threadID: threadID)
+                let (client, envID, threadID) = await MainActor.run {
+                    (vm.client, vm.resolvedComposerEnvironmentID, vm.threadID)
+                }
+                guard let catalog = client as? any GoatCoreComposerCatalogProviding else {
+                    return ComposerDesktopAppsResult(apps: [])
+                }
+                return try await catalog.listDesktopAppsForComposer(environmentID: envID, threadID: threadID)
             }
             fetchCuaClosure = {
-                await catalog.fetchComputerUseAvailability(environmentID: envID)
+                let (client, envID) = await MainActor.run {
+                    (vm.client, vm.resolvedComposerEnvironmentID)
+                }
+                guard let catalog = client as? any GoatCoreComposerCatalogProviding else {
+                    return .available
+                }
+                return await catalog.fetchComputerUseAvailability(environmentID: envID)
             }
         } else {
             fetchAppsClosure = nil
             fetchCuaClosure = nil
         }
         _search = State(initialValue: ComposerMentionSearch(
-            search: { query in
-                try await client.searchFiles(threadID: threadID, query: query, limit: 20)
-            },
-            searchThreads: { query in
-                let page = try await client.searchThreads(
-                    query: ThreadSearchQuery(
-                        query: query,
-                        machineID: machineID,
-                        cursor: nil,
-                        limit: 12
-                    )
-                )
-                return page.items
-            },
+            search: fetchFiles,
+            searchThreads: fetchThreads,
             fetchApps: fetchAppsClosure,
             fetchCuaAvailability: fetchCuaClosure,
-            excludingThreadID: threadID
+            excludingThreadIDProvider: { vm.threadID }
         ))
     }
 
@@ -455,11 +530,17 @@ struct ComposerMentionMenu: View {
                     onDismiss: { dismissedStart = trigger.rangeStart },
                     onRetry: search.canRetry ? { Task { await search.retry() } } : nil
                 )
-                .task(id: MentionSearchKey(trigger: trigger)) {
-                    await search.checkComputerUseAvailabilityIfNeeded()
+                .task(id: MentionCatalogKey(
+                    environmentID: viewModel.resolvedComposerEnvironmentID,
+                    workspaceRoot: viewModel.resolvedWorkspaceRoot,
+                    needsSkills: ComposerMentionSource.shouldLoadSkills(for: trigger)
+                )) {
+                    await search.refreshComputerUseAvailability()
                     if ComposerMentionSource.shouldLoadSkills(for: trigger) {
                         await skillCatalog.ensureLoaded(for: viewModel)
                     }
+                }
+                .task(id: MentionSearchKey(trigger: trigger, threadID: viewModel.threadID)) {
                     await search.load(
                         fileQuery: ComposerMentionSource.fileSearchQuery(for: trigger),
                         threadQuery: ComposerMentionSource.threadSearchQuery(for: trigger),
@@ -469,23 +550,33 @@ struct ComposerMentionMenu: View {
             }
         }
         .onChange(of: trigger?.rangeStart) { _, start in
-            if start == nil { dismissedStart = nil }
+            if start != dismissedStart { dismissedStart = nil }
+        }
+        .onChange(of: viewModel.threadID) { _, _ in
+            dismissedStart = nil
+            search.reset()
         }
     }
 }
 
+private struct MentionCatalogKey: Hashable {
+    let environmentID: String
+    let workspaceRoot: String?
+    let needsSkills: Bool
+}
+
 private struct MentionSearchKey: Hashable {
+    let threadID: String
     let prefix: String?
     let fileQuery: String?
     let threadQuery: String?
     let fetchApps: Bool
-    let loadSkills: Bool
 
-    init(trigger: ComposerTrigger) {
+    init(trigger: ComposerTrigger, threadID: String) {
+        self.threadID = threadID
         prefix = parseMentionQuery(trigger.query).prefix?.rawValue
         fileQuery = ComposerMentionSource.fileSearchQuery(for: trigger)
         threadQuery = ComposerMentionSource.threadSearchQuery(for: trigger)
         fetchApps = ComposerMentionSource.shouldFetchApps(for: trigger)
-        loadSkills = ComposerMentionSource.shouldLoadSkills(for: trigger)
     }
 }

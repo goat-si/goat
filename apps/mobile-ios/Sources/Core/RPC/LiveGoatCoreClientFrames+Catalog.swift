@@ -25,6 +25,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     func clearEnvironment(_ environmentID: String) {
         let scopedPrefix = "\(environmentID)::"
         providerSlashStore.clearEnvironment(environmentID)
+        ThreadPromptSuggestionStore.shared.clear(environmentID: environmentID)
         lock.withLock {
             projectsByEnv.removeValue(forKey: environmentID)
             modelsByEnv.removeValue(forKey: environmentID)
