@@ -159,28 +159,64 @@ public extension View {
 private struct GoatScrollsToTopBridgeView: UIViewRepresentable {
     enum Scope {
         case enclosingScrollView
-        case windowScrollViews
+        case windowScrollViews(usesColumns: Bool)
+    }
+
+    @MainActor
+    private enum ExplicitOptOutRegistry {
+        static let scrollViews = NSHashTable<UIScrollView>.weakObjects()
     }
 
     final class Coordinator {
         private let disabledScrollViews = NSHashTable<UIScrollView>.weakObjects()
+        private var generation: UInt64 = 0
+        private var isDismantled: Bool = false
 
         @MainActor
-        func apply(enabled: Bool, scope: Scope, from anchorView: UIView) {
+        func scheduleApply(enabled: Bool, scope: Scope, from anchorView: UIView) {
+            guard !isDismantled else { return }
+            generation &+= 1
+            let token = generation
+            apply(enabled: enabled, scope: scope, from: anchorView)
+            // NavigationStack pushes and sheet presentations mount their UIScrollViews asynchronously;
+            // re-sweep across bounded post-transition checkpoints, guarded by generation and dismantle state.
+            let delaysMs: [Int] = enabled ? [0] : [0, 150, 350]
+            for delayMs in delaysMs {
+                let runBlock: @MainActor () -> Void = { [weak self, weak anchorView] in
+                    guard let self, !self.isDismantled, self.generation == token, let anchorView else { return }
+                    self.apply(enabled: enabled, scope: scope, from: anchorView)
+                }
+                if delayMs == 0 {
+                    DispatchQueue.main.async { MainActor.assumeIsolated(runBlock) }
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
+                        MainActor.assumeIsolated(runBlock)
+                    }
+                }
+            }
+        }
+
+        @MainActor
+        private func apply(enabled: Bool, scope: Scope, from anchorView: UIView) {
             switch scope {
             case .enclosingScrollView:
                 var cursor: UIView? = anchorView.superview
                 while let view = cursor {
                     if let scrollView = view as? UIScrollView {
                         scrollView.scrollsToTop = enabled
+                        if enabled {
+                            ExplicitOptOutRegistry.scrollViews.remove(scrollView)
+                        } else {
+                            ExplicitOptOutRegistry.scrollViews.add(scrollView)
+                        }
                         return
                     }
                     cursor = view.superview
                 }
-            case .windowScrollViews:
+            case .windowScrollViews(let usesColumns):
                 guard let window = anchorView.window else { return }
                 if !enabled {
-                    disableScrollViewsRecursively(in: window)
+                    disableScrollViewsRecursively(in: window, window: window, usesColumns: usesColumns)
                 } else {
                     restoreDisabledScrollViews()
                 }
@@ -188,19 +224,35 @@ private struct GoatScrollsToTopBridgeView: UIViewRepresentable {
         }
 
         @MainActor
-        private func disableScrollViewsRecursively(in root: UIView) {
+        private func disableScrollViewsRecursively(in root: UIView, window: UIWindow, usesColumns: Bool) {
             if let scrollView = root as? UIScrollView, scrollView.scrollsToTop {
-                scrollView.scrollsToTop = false
-                disabledScrollViews.add(scrollView)
+                // On iPad split view (`usesColumns == true`), preserve the leading sidebar column's
+                // list scroll-to-top while disabling status-bar yank on the detail/presented chat column.
+                let frameInWindow = scrollView.convert(scrollView.bounds, to: window)
+                let isLeadingSidebar = usesColumns
+                    && frameInWindow.minX <= window.bounds.minX + 40
+                    && frameInWindow.width < window.bounds.width * 0.55
+                if !isLeadingSidebar {
+                    scrollView.scrollsToTop = false
+                    disabledScrollViews.add(scrollView)
+                }
             }
             for child in root.subviews {
-                disableScrollViewsRecursively(in: child)
+                disableScrollViewsRecursively(in: child, window: window, usesColumns: usesColumns)
             }
+        }
+
+        @MainActor
+        func dismantle() {
+            isDismantled = true
+            generation &+= 1
+            restoreDisabledScrollViews()
         }
 
         @MainActor
         func restoreDisabledScrollViews() {
             for scrollView in disabledScrollViews.allObjects {
+                guard !ExplicitOptOutRegistry.scrollViews.contains(scrollView) else { continue }
                 scrollView.scrollsToTop = true
             }
             disabledScrollViews.removeAllObjects()
@@ -209,6 +261,13 @@ private struct GoatScrollsToTopBridgeView: UIViewRepresentable {
 
     let enabled: Bool
     let scope: Scope
+    let routeKey: String
+
+    init(enabled: Bool, scope: Scope, routeKey: String = "") {
+        self.enabled = enabled
+        self.scope = scope
+        self.routeKey = routeKey
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -220,16 +279,11 @@ private struct GoatScrollsToTopBridgeView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        let coordinator = context.coordinator
-        let enabled = self.enabled
-        let scope = self.scope
-        DispatchQueue.main.async {
-            coordinator.apply(enabled: enabled, scope: scope, from: uiView)
-        }
+        context.coordinator.scheduleApply(enabled: enabled, scope: scope, from: uiView)
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
-        coordinator.restoreDisabledScrollViews()
+        coordinator.dismantle()
     }
 }
 #endif
@@ -346,7 +400,8 @@ public struct GoatAppRootView: View {
                     enabled: GoatStatusBarScrollPolicy.shouldAllowStatusBarScrollToTop(
                         navigator: workspaceViewModel.navigator
                     ),
-                    scope: .windowScrollViews
+                    scope: .windowScrollViews(usesColumns: workspaceViewModel.navigator.usesColumns),
+                    routeKey: "\(GoatStatusBarScrollPolicy.activeRouteName(in: workspaceViewModel.navigator)?.rawValue ?? "root")|\(workspaceViewModel.navigator.path.count)|\(workspaceViewModel.navigator.presentations.count)"
                 )
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)

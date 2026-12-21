@@ -62,14 +62,12 @@ public actor BootstrapCutoverGate {
     private final class GateStateBox: @unchecked Sendable {
         private let lock = NSLock()
         private var state: CutoverMigrationState = .pending
+        private var firstFrameReady: Bool = false
 
-        var current: CutoverMigrationState {
-            lock.withLock { state }
-        }
-
-        func set(_ next: CutoverMigrationState) {
-            lock.withLock { state = next }
-        }
+        var current: CutoverMigrationState { lock.withLock { state } }
+        func set(_ next: CutoverMigrationState) { lock.withLock { state = next } }
+        var isFirstFrameReady: Bool { lock.withLock { firstFrameReady } }
+        func markFirstFrameReady() { lock.withLock { firstFrameReady = true } }
     }
 
     public nonisolated let migrator: LegacyExpoSecureStoreMigrator
@@ -100,18 +98,11 @@ public actor BootstrapCutoverGate {
         stateBox.current
     }
 
-    /// Whether the cutover gate has reached a completed terminal state (`.completed` or `.noLegacyData`).
-    public nonisolated var allowsClientStartupSync: Bool {
-        stateBox.current.allowsClientStartup
-    }
-
-    public func currentState() -> CutoverMigrationState {
-        state
-    }
-
-    public func currentUIState() -> KeychainCutoverMigrationState {
-        uiState
-    }
+    public nonisolated var allowsClientStartupSync: Bool { stateBox.current.allowsClientStartup }
+    public nonisolated var isFirstFrameReadySync: Bool { stateBox.isFirstFrameReady }
+    public nonisolated func markFirstFrameReady() { stateBox.markFirstFrameReady() }
+    public func currentState() -> CutoverMigrationState { state }
+    public func currentUIState() -> KeychainCutoverMigrationState { uiState }
 
     private func commitMigrationResult(
         mapped: CutoverMigrationState,
@@ -632,7 +623,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                 live.botPreferences = { .app }
                 live.applyColdStartBotHydrationTuning(
                     hasCachedState: live.cachedHotShellSnapshot != nil,
-                    firstFrameReady: false
+                    firstFrameReady: cutoverGate.isFirstFrameReadySync
                 )
                 // Register SQLite 0xdead10cc suspension participant BEFORE any shell-store.sqlite
                 // legacy import runs, so background transitions always acquire a background task

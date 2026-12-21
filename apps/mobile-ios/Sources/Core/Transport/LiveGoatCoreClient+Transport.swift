@@ -16,24 +16,15 @@ extension LiveGoatCoreClient {
     /// - Drops redundant `subscribe_fleet` (`+Catalog.swift` already uses `fleet_summary` exclusively).
     static func initialHostSubscriptionTopics(
         includeRemote: Bool,
+        launchPages: Bool = true,
         crossMachineLaunchPages: Bool = false
     ) -> [(topic: String, paramsJSON: String?)] {
-        var projectPage: [String: Any] = [
-            "kind": "initial",
-            "sort": "settled",
-            "launchChildren": true,
-        ]
-        if crossMachineLaunchPages {
-            projectPage["crossMachineLaunchChildren"] = true
-        }
+        let projectPage = makeInitialProjectPagePayload(
+            launchPages: launchPages,
+            crossMachineLaunchPages: crossMachineLaunchPages
+        )
         return [
-            (
-                "subscribe_cards",
-                LiveGoatCoreClientProjections.encodeJSON([
-                    "includeRemote": includeRemote,
-                    "projectPage": projectPage,
-                ])
-            ),
+            ("subscribe_cards", LiveGoatCoreClientProjections.encodeJSON(["includeRemote": includeRemote, "projectPage": projectPage])),
             ("subscribe_projects", nil),
             ("subscribe_providers", nil),
             ("subscribe_inbox", nil),
@@ -41,6 +32,18 @@ extension LiveGoatCoreClient {
             ("subscribe_host_status", nil),
             ("subscribe_settings", nil),
         ]
+    }
+
+    private static func makeInitialProjectPagePayload(
+        launchPages: Bool,
+        crossMachineLaunchPages: Bool
+    ) -> [String: Any] {
+        var projectPage: [String: Any] = ["kind": "initial", "sort": "settled"]
+        if launchPages {
+            projectPage["launchChildren"] = true
+            if crossMachineLaunchPages { projectPage["crossMachineLaunchChildren"] = true }
+        }
+        return projectPage
     }
 
     /// Sends `{"type":"set_push","coalesceMs":300}` once per live socket when the host advertises
@@ -72,7 +75,13 @@ extension LiveGoatCoreClient {
         let homeEnvID = socketGovernor.currentHomeEnvironmentID
             ?? lock.withLock { activeMachineID ?? machineOrder.first }
         let includeRemote = (homeEnvID == nil || homeEnvID == environmentID)
-        let crossMachineLaunch = frames.fleetPages.supportsCrossMachineLaunchPages(for: environmentID)
+        let launchPages = frames.fleetPages.hasNegotiatedHello(for: environmentID)
+            ? frames.fleetPages.supportsLaunchPages(for: environmentID)
+            : true
+        let crossMachineLaunch = launchPages && frames.fleetPages.supportsCrossMachineLaunchPages(for: environmentID)
+        if crossMachineLaunch {
+            _ = frames.fleetPages.markCrossMachineLaunchSubscribed(environmentID: environmentID, socketID: socketID)
+        }
         let toDispatch: [(topic: String, paramsJSON: String?, cursor: String?)]
         if frames.rpcSession.hasRetainedSubscriptions(for: environmentID),
            let replayed = try? frames.rpcSession.replaySubscriptionsForEnvironment(
@@ -86,16 +95,11 @@ extension LiveGoatCoreClient {
                         ?? (frames.hasLiveCards(environmentID: environmentID)
                             ? frames.cardCursorStore.cursor(for: environmentID)
                             : nil)
-                    var projectPage: [String: Any] = [
-                        "kind": "initial",
-                        "sort": "settled",
-                        "launchChildren": true,
-                    ]
-                    if crossMachineLaunch { projectPage["crossMachineLaunchChildren"] = true }
-                    let params = LiveGoatCoreClientProjections.encodeJSON([
-                        "includeRemote": includeRemote,
-                        "projectPage": projectPage,
-                    ])
+                    let projectPage = Self.makeInitialProjectPagePayload(
+                        launchPages: launchPages,
+                        crossMachineLaunchPages: crossMachineLaunch
+                    )
+                    let params = LiveGoatCoreClientProjections.encodeJSON(["includeRemote": includeRemote, "projectPage": projectPage])
                     return (entry.topic, params, resolvedCursor)
                 }
                 return (entry.topic, entry.paramsJSON, entry.cursor)
@@ -105,6 +109,7 @@ extension LiveGoatCoreClient {
             let coldStartCardsCursor = resolvedColdStartCardsCursor(for: environmentID)
             toDispatch = Self.initialHostSubscriptionTopics(
                 includeRemote: includeRemote,
+                launchPages: launchPages,
                 crossMachineLaunchPages: crossMachineLaunch
             ).map { entry in
                 let initialCursor = (entry.topic == "subscribe_cards") ? coldStartCardsCursor : nil
@@ -407,8 +412,14 @@ extension LiveGoatCoreClient {
     }
 
     func handlePhoneHelloConnected(environmentID: String, socketID: String) {
-        _ = promoteConnectedSocket(environmentID: environmentID, socketID: socketID)
+        if frames.onFleetPageOneShotCompleted == nil {
+            frames.onFleetPageOneShotCompleted = { [weak self] envID, sockID, subID in
+                self?.sendFleetPageOneShotUnsubscribe(environmentID: envID, socketID: sockID, subID: subID)
+            }
+        }
+        let promoted = promoteConnectedSocket(environmentID: environmentID, socketID: socketID)
         sendPushCoalesceIfSupported(environmentID: environmentID, socketID: socketID)
+        if !promoted { upgradeCrossMachineLaunchCardsIfNeeded(environmentID: environmentID, socketID: socketID) }
     }
 
     func resubscribeFocusedThreadIfNeeded(environmentID: String) {

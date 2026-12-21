@@ -15,6 +15,21 @@ public final class ColdStartCriticalPathGate: @unchecked Sendable {
         self.idleDelayNanoseconds = idleDelayNanoseconds
     }
 
+    deinit {
+        let (pending, timer): ([CheckedContinuation<Void, Never>], Task<Void, Never>?) = lock.withLock {
+            released = true
+            let all = Array(waiters.values)
+            waiters.removeAll()
+            let t = idleReleaseTask
+            idleReleaseTask = nil
+            return (all, t)
+        }
+        timer?.cancel()
+        for continuation in pending {
+            continuation.resume()
+        }
+    }
+
     public var isFirstFrameReady: Bool {
         lock.withLock { firstFrameRendered }
     }
@@ -139,6 +154,7 @@ extension WorkspaceViewModel {
     /// Signals that the root view has painted its first frame, eliminating the 250ms bot hydration
     /// grace stall (`B18-PERF-08`) and arming the bounded idle release for deferred PR RPCs (`B18-PERF-07`).
     public func markColdStartFirstFrameRendered() {
+        cutoverGate?.markFirstFrameReady()
         coldStartGate.markFirstFrameRendered()
         tuneLiveClientBotHydrationGrace(hasCachedState: didHydrateFromHotShell || _latestSnapshot != nil, firstFrameReady: true)
     }
@@ -146,6 +162,7 @@ extension WorkspaceViewModel {
     /// Signals explicit user interaction (tab switch, thread open, deep link), immediately releasing
     /// deferred cold-start PR RPCs (`B18-PERF-07`).
     public func markColdStartUserInteraction() {
+        cutoverGate?.markFirstFrameReady()
         coldStartGate.markUserInteraction()
         tuneLiveClientBotHydrationGrace(hasCachedState: didHydrateFromHotShell || _latestSnapshot != nil, firstFrameReady: true)
     }
@@ -340,8 +357,8 @@ extension WorkspaceViewModel {
         }
 
         // Fast O(N) zero-allocation positional check for streaming preview/status ticks where thread
-        // IDs stay in the same order and titles rarely change.
-        if previousThreads.count == nextThreads.count {
+        // IDs stay unique (`previousTitles.count == previousThreads.count`) and keep their exact order.
+        if previousTitles.count == previousThreads.count && previousThreads.count == nextThreads.count {
             var orderPreserved = true
             var positionalRenames: [(id: String, title: String?)] = []
             for idx in 0..<nextThreads.count {
@@ -363,17 +380,18 @@ extension WorkspaceViewModel {
             }
         }
 
-        // General delta off `@MainActor`: detect added/renamed titles and removed IDs.
+        // General delta off `@MainActor`: iterate in reverse so duplicate IDs follow exact last-wins
+        // dictionary semantics (`for t in nextThreads { dict[t.id] = t.title }`).
         var mutations: [(id: String, title: String?)] = []
-        var nextIDs = Set<String>()
-        nextIDs.reserveCapacity(nextThreads.count)
-        for t in nextThreads {
-            nextIDs.insert(t.id)
+        var seenIDs = Set<String>()
+        seenIDs.reserveCapacity(nextThreads.count)
+        for t in nextThreads.reversed() {
+            guard seenIDs.insert(t.id).inserted else { continue }
             if previousTitles[t.id] != t.title {
                 mutations.append((t.id, t.title))
             }
         }
-        for existingID in previousTitles.keys where !nextIDs.contains(existingID) {
+        for existingID in previousTitles.keys where !seenIDs.contains(existingID) {
             mutations.append((existingID, nil))
         }
         if mutations.isEmpty { return .unchanged }
@@ -384,6 +402,72 @@ extension WorkspaceViewModel {
         rebuilt.reserveCapacity(nextThreads.count)
         for t in nextThreads { rebuilt[t.id] = t.title }
         return .replace(rebuilt)
+    }
+
+    /// Runs an async snapshot fetch (`loadWorkspaceSnapshot` or `selectMachine`) off `@MainActor`,
+    /// sampling `LiveWorkspaceRevisionToken` BOTH before and after the fetch so concurrent inbound
+    /// frames during snapshot construction can never stamp a newer revision token onto an older snapshot.
+    func fetchAndCommitSnapshotUpdate(
+        requestGen: UInt64,
+        operation: @escaping @Sendable (any GoatCoreClientProtocol) async throws -> WorkspaceSnapshot
+    ) async throws -> Bool {
+        let clientRef = self.client
+        let previousSnapshot = _latestSnapshot
+        let previousTitles = threadTitlesByID
+        let previousLiveToken = lastAppliedLiveRevisionToken
+        let wasHotShell = didHydrateFromHotShell
+        let isCurrentlyLoaded = (loadPhase == .loaded)
+        let startCommitGen = snapshotCommitGeneration
+        let firstFrameReady = coldStartGate.isFirstFrameReady
+        let prepared = try await Self.loadOffMainActor { () async throws -> PreparedWorkspaceSnapshotUpdate in
+            if let live = Self.unwrapReadyLiveClient(clientRef), (wasHotShell || firstFrameReady) {
+                live.applyColdStartBotHydrationTuning(
+                    hasCachedState: wasHotShell || previousSnapshot != nil,
+                    firstFrameReady: firstFrameReady
+                )
+            }
+            let tokenBefore = Self.currentLiveRevisionToken(for: clientRef)
+            let next = try await operation(clientRef)
+            let tokenAfter = Self.currentLiveRevisionToken(for: clientRef)
+            let stableToken = (tokenBefore != nil && tokenBefore == tokenAfter) ? tokenBefore : nil
+            return Self.prepareSnapshotUpdate(
+                previous: previousSnapshot,
+                previousTitles: previousTitles,
+                previousLiveToken: previousLiveToken,
+                wasHotShell: wasHotShell,
+                isCurrentlyLoaded: isCurrentlyLoaded,
+                next: next,
+                nextLiveToken: stableToken
+            )
+        }
+        guard requestGen == currentWorkspaceGeneration else { return false }
+        hotShellHydrationTask?.cancel()
+        hotShellHydrationTask = nil
+        let previousMachineID = _latestSnapshot?.activeMachine?.id
+        if snapshotCommitGeneration == startCommitGen {
+            applyPreparedSnapshotUpdate(prepared, previousMachineID: previousMachineID)
+        } else {
+            let latestSnap = _latestSnapshot
+            let latestTitles = threadTitlesByID
+            let latestToken = lastAppliedLiveRevisionToken
+            let latestHotShell = didHydrateFromHotShell
+            let latestLoaded = (loadPhase == .loaded)
+            let rebased = try await Self.loadOffMainActor {
+                Self.prepareSnapshotUpdate(
+                    previous: latestSnap,
+                    previousTitles: latestTitles,
+                    previousLiveToken: latestToken,
+                    wasHotShell: latestHotShell,
+                    isCurrentlyLoaded: latestLoaded,
+                    next: prepared.snapshot,
+                    nextLiveToken: prepared.liveToken
+                )
+            }
+            guard requestGen == currentWorkspaceGeneration else { return false }
+            applyPreparedSnapshotUpdate(rebased, previousMachineID: _latestSnapshot?.activeMachine?.id)
+        }
+        didHydrateFromHotShell = false
+        return true
     }
 
     /// Commits a pre-diffed update on `@MainActor` in O(1) + O(K) title mutations, with zero

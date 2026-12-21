@@ -173,7 +173,8 @@ public final class WorkspaceViewModel {
 
     @ObservationIgnored internal var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
     @ObservationIgnored internal var detailAccessOrder: [ThreadDetailKey] = []
-    @ObservationIgnored private var workspaceGeneration: UInt64 = 0
+    @ObservationIgnored internal var workspaceGeneration: UInt64 = 0
+    internal var currentWorkspaceGeneration: UInt64 { workspaceGeneration }
     @ObservationIgnored internal var snapshotCommitGeneration: UInt64 = 0
     @ObservationIgnored internal var lastAppliedLiveRevisionToken: LiveWorkspaceRevisionToken?
     @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
@@ -356,7 +357,7 @@ public final class WorkspaceViewModel {
         return nil
     }
 
-    private nonisolated static func loadOffMainActor<T: Sendable>(
+    internal nonisolated static func loadOffMainActor<T: Sendable>(
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let worker = Task.detached(priority: .userInitiated) {
@@ -640,60 +641,9 @@ public final class WorkspaceViewModel {
                     tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: coldStartGate.isFirstFrameReady)
                 }
             }
-            let clientRef = self.client
-            let previousSnapshot = _latestSnapshot
-            let previousTitles = threadTitlesByID
-            let previousLiveToken = lastAppliedLiveRevisionToken
-            let wasHotShell = didHydrateFromHotShell
-            let isCurrentlyLoaded = (loadPhase == .loaded)
-            let startCommitGen = snapshotCommitGeneration
-            let firstFrameReady = coldStartGate.isFirstFrameReady
-            let prepared = try await Self.loadOffMainActor { () async throws -> PreparedWorkspaceSnapshotUpdate in
-                if let live = Self.unwrapReadyLiveClient(clientRef), (wasHotShell || firstFrameReady) {
-                    live.applyColdStartBotHydrationTuning(
-                        hasCachedState: wasHotShell || previousSnapshot != nil,
-                        firstFrameReady: firstFrameReady
-                    )
-                }
-                let next = try await clientRef.loadWorkspaceSnapshot()
-                let nextToken = Self.currentLiveRevisionToken(for: clientRef)
-                return Self.prepareSnapshotUpdate(
-                    previous: previousSnapshot,
-                    previousTitles: previousTitles,
-                    previousLiveToken: previousLiveToken,
-                    wasHotShell: wasHotShell,
-                    isCurrentlyLoaded: isCurrentlyLoaded,
-                    next: next,
-                    nextLiveToken: nextToken
-                )
+            _ = try await fetchAndCommitSnapshotUpdate(requestGen: requestGen) { clientRef in
+                try await clientRef.loadWorkspaceSnapshot()
             }
-            guard requestGen == workspaceGeneration else { return }
-            let previousMachineID = _latestSnapshot?.activeMachine?.id
-            if snapshotCommitGeneration == startCommitGen {
-                applyPreparedSnapshotUpdate(prepared, previousMachineID: previousMachineID)
-            } else {
-                // Hot-shell hydrated concurrently while `loadWorkspaceSnapshot()` was in flight:
-                // recompute the diff off MainActor against the latest committed snapshot.
-                let latestSnap = _latestSnapshot
-                let latestTitles = threadTitlesByID
-                let latestToken = lastAppliedLiveRevisionToken
-                let latestHotShell = didHydrateFromHotShell
-                let latestLoaded = (loadPhase == .loaded)
-                let rebased = try await Self.loadOffMainActor {
-                    Self.prepareSnapshotUpdate(
-                        previous: latestSnap,
-                        previousTitles: latestTitles,
-                        previousLiveToken: latestToken,
-                        wasHotShell: latestHotShell,
-                        isCurrentlyLoaded: latestLoaded,
-                        next: prepared.snapshot,
-                        nextLiveToken: prepared.liveToken
-                    )
-                }
-                guard requestGen == workspaceGeneration else { return }
-                applyPreparedSnapshotUpdate(rebased, previousMachineID: _latestSnapshot?.activeMachine?.id)
-            }
-            didHydrateFromHotShell = false
         } catch is CancellationError {
             if requestGen == workspaceGeneration, loadPhase == .loading {
                 loadPhase = .idle
@@ -732,31 +682,15 @@ public final class WorkspaceViewModel {
     public func selectMachine(id: String) async {
         workspaceGeneration &+= 1
         let requestGen = workspaceGeneration
-        let previousMachineID = snapshot?.activeMachine?.id
-        let previousSnapshot = _latestSnapshot
-        let previousTitles = threadTitlesByID
-        let previousLiveToken = lastAppliedLiveRevisionToken
-        let wasHotShell = didHydrateFromHotShell
-        let isCurrentlyLoaded = (loadPhase == .loaded)
+        hotShellHydrationTask?.cancel()
+        hotShellHydrationTask = nil
         do {
-            let clientRef = self.client
-            let prepared = try await Self.loadOffMainActor { () async throws -> PreparedWorkspaceSnapshotUpdate in
-                let next = try await clientRef.selectMachine(id: id)
-                let nextToken = Self.currentLiveRevisionToken(for: clientRef)
-                return Self.prepareSnapshotUpdate(
-                    previous: previousSnapshot,
-                    previousTitles: previousTitles,
-                    previousLiveToken: previousLiveToken,
-                    wasHotShell: wasHotShell,
-                    isCurrentlyLoaded: isCurrentlyLoaded,
-                    next: next,
-                    nextLiveToken: nextToken
-                )
+            let committed = try await fetchAndCommitSnapshotUpdate(requestGen: requestGen) { clientRef in
+                try await clientRef.selectMachine(id: id)
             }
-            guard requestGen == workspaceGeneration else { return }
-            applyPreparedSnapshotUpdate(prepared, previousMachineID: previousMachineID)
-            didHydrateFromHotShell = false
-            isMachinePickerPresented = false
+            if committed {
+                isMachinePickerPresented = false
+            }
         } catch {
             guard requestGen == workspaceGeneration else { return }
             if _latestSnapshot != nil {

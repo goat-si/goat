@@ -379,6 +379,69 @@ final class Build18BootHotShellPerfTests: XCTestCase {
         XCTAssertNil(vm.threadTitle(forID: "env-studio::t-9999"))
         XCTAssertEqual(vm.threadTitle(forID: "env-studio::t-0"), "Thread 0")
         XCTAssertEqual(vm.perfTitleIndexFullRebuilds, 0)
+
+        // 5. Duplicate thread IDs preserve exact last-wins dictionary semantics (C-Gate R1 #9).
+        let baseMachine = initial.activeMachine!
+        let dupThreads = [
+            ThreadSummary(
+                id: "env-studio::dup", title: "First Duplicate", projectName: "goat", machineName: "Mac Studio",
+                previewText: "", runState: .idle, unreadCount: 0, isPinned: false, isArchived: false,
+                isOwnedAgent: false, machineID: "env-studio", status: .ready, projectID: "proj-goat",
+                projectTitle: "goat", updatedAt: nil
+            ),
+            ThreadSummary(
+                id: "env-studio::dup", title: "Last Winner", projectName: "goat", machineName: "Mac Studio",
+                previewText: "", runState: .idle, unreadCount: 0, isPinned: false, isArchived: false,
+                isOwnedAgent: false, machineID: "env-studio", status: .ready, projectID: "proj-goat",
+                projectTitle: "goat", updatedAt: nil
+            ),
+        ]
+        client.setSnapshot(WorkspaceSnapshot(
+            accountInitials: "G2", activeMachine: baseMachine, machines: [baseMachine],
+            bots: [], threads: dupThreads, inboxItems: [], librarySections: []
+        ))
+        await vm.refresh()
+        XCTAssertEqual(vm.threadTitle(forID: "env-studio::dup"), "Last Winner")
+    }
+
+    @MainActor
+    func testB18Perf07_GateDeinitCancelsIdleTimerAndReleasesCleanly() async throws {
+        var gate: ColdStartCriticalPathGate? = ColdStartCriticalPathGate(idleDelayNanoseconds: 10_000_000_000)
+        weak let weakGate = gate
+        gate?.markFirstFrameRendered()
+        XCTAssertTrue(gate?.isFirstFrameReady == true)
+        XCTAssertFalse(gate?.isDeferredWorkReleased == true)
+        gate = nil
+        await Task.yield()
+        XCTAssertNil(weakGate, "Gate must deallocate cleanly and cancel its pending idle timer in deinit")
+    }
+
+    @MainActor
+    func testB18Perf08_CleanCacheFirstFrameBeforeLazyResolveStillZeroesBotGrace() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("goat-b18-clean-botgrace-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let keychain = InMemoryKeychainForRealHub()
+        let bootstrap = makeBootstrap(cacheDir: tempDir, keychain: keychain, bridge: FakeNativeClientBridge())
+        let vm = GoatAppRootView.makeWorkspaceViewModel(
+            client: bootstrap.coreClient,
+            identity: bootstrap.identity,
+            protectedDataGate: bootstrap.protectedDataGate,
+            cutoverGate: bootstrap.cutoverGate
+        )
+        // First frame paints BEFORE cutover / DeferredLiveGoatCoreClient resolves LiveGoatCoreClient.
+        vm.markColdStartFirstFrameRendered()
+        XCTAssertTrue(bootstrap.cutoverGate.isFirstFrameReadySync)
+
+        _ = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
+        let live = try XCTUnwrap(bootstrap.resolveLiveClientPostCutover() as? LiveGoatCoreClient)
+        XCTAssertEqual(
+            live.botHydrationGraceNanoseconds,
+            0,
+            "Clean-cache first launch with firstFrameReady before lazy resolve must still set botHydrationGraceNanoseconds = 0"
+        )
     }
 
     @MainActor
@@ -395,7 +458,7 @@ final class Build18BootHotShellPerfTests: XCTestCase {
         let cancelTask = Task {
             try await vm.loadThreadLinkedPullRequestsDeferred(thread: refCancelled)
         }
-        try await Task.sleep(nanoseconds: 5_000_000)
+        await Task.yield()
         cancelTask.cancel()
         do {
             _ = try await cancelTask.value
@@ -433,8 +496,8 @@ final class Build18BootHotShellPerfTests: XCTestCase {
             try await vm.loadThreadLinkedPullRequestsDeferred(thread: ref)
         }
 
-        // Yield briefly — while still cold-starting (before first frame / user interaction), PR RPC must NOT fire eagerly!
-        try await Task.sleep(nanoseconds: 20_000_000)
+        // Yield cooperatively — while still cold-starting (before first frame / user interaction), PR RPC must NOT fire eagerly!
+        for _ in 0..<4 { await Task.yield() }
         XCTAssertTrue(client.recordedPRRequests.isEmpty, "Eager PR RPC must be deferred off cold-start critical path")
 
         // User interaction immediately releases deferred cold-start RPCs.
@@ -609,9 +672,10 @@ final class Build18BootHotShellPerfTests: XCTestCase {
         XCTAssertEqual(listPage?.remaining, 150)
         XCTAssertEqual(listPage?.omittedCount, 12)
 
-        // 4. Requesting a fleet list page now dispatches `subscribe_cards` with `projectPage.kind == "list"` & cursor.
+        // 4. Requesting a fleet list page dispatches a raw `subscribe_cards` frame via `bridge.sendRawText`
+        //    (NOT `bridge.subscribeTopic`, which rejects `subId` in Rust and leaks permanent replay state).
         spy.clearRecorded()
-        let sentSubID = client.requestFleetThreadListPage(
+        let sentSubID = try XCTUnwrap(client.requestFleetThreadListPage(
             environmentID: "env-hub",
             query: LiveFleetThreadListQuery(
                 nodeID: "machine-100",
@@ -621,18 +685,61 @@ final class Build18BootHotShellPerfTests: XCTestCase {
                 limit: 50,
                 before: "cursor-list-1"
             )
-        )
-        XCTAssertNotNil(sentSubID)
-        let listSub = try XCTUnwrap(spy.subscriptions.last(where: { $0.topic == "subscribe_cards" }))
-        let listParams = try XCTUnwrap(listSub.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject))
-        XCTAssertEqual(listParams["includeRemote"] as? Bool, true)
-        let listPageReq = try XCTUnwrap(listParams["projectPage"] as? [String: Any])
+        ))
+        XCTAssertTrue(spy.subscriptions.isEmpty, "One-shot fleet list read must NOT use permanent bridge.subscribeTopic")
+        let rawListFrame = try XCTUnwrap(spy.sentRawTexts.last)
+        let listFrameObj = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(rawListFrame.text))
+        XCTAssertEqual(listFrameObj["type"] as? String, "subscribe_cards")
+        XCTAssertEqual(listFrameObj["subId"] as? String, sentSubID)
+        XCTAssertTrue(listFrameObj["after"] is NSNull)
+        XCTAssertEqual(listFrameObj["includeRemote"] as? Bool, true)
+        let listPageReq = try XCTUnwrap(listFrameObj["projectPage"] as? [String: Any])
         XCTAssertEqual(listPageReq["kind"] as? String, "list")
         XCTAssertEqual(listPageReq["nodeId"] as? String, "machine-100")
         XCTAssertEqual(listPageReq["status"] as? String, "needs_you")
         XCTAssertEqual(listPageReq["query"] as? String, "deploy")
         XCTAssertEqual(listPageReq["limit"] as? Int, 50)
         XCTAssertEqual(listPageReq["before"] as? String, "cursor-list-1")
+        XCTAssertEqual(client.frames.fleetPages.activeOneShotReadCount(for: "env-hub"), 1)
+
+        // 4b. Empty one-shot `card_page` reply completes the one-shot read, sends `unsubscribe`, and
+        //     NEVER wipes existing live project/launch pages (C-Gate R1 #1 & #5).
+        spy.clearRecorded()
+        let emptyOneShotReply = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "card_page",
+            "subId": sentSubID,
+            "pages": [],
+        ])
+        client.frames.handleInboundFrame(
+            environmentID: "env-hub",
+            socketID: "sock-hub",
+            rawJSON: emptyOneShotReply,
+            machineNameLookup: { $0 }
+        )
+        XCTAssertEqual(client.frames.fleetPages.activeOneShotReadCount(for: "env-hub"), 0)
+        XCTAssertEqual(client.frames.fleetPages.projectPages(for: "env-hub").count, 1, "Empty one-shot reply must preserve live project pages")
+        XCTAssertEqual(client.frames.fleetPages.launchPages(for: "env-hub").count, 1, "Empty one-shot reply must preserve live launch pages")
+        let unsubRaw = try XCTUnwrap(spy.sentRawTexts.last)
+        let unsubObj = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(unsubRaw.text))
+        XCTAssertEqual(unsubObj["type"] as? String, "unsubscribe")
+        XCTAssertEqual(unsubObj["subId"] as? String, sentSubID)
+
+        // 4c. `cards_caught_up` arriving while partial coverage is active must NOT persist a full-sync cursor (C-Gate R1 #5).
+        let caughtUpJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "cards_caught_up",
+            "cursor": ["epoch": "e-partial", "cardSeq": 99],
+            "delta": false,
+        ])
+        client.frames.handleInboundFrame(
+            environmentID: "env-hub",
+            socketID: "sock-hub",
+            rawJSON: caughtUpJSON,
+            machineNameLookup: { $0 }
+        )
+        XCTAssertNil(
+            client.frames.cardCursorStore.cursor(for: "env-hub"),
+            "Partial card_page coverage must prevent cards_caught_up from persisting a full-sync cursor"
+        )
 
         // 5. Scoped remote `cards_reset` clears only that remote node's pages while preserving local pages.
         let scopedResetJSON = LiveGoatCoreClientProjections.encodeJSON([
@@ -660,6 +767,42 @@ final class Build18BootHotShellPerfTests: XCTestCase {
             machineNameLookup: { $0 }
         )
         XCTAssertFalse(client.supportsFleetThreadPages(for: "env-hub"))
+
+        // 7. `socketStateChanged("connected")` before `phone_hello` upgrades `crossMachineLaunchChildren` once `phone_hello` arrives (C-Gate R1 #4).
+        let spy2 = FleetSubscribeSpyBridge()
+        let client2 = LiveGoatCoreClient(
+            bridge: spy2,
+            identity: .preview,
+            machineStore: store,
+            enableNetworkMonitor: false,
+            hotShellStore: .inMemory(),
+            cardCursorStore: .inMemory()
+        )
+        spy2.inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: "env-hub", socketID: "sock-early", state: "connected", detail: nil)],
+            hasMore: false
+        ))
+        let drained = expectation(description: "drain")
+        Task {
+            await client2.waitForDrainIdle()
+            drained.fulfill()
+        }
+        wait(for: [drained], timeout: 2.0)
+        spy2.clearRecorded()
+        client2.frames.handleInboundFrame(
+            environmentID: "env-hub",
+            socketID: "sock-early",
+            rawJSON: helloJSON,
+            machineNameLookup: { $0 }
+        )
+        let upgradedSub = spy2.subscriptions.last(where: { $0.topic == "subscribe_cards" })
+        let upgradedParams = upgradedSub?.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)
+        let upgradedPage = upgradedParams?["projectPage"] as? [String: Any]
+        XCTAssertEqual(
+            upgradedPage?["crossMachineLaunchChildren"] as? Bool,
+            true,
+            "phone_hello arriving after socketStateChanged(connected) must upgrade subscribe_cards with crossMachineLaunchChildren: true"
+        )
 
         // 7. Invalid `card_page` entries (remaining > 0 without cursor, or remaining > totalCount) are ignored safely.
         let invalidPageJSON = LiveGoatCoreClientProjections.encodeJSON([

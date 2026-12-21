@@ -210,6 +210,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onPushCapabilityAdvertised: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
+    var onFleetPageOneShotCompleted: (@Sendable (_ environmentID: String, _ socketID: String, _ subID: String) -> Void)?
     var onInboundActivity: (@Sendable (_ environmentID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
     /// Coalesced burst workspace change callback for high-frequency `card_changed`/`cards_changed`/`card_removed`

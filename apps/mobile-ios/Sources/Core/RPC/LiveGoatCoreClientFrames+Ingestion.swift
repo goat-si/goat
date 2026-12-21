@@ -280,6 +280,9 @@ extension LiveGoatCoreClientFrames {
                     cursor: nil
                 )
             }
+            if let completedSubID = outcome.completedOneShotSubID {
+                onFleetPageOneShotCompleted?(environmentID, socketID, completedSubID)
+            }
             if outcome.changed {
                 workspaceChanged = true
             }
@@ -293,7 +296,15 @@ extension LiveGoatCoreClientFrames {
                     : Array((baselineRawCardJSONByEnv[environmentID] ?? [:]).values)
                 return (cardCount, rawCards, !inserted)
             }
-            if let cursorObj = root["cursor"] as? [String: Any] {
+            if fleetPages.hasPartialCoverage(for: environmentID) {
+                // RN `shellMethod.ts`: partial `card_page` coverage must never persist a full-sync cursor.
+                cardCursorStore.clear(environmentID: environmentID)
+                rpcSession.updateSubscriptionCursor(
+                    environmentID: environmentID,
+                    topic: "subscribe_cards",
+                    cursor: nil
+                )
+            } else if let cursorObj = root["cursor"] as? [String: Any] {
                 let isDelta = (root["delta"] as? Bool) == true
                 if let nextCursor = cardCursorStore.recordCaughtUp(
                     environmentID: environmentID,
@@ -370,6 +381,9 @@ extension LiveGoatCoreClientFrames {
             let msg = (root["message"] as? String) ?? ""
             let reqID = (root["reqId"] as? String) ?? ""
             let subID = (root["subId"] as? String) ?? ""
+            if !subID.isEmpty, fleetPages.removeOneShotRead(environmentID: environmentID, subID: subID) {
+                onFleetPageOneShotCompleted?(environmentID, socketID, subID)
+            }
             GoatCoreLog.warning("Host error frame env=\(environmentID) code=\(code) reqId=\(reqID) subId=\(subID) msg=\(msg)")
 
         default:

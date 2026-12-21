@@ -110,14 +110,23 @@ public struct LiveFleetThreadListQuery: Sendable, Equatable {
     }
 }
 
-/// Thread-safe store tracking `#6417` `fleet_thread_pages/1` / `launch_pages/1..2` capabilities
-/// and `card_page` window coverage per transport environment (RN `ProjectCardPager` parity).
+/// Thread-safe store tracking `#6417` `fleet_thread_pages/1` / `launch_pages/1..2` capabilities,
+/// one-shot fleet list reads, and `card_page` window coverage per transport environment (RN `ProjectCardPager` parity).
 final class LiveFleetCardPagesStore: @unchecked Sendable {
+    struct CardPageReceiveOutcome {
+        let changed: Bool
+        let becamePartial: Bool
+        let completedOneShotSubID: String?
+    }
+
     private struct EnvironmentState {
         var capabilities = LiveFleetCardPagesCapabilities()
+        var hasNegotiatedHello = false
         var isReady = false
         var pages: [LiveProjectCardPage] = []
         var lastSubID: String?
+        var activeOneShotReads: [String: LiveFleetThreadListQuery] = [:]
+        var crossMachineUpgradeSocketID: String?
     }
 
     private let lock = NSLock()
@@ -130,6 +139,7 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         let fleetPages = capSet.contains(GoatFleetCardPagesCapability.fleetThreadPages)
         lock.withLock {
             var state = statesByEnv[environmentID] ?? EnvironmentState()
+            state.hasNegotiatedHello = true
             state.capabilities = LiveFleetCardPagesCapabilities(
                 launchPages: launch,
                 crossMachineLaunchPages: crossMachineLaunch,
@@ -159,6 +169,7 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
                 state.capabilities.fleetThreadPages = fleet
                 if !fleet {
                     state.pages.removeAll(where: \.isFleetListPage)
+                    state.activeOneShotReads.removeAll()
                 }
             }
             statesByEnv[environmentID] = state
@@ -168,6 +179,10 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
 
     func capabilities(for environmentID: String) -> LiveFleetCardPagesCapabilities {
         lock.withLock { statesByEnv[environmentID]?.capabilities ?? LiveFleetCardPagesCapabilities() }
+    }
+
+    func hasNegotiatedHello(for environmentID: String) -> Bool {
+        lock.withLock { statesByEnv[environmentID]?.hasNegotiatedHello ?? false }
     }
 
     func supportsFleetThreadPages(for environmentID: String) -> Bool {
@@ -182,6 +197,19 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         lock.withLock {
             guard let caps = statesByEnv[environmentID]?.capabilities else { return false }
             return caps.launchPages && caps.crossMachineLaunchPages
+        }
+    }
+
+    /// Marks that `crossMachineLaunchChildren: true` was already dispatched for `(environmentID, socketID)`
+    /// so `phone_hello` after `socketStateChanged("connected")` upgrades once per socket without looping.
+    func markCrossMachineLaunchSubscribed(environmentID: String, socketID: String) -> Bool {
+        guard !socketID.isEmpty else { return false }
+        return lock.withLock {
+            var state = statesByEnv[environmentID] ?? EnvironmentState()
+            guard state.crossMachineUpgradeSocketID != socketID else { return false }
+            state.crossMachineUpgradeSocketID = socketID
+            statesByEnv[environmentID] = state
+            return true
         }
     }
 
@@ -214,15 +242,40 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         lock.withLock { statesByEnv[environmentID]?.pages ?? [] }
     }
 
+    func activeOneShotReadCount(for environmentID: String) -> Int {
+        lock.withLock { statesByEnv[environmentID]?.activeOneShotReads.count ?? 0 }
+    }
+
+    func registerOneShotRead(environmentID: String, subID: String, query: LiveFleetThreadListQuery) {
+        lock.withLock {
+            var state = statesByEnv[environmentID] ?? EnvironmentState()
+            state.activeOneShotReads[subID] = query
+            statesByEnv[environmentID] = state
+        }
+    }
+
+    @discardableResult
+    func removeOneShotRead(environmentID: String, subID: String) -> Bool {
+        lock.withLock {
+            guard var state = statesByEnv[environmentID] else { return false }
+            let removed = state.activeOneShotReads.removeValue(forKey: subID) != nil
+            statesByEnv[environmentID] = state
+            return removed
+        }
+    }
+
     /// Parses and projects an inbound `HostFrame::CardPage` (`type == "card_page"`).
-    /// - When `frame.nodeId == nil`: replaces the environment's page set unless it is an incremental
-    ///   single-scope update (`subId` matches an active one-shot list/next/children request), in which
-    ///   case matching scopes are merged in place while preserving unaffected scopes.
-    /// - When `frame.nodeId != nil`: keeps pages for other remote nodes and replaces only that node's pages.
+    /// - One-shot `ProjectCardRequest::List` answers (registered `subId` or `"fleet-list-"` prefix):
+    ///   NEVER wipe existing live project/launch pages (even when `pages` is empty `[]`). Registered
+    ///   one-shot reads merge their validated fleet list page and return `completedOneShotSubID` so
+    ///   the caller unsubscribes the one-shot `subId` cleanly; unknown/stale `"fleet-list-"` replies
+    ///   are ignored cleanly.
+    /// - Scoped remote replies (`frame.nodeId != nil`): replace only pages matching `frame.nodeId`.
+    /// - Full live subscription replies (`frame.nodeId == nil`): replace live pages for the environment.
     func receiveCardPageFrame(
         root: [String: Any],
         environmentID: String
-    ) -> (changed: Bool, becamePartial: Bool) {
+    ) -> CardPageReceiveOutcome {
         let subID = (root["subId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFleetPageValue
         let scopedNodeID = (root["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFleetPageValue
         let rawPages = (root["pages"] as? [[String: Any]]) ?? []
@@ -234,20 +287,39 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
             let previousPages = state.pages
             let wasReady = state.isReady
 
-            let nextPages: [LiveProjectCardPage]
-            if let scopedNodeID {
-                let kept = state.pages.filter { $0.nodeID != scopedNodeID }
-                nextPages = kept + decoded
-            } else if let subID, subID.hasPrefix("fleet-list-"), !decoded.isEmpty {
+            if let subID, let registeredQuery = state.activeOneShotReads.removeValue(forKey: subID) {
                 var merged = state.pages
-                for incoming in decoded {
+                let validListPages = decoded.filter { page in
+                    page.isFleetListPage && page.nodeID == registeredQuery.nodeID
+                }
+                for incoming in validListPages {
                     if let idx = merged.firstIndex(where: { $0.matchesScope(incoming) }) {
                         merged[idx] = incoming
                     } else {
                         merged.append(incoming)
                     }
                 }
-                nextPages = merged
+                state.isReady = true
+                state.pages = merged
+                state.lastSubID = subID
+                statesByEnv[environmentID] = state
+                let isPartialNow = merged.contains(where: \.isPartial)
+                return CardPageReceiveOutcome(
+                    changed: (!wasReady || previousPages != merged),
+                    becamePartial: !wasPartial && isPartialNow,
+                    completedOneShotSubID: subID
+                )
+            }
+
+            if let subID, subID.hasPrefix("fleet-list-") {
+                // Stale or already-cancelled one-shot fleet-list answer: never wipe live project/launch pages.
+                return CardPageReceiveOutcome(changed: false, becamePartial: false, completedOneShotSubID: nil)
+            }
+
+            let nextPages: [LiveProjectCardPage]
+            if let scopedNodeID {
+                let kept = state.pages.filter { $0.nodeID != scopedNodeID }
+                nextPages = kept + decoded
             } else {
                 nextPages = decoded
             }
@@ -259,7 +331,11 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
 
             let isPartialNow = nextPages.contains(where: \.isPartial)
             let changed = (!wasReady || previousPages != nextPages)
-            return (changed: changed, becamePartial: !wasPartial && isPartialNow)
+            return CardPageReceiveOutcome(
+                changed: changed,
+                becamePartial: !wasPartial && isPartialNow,
+                completedOneShotSubID: nil
+            )
         }
     }
 
@@ -269,10 +345,12 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
             guard var state = statesByEnv[environmentID] else { return }
             if let normalizedNode {
                 state.pages.removeAll { $0.nodeID == normalizedNode }
+                state.activeOneShotReads = state.activeOneShotReads.filter { $0.value.nodeID != normalizedNode }
             } else {
                 state.isReady = false
                 state.pages.removeAll()
                 state.lastSubID = nil
+                state.activeOneShotReads.removeAll()
             }
             statesByEnv[environmentID] = state
         }
@@ -282,9 +360,12 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         lock.withLock {
             guard var state = statesByEnv[environmentID] else { return }
             state.isReady = false
+            state.hasNegotiatedHello = false
             state.capabilities = LiveFleetCardPagesCapabilities()
             state.pages.removeAll()
             state.lastSubID = nil
+            state.activeOneShotReads.removeAll()
+            state.crossMachineUpgradeSocketID = nil
             statesByEnv[environmentID] = state
         }
     }
@@ -345,7 +426,9 @@ extension LiveGoatCoreClient {
         frames.fleetPages.supportsFleetThreadPages(for: environmentID)
     }
 
-    /// Dispatches a cursor-paged `ProjectCardRequest::List` over `subscribe_cards` (`#6417`).
+    /// Dispatches a one-shot cursor-paged `ProjectCardRequest::List` (`#6417`) directly as a raw
+    /// `ClientFrame::SubscribeCards` frame via `bridge.sendRawText` (matching RN `projectReads.ts:24-40`),
+    /// avoiding `bridge.subscribeTopic`'s reserved-`subId` rejection and permanent replay table bloat.
     /// Declines cleanly (returns `nil`, sends zero wire frames) when the host did not advertise
     /// `fleet_thread_pages/1` or has no active socket.
     @discardableResult
@@ -358,27 +441,82 @@ extension LiveGoatCoreClient {
               !socketID.isEmpty else {
             return nil
         }
+        if frames.onFleetPageOneShotCompleted == nil {
+            frames.onFleetPageOneShotCompleted = { [weak self] envID, sockID, subID in
+                self?.sendFleetPageOneShotUnsubscribe(environmentID: envID, socketID: sockID, subID: subID)
+            }
+        }
         let subID = "fleet-list-\(UUID().uuidString.lowercased())"
         let includeRemote = (query.nodeID != nil) || !query.localOnly
-        let payload: [String: Any] = [
+        let frame: [String: Any] = [
+            "type": "subscribe_cards",
             "subId": subID,
+            "after": NSNull(),
             "includeRemote": includeRemote,
             "projectPage": query.encodedProjectPagePayload(),
         ]
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
+        let frameJSON = LiveGoatCoreClientProjections.encodeJSON(frame)
+        frames.fleetPages.registerOneShotRead(environmentID: environmentID, subID: subID, query: query)
         do {
-            try bridge.subscribeTopic(
-                socketID: socketID,
-                environmentID: environmentID,
-                topic: "subscribe_cards",
-                paramsJSON: paramsJSON,
-                cursor: nil
-            )
+            try bridge.sendRawText(socketID: socketID, text: frameJSON)
             return subID
         } catch {
+            frames.fleetPages.removeOneShotRead(environmentID: environmentID, subID: subID)
             GoatCoreLog.warning("requestFleetThreadListPage failed env=\(environmentID): \(error)")
             return nil
         }
+    }
+
+    /// Sends `{"type":"unsubscribe","subId":subID}` after a one-shot fleet page read finishes or errors.
+    func sendFleetPageOneShotUnsubscribe(environmentID: String, socketID: String, subID: String) {
+        let resolvedSocket = socketID.isEmpty ? (lock.withLock { socketIDByEnv[environmentID] } ?? "") : socketID
+        guard !resolvedSocket.isEmpty, !subID.isEmpty else { return }
+        let frameJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "type": "unsubscribe",
+            "subId": subID,
+        ])
+        try? bridge.sendRawText(socketID: resolvedSocket, text: frameJSON)
+    }
+
+    /// When `socketStateChanged("connected")` promoted a socket before `phone_hello` arrived and
+    /// `phone_hello` subsequently advertises `launch_pages/2` (`crossMachineLaunchPages`), upgrades
+    /// the initial uncursored `subscribe_cards` stream once per socket with `crossMachineLaunchChildren: true`.
+    func upgradeCrossMachineLaunchCardsIfNeeded(environmentID: String, socketID: String) {
+        let resolvedSocket = socketID.isEmpty ? (lock.withLock { socketIDByEnv[environmentID] } ?? "") : socketID
+        guard !resolvedSocket.isEmpty,
+              frames.fleetPages.supportsCrossMachineLaunchPages(for: environmentID),
+              frames.cardCursorStore.cursor(for: environmentID) == nil,
+              frames.fleetPages.markCrossMachineLaunchSubscribed(environmentID: environmentID, socketID: resolvedSocket) else {
+            return
+        }
+        let homeEnvID = socketGovernor.currentHomeEnvironmentID
+            ?? lock.withLock { activeMachineID ?? machineOrder.first }
+        let includeRemote = (homeEnvID == nil || homeEnvID == environmentID)
+        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "includeRemote": includeRemote,
+            "projectPage": [
+                "kind": "initial",
+                "sort": "settled",
+                "launchChildren": true,
+                "crossMachineLaunchChildren": true,
+            ],
+        ])
+        let scopeID = "\(LiveHostRpcSessionCoordinator.initialHostScopePrefix)\(environmentID)"
+        _ = try? frames.rpcSession.registerSubscription(
+            scopeID: scopeID,
+            environmentID: environmentID,
+            socketID: resolvedSocket,
+            topic: "subscribe_cards",
+            paramsJSON: paramsJSON,
+            cursor: nil
+        )
+        try? bridge.subscribeTopic(
+            socketID: resolvedSocket,
+            environmentID: environmentID,
+            topic: "subscribe_cards",
+            paramsJSON: paramsJSON,
+            cursor: nil
+        )
     }
 
     /// O(1) lock-guarded revision token mirroring `WorkspaceSnapshotCacheKey` so `WorkspaceViewModel`
