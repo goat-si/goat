@@ -276,10 +276,13 @@ pub(crate) mod test_hooks {
     static WALKS: LazyLock<Mutex<HashMap<PathBuf, u32>>> = LazyLock::new(Default::default);
     static OUT_OF_TIME: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
+    // Read by the tests, which run on Unix only (Windows builds the test target without them).
+    #[cfg(unix)]
     pub(crate) fn walks(root: &Path) -> u32 {
         WALKS.lock().unwrap().get(root).copied().unwrap_or(0)
     }
 
+    #[cfg(unix)]
     pub(crate) fn force_out_of_time(root: &Path) {
         OUT_OF_TIME.lock().unwrap().insert(root.to_path_buf());
     }
