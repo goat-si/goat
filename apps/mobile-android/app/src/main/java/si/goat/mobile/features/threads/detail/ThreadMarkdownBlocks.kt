@@ -87,6 +87,8 @@ internal object ThreadMarkdownBlockCache {
         }
     }
 
+    internal fun cachedEntryCountForTests(): Int = synchronized(lock) { lru.size }
+
     internal fun clearForTests() {
         synchronized(lock) {
             lru.clear()

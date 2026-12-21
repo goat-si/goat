@@ -25,6 +25,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -43,6 +44,7 @@ import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsCatchupGuard
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFrames
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -54,6 +56,7 @@ import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryCard
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryKind
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryPresentation
+import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
 import si.goat.mobile.features.threads.detail.ThreadMessageParseCache
 import si.goat.mobile.features.threads.detail.ThreadPrWatchParser
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsCard
@@ -79,6 +82,7 @@ class Beta16ThreadScrollSoakTest {
     @Before
     fun setUp() {
         RichMarkdownBlockCache.clearForTests()
+        ThreadMarkdownBlockCache.clearForTests()
         ThreadMessageParseCache.clearForTests()
         ThreadDeliverySourceResolver.clearForTests()
     }
@@ -87,6 +91,7 @@ class Beta16ThreadScrollSoakTest {
     fun tearDown() {
         ShadowLooper.idleMainLooper()
         RichMarkdownBlockCache.clearForTests()
+        ThreadMarkdownBlockCache.clearForTests()
         ThreadMessageParseCache.clearForTests()
         ThreadDeliverySourceResolver.clearForTests()
     }
@@ -346,11 +351,13 @@ class Beta16ThreadScrollSoakTest {
         assertEquals(1L, ThreadMessageParseCache.classifyParseCountForTests)
         assertTrue(ThreadMessageParseCache.cachedEntryCountForTests() >= 5)
 
-        // Populate RichMarkdownBlockCache + ThreadDeliverySourceResolver as well, then trigger onTrimMemory.
+        // Populate RichMarkdownBlockCache + ThreadMarkdownBlockCache + ThreadDeliverySourceResolver, then trigger onTrimMemory.
         RichMarkdownBlockCache.getOrParse("# Hello\n\nCached markdown entry.")
+        ThreadMarkdownBlockCache.getOrParse("## Section\n\nCached thread markdown block.")
         val (hosts, threads) = buildSyntheticFleet(64)
         ThreadDeliverySourceResolver.resolve("thr-1", "Host 1", threads, hosts, "env-0")
         assertTrue(RichMarkdownBlockCache.cachedEntryCountForTests() > 0)
+        assertTrue(ThreadMarkdownBlockCache.cachedEntryCountForTests() > 0)
         assertTrue(ThreadDeliverySourceResolver.cachedIndexCountForTests() > 0)
 
         val ctx = ApplicationProvider.getApplicationContext<Context>()
@@ -370,6 +377,7 @@ class Beta16ThreadScrollSoakTest {
 
         assertEquals(0, ThreadMessageParseCache.cachedEntryCountForTests())
         assertEquals(0, RichMarkdownBlockCache.cachedEntryCountForTests())
+        assertEquals(0, ThreadMarkdownBlockCache.cachedEntryCountForTests())
         assertEquals(0, ThreadDeliverySourceResolver.cachedIndexCountForTests())
     }
 
@@ -419,8 +427,16 @@ class Beta16ThreadScrollSoakTest {
             coalesceYieldOnly = false,
         )
         val caughtUpCallbackCount = AtomicInteger(0)
+        val caughtUpEnvsObserved = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
         val cursorUpdatedCount = AtomicInteger(0)
-        frames.onCardsCaughtUp = { caughtUpCallbackCount.incrementAndGet() }
+        frames.onCardsCaughtUp = { envId ->
+            assertTrue(
+                "workspaceFlow.value.threads MUST already contain $envId's cards when onCardsCaughtUp fires",
+                wsFlow.value.threads.any { it.environmentId == envId },
+            )
+            caughtUpEnvsObserved.add(envId)
+            caughtUpCallbackCount.incrementAndGet()
+        }
         frames.onCardsCursorUpdated = { _, _ -> cursorUpdatedCount.incrementAndGet() }
 
         val workspaceEmissions = AtomicInteger(0)
@@ -451,6 +467,11 @@ class Beta16ThreadScrollSoakTest {
 
         val burstPublishes = frames.publishCardsCount.get() - publishBeforeBurst
         assertEquals(21, wsFlow.value.threads.size)
+        assertEquals(
+            "All 21 hosts must receive onCardsCaughtUp strictly after their cards are published",
+            (0 until 21).map { "env-$it" }.toSet(),
+            caughtUpEnvsObserved,
+        )
         assertTrue(
             "21-host rapid catchup burst must coalesce instead of 21 synchronous rebuilds (got $burstPublishes)",
             burstPublishes <= 3L,
@@ -524,5 +545,84 @@ class Beta16ThreadScrollSoakTest {
         assertEquals(1, cursorUpdatedCount.get() - cursorBeforeRealUpdate)
         assertEquals("Updated Thread 0", wsFlow.value.threads.first { it.id == "env-0::thr-0" }.title)
         collector.cancel()
+    }
+
+    @Test
+    fun d3_disconnectResetRemovalPartialToFullAndInFlightBarrierNeverSuppressCaughtUp() = runTest {
+        val wsFlow = MutableStateFlow(emptyWorkspace())
+        var nowMs = 1_766_200_000_000L
+        val frames = LiveGoatCoreClientFrames(
+            workspaceFlow = wsFlow,
+            threadFlows = ConcurrentHashMap(),
+            streamingDeltaFlows = ConcurrentHashMap(),
+            latestSeqByThread = ConcurrentHashMap(),
+            defaultThreadSnapshot = { id -> ThreadDetailSnapshot(id, "T", "Mac", "", false, emptyList()) },
+            isConnected = { true },
+            clockMs = { nowMs },
+            coalesceScope = backgroundScope,
+            cardsPublishDebounceMs = 48L,
+            coalesceYieldOnly = false,
+        )
+        val caughtUpCalls = AtomicInteger(0)
+        frames.onCardsCaughtUp = { caughtUpCalls.incrementAndGet() }
+
+        // Initial catchup on env-0.
+        frames.handleInboundFrame("env-0", "s0", """{"type":"phone_hello","environmentId":"env-0","label":"Host 0"}""")
+        frames.handleInboundFrame("env-0", "s0", """{"type":"card_changed","subId":"c0","card":{"id":"t1","title":"T1","status":"idle"}}""")
+        frames.handleInboundFrame("env-0", "s0", """{"type":"cards_caught_up","subId":"c0","cursor":{"epoch":"e1","cardSeq":1}}""")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+        assertEquals(1, caughtUpCalls.get())
+
+        // 1. Disconnect + reconnect with same cursor must NOT be falsely suppressed.
+        nowMs += 500L
+        frames.onEnvironmentDisconnected("env-0")
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"cards_caught_up","subId":"c0","cursor":{"epoch":"e1","cardSeq":1}}""")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+        assertEquals(2, caughtUpCalls.get())
+
+        // 2. cards_reset + same cursor catchup must NOT be falsely suppressed.
+        nowMs += 500L
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"cards_reset","subId":"c0"}""")
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"card_changed","subId":"c0","card":{"id":"t1","title":"T1","status":"idle"}}""")
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"cards_caught_up","subId":"c0","cursor":{"epoch":"e1","cardSeq":1}}""")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+        assertEquals(3, caughtUpCalls.get())
+
+        // 3. card_removed + catchup must NOT be falsely suppressed.
+        nowMs += 500L
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"card_removed","threadId":"t1"}""")
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"cards_caught_up","subId":"c0","cursor":{"epoch":"e1","cardSeq":1}}""")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+        assertEquals(4, caughtUpCalls.get())
+        assertTrue(wsFlow.value.threads.isEmpty())
+
+        // 4. Partial (card_page remaining > 0) -> full (cards_reset) transition must NOT be falsely suppressed.
+        nowMs += 500L
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"card_page","subId":"c0","remaining":10,"before":"cur-1"}""")
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"cards_caught_up","subId":"c0"}""")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+        assertEquals(5, caughtUpCalls.get())
+
+        nowMs += 500L
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"cards_reset","subId":"c0"}""")
+        frames.handleInboundFrame("env-0", "s0-re", """{"type":"cards_caught_up","subId":"c0","cursor":{"epoch":"e2","cardSeq":5}}""")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+        assertEquals(6, caughtUpCalls.get())
+
+        // 5. In-flight publish generation barrier defers NO_FLUSH_NEEDED until snapshot completes, and disconnect drops stale callbacks.
+        val guard = LiveGoatCoreClientCardsCatchupGuard()
+        assertTrue("Snapshot gen 1 still in-flight must defer env-a", guard.deferCaughtUpUntilPublished("env-a", 1L))
+        assertTrue("Snapshot gen 2 still in-flight must defer env-b", guard.deferCaughtUpUntilPublished("env-b", 2L))
+        assertTrue("Snapshot gen 1 still in-flight must defer env-c", guard.deferCaughtUpUntilPublished("env-c", 1L))
+        guard.onEnvironmentDisconnected("env-c")
+        assertEquals(listOf("env-a"), guard.onPublishCompleted(1L))
+        assertEquals(listOf("env-b"), guard.onPublishCompleted(2L))
+        assertFalse("Already-published gen 2 must allow immediate inline invocation", guard.deferCaughtUpUntilPublished("env-d", 2L))
     }
 }

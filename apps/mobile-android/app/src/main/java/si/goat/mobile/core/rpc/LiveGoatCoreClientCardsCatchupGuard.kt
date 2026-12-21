@@ -38,6 +38,8 @@ internal class LiveGoatCoreClientCardsCatchupGuard(
 
     private val mutationGenByEnv = HashMap<String, Long>()
     private val lastCatchupByKey = HashMap<CatchupKey, CatchupSignature>()
+    private val pendingCaughtUpEnvs = LinkedHashMap<String, Long>()
+    private var publishedSnapshotGen: Long = 0L
     @Volatile
     private var lastPublishAtMs: Long = Long.MIN_VALUE
 
@@ -55,6 +57,7 @@ internal class LiveGoatCoreClientCardsCatchupGuard(
         recordMutation(environmentId)
         if (remoteNode.isEmpty()) {
             lastCatchupByKey.keys.removeAll { it.environmentId == environmentId }
+            pendingCaughtUpEnvs.remove(environmentId)
         } else {
             lastCatchupByKey.remove(CatchupKey(environmentId, remoteNode))
         }
@@ -63,15 +66,50 @@ internal class LiveGoatCoreClientCardsCatchupGuard(
     fun onEnvironmentDisconnected(environmentId: String) {
         recordMutation(environmentId)
         lastCatchupByKey.keys.removeAll { it.environmentId == environmentId }
+        pendingCaughtUpEnvs.remove(environmentId)
     }
 
     fun clearEnvironment(environmentId: String) {
         mutationGenByEnv.remove(environmentId)
         lastCatchupByKey.keys.removeAll { it.environmentId == environmentId }
+        pendingCaughtUpEnvs.remove(environmentId)
     }
 
     fun recordPublish(nowMs: Long) {
         lastPublishAtMs = nowMs
+    }
+
+    /**
+     * Enqueues a local `onCardsCaughtUp(environmentId)` notification to fire strictly after
+     * `workspaceFlow` has published [requiredSnapshotGen]. Returns `true` if deferred, or `false`
+     * if [requiredSnapshotGen] is already published and the caller can invoke immediately.
+     */
+    fun deferCaughtUpUntilPublished(environmentId: String, requiredSnapshotGen: Long): Boolean {
+        if (requiredSnapshotGen <= publishedSnapshotGen) return false
+        val existing = pendingCaughtUpEnvs[environmentId]
+        pendingCaughtUpEnvs[environmentId] = if (existing == null) requiredSnapshotGen else maxOf(existing, requiredSnapshotGen)
+        return true
+    }
+
+    /**
+     * Marks [completedSnapshotGen] as visible in `workspaceFlow` and drains all deferred local
+     * `onCardsCaughtUp` environment IDs whose required generation has now been published.
+     */
+    fun onPublishCompleted(completedSnapshotGen: Long): List<String> {
+        if (completedSnapshotGen > publishedSnapshotGen) {
+            publishedSnapshotGen = completedSnapshotGen
+        }
+        if (pendingCaughtUpEnvs.isEmpty()) return emptyList()
+        var ready: ArrayList<String>? = null
+        val iter = pendingCaughtUpEnvs.entries.iterator()
+        while (iter.hasNext()) {
+            val (envId, reqGen) = iter.next()
+            if (reqGen <= publishedSnapshotGen) {
+                (ready ?: ArrayList<String>(4).also { ready = it }).add(envId)
+                iter.remove()
+            }
+        }
+        return ready ?: emptyList()
     }
 
     fun evaluateCaughtUp(
