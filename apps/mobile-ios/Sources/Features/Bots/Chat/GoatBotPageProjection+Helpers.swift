@@ -3,11 +3,34 @@ import Foundation
 extension GoatBotPageProjection {
     static let placeholderReplies: Set<String> = [
         "no_reply",
+        "nothing_to_do",
         "no response",
         "no response.",
         "(no response)",
+        "(응답 없음)",
         "[silent]",
     ]
+
+    private static let standaloneRoleHeaders: Set<String> = [
+        "user", "assistant", "model", "system",
+    ]
+
+    private static let noReplyFirstLineRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^[\s`"'()*\[\]<>*_.\-—–]*NO_REPLY[\s`"'()*\[\]<>*_.!…\-—–。]*$"#,
+        options: []
+    )
+    private static let silentFirstLineRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^[\s`"'()*]*\[SILENT\](?:\s|$)"#,
+        options: [.caseInsensitive]
+    )
+    private static let internalTailLineRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^(?:(?:user|assistant|model|system)$|<USER_REQUEST\b|</USER_REQUEST>|<ADDITIONAL_METADATA\b|</ADDITIONAL_METADATA>|<remote_reports\b|</remote_reports>|\[GOAT watchdog:|\[GOAT work ledger:|\[GOAT work queue\]|\[GOAT runtime note:|\[GOAT: (?:the agent in GOAT thread|this message came through GOAT's tools))"#,
+        options: [.caseInsensitive]
+    )
+    private static let protocolOpenBeforeRoleRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^[ \t]*<(?:USER_REQUEST|ADDITIONAL_METADATA)>"#,
+        options: [.caseInsensitive]
+    )
 
     /// Rust `InputSource::is_human()` (`crates/goat2-contracts/src/log/input_events.rs:84-94`).
     static let humanSourceKinds: Set<String> = [
@@ -44,7 +67,7 @@ extension GoatBotPageProjection {
         var selected: Set<Int> = []
         for pair in entries {
             let entry = pair.entry
-            if entry.kind == "result", isPlaceholder(entry.text) { continue }
+            if isPlaceholder(entry.text) { continue }
             if let rid = entry.runID, entry.source == "session" {
                 if var completed = remainingByRun[rid], !completed.isEmpty {
                     let allowSuffix = entry.kind == "result"
@@ -168,8 +191,209 @@ extension GoatBotPageProjection {
         return attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments"
     }
 
+    /// Matches RN `mobileInternalTurnNotice.ts:41-104,310-371` + `MobileWireFeedBridge.isNoReplySuppressed`:
+    /// suppresses `NO_REPLY`, fenced `NO_REPLY`, `[SILENT] ...`, `(응답 없음)`, `NOTHING_TO_DO`,
+    /// `NO_REPLY` + leaked `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` / `<remote_reports>` / `[GOAT ...]` tails,
+    /// and pure leaked protocol blocks with no user-facing prose left after stripping.
     static func isPlaceholder(_ text: String) -> Bool {
-        placeholderReplies.contains(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if MobileWireFeedBridge.isNoReplySuppressed(trimmed) { return true }
+        if placeholderReplies.contains(trimmed.lowercased()) { return true }
+
+        // Fenced NO_REPLY block (e.g. ```\nNO_REPLY\n``` or ~~~text\nNO_REPLY.\n~~~), optionally followed by internal tail.
+        if let fencedEnd = fencedNoReplyEndIndex(in: trimmed) {
+            let tail = String(trimmed[fencedEnd...])
+            if isInternalTailAfterNoReply(tail) { return true }
+        }
+
+        // First non-empty line is NO_REPLY (including wrapped punctuation/backticks) or `[SILENT] ...`.
+        let normalized = trimmed
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let splitIdx = normalized.firstIndex(of: "\n")
+        let firstLine = splitIdx.map { String(normalized[..<$0]) } ?? normalized
+        let restAfterFirstLine = splitIdx.map { String(normalized[normalized.index(after: $0)...]) } ?? ""
+
+        if matchesRegex(silentFirstLineRegex, in: firstLine) {
+            if restAfterFirstLine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || isInternalTailAfterNoReply(restAfterFirstLine) {
+                return true
+            }
+            // Single-line `[SILENT] reason...` is always suppressed.
+            if splitIdx == nil { return true }
+        }
+
+        if matchesRegex(noReplyFirstLineRegex, in: firstLine) && isInternalTailAfterNoReply(restAfterFirstLine) {
+            return true
+        }
+
+        // Strip leaked `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` / `<remote_reports>` protocol tags
+        // (and any standalone echoed role header before them); suppress if nothing user-facing remains.
+        let sanitized = sanitizeBotReplyText(trimmed)
+        if sanitized.isEmpty { return true }
+        if sanitized != trimmed {
+            if MobileWireFeedBridge.isNoReplySuppressed(sanitized) { return true }
+            if placeholderReplies.contains(sanitized.lowercased()) { return true }
+            if let fencedEnd = fencedNoReplyEndIndex(in: sanitized),
+               isInternalTailAfterNoReply(String(sanitized[fencedEnd...])) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Strips leaked `<USER_REQUEST>...</USER_REQUEST>`, `<ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>`,
+    /// `<remote_reports>...</remote_reports>`, and standalone echoed role headers (`user`/`assistant`/`model`/`system`)
+    /// immediately preceding a leaked protocol open tag, while preserving fenced code blocks intact.
+    static func sanitizeBotReplyText(_ text: String) -> String {
+        guard !text.isEmpty else { return "" }
+        let withoutRolePrefix = stripStandaloneRoleHeaderBeforeProtocolTag(text)
+        let stripped = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(withoutRolePrefix)
+        return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripStandaloneRoleHeaderBeforeProtocolTag(_ text: String) -> String {
+        guard text.range(of: "<user_request", options: .caseInsensitive) != nil
+            || text.range(of: "<additional_metadata", options: .caseInsensitive) != nil else {
+            return text
+        }
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var out: [String] = []
+        var fenceChar: Character?
+        var fenceLen = 0
+
+        for line in lines {
+            if let activeFence = fenceChar {
+                out.append(line)
+                if let fence = matchFenceRun(line),
+                   fence.marker == activeFence,
+                   fence.length >= fenceLen,
+                   fence.rest.trimmingCharacters(in: .whitespaces).isEmpty {
+                    fenceChar = nil
+                    fenceLen = 0
+                }
+                continue
+            }
+            if let fence = matchFenceRun(line) {
+                fenceChar = fence.marker
+                fenceLen = fence.length
+                out.append(line)
+                continue
+            }
+            if matchesRegex(protocolOpenBeforeRoleRegex, in: line) {
+                var dropIdx = out.count
+                while dropIdx > 0 && out[dropIdx - 1].trimmingCharacters(in: .whitespaces).isEmpty {
+                    dropIdx -= 1
+                }
+                if dropIdx > 0 && standaloneRoleHeaders.contains(out[dropIdx - 1].trimmingCharacters(in: .whitespaces).lowercased()) {
+                    out.removeSubrange((dropIdx - 1)..<out.count)
+                }
+            }
+            out.append(line)
+        }
+        return out.joined(separator: "\n")
+    }
+
+    private static func fencedNoReplyEndIndex(in text: String) -> String.Index? {
+        guard let firstLineEnd = text.firstIndex(where: { $0 == "\n" || $0 == "\r" }) else { return nil }
+        let openerLine = String(text[..<firstLineEnd])
+        guard let opener = matchFenceRun(openerLine) else { return nil }
+        let info = opener.rest.trimmingCharacters(in: .whitespaces).lowercased()
+        let allowedInfos: Set<String> = ["", "text", "txt", "plain", "plaintext", "markdown", "md"]
+        guard allowedInfos.contains(info) else { return nil }
+
+        var cursor = advancePastLineBreak(in: text, from: firstLineEnd)
+        var sawNoReply = false
+        while cursor < text.endIndex {
+            let lineEnd = text[cursor...].firstIndex(where: { $0 == "\n" || $0 == "\r" }) ?? text.endIndex
+            let line = String(text[cursor..<lineEnd])
+            let nextCursor = lineEnd < text.endIndex ? advancePastLineBreak(in: text, from: lineEnd) : text.endIndex
+            if !sawNoReply {
+                if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                    cursor = nextCursor
+                    continue
+                }
+                guard matchesRegex(noReplyFirstLineRegex, in: line) else { return nil }
+                sawNoReply = true
+                cursor = nextCursor
+                continue
+            }
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                cursor = nextCursor
+                continue
+            }
+            if let closer = matchFenceRun(line),
+               closer.marker == opener.marker,
+               closer.length >= opener.length,
+               closer.rest.trimmingCharacters(in: .whitespaces).isEmpty {
+                return nextCursor
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private static func advancePastLineBreak(in text: String, from index: String.Index) -> String.Index {
+        guard index < text.endIndex else { return index }
+        if text[index] == "\r" {
+            let next = text.index(after: index)
+            if next < text.endIndex && text[next] == "\n" {
+                return text.index(after: next)
+            }
+            return next
+        }
+        return text.index(after: index)
+    }
+
+    private static func matchFenceRun(_ line: String) -> (marker: Character, length: Int, rest: Substring)? {
+        var idx = line.startIndex
+        var leadingSpaces = 0
+        while idx < line.endIndex && (line[idx] == " " || line[idx] == "\t") && leadingSpaces < 3 {
+            idx = line.index(after: idx)
+            leadingSpaces += 1
+        }
+        guard idx < line.endIndex else { return nil }
+        let marker = line[idx]
+        guard marker == "`" || marker == "~" else { return nil }
+        var end = idx
+        var count = 0
+        while end < line.endIndex && line[end] == marker {
+            end = line.index(after: end)
+            count += 1
+        }
+        guard count >= 3 else { return nil }
+        return (marker: marker, length: count, rest: line[end...])
+    }
+
+    private static func isInternalTailAfterNoReply(_ rawTail: String) -> Bool {
+        let stripped = sanitizeBotReplyText(rawTail)
+        if stripped.isEmpty { return true }
+        let tailLines = stripped
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if tailLines.isEmpty { return true }
+        if tailLines.allSatisfy({ standaloneRoleHeaders.contains($0.lowercased()) }) { return true }
+        let first = tailLines[0]
+        if matchesRegex(internalTailLineRegex, in: first) {
+            if tailLines.count == 1 || !standaloneRoleHeaders.contains(first.lowercased()) {
+                return true
+            }
+            return matchesRegex(internalTailLineRegex, in: tailLines[1])
+        }
+        return false
+    }
+
+    private static func matchesRegex(_ regex: NSRegularExpression?, in text: String) -> Bool {
+        guard let regex else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.firstMatch(in: text, options: [], range: range) != nil
     }
 
     static func nonEmpty(_ raw: Any?) -> String? {
@@ -303,6 +527,7 @@ extension GoatBotPageProjection {
         rowRunIDByRowID: [String: String],
         unacceptedUserRowIDs: Set<String>
     ) {
+        sanitizeBotRows(&rows)
         var botAtByRunID: [String: Date] = [:]
         var latestSubsequentNonProactiveBotAt: Date?
         for idx in rows.indices.reversed() {
@@ -325,5 +550,22 @@ extension GoatBotPageProjection {
                 }
             }
         }
+    }
+
+    /// Strips leaked `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` / `<remote_reports>` protocol blocks from
+    /// emitted `.bot` rows and removes any `.bot` row that becomes empty or suppressed after stripping.
+    private static func sanitizeBotRows(_ rows: inout [GoatBotChatRow]) {
+        var cleaned: [GoatBotChatRow] = []
+        cleaned.reserveCapacity(rows.count)
+        for var row in rows {
+            if row.kind == .bot {
+                if isPlaceholder(row.text) { continue }
+                let sanitized = sanitizeBotReplyText(row.text)
+                if sanitized.isEmpty || isPlaceholder(sanitized) { continue }
+                if sanitized != row.text { row.text = sanitized }
+            }
+            cleaned.append(row)
+        }
+        rows = cleaned
     }
 }
