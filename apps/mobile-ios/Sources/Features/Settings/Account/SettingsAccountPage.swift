@@ -181,7 +181,7 @@ public struct SettingsAccountPage: View {
                         SettingsAccountSubscriptionCard(
                             planLabel: model.subscriptionPlanLabel,
                             billingStatus: model.subscriptionBillingStatus,
-                            meshBound: model.meshBindingLabel == SettingsAccountCopy.bound,
+                            meshBound: model.isMeshBound,
                             activeRunsCount: model.activeRunsCount
                         )
                         .listRowBackground(palette.card.color)

@@ -8,10 +8,11 @@ struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @SceneStorage(AdaptiveSceneSnapshot.padShellStorageKey) private var persistedSceneJSON: String = ""
+    @SceneStorage(AdaptiveSceneSnapshot.padShellSceneIDStorageKey) private var storedSceneID: String = ""
     @ScaledMetric(relativeTo: .title3) private var composeButtonDiameter: CGFloat = 56
     let viewModel: WorkspaceViewModel
     let collapsed: Bool
-    let sceneID: String
+    let explicitSceneID: String?
     let onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
     /// Bumped when the split view must be told the suppressed visibility again.
@@ -21,13 +22,20 @@ struct WorkspacePadShell: View {
     init(
         viewModel: WorkspaceViewModel,
         collapsed: Bool,
-        sceneID: String = "pad-scene-primary",
+        sceneID: String? = nil,
         onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.collapsed = collapsed
-        self.sceneID = sceneID
+        self.explicitSceneID = sceneID
         self.onOpenNewWindow = onOpenNewWindow
+    }
+
+    private var effectiveSceneID: String {
+        if let explicitSceneID, !explicitSceneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return explicitSceneID
+        }
+        return storedSceneID.isEmpty ? "pad-scene-pending" : storedSceneID
     }
 
     private var canOpenNewWindow: Bool {
@@ -36,7 +44,7 @@ struct WorkspacePadShell: View {
 
     private var sceneSyncSnapshot: AdaptiveSceneSnapshot {
         PadSceneRestorationCoordinator.capture(
-            sceneID: sceneID,
+            sceneID: effectiveSceneID,
             viewModel: viewModel,
             columnVisibility: columnVisibility,
             savedAtMs: 0
@@ -109,6 +117,9 @@ struct WorkspacePadShell: View {
         }
         .onChange(of: sceneSyncSnapshot) { _, _ in
             persistPadSceneState()
+        }
+        .onContinueUserActivity(AdaptiveSceneSnapshot.userActivityType) { activity in
+            handlePadSceneHandoff(activity)
         }
         .background {
             GoatHardwareKeyboardCommandsHost(
@@ -263,19 +274,42 @@ struct WorkspacePadShell: View {
         collapsed && !viewModel.navigator.isSettingsOpen && viewModel.selectedTab == .threads && viewModel.canStartNewTask
     }
 
+    private func ensurePerSceneID() {
+        if explicitSceneID == nil && storedSceneID.isEmpty {
+            storedSceneID = UUID().uuidString
+        }
+    }
+
     private func restorePadSceneIfNeeded() {
         guard !hasRestoredPadScene else { return }
         hasRestoredPadScene = true
+        ensurePerSceneID()
         guard let snapshot = AdaptiveSceneSnapshot.decoded(from: persistedSceneJSON) else {
             persistPadSceneState()
             return
         }
+        if explicitSceneID == nil && !snapshot.sceneID.isEmpty {
+            storedSceneID = snapshot.sceneID
+        }
         columnVisibility = PadSceneRestorationCoordinator.restore(snapshot: snapshot, into: viewModel)
     }
 
+    private func handlePadSceneHandoff(_ activity: NSUserActivity) {
+        guard let snapshot = AdaptiveSceneSnapshot.from(userActivity: activity) else { return }
+        hasRestoredPadScene = true
+        if explicitSceneID == nil && !snapshot.sceneID.isEmpty {
+            storedSceneID = snapshot.sceneID
+        }
+        columnVisibility = PadSceneRestorationCoordinator.applyHandoff(snapshot: snapshot, into: viewModel)
+        if let json = snapshot.encodedJSON() {
+            persistedSceneJSON = json
+        }
+    }
+
     private func persistPadSceneState() {
+        ensurePerSceneID()
         let snapshot = PadSceneRestorationCoordinator.capture(
-            sceneID: sceneID,
+            sceneID: effectiveSceneID,
             viewModel: viewModel,
             columnVisibility: columnVisibility
         )
@@ -285,6 +319,7 @@ struct WorkspacePadShell: View {
     }
 
     private func openCurrentInNewWindow() {
+        ensurePerSceneID()
         let snapshot = PadSceneRestorationCoordinator.makeNewWindowSnapshot(
             from: viewModel,
             columnVisibility: columnVisibility
@@ -292,7 +327,7 @@ struct WorkspacePadShell: View {
         if let onOpenNewWindow {
             onOpenNewWindow(snapshot)
         } else {
-            GoatMultiWindowLauncher.openNewWindow(snapshot: snapshot)
+            _ = GoatMultiWindowLauncher.openNewWindow(snapshot: snapshot)
         }
     }
 }

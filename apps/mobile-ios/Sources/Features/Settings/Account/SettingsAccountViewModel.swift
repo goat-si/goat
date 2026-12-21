@@ -232,7 +232,8 @@ public final class SettingsAccountViewModel {
     public var accountIDToggleLabel: String { revealedAccountID ? SettingsAccountCopy.hideID : SettingsAccountCopy.showID }
     public var providerLabel: String { SettingsAccountLabels.provider(status?.account?.provider ?? "") }
     public var tierLabel: String? { status?.earlyAccessTier.map(SettingsAccountLabels.tier) }
-    public var meshBindingLabel: String { status?.meshBound == true ? SettingsAccountCopy.bound : SettingsAccountCopy.notBound }
+    public var isMeshBound: Bool { status?.meshBound == true }
+    public var meshBindingLabel: String { isMeshBound ? SettingsAccountCopy.bound : SettingsAccountCopy.notBound }
     public var machineLabel: String { machine?.label ?? "" }
 
     public var showsPendingDeletion: Bool {
@@ -428,7 +429,15 @@ public final class SettingsAccountViewModel {
         if initial && status == nil { phase = .checking }
         defer { isLoading = false }
         do {
-            status = try await service.loadStatus(machineID: machine.id)
+            let loaded = try await service.loadStatus(machineID: machine.id)
+            status = loaded
+            if !loaded.deletionPending && !loaded.pendingDeletionInFlight {
+                recordedDeletionInFlight = false
+                recordedDeletionError = nil
+                if deletedNotice == nil {
+                    recordedDeletionSteps = []
+                }
+            }
             phase = .ready
             await loadSideData(service: service, machineID: machine.id)
         } catch {

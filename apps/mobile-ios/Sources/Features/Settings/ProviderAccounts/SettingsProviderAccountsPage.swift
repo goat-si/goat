@@ -169,10 +169,12 @@ struct SettingsProviderAccountsPage: View {
         }
         ForEach(selected) { provider in
             VStack(alignment: .leading, spacing: 12) {
-                if provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
+                if !environment.canManageProviders {
+                    if provider.modelRoute != "opencodex" {
+                        SettingsProviderReadOnlyStatusRow(environment: environment, provider: provider, client: client, onChange: { await model.load() })
+                    }
+                } else if provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
                     SettingsProviderAccountAuthView(environment: environment, provider: provider, client: client, onChange: { await model.load() })
-                } else if !environment.canManageProviders {
-                    SettingsProviderReadOnlyStatusRow(environment: environment, provider: provider, client: client, onChange: { await model.load() })
                 }
                 if environment.canManageProviders && provider.driver == "claudeAgent" {
                     SettingsClaudeAccountControls(environment: environment, provider: provider, client: client, onChange: { await model.load() })

@@ -11,6 +11,7 @@ public struct IPadAdaptiveWorkspaceView<
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @SceneStorage(AdaptiveSceneSnapshot.sceneStorageKey) private var persistedSceneJSON: String = ""
+    @SceneStorage(AdaptiveSceneSnapshot.sceneIDStorageKey) private var storedSceneID: String = ""
     @State private var hasRestoredSceneState = false
 
     private let state: AdaptiveWorkspaceState
@@ -151,7 +152,10 @@ public struct IPadAdaptiveWorkspaceView<
     }
 
     private var effectiveSceneID: String {
-        sceneID ?? "adaptive-scene-default"
+        if let sceneID, !sceneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return sceneID
+        }
+        return storedSceneID.isEmpty ? "adaptive-scene-pending" : storedSceneID
     }
 
     private var canOpenNewWindow: Bool {
@@ -172,21 +176,50 @@ public struct IPadAdaptiveWorkspaceView<
             .onChange(of: sceneSyncSignature) { _, _ in
                 persistSceneState()
             }
+            .onContinueUserActivity(AdaptiveSceneSnapshot.userActivityType) { activity in
+                handleSceneHandoff(activity)
+            }
+    }
+
+    private func ensurePerSceneID() {
+        if sceneID == nil && storedSceneID.isEmpty {
+            storedSceneID = UUID().uuidString
+        }
     }
 
     private func restoreSceneStateIfNeeded() {
         guard !hasRestoredSceneState else { return }
         hasRestoredSceneState = true
+        ensurePerSceneID()
         guard state.selectedThreadID == nil, !state.isSettingsOpen else {
             persistSceneState()
             return
         }
         if let snapshot = AdaptiveSceneSnapshot.decoded(from: persistedSceneJSON) {
+            if sceneID == nil && !snapshot.sceneID.isEmpty {
+                storedSceneID = snapshot.sceneID
+            }
             snapshot.apply(to: state)
         }
     }
 
+    private func handleSceneHandoff(_ activity: NSUserActivity) {
+        guard let snapshot = AdaptiveSceneSnapshot.from(userActivity: activity) else { return }
+        hasRestoredSceneState = true
+        if sceneID == nil && !snapshot.sceneID.isEmpty {
+            storedSceneID = snapshot.sceneID
+        }
+        snapshot.apply(to: state)
+        if let json = snapshot.encodedJSON() {
+            persistedSceneJSON = json
+        }
+        if let sceneStore {
+            _ = sceneStore.save(sceneID: effectiveSceneID, selectedEnvironmentID: snapshot.selectedEnvironmentID)
+        }
+    }
+
     private func persistSceneState() {
+        ensurePerSceneID()
         let snapshot = AdaptiveSceneSnapshot.capture(sceneID: effectiveSceneID, from: state)
         if let json = snapshot.encodedJSON() {
             persistedSceneJSON = json
@@ -197,6 +230,7 @@ public struct IPadAdaptiveWorkspaceView<
     }
 
     private func openInNewWindow() {
+        ensurePerSceneID()
         let newSnapshot: AdaptiveSceneSnapshot
         if let sceneStore {
             newSnapshot = sceneStore.makeNewWindowSnapshot(
@@ -212,7 +246,7 @@ public struct IPadAdaptiveWorkspaceView<
         if let onOpenNewWindow {
             onOpenNewWindow(newSnapshot)
         } else {
-            GoatMultiWindowLauncher.openNewWindow(snapshot: newSnapshot)
+            _ = GoatMultiWindowLauncher.openNewWindow(snapshot: newSnapshot)
         }
     }
 

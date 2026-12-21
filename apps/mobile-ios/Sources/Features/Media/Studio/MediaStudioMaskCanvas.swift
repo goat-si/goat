@@ -227,6 +227,7 @@ public struct MediaStudioMaskCanvasSheet: View {
 
     @Bindable private var viewModel: MediaStudioViewModel
     @State private var canvasModel = MediaMaskCanvasModel()
+    @State private var resolvedURLPixelSize: CGSize?
     @State private var isExporting = false
     @State private var exportError: String?
     public let reference: MediaStudioReference
@@ -250,11 +251,45 @@ public struct MediaStudioMaskCanvasSheet: View {
         GoatL10n.isKoreanLocale(effectiveLocale)
     }
 
+    private var libraryItem: MediaLibraryItem? {
+        reference.itemId.flatMap { viewModel.item(withId: $0) }
+    }
+
     private var sourcePixelSize: CGSize {
+        Self.resolveSourcePixelSize(
+            reference: reference,
+            libraryItem: libraryItem,
+            resolvedURLSize: resolvedURLPixelSize
+        )
+    }
+
+    /// Resolves exact natural pixel dimensions for `reference` across inline preview bytes,
+    /// resolved file URL metadata, and Library item dimensions/aspect ratio (`U-P1-9`).
+    public static func resolveSourcePixelSize(
+        reference: MediaStudioReference,
+        libraryItem: MediaLibraryItem?,
+        resolvedURLSize: CGSize? = nil
+    ) -> CGSize {
+        if let resolvedURLSize, resolvedURLSize.width > 0, resolvedURLSize.height > 0 {
+            return resolvedURLSize
+        }
         if let data = reference.previewImageData,
            let size = GoatImageCache.imagePixelSize(in: data),
            size.width > 0, size.height > 0 {
             return size
+        }
+        if let item = libraryItem {
+            if let w = item.width, let h = item.height, w > 0, h > 0 {
+                return CGSize(width: w, height: h)
+            }
+            if let ratioStr = item.aspectRatio, !ratioStr.isEmpty {
+                let ratio = MediaStudioLogic.aspectRatio(ratio: ratioStr, width: nil, height: nil)
+                if ratio >= 1 {
+                    return CGSize(width: 1024, height: max(1, (1024.0 / ratio).rounded()))
+                } else {
+                    return CGSize(width: max(1, (1024.0 * ratio).rounded()), height: 1024)
+                }
+            }
         }
         return CGSize(width: 1024, height: 1024)
     }
@@ -304,7 +339,37 @@ public struct MediaStudioMaskCanvasSheet: View {
                     .disabled(isExporting || !canvasModel.hasPaintedMask)
                 }
             }
+            .task(id: reference.previewUrl) {
+                await loadRemotePixelSizeIfNeeded()
+            }
         }
+    }
+
+    private func loadRemotePixelSizeIfNeeded() async {
+        guard reference.previewImageData == nil else { return }
+        if let item = libraryItem, let w = item.width, let h = item.height, w > 0, h > 0 {
+            return
+        }
+        guard let rawPath = reference.previewUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty else { return }
+        let resolvedURL: URL?
+        if rawPath.hasPrefix("/") {
+            resolvedURL = await viewModel.resolveFileURL(path: rawPath)
+        } else {
+            resolvedURL = MediaStudioPlatformImage.validURL(from: rawPath)
+        }
+        guard let resolvedURL, resolvedURL.isFileURL else { return }
+        let measured: CGSize? = await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithURL(resolvedURL as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let w = props[kCGImagePropertyPixelWidth] as? CGFloat,
+                  let h = props[kCGImagePropertyPixelHeight] as? CGFloat,
+                  w > 0, h > 0
+            else { return nil }
+            return CGSize(width: w, height: h)
+        }.value
+        guard !Task.isCancelled, let measured else { return }
+        resolvedURLPixelSize = measured
     }
 
     private var canvasStage: some View {

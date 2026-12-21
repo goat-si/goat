@@ -1,74 +1,20 @@
 import Foundation
 
-/// Durable per-hub storage for `autoJoinCloudMachines` preferences (`U-P2-5`), replacing volatile
-/// in-memory state so toggles survive navigation and app restarts.
-@MainActor
-public final class HubNodesAutoJoinStore {
-    public static let shared = HubNodesAutoJoinStore(defaults: .standard)
-
-    private let defaults: UserDefaults
-    private let storageKey: String
-
-    public init(defaults: UserDefaults = .standard, storageKey: String = "goat.hubNodes.autoJoinCloudMachines.v1") {
-        self.defaults = defaults
-        self.storageKey = storageKey
-    }
-
-    public func value(for hubID: String) -> Bool {
-        let map = loadMap()
-        return map[hubID] ?? false
-    }
-
-    public func setValue(_ enabled: Bool, for hubID: String) {
-        var map = loadMap()
-        map[hubID] = enabled
-        if let data = try? JSONEncoder().encode(map) {
-            defaults.set(data, forKey: storageKey)
-        }
-    }
-
-    public func removeValue(for hubID: String) {
-        var map = loadMap()
-        map.removeValue(forKey: hubID)
-        if let data = try? JSONEncoder().encode(map) {
-            defaults.set(data, forKey: storageKey)
-        }
-    }
-
-    private func loadMap() -> [String: Bool] {
-        guard let data = defaults.data(forKey: storageKey),
-              let decoded = try? JSONDecoder().decode([String: Bool].self, from: data)
-        else {
-            return [:]
-        }
-        return decoded
-    }
-}
-
 /// Live Hub Nodes service backed by `LiveGoatCoreClient`'s `subscribe_fleet` projection,
-/// R-17D `SupervisorHandle` Hub failover state, durable auto-join persistence, and canonical
-/// `dismiss_dev_import_offer` RPC.
+/// R-17D `SupervisorHandle` Hub failover state, and canonical `dismiss_dev_import_offer` RPC.
+/// Hub-admin mutations that remain `LocalUiOnly` in `crates/goat2-host-ws/src/ws/phone_policy.rs`
+/// fail closed with an explicit desktop/web refusal instead of faking local persistence or no-oping.
 @MainActor
 public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
     private let client: any GoatCoreClientProtocol
     private let machines: @MainActor () -> [SettingsMachineRecord]
-    private let autoJoinStore: HubNodesAutoJoinStore
-
-    public convenience init(
-        client: any GoatCoreClientProtocol,
-        machines: @escaping @MainActor () -> [SettingsMachineRecord]
-    ) {
-        self.init(client: client, machines: machines, autoJoinStore: .shared)
-    }
 
     public init(
         client: any GoatCoreClientProtocol,
-        machines: @escaping @MainActor () -> [SettingsMachineRecord],
-        autoJoinStore: HubNodesAutoJoinStore
+        machines: @escaping @MainActor () -> [SettingsMachineRecord]
     ) {
         self.client = client
         self.machines = machines
-        self.autoJoinStore = autoJoinStore
     }
 
     public func loadTargets() async -> [SettingsHubTarget] {
@@ -76,12 +22,11 @@ public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
     }
 
     public func loadSnapshot(hubID: String, hubLabel: String, hubConnected: Bool) async throws -> SettingsHubNodesSnapshot {
-        let persistedAutoJoin = autoJoinStore.value(for: hubID)
         guard let live = try? await mobileLiveClient(client) else {
             return SettingsHubNodesSnapshot(
                 hubID: hubID, hubLabel: hubLabel, hubConnected: hubConnected,
                 accessNotice: hubConnected ? nil : .hubOff,
-                autoJoinCloudMachines: persistedAutoJoin,
+                autoJoinCloudMachines: false,
                 disposable: .unsupported, connectProxyEnabled: nil, supportsDeviceList: false, nodes: []
             )
         }
@@ -108,37 +53,25 @@ public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
         return SettingsHubNodesSnapshot(
             hubID: hubID, hubLabel: hubLabel, hubConnected: hubConnected,
             accessNotice: !hubConnected ? nil : (hasHubScope ? nil : .noAccess),
-            autoJoinCloudMachines: persistedAutoJoin,
+            autoJoinCloudMachines: false,
             disposable: .unsupported, connectProxyEnabled: nil, supportsDeviceList: true,
             errorText: nil, relayWarning: nil, openCodexLinkError: nil, importNotices: [], nodes: rows
         )
     }
 
+    /// Phone-socket `LocalUiOnly` operations (`crates/goat2-host-ws/src/ws/phone_policy.rs`) refuse honestly.
+    private func localOnlyRefusal(_ action: String) -> GoatCoreError {
+        .rpcFailure(message: "\(action) is only available from GOAT on desktop or web.")
+    }
+
     public func setAutoJoinCloudMachines(hubID: String, enabled: Bool) async throws {
-        let trimmed = hubID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Hub identifier cannot be empty.")
-        }
-        if let live = try? await mobileLiveClient(client),
-           live.frames.livePreview.hasCapability("hub_auto_join", for: trimmed) {
-            _ = try await live.performCanonicalRPC(
-                environmentID: trimmed,
-                method: "update_settings",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["autoJoinCloudMachines": enabled]),
-                clientRequestID: UUID().uuidString
-            )
-        }
-        autoJoinStore.setValue(enabled, for: trimmed)
+        _ = (hubID, enabled)
+        throw localOnlyRefusal("Changing automatic cloud machine join")
     }
 
     public func setAttachDisposableMachines(hubID: String, enabled: Bool) async throws {
         _ = (hubID, enabled)
         throw localOnlyRefusal("Attaching disposable machines")
-    }
-
-    /// Phone-socket `LocalUiOnly` operations (`crates/goat2-host-ws/src/ws/phone_policy.rs`) refuse honestly.
-    private func localOnlyRefusal(_ action: String) -> GoatCoreError {
-        .rpcFailure(message: "\(action) is only available from GOAT on desktop or web.")
     }
 
     public func refreshDisposableMachines(hubID: String) async throws { throw localOnlyRefusal("Refreshing disposable machines") }

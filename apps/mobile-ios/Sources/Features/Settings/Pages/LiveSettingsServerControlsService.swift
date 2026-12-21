@@ -244,14 +244,6 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
     }
 
     public func removeComputerUseAllowedApp(environmentID: String, app: String) async throws -> [String] {
-        try await removeComputerUseAllowedApp(environmentID: environmentID, threadID: nil, app: app)
-    }
-
-    public func removeComputerUseAllowedApp(
-        environmentID: String,
-        threadID: String?,
-        app: String
-    ) async throws -> [String] {
         let trimmed = app.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "App name cannot be empty.")
@@ -262,40 +254,12 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             cache.set(next, for: environmentID)
             return next.cuaAllowedApps
         }
-        let live = try await mobileLiveClient(client)
-        guard let sec = client as? any GoatSecondarySettingsClientProtocol else {
-            throw GoatCoreError.rpcFailure(
-                message: "Removing always-allowed Computer Use apps is unavailable on this client."
-            )
-        }
-        let targetThreadIDs: [String]
-        if let explicit = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-            targetThreadIDs = [explicit]
-        } else {
-            let envThreads = live.frames.liveThreads().filter { $0.machineID == environmentID }
-            var matched: [String] = []
-            for thread in envThreads {
-                if let appsSnap = try? await sec.listComputerUseApps(threadID: thread.id),
-                   appsSnap.apps.contains(trimmed) {
-                    matched.append(thread.id)
-                }
-            }
-            targetThreadIDs = matched
-        }
-        guard !targetThreadIDs.isEmpty else {
-            throw GoatCoreError.rpcFailure(
-                message: "No active thread holds a Computer Use grant for \(trimmed) on this computer. Remove global app grants from GOAT on desktop."
-            )
-        }
-        var latestRemaining: [String] = []
-        for scopedThreadID in targetThreadIDs {
-            let revoked = try await sec.revokeComputerUseApp(threadID: scopedThreadID, app: trimmed)
-            latestRemaining = revoked.apps
-        }
-        var next = cache.get(environmentID) ?? ServerControlsSettings()
-        next.cuaAllowedApps = latestRemaining
-        cache.set(next, for: environmentID)
-        return latestRemaining
+        _ = try await mobileLiveClient(client)
+        // `crates/goat2-host-ws/src/ws/phone_policy.rs` enforces `RevokeComputerUseApp` as `LocalUiOnly`
+        // on paired phone sockets; refuse honestly instead of spamming RPCs or faking local removal.
+        throw GoatCoreError.rpcFailure(
+            message: "Removing always-allowed Computer Use apps is only available from GOAT on desktop."
+        )
     }
 
     public func resumeComputerUse(environmentID: String) async throws -> ComputerUseControlSnapshot {

@@ -128,9 +128,10 @@ public final class MediaStudioViewModel {
         filter != .all
     }
 
-    /// True when the active draft can paint an inpainting mask (Edit mode with a source reference image).
+    /// True when the active draft can paint an inpainting mask (Edit mode, source image attached,
+    /// and the active edit model supports masks).
     public var canEditMask: Bool {
-        draft.mode == .edit && !draft.references.isEmpty
+        draft.mode == .edit && !draft.references.isEmpty && (resolvedModel?.supportsMask == true)
     }
 
     public var primaryMaskReference: MediaStudioReference? {
@@ -607,7 +608,7 @@ public final class MediaStudioViewModel {
     public func removeReference(at index: Int) {
         guard draft.references.indices.contains(index) else { return }
         draft.references.remove(at: index)
-        if draft.references.isEmpty {
+        if index == 0 || draft.references.isEmpty {
             clearMask()
         }
     }
@@ -632,11 +633,13 @@ public final class MediaStudioViewModel {
 
     public func applyEditFromViewer(_ item: MediaLibraryItem) {
         draft = MediaStudioLogic.draftFromItem(draft: draft, item: item, intent: .edit)
+        maskPreviewData = nil
         viewerItemId = nil
     }
 
     public func applyReuseFromViewer(_ item: MediaLibraryItem) {
         draft = MediaStudioLogic.draftFromItem(draft: draft, item: item, intent: .reuse)
+        maskPreviewData = nil
         viewerItemId = nil
     }
 

@@ -237,7 +237,13 @@ struct SettingsProviderReadOnlyStatusRow: View {
                let email = provider.email,
                !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button(revealed ? email : "••••••@••••••") { revealed.toggle() }
-                    .accessibilityLabel(revealed ? "Hide account email" : "Reveal account email")
+                    .accessibilityLabel(
+                        SettingsL10n.pair(
+                            en: revealed ? "Hide account email" : "Reveal account email",
+                            ko: revealed ? "계정 이메일 숨기기" : "계정 이메일 표시",
+                            locale: effectiveLocale
+                        )
+                    )
             }
 
             if environment.canRefreshProviders && provider.enabled {
@@ -269,6 +275,7 @@ struct SettingsProviderReadOnlyStatusRow: View {
             }
         }
         .buttonStyle(.settingsRowAction)
+        .onChange(of: provider.email) { _, _ in revealed = false }
     }
 
     private func refreshStatus() async {

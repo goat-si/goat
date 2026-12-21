@@ -257,6 +257,26 @@ public struct SettingsAccountSubscriptionCard: View {
         GoatL10n.isKoreanLocale(effectiveLocale)
     }
 
+    private var localizedPlanLabel: String {
+        guard isKorean else { return planLabel }
+        switch planLabel.lowercased() {
+        case "free": return "무료"
+        case "waitlist": return "대기자 명단"
+        default: return planLabel
+        }
+    }
+
+    private func localizedBillingStatus(_ raw: String) -> String {
+        guard isKorean else { return raw }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "active": return "활성"
+        case "trialing": return "체험 중"
+        case "past_due", "past due": return "결제 지연"
+        case "canceled", "cancelled": return "취소됨"
+        default: return raw
+        }
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
@@ -264,7 +284,7 @@ public struct SettingsAccountSubscriptionCard: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
                 Spacer(minLength: 4)
-                Text(planLabel)
+                Text(localizedPlanLabel)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 10)
@@ -278,7 +298,7 @@ public struct SettingsAccountSubscriptionCard: View {
             if let billingStatus, !billingStatus.isEmpty {
                 summaryRow(
                     title: isKorean ? "구독 상태" : "Subscription status",
-                    value: billingStatus
+                    value: localizedBillingStatus(billingStatus)
                 )
             }
 

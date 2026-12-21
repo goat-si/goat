@@ -7,8 +7,8 @@ import XCTest
 
 /// Build 21 Lane iOS-21-22A regression & parity suite covering:
 /// - U-P0-6: iPad Multi-Window / SceneState isolation, restoration & NSUserActivity handoff
-/// - U-P1-7 & U-P2-5: Settings capabilities unblock & HubNodes durable persistence / no dead no-ops
-/// - U-P1-9: Media Studio interactive mask canvas & RGBA PNG alpha export + ViewModel upload wiring
+/// - U-P1-7 & U-P2-5: Settings capabilities unblock & HubNodes honest LocalUiOnly refusals (no fake persistence/no-ops)
+/// - U-P1-9: Media Studio interactive mask canvas, Library aspect resolution & RGBA PNG alpha export + ViewModel wiring
 /// - U-P2-4: Account pending-deletion step-by-step recovery & subscription summary (EN/KO)
 /// - U-P2-1: Dynamic Type audit (zero fixed `.font(.system(size:))` across all owned views)
 @MainActor
@@ -102,7 +102,7 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         XCTAssertNotNil(persistence.load(sceneID: "scene-A"))
     }
 
-    func testPadSceneRestorationCoordinatorRestoresUntouchedRootAndPreservesDeepLink() {
+    func testPadSceneRestorationCoordinatorRestoresUntouchedRootPreservesDeepLinkAndAppliesHandoff() {
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
         GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
 
@@ -141,45 +141,59 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         } else {
             XCTFail("Expected deep-linked thread to remain intact")
         }
+
+        // Explicit NSUserActivity multi-window handoff navigates the newly activated window to the handed-off thread.
+        let handoff = AdaptiveSceneSnapshot(
+            sceneID: "pad-new-window",
+            selectedTab: .threads,
+            isSettingsOpen: false,
+            selectedThreadID: "thr-handoff",
+            selectedEnvironmentID: "studio",
+            sidebarPreferredVisible: true
+        )
+        let handoffVis = PadSceneRestorationCoordinator.applyHandoff(snapshot: handoff, into: workspaceWithDeepLink)
+        XCTAssertEqual(handoffVis, WorkspaceSidebarChoice.visible)
+        if case .thread(.existing(let ref)) = workspaceWithDeepLink.navigator.path.last {
+            XCTAssertEqual(ref.threadId, "thr-handoff")
+        } else {
+            XCTFail("Expected handoff thread to open in new scene")
+        }
     }
 
-    // MARK: - U-P2-5: Dead HubNodes Controls
+    // MARK: - U-P2-5: Dead HubNodes Controls Refuse Honestly & Roll Back
 
-    func testHubNodesAutoJoinPersistsAcrossServiceInstancesAndDisposableRefusesHonestly() async throws {
-        let suiteName = "goat.test.hubnodes.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let storeA = HubNodesAutoJoinStore(defaults: defaults)
+    func testHubNodesAutoJoinAndDisposableRefuseHonestlyWithoutFakeLocalPersistence() async throws {
         let client = UnconfiguredGoatCoreClient()
-        let serviceA = LiveSettingsHubNodesService(client: client, machines: { [] }, autoJoinStore: storeA)
-        try await serviceA.setAutoJoinCloudMachines(hubID: "hub-alpha", enabled: true)
-
-        // Creating a fresh service instance with a new store pointing to the same defaults must observe true.
-        let storeB = HubNodesAutoJoinStore(defaults: defaults)
-        let serviceB = LiveSettingsHubNodesService(client: client, machines: { [] }, autoJoinStore: storeB)
-        let snap = try await serviceB.loadSnapshot(hubID: "hub-alpha", hubLabel: "Alpha", hubConnected: false)
-        XCTAssertTrue(
-            snap.autoJoinCloudMachines,
-            "setAutoJoinCloudMachines must persist across LiveSettingsHubNodesService instances"
+        let service = LiveSettingsHubNodesService(
+            client: client,
+            machines: { [SettingsMachineRecord(id: "hub-alpha", label: "Alpha", status: .online)] }
         )
 
-        // Empty hub ID must fail cleanly.
+        // setAutoJoinCloudMachines must refuse honestly (no volatile/fake local persistence when host has no phone RPC).
         do {
-            try await serviceB.setAutoJoinCloudMachines(hubID: "   ", enabled: true)
-            XCTFail("Expected empty hubID to throw")
-        } catch {}
+            try await service.setAutoJoinCloudMachines(hubID: "hub-alpha", enabled: true)
+            XCTFail("setAutoJoinCloudMachines must refuse honestly until a canonical host RPC exists")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.lowercased().contains("desktop"))
+        }
+
+        // Snapshot remains cleanly false (no phantom local toggle state).
+        let snap = try await service.loadSnapshot(hubID: "hub-alpha", hubLabel: "Alpha", hubConnected: false)
+        XCTAssertFalse(snap.autoJoinCloudMachines)
+
+        // ViewModel rolls back optimistic toggle and surfaces the honest error.
+        let vm = SettingsHubNodesViewModel(service: service)
+        await vm.load()
+        await vm.setAutoJoinCloudMachines(true)
+        XCTAssertEqual(vm.snapshot?.autoJoinCloudMachines, false)
+        XCTAssertTrue(vm.actionError?.lowercased().contains("desktop") == true)
 
         // setAttachDisposableMachines must NOT be a silent no-op; it must throw honestly.
         do {
-            try await serviceB.setAttachDisposableMachines(hubID: "hub-alpha", enabled: true)
+            try await service.setAttachDisposableMachines(hubID: "hub-alpha", enabled: true)
             XCTFail("setAttachDisposableMachines must refuse honestly instead of silently no-oping")
         } catch {
-            XCTAssertTrue(
-                error.localizedDescription.lowercased().contains("desktop")
-                    || error.localizedDescription.lowercased().contains("disposable"),
-                "Unexpected error: \(error.localizedDescription)"
-            )
+            XCTAssertTrue(error.localizedDescription.lowercased().contains("desktop"))
         }
     }
 
@@ -212,7 +226,7 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         XCTAssertEqual(draftStore.draft(for: otherKey)?.text, "keep this draft")
     }
 
-    func testServerControlsPreviewRemovesCuaAllowedAppAndUnconfiguredFailsClosed() async throws {
+    func testServerControlsPreviewRemovesCuaAllowedAppAndLiveRefusesLocalUiOnly() async throws {
         let previewCache = ServerControlsConfirmedCache()
         previewCache.set(ServerControlsSettings(cuaAllowedApps: ["Safari", "Xcode"]), for: "studio", hydrated: true)
         let previewSvc = LiveSettingsServerControlsService(
@@ -252,7 +266,6 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         XCTAssertTrue(model.canUndo)
 
         let brushedPNG = try XCTUnwrap(model.exportMaskPNG(pixelSize: CGSize(width: 128, height: 128)))
-        // PNG magic bytes
         XCTAssertEqual(Array(brushedPNG.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
         // Center pixel (64, 64) was brushed -> alpha == 0 (editable); corner (2, 2) untouched -> alpha == 255 (preserved)
         XCTAssertEqual(try alphaAtPixel(pngData: brushedPNG, x: 64, y: 64), 0)
@@ -279,13 +292,61 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         XCTAssertFalse(model.hasPaintedMask)
         XCTAssertFalse(model.canClear)
 
-        // ViewModel wiring: applyMaskPNG uploads PNG and sets draft.maskPath -> flows into editImage request.
-        let client = PreviewMediaStudioClient()
+        // Source pixel size resolution for Library items without inline previewImageData (16:9 widescreen).
+        let widescreenRef = MediaStudioReference(path: ".goat/media/wide.png", previewUrl: "/api/media-gen/file/wide", itemId: "wide-1")
+        let widescreenItem = MediaLibraryItem(
+            id: "wide-1", kind: .image, operation: .generateImage, prompt: "Wide",
+            provider: "openai", model: "gpt-image-1", aspectRatio: "16:9",
+            width: 1536, height: 864, durationMs: nil, saved: false,
+            createdAtMs: 1_000, fileName: "wide.png", inputPath: ".goat/media/wide.png",
+            url: "/api/media-gen/file/wide", thumbUrl: nil, urlsExpireAtMs: nil,
+            sourceItemId: nil, previewImageData: nil
+        )
+        XCTAssertEqual(
+            MediaStudioMaskCanvasSheet.resolveSourcePixelSize(reference: widescreenRef, libraryItem: widescreenItem),
+            CGSize(width: 1536, height: 864)
+        )
+
+        // ViewModel gating: canEditMask requires resolvedModel.supportsMask == true, and removing primary ref clears mask.
+        let maskModel = MediaModelCapability(
+            provider: "openai", modelId: "gpt-image-1", displayName: "GPT Image 1",
+            routeKind: .byok, configured: true, operations: [.editImage],
+            aspectRatios: ["1:1"], resolutions: [], durationsSeconds: [],
+            maxReferenceImages: 4, supportsFirstFrame: false, supportsMask: true,
+            supportsAudio: false, r2vMaxResolution: nil
+        )
+        let noMaskModel = MediaModelCapability(
+            provider: "google", modelId: "imagen-edit", displayName: "Imagen Edit",
+            routeKind: .byok, configured: true, operations: [.editImage],
+            aspectRatios: ["1:1"], resolutions: [], durationsSeconds: [],
+            maxReferenceImages: 4, supportsFirstFrame: false, supportsMask: false,
+            supportsAudio: false, r2vMaxResolution: nil
+        )
+        let caps = MediaCapabilitiesResponse(
+            models: [maskModel, noMaskModel],
+            providers: [
+                MediaProviderStatus(provider: "openai", displayName: "OpenAI", routeKind: .byok, enabled: true, detected: true, hasStoredKey: true, cliAuth: nil),
+                MediaProviderStatus(provider: "google", displayName: "Google", routeKind: .byok, enabled: true, detected: true, hasStoredKey: true, cliAuth: nil),
+            ]
+        )
+        let client = PreviewMediaStudioClient(capabilities: caps)
         let vm = MediaStudioViewModel(environmentId: "env-studio", client: client)
         await vm.loadCapabilities(force: true)
         vm.draft.mode = .edit
         vm.draft.prompt = "Replace the sky with aurora"
-        vm.draft.references = [MediaStudioReference(path: ".goat/media/src.png")]
+        vm.draft.references = [
+            MediaStudioReference(path: ".goat/media/src-0.png"),
+            MediaStudioReference(path: ".goat/media/src-1.png"),
+        ]
+
+        // Non-mask model disables canEditMask.
+        vm.draft.provider = "google"
+        vm.draft.modelId = "imagen-edit"
+        XCTAssertFalse(vm.canEditMask)
+
+        // Mask-capable model enables canEditMask.
+        vm.draft.provider = "openai"
+        vm.draft.modelId = "gpt-image-1"
         XCTAssertTrue(vm.canEditMask)
 
         let uploaded = await vm.applyMaskPNG(brushedPNG)
@@ -293,22 +354,6 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         let maskPath = try XCTUnwrap(vm.draft.maskPath)
         XCTAssertTrue(maskPath.hasSuffix(".png"))
 
-        let maskModel = MediaModelCapability(
-            provider: "openai",
-            modelId: "gpt-image-1",
-            displayName: "GPT Image 1",
-            routeKind: .byok,
-            configured: true,
-            operations: [.editImage],
-            aspectRatios: ["1:1"],
-            resolutions: [],
-            durationsSeconds: [],
-            maxReferenceImages: 4,
-            supportsFirstFrame: false,
-            supportsMask: true,
-            supportsAudio: false,
-            r2vMaxResolution: nil
-        )
         let built = MediaStudioLogic.buildRequest(draft: vm.draft, model: maskModel)
         if case .ok(.editImage(let args), _) = built {
             XCTAssertEqual(args.maskPath, maskPath)
@@ -316,13 +361,16 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
             XCTFail("Expected editImage request with maskPath, got \(built)")
         }
 
-        vm.clearMask()
+        // Removing primary reference (index 0) must clear mask even though a second reference remains!
+        vm.removeReference(at: 0)
+        XCTAssertEqual(vm.draft.references.count, 1)
         XCTAssertNil(vm.draft.maskPath)
+        XCTAssertNil(vm.maskPreviewData)
     }
 
     // MARK: - U-P2-4: Account Pending Deletion Recovery & Subscription Summary
 
-    func testAccountPenResponseAndViewModelSurfacePendingDeletionStepsAndBillingPlan() async throws {
+    func testAccountPenResponseAndViewModelSurfacePendingDeletionStepsClearStaleStateAndParseBilling() async throws {
         let pendingRaw: [String: Any] = [
             "authenticated": false,
             "meshBound": true,
@@ -342,10 +390,10 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         XCTAssertEqual(parsedPending.pendingDeletionSteps[1].status, "failed")
         XCTAssertEqual(parsedPending.pendingDeletionError, "Relay token revocation timed out")
 
-        let stubPendingService = StubAccountService(status: parsedPending)
+        let stubService = MutableStubAccountService(status: parsedPending)
         let pendingVM = SettingsAccountViewModel(
             machine: SettingsMachineRecord(id: "m1", label: "Studio", status: .online),
-            service: stubPendingService,
+            service: stubService,
             copier: StubCopier(),
             onOpen: { _ in }
         )
@@ -356,11 +404,29 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         XCTAssertEqual(pendingVM.pendingDeletionSteps.count, 2)
         XCTAssertEqual(pendingVM.pendingDeletionError, "Relay token revocation timed out")
 
-        // Signed-in subscription & billing summary parsing.
+        // When host settles to non-pending signed-out state, stale recorded in-flight/error state clears on refresh.
+        pendingVM.recordDeletionProgress(
+            steps: [SettingsAccountStep(step: "revoke_relay", status: "running", detail: nil)],
+            inFlight: true,
+            error: "Still finishing"
+        )
+        stubService.status = SettingsAccountStatus(
+            authenticated: false, account: nil, earlyAccessTier: nil, meshBound: false,
+            deletionPending: false, pendingDeletionEmail: nil, pendingDeletionAccountID: nil,
+            deletionHold: true, activeRunsCount: 0
+        )
+        await pendingVM.refresh()
+        XCTAssertFalse(pendingVM.showsPendingDeletion)
+        XCTAssertFalse(pendingVM.pendingDeletionInFlight)
+        XCTAssertNil(pendingVM.pendingDeletionError)
+        XCTAssertTrue(pendingVM.pendingDeletionSteps.isEmpty)
+
+        // Signed-in subscription & billing summary parsing (and stale deletion fields ignored when not pending).
         let signedInRaw: [String: Any] = [
             "authenticated": true,
             "meshBound": true,
             "activeRunsCount": 2,
+            "deletionError": "stale error should be ignored",
             "account": [
                 "accountId": "acct_1234567890",
                 "email": "ada@trygoat.ai",
@@ -373,10 +439,11 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         let parsedSignedIn = try SettingsAccountPenResponse.status(signedInRaw)
         XCTAssertEqual(parsedSignedIn.billingPlanName, "ultra")
         XCTAssertEqual(parsedSignedIn.billingStatus, "Active")
+        XCTAssertNil(parsedSignedIn.pendingDeletionError)
 
         let signedInVM = SettingsAccountViewModel(
             machine: SettingsMachineRecord(id: "m1", label: "Studio", status: .online),
-            service: StubAccountService(status: parsedSignedIn),
+            service: MutableStubAccountService(status: parsedSignedIn),
             copier: StubCopier(),
             onOpen: { _ in }
         )
@@ -384,6 +451,7 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
         XCTAssertTrue(signedInVM.showsSubscriptionCard)
         XCTAssertEqual(signedInVM.subscriptionPlanLabel, "Ultra")
         XCTAssertEqual(signedInVM.subscriptionBillingStatus, "Active")
+        XCTAssertTrue(signedInVM.isMeshBound)
         XCTAssertEqual(signedInVM.activeRunsCount, 2)
     }
 
@@ -460,8 +528,8 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
 }
 
 @MainActor
-private final class StubAccountService: SettingsAccountServing {
-    let status: SettingsAccountStatus
+private final class MutableStubAccountService: SettingsAccountServing {
+    var status: SettingsAccountStatus
     init(status: SettingsAccountStatus) { self.status = status }
     func loadStatus(machineID: String) async throws -> SettingsAccountStatus { status }
     func logout(machineID: String) async throws -> SettingsAccountStatus { status }

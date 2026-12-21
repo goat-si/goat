@@ -10,7 +10,9 @@ import UIKit
 /// side-by-side iPad windows never share or overwrite each other's tab, thread, or sidebar state.
 public struct AdaptiveSceneSnapshot: Codable, Equatable, Sendable {
     public static let sceneStorageKey = "goat.ipad.adaptiveSceneSnapshot.v1"
+    public static let sceneIDStorageKey = "goat.ipad.adaptiveSceneID.v1"
     public static let padShellStorageKey = "goat.ipad.padShellSceneSnapshot.v1"
+    public static let padShellSceneIDStorageKey = "goat.ipad.padShellSceneID.v1"
     public static let userActivityType = "ai.trygoat.mobile.workspace.scene"
     private static let userActivityPayloadKey = "goatSceneSnapshotJSON"
 
@@ -302,19 +304,21 @@ public enum PadSceneRestorationCoordinator {
         columnVisibility: NavigationSplitViewVisibility,
         savedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) -> AdaptiveSceneSnapshot {
-        let topRoute = viewModel.navigator.path.last
         var threadID: String?
         var envID: String? = viewModel.activeMachine?.id
         var settingsRouteRaw: String?
 
-        switch topRoute {
-        case .thread(.existing(let ref)):
-            threadID = ref.threadId
-            if !ref.environmentId.isEmpty { envID = ref.environmentId }
-        case .settingsPage(let name, _):
-            settingsRouteRaw = name.rawValue
-        default:
-            break
+        for route in viewModel.navigator.path.reversed() {
+            switch route {
+            case .thread(.existing(let ref)) where threadID == nil:
+                threadID = ref.threadId
+                if !ref.environmentId.isEmpty { envID = ref.environmentId }
+            case .settingsPage(let name, _) where settingsRouteRaw == nil:
+                settingsRouteRaw = name.rawValue
+            default:
+                break
+            }
+            if threadID != nil || settingsRouteRaw != nil { break }
         }
 
         return AdaptiveSceneSnapshot(
@@ -343,6 +347,28 @@ public enum PadSceneRestorationCoordinator {
         guard viewModel.navigator.path.isEmpty, viewModel.navigator.presentations.isEmpty else {
             return restoredVisibility
         }
+        applyNavigation(snapshot: snapshot, into: viewModel)
+        return restoredVisibility
+    }
+
+    /// Applies an explicit multi-window `NSUserActivity` handoff snapshot into a newly activated iPad scene.
+    @discardableResult
+    public static func applyHandoff(
+        snapshot: AdaptiveSceneSnapshot,
+        into viewModel: WorkspaceViewModel
+    ) -> NavigationSplitViewVisibility {
+        let restoredVisibility: NavigationSplitViewVisibility = snapshot.sidebarPreferredVisible
+            ? WorkspaceSidebarChoice.visible
+            : .detailOnly
+        viewModel.navigator.path = []
+        applyNavigation(snapshot: snapshot, into: viewModel)
+        return restoredVisibility
+    }
+
+    private static func applyNavigation(
+        snapshot: AdaptiveSceneSnapshot,
+        into viewModel: WorkspaceViewModel
+    ) {
         if snapshot.isSettingsOpen {
             _ = viewModel.navigator.selectSettingsTab()
             if let raw = snapshot.settingsRouteRawValue,
@@ -359,7 +385,6 @@ public enum PadSceneRestorationCoordinator {
                 _ = viewModel.navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: envID, threadId: threadID))))
             }
         }
-        return restoredVisibility
     }
 
     public static func makeNewWindowSnapshot(
@@ -382,24 +407,27 @@ public enum GoatMultiWindowLauncher {
         #endif
     }
 
+    /// Requests iPadOS scene session activation carrying `snapshot` via `NSUserActivity`.
+    /// Returns `true` when the activation request was dispatched (`supportsMultipleScenes == true`).
+    /// Invokes `onError` asynchronously if UIKit refuses or fails to activate the new scene.
+    @discardableResult
     public static func openNewWindow(
         snapshot: AdaptiveSceneSnapshot,
-        onComplete: (@MainActor (Bool) -> Void)? = nil
-    ) {
+        onError: (@MainActor (any Error) -> Void)? = nil
+    ) -> Bool {
         #if canImport(UIKit) && !os(watchOS)
         guard UIApplication.shared.supportsMultipleScenes else {
-            onComplete?(false)
-            return
+            return false
         }
         let activity = snapshot.makeUserActivity()
         let request = UISceneSessionActivationRequest.request(userActivity: activity)
-        UIApplication.shared.activateSceneSession(for: request) { _ in
-            Task { @MainActor in onComplete?(false) }
+        UIApplication.shared.activateSceneSession(for: request) { error in
+            Task { @MainActor in onError?(error) }
         }
-        onComplete?(true)
+        return true
         #else
-        _ = snapshot
-        onComplete?(false)
+        _ = (snapshot, onError)
+        return false
         #endif
     }
 }

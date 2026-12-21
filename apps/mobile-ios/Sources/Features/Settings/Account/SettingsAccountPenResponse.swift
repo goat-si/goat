@@ -16,12 +16,15 @@ enum SettingsAccountPenResponse {
         let earlyAccess = raw["earlyAccess"] as? [String: Any]
         let billing = raw["billing"] as? [String: Any]
         let plan = (raw["plan"] as? [String: Any]) ?? (billing?["plan"] as? [String: Any])
-        let deletionSteps = steps(raw["deletionSteps"] ?? raw["steps"])
         let inFlightDeletion = raw["inFlightDeletion"] as? Bool == true
             || raw["inFlight"] as? Bool == true
             || raw["status"] as? String == "deleting"
-        let deletionError = (nonEmpty(raw["deletionError"]) ?? nonEmpty(raw["lastDeleteError"]))
-            .map { sanitizeCloudAccountError($0) }
+        let hasActiveDeletion = pending || inFlightDeletion
+        let deletionSteps = hasActiveDeletion ? steps(raw["deletionSteps"] ?? raw["steps"]) : []
+        let deletionError = hasActiveDeletion
+            ? (nonEmpty(raw["deletionError"]) ?? nonEmpty(raw["lastDeleteError"]))
+                .map { sanitizeCloudAccountError($0) }
+            : nil
         return SettingsAccountStatus(authenticated: authenticated, account: identity,
             earlyAccessTier: authenticated ? nonEmpty(earlyAccess?["tier"]) : nil,
             meshBound: raw["meshBound"] as? Bool == true, deletionPending: pending,
