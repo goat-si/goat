@@ -25,6 +25,261 @@ const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
 const T0: i64 = 1_800_000_000_000;
 
+#[tokio::test]
+async fn terminal_preparation_during_start_promotes_queue_on_final_unmark() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (bot, parent, card) = worker(&host, "First");
+    work_ledger::with(&host, |l| l.set_max_lanes(&bot, 1));
+    let mut hold = work_ledger::admit_child_start(&host, &parent, "First", "task", Some("first"))
+        .unwrap()
+        .unwrap();
+    hold.bind(&card.id);
+    hold.sending();
+    assert!(
+        work_ledger::admit_child_start(&host, &parent, "Second", "task", Some("second")).is_err()
+    );
+    assert!(
+        work_ledger::admit_child_start(&host, &parent, "Third", "task", Some("third")).is_err()
+    );
+    let accepted: goat2_contracts::InputAccepted = serde_json::from_value(serde_json::json!({
+        "inputId":"queued-input", "from":{"kind":"user"}, "mode":"followup", "text":"task", "clientRequestId":"input-key"
+    })).unwrap();
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({"mode":"worktree","root":"/tmp","worktreePath":null,"branch":null,"baseRef":null,"managed":true,"preparation":"preparing"})).unwrap();
+    let mut events = vec![LogEvent::InputAccepted(accepted)];
+    events.extend(crate::worktree::wiring::prepared_events(
+        &card.id,
+        Some(workspace),
+        Err(crate::worktree::prepare::PreparationFailure {
+            error: "invalid".into(),
+            can_retry: false,
+            reason: goat2_contracts::PreparationFailureReason::Add,
+            log: None,
+            created: None,
+            setup_script_approval: None,
+        }),
+    ));
+    host.append(&card.id, events).unwrap();
+    watchdog::observe(&host, &host.store().card(&card.id).unwrap(), T0);
+    assert!(work_ledger::starting(&host, &card.id));
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&card.id).unwrap().state,
+            WorkState::Running
+        )
+    });
+    hold.started();
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entries
+                .iter()
+                .filter(|e| e.work_key == "second" && e.state == WorkState::Running)
+                .count(),
+            1
+        );
+        assert_eq!(
+            l.entries
+                .iter()
+                .filter(|e| e.work_key == "third" && e.state == WorkState::Queued)
+                .count(),
+            1
+        );
+        assert_eq!(l.running(&bot), 1);
+    });
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn archived_worker_is_not_a_work_row_but_queued_work_remains() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let (b, _, card) = worker(&host, "Archived");
+    work_ledger::with(&host, |l| {
+        l.set_max_lanes(&b, 1);
+        started(l, b.as_str(), "Archived", card.id.as_str(), T0);
+        assert!(matches!(
+            l.request(req(b.as_str(), "queued", WorkOrigin::Bot), T0),
+            Admission::Queued { .. }
+        ));
+    });
+    host.append(
+        &card.id,
+        vec![LogEvent::ThreadChanged(Box::new(
+            goat2_contracts::ThreadChanged {
+                archived_at: Some(Some("2026-12-13T00:00:00Z".into())),
+                ..Default::default()
+            },
+        ))],
+    )
+    .unwrap();
+    let rows = watchdog::work_rows(&host, &b);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].work_key, "queued");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn terminal_preparation_promotes_the_existing_queue_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (b, parent, card) = worker(&host, "First");
+    work_ledger::with(&host, |l| {
+        l.set_max_lanes(&b, 1);
+        started(l, b.as_str(), "First", card.id.as_str(), T0);
+        assert!(matches!(
+            l.request(req(b.as_str(), "Second", WorkOrigin::Bot), T0 + 1),
+            Admission::Queued { .. }
+        ));
+    });
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({"mode":"worktree","root":"/tmp","worktreePath":null,"branch":null,"baseRef":null,"managed":true,"preparation":"preparing"})).unwrap();
+    host.append(
+        &card.id,
+        crate::worktree::wiring::prepared_events(
+            &card.id,
+            Some(workspace),
+            Err(crate::worktree::prepare::PreparationFailure {
+                error: "invalid".into(),
+                can_retry: false,
+                reason: goat2_contracts::PreparationFailureReason::Add,
+                log: None,
+                created: None,
+                setup_script_approval: None,
+            }),
+        ),
+    )
+    .unwrap();
+    let result = work_ledger::admit_child_start(&host, &parent, "First", "new", Some("fresh"));
+    assert!(result.is_err());
+    work_ledger::with(&host, |l| {
+        assert!(
+            l.entries
+                .iter()
+                .any(|e| e.work_key == "second" && e.state == WorkState::Running)
+        );
+        assert!(
+            l.entries
+                .iter()
+                .any(|e| e.work_key == "first" && e.state == WorkState::Queued)
+        );
+    });
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn terminal_preparation_frees_ledger_and_archived_rows_disappear() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (b, parent, card) = worker(&host, "Failed setup");
+    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    work_ledger::with(&host, |l| {
+        let mut request = req(b.as_str(), "Failed setup", WorkOrigin::Bot);
+        request.request_id = Some(format!("key:{parent}:old"));
+        assert!(matches!(l.request(request, T0), Admission::Start { .. }));
+        assert!(l.bind(&b, "Failed setup", &card.id, T0));
+    });
+    let accepted: goat2_contracts::InputAccepted = serde_json::from_value(serde_json::json!({
+        "inputId":"queued-input", "from":{"kind":"user"}, "mode":"followup", "text":"task", "clientRequestId":"input-key"
+    })).unwrap();
+    host.append(&card.id, vec![LogEvent::InputAccepted(accepted)])
+        .unwrap();
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({"mode":"worktree","root":"/tmp","worktreePath":null,"branch":null,"baseRef":null,"managed":true,"preparation":"preparing"})).unwrap();
+    host.append(
+        &card.id,
+        crate::worktree::wiring::prepared_events(
+            &card.id,
+            Some(workspace.clone()),
+            Err(crate::worktree::prepare::PreparationFailure {
+                error: "retryable".into(),
+                can_retry: true,
+                reason: goat2_contracts::PreparationFailureReason::Add,
+                log: None,
+                created: None,
+                setup_script_approval: None,
+            }),
+        ),
+    )
+    .unwrap();
+    let retryable =
+        work_ledger::admit_child_start(&host, &parent, "Failed setup", "new task", Some("new"));
+    assert!(retryable.is_err(), "retryable preparation keeps its lane");
+    host.append(
+        &card.id,
+        crate::worktree::wiring::prepared_events(
+            &card.id,
+            Some(workspace),
+            Err(crate::worktree::prepare::PreparationFailure {
+                error: "invalid".into(),
+                can_retry: false,
+                reason: goat2_contracts::PreparationFailureReason::Add,
+                log: None,
+                created: None,
+                setup_script_approval: None,
+            }),
+        ),
+    )
+    .unwrap();
+    // More than four pages of later edits must not hide the terminal marker.
+    host.append(
+        &card.id,
+        (0..300)
+            .map(|i| {
+                LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                    title: Some(format!("later edit {i}")),
+                    ..Default::default()
+                }))
+            })
+            .collect(),
+    )
+    .unwrap();
+    let replay =
+        work_ledger::admit_child_start(&host, &parent, "Failed setup", "task", Some("old"));
+    assert!(
+        replay.is_err(),
+        "the same key still replays the original worker"
+    );
+    let fresh =
+        work_ledger::admit_child_start(&host, &parent, "Failed setup", "new task", Some("new"));
+    assert!(
+        fresh.is_ok(),
+        "a terminal preparation must release its lane before admission"
+    );
+    drop(fresh);
+    work_ledger::with(&host, |l| {
+        started(l, b.as_str(), "archived", card.id.as_str(), T0);
+    });
+    host.append(
+        &card.id,
+        vec![LogEvent::ThreadChanged(Box::new(
+            goat2_contracts::ThreadChanged {
+                archived_at: Some(Some("2026-12-13T00:00:00Z".into())),
+                ..Default::default()
+            },
+        ))],
+    )
+    .unwrap();
+    assert!(
+        watchdog::work_rows(&host, &b)
+            .iter()
+            .all(|r| r.thread_id.as_ref() != Some(&card.id))
+    );
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
 fn bot(id: &str) -> BotId {
     BotId::new(id)
 }

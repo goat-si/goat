@@ -1,6 +1,6 @@
 //! End-to-end HTTP MCP integration tests for Part 5 modular ops:
 //! `worktree.status`, `worktree.handoff`, `worktree.restore`, `project.clone`, `project.delete`,
-//! `thread.diff`, and `queue.promote_to_steer`.
+//! `thread.diff`, `thread.delete`, and `queue.promote_to_steer`.
 
 use goat2_host_mcp_dispatch::HostMcp as _;
 use std::path::Path;
@@ -347,7 +347,23 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
             .json,
     )
     .expect("valid part5_ops.json");
-    assert_eq!(catalog.len(), 7);
+    assert_eq!(catalog.len(), 8);
+    let thread_delete = catalog
+        .iter()
+        .find(|e| e["path"] == "thread.delete")
+        .expect("thread.delete entry");
+    assert_eq!(thread_delete["effect"], "destructive");
+    assert_eq!(thread_delete["capability"], "threads.launch");
+    assert_eq!(thread_delete["requires"], "thread");
+    assert_eq!(thread_delete["hostRoutable"], false);
+    assert_eq!(thread_delete["idempotency"], "key");
+    assert_eq!(thread_delete["keyRequired"], true);
+    assert_eq!(thread_delete["reconcile"], "thread.list");
+    assert_eq!(thread_delete["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        thread_delete["inputSchema"]["required"],
+        json!(["threadId", "confirm", "clientRequestId"])
+    );
 
     let delete_entry = catalog
         .iter()
@@ -2228,4 +2244,359 @@ async fn worktree_restore_brings_back_a_snapshotted_child_worktree_and_replays()
     assert_eq!(again["value"]["restoredFrom"], "present", "{again}");
 
     env.shutdown().await;
+}
+
+#[tokio::test]
+async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_targets_and_replays_across_restart()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let repo = base.join("repo");
+    init_repo(&repo);
+
+    let env = TestEnv::start(&data, false).await;
+    let bot = start_thread_with_kind(
+        &env.host,
+        "tdel-bot",
+        &repo,
+        ThreadKind::Bot,
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let token = live_token(&env.host, &env.fake, &bot).await;
+    let delete = |args: Value| goat_call(&env.mcp_url, &token, "thread.delete", args);
+    let delete_args = |thread: &ThreadId, key: &str| json!({"threadId": thread.as_str(), "confirm": true, "clientRequestId": key});
+
+    async fn idle_worker(env: &TestEnv, repo: &Path, bot: &ThreadId, req: &str) -> ThreadId {
+        let id = start_thread_with_kind(
+            &env.host,
+            req,
+            repo,
+            ThreadKind::Worker,
+            RuntimeMode::FullAccess,
+            None,
+            Some(bot.clone()),
+        )
+        .await;
+        let _ = live_token(&env.host, &env.fake, &id).await;
+        assert!(env.fake.finish_turn(&id, "worker idle"));
+        wait_until_idle(&env.host, &id).await;
+        id
+    }
+
+    let project = goat_call(&env.mcp_url, &token, "project.create", json!({
+        "title": "Delete launch fixture", "workspaceRoot": repo.display().to_string(), "clientRequestId": "tdel-project"
+    })).await;
+    assert_eq!(project["status"], "ok", "{project}");
+    let launch = goat_call(&env.mcp_url, &token, "thread.launch", json!({
+        "title": "Owned launch", "projectId": project["value"]["id"], "clientRequestId": "tdel-launch"
+    })).await;
+    assert_eq!(launch["status"], "ok", "{launch}");
+    let launched = launch["value"]["threadId"].as_str().unwrap();
+    let launch_args =
+        json!({"threadId": launched, "confirm": true, "clientRequestId": "tdel-launch-delete"});
+    let launch_pending = delete(launch_args.clone()).await;
+    assert_eq!(launch_pending["status"], "needs_human", "{launch_pending}");
+    resolve_approval_request(
+        &env.host,
+        &bot,
+        launch_pending["handoff"]["handoffId"].as_str().unwrap(),
+        RequestOutcome::Accept,
+    )
+    .await;
+    let launch_deleted = delete(launch_args).await;
+    assert_eq!(launch_deleted["status"], "ok", "{launch_deleted}");
+
+    let worker = idle_worker(&env, &repo, &bot, "tdel-worker").await;
+    let decline_args = delete_args(&worker, "tdel-decline");
+
+    let pending = delete(decline_args.clone()).await;
+    assert_eq!(pending["status"], "needs_human", "{pending}");
+    assert!(
+        env.host.store().card(&worker).is_some(),
+        "pending approval must not delete the worker"
+    );
+    let pending_again = delete(decline_args.clone()).await;
+    assert_eq!(
+        pending_again["status"], "needs_human",
+        "pending handoff must not burn clientRequestId: {pending_again}"
+    );
+    assert_eq!(
+        pending_again["handoff"]["handoffId"],
+        pending["handoff"]["handoffId"]
+    );
+
+    resolve_approval_request(
+        &env.host,
+        &bot,
+        pending["handoff"]["handoffId"].as_str().unwrap(),
+        RequestOutcome::Decline,
+    )
+    .await;
+    let declined = delete(decline_args).await;
+    assert_eq!(declined["status"], "error", "{declined}");
+    assert_eq!(declined["error"]["code"], "permission_denied");
+    assert_eq!(declined["error"]["reason"], "capability_denied");
+    assert!(
+        env.host.store().card(&worker).is_some(),
+        "decline must keep the thread"
+    );
+
+    let session_worker = idle_worker(&env, &repo, &bot, "tdel-session").await;
+    let session_args = delete_args(&session_worker, "tdel-session");
+    let session_pending = delete(session_args.clone()).await;
+    assert_eq!(
+        session_pending["status"], "needs_human",
+        "{session_pending}"
+    );
+    resolve_approval_request(
+        &env.host,
+        &bot,
+        session_pending["handoff"]["handoffId"].as_str().unwrap(),
+        RequestOutcome::AcceptForSession,
+    )
+    .await;
+    let session_refused = delete(session_args).await;
+    assert_eq!(session_refused["status"], "error", "{session_refused}");
+    assert_eq!(session_refused["error"]["reason"], "capability_denied");
+    assert!(
+        env.host.store().card(&session_worker).is_some(),
+        "a session grant must not delete"
+    );
+
+    let self_delete = delete(delete_args(&bot, "tdel-self")).await;
+    assert_eq!(self_delete["status"], "error", "{self_delete}");
+    assert_eq!(self_delete["error"]["code"], "permission_denied");
+    assert!(env.host.store().card(&bot).is_some());
+
+    let user = start_thread(&env.host, "tdel-user", &repo, RuntimeMode::FullAccess, None).await;
+    let user_token = live_token(&env.host, &env.fake, &user).await;
+    let outside = goat_call(
+        &env.mcp_url,
+        &user_token,
+        "thread.delete",
+        delete_args(&worker, "tdel-user"),
+    )
+    .await;
+    assert_eq!(outside["status"], "error", "{outside}");
+    assert_eq!(outside["error"]["code"], "permission_denied");
+    assert!(env.host.store().card(&worker).is_some());
+    assert!(env.fake.finish_turn(&user, "user idle"));
+    wait_until_idle(&env.host, &user).await;
+
+    let other_bot = start_thread_with_kind(
+        &env.host,
+        "tdel-other-bot",
+        &repo,
+        ThreadKind::Bot,
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let _ = live_token(&env.host, &env.fake, &other_bot).await;
+    let foreign = start_thread_with_kind(
+        &env.host,
+        "tdel-foreign",
+        &repo,
+        ThreadKind::Worker,
+        RuntimeMode::FullAccess,
+        None,
+        Some(other_bot.clone()),
+    )
+    .await;
+    let _ = live_token(&env.host, &env.fake, &foreign).await;
+    assert!(env.fake.finish_turn(&foreign, "foreign idle"));
+    wait_until_idle(&env.host, &foreign).await;
+    let other = delete(delete_args(&foreign, "tdel-foreign")).await;
+    assert_eq!(other["status"], "error", "{other}");
+    assert_eq!(other["error"]["code"], "permission_denied");
+    assert!(env.host.store().card(&foreign).is_some());
+
+    let unowned = delete(delete_args(&user, "tdel-unowned")).await;
+    assert_eq!(unowned["status"], "error", "{unowned}");
+    assert_eq!(unowned["error"]["code"], "permission_denied");
+    assert!(env.host.store().card(&user).is_some());
+
+    let bot_target = delete(delete_args(&other_bot, "tdel-bot-target")).await;
+    assert_eq!(bot_target["status"], "error", "{bot_target}");
+    assert_eq!(bot_target["error"]["code"], "permission_denied");
+    assert!(env.host.store().card(&other_bot).is_some());
+
+    let remote = delete(json!({
+        "threadId": worker.as_str(),
+        "host": "other-machine",
+        "confirm": true,
+        "clientRequestId": "tdel-remote"
+    }))
+    .await;
+    assert_eq!(remote["status"], "error", "{remote}");
+    assert_eq!(remote["error"]["reason"], "invalid_params");
+
+    let blank = delete(delete_args(&worker, "  ")).await;
+    assert_eq!(blank["error"]["reason"], "invalid_params", "{blank}");
+
+    let unconfirmed = delete(json!({
+        "threadId": worker.as_str(),
+        "confirm": false,
+        "clientRequestId": "tdel-noconfirm"
+    }))
+    .await;
+    assert_eq!(
+        unconfirmed["error"]["reason"], "invalid_params",
+        "{unconfirmed}"
+    );
+    let reused_after_invalid = delete(delete_args(&worker, "tdel-noconfirm")).await;
+    assert_eq!(
+        reused_after_invalid["status"], "needs_human",
+        "invalid confirm must not burn the key: {reused_after_invalid}"
+    );
+
+    let target = idle_worker(&env, &repo, &bot, "tdel-ok").await;
+    let ok_args = delete_args(&target, "tdel-ok");
+    let awaiting = delete(ok_args.clone()).await;
+    assert_eq!(awaiting["status"], "needs_human", "{awaiting}");
+    resolve_approval_request(
+        &env.host,
+        &bot,
+        awaiting["handoff"]["handoffId"].as_str().unwrap(),
+        RequestOutcome::Accept,
+    )
+    .await;
+    let deleted = delete(ok_args.clone()).await;
+    assert_eq!(deleted["status"], "ok", "{deleted}");
+    assert_eq!(
+        deleted["value"],
+        json!({"deleted": true, "threadId": target.as_str()})
+    );
+    assert!(
+        env.host.store().card(&target).is_none(),
+        "accepted delete removes the thread"
+    );
+    let replayed = delete(ok_args.clone()).await;
+    assert_eq!(replayed, deleted, "same key replays the completed delete");
+
+    let mismatch = delete(delete_args(&worker, "tdel-ok")).await;
+    assert_eq!(
+        mismatch["error"]["reason"], "idempotency_mismatch",
+        "{mismatch}"
+    );
+
+    let second = idle_worker(&env, &repo, &bot, "tdel-second").await;
+    let second_pending = delete(delete_args(&second, "tdel-second")).await;
+    assert_eq!(second_pending["status"], "needs_human", "{second_pending}");
+    assert_ne!(
+        second_pending["handoff"]["handoffId"],
+        awaiting["handoff"]["handoffId"]
+    );
+    assert!(env.host.store().card(&second).is_some());
+
+    let running = start_thread_with_kind(
+        &env.host,
+        "tdel-running",
+        &repo,
+        ThreadKind::Worker,
+        RuntimeMode::FullAccess,
+        None,
+        Some(bot.clone()),
+    )
+    .await;
+    let _ = live_token(&env.host, &env.fake, &running).await;
+    let running_args = delete_args(&running, "tdel-running");
+    let running_pending = delete(running_args.clone()).await;
+    assert_eq!(
+        running_pending["status"], "needs_human",
+        "{running_pending}"
+    );
+    resolve_approval_request(
+        &env.host,
+        &bot,
+        running_pending["handoff"]["handoffId"].as_str().unwrap(),
+        RequestOutcome::Accept,
+    )
+    .await;
+    let running_refused = delete(running_args).await;
+    assert_eq!(running_refused["status"], "error", "{running_refused}");
+    assert!(
+        env.host.store().card(&running).is_some(),
+        "a live run is not deleted"
+    );
+
+    for pending in [&reused_after_invalid, &second_pending] {
+        resolve_approval_request(
+            &env.host,
+            &bot,
+            pending["handoff"]["handoffId"].as_str().unwrap(),
+            RequestOutcome::Decline,
+        )
+        .await;
+    }
+    assert!(env.fake.finish_turn(&running, "worker finished"));
+    wait_until_idle(&env.host, &running).await;
+
+    assert!(env.fake.finish_turn(&bot, "before restart"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while env.host.store().card(&bot).unwrap().active_run_id.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("bot run did not finish");
+    let fold = env.host.store().fold(&bot).unwrap();
+    assert!(
+        fold.open_requests
+            .iter()
+            .all(|request| request.kind == goat2_contracts::RequestKind::Resend)
+    );
+    for request in &fold.open_requests {
+        resolve_approval_request(
+            &env.host,
+            &bot,
+            request.request_id.as_str(),
+            RequestOutcome::Dropped,
+        )
+        .await;
+    }
+    wait_until_idle(&env.host, &bot).await;
+    env.shutdown().await;
+
+    let env2 = TestEnv::start(&data, false).await;
+    env2.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "tdel-after-restart".into(),
+            client_request_id: "tdel-after-restart".into(),
+            thread_id: bot.clone(),
+            text: "replay thread delete".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            expected_pool_owner: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    let token_after = live_token(&env2.host, &env2.fake, &bot).await;
+    let replayed_after = goat_call(&env2.mcp_url, &token_after, "thread.delete", ok_args).await;
+    assert_eq!(
+        replayed_after, deleted,
+        "restart replay must match the completed delete"
+    );
+    assert!(env2.host.store().card(&target).is_none());
+    let mismatch_after = goat_call(
+        &env2.mcp_url,
+        &token_after,
+        "thread.delete",
+        delete_args(&worker, "tdel-ok"),
+    )
+    .await;
+    assert_eq!(
+        mismatch_after["error"]["reason"], "idempotency_mismatch",
+        "{mismatch_after}"
+    );
+    env2.shutdown().await;
 }

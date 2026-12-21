@@ -50,11 +50,21 @@ extension ThreadDetailViewModel {
                 }
             } else if notification.name == ComposerDraftStore.draftDidChangeNotification,
                       (notification.userInfo?[ComposerDraftStore.draftKeyUserInfoKey] as? String) == expectedKey {
+                let isHydrated = (notification.userInfo?[ComposerDraftStore.draftHydratedUserInfoKey] as? Bool) == true
                 Task { @MainActor [weak self] in
-                    self?.syncExternalDraftAttachments()
+                    if isHydrated {
+                        self?.applyHydratedDraftIfUntouched()
+                    } else {
+                        self?.syncExternalDraftAttachments()
+                    }
                 }
             }
         }
+    }
+
+    private func applyHydratedDraftIfUntouched() {
+        guard draftText.isEmpty && stagedAttachments.isEmpty else { return }
+        restoreDraft()
     }
 
     private func syncExternalDraftAttachments() {

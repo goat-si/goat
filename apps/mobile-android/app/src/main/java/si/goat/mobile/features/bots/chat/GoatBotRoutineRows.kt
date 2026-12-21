@@ -109,23 +109,24 @@ internal fun GoatBotRoutineBlock(
         }
         if (access?.showCrud == true) {
             Row {
-                if (onEdit != null) TextButton(enabled = !busy && access.canManage, onClick = onEdit) { Text("Edit") }
-                TextButton(enabled = !busy && access.canManage, onClick = onDelete) { Text("Delete") }
+                if (onEdit != null) TextButton(enabled = !busy && access.canManage, onClick = onEdit) { Text(stringResource(R.string.action_edit)) }
+                TextButton(enabled = !busy && access.canManage, onClick = onDelete) { Text(stringResource(R.string.library_rn_da49b8271b9dffa0)) }
             }
         }
         if (!webhook) {
+            val runNowLabel = stringResource(R.string.fleet_run_now)
             TextButton(
                 onClick = onRun,
                 enabled = operate,
                 modifier = Modifier
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = "Run now " + routine.title },
+                    .semantics { contentDescription = "$runNowLabel " + routine.title },
                 colors = ButtonDefaults.textButtonColors(
                     contentColor = colors.foreground,
                     disabledContentColor = colors.foregroundMuted,
                 ),
             ) {
-                Text("Run now", style = MaterialTheme.typography.labelLarge)
+                Text(runNowLabel, style = MaterialTheme.typography.labelLarge)
             }
         }
     }

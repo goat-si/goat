@@ -381,8 +381,12 @@ impl RunDigestCapture {
             if self.source_kind == TurnOriginKind::HumanDirect {
                 self.source_kind = origin;
             }
-        } else if !q.text.trim().is_empty() {
-            self.user_messages.push(q.text.clone());
+        } else {
+            let summary =
+                goat2_host_kit::media_turn::effective_turn_summary(&q.text, &q.attachments);
+            if !summary.is_empty() {
+                self.user_messages.push(summary);
+            }
         }
     }
 }

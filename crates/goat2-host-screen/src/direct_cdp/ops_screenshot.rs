@@ -154,6 +154,9 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
         None | Some("png") => {}
         Some(_) => return refused("unsupported_op"),
     }
+    if let Err(refusal) = super::super::paint_guard::verify_tab_painted(handle).await {
+        return refusal;
+    }
     let (masked, dom_dpr) = match masked_viewport_png_with_dpr(handle).await {
         Ok(res) => res,
         Err(refusal) => return refusal,
@@ -163,7 +166,15 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
     };
     let pixel_w = image.width();
     let pixel_h = image.height();
+    if pixel_w == 0 || pixel_h == 0 {
+        return refused(super::super::paint_guard::UNPAINTED_TAB_CODE);
+    }
     let metrics = handle.cdp("Page.getLayoutMetrics", json!({})).await.ok();
+    if let Err(refusal) =
+        super::super::paint_guard::check_and_record_layout_viewport(handle, metrics.as_ref())
+    {
+        return refusal;
+    }
     let num = |ptr: &str| {
         metrics
             .as_ref()

@@ -3,6 +3,7 @@ import SwiftUI
 /// New bot page sheet. RN MobileBotProfileSheet create mode and MobileBotCreationForm.
 struct NewBotSheet: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @FocusState private var nameFocused: Bool
     @Bindable var model: NewBotSheetModel
     let onCancel: () -> Void
@@ -82,19 +83,22 @@ struct NewBotSheet: View {
                 .padding(20)
             }
             .background(palette.sheet.color)
-            .navigationTitle("New bot")
+            .navigationTitle(
+                GoatL10n.string(.botsNew, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+            )
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onCancel)
+                    Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), action: onCancel)
                         .disabled(model.busy)
                         .tint(palette.foreground.color)
                 }
                 // RN header title, text-base semibold foreground (MobileBotProfileSheet.tsx:233-235).
                 ToolbarItem(placement: .principal) {
-                    Text("New bot")
+                    Text(GoatL10n.string(.botsNew, locale: effectiveLocale))
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
                         .accessibilityAddTraits(.isHeader)

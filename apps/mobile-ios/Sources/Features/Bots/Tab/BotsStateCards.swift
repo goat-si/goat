@@ -3,10 +3,12 @@ import SwiftUI
 /// Pair card, connection strip and pending skeleton from BotsTabScreen.tsx and BotsRosterPending.tsx.
 struct BotsPairCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     /// Nil while Add Environment has no registered screen: the button is hidden, never pointed elsewhere.
     let onScan: (() -> Void)?
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "qrcode.viewfinder")
@@ -33,7 +35,7 @@ struct BotsPairCard: View {
                 HStack(spacing: 8) {
                     Image(systemName: "qrcode.viewfinder")
                         .font(.system(size: 16))
-                    Text("Scan QR code")
+                    Text(GoatL10n.string(.adaptiveScanQrCode, locale: effectiveLocale))
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .foregroundStyle(palette.primaryForeground.color)

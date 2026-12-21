@@ -49,37 +49,29 @@ fn a_remote_preparation_failure_names_its_reason_and_whether_retry_helps() {
 #[tokio::test]
 async fn a_default_folder_that_cannot_be_read_is_not_called_a_non_repository() {
     let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("Volumes/SSD/home");
-    let refusal = default_folder_refusal(&missing).await.expect("refused");
+    let check =
+        |path: std::path::PathBuf| async move { check_worktree_repository_refusal(&path).await };
+    let refusal = check(dir.path().join("missing")).await.unwrap();
     assert_eq!(refusal_reason(&refusal), "folder_missing");
-    assert!(
-        refusal_retryable(&refusal),
-        "retryable once the volume is back"
-    );
-    let text = refusal_message(&refusal);
-    assert!(text.contains("cannot be found"), "{text}");
-    assert!(!text.contains("is not a Git repository"), "{text}");
-
-    let plain = dir.path().join("plain");
-    std::fs::create_dir(&plain).unwrap();
-    let refusal = default_folder_refusal(&plain).await.expect("refused");
+    assert!(refusal_retryable(&refusal));
+    let message = refusal_message(&refusal);
+    assert!(message.contains("cannot be found"), "{message}");
+    assert!(!message.contains("is not a Git repository"), "{message}");
+    let refusal = check(dir.path().to_path_buf()).await.unwrap();
     assert_eq!(refusal_reason(&refusal), "target_required");
     assert!(!refusal_retryable(&refusal));
     assert!(refusal_message(&refusal).contains("is not a Git repository"));
-
-    let checkout = dir.path().join("checkout");
-    std::fs::create_dir_all(checkout.join(".git")).unwrap();
     assert!(
-        default_folder_refusal(&checkout.join("sub"))
-            .await
-            .is_some()
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(dir.path())
+            .status()
+            .unwrap()
+            .success()
     );
-    std::fs::create_dir(checkout.join("sub")).unwrap();
-    assert!(
-        default_folder_refusal(&checkout.join("sub"))
-            .await
-            .is_none()
-    );
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    assert!(check(nested).await.is_none());
 }
 
 fn refusal_reason(result: &SurfaceResult) -> String {

@@ -27,6 +27,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     private val clockMs: () -> Long,
 ) {
     private val lock = Any()
+    private val usageOps = RustWave2UsageQueueAdapter.createHandle()
     private val instanceByEnvAndModel = HashMap<String, LinkedHashMap<String, String>>()
     private val modelsByEnv = HashMap<String, List<ComposerModelOption>>()
     private val configuredWidgetProvidersByEnv = HashMap<String, Set<UsageProviderKind>>()
@@ -36,6 +37,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     val providersVersion: StateFlow<Long> = _providersVersion
 
     fun clearEnvironment(environmentId: String) {
+        usageOps.removeEnvironmentUsage(environmentId)
         synchronized(lock) {
             instanceByEnvAndModel.remove(environmentId)
             modelsByEnv.remove(environmentId)
@@ -284,47 +286,34 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     }
 
     private fun parseLimitGroup(
-        environmentId: String,
-        providerKind: UsageProviderKind,
-        providerLabel: String,
-        fallbackInstanceId: String,
-        usageObj: JSONObject,
-        nowMs: Long,
-    ): UsageLimitGroup? {
+        environmentId: String, providerKind: UsageProviderKind, providerLabel: String,
+        fallbackInstanceId: String, usageObj: JSONObject, nowMs: Long,
+    ): UsageLimitGroup {
         val instId = usageObj.optNonNullString("providerInstanceId").trim().ifEmpty { fallbackInstanceId }
         val checkedAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(usageObj.optNonNullString("checkedAt")) ?: nowMs
         val statusRaw = usageObj.optNonNullString("status").trim().lowercase(Locale.US)
         val statusDetail = usageObj.optNonNullString("statusDetail").trim().takeIf { it.isNotEmpty() }
         val windowsArr = usageObj.optJSONArray("windows") ?: JSONArray()
-        val windows = ArrayList<UsageLimitWindow>(windowsArr.length())
         var anyExhausted = false
-        for (w in 0 until windowsArr.length()) {
-            val wObj = windowsArr.optJSONObject(w) ?: continue
-            val wId = wObj.optNonNullString("id").trim().ifEmpty { "window-$w" }
-            val label = wObj.optNonNullString("label").trim().ifEmpty { wId }
-            val kind = when (wObj.optNonNullString("kind").trim().lowercase(Locale.US)) {
-                "session" -> UsageLimitWindowKind.SESSION
-                "weekly" -> UsageLimitWindowKind.WEEKLY
-                else -> UsageLimitWindowKind.OTHER
+        val windows = buildList(windowsArr.length()) {
+            for (w in 0 until windowsArr.length()) {
+                val wObj = windowsArr.optJSONObject(w) ?: continue
+                val wId = wObj.optNonNullString("id").trim().ifEmpty { "window-$w" }
+                val kind = when (wObj.optNonNullString("kind").trim().lowercase(Locale.US)) {
+                    "session" -> UsageLimitWindowKind.SESSION; "weekly" -> UsageLimitWindowKind.WEEKLY; else -> UsageLimitWindowKind.OTHER
+                }
+                if (wObj.optBoolean("exhausted", false)) anyExhausted = true
+                add(
+                    UsageLimitWindow(
+                        id = wId,
+                        label = wObj.optNonNullString("label").trim().ifEmpty { wId },
+                        kind = kind,
+                        usedPercent = wObj.optDouble("usedPercent", 0.0).takeIf { !it.isNaN() }?.coerceIn(0.0, 100.0) ?: 0.0,
+                        resetsAtEpochMs = LiveGoatCoreClientProjections.parseRfc3339Ms(wObj.optNonNullString("resetsAt")),
+                        windowDurationMins = if (wObj.has("windowDurationMins") && !wObj.isNull("windowDurationMins")) wObj.optInt("windowDurationMins", 0).takeIf { it > 0 } else null,
+                    ),
+                )
             }
-            val usedPercent = wObj.optDouble("usedPercent", 0.0).takeIf { !it.isNaN() }?.coerceIn(0.0, 100.0) ?: 0.0
-            val resetsAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(wObj.optNonNullString("resetsAt"))
-            val durationMins = if (wObj.has("windowDurationMins") && !wObj.isNull("windowDurationMins")) {
-                wObj.optInt("windowDurationMins", 0).takeIf { it > 0 }
-            } else {
-                null
-            }
-            if (wObj.optBoolean("exhausted", false)) anyExhausted = true
-            windows.add(
-                UsageLimitWindow(
-                    id = wId,
-                    label = label,
-                    kind = kind,
-                    usedPercent = usedPercent,
-                    resetsAtEpochMs = resetsAtMs,
-                    windowDurationMins = durationMins,
-                ),
-            )
         }
         val accountStatus = when {
             statusRaw == "unavailable" -> UsageLimitAccountStatus.UNKNOWN
@@ -332,30 +321,17 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             windows.isEmpty() -> UsageLimitAccountStatus.UNKNOWN
             else -> UsageLimitAccountStatus.READY
         }
-        val accountKey = usageObj.optNonNullString("accountKey").trim().ifEmpty { "$environmentId:$instId" }
         val accountLabel = usageObj.optNonNullString("accountLabel").trim().takeIf { it.isNotEmpty() }
         val account = UsageLimitAccount(
-            key = accountKey,
+            key = usageObj.optNonNullString("accountKey").trim().ifEmpty { "$environmentId:$instId" },
             accountId = instId.ifEmpty { providerKind.id },
-            environmentId = environmentId,
-            provider = providerKind,
-            displayName = accountLabel ?: providerLabel,
-            email = accountLabel,
-            status = accountStatus,
-            note = statusDetail,
-            sourceLabel = providerLabel,
-            observedAtEpochMs = checkedAtMs,
-            aggregated = true,
-            windows = windows,
+            environmentId = environmentId, provider = providerKind, displayName = accountLabel ?: providerLabel,
+            email = accountLabel, status = accountStatus, note = statusDetail, sourceLabel = providerLabel,
+            observedAtEpochMs = checkedAtMs, aggregated = true, windows = windows,
         )
         return UsageLimitGroup(
-            id = "$environmentId:$instId",
-            provider = providerKind,
-            origin = UsageLimitOriginKind.LOGIN,
-            title = providerLabel,
-            detail = statusDetail,
-            groupWindows = windows,
-            accounts = listOf(account),
+            id = "$environmentId:$instId", provider = providerKind, origin = UsageLimitOriginKind.LOGIN,
+            title = providerLabel, detail = statusDetail, groupWindows = windows, accounts = listOf(account),
         )
     }
 
@@ -363,73 +339,45 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         if (window.resolution == UsageResolution.HOUR) {
             return ledger.optJSONObject("today") ?: ledger.optJSONObject("week7d") ?: ledger.optJSONObject("all")
         }
-        val spanDays = estimateWindowDays(window.sinceDay, window.untilDay)
-        val key = when {
-            spanDays <= 1 -> "today"
-            spanDays <= 8 -> "week7d"
-            spanDays <= 35 -> "month30d"
-            spanDays <= 92 -> "quarter90d"
-            else -> "all"
+        val key = when (estimateWindowDays(window.sinceDay, window.untilDay)) {
+            in Int.MIN_VALUE..1 -> "today"; in 2..8 -> "week7d"; in 9..35 -> "month30d"; in 36..92 -> "quarter90d"; else -> "all"
         }
-        return ledger.optJSONObject(key)
-            ?: ledger.optJSONObject("week7d")
-            ?: ledger.optJSONObject("all")
-            ?: ledger.optJSONObject("today")
+        return ledger.optJSONObject(key) ?: ledger.optJSONObject("week7d") ?: ledger.optJSONObject("all") ?: ledger.optJSONObject("today")
     }
 
     private fun estimateWindowDays(sinceDay: String, untilDay: String): Int {
         val s = LiveGoatCoreClientProjections.parseRfc3339Ms("${sinceDay.trim()}T00:00:00Z") ?: return 7
         val u = LiveGoatCoreClientProjections.parseRfc3339Ms("${untilDay.trim()}T00:00:00Z") ?: return 7
-        val diff = ((u - s) / 86_400_000L).toInt()
-        return (diff + 1).coerceAtLeast(1)
+        return (((u - s) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
     }
 
-    private fun parseProviderSlices(arr: JSONArray?): List<UsageProviderSlice> {
-        if (arr == null) return emptyList()
-        return buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                val row = arr.optJSONObject(i) ?: continue
-                val kind = UsageProviderKind.fromId(row.optNonNullString("provider")) ?: continue
-                val agg = row.optJSONObject("aggregate") ?: continue
-                add(
-                    UsageProviderSlice(
-                        provider = kind,
-                        totalTokens = agg.optLong("totalTokens", 0L),
-                        costUsd = agg.optDouble("effectiveCostUsd", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                    ),
-                )
-            }
+    private fun parseProviderSlices(arr: JSONArray?): List<UsageProviderSlice> = buildList {
+        for (i in 0 until (arr?.length() ?: 0)) {
+            val row = arr?.optJSONObject(i) ?: continue
+            val kind = RustWave2UsageQueueAdapter.normalizeProviderKind(row.optNonNullString("provider"))?.let(UsageProviderKind::fromId) ?: continue
+            val agg = row.optJSONObject("aggregate") ?: continue
+            add(UsageProviderSlice(kind, agg.optLong("totalTokens", 0L), agg.optDouble("effectiveCostUsd", 0.0).takeIf { !it.isNaN() } ?: 0.0))
         }
     }
 
-    private fun parseModelSummaries(arr: JSONArray?): List<UsageModelSummary> {
-        if (arr == null) return emptyList()
-        return buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                val row = arr.optJSONObject(i) ?: continue
-                val kind = UsageProviderKind.fromId(row.optNonNullString("provider")) ?: continue
-                val modelId = row.optNonNullString("model").trim().ifEmpty { continue }
-                val agg = row.optJSONObject("aggregate") ?: continue
-                add(
-                    UsageModelSummary(
-                        modelId = modelId,
-                        displayName = modelId,
-                        provider = kind,
-                        totalTokens = agg.optLong("totalTokens", 0L),
-                        costUsd = agg.optDouble("effectiveCostUsd", 0.0).takeIf { !it.isNaN() },
-                    ),
-                )
-            }
+    private fun parseModelSummaries(arr: JSONArray?): List<UsageModelSummary> = buildList {
+        for (i in 0 until (arr?.length() ?: 0)) {
+            val row = arr?.optJSONObject(i) ?: continue
+            val kind = RustWave2UsageQueueAdapter.normalizeProviderKind(row.optNonNullString("provider"))?.let(UsageProviderKind::fromId) ?: continue
+            val modelId = row.optNonNullString("model").trim().ifEmpty { continue }
+            val agg = row.optJSONObject("aggregate") ?: continue
+            add(UsageModelSummary(modelId, modelId, kind, agg.optLong("totalTokens", 0L), agg.optDouble("effectiveCostUsd", 0.0).takeIf { !it.isNaN() }))
         }
     }
 
-    private fun parseDailyBuckets(arr: JSONArray?): List<UsageDayBucket> {
-        if (arr == null) return emptyList()
+    private fun parseGroupedBuckets(arr: JSONArray?, keyField: String): Map<String, List<Pair<UsageProviderSlice, Int>>> {
+        if (arr == null) return emptyMap()
         val grouped = LinkedHashMap<String, MutableList<Pair<UsageProviderSlice, Int>>>()
         for (i in 0 until arr.length()) {
             val row = arr.optJSONObject(i) ?: continue
-            val day = row.optNonNullString("day").trim().ifEmpty { continue }
-            val kind = UsageProviderKind.fromId(row.optNonNullString("provider")) ?: continue
+            val bucketKey = row.optNonNullString(keyField).trim().ifEmpty { continue }
+            val canonical = RustWave2UsageQueueAdapter.normalizeProviderKind(row.optNonNullString("provider")) ?: continue
+            val kind = UsageProviderKind.fromId(canonical) ?: continue
             val agg = row.optJSONObject("aggregate") ?: continue
             val sessions = row.optInt("sessionCount", 0)
             val slice = UsageProviderSlice(
@@ -438,46 +386,22 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                 costUsd = agg.optDouble("effectiveCostUsd", 0.0).takeIf { !it.isNaN() } ?: 0.0,
                 sessions = sessions,
             )
-            grouped.getOrPut(day) { ArrayList() }.add(slice to sessions)
+            grouped.getOrPut(bucketKey) { ArrayList() }.add(slice to sessions)
         }
-        return grouped.entries.map { (day, entries) ->
-            UsageDayBucket(
-                day = day,
-                totalTokens = entries.sumOf { it.first.totalTokens },
-                costUsd = entries.sumOf { it.first.costUsd },
-                sessions = entries.sumOf { it.second },
-                byProvider = entries.map { it.first },
-            )
-        }
+        return grouped
     }
 
-    private fun parseHourlyBuckets(arr: JSONArray?): List<UsageHourlyBucket> {
-        if (arr == null) return emptyList()
-        val grouped = LinkedHashMap<String, MutableList<Pair<UsageProviderSlice, Int>>>()
-        for (i in 0 until arr.length()) {
-            val row = arr.optJSONObject(i) ?: continue
-            val hour = row.optNonNullString("hour").trim().ifEmpty { continue }
-            val kind = UsageProviderKind.fromId(row.optNonNullString("provider")) ?: continue
-            val agg = row.optJSONObject("aggregate") ?: continue
-            val sessions = row.optInt("sessionCount", 0)
-            val slice = UsageProviderSlice(
-                provider = kind,
-                totalTokens = agg.optLong("totalTokens", 0L),
-                costUsd = agg.optDouble("effectiveCostUsd", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                sessions = sessions,
-            )
-            grouped.getOrPut(hour) { ArrayList() }.add(slice to sessions)
+    private fun parseDailyBuckets(arr: JSONArray?): List<UsageDayBucket> =
+        parseGroupedBuckets(arr, "day").entries.map { (day, entries) ->
+            UsageDayBucket(day, entries.sumOf { it.first.totalTokens }, entries.sumOf { it.first.costUsd },
+                entries.sumOf { it.second }, entries.map { it.first })
         }
-        return grouped.entries.map { (hour, entries) ->
-            UsageHourlyBucket(
-                hourIso = hour,
-                totalTokens = entries.sumOf { it.first.totalTokens },
-                costUsd = entries.sumOf { it.first.costUsd },
-                sessions = entries.sumOf { it.second },
-                byProvider = entries.map { it.first },
-            )
+
+    private fun parseHourlyBuckets(arr: JSONArray?): List<UsageHourlyBucket> =
+        parseGroupedBuckets(arr, "hour").entries.map { (hour, entries) ->
+            UsageHourlyBucket(hour, entries.sumOf { it.first.totalTokens }, entries.sumOf { it.first.costUsd },
+                entries.sumOf { it.second }, entries.map { it.first })
         }
-    }
 
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")

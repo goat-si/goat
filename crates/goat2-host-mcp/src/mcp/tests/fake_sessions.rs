@@ -909,6 +909,7 @@ impl_fake_host! {
             "worktree.restore" => "worktree.restore",
             "project.clone" => "project.clone",
             "project.delete" => "project.delete",
+            "thread.delete" => "thread.delete",
             "thread.diff" => "thread.diff",
             "queue.promote_to_steer" => "queue.promote_to_steer",
             _ => return None,

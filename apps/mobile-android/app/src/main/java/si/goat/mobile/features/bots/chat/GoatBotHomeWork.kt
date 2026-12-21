@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -153,7 +156,7 @@ internal fun GoatBotHomeWorkSection(
                                 onClick = viewModel::load,
                                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                             ) {
-                                Text("Try again", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                                Text(stringResource(R.string.bot_roster_retry), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
                             }
                         }
                     }
@@ -206,7 +209,7 @@ internal fun GoatBotHomeWorkSection(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = if (state.showAllFinishedTasks) "Show less" else "Show more",
+                                    text = if (state.showAllFinishedTasks) stringResource(R.string.bot_roster_show_less) else "Show more",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.foreground,
                                 )
@@ -290,7 +293,7 @@ private fun GoatBotFollowedThreadsBlock(
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
                         Text(
-                            text = if (stopping) "Stopping…" else "Stop following",
+                            text = if (stopping) stringResource(R.string.w11f_remote_stopping_ellipsis) else "Stop following",
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.foreground,
                         )
@@ -355,7 +358,7 @@ private fun GoatBotTaskSearchBlock(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "Clear search",
+                        contentDescription = stringResource(R.string.fleet_clear),
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(18.dp),
                     )
@@ -364,7 +367,7 @@ private fun GoatBotTaskSearchBlock(
         }
         val statusLine = GoatBotHomeWorkLogic.searchStatusLine(search)
         if (search.loading) {
-            Text(text = "Searching…", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+            Text(text = stringResource(R.string.palette_searching), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         } else if (search.failed) {
             Box(
                 modifier = Modifier

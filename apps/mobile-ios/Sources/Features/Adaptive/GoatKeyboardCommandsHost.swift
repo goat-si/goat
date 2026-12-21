@@ -192,7 +192,7 @@ public final class GoatKeyboardCommandsUIView: UIView {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.reclaimScheduled = false
-            guard self.window?.goatFirstResponder == nil else { return }
+            guard self.window?.isKeyWindow == true, self.window?.goatFirstResponder == nil else { return }
             self.becomeFirstResponder()
         }
     }

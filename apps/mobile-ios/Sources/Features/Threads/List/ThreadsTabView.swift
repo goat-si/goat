@@ -3,6 +3,7 @@ import SwiftUI
 /// The Threads tab: RN `ThreadsTabHeader` + `PhoneThreadsHome` + `HomeThreadList` (`HomeScreen.tsx:233-1113`).
 public struct ThreadsTabView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
@@ -84,6 +85,10 @@ public struct ThreadsTabView: View {
         )
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     public var body: some View {
         let resolvedThreads = threads
         let resolvedMachines = machines
@@ -93,7 +98,9 @@ public struct ThreadsTabView: View {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
                 trailingSymbol: viewModel.isSearchPresented ? "xmark" : "magnifyingglass",
-                trailingAccessibilityLabel: viewModel.isSearchPresented ? "Cancel search" : "Search threads",
+                trailingAccessibilityLabel: viewModel.isSearchPresented
+                    ? GoatL10n.string(.actionCancel, locale: effectiveLocale)
+                    : GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale),
                 onAccountTap: { workspace.presentAccountMenu() },
                 onTrailingTap: toggleSearch
             ) {
@@ -133,7 +140,7 @@ public struct ThreadsTabView: View {
         .alert(draftToDiscard?.destructiveAlertTitle ?? "Discard draft?", isPresented: Binding(
             get: { draftToDiscard != nil }, set: { if !$0 { draftToDiscard = nil } }
         ), presenting: draftToDiscard) { draft in
-            Button("Cancel", role: .cancel) {}
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
             Button(draft.destructiveActionLabel ?? "Discard", role: .destructive) {
                 Task {
                     if let error = await workspace.pendingNewTaskDrafts?.remove(draft) {
@@ -247,9 +254,14 @@ public struct ThreadsTabView: View {
                             .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                     if displayItems.isEmpty, let empty = listEmpty(resolvedMachines: resolvedMachines, projectOptions: projectOptions) {
-                        ThreadsMessageView(title: empty.title, detail: empty.detail,
-                                           actionTitle: empty.offersNewThread && destinations.newThread != nil ? "New thread" : nil,
-                                           onAction: destinations.newThread)
+                        ThreadsMessageView(
+                            title: empty.title,
+                            detail: empty.detail,
+                            actionTitle: empty.offersNewThread && destinations.newThread != nil
+                                ? GoatL10n.string(.actionNewThread, locale: effectiveLocale)
+                                : nil,
+                            onAction: destinations.newThread
+                        )
                             .listRowSeparator(.hidden)
                             .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
@@ -338,7 +350,7 @@ public struct ThreadsTabView: View {
                 }
             )
         case .threadsDivider:
-            ThreadListSectionLabel(label: "Threads")
+            ThreadListSectionLabel(label: GoatL10n.string(.threadsTitle, locale: effectiveLocale))
         case .unsentHeader:
             ThreadListSectionLabel(label: "Unsent")
         case .pendingLoadError(let message):
@@ -448,18 +460,19 @@ public struct ThreadsTabView: View {
             searchPending: viewModel.isSearchPending,
             searchFailed: viewModel.searchFailed,
             projectTitle: viewModel.selectedProjectLabel(in: projectOptions),
-            machineLabel: machineLabel
+            machineLabel: machineLabel,
+            locale: effectiveLocale
         )
     }
 
     @ViewBuilder
     private var emptyState: some View {
-        let state = ThreadsEmptyState.derive(loadState: workspace.loadState)
+        let state = ThreadsEmptyState.derive(loadState: workspace.loadState, locale: effectiveLocale)
         if state.showsSkeleton {
             GoatLoadingSkeletonView(label: state.title, rowCount: 6)
         } else {
             ThreadsMessageView(title: state.title, detail: state.detail,
-                               actionTitle: emptyAction(state) == nil ? nil : state.actionTitle,
+                               actionTitle: emptyAction(state) == nil ? nil : state.localizedActionTitle(locale: effectiveLocale),
                                actionSymbol: state.actionSymbol, onAction: emptyAction(state))
                 .frame(maxHeight: .infinity)
         }
@@ -505,7 +518,8 @@ public struct ThreadsTabView: View {
     /// Re-runs terminal roster loading when machines come online, when returning from a Terminal/sheet,
     /// or when live terminal events (`terminal_open`, `terminal_status`, `terminal_exited`, `terminal_close`) arrive.
     private var terminalsRefreshKey: String {
-        "\(connectedMachineIDs.sorted().joined(separator: ","))|\(viewModel.rowDataToken)|\(viewModel.terminalsRevision)"
+        let hasThreads = !workspace.threads.isEmpty
+        return "\(connectedMachineIDs.sorted().joined(separator: ","))|\(hasThreads)|\(viewModel.rowDataToken)|\(viewModel.terminalsRevision)"
     }
 
     /// Refreshes outbox-backed creations when machine connectivity changes; outbox, workspace, and draft live-state

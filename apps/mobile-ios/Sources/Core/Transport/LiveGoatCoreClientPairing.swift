@@ -305,30 +305,60 @@ extension LiveGoatCoreClient {
         }
         _ = try bridge.phoneIdentity(fromNoiseKeyB64: phoneKey)
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        func isAllowedCloudTransition(_ existing: PersistedPairedMachineRecord) -> Bool {
+            guard existing.remoteNoisePubB64 == remoteNoisePubB64,
+                  existing.nodeID == nodeID else {
+                return false
+            }
+            // Allow same cloud session, cloud re-login (new `goat.native.cloud.identity.*` keyRef),
+            // or QR-to-cloud transition (`phoneKeyRef == nil` or Expo-migrated QR key refs) when TOFU
+            // server key & nodeID match identically (`P0-5`).
+            if let existingKeyRef = existing.phoneKeyRef?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !existingKeyRef.isEmpty {
+                return existingKeyRef.hasPrefix("goat.native.cloud.identity.")
+                    || existingKeyRef == LegacyExpoSecureStoreKeys.phoneIdentityV1
+                    || existingKeyRef.hasPrefix(LegacyExpoSecureStoreKeys.penKeyPrefix)
+            }
+            return true
+        }
+        // Verify TOFU pinning & collect any existing direct LAN/Tailscale endpoints before persisting the key.
+        let (preservedDirect, preservedHostAddress, preservedRouteKindRaw) = try lock.withLock { () -> ([String], String?, String?) in
+            var directEndpoints: [String] = []
+            var hostAddr: String?
+            var routeKind: String?
+            if let existing = pairedMachines[environmentID] {
+                guard isAllowedCloudTransition(existing) else {
+                    throw GoatCoreError.rpcFailure(message: "Refused cloud host update with mismatched lineage or key.")
+                }
+                if !existing.direct.isEmpty {
+                    directEndpoints = existing.direct
+                    hostAddr = existing.hostAddress
+                    routeKind = existing.routeKindRaw
+                }
+            }
+            for existing in pairedMachines.values where existing.nodeID == nodeID && existing.environmentID != environmentID {
+                guard isAllowedCloudTransition(existing) else {
+                    throw GoatCoreError.rpcFailure(message: "Refused cloud host replacement with mismatched lineage or key.")
+                }
+                if directEndpoints.isEmpty && !existing.direct.isEmpty {
+                    directEndpoints = existing.direct
+                    hostAddr = existing.hostAddress
+                    routeKind = existing.routeKindRaw
+                }
+            }
+            return (directEndpoints, hostAddr, routeKind)
+        }
         let record = PersistedPairedMachineRecord(
             environmentID: environmentID,
             nodeID: nodeID,
             displayName: trimmedName.isEmpty ? nodeID : trimmedName,
             remoteNoisePubB64: remoteNoisePubB64,
             relays: relays,
-            direct: [],
-            hostAddress: relays.first ?? "",
-            routeKindRaw: ConnectionRouteKind.penRelay.rawValue,
+            direct: preservedDirect,
+            hostAddress: preservedDirect.first ?? relays.first ?? preservedHostAddress ?? "",
+            routeKindRaw: preservedDirect.isEmpty ? ConnectionRouteKind.penRelay.rawValue : (preservedRouteKindRaw ?? ConnectionRouteKind.penRelay.rawValue),
             phoneKeyRef: keyRef
         )
-        // Verify lineage & TOFU pinning before persisting the key or mutating state.
-        try lock.withLock {
-            if let existing = pairedMachines[environmentID] {
-                guard existing.phoneKeyRef == keyRef && existing.remoteNoisePubB64 == remoteNoisePubB64 else {
-                    throw GoatCoreError.rpcFailure(message: "Refused cloud host update with mismatched lineage or key.")
-                }
-            }
-            for existing in pairedMachines.values where existing.nodeID == nodeID && existing.environmentID != environmentID {
-                guard existing.phoneKeyRef == keyRef && existing.remoteNoisePubB64 == remoteNoisePubB64 else {
-                    throw GoatCoreError.rpcFailure(message: "Refused cloud host replacement with mismatched lineage or key.")
-                }
-            }
-        }
         guard machineStore.savePhoneNoiseKeyB64(phoneKey, forKeyRef: keyRef, accessibility: .whenUnlockedThisDeviceOnly) else {
             throw GoatCoreError.rpcFailure(message: "Could not persist cloud phone Noise key to Keychain.")
         }
@@ -340,7 +370,7 @@ extension LiveGoatCoreClient {
         }
         let (rollback, evictedEnvIDs, evictedSockets) = try lock.withLock { () -> (RollbackState, [String], [String]) in
             if let existing = pairedMachines[environmentID] {
-                guard existing.phoneKeyRef == keyRef && existing.remoteNoisePubB64 == remoteNoisePubB64 else {
+                guard isAllowedCloudTransition(existing) else {
                     throw GoatCoreError.rpcFailure(message: "Refused cloud host update with mismatched lineage or key.")
                 }
             }
@@ -356,7 +386,7 @@ extension LiveGoatCoreClient {
                 .map(\.environmentID)
             for oldEnv in stale {
                 guard let existing = pairedMachines[oldEnv],
-                      existing.phoneKeyRef == keyRef && existing.remoteNoisePubB64 == remoteNoisePubB64 else {
+                      isAllowedCloudTransition(existing) else {
                     throw GoatCoreError.rpcFailure(message: "Refused cloud host replacement with mismatched lineage or key.")
                 }
             }

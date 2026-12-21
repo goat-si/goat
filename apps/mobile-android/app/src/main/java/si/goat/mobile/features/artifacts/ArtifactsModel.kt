@@ -50,13 +50,7 @@ val ARTIFACT_FILE_EXTENSIONS: Map<String, String> = mapOf(
     "code" to "txt",
 )
 
-private val SOURCE_EXTENSIONS: Set<String> = setOf(
-    "ts", "tsx", "js", "py", "rs", "go", "json", "swift", "kt", "sh", "md", "css", "html", "yaml", "sql",
-)
-
-private val EXTENSION_REGEX = Regex("\\.([^./\\\\]+)$")
 private val CONTROL_CHAR_REGEX = Regex("[\\u0000-\\u001F\\u007F-\\u009F]")
-private val NON_FILENAME_CHAR_REGEX = Regex("[^\\p{L}\\p{N}._-]+")
 
 /** RN `ArtifactListGroups` (artifactsModel.ts:57-62). */
 data class ArtifactListGroups(
@@ -166,11 +160,9 @@ fun artifactIcon(kind: String): ImageVector = when (kind) {
     else -> Icons.Rounded.Code
 }
 
-/** RN `artifactLanguage` (artifactsModel.ts:161-164). */
-fun artifactLanguage(kind: String, title: String): String {
-    val extension = EXTENSION_REGEX.find(title)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
-    return if (kind == "code" && extension != null && extension in SOURCE_EXTENSIONS) extension else kind
-}
+/** RN `artifactLanguage` routed through Rust Wave-2 `artifact_resolve_export_spec`. */
+fun artifactLanguage(kind: String, title: String): String =
+    RustWave2ArtifactsAdapter.resolveExportSpec(title, kind).language
 
 /** RN `artifactLineNumbers` (artifactsModel.ts:166-168). */
 fun artifactLineNumbers(text: String): String {
@@ -256,27 +248,23 @@ fun validateArtifactTitle(rawTitle: String): String? {
     return trimmed
 }
 
-/** File extension for Save file (ArtifactsBrowser.tsx:112). */
+/** File extension for Save file (routed via Rust Wave-2 export spec). */
 fun artifactFileExtension(kind: String): String =
     ARTIFACT_FILE_EXTENSIONS[kind] ?: "txt"
 
 /** MIME type paired with [artifactFileExtension] for Android share sheet exports. */
-fun artifactMimeType(kind: String): String = when (kind) {
-    "html" -> "text/html"
-    "markdown" -> "text/markdown"
-    "svg" -> "image/svg+xml"
-    "chart_json" -> "application/json"
-    else -> "text/plain"
-}
+fun artifactMimeType(kind: String): String =
+    RustWave2ArtifactsAdapter.resolveExportSpec("artifact", kind).mimeType
 
 /** Export filename following RN `saveArtifactFile` (ArtifactsBrowser.tsx:112-114). */
 fun artifactExportFileName(artifact: ArtifactRecord): String {
+    val spec = RustWave2ArtifactsAdapter.resolveExportSpec(artifact.title, artifact.kind)
     val extension = artifactFileExtension(artifact.kind)
-    val sanitized = NON_FILENAME_CHAR_REGEX.replace(artifact.title, "_")
-        .trim('_')
-        .take(100)
-        .ifEmpty { "artifact" }
-    return "$sanitized.$extension"
+    return if (artifact.kind == "code" && spec.extension != extension) {
+        spec.filename.substringBeforeLast('.') + ".$extension"
+    } else {
+        spec.filename
+    }
 }
 
 /** Formats epoch milliseconds using the device's default date+time locale format. */

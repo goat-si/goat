@@ -46,23 +46,39 @@ export interface BotActivityCounts {
 export function liveBotWorkRows(
   rows: ReadonlyArray<BotWorkRow> | undefined,
   cards: Readonly<Record<string, Pick<ThreadCard, "id" | "machine" | "archivedAt">>>,
+  localMachineName?: string | null,
 ): ReadonlyArray<BotWorkRow> | undefined {
   if (!rows || rows.length === 0) return rows;
-  const ids = new Set(rows.flatMap((row) => (row.threadId ? [row.threadId] : [])));
-  const archived: Array<Pick<ThreadCard, "id" | "machine">> = [];
-  for (const key in cards) {
-    const card = cards[key];
-    if (card?.archivedAt && ids.has(card.id)) archived.push(card);
-  }
-  if (archived.length === 0) return rows;
-  const gone = (row: BotWorkRow) =>
-    archived.some((card) => row.threadId === card.id && (card.machine ? row.machine === card.machine.name : true));
-  return rows.some(gone) ? rows.filter((row) => !gone(row)) : rows;
+  return filterArchivedLedgerRows(rows, Object.values(cards), localMachineName);
 }
 
 /** The ledger row for a card as the Tasks list matches it: same thread id, and for a remote card the same machine. */
 function ledgerRowOf(card: ThreadCard, rows: ReadonlyArray<BotWorkRow>): BotWorkRow | undefined {
   return rows.find((row) => row.threadId === card.id && (card.machine ? row.machine === card.machine.name : true));
+}
+
+/** Hide archived local and same-machine remote twins, preserving queued and missing remote work. */
+export function filterArchivedLedgerRows(
+  rows: readonly BotWorkRow[],
+  cards: readonly Pick<ThreadCard, "id" | "archivedAt" | "machine">[],
+  localMachineName?: string | null,
+): readonly BotWorkRow[] {
+  const local = new Set<string>();
+  const remote = new Map<string, Set<string>>();
+  for (const card of cards) {
+    if (!card.archivedAt) continue;
+    if (!card.machine) local.add(card.id);
+    else {
+      const names = remote.get(card.id) ?? new Set<string>();
+      names.add(card.machine.name);
+      remote.set(card.id, names);
+    }
+  }
+  const visible = rows.filter((row) => !row.threadId || !(
+    (local.has(row.threadId) && (!row.machine || (localMachineName != null && row.machine === localMachineName))) ||
+    (row.machine && remote.get(row.threadId)?.has(row.machine))
+  ));
+  return visible.length === rows.length ? rows : visible;
 }
 
 /**

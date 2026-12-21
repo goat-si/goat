@@ -26,6 +26,7 @@ import { HOT_MAP_CONTEXT_READERS, MOBILE_LAZY_IMPORTS, PERF_SAFETY_DESCRIPTIONS,
 import { LATTICE_DESCRIPTIONS, LATTICE_RATCHET_IDS, measureLatticeRatchets } from "./ratchet-lattice.ts";
 import { FEATURE_DESCRIPTIONS, FEATURE_RATCHET_IDS, measureFeatureRatchets } from "./ratchet-features.ts";
 import { ANDROID_EXPOVIEW_DESCRIPTION, ANDROID_EXPOVIEW_RATCHET_ID, measureAndroidExpoViewRatchet } from "./ratchet-android-expoview.ts";
+import { NATIVE_MOBILE_DESCRIPTIONS, NATIVE_MOBILE_RATCHET_IDS, measureNativeMobileRatchets } from "./ratchet-native-mobile.ts";
 import { RECESSED_PRECISION_DESCRIPTION, RECESSED_PRECISION_RATCHET_ID, measureRecessedPrecisionRatchet } from "./ratchet-recessed-precision.ts";
 import { REGEX_LINEAR_ALLOW_DESCRIPTION, REGEX_LINEAR_ALLOW_RATCHET_ID, measureRegexLinearAllowComments } from "./regex-linear-scan.ts";
 export { measureCrateLayers } from "./ratchet-crate-layers.ts";
@@ -69,6 +70,7 @@ export const RATCHET_IDS = [
   ...LATTICE_RATCHET_IDS,
   ...FEATURE_RATCHET_IDS,
   ANDROID_EXPOVIEW_RATCHET_ID,
+  ...NATIVE_MOBILE_RATCHET_IDS,
   RECESSED_PRECISION_RATCHET_ID,
   REGEX_LINEAR_ALLOW_RATCHET_ID,
 ] as const;
@@ -150,6 +152,7 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   ...LATTICE_DESCRIPTIONS,
   ...FEATURE_DESCRIPTIONS,
   [ANDROID_EXPOVIEW_RATCHET_ID]: ANDROID_EXPOVIEW_DESCRIPTION,
+  ...NATIVE_MOBILE_DESCRIPTIONS,
   [RECESSED_PRECISION_RATCHET_ID]: RECESSED_PRECISION_DESCRIPTION,
   [REGEX_LINEAR_ALLOW_RATCHET_ID]: REGEX_LINEAR_ALLOW_DESCRIPTION,
 };
@@ -652,6 +655,7 @@ export function measureRepoRatchets(
     ...measureClientCoreRatchets(repoRoot),
     ...measureLatticeRatchets(repoRoot),
     ...measureFeatureRatchets(repoRoot),
+    ...measureNativeMobileRatchets(repoRoot),
   };
 
   const rustModules = new Map<string, ReturnType<typeof rustModuleDeclarations>>();

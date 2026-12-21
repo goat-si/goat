@@ -206,6 +206,11 @@ final class ComposerMentionSearch {
             return
         }
         isLoading = true
+        defer {
+            if current == generation {
+                isLoading = false
+            }
+        }
         do {
             if debounce, debounceDuration > .zero {
                 try await sleep(debounceDuration)
@@ -214,26 +219,32 @@ final class ComposerMentionSearch {
             var combined: [ComposerTriggerCandidate] = []
             if let fileQuery {
                 let matches = try await search(fileQuery)
+                guard current == generation, !Task.isCancelled else { return }
                 combined.append(contentsOf: ComposerMentionSource.fileCandidates(matches))
             }
             if let effectiveThreadQuery, let searchThreads {
-                if let threads = try? await searchThreads(effectiveThreadQuery) {
+                do {
+                    let threads = try await searchThreads(effectiveThreadQuery)
+                    guard current == generation, !Task.isCancelled else { return }
                     combined.append(contentsOf: ComposerMentionSource.threadCandidates(
                         threads,
                         excludingThreadID: excludingThreadID
                     ))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if fileQuery == nil {
+                        throw error
+                    }
+                    GoatCoreLog.warning("ComposerMentionSearch secondary thread lookup failed: \(error.localizedDescription)")
                 }
             }
-            guard current == generation else { return }
-            isLoading = false
-            guard !Task.isCancelled else { return }
+            guard current == generation, !Task.isCancelled else { return }
             candidates = combined
         } catch is CancellationError {
-            if current == generation { isLoading = false }
+            return
         } catch {
-            guard current == generation else { return }
-            isLoading = false
-            guard !Task.isCancelled else { return }
+            guard current == generation, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }

@@ -4,8 +4,13 @@ import SwiftUI
 /// (RN PairingViewCard.tsx:121-585).
 struct PairingViewCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         if let view = viewModel.displayedPenView {
@@ -34,15 +39,15 @@ struct PairingViewCard: View {
         case .dialling(let replacing):
             progress(replacing ? "Replacing existing phone key…" : "Connecting to machine…")
             notice
-            PairingPillButton(title: "Cancel") { viewModel.penCancel() }
+            PairingPillButton(title: GoatL10n.string(.actionCancel, locale: effectiveLocale)) { viewModel.penCancel() }
         case .requesting:
             progress("Sending pairing request…")
             notice
-            PairingPillButton(title: "Cancel") { viewModel.penCancel() }
+            PairingPillButton(title: GoatL10n.string(.actionCancel, locale: effectiveLocale)) { viewModel.penCancel() }
         case .code(let code):
             codeContent(code)
         case .checking:
-            progress("Checking pairing status…", emphasized: true)
+            progress(GoatL10n.string(.pairingCheckingStatus, locale: effectiveLocale), emphasized: true)
             if let code = viewModel.lastPairingCode {
                 codeBlock(code, font: .title2)
             }
@@ -50,7 +55,7 @@ struct PairingViewCard: View {
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
             PairingFlowLayout(spacing: 8) {
-                PairingPillButton(title: "Cancel pairing") { viewModel.penCancel() }
+                PairingPillButton(title: GoatL10n.string(.pairingCancel, locale: effectiveLocale)) { viewModel.penCancel() }
                 PairingPillButton(title: "Scan again") { viewModel.penScanAgain() }
             }
         case .paired:
@@ -63,7 +68,11 @@ struct PairingViewCard: View {
             statusRow(symbol: "exclamationmark.circle", tint: palette.danger.color, title: "Not paired", detail: formatted.message)
             PairingFlowLayout(spacing: 8) {
                 if formatted.showLocalNetworkSettings {
-                    PairingPillButton(title: "Open Settings", tone: .primary, action: onOpenSettings)
+                    PairingPillButton(
+                        title: GoatL10n.string(.paletteOpenSettings, locale: effectiveLocale),
+                        tone: .primary,
+                        action: onOpenSettings
+                    )
                 }
                 PairingPillButton(title: "Scan again") { viewModel.penScanAgain() }
             }
@@ -130,13 +139,13 @@ struct PairingViewCard: View {
                 checkRow(symbol: "checkmark.circle.fill", tint: palette.foreground.color, text: "Codes match. Approve on GOAT Desktop.")
             case .mismatch:
                 checkRow(symbol: "xmark.circle.fill", tint: palette.danger.color, text: "Code does not match. Decline on GOAT Desktop.")
-                PairingPillButton(title: "Cancel pairing") { viewModel.penCancel() }
+                PairingPillButton(title: GoatL10n.string(.pairingCancel, locale: effectiveLocale)) { viewModel.penCancel() }
             case .incomplete:
                 EmptyView()
             }
         }
         if viewModel.codeCheck != .mismatch {
-            PairingPillButton(title: "Cancel") { viewModel.penCancel() }
+            PairingPillButton(title: GoatL10n.string(.actionCancel, locale: effectiveLocale)) { viewModel.penCancel() }
         }
     }
 

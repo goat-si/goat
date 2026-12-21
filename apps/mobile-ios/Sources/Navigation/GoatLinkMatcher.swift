@@ -62,7 +62,9 @@ enum GoatLinkMatcher {
     static func route(for match: Match, query: [String: String]) -> GoatRoute? {
         let p = match.params
         func ref() -> GoatThreadRef? {
-            guard let environmentId = p["environmentId"], let threadId = p["threadId"] else { return nil }
+            guard let environmentId = p["environmentId"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let threadId = p["threadId"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !environmentId.isEmpty, !threadId.isEmpty else { return nil }
             return GoatThreadRef(environmentId: environmentId, threadId: threadId)
         }
         // RN ThreadFiles / ThreadFile also read machine, project, folder and project name from the query
@@ -133,7 +135,9 @@ enum GoatLinkMatcher {
             guard let context = filesContext(), let path = p["path"] else { return nil }
             return .threadFile(context, path: path, line: GoatFilesContext.normalizedLine(query["line"]))
         case .threadMcpApp:
-            guard let ref = ref(), let itemId = p["itemId"] else { return nil }
+            guard let ref = ref(),
+                  let itemId = p["itemId"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !itemId.isEmpty else { return nil }
             return .threadMcpApp(ref, itemId: itemId)
         case .threadAttachment:
             guard let ref = ref(), let attachmentId = p["attachmentId"] else { return nil }

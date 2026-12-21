@@ -12,6 +12,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 /**
  * GOAT 2 Native Android design tokens.
@@ -349,27 +350,66 @@ object GoatTokens {
     val ExpandedBreakpoint: Dp = 840.dp
 
     // Typography: Roboto (FontFamily.SansSerif) + tabular numerals (`tnum`) for numeric data.
+    // All line heights keep >= 1.35x fontSize so Hangul glyphs never clip vertically (INV-07).
     val TabularFontFeature = "tnum"
+    const val MIN_HANGUL_LINE_HEIGHT_RATIO: Float = 1.35f
+
+    fun isKoreanLocale(locale: Locale = Locale.getDefault()): Boolean =
+        locale.language.equals("ko", ignoreCase = true)
+
+    /**
+     * Promotes Medium (500) emphasis to SemiBold (600) in Korean locales while keeping the
+     * canonical `{400, 500, 600}` weight triad (`DESIGN.md` §8.1 / `INV-07`).
+     */
+    fun emphasisWeight(
+        base: FontWeight = FontWeight.Medium,
+        locale: Locale = Locale.getDefault(),
+    ): FontWeight = if (
+        isKoreanLocale(locale) &&
+        base.weight in FontWeight.Medium.weight until FontWeight.SemiBold.weight
+    ) {
+        FontWeight.SemiBold
+    } else {
+        base
+    }
+
+    /**
+     * Applies Korean optical typography (`>= 600` emphasis lift and `0.sp` tracking instead of
+     * negative Latin tightening) without altering Latin metrics.
+     */
+    fun applyKoreanTypography(
+        style: TextStyle,
+        locale: Locale = Locale.getDefault(),
+    ): TextStyle {
+        if (!isKoreanLocale(locale)) return style
+        val liftedWeight = style.fontWeight?.let { emphasisWeight(it, locale) }
+        val opticalTracking = if (style.letterSpacing.isSp && style.letterSpacing.value < 0f) {
+            0.sp
+        } else {
+            style.letterSpacing
+        }
+        return style.copy(fontWeight = liftedWeight, letterSpacing = opticalTracking)
+    }
 
     val TypographySet = Typography(
         headlineSmall = TextStyle(
             fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.SemiBold,
             fontSize = 20.sp,
-            lineHeight = 26.sp,
+            lineHeight = 28.sp,
             letterSpacing = (-0.2).sp,
         ),
         titleLarge = TextStyle(
             fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.SemiBold,
             fontSize = 18.sp,
-            lineHeight = 24.sp,
+            lineHeight = 26.sp,
         ),
         titleMedium = TextStyle(
             fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.SemiBold,
             fontSize = 15.sp,
-            lineHeight = 20.sp,
+            lineHeight = 22.sp,
         ),
         bodyLarge = TextStyle(
             fontFamily = FontFamily.SansSerif,
@@ -387,7 +427,7 @@ object GoatTokens {
             fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.Normal,
             fontSize = 12.sp,
-            lineHeight = 16.sp,
+            lineHeight = 18.sp,
             fontFeatureSettings = TabularFontFeature,
         ),
         labelLarge = TextStyle(
@@ -401,23 +441,38 @@ object GoatTokens {
             fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.Medium,
             fontSize = 12.sp,
-            lineHeight = 16.sp,
+            lineHeight = 18.sp,
             fontFeatureSettings = TabularFontFeature,
         ),
         labelSmall = TextStyle(
             fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.Medium,
             fontSize = 12.sp,
-            lineHeight = 16.sp,
+            lineHeight = 18.sp,
             fontFeatureSettings = TabularFontFeature,
         ),
     )
+
+    fun typographyForLocale(locale: Locale = Locale.getDefault()): Typography {
+        if (!isKoreanLocale(locale)) return TypographySet
+        return Typography(
+            headlineSmall = applyKoreanTypography(TypographySet.headlineSmall, locale),
+            titleLarge = applyKoreanTypography(TypographySet.titleLarge, locale),
+            titleMedium = applyKoreanTypography(TypographySet.titleMedium, locale),
+            bodyLarge = applyKoreanTypography(TypographySet.bodyLarge, locale),
+            bodyMedium = applyKoreanTypography(TypographySet.bodyMedium, locale),
+            bodySmall = applyKoreanTypography(TypographySet.bodySmall, locale),
+            labelLarge = applyKoreanTypography(TypographySet.labelLarge, locale),
+            labelMedium = applyKoreanTypography(TypographySet.labelMedium, locale),
+            labelSmall = applyKoreanTypography(TypographySet.labelSmall, locale),
+        )
+    }
 
     val TabularNumericStyle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
-        lineHeight = 16.sp,
+        lineHeight = 18.sp,
         fontFeatureSettings = TabularFontFeature,
     )
 

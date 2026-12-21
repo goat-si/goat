@@ -85,7 +85,7 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
         Msg::ChangeThread(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Promote(reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
-        Msg::Delete(reply) => drop(reply.send(Err(gone()))),
+        Msg::Delete(reply) | Msg::DeleteIdle(reply) => drop(reply.send(Err(gone()))),
         Msg::StopForProviderLogout(reply) | Msg::StopForProviderAuthChange { reply, .. } => {
             let _ = reply.send(false);
         }

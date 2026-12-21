@@ -137,13 +137,16 @@ async fn has_ref_named(git: &Git, cwd: &Path, name: &str) -> bool {
     .is_ok_and(|s| !s.is_empty())
 }
 
-pub async fn check_worktree_base(
+/// Check repository membership (including bare repositories) without requiring a commit or
+/// validating the base ref. Returns the effective [`Git`] handle (with `GIT_DIR` set for bare repos).
+pub async fn check_repository(
     git: &Git,
-    launch: &WorktreeLaunch<'_>,
-) -> Result<(), PreflightError> {
-    let cwd = launch.workspace_root;
+    workspace_root: &Path,
+    project_title: &str,
+) -> Result<Git, PreflightError> {
+    let cwd = workspace_root;
     let root_str = cwd.to_string_lossy().into_owned();
-    let title = launch.project_title.to_string();
+    let title = project_title.to_string();
     let unavailable = |problem| PreflightError::FolderUnavailable {
         project_title: title.clone(),
         workspace_root: root_str.clone(),
@@ -211,6 +214,17 @@ pub async fn check_worktree_base(
             });
         }
     }
+    Ok(effective_git)
+}
+
+pub async fn check_worktree_base(
+    git: &Git,
+    launch: &WorktreeLaunch<'_>,
+) -> Result<(), PreflightError> {
+    let effective_git = check_repository(git, launch.workspace_root, launch.project_title).await?;
+    let cwd = launch.workspace_root;
+    let root_str = cwd.to_string_lossy().into_owned();
+    let title = launch.project_title.to_string();
     let git = &effective_git;
     if let Some(branch) = launch.branch {
         let names = git

@@ -187,7 +187,9 @@ impl From<GitActionError> for ForgeHostError {
             GitActionError::NotFound(msg) => Self::NotFound(msg),
             GitActionError::Unavailable(msg) => Self::Unavailable(msg),
             GitActionError::LockedFile(err) => Self::RetryablePrecondition(err.to_string()),
-            GitActionError::GitFailed(msg) | GitActionError::ForgeFailed(msg) => Self::Failed(msg),
+            GitActionError::GitFailed(msg)
+            | GitActionError::Cancelled(msg)
+            | GitActionError::ForgeFailed(msg) => Self::Failed(msg),
         }
     }
 }

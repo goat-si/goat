@@ -63,7 +63,6 @@ import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.media.MediaHostCalls
 import si.goat.mobile.core.media.MediaLibraryItem
 import si.goat.mobile.core.ffi.PenMediaProxyClient
-import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 
 internal sealed interface ResolvedVideoSource {
     val uri: Uri
@@ -95,38 +94,14 @@ internal fun resolveMediaProxyTarget(
 }
 
 /**
- * Extracts `(peerEnvironmentId, wireTarget, delegate)` from [FleetRoutedMediaHostCalls] safely
- * across both unminified Debug and R8-obfuscated Release builds (falls back to field-type &
- * fleet-target value-shape scanning when R8 renames private fields).
+ * Extracts `(peerEnvironmentId, wireTarget, delegate)` from [FleetRoutedMediaHostCalls] directly
+ * via compile-time typed properties (zero reflection, 100% R8-safe).
  */
 internal fun extractFleetRoutedFields(
     host: Any,
 ): Triple<String?, String?, MediaHostCalls?> {
-    var peerEnv = UniFFIReflectionSupport.readNullableString(host, "peerEnvironmentId")
-    var wireTarget = UniFFIReflectionSupport.readNullableString(host, "wireTarget")
-    var delegate = UniFFIReflectionSupport.readProperty(host, "delegate") as? MediaHostCalls
-    if (peerEnv != null && wireTarget != null && delegate != null) {
-        return Triple(peerEnv, wireTarget, delegate)
-    }
-    val stringValues = ArrayList<String>(2)
-    for (field in host.javaClass.declaredFields) {
-        val value = runCatching {
-            field.isAccessible = true
-            field.get(host)
-        }.getOrNull() ?: continue
-        when {
-            delegate == null && value is MediaHostCalls -> delegate = value
-            value is String -> stringValues.add(value)
-        }
-    }
-    if (wireTarget == null) {
-        wireTarget = stringValues.firstOrNull { LiveMediaHostCalls.parseFleetTarget(it).second != null }
-    }
-    if (peerEnv == null) {
-        peerEnv = stringValues.firstOrNull { it != wireTarget }
-            ?: wireTarget?.let { LiveMediaHostCalls.parseFleetTarget(it).second }
-    }
-    return Triple(peerEnv, wireTarget, delegate)
+    val routed = host as? FleetRoutedMediaHostCalls ?: return Triple(null, null, null)
+    return Triple(routed.peerEnvironmentId, routed.wireTarget, routed.delegate)
 }
 
 private fun isLiveMediaHost(hostCalls: MediaHostCalls): Boolean =

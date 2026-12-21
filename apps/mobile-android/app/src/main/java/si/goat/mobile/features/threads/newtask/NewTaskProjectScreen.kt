@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.newtask
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -116,16 +119,21 @@ fun NewTaskProjectScreen(
 
     PromptLinkEffect(route, catalog, workspace.threads, PromptLinkTargets(coreClient, store, threadDrafts, navigator)) { alert = it }
 
+    val addProjectLabel = stringResource(R.string.palette_add_project)
+    val searchProjectsPlaceholder = stringResource(R.string.library_rn_165511761be2855c)
+    val noProjectTitle = stringResource(R.string.threads_no_project)
+    val noMatchingProjectsTitle = stringResource(R.string.threads_no_matching_projects)
+
     Column(Modifier.fillMaxSize().background(colors.screen)) {
         NewTaskScreenHeader(
             title = "Choose project",
             subtitle = chooser.subtitle,
             onBack = { navigator.goBack() },
-            actions = listOfNotNull(onAddProject?.let { NewTaskHeaderAction(Icons.Rounded.Add, "Add project", it) }),
+            actions = listOfNotNull(onAddProject?.let { NewTaskHeaderAction(Icons.Rounded.Add, addProjectLabel, it) }),
             below = {
                 GoatSearchField(
                     query = search,
-                    placeholder = "Search projects",
+                    placeholder = searchProjectsPlaceholder,
                     onQueryChange = { search = it },
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
                 )
@@ -140,7 +148,7 @@ fun NewTaskProjectScreen(
                 item("start-locations") {
                     NewTaskGroupedCard {
                         NewTaskNavigationRow(
-                            title = "No project",
+                            title = noProjectTitle,
                             subtitle = "Start in the default folder on ${startTarget.label}",
                             leading = { Icon(Icons.AutoMirrored.Outlined.Chat, null, tint = colors.foregroundMuted, modifier = Modifier.size(22.dp)) },
                             onClick = { selectProject(noProjectStartLocation(startTarget.environmentId)) },
@@ -160,7 +168,7 @@ fun NewTaskProjectScreen(
                     ProjectEmptyCard(catalog, startTarget?.label, navigator, onAddProject)
                 }
                 visibleRows.isEmpty() -> item("no-match") {
-                    EmptyMessage("No matching projects", "Try a project name, folder or machine.")
+                    EmptyMessage(noMatchingProjectsTitle, "Try a project name, folder or machine.")
                 }
                 else -> item("projects") {
                     NewTaskGroupedCard {

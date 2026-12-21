@@ -1,5 +1,8 @@
 package si.goat.mobile.features.pairing.fleet
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -124,10 +127,11 @@ fun FleetSwitcherSheet(
                 .imePadding(),
             contentAlignment = Alignment.BottomCenter,
         ) {
+            val closeLabel = stringResource(R.string.fleet_close)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .semantics { contentDescription = "Close" }
+                    .semantics { contentDescription = closeLabel }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -208,7 +212,7 @@ fun FleetSwitcherSheetContent(
 
     promoteDialogPair?.let { (currentHub, standby) ->
         val sleepNote = if (FleetSwitcherModel.isSleepProneMachine(standby.label)) {
-            "\n\nLaptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server."
+            "\n\n" + stringResource(R.string.fleet_hub_laptop)
         } else {
             ""
         }
@@ -219,13 +223,13 @@ fun FleetSwitcherSheetContent(
             textContentColor = colors.foregroundMuted,
             title = {
                 Text(
-                    text = "Set ${standby.label} as Hub?",
+                    text = stringResource(R.string.fleet_hub_question, standby.label),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 )
             },
             text = {
                 Text(
-                    text = "Make ${standby.label} your primary Hub? ${currentHub.label} stays saved on this phone and will reconnect automatically when it returns.$sleepNote",
+                    text = stringResource(R.string.fleet_hub_explanation, standby.label, currentHub.label) + sleepNote,
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -236,12 +240,12 @@ fun FleetSwitcherSheetContent(
                         onSetHub?.invoke(standby.environmentId)
                     },
                 ) {
-                    Text("Set as Hub", color = colors.foreground, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.fleet_hub_confirm), color = colors.foreground, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { promoteDialogPair = null }) {
-                    Text("Cancel", color = colors.foregroundMuted)
+                    Text(stringResource(R.string.fleet_cancel), color = colors.foregroundMuted)
                 }
             },
         )
@@ -279,7 +283,7 @@ fun FleetSwitcherSheetContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Machines",
+                        text = stringResource(R.string.fleet_machines),
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontSize = 20.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -293,12 +297,13 @@ fun FleetSwitcherSheetContent(
                         color = colors.foregroundMuted,
                     )
                 }
+                val closeLabel = stringResource(R.string.fleet_close)
                 Box(
                     modifier = Modifier
                         .size(GoatTokens.MinTouchTarget)
                         .testTag("fleet-switcher-close")
                         .clip(CircleShape)
-                        .semantics { contentDescription = "Close" }
+                        .semantics { contentDescription = closeLabel }
                         .clickable(role = Role.Button, onClick = handleClose),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -338,12 +343,12 @@ fun FleetSwitcherSheetContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Hub (${currentHub.label}) is offline",
+                        text = stringResource(R.string.fleet_hub_offline, currentHub.label),
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                     )
                     Text(
-                        text = "Switch to ${standby.label} now or promote it as your primary Hub.",
+                        text = stringResource(R.string.fleet_hub_switch, standby.label),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -358,7 +363,7 @@ fun FleetSwitcherSheetContent(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Set ${standby.label} as Hub",
+                            text = stringResource(R.string.fleet_hub_set, standby.label),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.onPrimary,
                         )
@@ -390,25 +395,24 @@ fun FleetSwitcherSheetContent(
                         tint = colors.foregroundTertiary,
                         modifier = Modifier.size(18.dp),
                     )
+                    val searchLabel = stringResource(R.string.fleet_search)
+                    val clearSearchLabel = stringResource(R.string.fleet_clear)
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 15.sp,
-                            color = colors.foreground,
-                        ),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, color = colors.foreground),
                         cursorBrush = SolidColor(colors.focus),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 44.dp)
                             .testTag("fleet-search-input")
-                            .semantics { contentDescription = "Search machines" },
+                            .semantics { contentDescription = searchLabel },
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (query.isEmpty()) {
                                     Text(
-                                        text = "Search machines",
+                                        text = searchLabel,
                                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                         color = colors.foregroundTertiary,
                                     )
@@ -421,7 +425,7 @@ fun FleetSwitcherSheetContent(
                         Box(
                             modifier = Modifier
                                 .size(GoatTokens.MinTouchTarget)
-                                .semantics { contentDescription = "Clear search" }
+                                .semantics { contentDescription = clearSearchLabel }
                                 .clickable(role = Role.Button) { query = "" },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -438,10 +442,10 @@ fun FleetSwitcherSheetContent(
 
             // Filter chips: All / Needs you / Online / Offline
             val filterChips = listOf(
-                Triple(FleetHealthFilter.ALL, "All", counts.total),
-                Triple(FleetHealthFilter.NEEDS_YOU, "Needs you", counts.needsYou),
-                Triple(FleetHealthFilter.ONLINE, "Online", counts.online),
-                Triple(FleetHealthFilter.OFFLINE, "Offline", counts.offline),
+                Triple(FleetHealthFilter.ALL, stringResource(R.string.fleet_all), counts.total),
+                Triple(FleetHealthFilter.NEEDS_YOU, stringResource(R.string.fleet_needs), counts.needsYou),
+                Triple(FleetHealthFilter.ONLINE, stringResource(R.string.fleet_online), counts.online),
+                Triple(FleetHealthFilter.OFFLINE, stringResource(R.string.fleet_offline), counts.offline),
             )
             Row(
                 modifier = Modifier
@@ -507,18 +511,14 @@ fun FleetSwitcherSheetContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = if (machines.isEmpty()) "No machines paired yet" else "No matching machines",
+                        text = stringResource(if (machines.isEmpty()) R.string.fleet_no_paired else R.string.fleet_no_matching),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = if (machines.isEmpty()) {
-                            "Pair your desktop with a QR code to control bots and threads from here."
-                        } else {
-                            "Try a different search term or health filter."
-                        },
+                        text = stringResource(if (machines.isEmpty()) R.string.fleet_pair_explanation else R.string.fleet_search_explanation),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         textAlign = TextAlign.Center,
@@ -564,6 +564,7 @@ fun FleetSwitcherSheetContent(
 
                             is FleetSwitcherListItem.AllMachines -> {
                                 val isSelected = selectedEnvironmentId == null
+                                val allMachinesLabel = stringResource(R.string.fleet_all_machines)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -573,31 +574,20 @@ fun FleetSwitcherSheetContent(
                                         .clip(RowShape)
                                         .background(if (isSelected) colors.card else Color.Transparent)
                                         .clickable(role = Role.Button) { handleSelect(null) }
-                                        .semantics {
-                                            contentDescription = "All machines"
-                                            selected = isSelected
-                                        }
+                                        .semantics { contentDescription = allMachinesLabel; selected = isSelected }
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.statusOnline),
-                                    )
+                                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(colors.statusOnline))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "All machines",
-                                            style = MaterialTheme.typography.bodyLarge.copy(
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            ),
+                                            text = allMachinesLabel,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                                             color = colors.foreground,
                                         )
                                         Text(
-                                            text = "${item.online} of ${item.total} online",
+                                            text = stringResource(R.string.fleet_online_count, item.online.toString(), item.total.toString()),
                                             style = TabularCountStyle,
                                             color = colors.foregroundMuted,
                                         )
@@ -623,10 +613,9 @@ fun FleetSwitcherSheetContent(
 
             // Sticky footer: "+ Pair machine"
             HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+            val pairMachineLabel = stringResource(R.string.fleet_pair)
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Row(
                     modifier = Modifier
@@ -636,23 +625,15 @@ fun FleetSwitcherSheetContent(
                         .clip(CircleShape)
                         .background(colors.primary)
                         .clickable(role = Role.Button, onClick = handlePair)
-                        .semantics { contentDescription = "Pair machine" }
+                        .semantics { contentDescription = pairMachineLabel }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = colors.onPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Icon(imageVector = Icons.Rounded.Add, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "Pair machine",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
+                        text = pairMachineLabel,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.onPrimary,
                     )
                 }
@@ -733,11 +714,8 @@ private fun FleetMachineRow(
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = "Hub",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
+                                text = stringResource(R.string.fleet_hub),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.screen,
                             )
                         }
@@ -753,7 +731,7 @@ private fun FleetMachineRow(
             }
         }
         if (onTogglePin != null) {
-            val pinLabel = if (item.pinned) "Unpin ${machine.label}" else "Pin ${machine.label}"
+            val pinLabel = stringResource(if (item.pinned) R.string.fleet_unpin else R.string.fleet_pin, machine.label)
             Box(
                 modifier = Modifier
                     .size(GoatTokens.MinTouchTarget)

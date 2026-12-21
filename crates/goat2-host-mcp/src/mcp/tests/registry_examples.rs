@@ -444,6 +444,9 @@ fn registry_examples_decode() {
                 "project.delete" => {
                     serde_json::from_value::<part5_ops::ProjectDeleteArgs>(a).map(|_| ())
                 }
+                "thread.delete" => {
+                    serde_json::from_value::<part5_ops::ThreadDeleteArgs>(a).map(|_| ())
+                }
                 "thread.diff" => serde_json::from_value::<part5_ops::ThreadDiffArgs>(a).map(|_| ()),
                 "queue.promote_to_steer" => {
                     serde_json::from_value::<part5_ops::QueuePromoteToSteerArgs>(a).map(|_| ())

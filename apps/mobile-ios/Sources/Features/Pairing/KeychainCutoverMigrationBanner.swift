@@ -4,6 +4,7 @@ import SwiftUI
 /// Keychain cutover status and explicit Retry when locked/postponed/failed.
 public struct KeychainCutoverMigrationBanner: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let state: KeychainCutoverMigrationState
     public let onRetry: () -> Void
 
@@ -86,7 +87,11 @@ public struct KeychainCutoverMigrationBanner: View {
                 Spacer(minLength: 4)
             }
             if showRetry {
-                GoatCardActionButton("Retry migration", systemImage: "arrow.clockwise", action: onRetry)
+                GoatCardActionButton(
+                    GoatL10n.string(.pairingRetryMigration, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                    systemImage: "arrow.clockwise",
+                    action: onRetry
+                )
             }
         }
         .padding(GoatTokens.Layout.cardPadding)

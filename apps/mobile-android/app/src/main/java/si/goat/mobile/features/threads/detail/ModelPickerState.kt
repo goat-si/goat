@@ -1,0 +1,429 @@
+package si.goat.mobile.features.threads.detail
+
+import android.content.Context
+import androidx.compose.ui.graphics.Color
+import kotlin.math.roundToInt
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+
+/** Identical model slugs on separate signed-in accounts remain distinct selections. */
+internal fun ComposerModelOption.matchesSelection(selection: ComposerSelection): Boolean =
+    id == selection.modelId && providerInstanceId == selection.providerInstanceId
+
+/** The two stages of the Option A one-sheet picker (DESIGN.md §5.1, PHIL-07). */
+internal enum class ModelPickerStage {
+    /** Stage 1: centered effort title, model switcher, grooved effort rail, and hairline footer. */
+    EFFORT,
+
+    /** Stage 2: provider dock, unified search+model card, filter menu, and pinned effort footer. */
+    MODELS,
+}
+
+/** One tab of the Stage 2 horizontal provider dock: Favorites (`★`) followed by one tab per provider. */
+internal sealed interface ModelPickerProviderTab {
+    data object Favorites : ModelPickerProviderTab
+    data class Provider(val name: String) : ModelPickerProviderTab
+}
+
+/** One provider group of the Stage 2 model list. */
+internal data class ModelPickerGroup(
+    val provider: String,
+    val models: List<ComposerModelOption>,
+)
+
+/** How a Stage 2 model row marks its choice: the selected fill only, never a checkmark (PHIL-01). */
+internal data class ModelRowMarking(
+    val selectedFill: Boolean,
+    val trailingCheckmark: Boolean,
+    val border: Boolean,
+)
+
+/** Fill and ink of a Stage 2 model row. The selected row uses the full-bodied ink fill (PHIL-03). */
+internal data class ModelRowColors(
+    val container: Color,
+    val content: Color,
+    val secondaryContent: Color,
+)
+
+internal fun modelRowColors(marking: ModelRowMarking, colors: GoatColorTokens): ModelRowColors =
+    if (marking.selectedFill) {
+        ModelRowColors(container = colors.primary, content = colors.onPrimary, secondaryContent = colors.onPrimary)
+    } else {
+        ModelRowColors(container = Color.Transparent, content = colors.foreground, secondaryContent = colors.foregroundMuted)
+    }
+
+/** Where a model advertises Persistent: as a mode, as an effort, or not at all. */
+internal enum class PersistenceSource { NONE, MODE, EFFORT }
+
+/** One row of the Stage 1 options menu. */
+internal data class PickerOptionEntry(
+    val label: String,
+    val persistent: Boolean,
+)
+
+private val SHORT_STEP_LABELS: Map<String, String> = mapOf(
+    "Medium" to "Med",
+    "Extra High" to "Extra",
+    "Minimal" to "Min",
+)
+
+internal fun shortEffortStepLabel(label: String, stepCount: Int): String =
+    if (stepCount >= 5) SHORT_STEP_LABELS[label] ?: label else label
+
+/**
+ * Pure state of the one-sheet picker.
+ *
+ * The sheet edits [draft] and commits it once when it closes ([committedSelection]), because
+ * committing a selection closes the sheet. Back on Stage 2 folds to Stage 1 ([back]).
+ */
+internal data class ModelPickerState(
+    val original: ComposerSelection,
+    val draft: ComposerSelection,
+    val stage: ModelPickerStage = ModelPickerStage.EFFORT,
+    val query: String = "",
+    /** The dock tab chosen in Stage 2; null follows the current model's provider. */
+    val chosenTab: ModelPickerProviderTab? = null,
+    val favoriteModelIds: Set<String> = emptySet(),
+    val showLegacy: Boolean = false,
+    val manageHidden: Boolean = false,
+    val hiddenModelIds: Set<String> = emptySet(),
+    val unhiddenModelIds: Set<String> = emptySet(),
+) {
+    fun openModelList(): ModelPickerState = copy(stage = ModelPickerStage.MODELS, query = "", chosenTab = null)
+
+    fun selectTab(tab: ModelPickerProviderTab): ModelPickerState = copy(chosenTab = tab, query = "")
+
+    fun isFavorite(modelId: String): Boolean = modelId in favoriteModelIds
+
+    fun toggleFavorite(modelId: String): ModelPickerState = copy(
+        favoriteModelIds = if (modelId in favoriteModelIds) favoriteModelIds - modelId else favoriteModelIds + modelId,
+    )
+
+    fun isHidden(option: ComposerModelOption): Boolean = when {
+        option.id in unhiddenModelIds -> false
+        option.id in hiddenModelIds -> true
+        else -> option.isHidden
+    }
+
+    fun toggleHidden(option: ComposerModelOption): ModelPickerState =
+        if (isHidden(option)) {
+            copy(
+                hiddenModelIds = hiddenModelIds - option.id,
+                unhiddenModelIds = if (option.isHidden) unhiddenModelIds + option.id else unhiddenModelIds,
+            )
+        } else {
+            copy(
+                hiddenModelIds = hiddenModelIds + option.id,
+                unhiddenModelIds = unhiddenModelIds - option.id,
+            )
+        }
+
+    fun toggleHidden(modelId: String): ModelPickerState = copy(
+        hiddenModelIds = if (modelId in hiddenModelIds) hiddenModelIds - modelId else hiddenModelIds + modelId,
+        unhiddenModelIds = unhiddenModelIds - modelId,
+    )
+
+    fun toggleShowLegacy(): ModelPickerState = copy(showLegacy = !showLegacy)
+
+    fun toggleManageHidden(): ModelPickerState = copy(manageHidden = !manageHidden)
+
+    fun hasActiveFilters(): Boolean = showLegacy || manageHidden
+
+    fun hasLegacyModels(models: List<ComposerModelOption>): Boolean = models.any { it.isLegacy }
+
+    fun activeTab(models: List<ComposerModelOption>): ModelPickerProviderTab {
+        val availableProviders = providers(models)
+        when (val current = chosenTab) {
+            ModelPickerProviderTab.Favorites -> return current
+            is ModelPickerProviderTab.Provider -> if (current.name in availableProviders) return current
+            null -> Unit
+        }
+        val selectedProvider = models.firstOrNull { it.id == draft.modelId }?.provider
+        if (!selectedProvider.isNullOrBlank()) return ModelPickerProviderTab.Provider(selectedProvider)
+        return availableProviders.firstOrNull()?.let { ModelPickerProviderTab.Provider(it) }
+            ?: ModelPickerProviderTab.Favorites
+    }
+
+    /** Rows of the active Stage 2 dock tab: one provider's models, or favorites (all models while searching). */
+    fun visibleModels(models: List<ComposerModelOption>): List<ComposerModelOption> {
+        val needle = query.trim()
+        val revealLegacy = manageHidden || showLegacy
+        val scoped = when (val tab = activeTab(models)) {
+            ModelPickerProviderTab.Favorites -> if (needle.isEmpty()) models.filter { it.id in favoriteModelIds } else models
+            is ModelPickerProviderTab.Provider -> models.filter { it.provider == tab.name }
+        }
+        val visibilityFiltered = scoped.filter { option ->
+            val selected = option.id == draft.modelId
+            val hidden = isHidden(option)
+            (!option.isLegacy || revealLegacy || selected) && (!hidden || manageHidden || selected)
+        }
+        if (needle.isEmpty()) return visibilityFiltered
+        return visibilityFiltered.filter { option ->
+            option.label.contains(needle, ignoreCase = true) ||
+                option.provider.contains(needle, ignoreCase = true) ||
+                option.id.contains(needle, ignoreCase = true) ||
+                option.subtitle?.contains(needle, ignoreCase = true) == true
+        }
+    }
+
+    fun searchPlaceholder(models: List<ComposerModelOption>): String = when (val tab = activeTab(models)) {
+        is ModelPickerProviderTab.Provider -> "Search ${tab.name} models"
+        ModelPickerProviderTab.Favorites -> "Search all models"
+    }
+
+    fun emptyStateText(models: List<ComposerModelOption>): String {
+        val needle = query.trim()
+        return when {
+            activeTab(models) == ModelPickerProviderTab.Favorites && needle.isEmpty() -> "No favorite models"
+            needle.isNotEmpty() -> "No matching models"
+            else -> "No available models"
+        }
+    }
+
+    /** Header effort title matching RN `effortTitle` (ThreadSettingsControls.tsx:128-135). */
+    fun effortTitle(model: ComposerModelOption?): String {
+        if (isPersistent(draft)) return "Persistent"
+        val steps = effortSteps(model)
+        if (steps.isNotEmpty()) return steps.firstOrNull { it == draft.effort } ?: steps.first()
+        return if (model != null || draft.modelLabel.isNotBlank()) "Standard" else "Reasoning"
+    }
+
+    /** Explanatory caption below the quiet effort slider when a model exposes no reasoning levels. */
+    fun noReasoningCaption(model: ComposerModelOption?): String =
+        formatNoReasoningCaption(model?.label ?: draft.modelLabel)
+
+    fun isDefaultEffort(model: ComposerModelOption?): Boolean {
+        if (model == null || isPersistent(draft)) return false
+        val steps = effortSteps(model)
+        if (steps.isEmpty()) return false
+        val current = steps.firstOrNull { it == draft.effort } ?: return false
+        return model.defaultEffort != null && current.equals(model.defaultEffort, ignoreCase = true)
+    }
+
+    /** Picking a model returns to Stage 1 and keeps the effort and mode when the model has them. */
+    fun chooseModel(option: ComposerModelOption): ModelPickerState {
+        val steps = effortSteps(option)
+        return copy(
+            draft = draft.copy(
+                modelId = option.id,
+                modelLabel = option.label,
+                providerInstanceId = option.providerInstanceId,
+                effort = option.efforts.firstOrNull { it == draft.effort }
+                    ?: steps.firstOrNull { it.equals("High", ignoreCase = true) }
+                    ?: steps.firstOrNull()
+                    ?: draft.effort,
+                mode = option.modes.firstOrNull { it == draft.mode }
+                    ?: defaultMode(option)
+                    ?: draft.mode,
+            ),
+            stage = ModelPickerStage.EFFORT,
+            query = "",
+        )
+    }
+
+    /** An ordinary effort step also leaves Persistent, whichever field carried it. */
+    fun chooseEffort(effort: String, model: ComposerModelOption?): ModelPickerState {
+        val mode = if (ComposerModeSemantics.isPersistent(draft.mode)) {
+            defaultMode(model) ?: draft.mode
+        } else {
+            draft.mode
+        }
+        return copy(draft = draft.copy(effort = effort, mode = mode))
+    }
+
+    fun chooseMode(mode: String): ModelPickerState = copy(draft = draft.copy(mode = mode))
+
+    fun chooseRuntimeMode(runtimeMode: String): ModelPickerState =
+        copy(draft = draft.copy(runtimeMode = runtimeMode))
+
+    /** Turns Persistent on or off in the field the model uses for it. */
+    fun togglePersistent(model: ComposerModelOption?): ModelPickerState {
+        val on = isPersistent(draft)
+        return when (persistenceSource(model)) {
+            PersistenceSource.NONE -> this
+            PersistenceSource.MODE -> chooseMode(
+                if (on) defaultMode(model) ?: draft.mode else persistentLabel(model?.modes),
+            )
+            PersistenceSource.EFFORT -> if (on) {
+                val steps = effortSteps(model)
+                copy(
+                    draft = draft.copy(
+                        effort = steps.firstOrNull { it.equals("High", ignoreCase = true) }
+                            ?: steps.firstOrNull()
+                            ?: draft.effort,
+                    ),
+                )
+            } else {
+                copy(draft = draft.copy(effort = persistentLabel(model?.efforts)))
+            }
+        }
+    }
+
+    fun updateQuery(value: String): ModelPickerState = copy(query = value)
+
+    /** Android Back: Stage 2 folds to Stage 1 (non-null); Stage 1 returns null and the sheet closes. */
+    fun back(): ModelPickerState? = when (stage) {
+        ModelPickerStage.MODELS -> copy(stage = ModelPickerStage.EFFORT, query = "")
+        ModelPickerStage.EFFORT -> null
+    }
+
+    /** The selection to commit when the sheet closes, or null when nothing changed. */
+    fun committedSelection(): ComposerSelection? = draft.takeIf { it != original }
+
+    companion object {
+        fun open(
+            selection: ComposerSelection,
+            favoriteModelIds: Set<String> = emptySet(),
+            hiddenModelIds: Set<String> = emptySet(),
+        ): ModelPickerState = ModelPickerState(
+            original = selection,
+            draft = selection,
+            favoriteModelIds = favoriteModelIds,
+            hiddenModelIds = hiddenModelIds,
+        )
+
+        /** Distinct providers in catalog first-seen order. */
+        fun providers(models: List<ComposerModelOption>): List<String> =
+            models.map { it.provider }.distinct()
+
+        /** Stage 2 horizontal provider dock tabs: Favorites first, then one tab per provider. */
+        fun dockTabs(models: List<ComposerModelOption>): List<ModelPickerProviderTab> =
+            listOf(ModelPickerProviderTab.Favorites) + providers(models).map { ModelPickerProviderTab.Provider(it) }
+
+        /** Effort rail steps. Persistent is its own option (infinity), never a rail step. */
+        fun effortSteps(model: ComposerModelOption?): List<String> =
+            model?.efforts.orEmpty().filterNot { ComposerModeSemantics.isPersistent(it) }
+
+        /** The model's default mode: its first mode that is not Persistent. */
+        fun defaultMode(model: ComposerModelOption?): String? =
+            model?.modes?.firstOrNull { !ComposerModeSemantics.isPersistent(it) }
+
+        fun persistenceSource(model: ComposerModelOption?): PersistenceSource = when {
+            model == null -> PersistenceSource.NONE
+            model.modes.any { ComposerModeSemantics.isPersistent(it) } -> PersistenceSource.MODE
+            model.efforts.any { ComposerModeSemantics.isPersistent(it) } -> PersistenceSource.EFFORT
+            else -> PersistenceSource.NONE
+        }
+
+        fun isPersistent(selection: ComposerSelection): Boolean =
+            ComposerModeSemantics.isPersistent(selection.mode) ||
+                ComposerModeSemantics.isPersistent(selection.effort)
+
+        private fun persistentLabel(values: List<String>?): String =
+            values?.firstOrNull { ComposerModeSemantics.isPersistent(it) } ?: "Persistent"
+
+        /** Options menu rows: the model's modes, then Persistent when the model offers it anywhere. */
+        fun optionEntries(model: ComposerModelOption?): List<PickerOptionEntry> {
+            val modes = model?.modes.orEmpty()
+                .filterNot { ComposerModeSemantics.isPersistent(it) }
+                .map { PickerOptionEntry(label = it, persistent = false) }
+            val persistent = if (persistenceSource(model) != PersistenceSource.NONE) {
+                listOf(PickerOptionEntry(label = "Persistent", persistent = true))
+            } else {
+                emptyList()
+            }
+            return modes + persistent
+        }
+
+        /** Speed-only modes (Standard / Fast / Ultrafast) for the Speed corner / footer trigger. */
+        fun speedModes(model: ComposerModelOption?): List<String> {
+            val modes = model?.modes.orEmpty().filterNot { ComposerModeSemantics.isPersistent(it) }
+            return if (modes.any { ComposerModeSemantics.speedBolts(it) > 0 }) modes else emptyList()
+        }
+
+        /** Stage 2 groups by provider in catalog order, filtered by model or provider name. */
+        fun groups(models: List<ComposerModelOption>, query: String): List<ModelPickerGroup> {
+            val needle = query.trim()
+            return models
+                .filter { option ->
+                    needle.isEmpty() ||
+                        option.label.contains(needle, ignoreCase = true) ||
+                        option.provider.contains(needle, ignoreCase = true) ||
+                        option.id.contains(needle, ignoreCase = true)
+                }
+                .groupBy { it.provider }
+                .map { (provider, options) -> ModelPickerGroup(provider, options) }
+        }
+
+        fun rowMarking(option: ComposerModelOption, draft: ComposerSelection): ModelRowMarking =
+            ModelRowMarking(
+                selectedFill = option.id == draft.modelId &&
+                    (option.providerInstanceId == null || draft.providerInstanceId == null || option.providerInstanceId == draft.providerInstanceId),
+                trailingCheckmark = false,
+                border = false,
+            )
+
+        /** Stage 1 options row summary: null at the default (PHIL-02), else the chosen option. */
+        fun optionsSummary(draft: ComposerSelection, model: ComposerModelOption?): String? {
+            if (isPersistent(draft)) return "Persistent"
+            val mode = draft.mode.trim()
+            val speed = ComposerModeSemantics.speedBolts(mode) > 0
+            return if (!speed && ComposerModeSemantics.isSilentMode(mode, model)) null else mode
+        }
+
+        /**
+         * Rail step under a horizontal pointer position: tap, drag start and drag share this mapping.
+         * In right-to-left layouts the rail is mirrored (first step at the right), so [x] is measured
+         * from the right edge.
+         */
+        fun effortIndexAt(x: Float, width: Float, count: Int, rtl: Boolean = false): Int {
+            if (count <= 0 || width <= 0f) return -1
+            val fromStart = if (rtl) width - x else x
+            return ((fromStart / width) * count).toInt().coerceIn(0, count - 1)
+        }
+
+        /** Rail step for an accessibility progress value (TalkBack adjust, setProgress). */
+        fun effortIndexForProgress(value: Float, count: Int): Int {
+            if (count <= 0) return -1
+            return value.roundToInt().coerceIn(0, count - 1)
+        }
+    }
+}
+
+// Lane A9 hook: internal so the new-thread draft's registered NewTaskThreadSettings and NewTaskModelPicker routes
+// (RN Stack.tsx:884-892) host this picker's two stages instead of copying them.
+internal object ModelPickerFavoritesStore {
+    private const val PREFS_NAME = "goat2_model_picker_prefs"
+    private const val KEY_FAVORITE_MODEL_IDS = "favorite_model_ids"
+    private const val KEY_HIDDEN_MODEL_IDS = "hidden_model_ids"
+
+    @Volatile
+    private var memoryFavorites: Set<String>? = null
+
+    @Volatile
+    private var memoryHidden: Set<String>? = null
+
+    private fun readSet(context: Context, key: String): Set<String> = runCatching {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getStringSet(key, null)
+            ?.toSet()
+    }.getOrNull() ?: emptySet()
+
+    private fun writeSet(context: Context, key: String, next: Set<String>) {
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putStringSet(key, next.toSet())
+                .apply()
+        }
+    }
+
+    fun load(context: Context): Set<String> =
+        memoryFavorites ?: readSet(context, KEY_FAVORITE_MODEL_IDS).also { memoryFavorites = it }
+
+    fun save(context: Context, next: Set<String>) {
+        memoryFavorites = next
+        writeSet(context, KEY_FAVORITE_MODEL_IDS, next)
+    }
+
+    fun loadHidden(context: Context): Set<String> =
+        memoryHidden ?: readSet(context, KEY_HIDDEN_MODEL_IDS).also { memoryHidden = it }
+
+    fun saveHidden(context: Context, next: Set<String>) {
+        memoryHidden = next
+        writeSet(context, KEY_HIDDEN_MODEL_IDS, next)
+    }
+}

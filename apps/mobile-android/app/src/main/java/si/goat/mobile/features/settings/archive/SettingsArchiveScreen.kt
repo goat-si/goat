@@ -1,5 +1,8 @@
 package si.goat.mobile.features.settings.archive
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -116,13 +119,14 @@ internal fun SettingsArchiveScreen(
                 }
                 DropdownMenu(expanded = optionsOpen, onDismissRequest = { optionsOpen = false }) {
                     Text(
-                        text = "Environment",
+                        text = stringResource(R.string.palette_hint_environment),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
+                    val allEnvsLabel = stringResource(R.string.settings_suite_scope_all_envs)
                     DropdownMenuItem(
-                        text = { Text((if (state.archivedEnvironmentId == null) "\u2713 " else "") + "All environments") },
+                        text = { Text((if (state.archivedEnvironmentId == null) "\u2713 " else "") + allEnvsLabel) },
                         onClick = {
                             viewModel.setArchivedEnvironmentId(null)
                             optionsOpen = false
@@ -145,15 +149,17 @@ internal fun SettingsArchiveScreen(
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
+                    val newestLabel = stringResource(R.string.settings_suite_newest_first)
+                    val oldestLabel = stringResource(R.string.settings_suite_oldest_first)
                     DropdownMenuItem(
-                        text = { Text((if (state.archivedNewestFirst) "\u2713 " else "") + "Newest first") },
+                        text = { Text((if (state.archivedNewestFirst) "\u2713 " else "") + newestLabel) },
                         onClick = {
                             viewModel.setArchivedNewestFirst(true)
                             optionsOpen = false
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text((if (!state.archivedNewestFirst) "\u2713 " else "") + "Oldest first") },
+                        text = { Text((if (!state.archivedNewestFirst) "\u2713 " else "") + oldestLabel) },
                         onClick = {
                             viewModel.setArchivedNewestFirst(false)
                             optionsOpen = false
@@ -300,13 +306,13 @@ private fun ArchivedThreadSwipeBackground(direction: SwipeToDismissBoxValue) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = null, tint = colors.foreground)
-                Text("Unarchive", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                Text(stringResource(R.string.settings_suite_unarchive), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
             }
             SwipeToDismissBoxValue.EndToStart -> Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Delete", style = MaterialTheme.typography.labelLarge, color = colors.danger)
+                Text(stringResource(R.string.settings_suite_delete), style = MaterialTheme.typography.labelLarge, color = colors.danger)
                 Icon(Icons.Outlined.Delete, contentDescription = null, tint = colors.danger)
             }
             SwipeToDismissBoxValue.Settled -> Unit
@@ -368,13 +374,13 @@ private fun ArchivedThreadRowContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AutomationPillButton(
-                    label = "Unarchive",
+                    label = stringResource(R.string.settings_suite_unarchive),
                     accessibilityLabel = SettingsArchiveLogic.unarchiveAccessibility(thread.title),
                     enabled = !busy,
                     onClick = onUnarchive,
                 )
                 AutomationPillButton(
-                    label = "Delete",
+                    label = stringResource(R.string.settings_suite_delete),
                     accessibilityLabel = SettingsArchiveLogic.deleteAccessibility(thread.title),
                     destructive = true,
                     enabled = !busy,

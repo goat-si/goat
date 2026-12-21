@@ -90,7 +90,8 @@
               "current",
               "isDefault",
               "worktreePath"
-            ]
+            ],
+            "additionalProperties": false
           }
         },
         "isRepo": {
@@ -98,6 +99,9 @@
         },
         "hasPrimaryRemote": {
           "type": "boolean"
+        },
+        "primaryRemote": {
+          "type": "string"
         },
         "nextCursor": {
           "type": [
@@ -115,7 +119,8 @@
         "hasPrimaryRemote",
         "nextCursor",
         "totalCount"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -210,7 +215,8 @@
                     "status",
                     "archived",
                     "busy"
-                  ]
+                  ],
+                  "additionalProperties": false
                 }
               },
               "dirtyCount": {
@@ -238,13 +244,15 @@
               "threads",
               "dirtyCount",
               "aheadCount"
-            ]
+            ],
+            "additionalProperties": false
           }
         }
       },
       "required": [
         "worktrees"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -341,7 +349,8 @@
         "branchDeleted",
         "notes",
         "recoverablePath"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -421,7 +430,8 @@
               "path",
               "branch",
               "reason"
-            ]
+            ],
+            "additionalProperties": false
           }
         },
         "kept": {
@@ -446,7 +456,8 @@
               "path",
               "branch",
               "reason"
-            ]
+            ],
+            "additionalProperties": false
           }
         },
         "remaining": {
@@ -459,7 +470,8 @@
         "removed",
         "kept",
         "remaining"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {

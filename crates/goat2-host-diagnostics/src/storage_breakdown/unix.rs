@@ -53,13 +53,13 @@ pub(super) struct MountBoundary {
     mount: MountIdentity,
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {
     static TEST_DENY_OPENAT2: std::cell::RefCell<Option<(Vec<Vec<u8>>, i32)>> =
         const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn set_test_openat2_deny(names: &[&[u8]], errno: i32) {
     TEST_DENY_OPENAT2.with(|cell| {
         *cell.borrow_mut() = if names.is_empty() {
@@ -222,7 +222,7 @@ pub(super) fn open_confined(
     flags: libc::c_int,
     boundary: &MountBoundary,
 ) -> io::Result<OwnedFd> {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     if let Some(errno) = TEST_DENY_OPENAT2.with(|cell| {
         cell.borrow().as_ref().and_then(|(names, errno)| {
             names

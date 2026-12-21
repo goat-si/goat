@@ -88,6 +88,42 @@ extension UniFFINativeClientBridge {
         }
         return errorCode.map { "RPC error \($0)" } ?? "RPC request failed"
     }
+
+    /// Formats a WebSocket close code into the canonical `NativeClientChange.socketStateChanged` detail token.
+    static func formatCloseCodeDetail(_ closeCode: UInt16?) -> String? {
+        closeCode.map { "closeCode=\($0)" }
+    }
+
+    /// Parses a WebSocket close code from `NativeClientChange.socketStateChanged.detail` (handling both
+    /// canonical `"closeCode=1006"` / `"closeCode=4401 reason=..."` and bare `"1006"` forms without
+    /// substring false positives such as `"14401"` matching `4401`).
+    static func parseSocketCloseCode(from detail: String?) -> UInt16? {
+        guard let raw = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let direct = UInt16(raw) {
+            return direct
+        }
+        let tokens = raw.split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == ";" })
+        for token in tokens {
+            let lower = token.lowercased()
+            let valueSlice: Substring?
+            if lower.hasPrefix("closecode=") {
+                valueSlice = token.dropFirst("closecode=".count)
+            } else if lower.hasPrefix("code=") {
+                valueSlice = token.dropFirst("code=".count)
+            } else {
+                valueSlice = nil
+            }
+            if let valueSlice {
+                let digits = valueSlice.prefix(while: { $0.isASCII && $0.isNumber })
+                if !digits.isEmpty, let parsed = UInt16(digits) {
+                    return parsed
+                }
+            }
+        }
+        return nil
+    }
 }
 
 #if canImport(GoatClientCore)
@@ -153,7 +189,7 @@ extension UniFFINativeClientBridge {
             case .socketStateChanged(let envID, let socketID, let connected, let epoch, let closeCode, _):
                 socketUpdates.append((environmentID: envID, socketID: socketID, epoch: connected ? epoch : nil))
                 let state = connected ? "connected" : "disconnected"
-                let detail = closeCode.map { "closeCode=\($0)" }
+                let detail = Self.formatCloseCodeDetail(closeCode)
                 mapped.append(.socketStateChanged(environmentID: envID, socketID: socketID, state: state, detail: detail))
             case .rpcProgressReceived, .resyncRequested:
                 mapped.append(.unknown(kind: "progress"))

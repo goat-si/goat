@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.features.threads.responseCapability
@@ -304,11 +305,20 @@ internal object LiveGoatCoreClientProjections {
         }
     }
 
+    fun canonicalizeMachineNodeId(
+        rawNodeId: String?,
+        localNodeIdToEnvId: Map<String, String>,
+    ): String? {
+        val trimmed = rawNodeId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return localNodeIdToEnvId[trimmed]?.trim()?.takeIf { it.isNotEmpty() } ?: trimmed
+    }
+
     fun parseDecisionItem(
         environmentId: String,
         envName: String,
         obj: JSONObject,
         nowMs: Long,
+        localNodeIdToEnvId: Map<String, String> = emptyMap(),
     ): Pair<InboxItem, InboxResolutionMeta>? {
         val itemId = obj.optString("id", "").trim()
         if (itemId.isEmpty()) return null
@@ -337,8 +347,15 @@ internal object LiveGoatCoreClientProjections {
         val approvalObj = pendingObj?.optJSONObject("approval")
         val hasApproval = approvalObj != null
         val machineObj = obj.optJSONObject("machine")
-        val remoteMachineNodeId = machineObj?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
-        val remoteMachineName = machineObj?.optNonNullString("name")?.trim()?.takeIf { it.isNotEmpty() }
+        val rawRemoteMachineNodeId = machineObj?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
+        val canonicalRemoteEnvId = canonicalizeMachineNodeId(rawRemoteMachineNodeId, localNodeIdToEnvId)
+        val remoteMachineNodeId = canonicalRemoteEnvId?.takeIf { it != environmentId }
+        val wireRemoteMachineNodeId = if (remoteMachineNodeId != null) rawRemoteMachineNodeId else null
+        val remoteMachineName = if (remoteMachineNodeId != null) {
+            machineObj?.optNonNullString("name")?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
 
         val kind = when {
             rawKind == "handoff" || rawKind == "secret" || rawKind == "signin" || rawKind == "resend" ->
@@ -494,6 +511,7 @@ internal object LiveGoatCoreClientProjections {
             secretPendingHandoff = secretPendingHandoff,
             remoteMachineNodeId = remoteMachineNodeId,
             remoteMachineName = remoteMachineName,
+            wireRemoteMachineNodeId = wireRemoteMachineNodeId,
         )
         return inboxItem to meta
     }
@@ -555,6 +573,7 @@ internal object LiveGoatCoreClientProjections {
     private const val FFI_TOP_LEVEL_CLASS = "${UniFFINativeClientBridge.PKG}.Goat_client_coreKt"
 
     fun threadBaselineScopeKey(environmentId: String, threadId: String): String {
+        DirectCoreUtilityUniFfi.threadBaselineScopeKey(environmentId, threadId)?.let { return it }
         val rust = runCatching {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(FFI_TOP_LEVEL_CLASS) ?: return@runCatching null
             UniFFIReflectionSupport.invokeStatic(topLevel, "threadBaselineScopeKey", environmentId, threadId)?.toString()
@@ -563,6 +582,7 @@ internal object LiveGoatCoreClientProjections {
     }
 
     fun legacyThreadBaselineScopeKey(environmentId: String, threadId: String): String {
+        DirectCoreUtilityUniFfi.legacyThreadBaselineScopeKey(environmentId, threadId)?.let { return it }
         val rust = runCatching {
             val topLevel = UniFFIReflectionSupport.loadClassOrNull(FFI_TOP_LEVEL_CLASS) ?: return@runCatching null
             UniFFIReflectionSupport.invokeStatic(topLevel, "legacyThreadBaselineScopeKey", environmentId, threadId)?.toString()
@@ -571,11 +591,7 @@ internal object LiveGoatCoreClientProjections {
     }
 
     fun resolveNativeHandle(bridge: NativeClientBridge): Any? =
-        if (bridge is UniFFINativeClientBridge) {
-            UniFFIReflectionSupport.readProperty(bridge, "handle")
-        } else {
-            null
-        }
+        if (bridge is UniFFINativeClientBridge) bridge.rawHandle else null
 
     fun resolveRustSubHandle(bridge: NativeClientBridge, accessorName: String): Any? {
         val nativeHandle = resolveNativeHandle(bridge) ?: return null

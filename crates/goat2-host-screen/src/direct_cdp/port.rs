@@ -7,6 +7,7 @@
 
 use super::browser::{Browser, BrowserOptions, PolicyFn};
 use super::outcome::{self, refused};
+use super::presence_lease::{BrowserPresenceLeaseRegistry, LeaseOwnerKind};
 use super::process::{self, LaunchError};
 use super::stability::{BrowserOwnership, WsInstanceGuard};
 use super::tab::{Controller, TabHandle};
@@ -36,6 +37,7 @@ struct PortInner {
     start: String,
     next_seq: AtomicU64,
     receipts: Mutex<Receipts>,
+    presence_leases: BrowserPresenceLeaseRegistry,
 }
 
 /// The direct CDP tab backend (see the module docs).
@@ -76,6 +78,7 @@ impl DirectCdpTabPort {
                 start: format!("{:016x}", rng.next_u64()),
                 next_seq: AtomicU64::new(1),
                 receipts: Mutex::new(Receipts::default()),
+                presence_leases: BrowserPresenceLeaseRegistry::default(),
             }),
         }
     }
@@ -147,9 +150,15 @@ impl DirectCdpTabPort {
         }
     }
 
+    /// Bounded presence lease registry gating interactive control per `(thread_id, tab_id)`.
+    pub fn presence_leases(&self) -> &BrowserPresenceLeaseRegistry {
+        &self.inner.presence_leases
+    }
+
     /// Closes the port for good and ends the browser.
     pub async fn shutdown(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
+        self.inner.presence_leases.clear();
         let browser = self.inner.browser.lock().await.take();
         if let Some(browser) = browser {
             browser.shutdown().await;
@@ -491,6 +500,17 @@ impl DirectCdpTabPort {
         if held && !super::ops_live::allowed_during_takeover(op, request) {
             return refused("user_in_control");
         }
+        let effecting = outcome::is_effecting(op);
+        if (op == "close" || (effecting && op != "keep"))
+            && let Err(conflict) = self.inner.presence_leases.check_interactive(
+                thread,
+                tab_id,
+                thread,
+                LeaseOwnerKind::Agent,
+            )
+        {
+            return refused(conflict.wire_code());
+        }
         if op == "close" {
             if controller == Controller::Human {
                 return refused("user_in_control");
@@ -504,17 +524,19 @@ impl DirectCdpTabPort {
                 return refused("not_authorized");
             }
             return match browser.close_tab_checked(tab_id, deadline).await {
-                Ok(true) => outcome::dispatched_ok(
-                    request_id,
-                    Some(
-                        json!({"_verification": {"verdict": "confirmed", "evidence": ["observed:tab_closed"]}}),
-                    ),
-                ),
+                Ok(true) => {
+                    self.inner.presence_leases.release_tab(thread, tab_id);
+                    outcome::dispatched_ok(
+                        request_id,
+                        Some(
+                            json!({"_verification": {"verdict": "confirmed", "evidence": ["observed:tab_closed"]}}),
+                        ),
+                    )
+                }
                 Ok(false) => outcome::lost_channel(),
                 Err(err) => refused(err.wire_code()),
             };
         }
-        let effecting = outcome::is_effecting(op);
         if effecting && op != "claim" && op != "keep" {
             if controller == Controller::Human {
                 return refused("user_in_control");

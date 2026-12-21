@@ -289,7 +289,10 @@ async fn main() {
         };
         transcript.metadata = Some(
             json!({
-                "recordedWith": format!("codex 0.167.0 via goat2-engine-codex CodexEngineFactory, model {model}"),
+                "recordedWith": format!(
+                    "codex {} via goat2-engine-codex CodexEngineFactory, model {model}",
+                    goat2_engine_codex::CODEX_SCHEMA_VERSION
+                ),
                 "redaction": "goat2 Redactor (fail-closed)"
             })
             .as_object()

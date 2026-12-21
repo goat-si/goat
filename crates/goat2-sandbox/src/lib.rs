@@ -24,6 +24,7 @@ mod windows_paths;
 #[cfg(windows)]
 mod windows_runtime;
 mod windows_token;
+mod windows_wfp;
 
 pub use container_mounts::{
     ContainerBindMountSpec, ContainerLifecycleGate, ContainerMountError, ContainerStartGuard,
@@ -52,11 +53,17 @@ pub use exec_reviewer::{
     ReviewerDecision, ReviewerExecMetadata, SanitizedReviewerInput, is_raw_transcript_field_key,
     sanitize_reviewer_payload,
 };
+#[cfg(unix)]
+pub use linux::bwrap::open_pinned_mount_fd;
 pub use linux::bwrap::{
-    BubblewrapPlan, BwrapFdBinding, BwrapFdKind, BwrapFileMaskCache, FileMaskCacheEntry,
-    ParentDirIdentity, TRUSTED_BWRAP_PATHS, build_bwrap_plan, build_bwrap_plan_for_homes,
-    encode_bwrap_args_fd, encode_seccomp_bpf_bytes, proc_self_fd_path,
-    resolve_trusted_bwrap_binary, stat_parent_dir_identity, verify_file_mask_parent_identity,
+    AncestorIdentity, BubblewrapPlan, BwrapBindMode, BwrapFdBinding, BwrapFdKind,
+    BwrapFileMaskCache, FileMaskCacheEntry, ParentDirIdentity, TRUSTED_BWRAP_PATHS,
+    build_bwrap_plan, build_bwrap_plan_for_homes, build_bwrap_plan_for_homes_with_avoid,
+    build_bwrap_plan_for_homes_with_options, bwrap_binary_supports_bind_fd,
+    bwrap_help_supports_bind_fd, capture_ancestor_chain, encode_bwrap_args_fd,
+    encode_seccomp_bpf_bytes, probe_bwrap_bind_fd_support, proc_self_fd_path,
+    resolve_trusted_bwrap_binary, stat_parent_dir_identity, verify_ancestor_chain,
+    verify_file_mask_parent_identity,
 };
 pub use linux::{
     BpfInstruction, LandlockNetPortRule, LandlockPathRule, LandlockRulesetPlan, LinuxSandboxPlan,
@@ -91,12 +98,17 @@ pub use safety_gate::{
 pub use unix_paths::candidate_home_dirs_with_policy;
 pub use windows::{
     AppContainerPlan, CAPABILITY_INTERNET_CLIENT, CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER,
-    CapabilitySid, JobObjectLimitsPlan, PathAccessMask, PathAclEntry,
-    WINDOWS_TOKEN_FLAG_WRITE_RESTRICTED, WindowsEnvIsolationPlan, WindowsRestrictedTokenPlan,
-    WindowsSandboxPlan, WindowsTokenMode, build_windows_env_block, build_windows_plan,
-    build_windows_plan_for_profile, build_windows_restricted_token_plan,
+    CapabilitySid, DEFAULT_PLANNING_APP_CONTAINER_SID, JobObjectLimitsPlan, PathAccessMask,
+    PathAclEntry, WFP_BLOCK_RULE_WEIGHT, WFP_ERROR_ACCESS_DENIED, WFP_ERROR_BFE_NOT_RUNNING,
+    WFP_PERMIT_RULE_WEIGHT, WFP_SANDBOX_SUBLAYER_NAME, WIN32_ERROR_ACCESS_DENIED,
+    WINDOWS_TOKEN_FLAG_WRITE_RESTRICTED, WfpApplyOutcome, WfpEnforcementMode, WfpFilterRule,
+    WfpIpProtocol, WfpLayer, WfpRemoteAddr, WfpRuleAction, WfpSessionGuard,
+    WindowsEnvIsolationPlan, WindowsRestrictedTokenPlan, WindowsSandboxPlan, WindowsTokenMode,
+    WindowsWfpEgressPlan, apply_windows_wfp_egress_plan, build_windows_env_block,
+    build_windows_plan, build_windows_plan_for_profile, build_windows_plan_with_wfp,
+    build_windows_restricted_token_plan, build_windows_wfp_egress_plan, classify_wfp_open_error,
     is_dangerous_windows_env_key, is_dangerous_windows_link_target,
-    is_windows_reserved_device_segment, scrub_windows_environment,
+    is_windows_reserved_device_segment, scrub_windows_environment, validate_app_container_sid,
     validate_windows_file_link_target, validate_windows_token_flags_for_deny_reads,
 };
 
@@ -113,8 +125,8 @@ pub use macos::{apply_seatbelt, apply_seatbelt_for_homes};
 #[cfg(windows)]
 pub use windows::{
     IsolatedWindowsProcess, WindowsJobGuard, WindowsJobObservedLimits, apply_windows_job,
-    apply_windows_job_to_process, query_windows_job_limits, resume_windows_process_threads,
-    spawn_isolated_windows_process,
+    apply_windows_job_to_process, is_windows_process_elevated, query_windows_job_limits,
+    resume_windows_process_threads, spawn_isolated_windows_process,
 };
 
 /// Pre-validate and compile the native OS sandbox plan for the current Unix

@@ -99,6 +99,11 @@ data class ThreadListItemMetadata(
     val pinOrderKey: String? = null,
     val softDeleteReceipts: Boolean? = true,
     val lastPromptEpochMs: Long? = null,
+    val createdAtEpochMs: Long? = null,
+    val unsettledEpochMs: Long? = null,
+    val hasParsedPromptTimestamp: Boolean = false,
+    val launchedByDetached: Boolean = false,
+    val isRemoteDelegatedChild: Boolean = false,
 )
 
 /**
