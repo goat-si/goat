@@ -590,21 +590,32 @@ internal object LiveGoatCoreClientDevParsers {
         )
     }
 
-    fun parseTerminalSession(rawJson: String, fallbackCwd: String, fallbackTitle: String): TerminalSessionItem {
+    fun parseTerminalSession(
+        rawJson: String,
+        fallbackCwd: String,
+        fallbackTitle: String,
+        fallbackWorktreePath: String? = null,
+    ): TerminalSessionItem {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: JSONObject()
-        return parseTerminalSessionObject(root.optJSONObject("terminal") ?: root, fallbackCwd, fallbackTitle)
+        return parseTerminalSessionObject(
+            obj = root.optJSONObject("terminal") ?: root,
+            fallbackCwd = fallbackCwd,
+            fallbackTitle = fallbackTitle,
+            fallbackWorktreePath = fallbackWorktreePath,
+        )
     }
 
     private fun parseTerminalSessionObject(
         obj: JSONObject,
         fallbackCwd: String = "~",
         fallbackTitle: String = "Shell",
+        fallbackWorktreePath: String? = null,
     ): TerminalSessionItem = TerminalSessionItem(
-        sessionId = obj.optString("terminalId", obj.optString("id", "term-1")),
-        environmentId = obj.optString("environmentId", ""),
-        threadId = obj.optString("threadId", ""),
-        cwd = obj.optString("cwd", fallbackCwd),
-        status = when (obj.optString("status", "").trim().lowercase()) {
+        sessionId = obj.optNonNullString("terminalId").ifBlank { obj.optNonNullString("id").ifBlank { "term-1" } },
+        environmentId = obj.optNonNullString("environmentId"),
+        threadId = obj.optNonNullString("threadId"),
+        cwd = obj.optNonNullString("cwd").ifBlank { fallbackCwd },
+        status = when (obj.optNonNullString("status").trim().lowercase()) {
             "exited" -> TerminalStatus.EXITED
             "closed" -> TerminalStatus.CLOSED
             "error" -> TerminalStatus.ERROR
@@ -612,9 +623,14 @@ internal object LiveGoatCoreClientDevParsers {
             else -> if (obj.has("live") && !obj.optBoolean("live", true)) TerminalStatus.EXITED else TerminalStatus.RUNNING
         },
         metadata = TerminalMetadata(
-            title = obj.optString("title", fallbackTitle),
+            title = obj.optNonNullString("title").ifBlank { fallbackTitle },
             scrollbackLines = obj.optInt("scrollbackLines", 0),
         ),
+        worktreePath = if (obj.has("worktreePath")) {
+            obj.optNonNullString("worktreePath").trim().ifEmpty { null }
+        } else {
+            fallbackWorktreePath.normalizedTerminalPathOrNull()
+        },
     )
 
     fun parsePrSnapshot(rawJson: String, filter: PrFilter): PrSnapshot {

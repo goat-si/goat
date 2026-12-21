@@ -51,6 +51,7 @@ data class TerminalSessionItem(
     val reconnectGeneration: Long = 1L,
     val cursor: TerminalCursor = TerminalCursor(),
     val outputLines: List<TerminalOutputLine> = emptyList(),
+    val worktreePath: String? = null,
 )
 
 data class TerminalSnapshot(
