@@ -179,7 +179,7 @@ public struct ThreadFeedScrollView: View {
                     contentFits: new.contentFits,
                     disclosing: disclosureSettling
                 ), lastRowID != nil {
-                    scheduleCoalescedScrollToBottom(proxy: proxy, immediate: scrollTracker.endFollow.isSettling)
+                    scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: scrollTracker.endFollow.isSettling)
                 }
                 if scrollTracker.endFollow.isSettling { scheduleLandingSettle() }
             }
@@ -200,7 +200,7 @@ public struct ThreadFeedScrollView: View {
                 syncLandingSettling()
                 scrollTracker.landingStartedAt = Date()
                 viewModel.markJumpedToBottom()
-                if lastRowID != nil { scheduleCoalescedScrollToBottom(proxy: proxy, immediate: true) }
+                if lastRowID != nil { scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: true) }
                 scheduleLandingSettle()
             }
             // The screen moved the feed: Latest or a send goes to the newest message, find in thread to a match.
@@ -227,7 +227,7 @@ public struct ThreadFeedScrollView: View {
                 syncLandingSettling()
                 syncFeedEnd()
                 if toEnd {
-                    scheduleCoalescedScrollToBottom(proxy: proxy, immediate: true)
+                    scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: true)
                 } else {
                     scrollTracker.cancelPendingBottomFollow()
                     proxy.scrollTo(rowID, anchor: .bottom)
@@ -244,7 +244,7 @@ public struct ThreadFeedScrollView: View {
                     syncLandingSettling()
                     syncFeedEnd()
                     if feedState.rows(for: resolved).last != nil {
-                        scheduleCoalescedScrollToBottom(proxy: proxy, immediate: true)
+                        scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: true)
                     }
                 }
             }
@@ -399,21 +399,31 @@ public struct ThreadFeedScrollView: View {
         )
     }
 
-    /// Coalesces rapid content-height / viewport changes (streaming tokens, live-html resizes, photo sends)
-    /// into a single post-layout, non-animated scroll to the stable bottom sentinel so SwiftUI's `LazyVStack`
-    /// never fights mid-layout geometry passes and never culls visible cells blank.
-    private func scheduleCoalescedScrollToBottom(proxy: ScrollViewProxy, immediate: Bool = false) {
-        scrollTracker.bottomFollowTask?.cancel()
+    /// Throttles rapid content-height / viewport changes (streaming tokens, live-html resizes, photo sends)
+    /// into post-layout, non-animated scrolls to the stable bottom sentinel without debounce starvation:
+    /// - Passive growth reuses any already-scheduled timer (firing smoothly every ~32ms under 60Hz streams).
+    /// - Explicit jumps (Latest, Send, Landing) supersede disclosure settling and deceleration immediately.
+    private func scheduleCoalescedScrollToBottom(proxy: ScrollViewProxy, explicitJump: Bool = false) {
+        if explicitJump {
+            disclosureSettling = false
+            scrollTracker.settleTask?.cancel()
+            scrollTracker.settleTask = nil
+            scrollTracker.cancelPendingBottomFollow()
+        } else if scrollTracker.hasPendingBottomFollow {
+            return
+        }
+        let token = scrollTracker.nextBottomFollowToken()
         scrollTracker.bottomFollowTask = Task { @MainActor in
-            if immediate {
+            defer { scrollTracker.clearBottomFollowTaskIfMatching(token) }
+            if explicitJump {
                 await Task.yield()
             } else {
                 try? await Task.sleep(for: .milliseconds(ThreadFeedScrollTracker.bottomFollowCoalesceIntervalMs))
             }
             guard !Task.isCancelled,
-                  !disclosureSettling,
-                  !scrollTracker.userScrolling,
-                  scrollTracker.endFollow.isFollowing else { return }
+                  scrollTracker.shouldExecuteBottomFollow(explicitJump: explicitJump, disclosing: disclosureSettling) else {
+                return
+            }
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -514,8 +524,33 @@ final class ThreadFeedScrollTracker {
     var landingTask: Task<Void, Never>?
     var settleTask: Task<Void, Never>?
     var bottomFollowTask: Task<Void, Never>?
+    private var bottomFollowToken: UInt64 = 0
     private(set) var olderHistoryRequestInFlight = false
     private(set) var lastOlderHistoryCompletedAt: Date?
+
+    var hasPendingBottomFollow: Bool {
+        bottomFollowTask != nil
+    }
+
+    func nextBottomFollowToken() -> UInt64 {
+        bottomFollowToken &+= 1
+        return bottomFollowToken
+    }
+
+    func clearBottomFollowTaskIfMatching(_ token: UInt64) {
+        if bottomFollowToken == token {
+            bottomFollowTask = nil
+        }
+    }
+
+    /// Passive growth respects disclosure settling and active user scrolling; explicit jumps (Latest/Send/Landing)
+    /// execute even during scroll deceleration or right after a disclosure, yielding only to a fresh finger touch
+    /// (`phase == .interacting` cancels `bottomFollowTask`) or loss of `endFollow.isFollowing`.
+    func shouldExecuteBottomFollow(explicitJump: Bool, disclosing: Bool) -> Bool {
+        guard endFollow.isFollowing else { return false }
+        if explicitJump { return true }
+        return !disclosing && !userScrolling
+    }
 
     func cancelPendingBottomFollow() {
         bottomFollowTask?.cancel()

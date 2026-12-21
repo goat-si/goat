@@ -116,6 +116,50 @@ final class Build18GateScriptWhiteFlashTests: XCTestCase {
         XCTAssertEqual(humanMsg.role, .user)
         XCTAssertEqual(humanMsg.inputAttribution, .human)
         XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: humanMsg))
+
+        // C-Gate P1-1 regression: cross-thread agent / MCP / watchdog messages quoting gate_script markers
+        // must stay left-aligned internal delivery cards (never hijacked into right-aligned .automation).
+        let crossThreadQuotingGate = """
+        [GOAT: the agent in GOAT thread "thr_coord" sent this message, not the user.]
+        Audit <gate-script-output-abc123> and [Untrusted output from gate_script pre-check; ...] folding.
+        """
+        let watchdogQuotingGate = "[GOAT watchdog: STALLED]\nCheck <gate-script-output-def456> wake."
+        let nonAutomationPageJSON = """
+        {
+          "type": "page",
+          "threadId": "\(Self.threadID)",
+          "hasMore": false,
+          "lines": [
+            {
+              "v": 1, "seq": 20, "at": "2026-12-21T15:06:00Z",
+              "type": "input.accepted", "inputId": "in-cross-gate-quote",
+              "from": { "kind": "system" }, "createdBy": "agent", "senderThreadId": "thr_coord",
+              "text": \(Self.jsonString(crossThreadQuotingGate))
+            },
+            {
+              "v": 1, "seq": 21, "at": "2026-12-21T15:07:00Z",
+              "type": "input.accepted", "inputId": "in-wd-gate-quote",
+              "from": { "kind": "system" }, "createdBy": "system",
+              "text": \(Self.jsonString(watchdogQuotingGate))
+            }
+          ]
+        }
+        """
+        let nonAutoProjected = LiveGoatCoreClientProjections.projectThreadPage(
+            json: nonAutomationPageJSON,
+            activeMarkdownOverride: nil
+        )
+        XCTAssertEqual(nonAutoProjected.messages.count, 2)
+        let crossMsg = nonAutoProjected.messages[0]
+        XCTAssertEqual(crossMsg.role, .system)
+        XCTAssertEqual(crossMsg.inputAttribution, .agent)
+        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: crossMsg))
+        XCTAssertEqual(ThreadInternalDeliveryClassifier.classify(message: crossMsg)?.kind, .crossThread)
+
+        let wdMsg = nonAutoProjected.messages[1]
+        XCTAssertEqual(wdMsg.role, .system)
+        XCTAssertNil(ThreadAutomationMessageClassifier.classifyAutomation(message: wdMsg))
+        XCTAssertEqual(ThreadInternalDeliveryClassifier.classify(message: wdMsg)?.kind, .watchdog)
     }
 
     func testWireScheduledTaskIdExtractionSupportsNestedScheduleRoutineAndCreationSource() throws {
@@ -254,6 +298,31 @@ final class Build18GateScriptWhiteFlashTests: XCTestCase {
         )
         XCTAssertTrue(grew24ptMetrics.nearBottom)
         XCTAssertFalse(grew24ptMetrics.atBottom, "24pt growth below bottom edge must trigger coalesced follow")
+    }
+
+    @MainActor
+    func testScrollTrackerExplicitJumpSurvivesDecelerationAndDisclosureWithoutDebounceStarvation() {
+        let tracker = ThreadFeedScrollTracker()
+        _ = tracker.endFollow.begin(key: ThreadFeedEndFollow.landingKey(threadID: "t1", hasRows: true))
+        tracker.endFollow.settled()
+
+        // Passive growth pauses during scroll deceleration or disclosure settling.
+        tracker.userScrolling = true
+        XCTAssertFalse(tracker.shouldExecuteBottomFollow(explicitJump: false, disclosing: false))
+        XCTAssertFalse(tracker.shouldExecuteBottomFollow(explicitJump: false, disclosing: true))
+
+        // Explicit Latest / Send jump still executes while decelerating or right after a disclosure.
+        XCTAssertTrue(tracker.shouldExecuteBottomFollow(explicitJump: true, disclosing: false))
+        XCTAssertTrue(tracker.shouldExecuteBottomFollow(explicitJump: true, disclosing: true))
+
+        // Token-guarded task clearing prevents a cancelled passive task from wiping a newer explicit jump task.
+        let t1 = tracker.nextBottomFollowToken()
+        tracker.bottomFollowTask = Task { @MainActor in }
+        let t2 = tracker.nextBottomFollowToken()
+        tracker.clearBottomFollowTaskIfMatching(t1)
+        XCTAssertTrue(tracker.hasPendingBottomFollow, "Stale cancelled task must not clear a newer task")
+        tracker.clearBottomFollowTaskIfMatching(t2)
+        XCTAssertFalse(tracker.hasPendingBottomFollow)
     }
 
     @MainActor

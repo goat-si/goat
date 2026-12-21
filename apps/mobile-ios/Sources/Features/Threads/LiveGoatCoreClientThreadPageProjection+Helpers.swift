@@ -398,7 +398,16 @@ extension LiveGoatCoreClientProjections {
         {
             return (.user, .automation, scheduledTaskId)
         }
-        if !isExplicitHuman && createdBy != "user" && !humanInputFromKinds.contains(fromKind) && inherited?.attribution != .human,
+        let isAgentOrCrossThread = inherited?.attribution == .agent
+            || createdBy == "agent"
+            || creationSource == "mcp"
+            || fromKind == "child"
+            || !senderThread.isEmpty
+        if !isExplicitHuman
+            && !isAgentOrCrossThread
+            && createdBy != "user"
+            && !humanInputFromKinds.contains(fromKind)
+            && inherited?.attribution != .human,
            ThreadAutomationMessageClassifier.matchesLegacyAutomationText(text)
         {
             return (.user, .automation, nil)

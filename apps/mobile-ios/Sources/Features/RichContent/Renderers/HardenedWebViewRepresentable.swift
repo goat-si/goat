@@ -233,9 +233,12 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         let now = Date()
         let interval = Double(Self.streamingPatchCoalesceIntervalMs) / 1_000.0
         if let last = lastStreamingPatchAt, now.timeIntervalSince(last) < interval {
-            streamingPatchTask?.cancel()
+            // Fixed-window throttle (no debounce starvation): reuse an already-scheduled trailing
+            // task which reads the latest `self.lastFragment` / `self.lastIsFinal` on wake.
+            guard streamingPatchTask == nil else { return }
+            let remainingNs = max(1_000_000, UInt64(((interval - now.timeIntervalSince(last)) * 1_000_000_000).rounded()))
             streamingPatchTask = Task { @MainActor [weak self, weak webView] in
-                try? await Task.sleep(for: .milliseconds(Self.streamingPatchCoalesceIntervalMs))
+                try? await Task.sleep(nanoseconds: remainingNs)
                 guard !Task.isCancelled, let self, let webView, self.didFinishNavigation else { return }
                 self.streamingPatchTask = nil
                 self.lastStreamingPatchAt = Date()

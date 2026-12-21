@@ -75,9 +75,7 @@ public enum ThreadAutomationMessageClassifier {
     public static func matchesLegacyAutomationText(_ rawText: String) -> Bool {
         let trimmed = stripLeadingRuntimeNotes(rawText.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty else { return false }
-        if trimmed.hasPrefix("<remote_reports>")
-            || ThreadPrWatchParser.parse(trimmed) != nil
-            || ThreadBoardWakeParser.isBoardWakeText(trimmed) {
+        if ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(trimmed) {
             return false
         }
         if let regex = legacyPrefixRegex,
@@ -149,7 +147,7 @@ public enum ThreadAutomationMessageClassifier {
             ?? legacyScheduledTaskId(from: message.id)
         let isAutomation = message.inputAttribution == .automation
             || resolvedTaskID != nil
-            || (message.role == .system && matchesLegacyAutomationText(message.body))
+            || (message.role == .system && message.inputAttribution != .agent && matchesLegacyAutomationText(message.body))
         guard isAutomation else { return nil }
 
         let (strippedBody, extractedTitle) = stripLegacyAutomationPrefix(from: message.body)
