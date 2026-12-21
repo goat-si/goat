@@ -123,6 +123,19 @@ public final class ArtifactViewerModel {
             await open(record)
             return
         }
+        if let cachedDetail = await client.cachedArtifactDetail(machineID: route.machineID, artifactID: route.artifactID) {
+            guard generation == startGeneration else { return }
+            artifact = cachedDetail.detail.artifact
+            await open(cachedDetail.detail.artifact)
+            return
+        }
+        if let cachedList = await client.cachedArtifactsList(machineID: route.machineID),
+           let listed = cachedList.records.first(where: { $0.artifactId == route.artifactID }) {
+            guard generation == startGeneration else { return }
+            artifact = listed
+            await open(listed)
+            return
+        }
         guard connected else {
             gateStatus = connecting ? .waiting : .failed
             return
@@ -137,24 +150,58 @@ public final class ArtifactViewerModel {
             return
         } catch {
             guard generation == startGeneration else { return }
+            let classified = ArtifactsClientError.classify(error)
+            if case .denied = classified {
+                ArtifactRecordCache.shared.clear(machineID: route.machineID)
+                await client.clearCachedArtifacts(machineID: route.machineID)
+            } else if case .notFound = classified {
+                ArtifactRecordCache.shared.remove(machineID: route.machineID, artifactID: route.artifactID)
+                await client.removeCachedArtifact(machineID: route.machineID, artifactID: route.artifactID)
+            }
+            guard generation == startGeneration else { return }
             gateStatus = .failed
         }
     }
 
     private func stop(after error: ArtifactsClientError) -> Bool {
         switch error {
-        case .denied, .notFound:
+        case .denied:
             openGeneration &+= 1
             readGeneration &+= 1
             sheet = nil
+            artifact = nil
+            detail = nil
+            detailSource = .unavailable
+            version = nil
+            text = .unavailable(message: nil)
             closedMessage = ""
+            let machineID = route.machineID
+            let client = self.client
+            ArtifactRecordCache.shared.clear(machineID: machineID)
+            Task { await client.clearCachedArtifacts(machineID: machineID) }
+            return true
+        case .notFound:
+            openGeneration &+= 1
+            readGeneration &+= 1
+            sheet = nil
+            artifact = nil
+            detail = nil
+            detailSource = .unavailable
+            version = nil
+            text = .unavailable(message: nil)
+            closedMessage = ""
+            let machineID = route.machineID
+            let artifactID = route.artifactID
+            let client = self.client
+            ArtifactRecordCache.shared.remove(machineID: machineID, artifactID: artifactID)
+            Task { await client.removeCachedArtifact(machineID: machineID, artifactID: artifactID) }
             return true
         default:
             return false
         }
     }
 
-    /// RN `openArtifact` (`ArtifactsBrowser.tsx:400-439`) without the detail cache.
+    /// RN `openArtifact` (`ArtifactsBrowser.tsx:400-439`) backed by persistent offline detail cache.
     func open(_ record: ArtifactRecord) async {
         openGeneration &+= 1
         let generation = openGeneration
@@ -166,7 +213,15 @@ public final class ArtifactViewerModel {
         text = .loading
         pinMessage = nil
         pinBusy = false
+        let cachedDetail = await client.cachedArtifactDetail(machineID: route.machineID, artifactID: record.artifactId)
+        guard generation == openGeneration else { return }
         var loaded: ArtifactDetail?
+        if let cachedDetail {
+            loaded = cachedDetail.detail
+            detail = cachedDetail.detail
+            detailSource = .cached(savedAt: cachedDetail.savedAt)
+            artifact = cachedDetail.detail.artifact
+        }
         if connected {
             do {
                 let value = try await client.getArtifact(machineID: route.machineID, artifactID: record.artifactId)
@@ -185,7 +240,7 @@ public final class ArtifactViewerModel {
         if reading == readGeneration { await showVersion(loaded, wanted: selectedVersion) }
     }
 
-    /// RN `showVersion` (`ArtifactsBrowser.tsx:355-398`) without the text cache.
+    /// RN `showVersion` (`ArtifactsBrowser.tsx:355-398`) backed by persistent offline text cache.
     public func showVersion(_ shownDetail: ArtifactDetail?, wanted: Int?) async {
         readGeneration &+= 1
         let generation = readGeneration
@@ -198,7 +253,21 @@ public final class ArtifactViewerModel {
         detail = shownDetail ?? detail
         version = picked?.version
         if !sameReady { text = .loading }
-        var next: TextState = .unavailable(message: nil)
+        var cachedText: (text: String, savedAt: Date)?
+        if let picked, let artifact {
+            cachedText = await client.cachedArtifactText(
+                machineID: route.machineID,
+                artifactID: artifact.artifactId,
+                versionID: picked.versionId,
+                contentSha256: picked.contentSha256
+            )
+            guard generation == readGeneration else { return }
+            if let cachedText {
+                text = .ready(text: cachedText.text, source: .cached(savedAt: cachedText.savedAt))
+            }
+        }
+        var next: TextState = cachedText.map { .ready(text: $0.text, source: .cached(savedAt: $0.savedAt)) }
+            ?? .unavailable(message: nil)
         if connected, let picked, let artifact {
             do {
                 let value = try await client.readArtifactText(
@@ -212,7 +281,9 @@ public final class ArtifactViewerModel {
                 guard generation == readGeneration else { return }
                 let classified = ArtifactsClientError.classify(error)
                 if stop(after: classified) { return }
-                next = .unavailable(message: classified.hostMessage)
+                if cachedText == nil {
+                    next = .unavailable(message: classified.hostMessage)
+                }
             }
         }
         guard generation == readGeneration else { return }
@@ -327,6 +398,7 @@ public final class ArtifactViewerModel {
             try await client.deleteArtifact(
                 machineID: route.machineID, artifactID: artifact.artifactId, expectedVersion: artifact.latestVersion
             )
+            ArtifactRecordCache.shared.remove(machineID: route.machineID, artifactID: artifact.artifactId)
             readGeneration &+= 1
             actionBusy = false
             sheet = nil

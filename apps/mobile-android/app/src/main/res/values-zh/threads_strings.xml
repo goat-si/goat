@@ -87,4 +87,17 @@
     <string name="threads_hub_recovery_offline">%1$s 已离线。它恢复后，这部手机会自动切回。</string>
     <string name="threads_hub_recovery_checking">正在检查 %1$s 是否已恢复。这部手机会自动切回。</string>
     <string name="threads_hub_recovery_back">%1$s 已恢复。即将切回。</string>
+    <string name="thread_delivery_report">远程报告</string>
+    <string name="thread_delivery_sent_by">来自 %1$s</string>
+    <string name="thread_delivery_cross_thread">跨线程消息</string>
+    <string name="thread_delivery_watchdog">监控提醒</string>
+    <string name="thread_delivery_runtime_note">运行时说明</string>
+    <string name="thread_delivery_decision">决策</string>
+    <string name="thread_delivery_system">系统通知</string>
+    <string name="thread_remote_report_completed">已完成</string>
+    <string name="thread_remote_report_in_progress">进行中</string>
+    <string name="thread_remote_report_needs_input">需要输入</string>
+    <string name="thread_remote_report_failed">失败</string>
+    <string name="thread_remote_report_fallback">报告</string>
+    <string name="thread_remote_report_observed_by_goat">由 GOAT 观测</string>
 </resources>

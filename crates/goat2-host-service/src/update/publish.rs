@@ -242,13 +242,17 @@ pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), 
         check(&bin.join(name))?;
     }
     let mut names = vec!["goat2-host", "goat2"];
-    // Atomically sync bundled `goat2-pen` launcher when shipped in the version dir and the slot is
-    // absent or already managed under `<prefix>/versions` (never clobbering an unmanaged install).
-    let bundled_pen = target.join("goat2-pen");
-    if fs::symlink_metadata(&bundled_pen).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
-        && check(&bin.join("goat2-pen")).is_ok()
-    {
-        names.push("goat2-pen");
+    // Atomically sync bundled `goat2-pen` and optional `goat2-pen-rust` launchers when shipped in
+    // the version dir and the slot is absent or already managed under `<prefix>/versions` (never
+    // clobbering an unmanaged install).
+    for optional_pen in ["goat2-pen", "goat2-pen-rust"] {
+        let bundled_pen = target.join(optional_pen);
+        if fs::symlink_metadata(&bundled_pen)
+            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+            && check(&bin.join(optional_pen)).is_ok()
+        {
+            names.push(optional_pen);
+        }
     }
     for name in names {
         let path = bin.join(name);
@@ -266,6 +270,8 @@ pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), 
 pub(super) fn windows_launcher_target(launcher_name: &str, has_cli_exe: bool) -> &'static str {
     if launcher_name == "goat2-pen" {
         "goat2-pen.exe"
+    } else if launcher_name == "goat2-pen-rust" {
+        "goat2-pen-rust.exe"
     } else if launcher_name == "goat2" && has_cli_exe {
         "goat2.exe"
     } else {
@@ -316,10 +322,15 @@ pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(),
         check(&bin.join(format!("{name}.cmd")))?;
     }
     let mut names = vec!["goat2-host", "goat2"];
-    let has_pen_exe = fs::symlink_metadata(target.join("goat2-pen.exe"))
-        .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0);
-    if has_pen_exe && check(&bin.join("goat2-pen.cmd")).is_ok() {
-        names.push("goat2-pen");
+    for (optional_pen, exe_name) in [
+        ("goat2-pen", "goat2-pen.exe"),
+        ("goat2-pen-rust", "goat2-pen-rust.exe"),
+    ] {
+        let has_pen_exe = fs::symlink_metadata(target.join(exe_name))
+            .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0);
+        if has_pen_exe && check(&bin.join(format!("{optional_pen}.cmd"))).is_ok() {
+            names.push(optional_pen);
+        }
     }
     for name in names {
         let path = bin.join(format!("{name}.cmd"));
@@ -363,4 +374,46 @@ pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(),
 #[cfg(not(any(unix, windows)))]
 pub fn switch_launchers(_: &Path, _: &Path, _: &Path) -> Result<(), String> {
     Err("launcher updates are unsupported on this OS".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_launcher_target_maps_both_go_and_rust_pen() {
+        assert_eq!(windows_launcher_target("goat2-pen", true), "goat2-pen.exe");
+        assert_eq!(
+            windows_launcher_target("goat2-pen-rust", true),
+            "goat2-pen-rust.exe"
+        );
+        assert_eq!(windows_launcher_target("goat2", true), "goat2.exe");
+        assert_eq!(windows_launcher_target("goat2", false), "goat2-host.exe");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn switch_launchers_syncs_optional_goat2_pen_rust_alongside_goat2_pen() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("prefix");
+        let bin = dir.path().join("bin");
+        let v1 = prefix.join("versions").join("v1");
+        let v2 = prefix.join("versions").join("v2");
+        for ver in [&v1, &v2] {
+            fs::create_dir_all(ver).unwrap();
+            for name in ["goat2-host", "goat2", "goat2-pen", "goat2-pen-rust"] {
+                fs::write(ver.join(name), "bin").unwrap();
+            }
+        }
+        switch_launchers(&prefix, &bin, &v1).unwrap();
+        assert_eq!(
+            fs::read_link(bin.join("goat2-pen-rust")).unwrap(),
+            fs::canonicalize(&v1).unwrap().join("goat2-pen-rust")
+        );
+        switch_launchers(&prefix, &bin, &v2).unwrap();
+        assert_eq!(
+            fs::read_link(bin.join("goat2-pen-rust")).unwrap(),
+            fs::canonicalize(&v2).unwrap().join("goat2-pen-rust")
+        );
+    }
 }

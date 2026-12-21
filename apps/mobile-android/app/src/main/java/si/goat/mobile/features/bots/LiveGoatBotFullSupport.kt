@@ -25,7 +25,11 @@ import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
 import si.goat.mobile.features.bots.chat.GoatBotWorkThreadRef
+import si.goat.mobile.features.bots.chat.formatBotMessageClock
 import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
+import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
+import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryKind
+import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import java.time.DayOfWeek
 import java.time.Instant
 import si.goat.mobile.features.threads.AttachmentKind
@@ -135,10 +139,11 @@ internal object LiveGoatBotFullSupport {
                 )
             }
             ?: return null
-        val matched = availableModels.firstOrNull {
-            it.id == base.modelId &&
-                (base.providerInstanceId.isNullOrBlank() || it.providerInstanceId == base.providerInstanceId)
-        } ?: availableModels.firstOrNull { it.id == base.modelId }
+        val matched = ComposerModelOption.resolve(
+            models = availableModels,
+            modelId = base.modelId,
+            providerInstanceId = base.providerInstanceId,
+        )
         return base.copy(
             modelLabel = matched?.label?.takeIf { it.isNotBlank() } ?: base.modelLabel.ifBlank { base.modelId },
             providerInstanceId = base.providerInstanceId?.takeIf { it.isNotBlank() } ?: matched?.providerInstanceId,
@@ -254,6 +259,7 @@ internal object LiveGoatBotFullSupport {
             if (ts > lastTs) lastTs = ts
             when (item.kind) {
                 ThreadMessageKind.USER -> {
+                    if (ThreadRemoteReportsParser.parse(item.body) != null) continue
                     val userAtts = item.attachments.map { att ->
                         GoatBotUserAttachment(
                             id = att.id,
@@ -265,20 +271,23 @@ internal object LiveGoatBotFullSupport {
                         )
                     }
                     if (item.body.isNotBlank() || userAtts.isNotEmpty()) {
+                        val readAtMs = item.readAtEpochMs?.takeIf { it > 0L }
                         projected.add(
                             GoatBotEntry.User(
                                 id = item.id,
                                 text = item.body,
                                 createdAtMillis = ts,
-                                delivery = GoatBotDelivery.SENT,
+                                delivery = if (readAtMs != null) GoatBotDelivery.READ else GoatBotDelivery.SENT,
+                                readTimeLabel = readAtMs?.let { formatBotMessageClock(it) }?.takeIf { it.isNotBlank() },
                                 attachments = userAtts,
                             ),
                         )
                     }
                 }
                 ThreadMessageKind.ASSISTANT -> {
-                    if (item.body.isNotBlank()) {
-                        projected.add(GoatBotEntry.Bot(item.id, item.body, ts, tone = GoatBotBotTone.REPLY))
+                    val sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body)
+                    if (sanitized.isNotBlank()) {
+                        projected.add(GoatBotEntry.Bot(item.id, sanitized, ts, tone = GoatBotBotTone.REPLY))
                     }
                     for (art in item.artifacts) {
                         if (seenArtifactIds.add(art.artifactId)) {
@@ -330,7 +339,18 @@ internal object LiveGoatBotFullSupport {
                 }
                 ThreadMessageKind.SYSTEM -> {
                     if (item.body.isNotBlank()) {
-                        projected.add(GoatBotEntry.Event(item.id, item.body, ts))
+                        val classified = ThreadInternalDeliveryClassifier.classify(item)
+                        val hidden = ThreadRemoteReportsParser.parse(item.body) != null ||
+                            (classified != null && classified.kind != ThreadInternalDeliveryKind.DECISION) ||
+                            (item.isInternalDelivery && classified?.kind != ThreadInternalDeliveryKind.DECISION)
+                        if (!hidden) {
+                            val raw = if (classified?.kind == ThreadInternalDeliveryKind.DECISION) {
+                                ThreadInternalDeliveryClassifier.stripEnvelope(item.body).body
+                            } else {
+                                ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body)
+                            }
+                            if (raw.isNotBlank()) projected.add(GoatBotEntry.Event(item.id, raw, ts))
+                        }
                     }
                 }
                 ThreadMessageKind.TOOL -> {
@@ -429,7 +449,9 @@ internal object LiveGoatBotFullSupport {
                 ),
             )
         }
-        val streamingDelta = scopedKey?.let { runtime.streamingDeltaFlows[it]?.value }?.takeIf { it.isNotBlank() }
+        val streamingDelta = scopedKey?.let { runtime.streamingDeltaFlows[it]?.value }
+            ?.let(ThreadRemoteReportsParser::sanitizeLeakedProtocolTags)
+            ?.takeIf { it.isNotBlank() }
         if (streamingDelta != null && rawTid != null) {
             projected.add(
                 GoatBotEntry.Bot(

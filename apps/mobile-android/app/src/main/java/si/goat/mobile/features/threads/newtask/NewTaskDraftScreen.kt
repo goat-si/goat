@@ -291,7 +291,11 @@ fun NewTaskDraftScreen(
             canSend = canSend,
             sendBlockedReason = sendGate.reason,
             selection = activeSelection,
-            model = availableModels.firstOrNull { it.id == activeSelection.modelId },
+            model = si.goat.mobile.features.threads.ComposerModelOption.resolve(
+                models = availableModels,
+                modelId = activeSelection.modelId,
+                providerInstanceId = activeSelection.providerInstanceId,
+            ),
             hasModels = availableModels.isNotEmpty(),
             onTextChange = { if (!state.submitting) controller.setText(requestId, it) },
             onAttachmentsAdded = { controller.addAttachments(requestId, it) },

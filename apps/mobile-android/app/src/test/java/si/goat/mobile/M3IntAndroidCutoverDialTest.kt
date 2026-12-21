@@ -1,6 +1,7 @@
 package si.goat.mobile
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -516,7 +517,7 @@ class M3IntAndroidCutoverDialTest {
             ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
             clockMs = { 1_766_112_510_000L },
         )
-        val pairJob = kotlinx.coroutines.async {
+        val pairJob = async {
             client.pairingHost.runPenPairing(PenPairingRequest.Payload(buildPenQrV2Link(42))) {}
         }
         assertTrue("Pairing must reach GET /api/pen/pair/result", pollEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))

@@ -388,10 +388,11 @@ enum LiveGoatCoreClientProjections {
                     ?? sessionCard?.updatedAt
                     ?? openCards.first(where: { $0.status == .working || $0.status == .waiting })?.updatedAt)
                 : nil
-            let latestAnswerExcerpt: String? = sessionMeta?.latestAnswerExcerpt ?? sessionCard.flatMap { card in
+            let rawExcerpt: String? = sessionMeta?.latestAnswerExcerpt ?? sessionCard.flatMap { card in
                 let trimmed = card.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed.isEmpty ? nil : trimmed
             }
+            let latestAnswerExcerpt = BotStatusLine.sanitizedRosterExcerpt(rawExcerpt)
 
             return BotRosterItem(
                 id: profile.id,

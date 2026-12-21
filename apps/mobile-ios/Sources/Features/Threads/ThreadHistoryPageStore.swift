@@ -31,13 +31,28 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         }
     }
 
+    static let defaultMaxThreads: Int = 6
+    static let defaultMaxLinesPerThread: Int = 300
+    static let defaultMaxTotalLines: Int = 1_200
+    static let defaultMaxFoldedTurnThreads: Int = 12
+    static let defaultMaxBaselineSignatures: Int = 64
+
     private let lock = NSLock()
     private let maxThreads: Int
     private let maxLinesPerThread: Int
+    private let maxTotalLines: Int
+    private let maxFoldedTurnThreads: Int
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
+    private var totalCachedLines: Int = 0
     private var foldedTurnsByScopedThread: [String: [[String: Any]]] = [:]
+    private var foldedTurnsOrder: [String] = []
     private var lastSavedBaselineSignature: [String: (seq: UInt64, byteCount: Int)] = [:]
+    private var baselineSignatureOrder: [String] = []
+
+    var maxThreadsForTesting: Int { maxThreads }
+    var maxLinesPerThreadForTesting: Int { maxLinesPerThread }
+    var foldedTurnsThreadCountForTesting: Int { lock.withLock { foldedTurnsByScopedThread.count } }
 
     func shouldPersistBaseline(scopedThreadID: String, seq: UInt64, byteCount: Int) -> Bool {
         lock.withLock {
@@ -54,12 +69,25 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
     func recordPersistedBaseline(scopedThreadID: String, seq: UInt64, byteCount: Int) {
         lock.withLock {
             lastSavedBaselineSignature[scopedThreadID] = (seq: seq, byteCount: byteCount)
+            baselineSignatureOrder.removeAll { $0 == scopedThreadID }
+            baselineSignatureOrder.append(scopedThreadID)
+            while baselineSignatureOrder.count > Self.defaultMaxBaselineSignatures {
+                let evicted = baselineSignatureOrder.removeFirst()
+                lastSavedBaselineSignature.removeValue(forKey: evicted)
+            }
         }
     }
 
-    init(maxThreads: Int = 16, maxLinesPerThread: Int = ThreadHistoryPageMerger.maxCachedLinesPerThread) {
+    init(
+        maxThreads: Int = ThreadHistoryPageStore.defaultMaxThreads,
+        maxLinesPerThread: Int = ThreadHistoryPageStore.defaultMaxLinesPerThread,
+        maxTotalLines: Int = ThreadHistoryPageStore.defaultMaxTotalLines,
+        maxFoldedTurnThreads: Int = ThreadHistoryPageStore.defaultMaxFoldedTurnThreads
+    ) {
         self.maxThreads = max(1, maxThreads)
-        self.maxLinesPerThread = max(1, maxLinesPerThread)
+        self.maxLinesPerThread = max(1, min(maxLinesPerThread, ThreadHistoryPageMerger.maxCachedLinesPerThread))
+        self.maxTotalLines = max(self.maxLinesPerThread, maxTotalLines)
+        self.maxFoldedTurnThreads = max(self.maxThreads, maxFoldedTurnThreads)
     }
 
     private static func seqBounds(of lines: [[String: Any]]) -> (oldest: UInt64?, newest: UInt64?) {
@@ -79,6 +107,12 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         guard !scopedThreadID.isEmpty, !foldedTurns.isEmpty else { return }
         lock.withLock {
             foldedTurnsByScopedThread[scopedThreadID] = foldedTurns
+            foldedTurnsOrder.removeAll { $0 == scopedThreadID }
+            foldedTurnsOrder.append(scopedThreadID)
+            while foldedTurnsOrder.count > maxFoldedTurnThreads {
+                let evicted = foldedTurnsOrder.removeFirst()
+                foldedTurnsByScopedThread.removeValue(forKey: evicted)
+            }
             if var existing = entries[scopedThreadID] {
                 existing.foldedTurns = foldedTurns
                 entries[scopedThreadID] = existing
@@ -197,7 +231,12 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
     }
 
     func cachedParsedPage(scopedThreadID: String) -> ThreadParsedPage? {
-        lock.withLock { entries[scopedThreadID]?.asParsedPage }
+        lock.withLock {
+            guard let entry = entries[scopedThreadID] else { return nil }
+            order.removeAll { $0 == scopedThreadID }
+            order.append(scopedThreadID)
+            return entry.asParsedPage
+        }
     }
 
     private func encodePage(_ page: ThreadParsedPage, rawThreadID: String) -> String? {
@@ -350,8 +389,11 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             }
             if let remainingFolded, !remainingFolded.isEmpty {
                 foldedTurnsByScopedThread[scopedThreadID] = remainingFolded
+                foldedTurnsOrder.removeAll { $0 == scopedThreadID }
+                foldedTurnsOrder.append(scopedThreadID)
             } else {
                 foldedTurnsByScopedThread.removeValue(forKey: scopedThreadID)
+                foldedTurnsOrder.removeAll { $0 == scopedThreadID }
             }
             let atCap = merged.count >= maxLinesPerThread
             let hasOwnMore = (existing?.hasOwnMore ?? false) && !atCap && (oldest.map { $0 > 1 } ?? false)
@@ -391,9 +433,13 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
 
     func clearThread(_ scopedThreadID: String) {
         lock.withLock {
-            entries.removeValue(forKey: scopedThreadID)
+            if let removed = entries.removeValue(forKey: scopedThreadID) {
+                totalCachedLines = max(0, totalCachedLines - removed.lines.count)
+            }
             foldedTurnsByScopedThread.removeValue(forKey: scopedThreadID)
+            foldedTurnsOrder.removeAll { $0 == scopedThreadID }
             lastSavedBaselineSignature.removeValue(forKey: scopedThreadID)
+            baselineSignatureOrder.removeAll { $0 == scopedThreadID }
             order.removeAll { $0 == scopedThreadID }
         }
     }
@@ -402,8 +448,11 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         let prefix = "\(environmentID)::"
         lock.withLock {
             entries = entries.filter { !$0.key.hasPrefix(prefix) }
+            totalCachedLines = entries.values.reduce(0) { $0 + $1.lines.count }
             foldedTurnsByScopedThread = foldedTurnsByScopedThread.filter { !$0.key.hasPrefix(prefix) }
+            foldedTurnsOrder.removeAll { $0.hasPrefix(prefix) }
             lastSavedBaselineSignature = lastSavedBaselineSignature.filter { !$0.key.hasPrefix(prefix) }
+            baselineSignatureOrder.removeAll { $0.hasPrefix(prefix) }
             order.removeAll { $0.hasPrefix(prefix) }
         }
     }
@@ -411,8 +460,11 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
     func clearAll() {
         lock.withLock {
             entries.removeAll()
+            totalCachedLines = 0
             foldedTurnsByScopedThread.removeAll()
+            foldedTurnsOrder.removeAll()
             lastSavedBaselineSignature.removeAll()
+            baselineSignatureOrder.removeAll()
             order.removeAll()
         }
     }
@@ -430,12 +482,22 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
     }
 
     private func storeLocked(_ key: String, entry: Entry) {
+        if let previous = entries[key] {
+            totalCachedLines = max(0, totalCachedLines - previous.lines.count)
+        }
         entries[key] = entry
+        totalCachedLines += entry.lines.count
         order.removeAll { $0 == key }
         order.append(key)
-        if order.count > maxThreads {
+        while order.count > maxThreads || (order.count > 1 && totalCachedLines > maxTotalLines) {
             let evicted = order.removeFirst()
-            entries.removeValue(forKey: evicted)
+            if let removed = entries.removeValue(forKey: evicted) {
+                totalCachedLines = max(0, totalCachedLines - removed.lines.count)
+            }
+            foldedTurnsByScopedThread.removeValue(forKey: evicted)
+            foldedTurnsOrder.removeAll { $0 == evicted }
+            lastSavedBaselineSignature.removeValue(forKey: evicted)
+            baselineSignatureOrder.removeAll { $0 == evicted }
         }
     }
 }

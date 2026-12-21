@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Project } from "@goat2/contracts-rs";
-import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import { admittedLocalThreadKeysOf, environmentProjectsOf, localCardGroupOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
@@ -190,5 +191,180 @@ describe("threads on other machines grouped by their repository key (lane goat2_
   });
   it("matches by folder name when the owning host sends no key (an older host, a folder without a remote)", () => {
     expect(nameOf(remote("/home/ubuntu/Developer/goat2"))).toBe("goat2");
+  });
+  it("strips managed bare-cache suffix when matching by folder name or key", () => {
+    const bareRoot = "/home/ubuntu/.goat2/repos/github.com/goat-si/goat2--daba010135ed.git";
+    expect(nameOf(remote(bareRoot))).toBe("goat2");
+    expect(nameOf(remote(bareRoot, "github.com/goat-si/goat"))).toBe("goat2");
+  });
+  it("resolves multi-checkout local groups deterministically in repository mode and respects separate mode/overrides", () => {
+    const twoLocal = environmentProjectsOf([
+      project("goat", { workspaceRoot: "/Users/you/Developer/goat", repositoryIdentity: { ...identity("github.com/goat-si/goat"), rootPath: "/Users/you/Developer/goat" } }),
+      project("goat2_review", { workspaceRoot: "/Users/you/Developer/goat2_review", repositoryIdentity: { ...identity("github.com/goat-si/goat"), rootPath: "/Users/you/Developer/goat2_review" } }),
+    ]);
+    // Per-checkout override keeps goat2_review separate while goat stays repository-grouped.
+    const mixedGroups = sidebarProjectGroupsOf(twoLocal, {
+      grouping: {
+        sidebarProjectGroupingMode: "repository",
+        sidebarProjectGroupingOverrides: { [`${GOAT2_ENVIRONMENT_ID}:/Users/you/Developer/goat2_review`]: "separate" },
+      },
+      sortOrder: "manual",
+    });
+    expect(mixedGroups).toHaveLength(2);
+    // Remote bare cache joins the canonical non-separated `goat` group, not null or `goat2_review`.
+    expect(
+      remoteCardGroupOf(
+        remote("/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git", "github.com/goat-si/goat"),
+        mixedGroups,
+        "repository",
+      )?.displayName,
+    ).toBe("goat");
+    // Remote `goat2_review` also joins the repo-grouped `goat` rather than intruding on local separated `goat2_review`.
+    expect(
+      remoteCardGroupOf(remote("/home/ubuntu/Developer/goat2_review", "github.com/goat-si/goat"), mixedGroups, "repository")?.displayName,
+    ).toBe("goat");
+    // A single local project with a per-checkout `separate` override never absorbs unmatched remote same-repo cards.
+    const singleSeparated = sidebarProjectGroupsOf(
+      environmentProjectsOf([
+        project("goat", { workspaceRoot: "/Users/you/Developer/goat", repositoryIdentity: { ...identity("github.com/goat-si/goat"), rootPath: "/Users/you/Developer/goat" } }),
+      ]),
+      {
+        grouping: {
+          sidebarProjectGroupingMode: "repository",
+          sidebarProjectGroupingOverrides: { [`${GOAT2_ENVIRONMENT_ID}:/Users/you/Developer/goat`]: "separate" },
+        },
+        sortOrder: "manual",
+      },
+    );
+    expect(
+      remoteCardGroupOf(remote("/home/ubuntu/Developer/goat", "github.com/goat-si/goat"), singleSeparated, "repository"),
+    ).toBeNull();
+    // In global `separate` mode, remote cards never merge across physical checkouts.
+    const separateGroups = sidebarProjectGroupsOf(twoLocal, {
+      grouping: { sidebarProjectGroupingMode: "separate", sidebarProjectGroupingOverrides: {} },
+      sortOrder: "manual",
+    });
+    expect(
+      remoteCardGroupOf(remote("/home/ubuntu/Developer/goat", "github.com/goat-si/goat"), separateGroups, "separate"),
+    ).toBeNull();
+    // In `repository_path` mode, distinct repo-relative subpaths never collapse.
+    const monoProjects = environmentProjectsOf([
+      project("root", { workspaceRoot: "/Users/you/goat", repositoryIdentity: { ...identity("github.com/goat-si/goat"), rootPath: "/Users/you/goat" } }),
+      project("web", { workspaceRoot: "/Users/you/goat/apps/web", repositoryIdentity: { ...identity("github.com/goat-si/goat"), rootPath: "/Users/you/goat" } }),
+    ]);
+    const monoGroups = sidebarProjectGroupsOf(monoProjects, {
+      grouping: { sidebarProjectGroupingMode: "repository_path", sidebarProjectGroupingOverrides: {} },
+      sortOrder: "manual",
+    });
+    const remoteWithoutMainRoot = remote("/home/ubuntu/goat/apps/mobile", "github.com/goat-si/goat");
+    expect(remoteCardGroupOf(remoteWithoutMainRoot, monoGroups, "repository_path")).toBeNull();
+    const remoteWebSubpath = {
+      ...remote("/home/ubuntu/goat/apps/web", "github.com/goat-si/goat"),
+      checkout: { mainRoot: "/home/ubuntu/goat" },
+    } as unknown as Goat2SidebarCard;
+    expect(remoteCardGroupOf(remoteWebSubpath, monoGroups, "repository_path")?.displayName).toBe("web");
+  });
+  it("admits local project-less repo-key threads individually into project scope without leaking or reassigning other projects", () => {
+    const localCard = (id: string, root: string, repositoryKey?: string): Goat2SidebarCard => ({
+      id, kind: "user", title: id, projectId: null, parent: null, machine: null,
+      engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "full-access", cwd: root },
+      workspace: { mode: "local", root, managed: false, preparation: null },
+      ...(repositoryKey ? { repositoryKey } : {}),
+      status: "idle", needsYou: null, latestAnswerExcerpt: "", archivedAt: null, updatedAt: at,
+    }) as unknown as Goat2SidebarCard;
+    const twoSameRepo = environmentProjectsOf([
+      project("goat", { workspaceRoot: "/Users/you/Developer/goat", repositoryIdentity: { ...identity("github.com/goat-si/goat"), rootPath: "/Users/you/Developer/goat" } }),
+      project("goat2_review", { workspaceRoot: "/Users/you/Developer/goat2_review", repositoryIdentity: { ...identity("github.com/goat-si/goat"), rootPath: "/Users/you/Developer/goat2_review" } }),
+    ]);
+    const splitGroups = sidebarProjectGroupsOf(twoSameRepo, {
+      grouping: {
+        sidebarProjectGroupingMode: "repository",
+        sidebarProjectGroupingOverrides: { [`${GOAT2_ENVIRONMENT_ID}:/Users/you/Developer/goat2_review`]: "separate" },
+      },
+      sortOrder: "manual",
+    });
+    const goatGroup = splitGroups.find((g) => g.displayName === "goat")!;
+    const scoped = scopedProjectKeysOf(splitGroups, [goatGroup.projectKey]);
+    // Physically inside goat2_review (separated): must NOT be reassigned to goat when filtering by goat!
+    const insideReview = localCard("l-review", "/Users/you/Developer/goat2_review/sub", "github.com/goat-si/goat");
+    // Outside all registered local roots, same repo: joins goat!
+    const unregClone = localCard("l-match", "/Users/you/Developer/goat-extra", "github.com/goat-si/goat");
+    const unrelated = localCard("l-other", "/Users/you/Developer/other", "github.com/someone/other");
+    const cards = new Map([["k-review", insideReview], ["k-match", unregClone], ["k-other", unrelated]]);
+    const shells = [
+      { key: "k-review", environmentId: GOAT2_ENVIRONMENT_ID, projectId: "sub" },
+      { key: "k-match", environmentId: GOAT2_ENVIRONMENT_ID, projectId: "goat-extra" },
+      { key: "k-other", environmentId: GOAT2_ENVIRONMENT_ID, projectId: "goat-extra" },
+    ];
+    expect(localCardGroupOf(unregClone, splitGroups, [], "repository")).toBe(goatGroup.projectKey);
+    expect(localCardGroupOf(unregClone, splitGroups, [], "separate")).toBeUndefined();
+    const admitted = admittedLocalThreadKeysOf(scoped, splitGroups, shells, cards, (s) => s.key, "repository");
+    expect([...(admitted ?? [])]).toEqual(["k-match"]);
+  });
+
+  it("honors source-checkout physical separate overrides on local, remote, and linked-worktree cards before matching or scope admission", () => {
+    const localGroups = sidebarProjectGroupsOf(
+      environmentProjectsOf([
+        project("goat", {
+          workspaceRoot: "/Users/you/Developer/goat",
+          repositoryIdentity: { ...identity("github.com/goat-si/goat"), rootPath: "/Users/you/Developer/goat" },
+        }),
+      ]),
+      { grouping: { sidebarProjectGroupingMode: "repository", sidebarProjectGroupingOverrides: {} }, sortOrder: "manual" },
+    );
+    const goatGroup = localGroups[0]!;
+    const localRoots = [{ id: goatGroup.projectKey, workspaceRoot: "/Users/you/Developer/goat" }];
+    const scoped = scopedProjectKeysOf(localGroups, [goatGroup.projectKey]);
+
+    const unregClone = {
+      id: "local-clone", kind: "user", title: "clone", projectId: null, parent: null, machine: null,
+      engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "full-access", cwd: "/Users/you/Developer/goat-extra" },
+      workspace: { mode: "local", root: "/Users/you/Developer/goat-extra", managed: false, preparation: null },
+      repositoryKey: "github.com/goat-si/goat",
+      status: "idle", needsYou: null, latestAnswerExcerpt: "", archivedAt: null, updatedAt: at,
+    } as unknown as Goat2SidebarCard;
+    const linkedWt = {
+      id: "local-wt", kind: "user", title: "wt", projectId: null, parent: null, machine: null,
+      engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "full-access", cwd: "/Users/you/Developer/goat-wt-b" },
+      workspace: { mode: "local", root: "/Users/you/Developer/goat-wt-b", managed: false, preparation: null },
+      checkout: { mainRoot: "/Users/you/Developer/goat" },
+      repositoryKey: "github.com/goat-si/goat",
+      status: "idle", needsYou: null, latestAnswerExcerpt: "", archivedAt: null, updatedAt: at,
+    } as unknown as Goat2SidebarCard;
+    const remoteWt = {
+      id: "remote-wt", kind: "user", title: "rwt", projectId: null, parent: null,
+      machine: { nodeId: "node-macmini", name: "macmini" },
+      engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "full-access", cwd: "/Users/jun/Developer/goat-wt-r" },
+      workspace: { mode: "local", root: "/Users/jun/Developer/goat-wt-r", managed: false, preparation: null },
+      checkout: { mainRoot: "/Users/jun/Developer/goat" },
+      repositoryKey: "github.com/goat-si/goat",
+      status: "idle", needsYou: null, latestAnswerExcerpt: "", archivedAt: null, updatedAt: at,
+    } as unknown as Goat2SidebarCard;
+
+    const withOverrides = {
+      sidebarProjectGroupingMode: "repository" as const,
+      sidebarProjectGroupingOverrides: {
+        [`${GOAT2_ENVIRONMENT_ID}:/Users/you/Developer/goat-extra`]: "separate" as const,
+        [`${GOAT2_ENVIRONMENT_ID}:/Users/you/Developer/goat-wt-b`]: "separate" as const,
+        "node-macmini:/Users/jun/Developer/goat-wt-r": "separate" as const,
+      },
+    };
+    expect(localCardGroupOf(unregClone, localGroups, localRoots, withOverrides)).toBeUndefined();
+    expect(localCardGroupOf(linkedWt, localGroups, localRoots, withOverrides)).toBeUndefined();
+    expect(remoteCardGroupOf(remoteWt, localGroups, withOverrides)).toBeNull();
+    // Without the override, the same cards match the repository-grouped project.
+    expect(localCardGroupOf(unregClone, localGroups, localRoots, "repository")).toBe(goatGroup.projectKey);
+    expect(localCardGroupOf(linkedWt, localGroups, localRoots, "repository")).toBe(goatGroup.projectKey);
+    expect(remoteCardGroupOf(remoteWt, localGroups, "repository")?.projectKey).toBe(goatGroup.projectKey);
+
+    const cards = new Map([["k-clone", unregClone], ["k-wt", linkedWt], ["k-rwt", remoteWt]]);
+    const shells = [
+      { key: "k-clone", environmentId: GOAT2_ENVIRONMENT_ID, projectId: "goat-extra" },
+      { key: "k-wt", environmentId: GOAT2_ENVIRONMENT_ID, projectId: "goat-wt-b" },
+      { key: "k-rwt", environmentId: "node-macmini", projectId: "goat-wt-r" },
+    ];
+    expect(admittedLocalThreadKeysOf(scoped, localGroups, shells, cards, (s) => s.key, withOverrides)).toBeNull();
+    const remoteScoped = remoteScopedProjectKeysOf(scoped, localGroups, shells, cards, (s) => s.key, withOverrides);
+    expect(remoteScoped?.has("node-macmini:goat-wt-r")).toBe(false);
   });
 });

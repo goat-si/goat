@@ -5,10 +5,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,6 +36,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.optNonNullString
+import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
 import si.goat.mobile.features.git.LiveGitHostCalls
@@ -78,13 +77,11 @@ internal class LiveNewTaskAndHistoryCalls(
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
-    val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
-        runtime.workspaceFlow,
-        runtime.frames.projectsVersion,
-        runtime.newTaskCatalogFlow,
-        lastProjectFlow,
-        fleetProjectsVersion,
-    ) { workspace, _, runtimeCatalog, lastProject, _ ->
+    private fun buildNewTaskCatalog(
+        workspace: si.goat.mobile.core.models.WorkspaceSnapshot,
+        runtimeCatalog: NewTaskCatalog,
+        lastProject: NewTaskProjectRef?,
+    ): NewTaskCatalog {
         val fleetByEnvId = runtimeCatalog.environments.associateBy { it.environmentId }
         val envs = workspace.hosts.map { host ->
             val phase = when {
@@ -105,16 +102,28 @@ internal class LiveNewTaskAndHistoryCalls(
         val frameProjects = runtime.frames.allProjects().map { (envId, proj) ->
             NewTaskProject(environmentId = envId, id = proj.id, title = proj.title, workspaceRoot = proj.workspaceRoot, isArchived = proj.archived)
         }
-        val seenKeys = frameProjects.mapTo(HashSet()) { it.environmentId to it.id }
-        val projects = frameProjects + fleetProjectsByEnv.values.flatten().filter { (it.environmentId to it.id) !in seenKeys }
-        val threadProjects = buildMap<String, NewTaskProjectRef> {
-            for (thread in workspace.threads) {
-                val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
-                projects.firstOrNull { it.environmentId == parsed.environmentId && it.title == thread.projectName }
-                    ?.let { put(parsed.threadId, it.ref) }
+        val seenKeys = frameProjects.mapTo(HashSet(frameProjects.size * 2)) { it.environmentId to it.id }
+        val projects = ArrayList<NewTaskProject>(frameProjects.size + fleetProjectsByEnv.size * 4).apply {
+            addAll(frameProjects)
+            for (list in fleetProjectsByEnv.values) {
+                for (proj in list) {
+                    if ((proj.environmentId to proj.id) !in seenKeys) add(proj)
+                }
             }
         }
-        NewTaskCatalog(
+        // O(P) index + O(N) lookup instead of O(N * P) nested scan across 100 machines.
+        val projectRefByEnvAndTitle = HashMap<Pair<String, String>, NewTaskProjectRef>(projects.size * 2)
+        for (proj in projects) {
+            projectRefByEnvAndTitle.putIfAbsent(proj.environmentId to proj.title, proj.ref)
+        }
+        val threadProjects = HashMap<String, NewTaskProjectRef>(workspace.threads.size)
+        for (thread in workspace.threads) {
+            val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
+            projectRefByEnvAndTitle[parsed.environmentId to thread.projectName]?.let {
+                threadProjects[parsed.threadId] = it
+            }
+        }
+        return NewTaskCatalog(
             attached = true,
             isLoadingConnections = workspace.isLoading,
             hasConnections = envs.isNotEmpty(),
@@ -125,7 +134,22 @@ internal class LiveNewTaskAndHistoryCalls(
             lastProject = lastProject,
             useLastProject = true,
         )
-    }.stateIn(runtime.scope, SharingStarted.Eagerly, NewTaskCatalog(attached = true))
+    }
+
+    val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
+        runtime.workspaceFlow,
+        runtime.frames.projectsVersion,
+        runtime.newTaskCatalogFlow,
+        lastProjectFlow,
+        fleetProjectsVersion,
+    ) { workspace, _, runtimeCatalog, lastProject, _ ->
+        buildNewTaskCatalog(workspace, runtimeCatalog, lastProject)
+    }.stateInWhileSubscribedOnDemand(
+        scope = runtime.scope,
+        initialValue = NewTaskCatalog(attached = true),
+    ) {
+        buildNewTaskCatalog(runtime.workspaceFlow.value, runtime.newTaskCatalogFlow.value, lastProjectFlow.value)
+    }
 
     suspend fun loadNewTaskModels(environmentId: String): CoreValueResult<NewTaskModelCatalog> {
         val models = runtime.frames.usageAndCatalog.availableModels(environmentId)
@@ -500,21 +524,22 @@ internal class LiveNewTaskAndHistoryCalls(
         threadId: String? = null,
         projectIds: List<String>? = null,
     ): CoreValueResult<List<ThreadMessageSearchMatch>> {
-        val targets = environmentIds.ifEmpty { runtime.workspaceFlow.value.hosts.map { it.id } }.distinct()
+        val targets = environmentIds.ifEmpty { runtime.workspaceFlow.value.hosts.map { it.id } }
+            .map { envId -> runtime.resolveTransportAndMachine(envId).first ?: envId }
+            .distinct()
         val trimmedQuery = query.trim().take(200)
         if (targets.isEmpty() || trimmedQuery.codePointCount(0, trimmedQuery.length) < 2) return CoreValueResult.Success(emptyList())
         val cleanScope = scope?.trim()?.lowercase()?.takeIf { it in setOf("thread", "subtree", "project", "all") }
         val rawThreadId = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it).threadId }
         val matches = coroutineScope {
-            targets.map { envId ->
+            targets.map { transportEnv ->
                 async {
-                    val (transportEnv, _) = runtime.resolveTransportAndMachine(envId)
                     val params = JSONObject().put("query", trimmedQuery).put("limit", 30).apply {
                         if (cleanScope != null) put("scope", cleanScope)
                         if ((cleanScope == "thread" || cleanScope == "subtree") && !rawThreadId.isNullOrBlank()) put("threadId", rawThreadId)
                         if (cleanScope == "project" && !projectIds.isNullOrEmpty()) put("projectIds", JSONArray(projectIds.take(200)))
                     }
-                    val res = runtime.performCanonicalRpc(transportEnv ?: envId, "search_threads", params, freshCid())
+                    val res = runtime.performCanonicalRpc(transportEnv, "search_threads", params, freshCid())
                     if (res !is CoreValueResult.Success) return@async emptyList()
                     val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return@async emptyList()
                     val wrapper = root.optJSONObject("searchThreads") ?: root
@@ -525,7 +550,7 @@ internal class LiveNewTaskAndHistoryCalls(
                             val h = arr.optJSONObject(i) ?: continue
                             add(
                                 ThreadMessageSearchMatch(
-                                    environmentId = h.optString("host").ifBlank { envId },
+                                    environmentId = h.optString("host").ifBlank { transportEnv },
                                     threadId = h.optString("threadId"),
                                     messageId = h.optString("messageId").ifBlank { "hit-$i" },
                                     source = h.optString("source", "assistant"),

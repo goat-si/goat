@@ -22,13 +22,17 @@ extension LiveGoatCoreClient {
         if shouldPersistActive {
             machineStore.saveActiveMachineID(id)
         }
+        let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+        socketGovernor.focusMachine(machineToConnect?.environmentID ?? id)
+        bridge.syncSupervisorFocusHost(machineToConnect?.environmentID ?? id, nowMs: nowMs)
+        lock.withLock { workspaceStateGeneration &+= 1 }
         if let machine = machineToConnect, lock.withLock({
             socketIDByEnv[machine.environmentID] == nil
                 && pendingSocketIDByEnv[machine.environmentID] == nil
                 && reconnectWorkItemByEnv[machine.environmentID] == nil
                 && !revokedEnvIDs.contains(machine.environmentID)
         }) {
-            _ = try? connectMachineSocket(machine)
+            _ = try? connectMachineSocket(machine, demand: .explicitDirect)
         }
         return try await loadWorkspaceSnapshot()
     }
@@ -45,12 +49,14 @@ extension LiveGoatCoreClient {
             let sock = socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
             lastDrainedSocketIDByEnv.removeValue(forKey: id)
             invalidateOfflineShellSummaryLocked()
+            workspaceStateGeneration &+= 1
             return sock
         }) {
+            socketGovernor.releaseSocket(environmentID: id, socketID: oldSocket)
             bridge.closeManagedSocket(socketID: oldSocket, reason: "reconnect")
             lock.withLock { _ = subscribedThreadsByEnv.removeValue(forKey: id) }
         }
-        try connectMachineSocket(machine)
+        try connectMachineSocket(machine, demand: .explicitDirect)
         let liveStatus = lock.withLock { connectionStatusByEnv[id] ?? .connecting }
         return machine.toMachineSummary(status: liveStatus, activeThreadCount: 0)
     }
@@ -78,10 +84,19 @@ extension LiveGoatCoreClient {
             if activeMachineID == id { activeMachineID = machineOrder.first }
             if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
             var socks: [String] = []
-            if let activeSock = socketIDByEnv.removeValue(forKey: id) { socks.append(activeSock) }
-            if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: id) { socks.append(pendingSock) }
+            if let activeSock = socketIDByEnv.removeValue(forKey: id) {
+                socks.append(activeSock)
+                _ = pushCoalesceSentSocketIDs.remove(activeSock)
+            }
+            if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: id) {
+                socks.append(pendingSock)
+                _ = pushCoalesceSentSocketIDs.remove(pendingSock)
+            }
+            workspaceStateGeneration &+= 1
             return socks
         }
+        _ = socketGovernor.removeMachine(id)
+        bridge.syncSupervisorDisconnectHost(id)
         for oldSocket in oldSockets {
             bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
         }
@@ -91,7 +106,7 @@ extension LiveGoatCoreClient {
         notifyTerminalsChanged()
         fileTreeCache.clearEnvironment(id)
         presenceAndPush.clearEnvironment(id)
-        lock.withLock {
+        let replacementHomeID: String? = lock.withLock {
             cachedUsageLedgerByEnv.removeValue(forKey: id)
             cachedPRListPagesByKey.removeAll()
             cachedPRStatsByKey.removeAll()
@@ -99,6 +114,7 @@ extension LiveGoatCoreClient {
                 let pruned = existingHotShell.removingMachine(id: id)
                 cachedHotShellSnapshot = pruned
                 hotShellLastPersistKey = ""
+                hotShellLastPreBuildKey = ""
                 hotShellStore.writeAsync(pruned)
             }
             // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
@@ -106,6 +122,14 @@ extension LiveGoatCoreClient {
                frames.catalog.fleetPeer(nodeID: active, connectedTransports: Set(socketIDByEnv.keys)) == nil {
                 activeMachineID = machineOrder.first
             }
+            workspaceStateGeneration &+= 1
+            let candidate = activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
+            return candidate
+        }
+        if socketGovernor.currentHomeEnvironmentID == nil, let nextHome = replacementHomeID {
+            let promotedEvictions = socketGovernor.setHomeEnvironmentID(nextHome)
+            applyGovernorEvictions(promotedEvictions)
+            bridge.syncSupervisorHomeHost(nextHome)
         }
         pruneStaleRemotePoolBots()
         failPendingRPCs(for: id, error: GoatCoreError.environmentOffline(environmentID: id))
@@ -351,8 +375,14 @@ extension LiveGoatCoreClient {
             }
             persistMachinesSnapshot()
             machineStore.saveActiveMachineID(record.environmentID)
-            try connectMachineSocket(record)
-            notifyWorkspaceChanged()
+            lock.withLock { workspaceStateGeneration &+= 1 }
+            if socketGovernor.currentHomeEnvironmentID == nil {
+                let newlyPairedHomeEvictions = socketGovernor.setHomeEnvironmentID(record.environmentID)
+                applyGovernorEvictions(newlyPairedHomeEvictions)
+                bridge.syncSupervisorHomeHost(record.environmentID)
+            }
+            try connectMachineSocket(record, demand: .explicitDirect)
+            notifyWorkspaceChangedCoalesced(urgent: true)
             let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
             return record.toMachineSummary(status: liveStatus, activeThreadCount: 0)
 

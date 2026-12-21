@@ -118,10 +118,12 @@ impl NativeClientHandle {
                     reason: "must not be empty".into(),
                 });
             }
-            let bridge = Arc::new(InternalPenSocketBridge::new(
+            let is_speech = crate::pen_transport_ffi::is_speech_route(&options.ws_path);
+            let bridge = Arc::new(InternalPenSocketBridge::new_with_speech(
                 Arc::downgrade(&self.inner),
                 environment_id,
                 now_ms,
+                is_speech,
             ));
             self.inner.pen.open_socket(options, bridge).map_err(|e| {
                 FfiNativeClientError::SubsystemFailed {

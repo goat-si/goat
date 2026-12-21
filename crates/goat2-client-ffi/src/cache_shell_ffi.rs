@@ -7,6 +7,7 @@ mod convert;
 mod lifecycle;
 mod ops;
 pub mod types;
+mod write_queue;
 
 #[cfg(test)]
 mod tests;

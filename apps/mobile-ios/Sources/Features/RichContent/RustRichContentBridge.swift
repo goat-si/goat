@@ -109,7 +109,7 @@ public enum RustRichContentBridge {
     }
 
     static func parseChartJson(_ raw: String, streaming: Bool) -> GoatChartParseResult {
-        let formatHint = extractChartFormatHint(from: raw)
+        let formatHint = raw.contains("\"format\"") ? extractChartFormatHint(from: raw) : nil
         return decodeChartEnvelope(
             GoatClientCore.richParseChartJson(raw: raw, streaming: streaming),
             rawJSON: raw,

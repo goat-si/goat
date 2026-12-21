@@ -169,7 +169,11 @@ internal fun ComposerModelPickerSheet(
             if (folded != null) picker = folded else closeAnimated()
         }
 
-        val activeModel = models.firstOrNull { it.id == picker.draft.modelId } ?: models.firstOrNull()
+        val activeModel = ComposerModelOption.resolve(
+            models = models,
+            modelId = picker.draft.modelId,
+            providerInstanceId = picker.draft.providerInstanceId,
+        ) ?: if (picker.draft.modelId.isBlank()) models.firstOrNull() else null
         AnimatedContent(
             targetState = picker.stage,
             transitionSpec = { fadeIn(tween(durationMillis = 140)) togetherWith fadeOut(tween(durationMillis = 90)) },
@@ -303,7 +307,7 @@ internal fun PickerEffortStage(
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 ) {
                     GoatProviderGlyph(
-                        provider = model?.provider,
+                        provider = model?.provider ?: draft.providerInstanceId,
                         modelId = draft.modelId,
                         size = 14.dp,
                         renderingMode = GoatGlyphRenderingMode.MONOCHROME,

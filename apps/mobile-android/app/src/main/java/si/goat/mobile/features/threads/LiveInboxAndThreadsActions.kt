@@ -1,10 +1,8 @@
 package si.goat.mobile.features.threads
 
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +15,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxDecisionOption
 import si.goat.mobile.features.inbox.InboxHandoffAction
@@ -47,13 +46,28 @@ internal class LiveInboxAndThreadsActions(
     private val openedSecretIds = MutableStateFlow<Set<String>>(emptySet())
     private val openedHandoffIds = MutableStateFlow<Set<String>>(emptySet())
 
-    override val inboxQueue: StateFlow<InboxQueueSnapshot> = combine(
-        runtime.workspaceFlow,
-        openedSecretIds,
-        openedHandoffIds,
-    ) { snap, openedSecrets, openedHandoffs ->
+    private fun buildInboxQueueSnapshot(
+        snap: si.goat.mobile.core.models.WorkspaceSnapshot,
+        openedSecrets: Set<String>,
+        openedHandoffs: Set<String>,
+    ): InboxQueueSnapshot {
+        if (snap.inboxItems.isEmpty()) return InboxQueueSnapshot(items = emptyList(), isLoading = snap.isLoading)
         val hostsById = snap.hosts.associateBy { it.id }
-        val threadTitlesById = snap.threads.associate { it.id to it.title }
+        val neededThreadIds = HashSet<String>(snap.inboxItems.size * 2)
+        for (item in snap.inboxItems) {
+            if (runtime.inboxResolutionMeta(item.id)?.threadTitle.isNullOrBlank()) {
+                neededThreadIds.add(item.threadId)
+            }
+        }
+        val threadTitlesById = if (neededThreadIds.isEmpty()) {
+            emptyMap()
+        } else {
+            HashMap<String, String>(neededThreadIds.size * 2).apply {
+                for (thread in snap.threads) {
+                    if (thread.id in neededThreadIds) put(thread.id, thread.title)
+                }
+            }
+        }
         val items = snap.inboxItems.map { item ->
             val meta = runtime.inboxResolutionMeta(item.id)
             val parsed = HostScopedThreadId.parse(item.threadId, meta?.environmentId.orEmpty())
@@ -147,8 +161,18 @@ internal class LiveInboxAndThreadsActions(
                 secretPrivacyNote = secretPrivacyNote,
             )
         }
-        InboxQueueSnapshot(items = items, isLoading = snap.isLoading)
-    }.stateIn(runtime.scope, SharingStarted.Eagerly, InboxQueueSnapshot())
+        return InboxQueueSnapshot(items = items, isLoading = snap.isLoading)
+    }
+
+    override val inboxQueue: StateFlow<InboxQueueSnapshot> = combine(
+        runtime.workspaceFlow,
+        openedSecretIds,
+        openedHandoffIds,
+    ) { snap, openedSecrets, openedHandoffs ->
+        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs)
+    }.stateInWhileSubscribedOnDemand(runtime.scope, InboxQueueSnapshot()) {
+        buildInboxQueueSnapshot(runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffIds.value)
+    }
 
     init {
         ThreadControlOperationsRegistry.register(inboxQueue, this)

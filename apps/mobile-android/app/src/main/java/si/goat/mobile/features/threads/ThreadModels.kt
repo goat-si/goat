@@ -150,7 +150,52 @@ data class ComposerModelOption(
     val isUnavailable: Boolean = false,
     val subtitle: String? = null,
     val defaultEffort: String? = null,
-)
+) {
+    /** Stable composite key distinguishing shared slugs like `"default"` across providers. */
+    val selectionKey: String get() = "${providerInstanceId.orEmpty()}::$id"
+
+    companion object {
+        /**
+         * Resolves a model option by `(providerInstanceId, modelId)` first so shared slugs like
+         * `"default"` never collide across providers (e.g., Pi stealing Codex/Antigravity's logo).
+         */
+        fun resolve(
+            models: List<ComposerModelOption>,
+            modelId: String,
+            providerInstanceId: String? = null,
+            fallbackProviderId: String? = null,
+        ): ComposerModelOption? {
+            val normalizedId = modelId.trim()
+            if (normalizedId.isEmpty() || models.isEmpty()) return null
+            val hint = providerInstanceId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fallbackProviderId?.trim()?.takeIf { it.isNotEmpty() }
+            if (hint != null) {
+                models.firstOrNull { it.id == normalizedId && it.providerInstanceId == hint }?.let { return it }
+                val lowerHint = hint.lowercase()
+                models.firstOrNull { opt ->
+                    val optInst = opt.providerInstanceId?.lowercase()
+                    opt.id == normalizedId && (
+                        optInst == lowerHint ||
+                            opt.provider.lowercase() == lowerHint ||
+                            (optInst != null && (optInst.startsWith("$lowerHint:") || optInst.startsWith("$lowerHint-")))
+                        )
+                }?.let { return it }
+                val slugMatches = models.filter { it.id == normalizedId }
+                // Never fall back to an unrelated provider when a specific provider was identified
+                // and the slug is generic `"default"`, shared across multiple providers, or owned
+                // by a different explicit provider instance.
+                if (normalizedId.equals("default", ignoreCase = true) ||
+                    slugMatches.size > 1 ||
+                    slugMatches.any { !it.providerInstanceId.isNullOrBlank() }
+                ) {
+                    return null
+                }
+                return slugMatches.singleOrNull()
+            }
+            return models.filter { it.id == normalizedId }.singleOrNull()
+        }
+    }
+}
 
 data class ComposerSelection(
     val modelId: String = "",
@@ -224,6 +269,9 @@ data class ThreadFeedItem(
     val seq: Long? = null,
     val stallNotice: WorkStallNoticePayload? = null,
     val isNotificationAck: Boolean = false,
+    val readAtEpochMs: Long? = null,
+    val isInternalDelivery: Boolean = false,
+    val deliverySenderLabel: String? = null,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"

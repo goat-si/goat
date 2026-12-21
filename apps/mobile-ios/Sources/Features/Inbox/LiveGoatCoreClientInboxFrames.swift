@@ -1,159 +1,222 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
-/// Pure inbox `HostFrame::Inbox` (`DecisionItem`) parser for `LiveGoatCoreClientFrames`.
+/// Strongly-typed mirror of Rust `FfiWireInboxItem` (`crates/goat2-client-ffi/src/mobile_wire_ffi.rs:373`),
+/// produced directly by `GoatClientCore.wireProjectInboxItem` when `GoatClientCore` is linked.
+struct WireInboxItemProjection: Equatable, Sendable {
+    let id: String
+    let threadID: String?
+    let requestID: String?
+    let kind: String
+    let isLiveAnswerable: Bool
+    let shouldOpenThreadInstead: Bool
+    let supportsAcceptAlways: Bool
+    let allowCustomAnswer: Bool
+    let handoffTargetKind: String?
+    let summary: String
+
+    static func project(_ obj: [String: Any]) -> WireInboxItemProjection? {
+        #if canImport(GoatClientCore)
+        guard JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj),
+              let json = String(data: data, encoding: .utf8),
+              let ffi = try? GoatClientCore.wireProjectInboxItem(itemJson: json) else {
+            return nil
+        }
+        return WireInboxItemProjection(
+            id: ffi.id,
+            threadID: ffi.threadId,
+            requestID: ffi.requestId,
+            kind: ffi.kind,
+            isLiveAnswerable: ffi.isLiveAnswerable,
+            shouldOpenThreadInstead: ffi.shouldOpenThreadInstead,
+            supportsAcceptAlways: ffi.supportsAcceptAlways,
+            allowCustomAnswer: ffi.allowCustomAnswer,
+            handoffTargetKind: ffi.handoffTargetKind,
+            summary: ffi.summary
+        )
+        #else
+        return projectFallback(obj)
+        #endif
+    }
+
+    #if !canImport(GoatClientCore)
+    /// Faithful SPM headless mirror of Rust `project_inbox_item` (`crates/goat2-client-core/src/feed_projection/requests.rs:606`).
+    private static func projectFallback(_ obj: [String: Any]) -> WireInboxItemProjection {
+        let id = (obj["id"] as? String) ?? ""
+        let source = obj["source"] as? String
+        let pending = obj["pending"] as? [String: Any]
+        let dock = obj["dock"] as? [String: Any]
+        let from = obj["from"] as? [String: Any]
+
+        let threadID = (pending?["threadId"] as? String)?.nilIfEmpty
+            ?? (dock?["threadId"] as? String)?.nilIfEmpty
+            ?? (from?["threadId"] as? String)?.nilIfEmpty
+            ?? (obj["threadId"] as? String)?.nilIfEmpty
+
+        let isSynthesizedRemote = pending == nil && dock == nil && (source != "decision" || id.contains(":remote-"))
+        let hasLiveSurface = !isSynthesizedRemote && (pending != nil || dock != nil || source == "decision")
+
+        let requestID: String? = hasLiveSurface
+            ? ((pending?["requestId"] as? String)?.nilIfEmpty
+                ?? (dock?["requestId"] as? String)?.nilIfEmpty
+                ?? (obj["requestId"] as? String)?.nilIfEmpty
+                ?? ((source == "decision" && !id.isEmpty) ? id : nil))
+            : nil
+
+        let rawKind = (obj["kind"] as? String)
+            ?? (pending?["kind"] as? String)
+            ?? (dock?["kind"] as? String)
+            ?? (source == "decision" ? "decision" : "unknown")
+
+        let approvalObj = pending?["approval"] as? [String: Any]
+        let isCodexHooks = (approvalObj?["kind"] as? String) == "codex-hooks"
+
+        let itemObj = (pending?["item"] as? [String: Any]) ?? (dock?["item"] as? [String: Any])
+        let approvalOptions = (approvalObj?["options"] as? [[String: Any]])
+            ?? (itemObj?["options"] as? [[String: Any]])
+            ?? (obj["approvalOptions"] as? [[String: Any]])
+            ?? []
+        let supportsAcceptAlways = approvalOptions.contains { opt in
+            (opt["decision"] as? String) == "acceptAlways" && (opt["label"] is String)
+        }
+
+        let questions = (pending?["questions"] as? [[String: Any]])
+            ?? (itemObj?["questions"] as? [[String: Any]])
+            ?? (obj["questions"] as? [[String: Any]])
+            ?? []
+        let allowCustomAnswer = (obj["allowCustomAnswer"] as? Bool)
+            ?? questions.contains { q in
+                (q["id"] as? String)?.nilIfEmpty != nil && (q["allowCustomAnswer"] as? Bool) == true
+            }
+
+        let handoffObj = (pending?["handoff"] as? [String: Any])
+            ?? (dock?["handoff"] as? [String: Any])
+            ?? (obj["handoff"] as? [String: Any])
+        // Match Rust `parse_handoff` (`requests.rs:380`): tagged object `target.kind` only.
+        let handoffTargetKind = ((handoffObj?["target"] as? [String: Any])?["kind"] as? String)
+
+        let summary = (obj["title"] as? String)?.nilIfEmpty
+            ?? (obj["summary"] as? String)?.nilIfEmpty
+            ?? (pending?["summary"] as? String)
+            ?? (dock?["summary"] as? String)
+            ?? (obj["context"] as? String)
+            ?? ""
+
+        let isTruncated = (obj["truncated"] as? Bool) == true
+        let isOpen = (obj["status"] as? String).map { $0 == "open" } ?? true
+        let isLiveAnswerable = hasLiveSurface
+            && isOpen
+            && !isTruncated
+            && !isCodexHooks
+            && requestID != nil
+            && rawKind != "usage_limit"
+
+        return WireInboxItemProjection(
+            id: id,
+            threadID: threadID,
+            requestID: requestID,
+            kind: rawKind,
+            isLiveAnswerable: isLiveAnswerable,
+            shouldOpenThreadInstead: !isLiveAnswerable,
+            supportsAcceptAlways: supportsAcceptAlways,
+            allowCustomAnswer: allowCustomAnswer,
+            handoffTargetKind: handoffTargetKind,
+            summary: summary
+        )
+    }
+    #endif
+}
+
+/// Delegated `HostFrame::Inbox` (`DecisionItem`) projector for `LiveGoatCoreClientFrames`.
 ///
-/// Aligns with `crates/goat2-contracts/src/decision.rs` (`DecisionItem`, `DecisionPending`,
-/// `DecisionEscalation`) and RN `decisionInbox.ts:856-960`:
-/// - Drops `usage_limit` items (shown only on the bot's needs-you strip, never in Inbox).
-/// - Always sets `requiresBiometricApproval: false` (L9-02, no-Face-ID ruling).
-/// - Reads `recommended`, `machine`, `routedTo`, `escalation`, `handoff`, `secret`, `approval`, and `questions` (L9-07).
+/// Delegates core wire classification, `requestId`/`threadId` resolution, `truncated`/`codex-hooks`/
+/// `:remote-` operability, `acceptAlways`, `allowCustomAnswer`, and tagged `handoff.target.kind`
+/// to Rust `GoatClientCore.wireProjectInboxItem` (`crates/goat2-client-ffi/src/mobile_wire_ffi.rs:577`),
+/// while extracting UI card presentation fields (`routedToParent`, `escalation`, `machine`, options).
 extension LiveGoatCoreClientFrames {
     func parseDecisionItem(
         _ obj: [String: Any],
         environmentID: String,
         envName: String,
-        nowMs: Int64
+        nowMs: Int64,
+        preProjected: WireInboxItemProjection? = nil
     ) -> (InboxDecisionItem, InboxResolutionMeta)? {
-        guard let itemID = (obj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !itemID.isEmpty else {
-            return nil
-        }
-        // Only open items belong in the active Priority Inbox (`crates/goat2-contracts/src/decision.rs` DecisionStatus::Open).
+        // Only open items belong in the active Priority Inbox (`DecisionStatus::Open`).
         if let rawStatus = (obj["status"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            !rawStatus.isEmpty,
            rawStatus != "open" {
             return nil
         }
-        let source = ((obj["source"] as? String) ?? "pending_request").lowercased()
-        let rawKind = ((obj["kind"] as? String) ?? "").lowercased()
-        // RN `decisionInbox.ts:856-960` & #6664: `usage_limit` is never an Inbox item.
-        if rawKind == "usage_limit" {
+
+        guard let projected = preProjected ?? WireInboxItemProjection.project(obj) else {
             return nil
         }
-        // Wire-truncated items (`DecisionItem.truncated == true`, `crates/goat2-contracts/src/decision.rs:195`)
-        // stay visible in Inbox but must be answered from their full thread dock because options or questions
-        // may have been omitted on the wire. Accept `"clamped"` as a legacy alias as well.
-        let isClamped = ((obj["truncated"] as? Bool) == true) || ((obj["clamped"] as? Bool) == true)
-        let externalSendWarning = (obj["externalSendWarning"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let itemID = projected.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !itemID.isEmpty else { return nil }
+
+        let source = ((obj["source"] as? String) ?? "pending_request").lowercased()
+        let wireKind = projected.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // RN `decisionInbox.ts:856-960` & #6664: `usage_limit` is never an Inbox item.
+        if wireKind == "usage_limit" { return nil }
+
+        let pendingObj = obj["pending"] as? [String: Any]
+        let fromObj = obj["from"] as? [String: Any]
+        let approvalObj = pendingObj?["approval"] as? [String: Any]
+        let handoffObj = (pendingObj?["handoff"] as? [String: Any]) ?? (obj["handoff"] as? [String: Any])
+        let secretObj = (pendingObj?["secret"] as? [String: Any]) ?? (obj["secret"] as? [String: Any])
+        let rawQuestions = (pendingObj?["questions"] as? [[String: Any]]) ?? []
+
+        guard let kind = Self.resolveInboxKind(
+            wireKind: wireKind,
+            source: source,
+            hasHandoff: handoffObj != nil,
+            hasSecret: secretObj != nil,
+            hasQuestions: !rawQuestions.isEmpty,
+            hasApproval: approvalObj != nil
+        ) else {
+            return nil
+        }
+
+        let isLegacyClamped = (obj["clamped"] as? Bool) == true
+        let canOperate = projected.isLiveAnswerable && !isLegacyClamped
+        let externalSendWarning = (obj["externalSendWarning"] as? String)?.trimmedNonEmpty
 
         let remoteMachine = obj["machine"] as? [String: Any]
-        let remoteMachineNodeID = (remoteMachine?["nodeId"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let remoteMachineName = (remoteMachine?["name"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let remoteMachineNodeID = (remoteMachine?["nodeId"] as? String)?.trimmedNonEmpty
+        let remoteMachineName = (remoteMachine?["name"] as? String)?.trimmedNonEmpty
         let canonicalPairedEnv = remoteMachineNodeID.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) }
         let resolvedMachineID = canonicalPairedEnv ?? remoteMachineNodeID ?? environmentID
         let isDirectPairedHost = (resolvedMachineID == environmentID)
         let resolvedMachineName = remoteMachineName ?? envName
 
-        let fromObj = obj["from"] as? [String: Any]
-        let dockObj = obj["dock"] as? [String: Any]
-        let pendingObj = obj["pending"] as? [String: Any]
-        let rawThreadID = (pendingObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (dockObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (fromObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? ""
-        // Hub-synthesized remote items (`pending == nil && dock == nil` or `:remote-` IDs) cannot be
-        // directly answered from Inbox and must route to Open thread (`P1-11`).
-        let isSynthesizedRemote = (pendingObj == nil && dockObj == nil && source != "decision")
-            || itemID.contains(":remote-")
-        let requestID: String
-        if isSynthesizedRemote {
-            requestID = ""
-        } else {
-            requestID = (pendingObj?["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? (dockObj?["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? itemID
-        }
-
-        let rawQuestions = (pendingObj?["questions"] as? [[String: Any]]) ?? []
+        let rawThreadID = projected.threadID?.trimmedNonEmpty ?? ""
+        let requestID = projected.requestID?.trimmedNonEmpty ?? ""
         let firstQuestion = rawQuestions.first
-        let firstQuestionID = (firstQuestion?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let approvalObj = pendingObj?["approval"] as? [String: Any]
-        let handoffObj = (pendingObj?["handoff"] as? [String: Any]) ?? (obj["handoff"] as? [String: Any])
-        let secretObj = (pendingObj?["secret"] as? [String: Any]) ?? (obj["secret"] as? [String: Any])
+        let firstQuestionID = (firstQuestion?["id"] as? String)?.trimmedNonEmpty
 
-        let kind: InboxDecisionKind
-        if source == "decision" || rawKind == "decision" {
-            kind = .decision
-        } else if rawKind == "handoff" || handoffObj != nil {
-            kind = .handoff
-        } else if rawKind == "secret" || secretObj != nil {
-            kind = .secret
-        } else if rawKind == "question" || rawKind == "user_input" || rawKind == "resend" || !rawQuestions.isEmpty {
-            kind = .userInput
-        } else if rawKind == "approval" || rawKind == "signin" || approvalObj != nil {
-            kind = .approval
-        } else {
-            // Drop unrecognized non-RN kinds (e.g. runFailure/runningUpdate/completedResult).
-            return nil
-        }
-
-        var options: [(id: String, label: String)] = []
-        var decisionOptions: [InboxDecisionOption] = []
-        if let topOpts = obj["options"] as? [[String: Any]] {
-            for opt in topOpts {
-                let id = (opt["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let label = (opt["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? id
-                let consequence = (opt["consequence"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                if !label.isEmpty {
-                    let resolvedID = id.isEmpty ? label : id
-                    options.append((resolvedID, label))
-                    decisionOptions.append(InboxDecisionOption(id: resolvedID, label: label, consequence: consequence))
-                }
-            }
-        }
-        let projectedQuestions: [InboxQuestion] = rawQuestions.enumerated().compactMap { index, qObj in
-            let qID = (qObj["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "q-\(index)"
-            let qText = (qObj["question"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? (qObj["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? ""
-            guard !qText.isEmpty else { return nil }
-            let qHeader = (qObj["header"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            let qOpts: [InboxQuestionOption] = ((qObj["options"] as? [[String: Any]]) ?? []).compactMap { opt in
-                let label = (opt["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                    ?? (opt["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                    ?? ""
-                guard !label.isEmpty else { return nil }
-                let desc = (opt["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                let val = (opt["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                return InboxQuestionOption(label: label, description: desc, value: val)
-            }
-            let multi = (qObj["multiSelect"] as? Bool) ?? false
-            // Rust `UserInputQuestion` uses `allowCustomAnswer` (not `allowsCustomAnswer`) (`P1-11`).
-            let allowsCustom = (qObj["allowCustomAnswer"] as? Bool) ?? (qObj["allowsCustomAnswer"] as? Bool) ?? true
-            return InboxQuestion(
-                id: qID, header: qHeader, question: qText, options: qOpts,
-                multiSelect: multi, allowsCustomAnswer: allowsCustom
-            )
-        }
-        if options.isEmpty, let qOpts = firstQuestion?["options"] as? [[String: Any]] {
-            for opt in qOpts {
-                let val = (opt["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let label = (opt["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? val
-                if !label.isEmpty { options.append((val.isEmpty ? label : val, label)) }
-            }
-        }
-
-        let threadTitle = (fromObj?["threadTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let parentTitle = (fromObj?["parentThreadTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let (options, decisionOptions) = Self.extractTopOptions(obj: obj, firstQuestion: firstQuestion)
+        let threadTitle = (fromObj?["threadTitle"] as? String)?.trimmedNonEmpty
+        let parentTitle = (fromObj?["parentThreadTitle"] as? String)?.trimmedNonEmpty
         let routedToParent = ((obj["routedTo"] as? String)?.lowercased() == "parent")
         let escalation: InboxEscalation? = (obj["escalation"] as? [String: Any]).flatMap { esc in
-            let by = (esc["by"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "Agent"
-            let reason = (esc["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? ""
-            guard !reason.isEmpty else { return nil }
+            guard let reason = (esc["reason"] as? String)?.trimmedNonEmpty else { return nil }
+            let by = (esc["by"] as? String)?.trimmedNonEmpty ?? "Agent"
             return InboxEscalation(by: by, reason: reason)
         }
 
-        let title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let title = (obj["title"] as? String)?.trimmedNonEmpty
+            ?? projected.summary.trimmedNonEmpty
             ?? threadTitle
             ?? "Attention needed"
-        let summary = (obj["context"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (approvalObj?["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (firstQuestion?["question"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (handoffObj?["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (secretObj?["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let summary = (obj["context"] as? String)?.trimmedNonEmpty
+            ?? (approvalObj?["prompt"] as? String)?.trimmedNonEmpty
+            ?? (firstQuestion?["question"] as? String)?.trimmedNonEmpty
+            ?? (handoffObj?["reason"] as? String)?.trimmedNonEmpty
+            ?? (secretObj?["reason"] as? String)?.trimmedNonEmpty
+            ?? projected.summary.trimmedNonEmpty
             ?? "Action required on \(resolvedMachineName)"
         let createdRaw = (obj["createdAt"] as? String)?.nilIfEmpty ?? (obj["updatedAt"] as? String)
         let createdAt = Self.parseRFC3339Ms(createdRaw).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
@@ -166,40 +229,30 @@ extension LiveGoatCoreClientFrames {
             ? Self.parseInboxApprovalRequest(
                 approvalObj: approvalObj,
                 topOptions: options,
-                isSignin: rawKind == "signin",
-                isLive: !isSynthesizedRemote,
+                isSignin: wireKind == "signin",
+                isLive: canOperate,
                 fallbackSummary: summary,
                 externalSendWarning: externalSendWarning
             )
             : nil
-        let effectiveQuestions: [InboxQuestion] = {
-            if !projectedQuestions.isEmpty { return projectedQuestions }
-            guard rawKind == "resend" else { return [] }
-            let resendOptions: [InboxQuestionOption] = options.isEmpty
-                ? [
-                    InboxQuestionOption(label: "Resend", value: "resend"),
-                    InboxQuestionOption(label: "Drop", value: "dropped"),
-                ]
-                : options.map { InboxQuestionOption(label: $0.label, value: $0.id) }
-            return [
-                InboxQuestion(
-                    id: "goat2:resend",
-                    header: "Delivery uncertain",
-                    question: summary,
-                    options: resendOptions,
-                    multiSelect: false,
-                    allowsCustomAnswer: false
-                ),
-            ]
-        }()
-        // L9-07: `DecisionItem.recommended` is the contract key (`crates/goat2-contracts/src/decision.rs:151`).
-        let recommendedID = (obj["recommended"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (obj["recommendedOptionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let effectiveQuestions = Self.buildQuestions(
+            rawQuestions: rawQuestions,
+            wireKind: wireKind,
+            topOptions: options,
+            summary: summary
+        )
+        let recommendedID = (obj["recommended"] as? String)?.trimmedNonEmpty
+            ?? (obj["recommendedOptionId"] as? String)?.trimmedNonEmpty
         let durableDecision: InboxDurableDecision? = kind == .decision
             ? InboxDurableDecision(title: title, context: summary, options: decisionOptions, recommendedOptionID: recommendedID)
             : nil
         let handoffRequest: InboxHandoffRequest? = kind == .handoff
-            ? Self.parseInboxHandoffRequest(handoffObj, fallbackTitle: title, fallbackReason: summary)
+            ? Self.parseInboxHandoffRequest(
+                handoffObj,
+                projectedTargetKind: projected.handoffTargetKind,
+                fallbackTitle: title,
+                fallbackReason: summary
+            )
             : nil
         let secretRequest: InboxSecretRequest? = kind == .secret
             ? Self.parseInboxSecretRequest(secretObj, fallbackLabel: title, fallbackReason: summary)
@@ -222,7 +275,7 @@ extension LiveGoatCoreClientFrames {
             decision: durableDecision,
             handoff: handoffRequest,
             secret: secretRequest,
-            canOperate: !isClamped && !isSynthesizedRemote,
+            canOperate: canOperate,
             createdAt: createdAt
         )
         let meta = InboxResolutionMeta(
@@ -231,14 +284,123 @@ extension LiveGoatCoreClientFrames {
             threadID: rawThreadID,
             requestID: requestID,
             source: source,
-            requestKind: rawKind,
-            firstQuestionID: firstQuestionID ?? (rawKind == "resend" ? "goat2:resend" : nil),
+            requestKind: wireKind,
+            firstQuestionID: firstQuestionID ?? (wireKind == "resend" ? "goat2:resend" : nil),
             options: options,
             remoteMachineNodeID: isDirectPairedHost ? nil : remoteMachineNodeID,
             remoteMachineName: isDirectPairedHost ? nil : remoteMachineName,
             secretRequestKind: secretRequest?.requestKind
         )
         return (item, meta)
+    }
+
+    private static func resolveInboxKind(
+        wireKind: String,
+        source: String,
+        hasHandoff: Bool,
+        hasSecret: Bool,
+        hasQuestions: Bool,
+        hasApproval: Bool
+    ) -> InboxDecisionKind? {
+        switch wireKind {
+        case "decision": return .decision
+        case "handoff": return .handoff
+        case "secret": return .secret
+        case "question", "user_input", "resend": return .userInput
+        case "approval", "signin": return .approval
+        case "usage_limit": return nil
+        case "", "unknown":
+            if source == "decision" { return .decision }
+            if hasHandoff { return .handoff }
+            if hasSecret { return .secret }
+            if hasQuestions { return .userInput }
+            if hasApproval { return .approval }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func extractTopOptions(
+        obj: [String: Any],
+        firstQuestion: [String: Any]?
+    ) -> (options: [(id: String, label: String)], decisionOptions: [InboxDecisionOption]) {
+        var options: [(id: String, label: String)] = []
+        var decisionOptions: [InboxDecisionOption] = []
+        if let topOpts = obj["options"] as? [[String: Any]] {
+            for opt in topOpts {
+                let id = (opt["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let label = (opt["label"] as? String)?.trimmedNonEmpty ?? id
+                let consequence = (opt["consequence"] as? String)?.trimmedNonEmpty
+                if !label.isEmpty {
+                    let resolvedID = id.isEmpty ? label : id
+                    options.append((resolvedID, label))
+                    decisionOptions.append(InboxDecisionOption(id: resolvedID, label: label, consequence: consequence))
+                }
+            }
+        }
+        if options.isEmpty, let qOpts = firstQuestion?["options"] as? [[String: Any]] {
+            for opt in qOpts {
+                let val = (opt["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let label = (opt["label"] as? String)?.trimmedNonEmpty ?? val
+                if !label.isEmpty { options.append((val.isEmpty ? label : val, label)) }
+            }
+        }
+        return (options, decisionOptions)
+    }
+
+    private static func buildQuestions(
+        rawQuestions: [[String: Any]],
+        wireKind: String,
+        topOptions: [(id: String, label: String)],
+        summary: String
+    ) -> [InboxQuestion] {
+        let projected: [InboxQuestion] = rawQuestions.enumerated().compactMap { index, qObj in
+            let qID = (qObj["id"] as? String)?.trimmedNonEmpty ?? "q-\(index)"
+            let qText = (qObj["question"] as? String)?.trimmedNonEmpty
+                ?? (qObj["prompt"] as? String)?.trimmedNonEmpty
+                ?? ""
+            guard !qText.isEmpty else { return nil }
+            let qHeader = (qObj["header"] as? String)?.trimmedNonEmpty
+            let qOpts: [InboxQuestionOption] = ((qObj["options"] as? [[String: Any]]) ?? []).compactMap { opt in
+                let label = (opt["label"] as? String)?.trimmedNonEmpty
+                    ?? (opt["value"] as? String)?.trimmedNonEmpty
+                    ?? ""
+                guard !label.isEmpty else { return nil }
+                return InboxQuestionOption(
+                    label: label,
+                    description: (opt["description"] as? String)?.trimmedNonEmpty,
+                    value: (opt["value"] as? String)?.trimmedNonEmpty
+                )
+            }
+            // RN `allowCustomAnswer !== false`: omitted defaults to `true` (`P1-6`).
+            let allowsCustom = (qObj["allowCustomAnswer"] as? Bool)
+                ?? (qObj["allowsCustomAnswer"] as? Bool)
+                ?? true
+            return InboxQuestion(
+                id: qID,
+                header: qHeader,
+                question: qText,
+                options: qOpts,
+                multiSelect: (qObj["multiSelect"] as? Bool) ?? false,
+                allowsCustomAnswer: allowsCustom
+            )
+        }
+        if !projected.isEmpty { return projected }
+        guard wireKind == "resend" else { return [] }
+        let resendOptions: [InboxQuestionOption] = topOptions.isEmpty
+            ? [InboxQuestionOption(label: "Resend", value: "resend"), InboxQuestionOption(label: "Drop", value: "dropped")]
+            : topOptions.map { InboxQuestionOption(label: $0.label, value: $0.id) }
+        return [
+            InboxQuestion(
+                id: "goat2:resend",
+                header: "Delivery uncertain",
+                question: summary,
+                options: resendOptions,
+                multiSelect: false,
+                allowsCustomAnswer: false
+            ),
+        ]
     }
 
     private static func parseInboxApprovalRequest(
@@ -261,9 +423,7 @@ extension LiveGoatCoreClientFrames {
         }
         func defaultLabel(for raw: String, decision: InboxApprovalDecision) -> String {
             let lower = raw.lowercased()
-            if lower == "acceptalways" || lower == "accept_always" {
-                return "Allow always"
-            }
+            if lower == "acceptalways" || lower == "accept_always" { return "Allow always" }
             switch decision {
             case .accept: return isSignin ? "Continue" : "Allow once"
             case .acceptForSession: return "Allow session"
@@ -275,46 +435,41 @@ extension LiveGoatCoreClientFrames {
         var parsedOptions: [InboxApprovalOption] = ((approvalObj?["options"] as? [[String: Any]]) ?? []).compactMap { opt in
             let rawDec = (opt["decision"] as? String) ?? ""
             guard let decision = mapDecision(rawDec) else { return nil }
-            let label = (opt["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? defaultLabel(for: rawDec, decision: decision)
+            let label = (opt["label"] as? String)?.trimmedNonEmpty ?? defaultLabel(for: rawDec, decision: decision)
             return InboxApprovalOption(decision: decision, label: label)
         }
         if parsedOptions.isEmpty {
             parsedOptions = topOptions.compactMap { opt in
                 guard let decision = mapDecision(opt.id) else { return nil }
-                let label = opt.label.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                    ?? defaultLabel(for: opt.id, decision: decision)
+                let label = opt.label.trimmedNonEmpty ?? defaultLabel(for: opt.id, decision: decision)
                 return InboxApprovalOption(decision: decision, label: label)
             }
         }
         let fallbackOptions: [InboxApprovalOption] = isSignin
-            ? [
-                InboxApprovalOption(decision: .accept, label: "Continue"),
-                InboxApprovalOption(decision: .cancel, label: "Cancel"),
-            ]
+            ? [InboxApprovalOption(decision: .accept, label: "Continue"), InboxApprovalOption(decision: .cancel, label: "Cancel")]
             : InboxApprovalRequest.defaultOptions
-        let resolvedAppName = (approvalObj?["appName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (isSignin ? "Sign in" : nil)
         return InboxApprovalRequest(
-            detail: (approvalObj?["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? fallbackSummary,
-            reason: (approvalObj?["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            detail: (approvalObj?["prompt"] as? String)?.trimmedNonEmpty ?? fallbackSummary,
+            reason: (approvalObj?["reason"] as? String)?.trimmedNonEmpty,
             options: parsedOptions.isEmpty ? fallbackOptions : parsedOptions,
             isLive: isLive,
-            appName: resolvedAppName,
+            appName: (approvalObj?["appName"] as? String)?.trimmedNonEmpty ?? (isSignin ? "Sign in" : nil),
             externalSendWarning: externalSendWarning
         )
     }
 
     private static func parseInboxHandoffRequest(
         _ obj: [String: Any]?,
+        projectedTargetKind: String?,
         fallbackTitle: String,
         fallbackReason: String
     ) -> InboxHandoffRequest {
-        // Rust `HandoffTargetKnown` serializes as a tagged object `{"kind": "browser"|"desktop"|"phone", ...}` (`P1-11`).
+        // Prefer Rust-projected `handoffTargetKind`; fall back to legacy string `target`/`surface`
+        // identically in both `#if canImport(GoatClientCore)` and `#else` builds (`P1-6`).
         let rawTarget = (
-            ((obj?["target"] as? [String: Any])?["kind"] as? String)
-                ?? (obj?["target"] as? String)
-                ?? (obj?["surface"] as? String)
+            projectedTargetKind?.trimmedNonEmpty
+                ?? (obj?["target"] as? String)?.trimmedNonEmpty
+                ?? (obj?["surface"] as? String)?.trimmedNonEmpty
                 ?? ""
         ).lowercased()
         let target: InboxHandoffTarget = switch rawTarget {
@@ -322,16 +477,14 @@ extension LiveGoatCoreClientFrames {
         case "browser", "web": .browser
         default: .other
         }
-        let rawKind = (obj?["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "handoff"
-        let rawState = (obj?["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "waiting"
         return InboxHandoffRequest(
-            title: (obj?["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? (obj?["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            title: (obj?["title"] as? String)?.trimmedNonEmpty
+                ?? (obj?["label"] as? String)?.trimmedNonEmpty
                 ?? fallbackTitle,
-            reason: (obj?["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? fallbackReason,
+            reason: (obj?["reason"] as? String)?.trimmedNonEmpty ?? fallbackReason,
             target: target,
-            kindLabel: rawKind,
-            stateLabel: rawState,
+            kindLabel: (obj?["kind"] as? String)?.trimmedNonEmpty ?? "handoff",
+            stateLabel: (obj?["state"] as? String)?.trimmedNonEmpty ?? "waiting",
             canCancel: (obj?["canCancel"] as? Bool) ?? true
         )
     }
@@ -348,11 +501,11 @@ extension LiveGoatCoreClientFrames {
         default: .value
         }
         return InboxSecretRequest(
-            label: (obj?["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? fallbackLabel,
-            reason: (obj?["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? fallbackReason,
+            label: (obj?["label"] as? String)?.trimmedNonEmpty ?? fallbackLabel,
+            reason: (obj?["reason"] as? String)?.trimmedNonEmpty ?? fallbackReason,
             requestKind: requestKind,
-            placeholder: (obj?["placeholder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-            privacyNote: (obj?["privacyNote"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            placeholder: (obj?["placeholder"] as? String)?.trimmedNonEmpty,
+            privacyNote: (obj?["privacyNote"] as? String)?.trimmedNonEmpty
         )
     }
 }

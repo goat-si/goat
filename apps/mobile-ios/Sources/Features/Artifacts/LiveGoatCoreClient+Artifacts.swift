@@ -3,176 +3,6 @@ import Foundation
 import GoatClientCore
 #endif
 
-/// Thread-safe Rust `ArtifactStoreHandle` bridge (`MIG-18` + `PAR-10`) owning per-environment
-/// invalidation epochs, versioned text cache, live change reconciliation, and turn-artifact projection.
-public final class GoatArtifactRustStore: @unchecked Sendable {
-    public static let shared = GoatArtifactRustStore()
-
-    private let lock = NSLock()
-    private var epochByEnv: [String: Int64] = [:]
-    private var textCache: [String: String] = [:]
-    #if canImport(GoatClientCore)
-    private let handle = GoatClientCore.ArtifactStoreHandle()
-    #endif
-
-    public init() {}
-
-    public func epoch(for environmentID: String) -> Int64 {
-        #if canImport(GoatClientCore)
-        if let e = try? handle.epochForEnvironment(environmentId: environmentID) { return e }
-        #endif
-        return lock.withLock { epochByEnv[environmentID] ?? 0 }
-    }
-
-    @discardableResult
-    public func applyListSnapshot(
-        environmentID: String,
-        records: [ArtifactRecord],
-        complete: Bool,
-        nowMs: Int64
-    ) -> Int64 {
-        #if canImport(GoatClientCore)
-        let payload = records.map(Self.wireRecordDict)
-        if let data = try? JSONSerialization.data(withJSONObject: payload),
-           let json = String(data: data, encoding: .utf8),
-           let env = try? handle.applyListSnapshotJson(
-               environmentId: environmentID, recordsJson: json, complete: complete, nowMs: nowMs
-           ) {
-            return env.epoch
-        }
-        #endif
-        return lock.withLock {
-            let next = (epochByEnv[environmentID] ?? 0) + 1
-            epochByEnv[environmentID] = next
-            return next
-        }
-    }
-
-    @discardableResult
-    public func applyDetailSnapshot(environmentID: String, rawDetailJSON: String, nowMs: Int64) -> Int64 {
-        #if canImport(GoatClientCore)
-        if let env = try? handle.applyDetailSnapshotJson(
-            environmentId: environmentID, detailJson: rawDetailJSON, nowMs: nowMs
-        ) {
-            return env.epoch
-        }
-        #endif
-        return lock.withLock {
-            let next = (epochByEnv[environmentID] ?? 0) + 1
-            epochByEnv[environmentID] = next
-            return next
-        }
-    }
-
-    @discardableResult
-    public func applyChangedEvent(environmentID: String, rawEventJSON: String, nowMs: Int64) -> Int64 {
-        #if canImport(GoatClientCore)
-        if let env = try? handle.applyArtifactChangedEvent(
-            environmentId: environmentID, eventJson: rawEventJSON, nowMs: nowMs
-        ) {
-            return env.epoch
-        }
-        #endif
-        return lock.withLock {
-            let next = (epochByEnv[environmentID] ?? 0) + 1
-            epochByEnv[environmentID] = next
-            return next
-        }
-    }
-
-    @discardableResult
-    public func putText(
-        environmentID: String,
-        artifactID: String,
-        versionID: String,
-        contentSha256: String,
-        text: String,
-        nowMs: Int64
-    ) -> Bool {
-        #if canImport(GoatClientCore)
-        if let ok = try? handle.putText(
-            environmentId: environmentID, artifactId: artifactID, versionId: versionID,
-            contentSha256: contentSha256, text: text, nowMs: nowMs
-        ) {
-            return ok
-        }
-        #endif
-        let key = "\(environmentID)\u{0}\(artifactID)\u{0}\(versionID)\u{0}\(contentSha256)"
-        lock.withLock { textCache[key] = text }
-        return true
-    }
-
-    public func cachedText(
-        environmentID: String,
-        artifactID: String,
-        versionID: String,
-        contentSha256: String
-    ) -> String? {
-        #if canImport(GoatClientCore)
-        if let env = try? handle.getTextEnvelope(
-            environmentId: environmentID, artifactId: artifactID,
-            versionId: versionID, contentSha256: contentSha256
-        ), let data = env.payloadJson.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let text = obj["text"] as? String {
-            return text
-        }
-        #endif
-        let key = "\(environmentID)\u{0}\(artifactID)\u{0}\(versionID)\u{0}\(contentSha256)"
-        return lock.withLock { textCache[key] }
-    }
-
-    @discardableResult
-    public func removeArtifact(environmentID: String, artifactID: String) -> Int64 {
-        #if canImport(GoatClientCore)
-        if let epoch = try? handle.removeArtifact(environmentId: environmentID, artifactId: artifactID) {
-            return epoch
-        }
-        #endif
-        let prefix = "\(environmentID)\u{0}\(artifactID)\u{0}"
-        return lock.withLock {
-            textCache = textCache.filter { !$0.key.hasPrefix(prefix) }
-            let next = (epochByEnv[environmentID] ?? 0) + 1
-            epochByEnv[environmentID] = next
-            return next
-        }
-    }
-
-    public func projectTurnArtifactJSON(
-        toolName: String,
-        inputJSON: String,
-        outputJSON: String,
-        sourceItemID: String
-    ) -> String? {
-        #if canImport(GoatClientCore)
-        return (try? handle.projectTurnArtifactEnvelope(
-            toolName: toolName, inputJson: inputJSON, outputJson: outputJSON, sourceItemId: sourceItemID
-        ))?.payloadJson
-        #else
-        _ = (toolName, inputJSON, outputJSON, sourceItemID)
-        return nil
-        #endif
-    }
-
-    #if canImport(GoatClientCore)
-    private static func wireRecordDict(_ r: ArtifactRecord) -> [String: Any] {
-        var d: [String: Any] = [
-            "artifactId": r.artifactId,
-            "title": r.title,
-            "kind": r.kind,
-            "latestVersion": r.latestVersion,
-            "latestVersionId": r.latestVersionId,
-            "createdAtMs": Int64(r.createdAt.timeIntervalSince1970 * 1000),
-            "updatedAtMs": Int64(r.updatedAt.timeIntervalSince1970 * 1000),
-            "starred": r.starred,
-            "pinnedCount": r.pinnedCount ?? 0,
-        ]
-        if let vc = r.versionCount { d["versionCount"] = vc }
-        return d
-    }
-    #endif
-}
-
 private struct WireArtifactRecord: Decodable {
     let artifactId: String
     let title: String
@@ -242,15 +72,49 @@ private struct WireArtifactTextPayload: Decodable {
 extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
     private static let artifactListPageLimit = 100
     private static let artifactListMaxPages = 20
+    private static let artifactCacheIOQueue = DispatchQueue(
+        label: "si.goat.native.artifacts-cache-io",
+        qos: .userInitiated
+    )
 
     private static func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
+    private func ensureArtifactPersistentBackendAttached() {
+        #if canImport(GoatClientCore)
+        if let uniBridge = bridge as? UniFFINativeClientBridge {
+            GoatArtifactRustStore.shared.attachPersistentBackend(
+                RustCacheShellArtifactKVBackend(shellCache: uniBridge.shellCache),
+                owner: uniBridge
+            )
+        }
+        #endif
+    }
+
+    @discardableResult
+    private func runArtifactCacheIO<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            Self.artifactCacheIOQueue.async {
+                continuation.resume(returning: work())
+            }
+        }
+    }
+
+    private func resolveOfflineArtifactEnvironmentID(for machineID: String) -> String {
+        let trimmed = machineID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        return lock.withLock {
+            if pairedMachines[trimmed] != nil { return trimmed }
+            return pairedMachines.values.first(where: { $0.nodeID == trimmed })?.environmentID ?? trimmed
+        }
+    }
+
     public func listArtifacts(machineID: String) async throws -> [ArtifactRecord] {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         var records: [ArtifactRecord] = []
         var cursor: String?
         var seenCursors = Set<String>()
-        var complete = true
+        var complete = false
         for _ in 0..<Self.artifactListMaxPages {
             var params: [String: Any] = ["limit": Self.artifactListPageLimit]
             if let cursor { params["cursor"] = cursor }
@@ -264,27 +128,39 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
                 records.append(record)
             }
             let next = (listObj["nextCursor"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if next.isEmpty { break }
-            if !seenCursors.insert(next).inserted { complete = false; break }
+            if next.isEmpty {
+                complete = true
+                break
+            }
+            if !seenCursors.insert(next).inserted { break }
             cursor = next
         }
-        GoatArtifactRustStore.shared.applyListSnapshot(environmentID: envID, records: records, complete: complete, nowMs: Self.nowMs())
+        let capturedRecords = records
+        let isComplete = complete
+        let ts = Self.nowMs()
+        await runArtifactCacheIO {
+            GoatArtifactRustStore.shared.applyListSnapshot(
+                environmentID: envID, records: capturedRecords, complete: isComplete, nowMs: ts
+            )
+        }
         return records
     }
 
     public func getArtifact(machineID: String, artifactID: String) async throws -> ArtifactDetail {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let id = try Self.validatedArtifactID(artifactID)
-        let root = try await performArtifactRPC(environmentID: envID, method: "artifact_get", params: ["artifactId": id])
-        return try Self.parseAndCacheDetail(root, environmentID: envID)
+        let root = try await performArtifactRPC(environmentID: envID, method: "artifact_get", params: ["artifactId": id], artifactIDForEviction: id)
+        return try await parseAndCacheDetail(root, environmentID: envID)
     }
 
     public func readArtifactText(machineID: String, artifactID: String, version: Int) async throws -> ArtifactText {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let id = try Self.validatedArtifactID(artifactID)
         guard version > 0 else { throw ArtifactsClientError.badAnswer }
         let root = try await performArtifactRPC(
-            environmentID: envID, method: "artifact_read_text", params: ["artifactId": id, "version": version]
+            environmentID: envID, method: "artifact_read_text", params: ["artifactId": id, "version": version], artifactIDForEviction: id
         )
         guard let textObj = root["artifactText"],
               let wire: WireArtifactTextPayload = Self.decodeWire(textObj),
@@ -292,68 +168,88 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
               let versionRecord = wire.version.toModel() else {
             throw ArtifactsClientError.badAnswer
         }
-        GoatArtifactRustStore.shared.putText(
-            environmentID: envID, artifactID: artifact.artifactId, versionID: versionRecord.versionId,
-            contentSha256: versionRecord.contentSha256, text: wire.text, nowMs: Self.nowMs()
-        )
-        return ArtifactText(artifact: artifact, version: versionRecord, text: wire.text)
+        let ts = Self.nowMs()
+        let text = wire.text
+        await runArtifactCacheIO {
+            GoatArtifactRustStore.shared.putText(
+                environmentID: envID, artifactID: artifact.artifactId, versionID: versionRecord.versionId,
+                contentSha256: versionRecord.contentSha256, text: text, nowMs: ts
+            )
+        }
+        return ArtifactText(artifact: artifact, version: versionRecord, text: text)
     }
 
     public func setArtifactPinned(machineID: String, artifactID: String, version: Int, pinned: Bool) async throws -> ArtifactDetail {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let id = try Self.validatedArtifactID(artifactID)
         guard version > 0 else { throw ArtifactsClientError.badAnswer }
         let root = try await performArtifactRPC(
             environmentID: envID, method: "artifact_set_pinned",
-            params: ["artifactId": id, "version": version, "pinned": pinned]
+            params: ["artifactId": id, "version": version, "pinned": pinned],
+            artifactIDForEviction: id
         )
-        return try Self.parseAndCacheDetail(root, environmentID: envID)
+        return try await parseAndCacheDetail(root, environmentID: envID)
     }
 
     public func renameArtifact(machineID: String, artifactID: String, title: String) async throws -> ArtifactDetail {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let id = try Self.validatedArtifactID(artifactID)
         let root = try await performArtifactRPC(
-            environmentID: envID, method: "artifact_rename", params: ["artifactId": id, "title": title]
+            environmentID: envID, method: "artifact_rename", params: ["artifactId": id, "title": title],
+            artifactIDForEviction: id
         )
-        return try Self.parseAndCacheDetail(root, environmentID: envID)
+        return try await parseAndCacheDetail(root, environmentID: envID)
     }
 
     public func setArtifactStarred(machineID: String, artifactID: String, starred: Bool) async throws -> ArtifactDetail {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let id = try Self.validatedArtifactID(artifactID)
         let root = try await performArtifactRPC(
-            environmentID: envID, method: "artifact_set_starred", params: ["artifactId": id, "starred": starred]
+            environmentID: envID, method: "artifact_set_starred", params: ["artifactId": id, "starred": starred],
+            artifactIDForEviction: id
         )
-        return try Self.parseAndCacheDetail(root, environmentID: envID)
+        return try await parseAndCacheDetail(root, environmentID: envID)
     }
 
     public func deleteArtifact(machineID: String, artifactID: String, expectedVersion: Int) async throws {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let id = try Self.validatedArtifactID(artifactID)
         guard expectedVersion > 0 else { throw ArtifactsClientError.badAnswer }
         let root = try await performArtifactRPC(
             environmentID: envID, method: "artifact_delete",
-            params: ["artifactId": id, "expectedVersion": expectedVersion]
+            params: ["artifactId": id, "expectedVersion": expectedVersion],
+            artifactIDForEviction: id
         )
         guard let deletedObj = root["artifactDeleted"] as? [String: Any],
               let artifactRaw = deletedObj["artifact"] as? [String: Any],
               Self.decodeRecord(artifactRaw) != nil else {
             throw ArtifactsClientError.badAnswer
         }
-        GoatArtifactRustStore.shared.removeArtifact(environmentID: envID, artifactID: id)
+        await runArtifactCacheIO {
+            _ = GoatArtifactRustStore.shared.removeArtifact(environmentID: envID, artifactID: id)
+        }
         _ = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: envID)
     }
 
     public func restoreArtifact(machineID: String, artifactID: String, version: Int, expectedVersion: Int) async throws -> ArtifactWrite {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let id = try Self.validatedArtifactID(artifactID)
         guard version > 0, expectedVersion > 0 else { throw ArtifactsClientError.badAnswer }
         let root = try await performArtifactRPC(
             environmentID: envID, method: "artifact_restore",
-            params: ["artifactId": id, "version": version, "expectedVersion": expectedVersion]
+            params: ["artifactId": id, "version": version, "expectedVersion": expectedVersion],
+            artifactIDForEviction: id
         )
         let write = try Self.parseArtifactWrite(from: root)
+        let ts = Self.nowMs()
+        await runArtifactCacheIO {
+            _ = GoatArtifactRustStore.shared.upsertCachedRecord(environmentID: envID, record: write.artifact, nowMs: ts)
+        }
         _ = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: envID)
         return write
     }
@@ -361,6 +257,7 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
     public func createArtifact(
         machineID: String, title: String, kind: String, text: String, projectID: String? = nil, threadID: String? = nil
     ) async throws -> ArtifactWrite {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -376,19 +273,37 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         }
         let root = try await performArtifactRPC(environmentID: envID, method: "artifact_create", params: params)
         let result = try Self.parseArtifactWrite(from: root)
+        let ts = Self.nowMs()
+        await runArtifactCacheIO {
+            _ = GoatArtifactRustStore.shared.upsertCachedRecord(environmentID: envID, record: result.artifact, nowMs: ts)
+            _ = GoatArtifactRustStore.shared.putText(
+                environmentID: envID, artifactID: result.artifact.artifactId, versionID: result.version.versionId,
+                contentSha256: result.version.contentSha256, text: text, nowMs: ts
+            )
+        }
         _ = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: envID)
         return result
     }
 
     public func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let id = try Self.validatedArtifactID(artifactID)
         guard expectedVersion > 0 else { throw ArtifactsClientError.badAnswer }
         let root = try await performArtifactRPC(
             environmentID: envID, method: "artifact_update",
-            params: ["artifactId": id, "expectedVersion": expectedVersion, "text": text]
+            params: ["artifactId": id, "expectedVersion": expectedVersion, "text": text],
+            artifactIDForEviction: id
         )
         let result = try Self.parseArtifactWrite(from: root)
+        let ts = Self.nowMs()
+        await runArtifactCacheIO {
+            _ = GoatArtifactRustStore.shared.upsertCachedRecord(environmentID: envID, record: result.artifact, nowMs: ts)
+            _ = GoatArtifactRustStore.shared.putText(
+                environmentID: envID, artifactID: result.artifact.artifactId, versionID: result.version.versionId,
+                contentSha256: result.version.contentSha256, text: text, nowMs: ts
+            )
+        }
         _ = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: envID)
         return result
     }
@@ -396,6 +311,7 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
     public func promoteArtifact(
         machineID: String, threadID: String, path: String, title: String? = nil, kind: String? = nil
     ) async throws -> ArtifactWrite {
+        ensureArtifactPersistentBackendAttached()
         let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID.trimmingCharacters(in: .whitespacesAndNewlines))
         let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -405,6 +321,10 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         if let kind = kind?.trimmingCharacters(in: .whitespacesAndNewlines), !kind.isEmpty { params["kind"] = kind }
         let root = try await performArtifactRPC(environmentID: envID, method: "artifact_promote", params: params)
         let result = try Self.parseArtifactWrite(from: root)
+        let ts = Self.nowMs()
+        await runArtifactCacheIO {
+            _ = GoatArtifactRustStore.shared.upsertCachedRecord(environmentID: envID, record: result.artifact, nowMs: ts)
+        }
         _ = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: envID)
         return result
     }
@@ -420,15 +340,26 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
             guard let self,
                   let artifactRaw = root["artifact"] as? [String: Any],
                   let record = Self.decodeRecord(artifactRaw) else { return nil }
-            let rustEpoch = GoatArtifactRustStore.shared.applyChangedEvent(
-                environmentID: env, rawEventJSON: rawJSON, nowMs: Self.nowMs()
-            )
-            let hubEpoch = LiveSubscriptionHub.shared.artifactEpoch(for: self, environmentID: env)
+            let deleted = (root["deleted"] as? Bool) ?? false
+            self.ensureArtifactPersistentBackendAttached()
+            let ts = Self.nowMs()
+            let nextRustEpoch = UInt64(max(0, GoatArtifactRustStore.shared.bumpInMemoryEpoch(for: env)))
+            Self.artifactCacheIOQueue.async {
+                if deleted {
+                    _ = GoatArtifactRustStore.shared.removeArtifact(environmentID: env, artifactID: record.artifactId)
+                } else {
+                    _ = GoatArtifactRustStore.shared.upsertCachedRecord(environmentID: env, record: record, nowMs: ts)
+                    _ = GoatArtifactRustStore.shared.applyChangedEvent(
+                        environmentID: env, rawEventJSON: rawJSON, nowMs: ts
+                    )
+                }
+            }
+            let hubEpoch = LiveSubscriptionHub.shared.bumpArtifactEpoch(for: self, environmentID: env)
             return ArtifactChangeEvent(
                 machineID: env,
                 artifact: record,
-                deleted: (root["deleted"] as? Bool) ?? false,
-                cacheEpoch: max(hubEpoch, UInt64(max(0, rustEpoch)))
+                deleted: deleted,
+                cacheEpoch: max(hubEpoch, nextRustEpoch)
             )
         }
     }
@@ -439,6 +370,76 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         let hubEpoch = LiveSubscriptionHub.shared.artifactEpoch(for: self, environmentID: env)
         let rustEpoch = UInt64(max(0, GoatArtifactRustStore.shared.epoch(for: env)))
         return max(hubEpoch, rustEpoch)
+    }
+
+    public func cachedArtifactsList(machineID: String) async -> (records: [ArtifactRecord], savedAt: Date)? {
+        ensureArtifactPersistentBackendAttached()
+        let envID = resolveOfflineArtifactEnvironmentID(for: machineID)
+        guard !envID.isEmpty else { return nil }
+        return await withCheckedContinuation { continuation in
+            Self.artifactCacheIOQueue.async {
+                continuation.resume(returning: GoatArtifactRustStore.shared.cachedList(environmentID: envID, nowMs: Self.nowMs()))
+            }
+        }
+    }
+
+    public func cachedArtifactDetail(machineID: String, artifactID: String) async -> (detail: ArtifactDetail, savedAt: Date)? {
+        ensureArtifactPersistentBackendAttached()
+        let envID = resolveOfflineArtifactEnvironmentID(for: machineID)
+        let id = artifactID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !envID.isEmpty, !id.isEmpty else { return nil }
+        return await withCheckedContinuation { continuation in
+            Self.artifactCacheIOQueue.async {
+                continuation.resume(returning: GoatArtifactRustStore.shared.cachedDetail(environmentID: envID, artifactID: id, nowMs: Self.nowMs()))
+            }
+        }
+    }
+
+    public func cachedArtifactText(
+        machineID: String,
+        artifactID: String,
+        versionID: String,
+        contentSha256: String
+    ) async -> (text: String, savedAt: Date)? {
+        ensureArtifactPersistentBackendAttached()
+        let envID = resolveOfflineArtifactEnvironmentID(for: machineID)
+        let id = artifactID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !envID.isEmpty, !id.isEmpty else { return nil }
+        return await withCheckedContinuation { continuation in
+            Self.artifactCacheIOQueue.async {
+                continuation.resume(returning: GoatArtifactRustStore.shared.cachedTextEntry(
+                    environmentID: envID, artifactID: id, versionID: versionID, contentSha256: contentSha256, nowMs: Self.nowMs()
+                ))
+            }
+        }
+    }
+
+    public func cachedPinnedArtifactIDs(machineID: String, records: [ArtifactRecord]) async -> Set<String> {
+        ensureArtifactPersistentBackendAttached()
+        let envID = resolveOfflineArtifactEnvironmentID(for: machineID)
+        guard !envID.isEmpty, !records.isEmpty else { return [] }
+        return await runArtifactCacheIO {
+            GoatArtifactRustStore.shared.cachedPinnedIDs(environmentID: envID, records: records, nowMs: Self.nowMs())
+        }
+    }
+
+    public func clearCachedArtifacts(machineID: String) async {
+        ensureArtifactPersistentBackendAttached()
+        let envID = resolveOfflineArtifactEnvironmentID(for: machineID)
+        guard !envID.isEmpty else { return }
+        await runArtifactCacheIO {
+            _ = GoatArtifactRustStore.shared.clearEnvironment(environmentID: envID)
+        }
+    }
+
+    public func removeCachedArtifact(machineID: String, artifactID: String) async {
+        ensureArtifactPersistentBackendAttached()
+        let envID = resolveOfflineArtifactEnvironmentID(for: machineID)
+        let id = artifactID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !envID.isEmpty, !id.isEmpty else { return }
+        await runArtifactCacheIO {
+            _ = GoatArtifactRustStore.shared.removeArtifact(environmentID: envID, artifactID: id)
+        }
     }
 
     // MARK: - Transport & Wire Decoders
@@ -457,7 +458,12 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         return resolved
     }
 
-    private func performArtifactRPC(environmentID: String, method: String, params: [String: Any]) async throws -> [String: Any] {
+    private func performArtifactRPC(
+        environmentID: String,
+        method: String,
+        params: [String: Any],
+        artifactIDForEviction: String? = nil
+    ) async throws -> [String: Any] {
         let raw: String?
         do {
             raw = try await performCanonicalRPC(
@@ -468,12 +474,36 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         } catch GoatCoreError.environmentOffline {
             throw ArtifactsClientError.notConnected
         } catch let error as ArtifactsClientError {
+            await evictCacheIfTerminalError(error, environmentID: environmentID, artifactID: artifactIDForEviction)
             throw error
         } catch {
-            throw ArtifactsClientError.classify(error)
+            let classified = ArtifactsClientError.classify(error)
+            await evictCacheIfTerminalError(classified, environmentID: environmentID, artifactID: artifactIDForEviction)
+            throw classified
         }
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else { throw ArtifactsClientError.badAnswer }
         return root
+    }
+
+    private func evictCacheIfTerminalError(
+        _ error: ArtifactsClientError,
+        environmentID: String,
+        artifactID: String?
+    ) async {
+        switch error {
+        case .denied:
+            await runArtifactCacheIO {
+                _ = GoatArtifactRustStore.shared.clearEnvironment(environmentID: environmentID)
+            }
+        case .notFound:
+            if let artifactID, !artifactID.isEmpty {
+                await runArtifactCacheIO {
+                    _ = GoatArtifactRustStore.shared.removeArtifact(environmentID: environmentID, artifactID: artifactID)
+                }
+            }
+        default:
+            break
+        }
     }
 
     private static func validatedArtifactID(_ raw: String) throws -> String {
@@ -492,9 +522,9 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         (decodeWire(dict) as WireArtifactRecord?)?.toModel()
     }
 
-    private static func parseAndCacheDetail(_ root: [String: Any], environmentID: String) throws -> ArtifactDetail {
+    private func parseAndCacheDetail(_ root: [String: Any], environmentID: String) async throws -> ArtifactDetail {
         guard let detailObj = root["artifactDetail"],
-              let wire: WireArtifactDetailPayload = decodeWire(detailObj),
+              let wire: WireArtifactDetailPayload = Self.decodeWire(detailObj),
               let artifact = wire.artifact.toModel() else {
             throw ArtifactsClientError.badAnswer
         }
@@ -502,12 +532,19 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
             guard let model = v.toModel() else { throw ArtifactsClientError.badAnswer }
             return model
         }
-        if JSONSerialization.isValidJSONObject(detailObj),
-           let data = try? JSONSerialization.data(withJSONObject: detailObj),
-           let json = String(data: data, encoding: .utf8) {
-            GoatArtifactRustStore.shared.applyDetailSnapshot(environmentID: environmentID, rawDetailJSON: json, nowMs: nowMs())
+        let detail = ArtifactDetail(artifact: artifact, versions: versions)
+        let ts = Self.nowMs()
+        let rawDetailJSON: String? = (JSONSerialization.isValidJSONObject(detailObj)
+            ? (try? JSONSerialization.data(withJSONObject: detailObj)).flatMap { String(data: $0, encoding: .utf8) }
+            : nil)
+        await runArtifactCacheIO {
+            GoatArtifactRustStore.shared.applyDetailModel(environmentID: environmentID, detail: detail, nowMs: ts)
+            _ = GoatArtifactRustStore.shared.upsertCachedRecord(environmentID: environmentID, record: detail.artifact, nowMs: ts)
+            if let rawDetailJSON {
+                _ = GoatArtifactRustStore.shared.applyDetailSnapshot(environmentID: environmentID, rawDetailJSON: rawDetailJSON, nowMs: ts)
+            }
         }
-        return ArtifactDetail(artifact: artifact, versions: versions)
+        return detail
     }
 
     private static func parseArtifactWrite(from root: [String: Any]) throws -> ArtifactWrite {
@@ -541,6 +578,30 @@ extension CutoverGatedGoatCoreClient {
     public func artifactCacheEpoch(machineID: String) -> UInt64 {
         (underlying as? any GoatArtifactsClientProtocol)?.artifactCacheEpoch(machineID: machineID) ?? 0
     }
+    public func cachedArtifactsList(machineID: String) async -> (records: [ArtifactRecord], savedAt: Date)? {
+        guard let client = (try? await forwardingTarget(operation: "reading cached artifacts")) as? any GoatArtifactsClientProtocol else { return nil }
+        return await client.cachedArtifactsList(machineID: machineID)
+    }
+    public func cachedArtifactDetail(machineID: String, artifactID: String) async -> (detail: ArtifactDetail, savedAt: Date)? {
+        guard let client = (try? await forwardingTarget(operation: "reading cached artifact detail")) as? any GoatArtifactsClientProtocol else { return nil }
+        return await client.cachedArtifactDetail(machineID: machineID, artifactID: artifactID)
+    }
+    public func cachedArtifactText(machineID: String, artifactID: String, versionID: String, contentSha256: String) async -> (text: String, savedAt: Date)? {
+        guard let client = (try? await forwardingTarget(operation: "reading cached artifact text")) as? any GoatArtifactsClientProtocol else { return nil }
+        return await client.cachedArtifactText(machineID: machineID, artifactID: artifactID, versionID: versionID, contentSha256: contentSha256)
+    }
+    public func cachedPinnedArtifactIDs(machineID: String, records: [ArtifactRecord]) async -> Set<String> {
+        guard let client = (try? await forwardingTarget(operation: "reading cached artifact pins")) as? any GoatArtifactsClientProtocol else { return [] }
+        return await client.cachedPinnedArtifactIDs(machineID: machineID, records: records)
+    }
+    public func clearCachedArtifacts(machineID: String) async {
+        guard let client = (try? await forwardingTarget(operation: "clearing cached artifacts")) as? any GoatArtifactsClientProtocol else { return }
+        await client.clearCachedArtifacts(machineID: machineID)
+    }
+    public func removeCachedArtifact(machineID: String, artifactID: String) async {
+        guard let client = (try? await forwardingTarget(operation: "removing cached artifact")) as? any GoatArtifactsClientProtocol else { return }
+        await client.removeCachedArtifact(machineID: machineID, artifactID: artifactID)
+    }
 }
 
 extension DeferredLiveGoatCoreClient {
@@ -562,5 +623,23 @@ extension DeferredLiveGoatCoreClient {
     }
     func artifactCacheEpoch(machineID: String) -> UInt64 {
         (resolveForPenPairing() as? any GoatArtifactsClientProtocol)?.artifactCacheEpoch(machineID: machineID) ?? 0
+    }
+    func cachedArtifactsList(machineID: String) async -> (records: [ArtifactRecord], savedAt: Date)? {
+        await (resolveForPenPairing() as? any GoatArtifactsClientProtocol)?.cachedArtifactsList(machineID: machineID)
+    }
+    func cachedArtifactDetail(machineID: String, artifactID: String) async -> (detail: ArtifactDetail, savedAt: Date)? {
+        await (resolveForPenPairing() as? any GoatArtifactsClientProtocol)?.cachedArtifactDetail(machineID: machineID, artifactID: artifactID)
+    }
+    func cachedArtifactText(machineID: String, artifactID: String, versionID: String, contentSha256: String) async -> (text: String, savedAt: Date)? {
+        await (resolveForPenPairing() as? any GoatArtifactsClientProtocol)?.cachedArtifactText(machineID: machineID, artifactID: artifactID, versionID: versionID, contentSha256: contentSha256)
+    }
+    func cachedPinnedArtifactIDs(machineID: String, records: [ArtifactRecord]) async -> Set<String> {
+        await (resolveForPenPairing() as? any GoatArtifactsClientProtocol)?.cachedPinnedArtifactIDs(machineID: machineID, records: records) ?? []
+    }
+    func clearCachedArtifacts(machineID: String) async {
+        await (resolveForPenPairing() as? any GoatArtifactsClientProtocol)?.clearCachedArtifacts(machineID: machineID)
+    }
+    func removeCachedArtifact(machineID: String, artifactID: String) async {
+        await (resolveForPenPairing() as? any GoatArtifactsClientProtocol)?.removeCachedArtifact(machineID: machineID, artifactID: artifactID)
     }
 }

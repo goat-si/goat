@@ -87,4 +87,17 @@
     <string name="threads_hub_recovery_offline">%1$s ist offline. Dieses Telefon wechselt automatisch zurück, sobald es wieder da ist.</string>
     <string name="threads_hub_recovery_checking">Es wird geprüft, ob %1$s wieder da ist. Dieses Telefon wechselt automatisch zurück.</string>
     <string name="threads_hub_recovery_back">%1$s ist wieder da. Gleich wird zurückgewechselt.</string>
+    <string name="thread_delivery_report">Remote-Bericht</string>
+    <string name="thread_delivery_sent_by">Gesendet von %1$s</string>
+    <string name="thread_delivery_cross_thread">Thread-übergreifende Nachricht</string>
+    <string name="thread_delivery_watchdog">Watchdog</string>
+    <string name="thread_delivery_runtime_note">Laufzeithinweis</string>
+    <string name="thread_delivery_decision">Entscheidung</string>
+    <string name="thread_delivery_system">Systemhinweis</string>
+    <string name="thread_remote_report_completed">Abgeschlossen</string>
+    <string name="thread_remote_report_in_progress">In Bearbeitung</string>
+    <string name="thread_remote_report_needs_input">Eingabe erforderlich</string>
+    <string name="thread_remote_report_failed">Fehlgeschlagen</string>
+    <string name="thread_remote_report_fallback">Bericht</string>
+    <string name="thread_remote_report_observed_by_goat">Von GOAT beobachtet</string>
 </resources>
