@@ -153,7 +153,7 @@ class Beta21PushAndTextAppearanceTest {
             val bridge = FakeNativeClientBridge()
             val client = LiveGoatCoreClient(PenChannel.RELEASE, bridge, alertContext = context, ioDispatcher = StandardTestDispatcher())
             val hello = JSONObject().put("type", "phone_hello").put("environmentId", "env").put("label", "Mac")
-                .put("capabilities", JSONArray(capabilities))
+                .put("hello", JSONObject().put("capabilities", JSONArray(capabilities)))
             bridge.emitInboundFrame("env", "socket", hello.toString())
             client.didBecomeActive()
             client.didEnterBackground()
