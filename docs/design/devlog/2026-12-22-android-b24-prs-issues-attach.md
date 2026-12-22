@@ -33,12 +33,29 @@ It closes the P1 findings of audit 2524 for these lanes. DV-01 was fixed in Beta
 
 ## Proofs
 
-PROOFS
+- JDK 17.0.21.1, without the generated Rust bindings.
+- Red first: Beta24PRsIssuesAttachTest uses only names Beta .23 also has. On the production code of e88ae92503, 24 of its first 25 tests
+  failed, at least one for each of the seven findings. The one that passed guards undecodable photos.
+- Full `testPreviewDebugUnitTest` with its Compose task on 4b305e7bf3: 0 failed. The result of the final commit is in the lane report.
+- An earlier full run failed twice. One was a 600-line limit for the pull request detail folder, fixed by moving code. The other was
+  `Beta21FeedForkApprovalsMediaGenTest`, hit by a preferences read that an earlier test had left running. It passed in the next run.
+- `check-native-mobile-ratchets.ts --android`: 0 / 0 / 0. `check-discipline.ts`: 0 findings.
+- Independent review (Claude Sonnet 5.6, high) of e88ae92503..4b305e7bf3: passed in round 1, no P0 or P1. The commit after it fixes three of
+  its four P2 findings and eases the fourth. That commit was not reviewed.
+- The new screens were rendered headless in Light and Dark and looked at.
+
+NOT RUN: an emulator or a phone, a real HEIC file (Robolectric has no codec, so a PNG stands in), a live GitHub repository, the dev and
+production variants, and the build with the Rust bindings.
 
 ## Open
 
-- A pasted image over 10 MB is still refused (`ThreadComposerPaste.kt`, `BotPastedImages.kt`), and so is a large photo in a bot chat
-  (`GoatBotComposerSupport.kt`). Those files belong to other lanes.
+- Images over 10 MB are still refused when they are pasted (`ThreadComposerPaste.kt`, `NewTaskDraftScreen.kt`, `BotPastedImages.kt`), dropped
+  (`AdaptiveDragDropHandoff.kt`) or picked in a bot chat (`GoatBotComposerSupport.kt`). Those files belong to other lanes.
+- A GIF or WebP over 10 MB is still refused by the photo picker, because a JPEG would keep only its first picture. From a share it goes out
+  whole, as a file.
+- A converted photo is deleted after 30 days even when a draft or a waiting message still uses it.
+- Starting a workflow asks no second question after the form, unlike the web.
+- An issue with more than 30 labels cannot have one taken off, because one write holds at most 30.
 - A new issue still takes only a title and a description.
 - The texts for a shared text that was too long, and the new pull request and issue texts, are English and Korean only.
 - A shared file whose app streams it without any length cannot be measured first. One over 50 MB is accepted and then fails when it is sent.

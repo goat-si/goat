@@ -168,7 +168,7 @@ internal fun LazyListScope.workflowJobRows(
     onOpenUrl: (String) -> Unit,
 ) {
     val run = state.run ?: return
-    if (run.isRunning && PullRequestForgeActionKind.CANCEL_WORKFLOW_RUN in allowed) {
+    if (run.canCancel && PullRequestForgeActionKind.CANCEL_WORKFLOW_RUN in allowed) {
         item(key = "cancel-run") {
             PullRequestCardRow(
                 title = PullRequestForgeActionStrings.cancelRun(locale),
@@ -354,12 +354,12 @@ internal fun PullRequestWorkflowDialogs(state: PullRequestForgeUiState, pr: Pull
             TextButton(onClick = { holder.reviewDeployment(null) }) {
                 Text(stringResource(R.string.action_cancel), color = colors.foregroundMuted)
             }
-            TextButton(onClick = { holder.submitDeploymentReview(head, approve = false, comment) }) {
+            TextButton(onClick = { holder.submitDeploymentReview(approve = false, comment) }) {
                 Text(PullRequestForgeActionStrings.reject(locale), color = colors.danger)
             }
         },
         confirmButton = {
-            TextButton(onClick = { holder.submitDeploymentReview(head, approve = true, comment) }) {
+            TextButton(onClick = { holder.submitDeploymentReview(approve = true, comment) }) {
                 Text(PullRequestForgeActionStrings.approve(locale), color = colors.foreground)
             }
         },

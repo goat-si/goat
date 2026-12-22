@@ -88,8 +88,9 @@ data class PullRequestWorkflowRun(
     /** What the run ended as, or where it is now. */
     val outcome: String get() = conclusion ?: status
 
-    /** GitHub cancels a run only until it is completed. */
-    val isRunning: Boolean get() = !status.equals("completed", ignoreCase = true)
+    /** The computer cancels only these runs (actions_ci_runs.rs, actions_ci.rs). */
+    val canCancel: Boolean
+        get() = status in setOf("queued", "in_progress") && event in setOf("push", "pull_request", "pull_request_target")
 }
 
 data class PullRequestWorkflowJob(val id: Long, val name: String, val status: String, val conclusion: String?)

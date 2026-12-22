@@ -345,7 +345,10 @@ class IssuesViewModel(
                 }
                 is CoreValueResult.Success -> {
                     candidatesJob?.cancel()
-                    _uiState.update { it.copy(isSubmittingWrite = false, editor = null) }
+                    _uiState.update { state ->
+                        val shown = state.selectedDetail
+                        state.copy(isSubmittingWrite = false, editor = null, selectedDetail = if (shown?.ref == ref) shown.with(change) else shown)
+                    }
                     IssuesRefreshSignals.bump()
                     openIssue(ref)
                 }

@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.R
 import si.goat.mobile.features.git.GitInitPatchStrings
 import si.goat.mobile.features.threads.AttachmentKind
@@ -83,6 +85,7 @@ internal object DurableAttachmentCopies {
     private const val DAY_MS = 24L * 60L * 60L * 1000L
     private const val MAX_AGE_MS = 30L * DAY_MS
     private const val MAX_COPY_BYTES = 50L * 1024L * 1024L
+    private const val MAX_LENGTH_WAIT_MS = 300L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = ConcurrentHashMap<String, Deferred<File?>>()
 
@@ -101,6 +104,15 @@ internal object DurableAttachmentCopies {
         (started.remove(uri) ?: copyAsync(context, DRAFTS, uri, name)).await()
 
     /**
+     * The length the opened file names, or 0. A share arrives on the main thread and a cloud app may download the file first, so the
+     * wait is short.
+     */
+    fun lengthOf(context: Context, uri: Uri): Long {
+        val length = scope.async { runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull() }
+        return runBlocking { withTimeoutOrNull(MAX_LENGTH_WAIT_MS) { length.await() } }?.coerceAtLeast(0L) ?: 0L
+    }
+
+    /**
      * A photo this app turned into a JPEG, as a file of its own. Any kind of draft can hold it, so it goes the way of the outbox
      * copies: gone after [MAX_AGE_MS].
      */
@@ -108,6 +120,8 @@ internal object DurableAttachmentCopies {
         val target = File(File(context.noBackupFilesDir, "$THREADS/converted"), UUID.randomUUID().toString() + ".jpg")
         val saved = runCatching {
             target.parentFile?.mkdirs()
+            // The sweep of the thread copies may never start for somebody who only picks photos.
+            target.parentFile?.listFiles()?.filter { isOlder(it, MAX_AGE_MS) }?.forEach { it.delete() }
             target.writeBytes(jpeg)
         }.isSuccess
         if (!saved) target.delete()
@@ -612,7 +626,7 @@ object ShareIntentIntake {
         }
         if (sizeBytes <= 0L) {
             // Some apps leave the size out. Asking the file keeps one that is too large from being taken and then failing on Send.
-            sizeBytes = runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull()?.coerceAtLeast(0L) ?: 0L
+            sizeBytes = DurableAttachmentCopies.lengthOf(context, uri)
         }
         val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "shared-file"
         return (displayName ?: fallbackName) to sizeBytes

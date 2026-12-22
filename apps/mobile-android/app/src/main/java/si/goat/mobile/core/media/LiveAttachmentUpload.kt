@@ -99,13 +99,14 @@ private data class UploadPayload(val name: String, val mime: String, val bytes: 
 /**
  * The host takes GIF, JPEG, PNG and WebP up to 10 MB as images (goat2-contracts AttachmentImageMimeType) and anything up to
  * 50 MB as a file. A HEIC photo and a picture over 10 MB become a JPEG first, whatever way they came in. Everything else goes as
- * a file: SVG, BMP, TIFF, AVIF, documents, a large picture chosen as a file, and a photo this phone cannot decode.
+ * a file: SVG, BMP, TIFF, AVIF, documents, a large picture chosen as a file, a large animation, and a photo this phone cannot decode.
  */
 private fun payloadFor(name: String, mime: String, kind: AttachmentKind, bytes: ByteArray): UploadPayload {
     val readable = mime in setOf("image/gif", "image/jpeg", "image/png", "image/webp")
     val fits = bytes.size <= COMPOSER_MAX_IMAGE_BYTES
     if (readable && fits) return UploadPayload(name, mime, bytes, isImage = true)
-    val converts = ComposerImageConversion.isHeic(name, mime) || (readable && kind == AttachmentKind.IMAGE)
+    val converts = ComposerImageConversion.isHeic(name, mime) ||
+        (readable && kind == AttachmentKind.IMAGE && !ComposerImageConversion.canBeAnimated(name, mime))
     val jpeg = if (converts) ComposerImageConversion.toJpeg(bytes) else null
     return if (jpeg == null) UploadPayload(name, mime, bytes, isImage = false)
     else UploadPayload(ComposerImageConversion.jpegName(name), "image/jpeg", jpeg, isImage = true)

@@ -262,8 +262,10 @@ internal class PullRequestForgeStateHolder(
 
     fun reviewDeployment(pending: PullRequestPendingDeployment?) = _uiState.update { it.copy(reviewing = pending) }
 
-    fun submitDeploymentReview(headSha: String, approve: Boolean, comment: String) {
+    /** For the head the list was read for: when newer commits arrive while the dialog is open, the computer refuses it. */
+    fun submitDeploymentReview(approve: Boolean, comment: String) {
         val pending = _uiState.value.reviewing ?: return
+        val headSha = _uiState.value.deployments?.headSha ?: return
         reviewDeployment(null)
         val action = PullRequestForgeAction.ReviewDeployment(
             headSha, pending.runId, listOf(pending.environmentId), approve, comment.trim().take(MAX_INPUT),

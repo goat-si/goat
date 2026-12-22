@@ -52,6 +52,14 @@ data class IssueEditorState(
     }
 }
 
+/** This issue with a saved [change]. The next edit then starts from it even when reading the issue again fails. */
+internal fun IssueDetail.with(change: IssueWriteInput.Update): IssueDetail = copy(
+    title = change.title ?: title,
+    body = change.body ?: body,
+    labels = change.labels?.map { name -> labels.firstOrNull { it.name == name } ?: IssueLabel(name, color = "6e7681") } ?: labels,
+    assignees = change.assignees?.map { login -> assignees.firstOrNull { it.login == login } ?: IssueActor(login) } ?: assignees,
+)
+
 /** [name] taken out of the list, or added while there is room for it. */
 internal fun List<String>.toggled(name: String): List<String> = when {
     name in this -> this - name

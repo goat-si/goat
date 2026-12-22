@@ -41,6 +41,13 @@ internal object ComposerImageConversion {
         return untyped && name.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("heic", "heif")
     }
 
+    /** A JPEG would keep only the first picture of an animation (RN fitComposerImage leaves both types alone too). */
+    fun canBeAnimated(name: String, mimeType: String?): Boolean {
+        val type = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (type.startsWith("image/") && '*' !in type) return type == "image/gif" || type == "image/webp"
+        return name.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("gif", "webp")
+    }
+
     fun jpegName(name: String): String = when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
         "jpg", "jpeg" -> name
         else -> name.substringBeforeLast('.').ifBlank { "photo" } + ".jpg"
@@ -60,7 +67,7 @@ internal object ComposerImageConversion {
     /** [candidate] as a JPEG file of this app when it is HEIC, or, with [resize], when it is over the image limit. */
     fun fit(context: Context, uri: Uri, candidate: CandidateAttachmentInput, resize: Boolean): CandidateAttachmentInput {
         if (candidate.unreadable || candidate.isVideo || !candidate.isImage) return candidate
-        val tooLarge = resize && candidate.sizeBytes > COMPOSER_MAX_IMAGE_BYTES
+        val tooLarge = resize && candidate.sizeBytes > COMPOSER_MAX_IMAGE_BYTES && !canBeAnimated(candidate.name, candidate.mimeType)
         if (!tooLarge && !isHeic(candidate.name, candidate.mimeType)) return candidate
         val jpeg = toJpeg(context, uri) ?: return candidate
         val file = DurableAttachmentCopies.saveConverted(context, jpeg) ?: return candidate

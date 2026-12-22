@@ -130,7 +130,7 @@ class Beta24PRsIssuesAttachTest {
             when (kindOf(params.toString())) {
                 "capabilities" -> """{"issueWrite":{"kind":"capabilities","accountId":"acc","create":true,"comment":true,"update":true,
                     "close":true,"reopen":true,"metadata":true}}"""
-                "candidates" -> """{"issueWrite":{"kind":"candidates","labels":["bug","android"],"assignees":["jun","mina"],"truncated":false}}"""
+                "candidates" -> """{"issueWrite":{"kind":"candidates","labels":["bug","android","ui"],"assignees":["jun","mina"],"truncated":false}}"""
                 else -> """{"issueWrite":{"kind":"applied"}}"""
             }
         }
@@ -166,6 +166,21 @@ class Beta24PRsIssuesAttachTest {
             assertSame("""{"kind":"update","body":"Better steps"}""", issueWrites().single())
             assertTrue("${texts()}", texts().any { "Issues are locked" in it })
             assertNotNull(find("Better steps"))
+        }
+    }
+
+    @Test
+    fun dv05_theNextEditStartsFromWhatWasSavedEvenWhenReadingAgainFails() {
+        answerIssue()
+        onIssue {
+            refusal = "issue_get" to "Offline"
+            click("Edit")
+            click("android")
+            click("Save")
+            click("Edit")
+            click("ui")
+            click("Save")
+            assertSame("""{"kind":"update","labels":["bug","android","ui"]}""", issueWrites().last())
         }
     }
 
@@ -516,6 +531,14 @@ class Beta24PRsIssuesAttachTest {
         assertEquals("image", uploaded.request.getString("type"))
         assertEquals("shared.jpg", uploaded.request.getString("name"))
         assertTrue(uploaded.bytes.size <= TEN_MB)
+    }
+
+    @Test
+    fun nq05_aLargeAnimationIsSentWholeInsteadOfAsOnePicture() {
+        val animation = "GIF89a".toByteArray() + ByteArray(TEN_MB.toInt())
+        val uploaded = upload(attachment("dance.gif", "image/gif", AttachmentKind.IMAGE), animation)
+        assertEquals("file", uploaded.request.getString("type"))
+        assertArrayEquals(animation, uploaded.bytes)
     }
 
     // AP-11: files the share sheet cannot take ---------------------------------------------------------------------------
