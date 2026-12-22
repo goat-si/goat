@@ -12,6 +12,12 @@ public struct NoteDetailView: View {
     private let onDeleted: (() -> Void)?
     @State private var showDeleteConfirm = false
     @State private var showDiscardConfirm = false
+    @State private var undoHistory: NoteUndoHistory
+    @State private var editorSelection: TextSelection?
+    @State private var isPreviewingMarkdown = false
+    @State private var showLinkSheet = false
+    @State private var linkSheetInitialTitle = ""
+    @State private var pendingLinkRange: NSRange?
 
     public init(
         viewModel: NoteDetailViewModel,
@@ -23,6 +29,7 @@ public struct NoteDetailView: View {
         self.onOpenConflict = onOpenConflict
         self.onStartWork = onStartWork
         self.onDeleted = onDeleted
+        self._undoHistory = State(initialValue: NoteUndoHistory(initialText: viewModel.body))
     }
 
     private var effectiveLocale: Locale {
@@ -107,9 +114,38 @@ public struct NoteDetailView: View {
             Button(NotesL10n.keepEditing(locale: effectiveLocale), role: .cancel) {}
             Button(NotesL10n.discardEdits(locale: effectiveLocale), role: .destructive) {
                 viewModel.discardEdits()
+                undoHistory.reset(to: viewModel.body)
+                isPreviewingMarkdown = false
             }
         } message: {
             Text(NotesL10n.unsavedNoteMessage(locale: effectiveLocale))
+        }
+        .sheet(isPresented: $showLinkSheet, onDismiss: { pendingLinkRange = nil }) {
+            NoteLinkInsertSheet(initialTitle: linkSheetInitialTitle) { title, url in
+                let captured = pendingLinkRange.map {
+                    NoteMarkdownFormatter.safeUTF16Range($0, in: viewModel.body)
+                }
+                applyFormatting(.link, overrideSelection: captured, linkTitle: title, linkURL: url)
+                pendingLinkRange = nil
+            }
+        }
+        .onChange(of: viewModel.body) { _, newValue in
+            guard newValue != undoHistory.currentText else { return }
+            if viewModel.isEditing {
+                undoHistory.record(newValue)
+            } else {
+                undoHistory.reset(to: newValue)
+            }
+        }
+        .onChange(of: viewModel.isEditing) { _, editing in
+            if editing {
+                if !viewModel.isDirty {
+                    undoHistory.reset(to: viewModel.body)
+                }
+                isPreviewingMarkdown = false
+            } else {
+                isPreviewingMarkdown = false
+            }
         }
         .alert(NotesL10n.deleteNoteConfirmTitle(locale: effectiveLocale), isPresented: $showDeleteConfirm) {
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
@@ -125,6 +161,9 @@ public struct NoteDetailView: View {
         }
         .task {
             await viewModel.load()
+            if !viewModel.isEditing || !viewModel.isDirty {
+                undoHistory.reset(to: viewModel.body)
+            }
         }
         .onAppear {
             if viewModel.hasLoaded && !viewModel.isEditing && !viewModel.isSaving && !viewModel.isDeleting {
@@ -234,21 +273,110 @@ public struct NoteDetailView: View {
     }
 
     private var editorCard: some View {
-        TextEditor(text: $viewModel.body)
-            .font(.system(size: 15, weight: .regular, design: .monospaced))
-            .foregroundStyle(palette.foreground.color)
-            .scrollContentBackground(.hidden)
-            .frame(minHeight: 260)
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                    .fill(palette.card.color)
+        VStack(alignment: .leading, spacing: 0) {
+            NoteWysiwygToolbar(
+                isDisabled: viewModel.isSaving || viewModel.isDeleting || !viewModel.canEdit,
+                canUndo: undoHistory.canUndo,
+                canRedo: undoHistory.canRedo,
+                isPreviewing: isPreviewingMarkdown,
+                onFormat: { action in
+                    if action == .link {
+                        let safe = NoteMarkdownFormatter.safeRange(currentSelectionRange(), in: viewModel.body)
+                        linkSheetInitialTitle = String(viewModel.body[safe])
+                        pendingLinkRange = NSRange(safe, in: viewModel.body)
+                        showLinkSheet = true
+                    } else {
+                        applyFormatting(action)
+                    }
+                },
+                onUndo: performUndo,
+                onRedo: performRedo,
+                onTogglePreview: { isPreviewingMarkdown.toggle() }
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-            )
-            .accessibilityLabel(NotesL10n.markdownEditorLabel(locale: effectiveLocale))
+
+            Rectangle()
+                .fill(palette.hairlineColor)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+
+            if isPreviewingMarkdown {
+                Group {
+                    if viewModel.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(NotesL10n.emptyNote(locale: effectiveLocale))
+                            .goatFont(.body)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    } else {
+                        ThreadMarkdownRendererView(
+                            markdown: viewModel.body,
+                            isMutedProse: false,
+                            insideBorderedSurface: true
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
+                .padding(14)
+            } else {
+                TextEditor(text: $viewModel.body, selection: $editorSelection)
+                    .font(.system(size: 15, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.foreground.color)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 260)
+                    .padding(12)
+                    .accessibilityLabel(NotesL10n.markdownEditorLabel(locale: effectiveLocale))
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
+                .fill(palette.card.color)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+    }
+
+    private func currentSelectionRange() -> Range<String.Index>? {
+        guard let selection = editorSelection else { return nil }
+        switch selection.indices {
+        case .selection(let range):
+            return range
+        case .multiSelection(let rangeSet):
+            return rangeSet.ranges.first
+        @unknown default:
+            return nil
+        }
+    }
+
+    private func applyFormatting(
+        _ action: NoteMarkdownFormatAction,
+        overrideSelection: Range<String.Index>? = nil,
+        linkTitle: String? = nil,
+        linkURL: String? = nil
+    ) {
+        let selection = overrideSelection ?? currentSelectionRange()
+        let result = NoteMarkdownFormatter.apply(
+            action,
+            to: viewModel.body,
+            selection: selection,
+            linkTitle: linkTitle,
+            linkURL: linkURL
+        )
+        guard result.text != viewModel.body else { return }
+        undoHistory.record(result.text)
+        viewModel.body = result.text
+        editorSelection = TextSelection(range: result.selectionRange)
+    }
+
+    private func performUndo() {
+        guard let previous = undoHistory.undo() else { return }
+        viewModel.body = previous
+        editorSelection = TextSelection(insertionPoint: previous.endIndex)
+    }
+
+    private func performRedo() {
+        guard let next = undoHistory.redo() else { return }
+        viewModel.body = next
+        editorSelection = TextSelection(insertionPoint: next.endIndex)
     }
 
     private var actionsBar: some View {

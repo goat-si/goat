@@ -185,6 +185,7 @@ public struct PullRequestsView: View {
     @Environment(\.locale) private var locale
     @Bindable public var viewModel: PullRequestsViewModel
     public let onJumpToDiff: ((PrDetailItem) -> Void)?
+    @State private var showIssuesSheet = false
 
     public init(
         viewModel: PullRequestsViewModel,
@@ -214,6 +215,26 @@ public struct PullRequestsView: View {
         .searchable(text: $viewModel.searchQuery, prompt: "Search pull requests")
         #endif
         .navigationTitle(GoatL10n.string(.prTitle, locale: effectiveLocale))
+        .toolbar {
+            if viewModel.coordinator.underlyingClient is any ForgeIssuesClientProtocol {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showIssuesSheet = true
+                    } label: {
+                        Label(
+                            PullRequestExtendedL10n.issuesButton(locale: effectiveLocale),
+                            systemImage: "exclamationmark.circle"
+                        )
+                    }
+                    .accessibilityLabel(PullRequestExtendedL10n.issuesButton(locale: effectiveLocale))
+                }
+            }
+        }
+        .sheet(isPresented: $showIssuesSheet) {
+            if let issuesClient = viewModel.coordinator.underlyingClient as? any ForgeIssuesClientProtocol {
+                ForgeIssuesListView(client: issuesClient)
+            }
+        }
         .task(id: ObjectIdentifier(viewModel)) {
             if viewModel.loadState == .idle {
                 await viewModel.load()

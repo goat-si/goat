@@ -87,7 +87,7 @@ public struct PullRequestOverviewContentView: View {
             if let detail = viewModel.detail {
                 if showsIdentity { PullRequestIdentityHeaderView(viewModel: viewModel) }
                 if let stack = viewModel.stack, !stack.layers.isEmpty { stackCard(stack, entry: detail.entry) }
-                statusAndMergeGroup(detail); labelsSection(detail); descriptionSection(detail); changedFilesSection(detail)
+                statusAndMergeGroup(detail); PullRequestCandidateMetadataCard(viewModel: viewModel, detail: detail); labelsSection(detail); descriptionSection(detail); changedFilesSection(detail)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

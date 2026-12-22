@@ -156,7 +156,7 @@ public struct PullRequestDetailView: View {
                 selection: Binding(get: { viewModel.selectedTab }, set: { viewModel.selectedTab = $0 })
             ) {
                 ForEach(viewModel.availableTabs) { tab in
-                    Text(tab.title).tag(tab)
+                    Text(tab.localizedTitle(locale: effectiveLocale)).tag(tab)
                 }
             }
             .pickerStyle(.segmented)
@@ -202,6 +202,29 @@ public struct PullRequestDetailView: View {
             case .activity:
                 tabScrollContainer {
                     PullRequestActivityContentView(viewModel: viewModel)
+                }
+            case .workflows:
+                tabScrollContainer {
+                    if viewModel.supportsExtendedTabs {
+                        PullRequestWorkflowRunsTabView(
+                            target: viewModel.target,
+                            headSha: viewModel.detail?.entry.headSha ?? "",
+                            canWrite: viewModel.canWrite,
+                            refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target) &+ viewModel.tabRefreshNonce,
+                            client: viewModel.coordinator.client
+                        )
+                    }
+                }
+            case .deployments:
+                tabScrollContainer {
+                    if viewModel.supportsExtendedTabs {
+                        PullRequestDeploymentsTabView(
+                            target: viewModel.target,
+                            canWrite: viewModel.canWrite,
+                            refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target) &+ viewModel.tabRefreshNonce,
+                            client: viewModel.coordinator.client
+                        )
+                    }
                 }
             }
         }
