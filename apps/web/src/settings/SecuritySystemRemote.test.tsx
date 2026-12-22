@@ -4,7 +4,7 @@
 // host shows a notice for that machine and sends no secret frame for it.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, FleetSnapshot, HostFrame, MachineRef } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -82,7 +82,7 @@ async function mount(client: HostClient, transport: Transport, tab: SecuritySyst
     root.render(createElement(HostProvider, {
       value: { client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => transport.send(f), transport, rawTransport: transport },
       children: createElement(SettingsScopeProvider, {
-        pathname: SETTINGS_SECURITY_SYSTEM_PATH, selectedMachineId: MAC_B.nodeId, onSelectMachine: () => {},
+        pathname: SETTINGS_SECURITY_SYSTEM_PATH, tab, selectedMachineId: MAC_B.nodeId, onSelectMachine: () => {},
         children: <SecuritySystemSettingsMain tab={tab} onOpenComputerUse={() => {}} />,
       }),
     } as never));
@@ -125,6 +125,20 @@ describe("Settings > Security & System on another machine", () => {
     const os = await mount(client, transport, "os-permissions");
     expect(os.querySelector("[data-os-permissions-remote]")?.textContent).toContain("Mac B");
   });
+
+  it.each([["secrets", true], ["os-permissions", true], ["developer", false], ["about", false]] as const)(
+    "%s offers the machine picker only when the tab follows the machine",
+    async (tab, offered) => {
+      const { client, transport } = makeHost(true);
+      const container = await mount(client, transport, tab);
+      // The tab itself is on screen, so a missing picker is a decision and not an empty page.
+      await vi.waitFor(async () => {
+        await act(async () => { await flush(); });
+        expect(container.querySelector('[data-settings-tab="' + tab + '"]')?.getAttribute("aria-selected")).toBe("true");
+      });
+      expect(container.querySelector("[data-settings-scope-sentence]") !== null).toBe(offered);
+    },
+  );
 
   it("rebinds RemoteSecrets to the new host client when HostProvider swaps clients", async () => {
     const hostA = makeHost(true);

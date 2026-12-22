@@ -100,7 +100,25 @@ export interface BotsChannelsSettingsMainProps {
 export function BotsChannelsSettingsMain(props: BotsChannelsSettingsMainProps): ReactNode {
   const tr = useWebT();
   // Another machine: its bots and channels, read and changed there (host_status remoteBots).
-  const scoped = useBotsScopeMachine(useSettingsMachineScope());
+  const scopeCtx = useSettingsMachineScope();
+  const scoped = useBotsScopeMachine(scopeCtx);
+  const scope = scopeCtx?.scope;
+  // While a chosen machine resolves, or when it can't, this machine's bots never stand in for it.
+  if (scope?.kind === "unavailable" || (scope?.kind === "loading" && scope.pendingMachineId !== "")) {
+    return (
+      <SettingsPageShell dataPage="bots-channels">
+        {scope.kind === "loading" ? (
+          <SettingsSkeleton label={tr("settings.scope.loadingEnvironment")} dataAttr={{ "data-bots-scope-pending": "" }} />
+        ) : scopeCtx?.visible ? (
+          <SettingsScopeSentence compact />
+        ) : (
+          <div role="status" data-bots-scope-unavailable="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+            {scope.message}
+          </div>
+        )}
+      </SettingsPageShell>
+    );
+  }
   const page = (
     <CardCommandsProvider>
       <BotsChannelsInner {...props} />

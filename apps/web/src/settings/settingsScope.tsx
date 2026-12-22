@@ -19,6 +19,7 @@ import { t, useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { SettingsFleetSvg, SettingsMachinesSvg } from "./settingsNavIcons.tsx";
 
 /** Device-local or host-only settings routes where the machine scope sentence stays hidden. */
 export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
@@ -37,6 +38,15 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/routines",
   "/settings/permissions",
   "/settings/goat-bot",
+]);
+
+/** Tabs ("path#tab") that never follow the selected machine although their page does: they show or change this app, or
+ * (Archived) every machine's threads. Most were device-only pages of their own before the pages merged. */
+export const SETTINGS_DEVICE_ONLY_TABS: ReadonlySet<string> = new Set([
+  "/settings/general#shortcuts",
+  "/settings/memory-storage#archived",
+  "/settings/security-system#developer",
+  "/settings/security-system#about",
 ]);
 
 /** Pages that configure exactly one machine at a time (no "All environments" option; v1 _chat.settings.providers.tsx). */
@@ -91,6 +101,7 @@ export type ResolvedSettingsMachineScope =
 
 export interface SettingsMachineScopeContextValue {
   readonly pathname: string;
+  readonly tab?: string | undefined;
   readonly visible: boolean;
   readonly remoteSettingsSupported: boolean | null;
   readonly singleEnvironment: boolean;
@@ -142,6 +153,7 @@ export function listSettingsScopeMachines(
 
 export function resolveSettingsMachineScope(input: {
   readonly pathname: string;
+  readonly tab?: string | undefined;
   readonly selectedMachineId: string | null;
   readonly machines: readonly SettingsScopeMachine[];
   readonly fleetLoaded: boolean;
@@ -157,7 +169,9 @@ export function resolveSettingsMachineScope(input: {
   readonly scope: ResolvedSettingsMachineScope;
 } {
   const tr = (key: Parameters<typeof t>[0]) => t(key, undefined, input.locale);
-  const deviceOnly = SETTINGS_DEVICE_ONLY_PATHS.has(input.pathname);
+  const deviceOnly =
+    SETTINGS_DEVICE_ONLY_PATHS.has(input.pathname) ||
+    (input.tab !== undefined && SETTINGS_DEVICE_ONLY_TABS.has(input.pathname + "#" + input.tab));
   const singleEnvironment = SETTINGS_SINGLE_ENVIRONMENT_PATHS.has(input.pathname);
   const localMachine = input.machines.find((machine) => machine.isLocal) ?? null;
   const localScope: ResolvedSettingsMachineScope = localMachine
@@ -377,11 +391,13 @@ const SettingsMachineScopeContext = createContext<SettingsMachineScopeContextVal
 
 export function SettingsScopeProvider({
   pathname,
+  tab,
   selectedMachineId,
   onSelectMachine,
   children,
 }: {
   readonly pathname: string;
+  readonly tab?: string | undefined;
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (nodeId: string | null) => void;
   readonly children: ReactNode;
@@ -448,6 +464,7 @@ export function SettingsScopeProvider({
   const machines = listSettingsScopeMachines(fleetSnapshot);
   const resolved = resolveSettingsMachineScope({
     pathname,
+    tab,
     selectedMachineId,
     machines,
     fleetLoaded,
@@ -458,6 +475,7 @@ export function SettingsScopeProvider({
 
   const value: SettingsMachineScopeContextValue = {
     pathname,
+    tab,
     visible: resolved.visible,
     remoteSettingsSupported,
     singleEnvironment: resolved.singleEnvironment,
@@ -537,7 +555,11 @@ export function SettingsScopeSentence({
   if (!ctx || !ctx.visible) return null;
 
   const { scope, machines, singleEnvironment, selectMachine } = ctx;
-  const triggerLabel = scope.label;
+  // Another machine says so in the picker itself; this machine carries the same tag as its menu row.
+  const remoteSelected = scope.kind === "environment" && !scope.isLocal;
+  const localTag = scope.kind === "environment" && scope.isLocal && scope.machine !== null ? webT("settings.scope.thisMachine") : null;
+  const triggerLabel = remoteSelected ? webT("settings.scope.remoteMachine", { machine: scope.label }) : scope.label;
+  const TriggerGlyph = scope.kind === "all" ? SettingsFleetSvg : SettingsMachinesSvg;
   // The sentence template holds the machine picker at {machine}, so each language orders the words itself.
   const sentence = webT(scope.kind === "all" ? "settings.scope.applyingAcross" : "settings.scope.applyingOn");
   const machineAt = sentence.indexOf("{machine}");
@@ -568,8 +590,8 @@ export function SettingsScopeSentence({
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={webT("settings.scope.triggerAria", { machine: triggerLabel })}
-        data-settings-scope-trigger=""
+        aria-label={webT("settings.scope.triggerAria", { machine: localTag ? triggerLabel + ", " + localTag : triggerLabel })}
+        data-settings-scope-trigger={remoteSelected ? "remote" : scope.kind === "all" ? "all" : "local"}
         onClick={() => setOpen((prev) => !prev)}
         style={{
           alignItems: "center",
@@ -580,7 +602,9 @@ export function SettingsScopeSentence({
           ...text(13, INK, 500),
         }}
       >
+        <TriggerGlyph size={14} />
         <span>{triggerLabel}</span>
+        {localTag && !isSelectedOffline ? <span data-settings-scope-local-tag="" style={text(12, MUTED)}>{localTag}</span> : null}
         {isSelectedOffline ? (
           <span data-settings-scope-offline="" style={text(12, MUTED)}>
             {unreachableLabel(scope.kind === "environment" ? scope.machine?.state : undefined)}
