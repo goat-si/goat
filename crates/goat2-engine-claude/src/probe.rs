@@ -598,6 +598,7 @@ fn apply_init_capabilities(
             {
                 m.supports_text_generation = Some(true);
                 probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::Live);
+                probe.catalog_fetched_at = Some(probe.checked_at.clone());
                 break;
             }
         }

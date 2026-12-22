@@ -5,12 +5,15 @@
 //!   `withClaudeCodeModelRoutes`, `resolveClaudeReportedModelSlug`)
 //! - `apps/server/src/provider/ClaudeReportedModels.ts:1-81` (`claudeReportedModels`)
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use goat2_contracts::{
-    ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ServerProviderModel,
-};
+use goat2_contracts::ServerProviderModel;
 use serde_json::Value;
+
+use crate::model_infer::{
+    build_reported_model_capabilities, canonical_first_party_slug, display_name_for_reported,
+    is_claude_family_alias, is_claude_family_slug, reconcile_live_catalog,
+};
 
 /// One model entry reported by Claude Code's `initialize` control response (`init.models`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,6 +23,10 @@ pub struct ReportedClaudeModel {
     pub resolved_model: Option<String>,
     pub supports_effort: bool,
     pub supported_effort_levels: Vec<String>,
+    pub supports_fast_mode: Option<bool>,
+    pub supports_adaptive_thinking: Option<bool>,
+    pub supports_thinking_off: Option<bool>,
+    pub overflow: Option<bool>,
 }
 
 /// Parse `models` from a Claude `initialize` control response.
@@ -63,12 +70,21 @@ pub fn parse_reported_models(init_response: &Value) -> Vec<ReportedClaudeModel> 
                         .collect()
                 })
                 .unwrap_or_default();
+            let supports_fast_mode = obj.get("supportsFastMode").and_then(Value::as_bool);
+            let supports_adaptive_thinking =
+                obj.get("supportsAdaptiveThinking").and_then(Value::as_bool);
+            let supports_thinking_off = obj.get("supportsThinkingOff").and_then(Value::as_bool);
+            let overflow = obj.get("overflow").and_then(Value::as_bool);
             Some(ReportedClaudeModel {
                 value: value.to_owned(),
                 display_name,
                 resolved_model,
                 supports_effort,
                 supported_effort_levels,
+                supports_fast_mode,
+                supports_adaptive_thinking,
+                supports_thinking_off,
+                overflow,
             })
         })
         .collect()
@@ -228,22 +244,14 @@ pub fn claude_model_routes(
     routes
 }
 
-fn effort_label(level: &str) -> &str {
-    match level {
-        "low" => "Low",
-        "medium" => "Medium",
-        "high" => "High",
-        "xhigh" => "Extra High",
-        "max" => "Max",
-        other => other,
-    }
-}
-
 /// Merge live models reported by Claude Code's `initialize` response with the bundled catalog
 /// (`manifest_models`), returning `(merged_models, canonical_to_wire_routes)`.
 ///
-/// - Decorated Bedrock / Vertex models that correspond to a catalog model are mapped back to the
-///   canonical catalog slug via `routes` instead of duplicating the catalog entry.
+/// - Family aliases (`opus`, `sonnet`, `haiku`, `fable`) and `default` whose `resolvedModel`
+///   points at a newly released model not in the static manifest are unwrapped so future Claude
+///   versions (e.g. `claude-opus-5-6`, `claude-opus-6-0`) appear automatically.
+/// - Decorated Bedrock / Vertex models (including newly discovered future models) are normalized
+///   to canonical slugs and routed via `routes` computed *after* merging.
 /// - Non-catalog / custom gateway models are preserved verbatim with their display name and
 ///   reported effort capabilities (v1 `ClaudeReportedModels.ts:22-81`).
 pub fn merge_reported_models(
@@ -253,119 +261,156 @@ pub fn merge_reported_models(
     if reported.is_empty() {
         return (catalog, BTreeMap::new());
     }
-    let routes = claude_model_routes(&catalog, reported);
 
-    let mut known: HashSet<String> = HashSet::new();
+    // Collect explicit display names from non-alias rows (T3 Code #59315) so an alias row
+    // targeting the same model inherits the cleaner picker label.
+    let mut preferred_labels: HashMap<String, String> = HashMap::new();
+    for info in reported {
+        let value = info.value.trim();
+        let id = strip_context_window_suffix(value).to_ascii_lowercase();
+        let Some(label) = info
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case(value))
+        else {
+            continue;
+        };
+        if id == "default" || is_claude_family_alias(&id) {
+            continue;
+        }
+        let canonical = canonical_first_party_slug(value).to_ascii_lowercase();
+        preferred_labels
+            .entry(canonical)
+            .or_insert_with(|| label.to_owned());
+        preferred_labels
+            .entry(id)
+            .or_insert_with(|| label.to_owned());
+    }
+
+    let mut known_slugs: HashSet<String> = HashSet::new();
+    let mut known_aliases: HashSet<String> = HashSet::new();
     for model in &catalog {
-        known.insert(strip_context_window_suffix(&model.slug).to_ascii_lowercase());
+        known_slugs.insert(strip_context_window_suffix(&model.slug).to_ascii_lowercase());
         if let Some(aliases) = &model.aliases {
             for alias in aliases {
-                known.insert(strip_context_window_suffix(alias).to_ascii_lowercase());
+                known_aliases.insert(strip_context_window_suffix(alias).to_ascii_lowercase());
             }
         }
     }
 
     let mut extra_models = Vec::new();
     for info in reported {
-        let slug = info.value.trim();
-        // `default` is Claude Code's pointer at its own default model, not a model.
-        if slug.is_empty() || slug == "default" {
+        let raw_value = info.value.trim();
+        if raw_value.is_empty() {
             continue;
         }
-        let value_id = strip_context_window_suffix(slug).to_ascii_lowercase();
-        let resolved_id = info
+        let value_base = strip_context_window_suffix(raw_value);
+        let value_id = value_base.to_ascii_lowercase();
+        let resolved_raw = info
             .resolved_model
             .as_deref()
-            .map(|r| strip_context_window_suffix(r).to_ascii_lowercase())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let resolved_base = resolved_raw.map(strip_context_window_suffix);
+        let resolved_id = resolved_base
+            .map(str::to_ascii_lowercase)
             .unwrap_or_default();
 
-        // Check both raw ids and backend-decorated forms (Bedrock/Vertex) against catalog/known.
-        let mut already_known =
-            known.contains(&value_id) || (!resolved_id.is_empty() && known.contains(&resolved_id));
-        if !already_known {
-            for candidate in [&value_id, &resolved_id] {
-                if candidate.is_empty() {
-                    continue;
-                }
-                let stripped = strip_claude_backend_decoration(candidate);
-                if resolve_reported_model_slug(&catalog, &stripped).is_some()
-                    || known.contains(&stripped)
-                {
-                    already_known = true;
-                    break;
-                }
+        // `default` and bare family aliases (`opus`, `sonnet`, `haiku`, `fable`) never appear as
+        // bare alias rows, BUT if their `resolvedModel` names a new model absent from the static
+        // catalog (e.g. `claude-opus-6-0` or `global.anthropic.claude-opus-6-0-v1`), unwrap it so
+        // the new model enters the catalog automatically.
+        let is_alias_or_default = value_id == "default" || is_claude_family_alias(&value_id);
+        let target_slug = if is_alias_or_default {
+            let Some(resolved) = resolved_raw else {
+                continue;
+            };
+            let canonical = canonical_first_party_slug(resolved);
+            let canonical_lower = canonical.to_ascii_lowercase();
+            let resolved_matches_catalog = resolve_reported_model_slug(&catalog, &canonical)
+                .is_some()
+                || resolve_reported_model_slug(&catalog, strip_context_window_suffix(resolved))
+                    .is_some()
+                || known_slugs.contains(&canonical_lower)
+                || known_slugs.contains(&resolved_id);
+            if resolved_matches_catalog || canonical.is_empty() {
+                continue;
             }
-        }
-        if already_known {
-            continue;
-        }
-
-        known.insert(value_id);
-        if !resolved_id.is_empty() {
-            known.insert(resolved_id);
-        }
-
-        let option_descriptors = if info.supports_effort && !info.supported_effort_levels.is_empty()
-        {
-            let mut options = Vec::with_capacity(info.supported_effort_levels.len() + 1);
-            options.push(ProviderOptionChoice {
-                id: "default".to_owned(),
-                label: "Default".to_owned(),
-                description: None,
-                is_default: Some(true),
-            });
-            for level in &info.supported_effort_levels {
-                if level == "default" {
-                    continue;
-                }
-                options.push(ProviderOptionChoice {
-                    id: level.clone(),
-                    label: effort_label(level).to_owned(),
-                    description: None,
-                    is_default: None,
-                });
-            }
-            if options.len() > 1 {
-                vec![ProviderOptionDescriptor::Select {
-                    id: "effort".to_owned(),
-                    label: "Reasoning".to_owned(),
-                    description: None,
-                    options,
-                    current_value: None,
-                    prompt_injected_values: None,
-                    role: None,
-                }]
+            if is_claude_family_slug(&canonical) {
+                canonical
             } else {
-                Vec::new()
+                strip_context_window_suffix(resolved).to_owned()
             }
         } else {
-            Vec::new()
+            let mut already_known = known_slugs.contains(&value_id)
+                || known_aliases.contains(&value_id)
+                || (!resolved_id.is_empty()
+                    && (known_slugs.contains(&resolved_id)
+                        || known_aliases.contains(&resolved_id)));
+            if !already_known {
+                for candidate in [&value_id, &resolved_id] {
+                    if candidate.is_empty() {
+                        continue;
+                    }
+                    let stripped = strip_claude_backend_decoration(candidate);
+                    let without_date = strip_date_suffix(&stripped);
+                    if resolve_reported_model_slug(&catalog, &stripped).is_some()
+                        || known_slugs.contains(&stripped)
+                        || known_slugs.contains(without_date)
+                    {
+                        already_known = true;
+                        break;
+                    }
+                }
+            }
+            if already_known {
+                continue;
+            }
+            let canonical_from_wire = canonical_first_party_slug(resolved_raw.unwrap_or(raw_value));
+            let wire_decorated = strip_claude_backend_decoration(value_base) != value_base
+                || resolved_base.is_some_and(|r| strip_claude_backend_decoration(r) != r);
+            if wire_decorated && is_claude_family_slug(&canonical_from_wire) {
+                canonical_from_wire
+            } else {
+                raw_value.to_owned()
+            }
         };
 
+        let target_key = strip_context_window_suffix(&target_slug).to_ascii_lowercase();
+        if !known_slugs.insert(target_key) {
+            continue;
+        }
+        if !is_alias_or_default {
+            known_slugs.insert(value_id);
+        }
+        if !resolved_id.is_empty() {
+            known_slugs.insert(resolved_id);
+        }
+
+        let name = display_name_for_reported(&target_slug, info, &preferred_labels);
+        let capabilities = build_reported_model_capabilities(&target_slug, info);
+
         extra_models.push(ServerProviderModel {
-            slug: slug.to_owned(),
-            name: info
-                .display_name
-                .as_deref()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(slug)
-                .to_owned(),
+            slug: target_slug,
+            name,
             short_name: None,
             sub_provider: None,
             aliases: None,
             badge: None,
             is_custom: false,
             is_default: None,
-            is_legacy: None,
+            is_legacy: (info.overflow == Some(true)).then_some(true),
             supports_text_generation: None,
-            capabilities: Some(ModelCapabilities {
-                option_descriptors: Some(option_descriptors),
-                ..Default::default()
-            }),
+            capabilities: Some(capabilities),
         });
     }
 
     catalog.extend(extra_models);
+    reconcile_live_catalog(&mut catalog, reported);
+    // Compute Bedrock / Vertex routes AFTER merging newly discovered models so future
+    // cloud-decorated Claude slugs resolve to their actual wire model id.
+    let routes = claude_model_routes(&catalog, reported);
     (catalog, routes)
 }
 
@@ -378,6 +423,9 @@ pub fn resolve_routed_model(model_id: &str, routes: &BTreeMap<String, String>) -
     }
     let (base, suffix) = split_1m_suffix(trimmed);
     if let Some(routed) = routes.get(base) {
+        return format!("{routed}{suffix}");
+    }
+    if let Some((_, routed)) = routes.iter().find(|(k, _)| k.eq_ignore_ascii_case(base)) {
         return format!("{routed}{suffix}");
     }
     let catalog = crate::probe::manifest_models(None);
@@ -393,6 +441,7 @@ pub fn resolve_routed_model(model_id: &str, routes: &BTreeMap<String, String>) -
 mod tests {
     use super::*;
     use crate::probe::manifest_models;
+    use goat2_contracts::ProviderOptionDescriptor;
 
     #[test]
     fn strip_claude_backend_decoration_matches_bedrock_and_vertex_formats() {
@@ -641,5 +690,164 @@ mod tests {
             }
             other => panic!("expected Select descriptor, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn merge_unwraps_future_family_alias_models_promotes_default_and_honors_live_flags() {
+        let base = manifest_models(Some("2.1.360"));
+        let (merged, routes) = merge_reported_models(
+            base,
+            &[
+                ReportedClaudeModel {
+                    value: "default".into(),
+                    display_name: Some("Default (recommended)".into()),
+                    resolved_model: Some("claude-opus-6-0".into()),
+                    supports_effort: true,
+                    supported_effort_levels: vec![
+                        "low".into(),
+                        "medium".into(),
+                        "high".into(),
+                        "xhigh".into(),
+                        "max".into(),
+                    ],
+                    supports_fast_mode: Some(true),
+                    supports_adaptive_thinking: Some(true),
+                    supports_thinking_off: Some(false),
+                    overflow: None,
+                },
+                ReportedClaudeModel {
+                    value: "opus".into(),
+                    display_name: Some("Opus 6.0".into()),
+                    resolved_model: Some("claude-opus-6-0".into()),
+                    supports_effort: true,
+                    supported_effort_levels: vec![
+                        "low".into(),
+                        "medium".into(),
+                        "high".into(),
+                        "xhigh".into(),
+                        "max".into(),
+                    ],
+                    supports_fast_mode: Some(true),
+                    supports_adaptive_thinking: Some(true),
+                    supports_thinking_off: Some(false),
+                    overflow: None,
+                },
+                ReportedClaudeModel {
+                    value: "sonnet[1m]".into(),
+                    display_name: Some("Sonnet 6.0".into()),
+                    resolved_model: Some("claude-sonnet-6-0[1m]".into()),
+                    supports_effort: true,
+                    supported_effort_levels: vec!["low".into(), "medium".into(), "high".into()],
+                    supports_fast_mode: Some(false),
+                    supports_adaptive_thinking: Some(false),
+                    supports_thinking_off: Some(false),
+                    overflow: None,
+                },
+                ReportedClaudeModel {
+                    value: "claude-opus-5-6".into(),
+                    display_name: Some("Opus 5.6".into()),
+                    resolved_model: Some("claude-opus-5-6".into()),
+                    overflow: Some(true),
+                    ..Default::default()
+                },
+            ],
+        );
+
+        assert!(routes.is_empty(), "first-party ids need no wire routes");
+        // Newly discovered claude-opus-6-0 is ranked first and promoted to default.
+        assert_eq!(merged[0].slug, "claude-opus-6-0");
+        assert_eq!(merged[0].name, "Claude Opus 6.0");
+        assert_eq!(merged[0].is_default, Some(true));
+        assert_eq!(merged[0].is_legacy, None);
+        assert!(
+            merged[0]
+                .aliases
+                .as_deref()
+                .is_some_and(|a| a.iter().any(|x| x == "opus"))
+        );
+
+        // Live-only capability synthesis: no unverified 1M context on opus-6-0 (no [1m]),
+        // fastMode present because supportsFastMode=true, ultrathink because adaptive thinking=true.
+        let opus6_caps = merged[0].capabilities.as_ref().unwrap();
+        assert_eq!(opus6_caps.context_window_tokens, None);
+        assert_eq!(opus6_caps.supports_fast_mode, Some(true));
+        assert_eq!(opus6_caps.supports_adaptive_thinking, Some(true));
+        assert_eq!(opus6_caps.supports_reasoning, Some(true));
+
+        // sonnet-6-0 carried explicit [1m] and supportsFastMode=false -> 1M context, no fastMode.
+        let sonnet6 = merged
+            .iter()
+            .find(|m| m.slug == "claude-sonnet-6-0")
+            .expect("sonnet 6.0 unwrapped from family alias");
+        let sonnet6_caps = sonnet6.capabilities.as_ref().unwrap();
+        assert_eq!(sonnet6_caps.context_window_tokens, Some(1_000_000));
+        assert_eq!(sonnet6_caps.supports_fast_mode, None);
+
+        // Older opus-5-6 and opus-5-5 are marked legacy and no longer default or "opus" alias.
+        let opus56 = merged.iter().find(|m| m.slug == "claude-opus-5-6").unwrap();
+        assert_eq!(opus56.is_default, None);
+        assert_eq!(opus56.is_legacy, Some(true));
+        assert!(
+            !opus56
+                .aliases
+                .as_deref()
+                .is_some_and(|a| a.iter().any(|x| x == "opus"))
+        );
+    }
+
+    #[test]
+    fn merge_routes_future_bedrock_and_vertex_models_after_adding_canonical_slugs() {
+        let base = manifest_models(Some("2.1.360"));
+        let (merged, routes) = merge_reported_models(
+            base,
+            &[
+                ReportedClaudeModel {
+                    value: "default".into(),
+                    resolved_model: Some("global.anthropic.claude-opus-6-0-v1".into()),
+                    ..Default::default()
+                },
+                ReportedClaudeModel {
+                    value: "opus".into(),
+                    display_name: Some("Opus 6.0".into()),
+                    resolved_model: Some("global.anthropic.claude-opus-6-0-v1".into()),
+                    supports_effort: true,
+                    supported_effort_levels: vec!["low".into(), "high".into()],
+                    ..Default::default()
+                },
+                ReportedClaudeModel {
+                    value: "us.anthropic.claude-sonnet-6-0-20270101-v1:0".into(),
+                    display_name: Some("Claude Sonnet 6.0".into()),
+                    resolved_model: Some("us.anthropic.claude-sonnet-6-0-20270101-v1:0".into()),
+                    ..Default::default()
+                },
+                ReportedClaudeModel {
+                    value: "claude-haiku-6-0@20270101".into(),
+                    display_name: Some("Claude Haiku 6.0".into()),
+                    ..Default::default()
+                },
+            ],
+        );
+
+        assert!(
+            merged
+                .iter()
+                .any(|m| m.slug == "claude-opus-6-0" && m.is_default == Some(true))
+        );
+        assert!(merged.iter().any(|m| m.slug == "claude-sonnet-6-0"));
+        assert!(merged.iter().any(|m| m.slug == "claude-haiku-6-0"));
+
+        assert_eq!(resolve_routed_model("claude-opus-6-0", &routes), "opus");
+        assert_eq!(
+            resolve_routed_model("claude-opus-6-0[1m]", &routes),
+            "opus[1m]"
+        );
+        assert_eq!(
+            resolve_routed_model("claude-sonnet-6-0", &routes),
+            "us.anthropic.claude-sonnet-6-0-20270101-v1:0"
+        );
+        assert_eq!(
+            resolve_routed_model("claude-haiku-6-0", &routes),
+            "claude-haiku-6-0@20270101"
+        );
     }
 }

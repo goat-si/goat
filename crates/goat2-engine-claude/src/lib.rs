@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod engine;
 pub mod items;
 pub mod launch;
+mod model_infer;
 pub mod models;
 pub mod pre_compaction;
 pub mod probe;

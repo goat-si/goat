@@ -299,9 +299,14 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
     let explicit_default = raw_effort
         .as_deref()
         .is_some_and(|e| e.eq_ignore_ascii_case("default"));
+    let unlisted_claude = entry.is_none() && crate::model_infer::is_claude_family_slug(model);
+    let legacy_ultracode_effort = raw_effort
+        .as_deref()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ultracode"));
     // v1 resolveClaudeCatalogEffort + normalizeClaudeCatalogEffort (ClaudeModelCatalog.ts:469-500).
     let effort = match entry {
         _ if explicit_default => None,
+        None if unlisted_claude && legacy_ultracode_effort => Some("xhigh".to_owned()),
         None => raw_effort
             .clone()
             .filter(|e| CLAUDE_EFFORT_LEVELS.contains(&e.as_str())),
@@ -347,6 +352,12 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
     }
     if let Some(value) = flag_value(descriptors, &selections, "ultracode") {
         settings.push(("ultracode".to_string(), value));
+    } else if unlisted_claude {
+        if let Some(Raw::Flag(value)) = raw(&original, "ultracode") {
+            settings.push(("ultracode".to_string(), *value));
+        } else if legacy_ultracode_effort {
+            settings.push(("ultracode".to_string(), true));
+        }
     }
     // v1 resolveClaudeCatalogApiModelId (ClaudeModelCatalog.ts:517-534).
     let slug = entry
@@ -362,16 +373,22 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
                 break;
             }
         }
+    } else if unlisted_claude
+        && let Some(Raw::Text(window)) = raw(&original, "contextWindow")
+        && window.eq_ignore_ascii_case("1m")
+        && !crate::model_infer::has_explicit_1m_suffix(&api_model_id)
+    {
+        api_model_id = format!("{slug}[1m]");
     }
     // v1 resolvePromptInjectedEffort (model.ts:565-578).
     let prompt_effort = raw_effort.filter(|effort| {
         !effort.is_empty()
-            && descriptors.iter().any(|d| {
+            && (descriptors.iter().any(|d| {
                 d.get("type").and_then(Value::as_str) == Some("select")
                     && d.get("promptInjectedValues")
                         .and_then(Value::as_array)
                         .is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
-            })
+            }) || (unlisted_claude && effort == "ultrathink"))
     });
     Compiled {
         api_model_id,
@@ -544,8 +561,36 @@ mod tests {
         // An alias resolves to its catalog model.
         assert_eq!(
             compile(&selection("opus", vec![])).api_model_id,
-            "claude-opus-5-5"
+            "claude-opus-5-6"
         );
+        assert_eq!(
+            compile(&selection("sonnet", vec![])).api_model_id,
+            "claude-sonnet-5-6"
+        );
+    }
+
+    #[test]
+    fn compiles_unlisted_future_claude_models_with_explicit_options_and_1m_suffix() {
+        let future = compile(&selection(
+            "claude-opus-6-0",
+            vec![
+                text("effort", "ultracode"),
+                text("contextWindow", "1m"),
+                flag("fastMode", true),
+            ],
+        ));
+        assert_eq!(future.api_model_id, "claude-opus-6-0[1m]");
+        assert_eq!(future.effort.as_deref(), Some("xhigh"));
+        assert_eq!(setting(&future, "ultracode"), Some(true));
+        assert_eq!(setting(&future, "fastMode"), Some(true));
+
+        let ultrathink = compile(&selection(
+            "claude-sonnet-6-0",
+            vec![text("effort", "ultrathink")],
+        ));
+        assert_eq!(ultrathink.api_model_id, "claude-sonnet-6-0");
+        assert_eq!(ultrathink.effort, None);
+        assert_eq!(ultrathink.prompt_effort.as_deref(), Some("ultrathink"));
     }
 
     #[test]

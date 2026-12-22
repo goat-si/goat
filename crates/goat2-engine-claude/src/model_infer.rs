@@ -1,0 +1,473 @@
+//! Future-proof Claude model slug parsing, live capability synthesis, default promotion,
+//! legacy supersession, and flagship-first ordering.
+//!
+//! Capabilities for unlisted future models are derived strictly from live CLI-reported fields
+//! (`supportsEffort`, `supportedEffortLevels`, `supportsFastMode`, `supportsAdaptiveThinking`,
+//! `supportsThinkingOff`) plus explicit `[1m]` suffixes—never guessing unverified context windows
+//! or paid features.
+
+use std::collections::{HashMap, HashSet};
+
+use goat2_contracts::{
+    ModelCapabilities, ModelInputModalities, ProviderOptionChoice, ProviderOptionDescriptor,
+    ServerProviderModel,
+};
+
+use crate::models::{
+    ReportedClaudeModel, resolve_reported_model_slug, strip_claude_backend_decoration,
+    strip_context_window_suffix, strip_date_suffix,
+};
+
+/// Canonical Claude Code family aliases reported by `initialize`.
+pub(crate) const CLAUDE_FAMILY_ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+
+/// Canonical Claude effort levels in ascending order.
+pub(crate) const CANONICAL_EFFORT_ORDER: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ClaudeFamily {
+    Opus = 0,
+    Fable = 1,
+    Sonnet = 2,
+    Haiku = 3,
+}
+
+impl ClaudeFamily {
+    pub(crate) fn display_title(self) -> &'static str {
+        match self {
+            Self::Opus => "Opus",
+            Self::Fable => "Fable",
+            Self::Sonnet => "Sonnet",
+            Self::Haiku => "Haiku",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ParsedClaudeSlug {
+    pub(crate) family: ClaudeFamily,
+    pub(crate) major: u32,
+    pub(crate) minor: u32,
+    pub(crate) has_minor: bool,
+}
+
+impl ParsedClaudeSlug {
+    pub(crate) fn version_key(self) -> (u32, u32) {
+        (self.major, self.minor)
+    }
+}
+
+pub(crate) fn is_claude_family_alias(value: &str) -> bool {
+    CLAUDE_FAMILY_ALIASES
+        .iter()
+        .any(|alias| alias.eq_ignore_ascii_case(value.trim()))
+}
+
+/// Normalize a wire or suffixed Claude model id to its bare first-party form
+/// (strips `[1m]`, Bedrock/Vertex cloud decoration, and trailing `-YYYYMMDD`).
+pub(crate) fn canonical_first_party_slug(raw: &str) -> String {
+    let base = strip_context_window_suffix(raw);
+    let stripped = strip_claude_backend_decoration(base);
+    strip_date_suffix(&stripped).to_owned()
+}
+
+/// Whether `raw` carries an explicit `[1m]` context-window suffix (case-insensitive).
+pub(crate) fn has_explicit_1m_suffix(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case("[1m]")
+}
+
+/// Parse a canonical Claude model slug such as `claude-opus-5-6`, `claude-opus-6-0`,
+/// `claude-sonnet-5.6`, `claude-opus-5`, or `claude-haiku-4-5-20251001`.
+pub(crate) fn parse_claude_slug(raw: &str) -> Option<ParsedClaudeSlug> {
+    let canonical = canonical_first_party_slug(raw).to_ascii_lowercase();
+    let rest = canonical.strip_prefix("claude-")?;
+    let (family, ver_str) = if let Some(v) = rest.strip_prefix("opus-") {
+        (ClaudeFamily::Opus, v)
+    } else if let Some(v) = rest.strip_prefix("sonnet-") {
+        (ClaudeFamily::Sonnet, v)
+    } else if let Some(v) = rest.strip_prefix("haiku-") {
+        (ClaudeFamily::Haiku, v)
+    } else if let Some(v) = rest.strip_prefix("fable-") {
+        (ClaudeFamily::Fable, v)
+    } else {
+        return None;
+    };
+    let mut parts = ver_str.split(['-', '.']);
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor_part = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    let (minor, has_minor) = match minor_part {
+        Some(m) => (m.parse().ok()?, true),
+        None => (0, false),
+    };
+    Some(ParsedClaudeSlug {
+        family,
+        major,
+        minor,
+        has_minor,
+    })
+}
+
+pub(crate) fn is_claude_family_slug(raw: &str) -> bool {
+    parse_claude_slug(raw).is_some()
+}
+
+/// Format a human-readable label for a parsed Claude slug (`claude-opus-6-0` -> `"Claude Opus 6.0"`).
+pub(crate) fn humanize_claude_slug(slug: &str) -> String {
+    let Some(parsed) = parse_claude_slug(slug) else {
+        return slug.to_owned();
+    };
+    if parsed.has_minor {
+        format!(
+            "Claude {} {}.{}",
+            parsed.family.display_title(),
+            parsed.major,
+            parsed.minor
+        )
+    } else {
+        format!("Claude {} {}", parsed.family.display_title(), parsed.major)
+    }
+}
+
+/// Choose the cleanest display name for a newly discovered model.
+pub(crate) fn display_name_for_reported(
+    canonical_slug: &str,
+    info: &ReportedClaudeModel,
+    preferred_labels: &HashMap<String, String>,
+) -> String {
+    let key = strip_context_window_suffix(canonical_slug).to_ascii_lowercase();
+    if let Some(label) = preferred_labels.get(&key) {
+        return normalize_claude_display_label(canonical_slug, label);
+    }
+    if let Some(name) = info
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let lower = name.to_ascii_lowercase();
+        if !lower.starts_with("default") && !lower.eq_ignore_ascii_case(canonical_slug) {
+            return normalize_claude_display_label(canonical_slug, name);
+        }
+    }
+    if is_claude_family_slug(canonical_slug) {
+        humanize_claude_slug(canonical_slug)
+    } else {
+        canonical_slug.to_owned()
+    }
+}
+
+fn normalize_claude_display_label(slug: &str, raw_label: &str) -> String {
+    let trimmed = raw_label.trim();
+    if is_claude_family_slug(slug) && !trimmed.to_ascii_lowercase().starts_with("claude ") {
+        let lower = trimmed.to_ascii_lowercase();
+        if CLAUDE_FAMILY_ALIASES
+            .iter()
+            .any(|family| lower.starts_with(family))
+        {
+            return format!("Claude {trimmed}");
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn effort_label(level: &str) -> &str {
+    match level {
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra High",
+        "max" => "Max",
+        "ultrathink" => "Ultrathink",
+        other => other,
+    }
+}
+
+fn effort_rank(level: &str) -> Option<usize> {
+    CANONICAL_EFFORT_ORDER.iter().position(|l| *l == level)
+}
+
+/// Build `ModelCapabilities` for an unlisted live-reported model strictly from the fields Claude
+/// Code advertised in `initialize` (plus explicit `[1m]` suffix when present).
+pub(crate) fn build_reported_model_capabilities(
+    canonical_slug: &str,
+    info: &ReportedClaudeModel,
+) -> ModelCapabilities {
+    let is_claude = is_claude_family_slug(canonical_slug);
+    let mut descriptors = Vec::new();
+    let mut supports_reasoning = None;
+
+    if info.supports_effort && !info.supported_effort_levels.is_empty() {
+        let mut levels: Vec<String> = Vec::new();
+        for level in &info.supported_effort_levels {
+            let trimmed = level.trim();
+            if trimmed.is_empty() || trimmed == "default" {
+                continue;
+            }
+            if !levels.iter().any(|existing| existing == trimmed) {
+                levels.push(trimmed.to_owned());
+            }
+        }
+        if !levels.is_empty() {
+            if is_claude {
+                if levels.iter().all(|l| effort_rank(l).is_some()) {
+                    levels.sort_by_key(|l| effort_rank(l));
+                }
+                let default_level = if levels.iter().any(|l| l == "medium") {
+                    "medium"
+                } else if levels.iter().any(|l| l == "high") {
+                    "high"
+                } else {
+                    levels[0].as_str()
+                };
+                let mut options: Vec<ProviderOptionChoice> = levels
+                    .iter()
+                    .map(|level| ProviderOptionChoice {
+                        id: level.clone(),
+                        label: effort_label(level).to_owned(),
+                        description: None,
+                        is_default: (level == default_level).then_some(true),
+                    })
+                    .collect();
+                let mut prompt_injected = None;
+                if info.supports_adaptive_thinking == Some(true) {
+                    options.push(ProviderOptionChoice {
+                        id: "ultrathink".to_owned(),
+                        label: "Ultrathink".to_owned(),
+                        description: None,
+                        is_default: None,
+                    });
+                    prompt_injected = Some(vec!["ultrathink".to_owned()]);
+                }
+                descriptors.push(ProviderOptionDescriptor::Select {
+                    id: "effort".to_owned(),
+                    label: "Reasoning".to_owned(),
+                    description: None,
+                    options,
+                    current_value: None,
+                    prompt_injected_values: prompt_injected,
+                    role: None,
+                });
+                supports_reasoning = Some(true);
+            } else {
+                // Non-Claude custom / gateway model: preserve v1 Default + reported levels shape.
+                let mut options = Vec::with_capacity(levels.len() + 1);
+                options.push(ProviderOptionChoice {
+                    id: "default".to_owned(),
+                    label: "Default".to_owned(),
+                    description: None,
+                    is_default: Some(true),
+                });
+                for level in &levels {
+                    options.push(ProviderOptionChoice {
+                        id: level.clone(),
+                        label: effort_label(level).to_owned(),
+                        description: None,
+                        is_default: None,
+                    });
+                }
+                descriptors.push(ProviderOptionDescriptor::Select {
+                    id: "effort".to_owned(),
+                    label: "Reasoning".to_owned(),
+                    description: None,
+                    options,
+                    current_value: None,
+                    prompt_injected_values: None,
+                    role: None,
+                });
+                supports_reasoning = Some(true);
+            }
+        }
+    } else if is_claude && info.supports_thinking_off == Some(true) {
+        descriptors.push(ProviderOptionDescriptor::Boolean {
+            id: "thinking".to_owned(),
+            label: "Thinking".to_owned(),
+            description: None,
+            current_value: Some(true),
+        });
+        supports_reasoning = Some(true);
+    }
+
+    let supports_fast_mode = (info.supports_fast_mode == Some(true)).then_some(true);
+    if supports_fast_mode == Some(true) {
+        descriptors.push(ProviderOptionDescriptor::Boolean {
+            id: "fastMode".to_owned(),
+            label: "Fast Mode".to_owned(),
+            description: None,
+            current_value: None,
+        });
+    }
+
+    let explicit_1m = has_explicit_1m_suffix(&info.value)
+        || info
+            .resolved_model
+            .as_deref()
+            .is_some_and(has_explicit_1m_suffix);
+
+    let input_modalities = is_claude.then_some(ModelInputModalities {
+        image: Some(true),
+        audio: None,
+        video: None,
+        pdf: Some(true),
+    });
+
+    ModelCapabilities {
+        option_descriptors: Some(descriptors),
+        context_window_tokens: explicit_1m.then_some(1_000_000),
+        input_modalities,
+        supports_reasoning,
+        supports_adaptive_thinking: info.supports_adaptive_thinking,
+        supports_fast_mode,
+        ..Default::default()
+    }
+}
+
+/// Resolve a live reported entry (`value` or `resolvedModel`) to an existing slug in `catalog`.
+fn resolve_live_entry_slug(
+    catalog: &[ServerProviderModel],
+    info: &ReportedClaudeModel,
+) -> Option<String> {
+    for raw in [info.resolved_model.as_deref(), Some(info.value.as_str())]
+        .into_iter()
+        .flatten()
+    {
+        let base = strip_context_window_suffix(raw);
+        if base.is_empty() || base.eq_ignore_ascii_case("default") {
+            continue;
+        }
+        let canonical = canonical_first_party_slug(raw);
+        if let Some(slug) = resolve_reported_model_slug(catalog, &canonical)
+            .or_else(|| resolve_reported_model_slug(catalog, base))
+        {
+            return Some(slug.to_owned());
+        }
+    }
+    None
+}
+
+/// Reconcile `is_default`, `is_legacy`, family aliases, and flagship-first ordering using live
+/// `initialize` model reports.
+pub(crate) fn reconcile_live_catalog(
+    catalog: &mut [ServerProviderModel],
+    reported: &[ReportedClaudeModel],
+) {
+    if reported.is_empty() {
+        return;
+    }
+
+    // 1. Capture live `default` target and family alias targets (`opus`, `sonnet`, `haiku`, `fable`).
+    let mut live_default_slug: Option<String> = None;
+    let mut live_family_targets: HashMap<String, String> = HashMap::new();
+    let mut live_current_slugs: HashSet<String> = HashSet::new();
+    let mut live_overflow_slugs: HashSet<String> = HashSet::new();
+    let mut live_order: HashMap<String, usize> = HashMap::new();
+
+    for (idx, info) in reported.iter().enumerate() {
+        let value_base = strip_context_window_suffix(&info.value).to_ascii_lowercase();
+        let Some(target_slug) = resolve_live_entry_slug(catalog, info) else {
+            continue;
+        };
+        live_order.entry(target_slug.clone()).or_insert(idx);
+
+        if value_base == "default" {
+            if live_default_slug.is_none() {
+                live_default_slug = Some(target_slug.clone());
+            }
+            live_current_slugs.insert(target_slug);
+            continue;
+        }
+        if is_claude_family_alias(&value_base) {
+            live_family_targets
+                .entry(value_base)
+                .or_insert_with(|| target_slug.clone());
+        }
+        if info.overflow == Some(true) {
+            live_overflow_slugs.insert(target_slug);
+        } else {
+            live_current_slugs.insert(target_slug);
+        }
+    }
+
+    // 2. Find highest live current version per Claude family to mark superseded siblings legacy.
+    let mut highest_live_by_family: HashMap<ClaudeFamily, (u32, u32)> = HashMap::new();
+    for slug in &live_current_slugs {
+        if let Some(parsed) = parse_claude_slug(slug) {
+            let entry = highest_live_by_family
+                .entry(parsed.family)
+                .or_insert(parsed.version_key());
+            if parsed.version_key() > *entry {
+                *entry = parsed.version_key();
+            }
+        }
+    }
+
+    // 3. Apply live `is_default`, `is_legacy`, and family alias ownership.
+    for model in catalog.iter_mut() {
+        if live_current_slugs.contains(&model.slug) {
+            model.is_legacy = None;
+        } else if live_overflow_slugs.contains(&model.slug) {
+            model.is_legacy = Some(true);
+        } else if let Some(parsed) = parse_claude_slug(&model.slug)
+            && let Some(&highest) = highest_live_by_family.get(&parsed.family)
+            && parsed.version_key() < highest
+        {
+            model.is_legacy = Some(true);
+        }
+
+        if let Some(ref default_slug) = live_default_slug {
+            model.is_default = (model.slug == *default_slug).then_some(true);
+        }
+
+        for (alias, target_slug) in &live_family_targets {
+            if model.slug == *target_slug {
+                let aliases = model.aliases.get_or_insert_with(Vec::new);
+                if !aliases.iter().any(|a| a.eq_ignore_ascii_case(alias)) {
+                    aliases.push(alias.clone());
+                }
+            } else if let Some(aliases) = model.aliases.as_mut() {
+                aliases.retain(|a| !a.eq_ignore_ascii_case(alias));
+                if aliases.is_empty() {
+                    model.aliases = None;
+                }
+            }
+        }
+    }
+
+    // 4. Sort stably: current flagship models first (default -> newest Claude family/version ->
+    //    live order), then non-Claude custom/gateway models, then legacy models newest-first.
+    let original_index: HashMap<String, usize> = catalog
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.slug.clone(), i))
+        .collect();
+
+    catalog.sort_by_key(|m| {
+        let is_legacy = m.is_legacy == Some(true);
+        let is_default = m.is_default == Some(true);
+        let parsed = parse_claude_slug(&m.slug);
+        let bucket: u8 = match (is_legacy, parsed.is_some()) {
+            (false, true) => 0,
+            (false, false) => 1,
+            (true, true) => 2,
+            (true, false) => 3,
+        };
+        let default_rank: u8 = if is_default { 0 } else { 1 };
+        let family_rank: u8 = parsed.map_or(u8::MAX, |p| p.family as u8);
+        let inv_version = parsed.map_or((u32::MAX, u32::MAX), |p| {
+            (u32::MAX - p.major, u32::MAX - p.minor)
+        });
+        let reported_rank = live_order.get(&m.slug).copied().unwrap_or(usize::MAX);
+        let orig = original_index.get(&m.slug).copied().unwrap_or(usize::MAX);
+        (
+            bucket,
+            default_rank,
+            family_rank,
+            inv_version,
+            reported_rank,
+            orig,
+        )
+    });
+}

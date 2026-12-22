@@ -38,7 +38,7 @@ pub const TEXT_GENERATION_MODEL_BY_DRIVER: &[(&str, &str)] = &[
 /// model.ts `DEFAULT_MODEL_BY_PROVIDER`: the model a new session of each driver starts on.
 pub const DEFAULT_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     ("codex", "gpt-6-astra"),
-    ("claudeAgent", "claude-opus-5-5"),
+    ("claudeAgent", "claude-opus-5-6"),
     ("cursor", "auto"),
     ("grok", "grok-build"),
     ("fx", CONFIGURED_MODEL),

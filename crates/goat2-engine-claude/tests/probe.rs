@@ -29,13 +29,13 @@ async fn signed_in_cli_is_ready_with_models() {
         .filter(|m| m.is_default == Some(true))
         .map(|m| m.slug.as_str())
         .collect();
-    assert_eq!(default, vec!["claude-opus-5-5"]);
+    assert_eq!(default, vec!["claude-opus-5-6"]);
     let opus = probe
         .models
         .iter()
-        .find(|m| m.slug == "claude-opus-5-5")
+        .find(|m| m.slug == "claude-opus-5-6")
         .unwrap();
-    assert_eq!(opus.name, "Claude Opus 5.5");
+    assert_eq!(opus.name, "Claude Opus 5.6");
     assert!(
         opus.capabilities.is_some(),
         "profile capabilities come along"
