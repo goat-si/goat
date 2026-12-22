@@ -514,7 +514,7 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
                 ) { results in
                     isPhotoPickerPresented = false
                     guard !results.isEmpty else { return }
-                    Task { await importPickerResults(results) }
+                    viewModel.flow.addPastedImages(draftId: viewModel.draftId) { await importPickerResults(results) }
                 }
                 .ignoresSafeArea()
             }
@@ -537,7 +537,7 @@ private struct NewTaskDraftAttachmentPickers: ViewModifier {
             .onChange(of: photoSelection) { _, picked in
                 guard !picked.isEmpty else { return }
                 photoSelection = []
-                Task { await importPhotos(picked) }
+                viewModel.flow.addPastedImages(draftId: viewModel.draftId) { await importPhotos(picked) }
             }
         #endif
     }

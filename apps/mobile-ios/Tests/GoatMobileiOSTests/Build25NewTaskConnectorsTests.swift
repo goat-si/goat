@@ -292,7 +292,7 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
         await flow.loadContext()
         let model = newThread(flow, "offline", project: "goat-a")
         XCTAssertEqual(model.record?.environmentId, Self.active)
-        XCTAssertEqual(model.draftNotice, "Laptop is offline, so this task starts on Studio.")
+        XCTAssertEqual(model.draftNotice, "Laptop is not connected, so this task starts on Studio.")
     }
 
     func testNewThreadOpensADefaultMachineBehindAnotherOne() async throws {
@@ -315,10 +315,63 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
         let sent = await model.send()
         XCTAssertNil(sent)
         XCTAssertTrue(calls.params("start_thread").isEmpty)
-        XCTAssertEqual(model.alert?.message, "It now starts on Peer. Send again to start it there.")
+        XCTAssertEqual(model.alert?.message, "It now starts in goat on Peer. Send again to start it there.")
         XCTAssertEqual(model.record?.environmentId, "peer-1")
         XCTAssertEqual(model.record?.projectId, "goat-far")
         XCTAssertEqual(model.text, "Fix it")
+    }
+
+    private static let twoPeers = #"{"snapshot":{"machines":[{"status":{"machine":{"nodeId":"peer-1","name":"Peer"},"state":"online","enabled":true,"link":{"phase":"connected"}},"penNodeId":"cccccccccccccccccccccccccc"},{"status":{"machine":{"nodeId":"peer-2","name":"Second"},"state":"online","enabled":true,"link":{"phase":"connected"}},"penNodeId":"dddddddddddddddddddddddddd"}]}}"#
+
+    /// A New thread draft on the active machine whose default machine, a fleet one, is still being opened.
+    private func openingDraft(_ id: String) async throws -> (flow: NewTaskFlowStore, model: NewTaskDraftViewModel, move: Task<Void, Never>) {
+        let (client, bridge, _) = makeClient()
+        client.frames.catalog.updateFleet(from: LiveGoatCoreClientProjections.parseJSONObject(Self.twoPeers) ?? [:], transportEnvironmentID: Self.active)
+        deliverRepository("goat-a", from: Self.active, client)
+        setDefaultMachine("peer-1", client)
+        bridge.rpcResponder = { method, _ in
+            method == "get_machine_new_thread_options"
+                ? (true, #"{"machineNewThreadOptions":{"projects":[{"id":"goat-far","title":"goat","workspaceRoot":"/far/goat","repositoryIdentity":{"canonicalKey":"github.com/goat-si/goat"}}],"providers":[],"worktreeProjectIds":["goat-far"]}}"#, nil)
+                : (true, "{}", nil)
+        }
+        let flow = makeFlow(client)
+        await flow.loadContext()
+        let model = newThread(flow, id, project: "goat-a")
+        return (flow, model, try XCTUnwrap(flow.defaultMachineMoves[id]))
+    }
+
+    func testAChoiceMadeWhileTheDefaultMachineOpensWins() async throws {
+        let machine = try await openingDraft("machine")
+        let outcome = await machine.flow.selectEnvironmentOutcome(environmentId: "peer-2", draftId: "machine")
+        await machine.move.value
+        XCTAssertEqual(outcome, .switched)
+        XCTAssertEqual(machine.model.record?.environmentId, "peer-2")
+
+        let same = try await openingDraft("same")
+        XCTAssertNil(same.flow.chooseProject(environmentId: Self.active, projectId: "goat-a", retargeting: "same"))
+        await same.move.value
+        XCTAssertEqual(same.model.record?.environmentId, Self.active)
+
+        let stay = try await openingDraft("stay")
+        let stayed = await stay.flow.selectEnvironmentOutcome(environmentId: Self.active, draftId: "stay")
+        await stay.move.value
+        XCTAssertEqual(stayed, .switched)
+        XCTAssertEqual(stay.model.record?.environmentId, Self.active)
+        XCTAssertNil(stay.model.draftNotice)
+    }
+
+    func testALinkThatNamesNoMachineStartsOnTheDefaultOne() async throws {
+        let (client, _, _) = makeClient()
+        deliverRepository("goat-a", from: Self.active, client)
+        deliverRepository("goat-b", from: Self.other, client)
+        setDefaultMachine(Self.other, client)
+        let flow = makeFlow(client)
+        await flow.loadContext()
+        let models = NewTaskDraftModelCache(flow: flow)
+        models.initialDestination = { .thread(.draft(GoatThreadDraft(environmentId: Self.active, projectId: "goat-a"))) }
+        let model = models.model(for: GoatThreadDraft(requestId: "link", defaultMachine: false))
+        XCTAssertEqual(model.record?.environmentId, Self.other)
+        XCTAssertEqual(model.record?.projectId, "goat-b")
     }
 
     func testPickingTheShownBranchIsAChoice() async throws {
@@ -349,6 +402,11 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
         XCTAssertTrue(flow.isSettingUp("adding"))
         await flow.finishAttaching(draftId: "adding")
         XCTAssertEqual(model.attachments.map(\.fileName).last, "notes.txt")
+        // A library photo is read first and written after that.
+        flow.addPastedImages(draftId: "adding") { model.importPickedData(Data("late".utf8), fileExtension: "jpg") }
+        await flow.finishAttaching(draftId: "adding")
+        XCTAssertEqual(model.attachments.count, 3)
+        XCTAssertFalse(flow.isSettingUp("adding"))
     }
 
     /// Random pixels do not compress, so the file is really over the limit.

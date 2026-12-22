@@ -40,9 +40,11 @@ Baseline `489e0e1c2d`. The findings come from the Build 25 audit of unimplemente
   machine and called that React Native's behaviour. The independent review found the mistake.
 - **"Last used" counts too**: it is the default setting, so opening a thread on one machine and tapping New thread can start on the
   machine used last. React Native does the same.
-- **Away or slow**: an offline Default machine leaves the draft where it is, with a notice (React Native blocks the screen). A send
+- **The person's choice wins**: choosing a project or machine, even the one already shown, cancels a move to a Default machine that is
+  still being opened. The second review found that the move could overwrite such a choice.
+- **Away or slow**: a Default machine that is not connected leaves the draft where it is, with a notice (React Native blocks the screen). A send
   tapped while the machine is still being opened does not start the task. It says where the task moved and asks to send again.
-- **Picked files**: a send now waits for photos and files that are still being added. Resizing had made that gap longer.
+- **Picked files**: a send now waits for photos and files from the moment they are picked. Resizing had made that gap longer.
 - **Photos**: at most 2,000 pixels on the longer side, JPEG at 0.85, up to three smaller attempts. An image with transparency stays
   a PNG. Animations and files that cannot be decoded are still refused with the 10 MB message.
 - **Connector state**: only `connected` with `healthy` reads "Connected". Failed and Expired have their own labels, where Web shows
@@ -65,12 +67,15 @@ Observed on 2026-12-23 on the source of this branch:
 - Tests first: 7 tests for GP-14, ST-02, NQ-05, GP-01 and GP-03 all failed on the baseline sources. The two NQ-01 tests passed there.
 - After the first review: 7 more tests, all failing on the reviewed commit `ec3855975c`, for the default machine of a remembered
   project, files still being added, a picked branch and a removed computer.
+- After the second review: the three ways to choose while the machine opens, and a link that names no machine, failed on `98f778c9f0`.
+- Independent review: round 1 on `ec3855975c` and round 2 on `98f778c9f0` each found one P1. Both are fixed. Two rounds are the limit, so the
+  fixes for round 2 have tests and no third review.
 - GP-02, GP-17 and the late branch answer: the tests failed with the old logic put back into the finished code.
 - `swift build --build-tests` in `apps/mobile-ios`: passed, 0 warnings.
-- `swift test`: 5,129 XCTest tests, 86 skipped, 0 failures, and 867 Swift Testing tests, 0 failures.
+- `swift test`: 5,131 XCTest tests, 86 skipped, 0 failures, and 867 Swift Testing tests, 0 failures.
 - `GOAT2Native`, Debug, for the simulator: passed.
 - iOS Simulator: `Build25NewTaskConnectorsTests`, `SettingsRowButtonIsolationTests`, `LiveBlindSpot3MediaPreviewConnTests`,
-  `S8cNewTaskIntegrationTests` (59 tests) and `SettingsConnectorActionsTests` (18 tests) passed.
+  `S8cNewTaskIntegrationTests` (61 tests, the snapshot test skipped) and `SettingsConnectorActionsTests` (18 tests) passed.
 - The Connectors page was rendered headless in Light and Dark from test data and looked at.
 - `scripts/check-native-mobile-ratchets.ts --ios`: `ios-swift-file-lines-over-800` 0 / 0.
 - One existing assertion changed with the coordinator's approval: `LiveBlindSpot3MediaPreviewConnTests` expected a held action to
@@ -84,3 +89,4 @@ NOT RUN: a camera photo on a device. The large images in the tests are generated
 1. The share sheet still refuses images over 10 MB (`IncomingShareContent.swift`), which is outside these lanes.
 2. A pasted image over 20 MB is still refused by the clipboard limit.
 3. The preview client gives its sample connector the health `ok`, which no host sends, so the demo shows "Status unknown".
+4. A draft that opens before the first projects and machines are loaded is not moved to the Default machine later.

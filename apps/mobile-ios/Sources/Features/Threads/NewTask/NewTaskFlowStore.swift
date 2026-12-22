@@ -565,7 +565,8 @@ public final class NewTaskFlowStore {
         await defaultMachineMoves[draftId]?.value
         await shareReplay?.value
         await incomingShares[draftId]?.value
-        await imagePastes[draftId]?.task.value
+        // Reading a picked photo adds the step that writes it, so wait until none is left.
+        while let step = imagePastes[draftId] { await step.task.value }
     }
 
     /// Files still being copied into the draft, a pull request still being looked up, or the default machine still being

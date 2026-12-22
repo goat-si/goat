@@ -44,7 +44,7 @@ final class NewTaskDraftModelCache {
         }
         // RN `draftUsesDefaultMachine`: New thread, never a draft opened for a named project or a share with a destination.
         let isShareWithDestination = draft.extras["incomingShareId"] != nil && route.environmentId != nil
-        if isNew, route.defaultMachine, draft.extras["draftId"] == nil, draft.extras["pullRequestNumber"] == nil, !isShareWithDestination {
+        if isNew, route.defaultMachine || route.environmentId == nil, draft.extras["draftId"] == nil, draft.extras["pullRequestNumber"] == nil, !isShareWithDestination {
             flow.startOnDefaultMachine(draftId)
         }
         if let existing = models[draftId] {

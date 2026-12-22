@@ -212,7 +212,10 @@ extension NewTaskDraftViewModel {
         await flow.finishAttaching(draftId: draftId)
         if let after = flow.store.record(draftId), after.environmentId != before?.environmentId {
             // The default machine opened after the tap, so the person has not seen where this starts.
-            alert = NewTaskDraftAlert(title: "This task moved", message: "It now starts on \(resolvedMachineLabel). Send again to start it there.")
+            let place = isScratchDraft ? "with no project" : "in \(resolvedProjectLabel)"
+            alert = NewTaskDraftAlert(
+                title: "This task moved", message: "It now starts \(place) on \(resolvedMachineLabel). Send again to start it there."
+            )
             return false
         }
         let number = flow.pullRequestLinks[draftId]?.number

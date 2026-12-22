@@ -24,7 +24,7 @@ extension NewTaskFlowStore {
         let suggested = project(for: record)
         let current = context?.environment(environmentId)?.label ?? environmentId
         guard target.isConnected else {
-            return setDraftNotice("\(target.label) is offline, so this task starts on \(current).", draftId: draftId)
+            return setDraftNotice("\(target.label) is not connected, so this task starts on \(current).", draftId: draftId)
         }
         guard let fleet = client as? any GoatCoreNewTaskFleetClient, fleet.fleetTarget(environmentId: target.id) != nil else {
             return place(draftId, on: target.id, carrying: suggested)
@@ -33,7 +33,7 @@ extension NewTaskFlowStore {
             defer { self.defaultMachineMoves[draftId] = nil }
             let opened = try? await fleet.openFleetMachine(environmentId: target.id)
             // The person may have chosen a project, machine or workspace while it opened.
-            guard let latest = self.store.record(draftId), latest.environmentId == record.environmentId,
+            guard !Task.isCancelled, let latest = self.store.record(draftId), latest.environmentId == record.environmentId,
                   latest.projectId == record.projectId, latest.workspaceFollowsProject == true else { return }
             guard let opened else {
                 return self.setDraftNotice("Could not open \(target.label), so this task starts on \(current).", draftId: draftId)
@@ -41,6 +41,11 @@ extension NewTaskFlowStore {
             self.replaceProjects(opened, onMachine: target.id)
             self.place(draftId, on: target.id, carrying: suggested)
         }
+    }
+
+    /// The person chose where this draft starts, so the default machine no longer decides it.
+    private func cancelDefaultMachineMove(_ draftId: String) {
+        defaultMachineMoves.removeValue(forKey: draftId)?.cancel()
     }
 
     private func place(_ draftId: String, on environmentId: String, carrying suggested: NewTaskProjectOption?) {
@@ -56,6 +61,7 @@ extension NewTaskFlowStore {
 extension NewTaskFlowStore {
     /// Moves a draft to a project and takes that project's default workspace.
     func retarget(_ draftId: String, environmentId: String, projectId: String) {
+        cancelDefaultMachineMove(draftId)
         store.retarget(draftId, environmentId: environmentId, projectId: projectId)
         applyProjectWorkspaceDefault(draftId)
     }
@@ -197,6 +203,7 @@ extension NewTaskFlowStore {
               let record = store.record(targetDraftId) else {
             return .failed
         }
+        cancelDefaultMachineMove(targetDraftId)
         if record.environmentId == environmentId {
             return .switched
         }
