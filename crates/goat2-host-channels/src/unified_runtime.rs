@@ -71,6 +71,8 @@ mod unified_conversations;
 mod unified_discord_interactions;
 #[path = "unified_discord_outbox.rs"]
 mod unified_discord_outbox;
+#[path = "unified_discord_turns.rs"]
+mod unified_discord_turns;
 #[path = "unified_outbox.rs"]
 mod unified_outbox;
 #[path = "unified_telegram_turns.rs"]
@@ -310,6 +312,7 @@ struct RuntimeDeps {
     managed_slack_dm_epochs: Arc<Mutex<SlackDmEpochMap>>,
     tg_notice_cooldown: Arc<Mutex<HashMap<(String, String), Instant>>>,
     telegram_turns: Arc<crate::telegram::TelegramTurnTracker>,
+    discord_turns: Arc<crate::telegram::TelegramTurnTracker>,
     live: Arc<LiveProgress>,
     supervisor_state: Weak<Mutex<SupervisorState>>,
     app_event_sink: AppEventSinkSlot,
@@ -331,6 +334,20 @@ impl UnifiedChannelSupervisor {
         frame: Value,
     ) -> Result<(), String> {
         handle_bridge_frame(&self.deps, sink, BridgeInboundFrame::TelegramUpdate(frame)).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn test_discord_frame(
+        &self,
+        sink: &Arc<dyn UnifiedChannelInboundSink>,
+        frame: Value,
+    ) -> Result<(), String> {
+        handle_bridge_frame(
+            &self.deps,
+            sink,
+            BridgeInboundFrame::DiscordInteraction(frame),
+        )
+        .await
     }
 
     pub(crate) fn set_app_event_sink(&self, sink: Arc<dyn AppEventSink>) {
@@ -378,6 +395,7 @@ impl UnifiedChannelSupervisor {
                 managed_slack_dm_epochs: Arc::new(Mutex::new(BTreeMap::new())),
                 tg_notice_cooldown: Arc::new(Mutex::new(HashMap::new())),
                 telegram_turns: Arc::new(crate::telegram::TelegramTurnTracker::default()),
+                discord_turns: Arc::new(crate::telegram::TelegramTurnTracker::default()),
                 live,
                 supervisor_state: Arc::downgrade(&state),
                 app_event_sink,
@@ -482,6 +500,7 @@ impl UnifiedChannelSupervisor {
         match platform {
             ChannelPlatform::Sidecar => {}
             ChannelPlatform::Discord => {
+                self.deps.live.forget_failures(cid);
                 if let Some(prev) = self
                     .state
                     .lock()
@@ -541,7 +560,10 @@ impl UnifiedChannelSupervisor {
         self.sync_bridge_runner();
     }
     pub async fn stop_connection(&self, platform: ChannelPlatform, cid: &str) {
-        if platform == ChannelPlatform::Telegram {
+        if matches!(
+            platform,
+            ChannelPlatform::Discord | ChannelPlatform::Telegram
+        ) {
             self.deps.live.leave_connection(cid).await;
         }
         let task = {
@@ -838,6 +860,7 @@ fn spawn_discord_byob_worker(
         .ok()
         .flatten()
         .and_then(|c| c.bot_user_id);
+    unified_discord_turns::sweep_discord(&deps, &sink, &cid);
     let ((shutdown_tx, shutdown_rx), (events_tx, mut events_rx)) =
         (watch::channel(false), mpsc::channel::<GatewayLoopEvent>(64));
     let (d_gw, c_gw, rx_gw) = (deps.clone(), cid.clone(), shutdown_rx.clone());
@@ -880,6 +903,7 @@ fn spawn_discord_byob_worker(
         .await;
     });
     let (d_in, c_in, mut rx_in) = (deps.clone(), cid.clone(), shutdown_rx.clone());
+    let out_sink = sink.clone();
     let h_in = tokio::spawn(async move {
         loop {
             let ev = tokio::select! { biased; _ = rx_in.changed() => if *rx_in.borrow() { break; } else { continue; }, m = events_rx.recv() => match m { Some(e) => e, None => break } };
@@ -945,7 +969,18 @@ fn spawn_discord_byob_worker(
                         .command_name
                         .as_deref()
                         .is_some_and(|c| c.eq_ignore_ascii_case("link"));
-                    if matches!(i.kind, 2 | 3 | 5) && !i.interaction_token.trim().is_empty() {
+                    let is_stop = i.kind == 3
+                        && i.custom_id
+                            .as_deref()
+                            .is_some_and(crate::telegram::is_stop_callback_data);
+                    if is_stop {
+                        let _acknowledged = d_in
+                            .discord
+                            .api()
+                            .ack_component(&i.interaction_id, &i.interaction_token)
+                            .await;
+                    } else if matches!(i.kind, 2 | 3 | 5) && !i.interaction_token.trim().is_empty()
+                    {
                         let _ = d_in
                             .discord
                             .api()
@@ -985,7 +1020,7 @@ fn spawn_discord_byob_worker(
                                 .unwrap_or_else(|| format!("user:{}", i.user_id)),
                             is_direct_message: is_dm,
                             ephemeral: is_link,
-                            original_edited: false,
+                            original: Arc::default(),
                             expires_at_ms: now_ms().saturating_add(DISCORD_INTERACTION_TTL_MS),
                         }
                     });
@@ -1061,9 +1096,9 @@ fn spawn_discord_byob_worker(
                 .renew(&c1, &d1.holder_id, lease_seq, now_ms());
         },
         move || {
-            let (d, c) = (d2.clone(), c2.clone());
+            let (d, s, c) = (d2.clone(), out_sink.clone(), c2.clone());
             async move {
-                unified_discord_outbox::flush_byob_discord(&d, &c, lease_seq).await;
+                unified_discord_outbox::flush_byob_discord(&d, &s, &c, lease_seq).await;
                 if d.discord.store().has_active_outbox(Some(&c)) {
                     FlushCadence::ActiveOrPending
                 } else {
@@ -1124,6 +1159,10 @@ async fn process_discord_inbound(
     pending_interaction: Option<PendingDiscordInteraction>,
     managed: bool,
 ) -> Result<(), String> {
+    if unified_discord_turns::is_stop_press(&event) {
+        let press = pending_interaction.as_ref();
+        return unified_discord_turns::handle_discord_stop(deps, sink, event, press).await;
+    }
     let now = now_ms();
     let is_interaction = event.interaction_id.is_some();
     let is_direct_message = event.is_direct_message;
@@ -1210,8 +1249,14 @@ async fn process_discord_inbound(
                 attachments,
                 auth_header_value: None,
             };
-            let tid = match deps.deliver(sink.as_ref(), msg).await {
-                Ok(tid) => tid,
+            // A run on another machine has no live events here.
+            let delivered = match deps.route(&msg).await {
+                Ok(Some(tid)) => Ok((tid, false)),
+                Ok(None) => sink.deliver_inbound(msg).await.map(|tid| (tid, true)),
+                Err(err) => Err(err),
+            };
+            let (tid, routed_locally) = match delivered {
+                Ok(delivered) => delivered,
                 Err(err) => {
                     if let Some(ref tok) = token_for_rekey {
                         deps.discord_interactions
@@ -1294,6 +1339,23 @@ async fn process_discord_inbound(
             };
             if deps.app_event_sink.offer(app_event).is_err() {
                 tracing::warn!(kind = "retryable", "Discord app event admission failed");
+            }
+            if routed_locally {
+                unified_discord_turns::follow_discord_turn(
+                    deps,
+                    sink,
+                    unified_discord_turns::DiscordTurn {
+                        connection: &cid,
+                        channel: d_tid.as_deref().unwrap_or(&channel_id).trim(),
+                        direct: is_direct_message,
+                        sender: sender_id.trim(),
+                        thread: &tid,
+                        text: &acc.text,
+                        linked: acc.linked,
+                        since_ms: now,
+                        command: pending_interaction.as_ref(),
+                    },
+                );
             }
             if tid.as_str() != target_tid {
                 if let Some(ref tok) = token_for_rekey {
@@ -2674,9 +2736,13 @@ async fn handle_bridge_frame(
                 external_scope_id: scope_for_reply,
                 is_direct_message: is_dm,
                 ephemeral: is_link,
-                original_edited: false,
+                original: Arc::default(),
                 expires_at_ms: now_ms().saturating_add(DISCORD_INTERACTION_TTL_MS),
             });
+            // For a press, the reply to write in is the message with the button: a notice would replace it.
+            let notice_reply = pending_inter
+                .as_ref()
+                .filter(|_| !crate::telegram::is_stop_callback_data(&text));
             let Some((cid, enabled)) = resolve_managed_discord_cid(
                 deps,
                 jstr(&v, "connectionId"),
@@ -2685,7 +2751,7 @@ async fn handle_bridge_frame(
                 &sender_id,
                 &text,
             ) else {
-                if let Some(ref pi) = pending_inter {
+                if let Some(pi) = notice_reply {
                     send_direct_discord_interaction_notice(
                         deps,
                         sink,
@@ -2698,7 +2764,7 @@ async fn handle_bridge_frame(
                 return Ok(());
             };
             if !enabled {
-                if let Some(ref pi) = pending_inter {
+                if let Some(pi) = notice_reply {
                     send_direct_discord_interaction_notice(
                         deps,
                         sink,
