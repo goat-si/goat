@@ -12,8 +12,6 @@ final class ThreadWorkspaceActionState {
     var failure: (action: Action, message: String)?
     /// The work goes on in a new thread in the project folder.
     var leftWorktree = false
-    /// The new thread whose start was not confirmed.
-    @ObservationIgnored var localThread: LocalThreadIDs?
 
     /// A setup that starts after the move is a new one, and its card shows how it ends.
     func setupChanged(isRunning: Bool) {

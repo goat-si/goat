@@ -84,9 +84,12 @@ public final class ThreadAgentsViewModel {
     func transcript(for agent: AgentSnapshot) -> ThreadSubagentTranscriptModel? {
         guard agent.isReadOnlyNative else { return nil }
         let title = agent.title ?? agent.prompt, driver = agent.driver
+        // Looked up once: an old agent's item may take several pages to find.
+        var known: ThreadSubagentItemRef?
         return ThreadSubagentTranscriptModel(title: title, modelLabel: driver) { [client, environmentID, threadID] in
             let live = try await mobileLiveClient(client)
-            guard let item = try await live.subagentItem(environmentID: environmentID, threadID: threadID, subagentID: agent.id) else {
+            if known == nil { known = try await live.subagentItem(environmentID: environmentID, threadID: threadID, subagentID: agent.id) }
+            guard let item = known else {
                 throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentNoActivity(GoatL10n.activeLocale))
             }
             let scoped = HostScopedThreadID.parse(threadID) == nil && !environmentID.isEmpty

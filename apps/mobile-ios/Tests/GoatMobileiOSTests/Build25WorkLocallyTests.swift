@@ -26,26 +26,44 @@ final class Build25WorkLocallyTests: XCTestCase {
         var lines: [[String: Any]] { get { lock.withLock { storedLines } } set { lock.withLock { storedLines = newValue } } }
         func refuse(_ method: String, _ message: String?) { lock.withLock { refusals[method] = message } }
         func refusal(_ method: String) -> String? { lock.withLock { refusals[method] } }
+
+        private var uploads = 0
+        private var starts: [String: String] = [:]
+        private var losesAnswer = false
+        /// Every upload gets an id of its own.
+        func nextUpload() -> String { lock.withLock { uploads += 1; return "att-new-\(uploads)" } }
+        var upload: String { lock.withLock { "att-new-\(uploads)" } }
+        var threads: Int { lock.withLock { starts.count } }
+        func loseNextAnswer() { lock.withLock { losesAnswer = true } }
+        /// A repeated command starts nothing new, and one with other contents is refused (`dedupe_cache.rs`).
+        func start(_ params: String, id: String) -> (Bool, String?, String?) {
+            lock.withLock {
+                if let known = starts[id], known != params { return (false, nil, "clientRequestId was already used with different arguments") }
+                starts[id] = params
+                if losesAnswer { losesAnswer = false; return (false, nil, "RPC 'start_thread' timed out") }
+                return (true, #"{"threadId":"thr-new"}"#, nil)
+            }
+        }
     }
 
     private func screen(_ first: [String: Any], after: [[String: Any]] = [], card extra: [String: Any] = [:]) async throws -> ThreadDetailViewModel {
         slowNetShortTimings(client)
         script.lines = [["v": 1, "seq": 1, "at": "2026-12-23T01:00:00Z", "type": "input.accepted", "from": ["kind": "user"]].merging(first) { $1 }] + after
         script.refuse("change_thread_workspace", "cwd must be an absolute path.")
-        bridge.rpcResponder = { [script] method, params in
+        bridge.rpcResponder = { [script, bridge, threadID] method, params in
             if let refusal = script.refusal(method) { return (false, nil, refusal) }
             switch method {
-            case "read_page": return (true, LiveGoatCoreClientProjections.encodeJSON(["type": "page", "threadId": "thr-1", "lines": script.lines, "hasMore": false]), nil)
-            case "start_thread": return (true, #"{"threadId":"thr-new"}"#, nil)
+            case "read_page": return (true, LiveGoatCoreClientProjections.encodeJSON(["type": "page", "threadId": threadID, "lines": script.lines, "hasMore": false]), nil)
+            case "start_thread": return script.start(params, id: bridge.recordedRPCs.last { $0.method == method }?.clientRequestID ?? "")
             case "create_asset_url": return (true, #"{"assetUrl":{"relativeUrl":"/api/assets/tok/shot.png","expiresAt":4102444800000}}"#, nil)
             case "create_attachment_upload_url":
-                return (true, #"{"attachmentUpload":{"attachmentId":"att-new","relativeUrl":"/api/attachments/upload/tok","expiresAt":4102444800000}}"#, nil)
+                return (true, #"{"attachmentUpload":{"attachmentId":"\#(script.nextUpload())","relativeUrl":"/api/attachments/upload/tok","expiresAt":4102444800000}}"#, nil)
             default: return (true, "{}", nil)
             }
         }
         bridge.penHttpFetchHandler = { _, _ in PenHttpBinaryResponse(status: 200, contentType: "image/png", data: Data("png".utf8)) }
-        bridge.penHttpUploadHandler = { _ in
-            PenHttpUploadResponse(status: 200, body: #"{"type":"image","id":"att-new","name":"shot.png","mimeType":"image/png","sizeBytes":3}"#)
+        bridge.penHttpUploadHandler = { [script] _ in
+            PenHttpUploadResponse(status: 200, body: #"{"type":"image","id":"\#(script.upload)","name":"shot.png","mimeType":"image/png","sizeBytes":3}"#)
         }
         _ = try await client.loadWorkspaceSnapshot()
         await client.waitForDrainIdle()
@@ -53,20 +71,24 @@ final class Build25WorkLocallyTests: XCTestCase {
         for frame: [String: Any] in [
             ["type": "phone_hello", "environmentId": "env-1", "nodeId": "node-1", "label": "Studio", "scopes": ["orchestration:read", "orchestration:operate"]],
             ["type": "card_changed", "subId": "cards", "card": [
-                "id": "thr-1", "title": "Fix login", "status": "queued", "appliedSeq": 9, "projectId": "proj-1",
+                "id": threadID, "title": "Fix login", "status": "queued", "appliedSeq": 9, "projectId": "proj-1",
                 "updatedAt": "2026-12-23T01:00:05Z", "createdAt": "2026-12-23T01:00:00Z",
             ].merging(extra) { $1 }],
         ] { bridge.emitInboundFrame(environmentID: "env-1", socketID: socket, rawJSON: LiveGoatCoreClientProjections.encodeJSON(frame)) }
-        let screen = ThreadDetailViewModel(threadID: SlowNetHost.threadID, machineID: "env-1", client: client)
+        let screen = ThreadDetailViewModel(threadID: "env-1::\(threadID)", machineID: "env-1", client: client)
         slowNetSeed(screen)
         await screen.load()
-        setup.applySnapshot(WorktreeSetupSnapshot(threadID: SlowNetHost.threadID, phase: .running, startedAt: Date(), sequence: 1))
+        screen.composerConfig = ComposerConfiguration(modelID: "claude-opus", modelLabel: "Opus", providerInstanceID: "claude")
+        setup.applySnapshot(WorktreeSetupSnapshot(threadID: "env-1::\(threadID)", phase: .running, startedAt: Date(), sequence: 1))
         return screen
     }
 
     private func params(_ method: String) -> [[String: Any]] {
         bridge.recordedRPCs.filter { $0.method == method }.compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.paramsJSON) }
     }
+
+    /// Each test has a thread of its own: the app remembers for its lifetime which ones went on elsewhere.
+    private lazy var threadID = "thr-\(UUID().uuidString.lowercased())"
 
     private func workLocally(_ screen: ThreadDetailViewModel) async { await screen.workLocally(cancelling: setup) { opened.append($0) } }
 
@@ -83,6 +105,11 @@ final class Build25WorkLocallyTests: XCTestCase {
         XCTAssertEqual((start["workspaceStrategy"] as? [String: Any])?["type"] as? String, "root")
         XCTAssertEqual(opened, [GoatThreadRef(environmentId: "env-1", threadId: "thr-new")])
         XCTAssertTrue(screen.workspaceActions.leftWorktree)
+        let again = ThreadDetailViewModel(threadID: "env-1::\(threadID)", machineID: "env-1", client: client)
+        slowNetSeed(again)
+        await again.load()
+        XCTAssertNotNil(again.waitingMessages)
+        XCTAssertFalse(again.canWorkLocally, "opened again, the thread does not offer to start its messages twice")
         screen.workspaceActions.setupChanged(isRunning: false)
         XCTAssertTrue(screen.workspaceActions.leftWorktree)
         screen.workspaceActions.setupChanged(isRunning: true)
@@ -96,7 +123,7 @@ final class Build25WorkLocallyTests: XCTestCase {
         XCTAssertNil(screen.workspaceActions.failure)
         XCTAssertEqual(params("create_asset_url").first?["attachmentId"] as? String, "att-old")
         let sent = try XCTUnwrap(params("start_thread").first?["attachments"] as? [[String: Any]])
-        XCTAssertEqual(sent.map { $0["id"] as? String }, ["att-new"])
+        XCTAssertEqual(sent.map { $0["id"] as? String }, ["att-new-1"])
     }
 
     func testAFileThatCannotBeReadChangesNothing() async throws {
@@ -120,19 +147,53 @@ final class Build25WorkLocallyTests: XCTestCase {
     }
 
     func testAnotherTryAfterALostAnswerStartsTheSameThread() async throws {
-        let screen = try await screen(["inputId": "in-1", "text": "Fix the login"])
-        script.refuse("start_thread", "RPC 'start_thread' timed out")
+        let file: [String: Any] = ["type": "image", "id": "att-old", "name": "shot.png", "mimeType": "image/png", "sizeBytes": 3]
+        let screen = try await screen(["inputId": "in-1", "text": "Fix the login", "attachments": [file]])
+        script.loseNextAnswer()
         await workLocally(screen)
         XCTAssertEqual(screen.workspaceActions.failure?.action, .workLocally)
         XCTAssertFalse(screen.workspaceActions.leftWorktree, "the card shows the reason and offers the action again")
-        script.refuse("start_thread", nil)
-        await workLocally(screen)
-        XCTAssertNil(screen.workspaceActions.failure)
+        let again = ThreadDetailViewModel(threadID: "env-1::\(threadID)", machineID: "env-1", client: client)
+        slowNetSeed(again)
+        await again.load()
+        await workLocally(again)
+        XCTAssertNil(again.workspaceActions.failure)
         XCTAssertEqual(opened.count, 1)
         let ids = bridge.recordedRPCs.filter { $0.method == "start_thread" }.map(\.clientRequestID)
         XCTAssertEqual(ids.count, 2)
         XCTAssertEqual(ids.first, ids.last, "the machine knows the repeated command")
         XCTAssertEqual(params("cancel_worktree_setup").count, 1)
+        XCTAssertEqual(script.threads, 1)
+        XCTAssertEqual(params("create_attachment_upload_url").count, 1, "the files are not sent again")
+    }
+
+    func testAnEditedAndReorderedQueueIsWhatStarts() async throws {
+        let screen = try await screen(["inputId": "in-1", "text": "Fix the login"], after: [
+            ["v": 1, "seq": 2, "at": "2026-12-23T01:00:01Z", "type": "input.accepted", "from": ["kind": "user"], "inputId": "in-2", "text": "Then add a test"],
+            ["v": 1, "seq": 3, "at": "2026-12-23T01:00:02Z", "type": "input.changed", "inputId": "in-1", "text": "Fix the logout"],
+            ["v": 1, "seq": 4, "at": "2026-12-23T01:00:03Z", "type": "input.changed", "inputId": "in-1", "position": 1],
+        ])
+        await workLocally(screen)
+        XCTAssertEqual(params("start_thread").first?["text"] as? String, "Then add a test\n\nFix the logout")
+    }
+
+    func testTheAccountAndTheMentionsGoWithTheMessage() async throws {
+        let app: [String: Any] = ["kind": "app", "mentionId": "m-1", "appBundleId": "com.apple.Safari", "name": "Safari"]
+        let screen = try await screen(["inputId": "in-1", "text": "Look at [App: Safari; ref=m-1]", "contextRecords": [app]])
+        screen.composerConfig.providerInstanceID = "claude-work"
+        await workLocally(screen)
+        let start = try XCTUnwrap(params("start_thread").first)
+        XCTAssertEqual((start["modelSelection"] as? [String: Any])?["instanceId"] as? String, "claude-work")
+        XCTAssertEqual((start["contextRecords"] as? [[String: Any]])?.compactMap { $0["mentionId"] as? String }, ["m-1"])
+    }
+
+    func testAnUnknownModelStopsBeforeTheSetupIsCancelled() async throws {
+        let screen = try await screen(["inputId": "in-1", "text": "Fix the login"])
+        screen.composerConfig = ComposerConfiguration()
+        await workLocally(screen)
+        XCTAssertEqual(screen.workspaceActions.failure?.action, .workLocally)
+        XCTAssertTrue(params("cancel_worktree_setup").isEmpty)
+        XCTAssertTrue(params("start_thread").isEmpty)
     }
 
     func testAThreadWithWorkOfItsOwnIsNotStartedAgain() async throws {

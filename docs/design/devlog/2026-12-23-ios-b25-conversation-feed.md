@@ -30,7 +30,8 @@ Base: 03779827608 (slow network lane).
 - **Work locally** cancels the setup and starts a new thread in the project folder with the waiting messages and their files,
   as React Native does, then opens it. The machine cannot move the thread itself: without a ready worktree it has no folder
   (`ThreadCard.resolved_cwd`), and `change_thread_workspace` refuses it. The files are read before the setup is cancelled.
-  A second try after a lost answer repeats the same command, so one thread starts. The old thread stays, with its message
+  The messages go as they were edited and ordered last, with their context records and the thread's account and model. The
+  files are also sent before the cancel. A second try after a lost answer repeats the very same command, so one thread starts. The old thread stays, with its message
   held. The button is absent once the thread has work of its own. Android still calls `change_thread_workspace` here
   (`ThreadFeedController.kt`), which the machine refuses. That needs its own fix.
 - **Diffs that do not wrap** sit in a sideways scroll view. A lazy stack in there builds every row at once, so that mode
@@ -52,10 +53,19 @@ Base: 03779827608 (slow network lane).
   refuses. The first test had hidden it with a refusal of its own making. The new tests answer as the machine does. Both P2s
   (a card tapped during a send lost its message, older agents could not be opened) are fixed with tests. The P3 stays: the
   huge diff test measures time and not rows.
+- Round 2, on 8de868c459: 2 P1, 2 P2, 2 P3, all in Work locally except one P3. An edited message started with its old text,
+  a retry with files could start a second thread, the account and the context records were not carried over, the action was
+  offered again after it had worked, and an old agent was looked up again on every refresh. All are fixed. The P1s and P2s
+  were reproduced by tests first. These last fixes had no third review, because two rounds are the limit.
 - Renders in Light and Dark (`Build25ConversationRenderTests`) showed the calls of a Code Mode cell a second time as raw data.
   Fixed with a test that failed first.
-- Full `swift test`: 5,174 tests, 85 skipped, 2 failures. The base has the same two: `testTheWorkDotStopsWhenTheAppGoesAway` and
+- Full `swift test`: 5,188 tests, 85 skipped, 2 failures. The base has the same two: `testTheWorkDotStopsWhenTheAppGoesAway` and
   `testTheThreadsTabShowsNoMadeUpFace`.
 - `swift build --build-tests`: no warnings.
 - `xcodebuild build` of `GOAT2Native`, Debug, for the simulator: passed.
 - `check-native-mobile-ratchets --ios`: 0 of 0.
+- NOT RUN: the app paired with a GOAT Dev host. Pairing needs the Rust client core, and the build Mac has no iOS Rust targets
+  (`build-goat-pen-rs.sh preflight ios` exits 3). The Dev app without the core opened on GOAT Dev iPad and showed that pairing
+  is not available.
+- NOT RUN: read aloud with a real voice, and VoiceOver.
+- NOT RUN: Work locally on a thread behind a hub.
