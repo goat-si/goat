@@ -238,12 +238,18 @@ public struct ThreadThinkingRowView: View {
 public struct ThreadSubagentGroupView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
+    @Environment(\.locale) private var locale
     public let model: ThreadSubagentGroupModel
     public let isExpanded: Bool
     public let onToggle: () -> Void
     public let onOpenThread: ((String) -> Void)?
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     public var body: some View {
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         VStack(alignment: .leading, spacing: 0) {
             if model.subagents.count > 1 {
                 Button {
@@ -253,8 +259,9 @@ public struct ThreadSubagentGroupView: View {
                     HStack(spacing: 12) {
                         avatars
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(model.subagents.count) subagents")
-                                .font(ThreadWorkLogMetrics.labelFont.weight(.medium))
+                            Text(isKo ? "서브에이전트 \(model.subagents.count)개" : "\(model.subagents.count) subagents")
+                                .font(GoatL10n.font(size: 14, weight: .medium, locale: effectiveLocale))
+                                .tracking(GoatL10n.tracking(for: 0, locale: effectiveLocale))
                                 .foregroundStyle(palette.foreground.color)
                             Text(Self.statusSummary(model.subagents.map(\.status)))
                                 .goatFont(.workLog)

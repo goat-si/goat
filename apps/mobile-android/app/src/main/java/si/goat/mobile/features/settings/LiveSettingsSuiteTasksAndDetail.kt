@@ -3,6 +3,7 @@ package si.goat.mobile.features.settings
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientHostConnector
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.git.LiveGitHostCalls
@@ -11,6 +12,7 @@ import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.EnvironmentDetailSummary
 import si.goat.mobile.features.settings.machines.EnvironmentDirectAddress
 import si.goat.mobile.features.settings.machines.EnvironmentDirectConnectionState
+import si.goat.mobile.features.settings.machines.EnvironmentDirectMode
 import si.goat.mobile.features.settings.machines.EnvironmentProviderInfo
 import si.goat.mobile.features.settings.machines.WorktreeCleanupSettings
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskBranchOption
@@ -21,10 +23,13 @@ import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskModelSelecti
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskProjectOption
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskThreadMode
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskWebhookSecretRotation
 import si.goat.mobile.features.settings.scheduledtasks.SettingsTaskPatch
+import si.goat.mobile.features.settings.scheduledtasks.TEAM_REDACTION
 import java.util.Locale
+import java.util.TimeZone
 
 internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: String): M4CResult<EnvironmentDetailData?> {
     val ws = runtime.workspaceFlow.value
@@ -77,14 +82,35 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
         savedAddresses.isEmpty() -> "no_direct_addresses"
         else -> "relay_active"
     }
+    val directMode = when (hostSettings?.optNullableString("directMode")?.lowercase(Locale.ROOT)) {
+        "off" -> EnvironmentDirectMode.OFF
+        "tailnet" -> EnvironmentDirectMode.TAILNET
+        "lan" -> EnvironmentDirectMode.LAN_AND_TAILNET
+        null -> if (
+            hostSettings != null &&
+            hostSettings.has("lanConnections") &&
+            !hostSettings.isNull("lanConnections") &&
+            !hostSettings.optBoolean("lanConnections", true)
+        ) {
+            EnvironmentDirectMode.OFF
+        } else {
+            EnvironmentDirectMode.LAN_AND_TAILNET
+        }
+        else -> EnvironmentDirectMode.LAN_AND_TAILNET
+    }
+    val listenerAddress = hostSettings?.optNullableString("listenerAddress")
+    val listenerError = hostSettings?.optNullableString("listenerError")
     val serverVersion = meta?.serverVersion ?: hostSettings?.optNullableString("hostVersion")
         ?: hostStatus?.takeIf { it.contractsVersion > 0 }?.let { "contracts v${it.contractsVersion}" } ?: ""
     return M4CResult.Success(
         EnvironmentDetailData(
             environmentId = host.id, label = persisted?.label?.takeIf { it.isNotBlank() } ?: host.name, displayUrl = displayUrl,
-            connected = connected, enabled = persisted?.isEnabled ?: machineEnabledOverrides[host.id] ?: true, machineKind = meta?.platform,
+            connected = connected, enabled = persisted?.isEnabled ?: machineEnabledOverrides[host.id] ?: true,
+            connectUnavailable = false, machineKind = meta?.platform,
             localEnvironmentCount = ws.hosts.size, currentHub = currentHub,
-            canMaintain = false, canManageProviders = false, canUpdateSettings = false,
+            // phone_policy.rs:34 allows local fleet_update_check (`orchestration:read`), while
+            // worktree_cleanup, update_provider, and fleet_update_apply remain strictly LocalUiOnly.
+            canMaintain = connected, canManageProviders = false, canUpdateSettings = false,
             memoryReachable = memoryReachable, serverVersion = serverVersion,
             capabilities = EnvironmentCapabilities(false, "desktop-managed", false, false),
             worktreeCleanup = worktreeCleanup, providers = providers,
@@ -92,6 +118,9 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
                 activePath = if (directActive) "Direct" else "Relay",
                 causeCode = causeCode,
                 relays = persisted?.relays.orEmpty(),
+                directMode = directMode,
+                listenerError = listenerError,
+                listenerAddress = listenerAddress,
                 savedAddresses = savedAddresses,
             ),
         ),
@@ -103,6 +132,13 @@ internal suspend fun LiveSettingsSuiteService.setEnvironmentEnabledImpl(
     enabled: Boolean,
 ): M4CResult<EnvironmentDetailData> {
     val result = LiveGoatCoreClientHostConnector.setHostEnabledForRuntime(runtime, environmentId, enabled)
+    val persistedMatches = pairedHostLookup(environmentId)?.isEnabled == enabled
+    if (result is CoreActionResult.Unavailable && enabled && persistedMatches) {
+        // Enablement persisted on disk; synchronous redial failed (e.g. offline or missing key).
+        // Sync overrides and reload detail so UI reflects enabled=true, connected=false honestly.
+        machineEnabledOverrides[environmentId] = true
+        return reloadEnvironmentDetailOrNotFound(environmentId)
+    }
     result.toM4cFailureOrNull()?.let { return it }
     machineEnabledOverrides[environmentId] = enabled
     return reloadEnvironmentDetailOrNotFound(environmentId)
@@ -150,8 +186,10 @@ internal suspend fun LiveSettingsSuiteService.checkEnvironmentUpdateImpl(environ
 
 internal suspend fun LiveSettingsSuiteService.loadScheduledTaskEditorDataImpl(): M4CResult<ScheduledTaskEditorCatalog> {
     val envs = runtime.workspaceFlow.value.hosts.filter { it.isOnline || runtime.isConnected(it.id) }.map { host ->
+        val hostSettings = runtime.frames.hostSettingsFor(host.id)
+        val timeZone = hostSettings?.optNullableString("timeZone") ?: TimeZone.getDefault().id
         ScheduledTaskEnvironmentCatalog(
-            environmentId = host.id, label = host.name, goat2Host = true, mobileRoutineCrud = true, settingsWrite = true,
+            environmentId = host.id, label = host.name, timeZone = timeZone, goat2Host = true, mobileRoutineCrud = true, settingsWrite = true,
             projects = runtime.frames.projectsForEnvironment(host.id).map { ScheduledTaskProjectOption(it.id, host.id, it.title, it.workspaceRoot) },
             models = runtime.frames.usageAndCatalog.availableModels(host.id).mapIndexed { idx, m ->
                 ScheduledTaskModelOption(m.provider, ScheduledTaskModelSelection(m.providerInstanceId ?: m.provider.lowercase(Locale.US), m.id), m.label, idx == 0)
@@ -189,6 +227,7 @@ internal suspend fun LiveSettingsSuiteService.loadScheduledTaskBranchesImpl(envi
 internal suspend fun LiveSettingsSuiteService.upsertScheduledTaskImpl(environmentId: String, input: ScheduledTaskUpsertRequest): M4CResult<ScheduledTaskRecord> {
     val isUpdate = !input.id.isNullOrBlank() && input.requireExisting
     if (!isUpdate && input.schedule is ScheduledTaskSchedule.Webhook) return desktopOnlyFailure("Webhook routines can only be created on GOAT Desktop.")
+    val trimmedPrompt = input.prompt.trim()
     val params = JSONObject().apply {
         if (isUpdate) put("scheduledTaskId", input.id)
         else {
@@ -196,9 +235,18 @@ internal suspend fun LiveSettingsSuiteService.upsertScheduledTaskImpl(environmen
             input.threadId?.takeIf { it.isNotBlank() }?.let { put("boundThreadId", it) }
         }
         input.title.trim().takeIf { it.isNotEmpty() }?.let { put("title", it.take(200)) }
-        put("prompt", input.prompt.trim().ifEmpty { input.title.trim().ifEmpty { "Scheduled task" } })
+        if (!isUpdate) {
+            put("prompt", trimmedPrompt.ifEmpty { input.title.trim().ifEmpty { "Scheduled task" } })
+        } else if (trimmedPrompt.isNotEmpty() && trimmedPrompt != TEAM_REDACTION) {
+            put("prompt", trimmedPrompt)
+        }
         put("enabled", input.enabled)
         LiveSettingsSuiteParsers.normalizeNotificationPolicy(input.notificationPolicy)?.let { put("notificationPolicy", it) }
+        when (input.threadMode) {
+            ScheduledTaskThreadMode.FRESH_SESSION -> put("freshSession", true)
+            ScheduledTaskThreadMode.CONTINUE -> put("freshSession", false)
+            ScheduledTaskThreadMode.NEW_THREAD, null -> Unit
+        }
         if (!isUpdate || input.schedule !is ScheduledTaskSchedule.Webhook) put("schedule", LiveSettingsSuiteParsers.encodeSchedule(input.schedule))
     }
     return rpcOrFail(environmentId, if (isUpdate) "update_scheduled_task" else "create_scheduled_task", params) { raw ->
@@ -210,7 +258,7 @@ internal suspend fun LiveSettingsSuiteService.upsertScheduledTaskImpl(environmen
 internal suspend fun LiveSettingsSuiteService.updateScheduledTaskImpl(environmentId: String, id: String, patch: SettingsTaskPatch): M4CResult<ScheduledTaskRecord> {
     val params = JSONObject().put("scheduledTaskId", id).apply {
         patch.title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it.take(200)) }
-        patch.prompt?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prompt", it) }
+        patch.prompt?.trim()?.takeIf { it.isNotEmpty() && it != TEAM_REDACTION }?.let { put("prompt", it) }
         patch.enabled?.let { put("enabled", it) }
         patch.schedule?.takeIf { it !is ScheduledTaskSchedule.Webhook }?.let { put("schedule", LiveSettingsSuiteParsers.encodeSchedule(it)) }
         LiveSettingsSuiteParsers.normalizeNotificationPolicy(patch.notificationPolicy)?.let { put("notificationPolicy", it) }
@@ -222,6 +270,26 @@ internal suspend fun LiveSettingsSuiteService.updateScheduledTaskImpl(environmen
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
         M4CResult.Success(LiveSettingsSuiteParsers.parseScheduledTaskRecord(environmentId, root.optJSONObject("scheduledTask") ?: root))
     }
+}
+
+internal fun LiveSettingsSuiteService.mergeRefreshedAccountStatusImpl(
+    root: JSONObject,
+    hostLabel: String,
+    runningCount: Int,
+): SettingsAccountState {
+    val parsed = LiveSettingsSuiteParsers.parseAccountStatus(root, hostLabel, runningCount)
+    val prev = cachedAccountState
+    val steps = LiveSettingsSuiteParsers.parseDeletionSteps(root.optJSONArray("steps"))
+        .ifEmpty { LiveSettingsSuiteParsers.parseDeletionSteps(root.optJSONArray("deletionSteps")) }
+        .ifEmpty { if (parsed.deletionPending) prev?.deletionSteps.orEmpty() else emptyList() }
+    val warnings = LiveSettingsSuiteParsers.parseDeletionSteps(root.optJSONArray("partialWarnings"))
+        .ifEmpty { if (parsed.deleted || parsed.deletionPending) prev?.partialWarnings.orEmpty() else emptyList() }
+    val inFlight = root.optBoolean("deletionInFlight", false) || root.optBoolean("inFlight", false)
+    return parsed.copy(
+        deletionInFlight = inFlight,
+        deletionSteps = steps,
+        partialWarnings = warnings,
+    )
 }
 
 internal suspend fun LiveSettingsSuiteService.rotateScheduledTaskWebhookSecretImpl(environmentId: String, taskId: String): M4CResult<ScheduledTaskWebhookSecretRotation> {

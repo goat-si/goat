@@ -23,4 +23,26 @@
     <string name="thread_pr_open_action">Abrir %1$s</string>
     <string name="thread_history_archived">Archivado, se restaura al abrir</string>
     <string name="thread_history_deleted">Historial de herramientas eliminado</string>
+    <string name="thread_child_kind_subagent">Subagente</string>
+    <string name="thread_child_kind_subthread">Subhilo</string>
+    <string name="thread_child_kind_side_chat">Chat lateral</string>
+    <string name="thread_child_kind_read_only">Solo lectura</string>
+    <string name="thread_agents_sheet_title">Agentes</string>
+    <string name="thread_agents_sheet_title_agents_only">Agentes</string>
+    <string name="thread_agents_sheet_title_subthreads_only">Subhilos</string>
+    <string name="thread_agents_sheet_close">Cerrar agentes</string>
+    <string name="thread_agents_sheet_empty">No hay agentes en este turno.</string>
+    <string name="thread_agents_section_subagents">Subagentes (%1$d)</string>
+    <string name="thread_agents_section_subthreads">Subhilos (%1$d)</string>
+    <string name="thread_agents_native_hint">Subagente gestionado por el proveedor · se ejecuta solo</string>
+    <string name="turn_thread_card_started">Iniciado en este turno</string>
+    <string name="turn_thread_card_messaged">Contactado en este turno</string>
+    <string name="turn_thread_card_status_working">Trabajando</string>
+    <string name="turn_thread_card_status_waiting">Esperando</string>
+    <string name="turn_thread_card_status_done">Listo</string>
+    <string name="turn_thread_card_status_failed">Falló</string>
+    <string name="turn_thread_card_status_idle">No iniciado</string>
+    <string name="turn_thread_card_more">+%1$d más</string>
+    <string name="turn_thread_card_deleted">Eliminado</string>
+    <string name="turn_thread_card_on_host">En %1$s</string>
 </resources>

@@ -6,11 +6,15 @@ public enum NotesPathValidationError: Error, Sendable, Equatable {
     case duplicatePath
 
     public var message: String {
+        localizedMessage()
+    }
+
+    public func localizedMessage(locale: Locale = GoatL10n.activeLocale) -> String {
         switch self {
         case .invalidPath:
-            return NotesPathValidator.invalidPathMessage
+            return NotesL10n.invalidPathMessage(locale: locale)
         case .duplicatePath:
-            return NotesPathValidator.duplicatePathMessage
+            return NotesL10n.duplicatePathMessage(locale: locale)
         }
     }
 }
@@ -83,12 +87,20 @@ public struct NotesHubOption: Identifiable, Sendable, Equatable, Hashable {
     public let label: String
     public let isConnected: Bool
     public let canEdit: Bool
+    public let accessState: NotesHubAccessState
 
-    public init(id: String, label: String, isConnected: Bool = true, canEdit: Bool = true) {
+    public init(
+        id: String,
+        label: String,
+        isConnected: Bool = true,
+        canEdit: Bool = true,
+        accessState: NotesHubAccessState? = nil
+    ) {
         self.id = id
         self.label = label
         self.isConnected = isConnected
         self.canEdit = canEdit
+        self.accessState = accessState ?? (canEdit ? .editable : (isConnected ? .connectionReadOnly : .offline))
     }
 }
 
@@ -99,10 +111,14 @@ public struct NotesListRow: Identifiable, Sendable, Equatable, Hashable {
         case conflict
 
         public var label: String? {
+            localizedLabel()
+        }
+
+        public func localizedLabel(locale: Locale = GoatL10n.activeLocale) -> String? {
             switch self {
             case .synced: return nil
-            case .pending: return "Draft in this session"
-            case .conflict: return "Conflict needs review"
+            case .pending: return NotesL10n.syncPending(locale: locale)
+            case .conflict: return NotesL10n.syncConflict(locale: locale)
             }
         }
     }
@@ -117,8 +133,12 @@ public struct NotesListRow: Identifiable, Sendable, Equatable, Hashable {
     public let sync: SyncState
 
     public var groupLabel: String {
-        if pinned { return "Pinned" }
-        return folder ?? "Notes"
+        localizedGroupLabel()
+    }
+
+    public func localizedGroupLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        if pinned { return NotesL10n.groupPinned(locale: locale) }
+        return folder ?? NotesL10n.title(locale: locale)
     }
 
     public init(
@@ -152,6 +172,7 @@ public final class NotesRouteViewModel {
     public var isLoading: Bool = false
     public var isTruncated: Bool = false
     private var rowsByHub: [String: [NotesListRow]] = [:]
+    private var loadGeneration: UInt64 = 0
     public var rows: [NotesListRow] {
         get { selectedHub.flatMap { rowsByHub[$0.id] } ?? [] }
         set { if let hub = selectedHub { rowsByHub[hub.id] = newValue } }
@@ -177,6 +198,20 @@ public final class NotesRouteViewModel {
         selectedHub?.canEdit == true && !newNotePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Returns an access notice ONLY when a hub is genuinely read-only or host-view-only.
+    /// Never shows `"This connection has read-only access."` while probing (`.checking`),
+    /// offline (`.offline`), or when paired with valid `orchestration:operate` on a legacy host (`.hostUnsupported`).
+    public func accessBanner(for hub: NotesHubOption, locale: Locale = GoatL10n.activeLocale) -> String? {
+        switch hub.accessState {
+        case .editable, .checking, .offline:
+            return nil
+        case .hostUnsupported:
+            return NotesL10n.hostReadOnlyNotice(locale: locale)
+        case .connectionReadOnly:
+            return NotesL10n.readOnlyConnectionNotice(locale: locale)
+        }
+    }
+
     public func selectHub(_ id: String) {
         guard id != selectedHubID, hubs.contains(where: { $0.id == id }) else { return }
         newNotePath = ""
@@ -184,16 +219,114 @@ public final class NotesRouteViewModel {
         inlineError = nil
     }
 
+    /// Loads live notes for the currently selected hub and merges outbox drafts/conflicts,
+    /// fenced by `loadGeneration` so rapid hub switches or returns never apply stale feeds.
+    public func loadSelectedHubNotes(
+        client: any GoatCoreClientProtocol,
+        outbox: GoatNotesOutboxStore? = nil
+    ) async {
+        guard let hub = selectedHub else { return }
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        guard hub.isConnected else {
+            isLoading = false
+            hostError = nil
+            mergeOutboxRows(for: hub.id, base: [], client: client, outbox: outbox)
+            return
+        }
+        isLoading = true
+        hostError = nil
+        defer {
+            if generation == loadGeneration {
+                isLoading = false
+            }
+        }
+        do {
+            let feed = try await client.loadNotesFeed(environmentID: hub.id)
+            guard generation == loadGeneration, selectedHubID == hub.id else { return }
+            isTruncated = feed.truncated
+            if let hubIndex = hubs.firstIndex(where: { $0.id == hub.id }) {
+                let existing = hubs[hubIndex]
+                if existing.canEdit != feed.canEdit || existing.accessState != feed.accessState {
+                    hubs[hubIndex] = NotesHubOption(
+                        id: existing.id,
+                        label: existing.label,
+                        isConnected: existing.isConnected,
+                        canEdit: feed.canEdit,
+                        accessState: feed.accessState
+                    )
+                }
+            }
+            mergeOutboxRows(for: hub.id, base: feed.notes, client: client, outbox: outbox)
+        } catch {
+            guard generation == loadGeneration, selectedHubID == hub.id else { return }
+            isTruncated = false
+            hostError = error.localizedDescription
+            mergeOutboxRows(for: hub.id, base: [], client: client, outbox: outbox)
+        }
+    }
+
+    /// Called when returning from `NoteDetailView`: refreshes the selected hub from the host so
+    /// newly created notes appear and deleted notes disappear instead of merging stale `.synced` rows (`S1-P0-6`).
+    public func refreshOnReturn(
+        client: any GoatCoreClientProtocol,
+        outbox: GoatNotesOutboxStore? = nil
+    ) async {
+        await loadSelectedHubNotes(client: client, outbox: outbox)
+    }
+
+    public func mergeOutboxRows(
+        for hubID: String,
+        base: [NotesListRow],
+        client: any GoatCoreClientProtocol,
+        outbox: GoatNotesOutboxStore? = nil
+    ) {
+        var byPath: [String: NotesListRow] = Dictionary(uniqueKeysWithValues: base.map { ($0.path, $0) })
+        let store = outbox ?? GoatNotesOutboxStore.forClient(client)
+        for draft in store.entries(environmentID: hubID) {
+            let sync: NotesListRow.SyncState = draft.isConflict ? .conflict : .pending
+            let existing = byPath[draft.path]
+            let parts = draft.path.split(separator: "/").map(String.init)
+            let fileName = parts.last ?? draft.path
+            let draftTitle = draft.title.flatMap { $0.isEmpty ? nil : $0 }
+            let title = draftTitle ?? existing?.title ?? (fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName)
+            let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
+            let preview = draft.body
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty })
+                .map { String($0.prefix(120)) } ?? existing?.preview
+            byPath[draft.path] = NotesListRow(
+                path: draft.path,
+                title: title,
+                preview: preview,
+                folder: folder,
+                status: draft.status.label,
+                pinned: existing?.pinned ?? false,
+                sync: sync
+            )
+        }
+        rowsByHub[hubID] = byPath.values.sorted { lhs, rhs in
+            if lhs.pinned != rhs.pinned { return lhs.pinned }
+            if lhs.groupLabel != rhs.groupLabel { return lhs.groupLabel < rhs.groupLabel }
+            return lhs.path < rhs.path
+        }
+    }
+
     @discardableResult
-    public func createNote() -> NotesListRow? {
-        guard selectedHub?.canEdit == true else {
-            inlineError = "This connection has read-only access."
+    public func createNote(locale: Locale = GoatL10n.activeLocale) -> NotesListRow? {
+        guard let hub = selectedHub, hub.canEdit else {
+            if let hub = selectedHub, hub.accessState == .hostUnsupported {
+                inlineError = NotesL10n.hostReadOnlyNotice(locale: locale)
+            } else {
+                inlineError = NotesL10n.readOnlyConnectionNotice(locale: locale)
+            }
             return nil
         }
         let existing = Set(rows.map(\.path))
         switch NotesPathValidator.validate(newNotePath, existingPaths: existing) {
         case .failure(let error):
-            inlineError = error.message
+            inlineError = error.localizedMessage(locale: locale)
             return nil
         case .success(let canonical):
             inlineError = nil
@@ -206,7 +339,7 @@ public final class NotesRouteViewModel {
                 title: title,
                 preview: nil,
                 folder: folder,
-                status: "Draft",
+                status: NotesL10n.statusDraft(locale: locale),
                 pinned: false,
                 sync: .pending
             )

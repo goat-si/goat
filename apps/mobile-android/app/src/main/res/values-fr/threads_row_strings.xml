@@ -23,4 +23,26 @@
     <string name="thread_pr_open_action">Ouvrir %1$s</string>
     <string name="thread_history_archived">Archivé, restauré à l’ouverture</string>
     <string name="thread_history_deleted">Historique des outils supprimé</string>
+    <string name="thread_child_kind_subagent">Sous-agent</string>
+    <string name="thread_child_kind_subthread">Sous-fil</string>
+    <string name="thread_child_kind_side_chat">Chat latéral</string>
+    <string name="thread_child_kind_read_only">Lecture seule</string>
+    <string name="thread_agents_sheet_title">Agents</string>
+    <string name="thread_agents_sheet_title_agents_only">Agents</string>
+    <string name="thread_agents_sheet_title_subthreads_only">Sous-fils</string>
+    <string name="thread_agents_sheet_close">Fermer les agents</string>
+    <string name="thread_agents_sheet_empty">Aucun agent dans ce tour.</string>
+    <string name="thread_agents_section_subagents">Sous-agents (%1$d)</string>
+    <string name="thread_agents_section_subthreads">Sous-fils (%1$d)</string>
+    <string name="thread_agents_native_hint">Sous-agent géré par le fournisseur · autonome</string>
+    <string name="turn_thread_card_started">Lancé dans ce tour</string>
+    <string name="turn_thread_card_messaged">Contacté dans ce tour</string>
+    <string name="turn_thread_card_status_working">En cours</string>
+    <string name="turn_thread_card_status_waiting">En attente</string>
+    <string name="turn_thread_card_status_done">Terminé</string>
+    <string name="turn_thread_card_status_failed">Échec</string>
+    <string name="turn_thread_card_status_idle">Non démarré</string>
+    <string name="turn_thread_card_more">+%1$d de plus</string>
+    <string name="turn_thread_card_deleted">Supprimé</string>
+    <string name="turn_thread_card_on_host">Sur %1$s</string>
 </resources>

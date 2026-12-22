@@ -48,6 +48,7 @@ data class MediaStudioState(
     val nextCursor: String? = null,
     val total: Int = 0,
     val loadingMore: Boolean = false,
+    val isRefreshing: Boolean = false,
     val pending: List<MediaPendingJob> = emptyList(),
     val lastCreatedId: String? = null,
 )
@@ -150,7 +151,12 @@ class MediaStudioController(
         refresh()
     }
 
-    fun refresh(limit: Int = pageSize): Job {
+    fun pullRefresh(limit: Int = pageSize): Job {
+        loadCapabilities(force = true)
+        return refresh(limit = limit, userInitiated = true)
+    }
+
+    fun refresh(limit: Int = pageSize, userInitiated: Boolean = false): Job {
         listJob?.cancel()
         val epoch = ++listEpoch
         val cur = _state.value
@@ -162,34 +168,43 @@ class MediaStudioController(
                 } else {
                     MediaLibraryStatus.LOADING
                 },
+                isRefreshing = userInitiated,
                 error = null,
             )
         }
         val job = scope.launch {
-            when (val res = hostCalls.fetchMediaLibrary(environmentId, queryForFilter(filter, null, limit))) {
-                is CoreValueResult.Success -> {
-                    if (epoch != listEpoch || disposed) return@launch
-                    res.value.items.forEach { rustStore.upsertLibraryItem(it) }
-                    _state.update {
-                        it.copy(
-                            items = res.value.items,
-                            nextCursor = res.value.nextCursor,
-                            total = res.value.total,
-                            status = MediaLibraryStatus.READY,
-                            error = null,
-                            loadingMore = false,
-                        )
+            try {
+                when (val res = hostCalls.fetchMediaLibrary(environmentId, queryForFilter(filter, null, limit))) {
+                    is CoreValueResult.Success -> {
+                        if (epoch != listEpoch || disposed) return@launch
+                        res.value.items.forEach { rustStore.upsertLibraryItem(it) }
+                        _state.update {
+                            it.copy(
+                                items = res.value.items,
+                                nextCursor = res.value.nextCursor,
+                                total = res.value.total,
+                                status = MediaLibraryStatus.READY,
+                                error = null,
+                                loadingMore = false,
+                                isRefreshing = false,
+                            )
+                        }
+                    }
+                    is CoreValueResult.Failure -> {
+                        if (epoch != listEpoch || disposed) return@launch
+                        _state.update {
+                            it.copy(
+                                status = MediaLibraryStatus.ERROR,
+                                error = errorText(res.message, R.string.a8_media_err_load_library),
+                                loadingMore = false,
+                                isRefreshing = false,
+                            )
+                        }
                     }
                 }
-                is CoreValueResult.Failure -> {
-                    if (epoch != listEpoch || disposed) return@launch
-                    _state.update {
-                        it.copy(
-                            status = MediaLibraryStatus.ERROR,
-                            error = errorText(res.message, R.string.a8_media_err_load_library),
-                            loadingMore = false,
-                        )
-                    }
+            } finally {
+                if (epoch == listEpoch && !disposed) {
+                    _state.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
                 }
             }
         }
@@ -252,7 +267,7 @@ class MediaStudioController(
                     setCapabilitiesState(
                         MediaCapabilitiesState(
                             status = MediaCapabilitiesStatus.ERROR,
-                            data = null,
+                            data = current.data,
                             error = errorText(res.message, R.string.a8_media_err_load_capabilities),
                         ),
                     )
@@ -369,6 +384,21 @@ class MediaStudioController(
             }
             is CoreValueResult.Failure -> false
         }
+    }
+
+    suspend fun uploadMaskBytes(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty() || bytes.size > MEDIA_MAX_IMAGE_BYTES) return false
+        return when (val res = hostCalls.uploadMediaInput(environmentId, bytes, "image/png")) {
+            is CoreValueResult.Success -> {
+                setDraft { cur -> cur.copy(maskPath = res.value.path) }
+                true
+            }
+            is CoreValueResult.Failure -> false
+        }
+    }
+
+    fun clearMask() {
+        setDraft { cur -> if (cur.maskPath == null) cur else cur.copy(maskPath = null) }
     }
 
     suspend fun toggleProvider(provider: String, enabled: Boolean): String? =

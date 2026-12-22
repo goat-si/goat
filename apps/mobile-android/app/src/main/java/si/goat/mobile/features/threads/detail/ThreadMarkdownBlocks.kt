@@ -104,6 +104,7 @@ internal fun MarkdownMessageBody(
     onOpenThreadLink: ((String) -> Unit)? = null,
     inCardContainer: Boolean = false,
     mutedProse: Boolean = false,
+    highlightComposerTokens: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -111,7 +112,7 @@ internal fun MarkdownMessageBody(
     val proseColor = if (mutedProse) colors.foregroundMuted else colors.foreground
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { blockIndex, block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val headingStyle = when (block.level) {
@@ -119,7 +120,12 @@ internal fun MarkdownMessageBody(
                         2 -> MaterialTheme.typography.titleLarge
                         else -> MaterialTheme.typography.titleMedium
                     }
-                    val presentation = styleInlineMarkdownPresentation(block.text, onOpenThreadLink)
+                    val presentation = styleInlineMarkdownPresentation(
+                        raw = block.text,
+                        onOpenThreadLink = onOpenThreadLink,
+                        highlightComposerTokens = highlightComposerTokens,
+                        allowLeadingSlashCommand = false,
+                    )
                     val inlineContent = remember(presentation.threadChips, colors) {
                         threadRefInlineContent(presentation.threadChips, colors)
                     }
@@ -131,7 +137,12 @@ internal fun MarkdownMessageBody(
                     )
                 }
                 is MarkdownBlock.Bullet -> {
-                    val presentation = styleInlineMarkdownPresentation(block.text, onOpenThreadLink)
+                    val presentation = styleInlineMarkdownPresentation(
+                        raw = block.text,
+                        onOpenThreadLink = onOpenThreadLink,
+                        highlightComposerTokens = highlightComposerTokens,
+                        allowLeadingSlashCommand = false,
+                    )
                     val inlineContent = remember(presentation.threadChips, colors) {
                         threadRefInlineContent(presentation.threadChips, colors)
                     }
@@ -150,7 +161,12 @@ internal fun MarkdownMessageBody(
                     }
                 }
                 is MarkdownBlock.Paragraph -> {
-                    val presentation = styleInlineMarkdownPresentation(block.text, onOpenThreadLink)
+                    val presentation = styleInlineMarkdownPresentation(
+                        raw = block.text,
+                        onOpenThreadLink = onOpenThreadLink,
+                        highlightComposerTokens = highlightComposerTokens,
+                        allowLeadingSlashCommand = highlightComposerTokens && blockIndex == 0,
+                    )
                     val inlineContent = remember(presentation.threadChips, colors) {
                         threadRefInlineContent(presentation.threadChips, colors)
                     }
@@ -259,10 +275,18 @@ internal fun CodeBlockCard(
 internal fun styleInlineMarkdownPresentation(
     raw: String,
     onOpenThreadLink: ((String) -> Unit)? = null,
+    highlightComposerTokens: Boolean = false,
+    allowLeadingSlashCommand: Boolean = false,
 ): InlineMarkdownPresentation {
     val colors = GoatTheme.colors
-    return remember(raw, colors, onOpenThreadLink) {
-        buildInlineMarkdownPresentation(raw = raw, colors = colors, onOpenThreadLink = onOpenThreadLink)
+    return remember(raw, colors, onOpenThreadLink, highlightComposerTokens, allowLeadingSlashCommand) {
+        buildInlineMarkdownPresentation(
+            raw = raw,
+            colors = colors,
+            onOpenThreadLink = onOpenThreadLink,
+            highlightComposerTokens = highlightComposerTokens,
+            allowLeadingSlashCommand = allowLeadingSlashCommand,
+        )
     }
 }
 
@@ -270,7 +294,14 @@ internal fun styleInlineMarkdownPresentation(
 internal fun styleInlineMarkdown(
     raw: String,
     onOpenThreadLink: ((String) -> Unit)? = null,
-): AnnotatedString = styleInlineMarkdownPresentation(raw, onOpenThreadLink).annotated
+    highlightComposerTokens: Boolean = false,
+    allowLeadingSlashCommand: Boolean = false,
+): AnnotatedString = styleInlineMarkdownPresentation(
+    raw = raw,
+    onOpenThreadLink = onOpenThreadLink,
+    highlightComposerTokens = highlightComposerTokens,
+    allowLeadingSlashCommand = allowLeadingSlashCommand,
+).annotated
 
 /**
  * Renders `INLINE-THREAD-REF-01` chips: rounded `6dp` monochrome pill with `groupedCard` fill,

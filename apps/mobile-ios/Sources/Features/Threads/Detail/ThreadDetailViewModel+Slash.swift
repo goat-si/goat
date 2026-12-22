@@ -37,20 +37,61 @@ extension ThreadDetailViewModel {
         canOpenBoard: Bool,
         offersFork: Bool,
         canClear: Bool,
-        cursorUTF16: Int? = nil
+        cursorUTF16: Int? = nil,
+        skills: [ComposerSkillEntry] = []
     ) -> ComposerSlashContext {
         var context = ComposerSlashContext()
         context.hasThread = true
         context.canOpenStatus = canOpenStatus
         context.canOpenBoard = canOpenBoard
         context.offersFork = offersFork
+        context.reservesFork = true
         context.sideChatAllowed = sideChatAllowed
         context.canClear = canClear
         context.atMessageStart = slashTrigger(cursorUTF16: cursorUTF16)?.rangeStart == 0
         context.hasCompactableConversation = !messages.isEmpty
-        if case .loaded(let detail) = loadState {
-            context.providerCommands = detail.providerSlashCommands
+        context.skills = skills
+
+        let envID = resolvedComposerEnvironmentID
+        let cwd = resolvedWorkspaceRoot
+        let providerInstanceID = composerConfig.providerInstanceID
+        let driver = resolvedThreadProviderDriver
+        let resolvedModel = ComposerModelOption.resolve(
+            in: availableModels,
+            modelID: composerConfig.modelID,
+            providerInstanceID: providerInstanceID,
+            fallbackProviderID: driver
+        )
+        let catalogClient = client as? any GoatCoreComposerCatalogProviding
+        let catalogOffersPlan = catalogClient?.cachedProviderOffersPlan(
+            environmentID: envID,
+            providerInstanceID: providerInstanceID,
+            driver: driver
+        ) ?? false
+        context.providerOffersPlan = (resolvedModel?.showsInteractionModeToggle ?? false) || catalogOffersPlan
+
+        var mergedProviderCommands: [ComposerProviderSlashCommand] = []
+        var seenNames = Set<String>()
+        if let catalogCommands = catalogClient?.cachedProviderSlashCommands(
+            environmentID: envID,
+            providerInstanceID: providerInstanceID,
+            driver: driver,
+            cwd: cwd
+        ) {
+            for command in catalogCommands {
+                if seenNames.insert(command.name.lowercased()).inserted {
+                    mergedProviderCommands.append(command)
+                }
+            }
         }
+        if case .loaded(let detail) = loadState {
+            for command in detail.providerSlashCommands {
+                if seenNames.insert(command.name.lowercased()).inserted {
+                    mergedProviderCommands.append(command)
+                }
+            }
+        }
+        context.providerCommands = mergedProviderCommands
         return context
     }
 

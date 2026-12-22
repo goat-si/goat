@@ -275,6 +275,7 @@ class PullRequestReviewersStateHolder(
                     recompute()
                 }
                 is CoreValueResult.Success -> {
+                    coreClient.invalidatePullRequests(target.environmentId, target.ref)
                     PullRequestRefreshSignals.changed(target)
                     loadInitialCandidates()
                     val activeHostQuery = hostReviewerQuery(
@@ -319,6 +320,7 @@ class PullRequestReviewersStateHolder(
                     recompute()
                 }
                 is CoreValueResult.Success -> {
+                    coreClient.invalidatePullRequests(target.environmentId, target.ref)
                     PullRequestRefreshSignals.changed(target)
                     query = ""
                     debouncedQuery = ""

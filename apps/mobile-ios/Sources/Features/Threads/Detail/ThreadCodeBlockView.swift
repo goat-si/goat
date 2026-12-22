@@ -6,21 +6,27 @@ import AppKit
 #endif
 
 /// Fenced code block (RN `native/CodeBlockFrame.tsx:12-98`, `native/HighlightedCodeBlock.tsx:100-153`): a hairline frame, a
-/// header with the language and icon-only wrap and copy buttons over a hairline, and a long-press menu with Copy and
-/// Copy as Markdown.
+/// header with the language and icon-only wrap and copy buttons over a hairline, syntax-highlighted selectable code body
+/// (`S2-P1-3`), and EN/KO localized actions (`S2-P1-14`).
 public struct ThreadCodeBlockView: View {
+    /// Matches Android `HighlightedCodeBlock.kt` 16,000-character highlighting cap so large dumps stay 120Hz.
+    public static let maxHighlightUTF8Bytes = 16_000
+
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.goatHaptics) private var haptics
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     public let language: String?
     public let code: String
     public let insideBorderedSurface: Bool
+    public let isFinal: Bool
     @State private var isWrapped: Bool = false
 
-    public init(language: String?, code: String, insideBorderedSurface: Bool = false) {
+    public init(language: String?, code: String, insideBorderedSurface: Bool = false, isFinal: Bool = true) {
         self.language = language
         self.code = code
         self.insideBorderedSurface = insideBorderedSurface
+        self.isFinal = isFinal
     }
 
     /// RN `FENCE_DISPLAY_NAMES`, otherwise the fence capitalized (`HighlightedCodeBlock.tsx:19-35`, `:120`).
@@ -34,7 +40,68 @@ public struct ThreadCodeBlockView: View {
         return names[fence] ?? (fence.prefix(1).uppercased() + fence.dropFirst())
     }
 
+    /// Maps markdown fence tags (including `objectivec`, `csharp`, `chart-json`) into `SourceSyntaxLanguage`.
+    public static func resolvedSyntaxLanguage(for fence: String?) -> SourceSyntaxLanguage {
+        let normalized = (fence ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return .plain }
+        switch normalized {
+        case "objc", "objectivec", "objective-c", "csharp", "c#":
+            return .cFamily
+        case "chart-json":
+            return .json
+        case "yml", "yaml", "toml":
+            return .yaml
+        default:
+            return SourceSyntaxLanguage.detect(languageTag: normalized)
+        }
+    }
+
+    /// Produces a syntax-highlighted `AttributedString` when finalized, within size bounds, and a known language;
+    /// otherwise returns plain unstyled text so streaming/huge code fences never drop frames.
+    public static func highlightedText(
+        code: String,
+        language: String?,
+        palette: GoatColorPalette,
+        isDark: Bool,
+        isFinal: Bool = true
+    ) -> AttributedString {
+        guard !code.isEmpty else { return AttributedString(" ") }
+        let syntaxLanguage = resolvedSyntaxLanguage(for: language)
+        guard isFinal,
+              syntaxLanguage != .plain,
+              code.utf8.count <= maxHighlightUTF8Bytes else {
+            return AttributedString(code)
+        }
+        return SourceCodeSyntaxHighlighter.attributedDocument(
+            code,
+            language: syntaxLanguage,
+            palette: palette,
+            isDark: isDark
+        )
+    }
+
+    public static func wrapLinesLabel(isWrapped: Bool, locale: Locale = GoatL10n.activeLocale) -> String {
+        let ko = GoatL10n.isKoreanLocale(locale)
+        if isWrapped {
+            return ko ? "줄 바꿈 끄기" : "Disable line wrap"
+        }
+        return ko ? "줄 바꿈" : "Wrap lines"
+    }
+
+    public static func copyCodeLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        GoatL10n.isKoreanLocale(locale) ? "코드 복사" : "Copy code"
+    }
+
+    public static func copyActionLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        GoatL10n.isKoreanLocale(locale) ? "복사" : "Copy"
+    }
+
+    public static func copyAsMarkdownLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        GoatL10n.isKoreanLocale(locale) ? "마크다운으로 복사" : "Copy as Markdown"
+    }
+
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let ink = ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
@@ -43,15 +110,29 @@ public struct ThreadCodeBlockView: View {
                     .foregroundStyle(ink)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                headerButton(symbol: "text.alignleft", label: isWrapped ? "Disable line wrap" : "Wrap lines", active: isWrapped) {
+                headerButton(
+                    symbol: "text.alignleft",
+                    label: Self.wrapLinesLabel(isWrapped: isWrapped, locale: effectiveLocale),
+                    active: isWrapped
+                ) {
                     isWrapped.toggle()
                 }
-                headerButton(symbol: "doc.on.doc", label: "Copy code", active: false) {
+                headerButton(
+                    symbol: "doc.on.doc",
+                    label: Self.copyCodeLabel(locale: effectiveLocale),
+                    active: false
+                ) {
                     copy(code)
                 }
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 32)
+            .contextMenu {
+                Button(Self.copyActionLabel(locale: effectiveLocale), systemImage: "doc.on.doc") { copy(code) }
+                Button(Self.copyAsMarkdownLabel(locale: effectiveLocale), systemImage: "doc.text") {
+                    copy("\u{60}\u{60}\u{60}\(language ?? "")\n\(code)\n\u{60}\u{60}\u{60}")
+                }
+            }
             .overlay(alignment: .bottom) {
                 Rectangle().fill(palette.foreground.color.opacity(0.2)).frame(height: GoatTokens.Layout.borderWidth)
             }
@@ -65,10 +146,6 @@ public struct ThreadCodeBlockView: View {
                     }
                 }
             }
-            .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") { copy(code) }
-                Button("Copy as Markdown", systemImage: "doc.text") { copy("\u{60}\u{60}\u{60}\(language ?? "")\n\(code)\n\u{60}\u{60}\u{60}") }
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ThreadRNFeedStyle.mdCodeBg(for: palette).color)
@@ -80,11 +157,20 @@ public struct ThreadCodeBlockView: View {
     }
 
     private var codeText: some View {
-        Text(code.isEmpty ? " " : code)
+        let isDark = RNWorkspaceSurfaces.isDark(palette)
+        let rendered = Self.highlightedText(
+            code: code,
+            language: language,
+            palette: palette,
+            isDark: isDark,
+            isFinal: isFinal
+        )
+        return Text(rendered)
             .font(ThreadRNFeedStyle.codeFont)
             .lineSpacing(ThreadRNFeedStyle.codeLineSpacing)
             .foregroundStyle(palette.foreground.color)
             .multilineTextAlignment(.leading)
+            .textSelection(.enabled)
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -111,4 +197,3 @@ public struct ThreadCodeBlockView: View {
         haptics?.selectionTick()
     }
 }
-

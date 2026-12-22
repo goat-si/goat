@@ -9,6 +9,7 @@ import SwiftUI
 /// - Focuses the field when shown and on every `openGeneration` change; auto-reveals once per settled query.
 public struct ConversationFindBarView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable public var viewModel: ConversationFindViewModel
     @FocusState private var isQueryFocused: Bool
     /// The query's selection; the whole query is selected when the field takes focus (P18B-08).
@@ -23,7 +24,7 @@ public struct ConversationFindBarView: View {
 
     public init(
         viewModel: ConversationFindViewModel,
-        placeholder: String = "Find in conversation",
+        placeholder: String? = nil,
         olderHistory: ConversationFindOlderHistory? = nil,
         onReveal: ((ConversationFindMatch) -> Void)? = nil,
         onLoadOlder: (() -> Void)? = nil,
@@ -31,7 +32,7 @@ public struct ConversationFindBarView: View {
         onClose: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
-        self.placeholder = placeholder
+        self.placeholder = placeholder ?? ""
         self.olderHistory = olderHistory
         self.onReveal = onReveal
         self.onLoadOlder = onLoadOlder
@@ -40,6 +41,8 @@ public struct ConversationFindBarView: View {
     }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let resolvedPlaceholder = placeholder.isEmpty ? FindL10n.findInConversation(locale: effectiveLocale) : placeholder
         let hasMatches = !viewModel.matches.isEmpty
         let hasOlder = olderHistory?.hasMore == true
         // RN shows the second row only for a query or Search history (`ConversationFindBar.tsx:196`).
@@ -53,7 +56,7 @@ public struct ConversationFindBarView: View {
                     .padding(.leading, 10)
                     .padding(.trailing, 4)
 
-                TextField(placeholder, text: $viewModel.query, selection: $querySelection)
+                TextField(resolvedPlaceholder, text: $viewModel.query, selection: $querySelection)
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foreground.color)
                     .textFieldStyle(.plain)
@@ -69,7 +72,7 @@ public struct ConversationFindBarView: View {
                         }
                     }
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .accessibilityLabel(placeholder)
+                    .accessibilityLabel(resolvedPlaceholder)
 
                 if !viewModel.compactCounterLabel.isEmpty {
                     Text(viewModel.compactCounterLabel)
@@ -81,8 +84,8 @@ public struct ConversationFindBarView: View {
                         .padding(.horizontal, 4)
                         .accessibilityLabel(
                             hasMatches
-                                ? "Match \(viewModel.activeIndex + 1) of \(viewModel.matches.count)"
-                                : "No matches"
+                                ? FindL10n.matchOf(index: viewModel.activeIndex + 1, total: viewModel.matches.count, locale: effectiveLocale)
+                                : FindL10n.noMatches(locale: effectiveLocale)
                         )
                 }
 
@@ -90,7 +93,7 @@ public struct ConversationFindBarView: View {
                     symbol: "chevron.up",
                     symbolSize: 16,
                     color: palette.icon.color,
-                    accessibilityLabel: "Previous match",
+                    accessibilityLabel: FindL10n.previousMatch(locale: effectiveLocale),
                     isDisabled: !hasMatches
                 ) {
                     if let match = viewModel.stepPrevious() {
@@ -102,7 +105,7 @@ public struct ConversationFindBarView: View {
                     symbol: "chevron.down",
                     symbolSize: 16,
                     color: palette.icon.color,
-                    accessibilityLabel: "Next match",
+                    accessibilityLabel: FindL10n.nextMatch(locale: effectiveLocale),
                     isDisabled: !hasMatches
                 ) {
                     if let match = viewModel.stepNext() {
@@ -114,7 +117,7 @@ public struct ConversationFindBarView: View {
                     symbol: "xmark",
                     symbolSize: 16,
                     color: palette.icon.color,
-                    accessibilityLabel: "Close find"
+                    accessibilityLabel: FindL10n.closeFind(locale: effectiveLocale)
                 ) {
                     viewModel.close()
                     onClose?()
@@ -129,13 +132,13 @@ public struct ConversationFindBarView: View {
                     .padding(.horizontal, 10)
 
                 HStack(spacing: 8) {
-                    excerptOrStatusView
+                    excerptOrStatusView(locale: effectiveLocale)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     if hasOlder, let onLoadOlder {
                         let loading = olderHistory?.isLoading == true
                         Button(action: onLoadOlder) {
-                            Text(loading ? "Loading…" : "Load older")
+                            Text(loading ? FindL10n.loading(locale: effectiveLocale) : FindL10n.loadOlder(locale: effectiveLocale))
                                 .font(GoatTokens.Typography.caption)
                                 .fontWeight(.semibold)
                                 .foregroundStyle(palette.foreground.color)
@@ -157,7 +160,7 @@ public struct ConversationFindBarView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "clock.arrow.circlepath")
                                     .font(.system(size: 13, weight: .medium))
-                                Text("Search history")
+                                Text(FindL10n.searchHistory(locale: effectiveLocale))
                                     .font(GoatTokens.Typography.caption)
                                     .fontWeight(.semibold)
                                     .lineLimit(1)
@@ -169,7 +172,7 @@ public struct ConversationFindBarView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Search history")
+                        .accessibilityLabel(FindL10n.searchHistory(locale: effectiveLocale))
                     }
                 }
                 .padding(.horizontal, 12)
@@ -198,7 +201,7 @@ public struct ConversationFindBarView: View {
     }
 
     @ViewBuilder
-    private var excerptOrStatusView: some View {
+    private func excerptOrStatusView(locale effectiveLocale: Locale) -> some View {
         let hasOlder = olderHistory?.hasMore == true
         if let excerpt = viewModel.activeExcerpt {
             Text(
@@ -206,13 +209,13 @@ public struct ConversationFindBarView: View {
             )
             .font(GoatTokens.Typography.caption)
             .lineLimit(1)
-        } else if let status = viewModel.statusMessage(hasOlderHistory: hasOlder) {
+        } else if let status = viewModel.statusMessage(hasOlderHistory: hasOlder, locale: effectiveLocale) {
             Text(status)
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
         } else if hasOlder {
-            Text("Searching loaded messages")
+            Text(FindL10n.searchingLoadedMessages(locale: effectiveLocale))
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)

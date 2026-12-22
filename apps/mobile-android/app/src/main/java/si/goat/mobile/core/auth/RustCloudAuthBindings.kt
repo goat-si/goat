@@ -1,16 +1,17 @@
 package si.goat.mobile.core.auth
 
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.DirectCloudAuthUniFfi
 import si.goat.mobile.core.rpc.optNullableString
 import si.goat.mobile.features.library.projects.sanitizeAccountError
 import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
-import java.security.SecureRandom
 
 /**
  * Zero-reflection, R8-safe 1:1 binding for Rust `CloudAuthManagerHandle`
- * (`crates/goat2-client-ffi/src/cloud_auth_ffi.rs`).
+ * (`crates/goat2-client-ffi/src/cloud_auth_ffi.rs`), wired directly through
+ * [DirectCloudAuthUniFfi] with a headless-JVM-only fallback when native `.so` is absent.
  */
 
 enum class FfiCloudSessionState { SIGNED_OUT, AUTHENTICATED, REFRESH_REQUIRED, REVOKED }
@@ -87,7 +88,7 @@ sealed class FfiCloudAuthException(message: String) : Exception(message) {
     class DpopSignerFailed(reason: String = "platform DPoP signer operation failed") : FfiCloudAuthException(reason)
 }
 
-/** 1:1 mirror of Rust `CloudAuthManagerHandle` UniFFI exports. */
+/** 1:1 contract of Rust `CloudAuthManagerHandle` UniFFI exports. */
 interface RustCloudAuthManagerBinding {
     fun restoreSession(nowMs: Long): FfiCloudSessionMeta?
     fun signIn(tokens: FfiCloudTokensInput, nowMs: Long): FfiCloudSessionMeta
@@ -116,12 +117,32 @@ object RustCloudAuthManagerAdapter {
     @Volatile
     private var factoryOverride: ((RustSecretStoreBridge, RustDpopSignerBridge, FfiCloudAuthConfig) -> RustCloudAuthManagerBinding)? = null
 
+    @Volatile
+    internal var directOpener: (RustSecretStoreBridge, RustDpopSignerBridge, FfiCloudAuthConfig) -> RustCloudAuthManagerBinding? =
+        DirectCloudAuthUniFfi::openCloudAuthManager
+
+    @Volatile
+    internal var directDefaultConfigProvider: () -> FfiCloudAuthConfig? =
+        DirectCloudAuthUniFfi::defaultCloudAuthConfig
+
     internal fun setFactoryOverrideForTests(
         factory: ((RustSecretStoreBridge, RustDpopSignerBridge, FfiCloudAuthConfig) -> RustCloudAuthManagerBinding)?,
     ) { factoryOverride = factory }
 
-    internal fun resetForTests() { factoryOverride = null }
+    internal fun resetForTests() {
+        factoryOverride = null
+        directOpener = DirectCloudAuthUniFfi::openCloudAuthManager
+        directDefaultConfigProvider = DirectCloudAuthUniFfi::defaultCloudAuthConfig
+    }
 
+    /** Returns canonical Rust default config when native FFI is available, else JVM defaults. */
+    fun defaultConfig(): FfiCloudAuthConfig = directDefaultConfigProvider() ?: FfiCloudAuthConfig()
+
+    /**
+     * Opens the authoritative Rust `CloudAuthManagerHandle` via [DirectCloudAuthUniFfi].
+     * Rust [FfiCloudAuthException] errors propagate immediately without fallback; the compact
+     * [JvmTestCloudAuthFallback] is used ONLY when native `.so` is absent on headless JVM tests.
+     */
     fun open(
         secretStore: RustSecretStoreBridge,
         dpopSigner: RustDpopSignerBridge,
@@ -129,14 +150,12 @@ object RustCloudAuthManagerAdapter {
     ): RustCloudAuthManagerBinding {
         validateConfig(config)
         factoryOverride?.let { return it(secretStore, dpopSigner, config) }
-        // BETA7_DIRECT_UNIFFI_BIND:
-        //   val handle = expo.modules.goatpenrs.core.CloudAuthManagerHandle(secretStore, dpopSigner, config)
-        //   return DirectCloudAuthManagerBinding(handle)
-        return InProcessCloudAuthManager(secretStore, dpopSigner, config)
+        directOpener(secretStore, dpopSigner, config)?.let { return it }
+        return JvmTestCloudAuthFallback(secretStore, dpopSigner, config)
     }
 
     internal fun validateConfig(config: FfiCloudAuthConfig) {
-        if (!VAULT_NAMESPACE_REGEX.matches(config.vaultNamespace) || config.maxDpopNonceOrigins !in 1..256) {
+        if (!VAULT_NAMESPACE_REGEX.matches(config.vaultNamespace) || config.vaultNamespace.contains("..") || config.maxDpopNonceOrigins !in 1..256) {
             throw FfiCloudAuthException.InvalidInput()
         }
     }
@@ -145,272 +164,209 @@ object RustCloudAuthManagerAdapter {
         if (vaultNamespace == RUST_DEFAULT_VAULT_NAMESPACE) MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY
         else "${MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY}.$vaultNamespace"
 
-    /** Rust-parity OAuth callback verifier (`crates/goat2-client-core/src/cloud_auth/validator.rs`). */
-    fun verifyOAuthCallbackStrict(
-        callbackUrl: String,
-        expectedRedirectUri: String,
-        expectedState: String,
-    ): FfiOAuthCallbackResult {
-        if (!isAllowedRedirectUri(expectedRedirectUri) || expectedState.length < MIN_OAUTH_STATE_LEN || hasControlChar(expectedState)) {
+    /** Strict OAuth callback verifier (parity with Rust `cloud_auth/validator.rs`). */
+    fun verifyOAuthCallbackStrict(callbackUrl: String, expectedRedirectUri: String, expectedState: String): FfiOAuthCallbackResult {
+        if (!isAllowedRedirectUri(expectedRedirectUri) || expectedState.length < MIN_OAUTH_STATE_LEN || hasCtrl(expectedState)) {
             throw FfiCloudAuthException.InvalidCallback("Invalid OAuth session parameters.")
         }
-        val parsed = runCatching { URI(callbackUrl) }.getOrNull()
-            ?: throw FfiCloudAuthException.InvalidCallback("Malformed OAuth callback URL.")
-        val expected = runCatching { URI(expectedRedirectUri) }.getOrNull()
-            ?: throw FfiCloudAuthException.InvalidCallback("Invalid OAuth redirect URI.")
-        if (!parsed.scheme.equals(expected.scheme, ignoreCase = true) || !parsed.host.equals(expected.host, ignoreCase = true) ||
+        val parsed = runCatching { URI(callbackUrl) }.getOrNull() ?: throw FfiCloudAuthException.InvalidCallback("Malformed OAuth callback URL.")
+        val expected = runCatching { URI(expectedRedirectUri) }.getOrNull() ?: throw FfiCloudAuthException.InvalidCallback("Invalid OAuth redirect URI.")
+        if (!parsed.scheme.equals(expected.scheme, true) || !parsed.host.equals(expected.host, true) ||
             parsed.path != expected.path || parsed.rawUserInfo != null || parsed.port != -1 || parsed.rawFragment != null
-        ) {
-            throw FfiCloudAuthException.InvalidCallback("OAuth callback did not match the allowlisted app redirect URI.")
-        }
-        var returnedState: String? = null
-        var seenError = false
-        var errorParam: String? = null
-        var handoff: String? = null
-        var code: String? = null
-        var handoffCode: String? = null
+        ) throw FfiCloudAuthException.InvalidCallback("OAuth callback did not match the allowlisted app redirect URI.")
+
+        val seen = HashMap<String, String>()
         for (pair in parsed.rawQuery.orEmpty().split('&')) {
             if (pair.isEmpty()) continue
             val eq = pair.indexOf('=')
-            val key = decodeQueryPart(if (eq >= 0) pair.substring(0, eq) else pair)
-            val value = decodeQueryPart(if (eq >= 0) pair.substring(eq + 1) else "")
-            when (key) {
-                "state" -> if (returnedState != null) throw FfiCloudAuthException.InvalidCallback("Duplicate OAuth state parameter.") else returnedState = value
-                "error" -> if (seenError) throw FfiCloudAuthException.InvalidCallback("Duplicate OAuth error parameter.") else { seenError = true; if (value.isNotEmpty()) errorParam = value }
-                "handoff" -> if (handoff != null) throw FfiCloudAuthException.InvalidCallback("Duplicate OAuth handoff parameter.") else handoff = value
-                "code" -> if (code != null) throw FfiCloudAuthException.InvalidCallback("Duplicate OAuth code parameter.") else code = value
-                "handoff_code" -> if (handoffCode != null) throw FfiCloudAuthException.InvalidCallback("Duplicate OAuth handoff_code parameter.") else handoffCode = value
+            val key = decodePart(if (eq >= 0) pair.substring(0, eq) else pair)
+            val value = decodePart(if (eq >= 0) pair.substring(eq + 1) else "")
+            if (key in setOf("state", "error", "handoff", "code", "handoff_code")) {
+                if (seen.put(key, value) != null) throw FfiCloudAuthException.InvalidCallback("Duplicate OAuth $key parameter.")
             }
         }
-        val state = returnedState ?: throw FfiCloudAuthException.InvalidCallback("OAuth state mismatch. Please try signing in again.")
+        val state = seen["state"] ?: throw FfiCloudAuthException.InvalidCallback("OAuth state mismatch. Please try signing in again.")
         if (!constantTimeEqual(state, expectedState)) throw FfiCloudAuthException.InvalidCallback("OAuth state mismatch. Please try signing in again.")
-        if (errorParam != null) {
-            throw FfiCloudAuthException.InvalidCallback("OAuth authorization was denied.", providerError = sanitizeAccountError(IllegalStateException(errorParam)))
+        seen["error"]?.takeIf { it.isNotEmpty() }?.let {
+            throw FfiCloudAuthException.InvalidCallback("OAuth authorization was denied.", sanitizeAccountError(IllegalStateException(it)))
         }
-        val rawCode = (handoff ?: code ?: handoffCode)?.trim().orEmpty()
-        if (rawCode.isEmpty() || rawCode.length > MAX_TOKEN_BYTES || hasControlChar(rawCode)) {
+        val rawCode = (seen["handoff"] ?: seen["code"] ?: seen["handoff_code"])?.trim().orEmpty()
+        if (rawCode.isEmpty() || rawCode.length > MAX_TOKEN_BYTES || hasCtrl(rawCode)) {
             throw FfiCloudAuthException.InvalidCallback("OAuth callback did not include an authorization code.")
         }
-        return FfiOAuthCallbackResult(code = rawCode, state = state)
+        return FfiOAuthCallbackResult(rawCode, state)
     }
 
     internal fun isAllowedRedirectUri(raw: String): Boolean {
-        val uri = runCatching { URI(raw) }.getOrNull() ?: return false
-        return uri.scheme?.lowercase() in ALLOWED_SCHEMES && uri.rawUserInfo == null && uri.port == -1 &&
-            uri.host?.lowercase() == "oauth" && uri.path == "/callback" && uri.rawQuery == null && uri.rawFragment == null
+        val u = runCatching { URI(raw) }.getOrNull() ?: return false
+        return u.scheme?.lowercase() in ALLOWED_SCHEMES && u.rawUserInfo == null && u.port == -1 &&
+            u.host?.lowercase() == "oauth" && u.path == "/callback" && u.rawQuery == null && u.rawFragment == null
     }
 
     internal fun constantTimeEqual(a: String, b: String): Boolean =
         a.isNotEmpty() && b.isNotEmpty() && MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 
-    private fun decodeQueryPart(raw: String): String = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
-    private fun hasControlChar(value: String): Boolean = value.any { it.isISOControl() || it == '\u2028' || it == '\u2029' }
-    private fun isPrintableAscii(value: String): Boolean = value.all { it.code in 0x21..0x7E }
+    private fun decodePart(raw: String): String = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+    private fun hasCtrl(s: String): Boolean = s.any { it.isISOControl() || it == '\u2028' || it == '\u2029' }
+    private fun isPrintable(s: String): Boolean = s.all { it.code in 0x21..0x7E }
 
-    private fun normalizeDpopHtu(raw: String, allowLoopbackHttp: Boolean): Pair<String, String> {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty() || hasControlChar(trimmed)) throw FfiCloudAuthException.OriginRejected()
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: throw FfiCloudAuthException.OriginRejected()
-        if (uri.rawUserInfo != null) throw FfiCloudAuthException.OriginRejected()
-        val scheme = uri.scheme?.lowercase() ?: throw FfiCloudAuthException.OriginRejected()
-        val host = uri.host?.lowercase() ?: throw FfiCloudAuthException.OriginRejected()
-        val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
-        if (scheme != "https" && !(allowLoopbackHttp && scheme == "http" && isLoopback)) throw FfiCloudAuthException.OriginRejected()
-        val portSuffix = if (uri.port != -1 && !(scheme == "https" && uri.port == 443) && !(scheme == "http" && uri.port == 80)) ":${uri.port}" else ""
-        val origin = "$scheme://$host$portSuffix"
-        return "$origin${uri.rawPath.orEmpty().ifEmpty { "/" }}" to origin
+    private fun isCanonicalB64Url32(raw: String): Boolean {
+        if (raw.contains('=')) return false
+        val dec = b64UrlDecode(raw) ?: return false
+        return dec.size == 32 && dec.any { it != 0.toByte() } && b64UrlEncode(dec) == raw
     }
 
-    private fun computeJwkThumbprint(jwk: FfiDpopPublicJwk): String {
-        if (jwk.kty != "EC" || jwk.crv != "P-256") throw FfiCloudAuthException.DpopFailed()
-        if (!isCanonicalB64Url32NonZero(jwk.x) || !isCanonicalB64Url32NonZero(jwk.y)) {
+    private fun thumbprint(jwk: FfiDpopPublicJwk): String {
+        if (jwk.kty != "EC" || jwk.crv != "P-256" || !isCanonicalB64Url32(jwk.x) || !isCanonicalB64Url32(jwk.y)) {
             throw FfiCloudAuthException.DpopFailed()
         }
         return b64UrlEncode(sha256("""{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}""".toByteArray(Charsets.UTF_8)))
     }
 
-    private fun isCanonicalB64Url32NonZero(raw: String): Boolean {
-        if (raw.contains('=')) return false
-        val decoded = b64UrlDecode(raw) ?: return false
-        return decoded.size == 32 && decoded.any { it != 0.toByte() } && b64UrlEncode(decoded) == raw
+    private fun normalizeHtu(raw: String, allowLoopback: Boolean): Pair<String, String> {
+        val t = raw.trim()
+        val u = if (t.isEmpty() || hasCtrl(t)) null else runCatching { URI(t) }.getOrNull()
+        val scheme = u?.scheme?.lowercase() ?: throw FfiCloudAuthException.OriginRejected()
+        val host = u.host?.lowercase() ?: throw FfiCloudAuthException.OriginRejected()
+        val loopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
+        if (u.rawUserInfo != null || (scheme != "https" && !(allowLoopback && scheme == "http" && loopback))) {
+            throw FfiCloudAuthException.OriginRejected()
+        }
+        val port = if (u.port != -1 && !(scheme == "https" && u.port == 443) && !(scheme == "http" && u.port == 80)) ":${u.port}" else ""
+        val origin = "$scheme://$host$port"
+        return "$origin${u.rawPath.orEmpty().ifEmpty { "/" }}" to origin
     }
 
-    private class InProcessCloudAuthManager(
-        private val secretStore: RustSecretStoreBridge,
-        private val dpopSigner: RustDpopSignerBridge,
-        private val config: FfiCloudAuthConfig,
+    /** Headless-JVM-only fallback used exclusively when native `.so` is absent (`uniffiStub`). */
+    private class JvmTestCloudAuthFallback(
+        private val store: RustSecretStoreBridge,
+        private val signer: RustDpopSignerBridge,
+        private val cfg: FfiCloudAuthConfig,
     ) : RustCloudAuthManagerBinding {
         private val lock = Any()
-        private val random = SecureRandom()
-        private val vaultKey = vaultTokensKey(config.vaultNamespace)
-        private var sessionGeneration = 0L
-        private var refreshEpoch = 0L
-        private var inFlightRefresh: FfiRefreshTicket? = null
-        private var revokedLatched = false
-        private var revokedAccountId: String? = null
-        private var wipeFailed = false
+        private val vaultKey = vaultTokensKey(cfg.vaultNamespace)
+        private var gen = 0L; private var epoch = 0L; private var inFlight: FfiRefreshTicket? = null
+        private var revoked = false; private var revokedAcct: String? = null; private var wipeFailed = false
         private var tokens: FfiCloudTokensInput? = null
         private val nonces = LinkedHashMap<String, String>(16, 0.75f, true)
 
         override fun restoreSession(nowMs: Long): FfiCloudSessionMeta? = synchronized(lock) {
-            if (wipeFailed || revokedLatched) throw FfiCloudAuthException.Conflict()
-            val raw = runCatching { secretStore.getSecret(vaultKey) }.getOrElse { throw FfiCloudAuthException.SecretStoreFailed() }
+            if (wipeFailed || revoked) throw FfiCloudAuthException.Conflict()
+            val raw = runCatching { store.getSecret(vaultKey) }.getOrElse { throw FfiCloudAuthException.SecretStoreFailed() }
             if (raw.isNullOrBlank()) {
-                if (tokens != null || inFlightRefresh != null) { sessionGeneration += 1L; tokens = null; inFlightRefresh = null; nonces.clear() }
+                if (tokens != null || inFlight != null) { gen++; tokens = null; inFlight = null; nonces.clear() }
                 return null
             }
-            val parsed = decodeTokens(raw) ?: throw FfiCloudAuthException.Conflict()
-            validateTokens(parsed)
-            sessionGeneration += 1L; inFlightRefresh = null; nonces.clear(); tokens = parsed
-            toMeta(parsed, nowMs)
+            val parsed = runCatching {
+                val o = JSONObject(raw)
+                if (o.optInt("v", 0) != 1) return@runCatching null
+                FfiCloudTokensInput(o.getString("accountId"), o.getString("accessToken"), o.optNullableString("refreshToken"), o.optLong("expiresAtMs", 0L), o.optNullableString("dpopThumbprint"))
+            }.getOrNull() ?: throw FfiCloudAuthException.Conflict()
+            validate(parsed); gen++; inFlight = null; nonces.clear(); tokens = parsed
+            meta(parsed, nowMs)
         }
 
         override fun signIn(tokens: FfiCloudTokensInput, nowMs: Long): FfiCloudSessionMeta = synchronized(lock) {
-            validateTokens(tokens)
-            runCatching { secretStore.setSecret(vaultKey, encodeTokens(tokens)) }.getOrElse { throw FfiCloudAuthException.SecretStoreFailed() }
-            sessionGeneration += 1L; inFlightRefresh = null; revokedLatched = false; revokedAccountId = null; wipeFailed = false; nonces.clear(); this.tokens = tokens
-            toMeta(tokens, nowMs)
+            validate(tokens)
+            persist(tokens)
+            gen++; inFlight = null; revoked = false; revokedAcct = null; wipeFailed = false; nonces.clear(); this.tokens = tokens
+            meta(tokens, nowMs)
         }
 
         override fun sessionMeta(nowMs: Long): FfiCloudSessionMeta? = synchronized(lock) {
-            tokens?.let { toMeta(it, nowMs) } ?: revokedAccountId?.let { FfiCloudSessionMeta(it, FfiCloudSessionState.REVOKED, null) }
+            tokens?.let { meta(it, nowMs) } ?: revokedAcct?.let { FfiCloudSessionMeta(it, FfiCloudSessionState.REVOKED, null) }
         }
 
         override fun sessionState(nowMs: Long): FfiCloudSessionState = synchronized(lock) {
-            if (revokedLatched) FfiCloudSessionState.REVOKED else sessionMeta(nowMs)?.state ?: FfiCloudSessionState.SIGNED_OUT
+            if (revoked) FfiCloudSessionState.REVOKED else sessionMeta(nowMs)?.state ?: FfiCloudSessionState.SIGNED_OUT
         }
 
-        override fun verifyOAuthCallback(callbackUrl: String, expectedRedirectUri: String, expectedState: String): FfiOAuthCallbackResult =
+        override fun verifyOAuthCallback(callbackUrl: String, expectedRedirectUri: String, expectedState: String) =
             verifyOAuthCallbackStrict(callbackUrl, expectedRedirectUri, expectedState)
 
         override fun beginRefresh(nowMs: Long, force: Boolean): FfiRefreshStartOutcome = synchronized(lock) {
-            val current = tokens ?: throw FfiCloudAuthException.SignedOut()
-            if (!force && nowMs + config.refreshSkewMs < current.expiresAtMs) return FfiRefreshStartOutcome.FreshTokenAvailable(current.expiresAtMs)
-            inFlightRefresh?.let { return FfiRefreshStartOutcome.InFlight(it.refreshEpoch) }
-            refreshEpoch += 1L
-            FfiRefreshTicket(sessionGeneration, refreshEpoch).also { inFlightRefresh = it }
-                .let { FfiRefreshStartOutcome.Proceed(it.sessionGeneration, it.refreshEpoch) }
+            val cur = tokens ?: throw FfiCloudAuthException.SignedOut()
+            if (!force && nowMs + cfg.refreshSkewMs < cur.expiresAtMs) return FfiRefreshStartOutcome.FreshTokenAvailable(cur.expiresAtMs)
+            inFlight?.let { return FfiRefreshStartOutcome.InFlight(it.refreshEpoch) }
+            val ticket = FfiRefreshTicket(gen, ++epoch).also { inFlight = it }
+            FfiRefreshStartOutcome.Proceed(ticket.sessionGeneration, ticket.refreshEpoch)
         }
 
         override fun commitRefresh(ticket: FfiRefreshTicket, newTokens: FfiCloudTokensInput, nowMs: Long): FfiCloudSessionMeta = synchronized(lock) {
             val active = tokens ?: throw FfiCloudAuthException.Conflict()
-            if (inFlightRefresh != ticket || ticket.sessionGeneration != sessionGeneration || newTokens.accountId != active.accountId) {
-                throw FfiCloudAuthException.Conflict()
-            }
-            validateTokens(newTokens)
-            runCatching { secretStore.setSecret(vaultKey, encodeTokens(newTokens)) }.getOrElse { throw FfiCloudAuthException.SecretStoreFailed() }
-            sessionGeneration += 1L; inFlightRefresh = null; tokens = newTokens
-            toMeta(newTokens, nowMs)
+            if (inFlight != ticket || ticket.sessionGeneration != gen || newTokens.accountId != active.accountId) throw FfiCloudAuthException.Conflict()
+            validate(newTokens); persist(newTokens); gen++; inFlight = null; tokens = newTokens
+            meta(newTokens, nowMs)
         }
 
         override fun abortRefresh(ticket: FfiRefreshTicket): Boolean = synchronized(lock) {
-            if (inFlightRefresh == ticket && ticket.sessionGeneration == sessionGeneration) { inFlightRefresh = null; true } else false
+            (inFlight == ticket && ticket.sessionGeneration == gen).also { if (it) inFlight = null }
         }
 
         override fun recordDpopNonce(targetUrl: String, nonce: String): String = synchronized(lock) {
-            if (nonce.isEmpty() || nonce.length > MAX_DPOP_NONCE_BYTES || !isPrintableAscii(nonce)) throw FfiCloudAuthException.DpopFailed()
-            val (_, origin) = normalizeDpopHtu(targetUrl, config.allowLoopbackHttp)
+            if (nonce.isEmpty() || nonce.length > MAX_DPOP_NONCE_BYTES || !isPrintable(nonce)) throw FfiCloudAuthException.DpopFailed()
+            val (_, origin) = normalizeHtu(targetUrl, cfg.allowLoopbackHttp)
             nonces[origin] = nonce
-            val maxOrigins = config.maxDpopNonceOrigins.coerceAtLeast(1)
-            val iter = nonces.entries.iterator()
-            while (nonces.size > maxOrigins && iter.hasNext()) { iter.next(); iter.remove() }
+            while (nonces.size > cfg.maxDpopNonceOrigins.coerceAtLeast(1)) nonces.remove(nonces.keys.first())
             origin
         }
 
         override fun mintDpopProof(httpMethod: String, targetUrl: String, nonce: String?, issuedAtSecs: Long, bindAccessToken: Boolean): FfiDpopProofResult {
-            if (issuedAtSecs <= 0L) throw FfiCloudAuthException.DpopFailed()
             val htm = httpMethod.trim().uppercase()
-            if (htm !in ALLOWED_HTTP_METHODS) throw FfiCloudAuthException.DpopFailed()
-            val (htu, origin) = normalizeDpopHtu(targetUrl, config.allowLoopbackHttp)
-            val (effectiveNonce, accessToken, expectedJkt, observedGen) = synchronized(lock) {
+            if (issuedAtSecs <= 0L || htm !in ALLOWED_HTTP_METHODS) throw FfiCloudAuthException.DpopFailed()
+            val (htu, origin) = normalizeHtu(targetUrl, cfg.allowLoopbackHttp)
+            val snap = synchronized(lock) {
                 val tok = if (bindAccessToken) tokens?.accessToken ?: throw FfiCloudAuthException.SignedOut() else null
-                val jkt = if (bindAccessToken) tokens?.dpopThumbprint else null
-                Quad(nonce ?: nonces[origin], tok, jkt, sessionGeneration)
+                arrayOf<Any?>(nonce ?: nonces[origin], tok, if (bindAccessToken) tokens?.dpopThumbprint else null, gen)
             }
-            if (effectiveNonce != null && (effectiveNonce.isEmpty() || effectiveNonce.length > MAX_DPOP_NONCE_BYTES || !isPrintableAscii(effectiveNonce))) {
-                throw FfiCloudAuthException.DpopFailed()
-            }
-            val jwk = runCatching { dpopSigner.publicKeyJwk() }.getOrElse { throw FfiCloudAuthException.DpopSignerFailed() }
-            val jkt = computeJwkThumbprint(jwk)
-            if (expectedJkt != null && expectedJkt != jkt) throw FfiCloudAuthException.DpopFailed()
-            val jti = generateUuidV4()
-            val headerJson = JSONObject().put("typ", "dpop+jwt").put("alg", "ES256")
-                .put("jwk", JSONObject().put("kty", jwk.kty).put("crv", jwk.crv).put("x", jwk.x).put("y", jwk.y)).toString()
-            val payloadJson = JSONObject().put("htm", htm).put("htu", htu).put("jti", jti).put("iat", issuedAtSecs).apply {
-                accessToken?.let { put("ath", b64UrlEncode(sha256(it.toByteArray(Charsets.UTF_8)))) }
-                effectiveNonce?.let { put("nonce", it) }
+            val effNonce = snap[0] as String?; val accessTok = snap[1] as String?; val expJkt = snap[2] as String?; val obsGen = snap[3] as Long
+            if (effNonce != null && (effNonce.isEmpty() || effNonce.length > MAX_DPOP_NONCE_BYTES || !isPrintable(effNonce))) throw FfiCloudAuthException.DpopFailed()
+            val jwk = runCatching { signer.publicKeyJwk() }.getOrElse { throw FfiCloudAuthException.DpopSignerFailed() }
+            val jkt = thumbprint(jwk)
+            if (expJkt != null && expJkt != jkt) throw FfiCloudAuthException.DpopFailed()
+            val jti = java.util.UUID.randomUUID().toString()
+            val hdr = JSONObject().put("typ", "dpop+jwt").put("alg", "ES256").put("jwk", JSONObject().put("kty", jwk.kty).put("crv", jwk.crv).put("x", jwk.x).put("y", jwk.y)).toString()
+            val pay = JSONObject().put("htm", htm).put("htu", htu).put("jti", jti).put("iat", issuedAtSecs).apply {
+                accessTok?.let { put("ath", b64UrlEncode(sha256(it.toByteArray(Charsets.UTF_8)))) }
+                effNonce?.let { put("nonce", it) }
             }.toString()
-            val signingInput = "${b64UrlEncode(headerJson.toByteArray(Charsets.UTF_8))}.${b64UrlEncode(payloadJson.toByteArray(Charsets.UTF_8))}"
-            val sig = runCatching { dpopSigner.signEs256(signingInput.toByteArray(Charsets.UTF_8)) }.getOrElse { throw FfiCloudAuthException.DpopSignerFailed() }
-            if (sig.size != 64 || sig.copyOfRange(0, 32).all { it == 0.toByte() } || sig.copyOfRange(32, 64).all { it == 0.toByte() }) {
-                throw FfiCloudAuthException.DpopFailed()
-            }
-            synchronized(lock) { if (bindAccessToken && sessionGeneration != observedGen) throw FfiCloudAuthException.Conflict() }
-            return FfiDpopProofResult("$signingInput.${b64UrlEncode(sig)}", jkt, htm, htu, jti, issuedAtSecs, effectiveNonce)
+            val input = "${b64UrlEncode(hdr.toByteArray(Charsets.UTF_8))}.${b64UrlEncode(pay.toByteArray(Charsets.UTF_8))}"
+            val sig = runCatching { signer.signEs256(input.toByteArray(Charsets.UTF_8)) }.getOrElse { throw FfiCloudAuthException.DpopSignerFailed() }
+            if (sig.size != 64 || sig.copyOfRange(0, 32).all { it == 0.toByte() } || sig.copyOfRange(32, 64).all { it == 0.toByte() }) throw FfiCloudAuthException.DpopFailed()
+            synchronized(lock) { if (bindAccessToken && gen != obsGen) throw FfiCloudAuthException.Conflict() }
+            return FfiDpopProofResult("$input.${b64UrlEncode(sig)}", jkt, htm, htu, jti, issuedAtSecs, effNonce)
         }
 
-        override fun publicKeyThumbprint(): String =
-            computeJwkThumbprint(runCatching { dpopSigner.publicKeyJwk() }.getOrElse { throw FfiCloudAuthException.DpopSignerFailed() })
+        override fun publicKeyThumbprint(): String = thumbprint(runCatching { signer.publicKeyJwk() }.getOrElse { throw FfiCloudAuthException.DpopSignerFailed() })
+        override fun signOut() = teardown(false)
+        override fun markRevoked() = teardown(true)
 
-        override fun signOut() = teardown(revoked = false)
-        override fun markRevoked() = teardown(revoked = true)
-
-        private fun teardown(revoked: Boolean) = synchronized(lock) {
-            val priorAccountId = tokens?.accountId ?: revokedAccountId
-            sessionGeneration += 1L; inFlightRefresh = null; tokens = null; nonces.clear()
-            revokedLatched = revoked
-            revokedAccountId = if (revoked) priorAccountId else null
-            runCatching { secretStore.deleteSecret(vaultKey) }.onFailure { wipeFailed = true; throw FfiCloudAuthException.SecretStoreFailed() }
+        private fun teardown(isRevoked: Boolean) = synchronized(lock) {
+            val prev = tokens?.accountId ?: revokedAcct
+            gen++; inFlight = null; tokens = null; nonces.clear(); revoked = isRevoked; revokedAcct = if (isRevoked) prev else null
+            runCatching { store.deleteSecret(vaultKey) }.onFailure { wipeFailed = true; throw FfiCloudAuthException.SecretStoreFailed() }
             wipeFailed = false
         }
 
-        private fun toMeta(t: FfiCloudTokensInput, nowMs: Long): FfiCloudSessionMeta = FfiCloudSessionMeta(
-            accountId = t.accountId,
-            state = if (t.expiresAtMs > 0L && nowMs + config.refreshSkewMs >= t.expiresAtMs) FfiCloudSessionState.REFRESH_REQUIRED else FfiCloudSessionState.AUTHENTICATED,
-            expiresAtMs = t.expiresAtMs.takeIf { it > 0L },
+        private fun meta(t: FfiCloudTokensInput, nowMs: Long) = FfiCloudSessionMeta(
+            t.accountId,
+            if (t.expiresAtMs > 0L && nowMs + cfg.refreshSkewMs >= t.expiresAtMs) FfiCloudSessionState.REFRESH_REQUIRED else FfiCloudSessionState.AUTHENTICATED,
+            t.expiresAtMs.takeIf { it > 0L },
         )
 
-        private fun validateTokens(t: FfiCloudTokensInput) {
-            if (t.accountId.isEmpty() || t.accountId.length > 256 || t.accountId.trim() != t.accountId || hasControlChar(t.accountId)) {
-                throw FfiCloudAuthException.InvalidInput()
-            }
-            if (t.accessToken.isEmpty() || t.accessToken.length > MAX_TOKEN_BYTES || !isPrintableAscii(t.accessToken) || t.expiresAtMs <= 0L) {
-                throw FfiCloudAuthException.InvalidInput()
-            }
-            t.refreshToken?.let { if (it.isEmpty() || it.length > MAX_TOKEN_BYTES || !isPrintableAscii(it)) throw FfiCloudAuthException.InvalidInput() }
-            t.dpopThumbprint?.let { if (!isCanonicalB64Url32NonZero(it)) throw FfiCloudAuthException.InvalidInput() }
+        private fun validate(t: FfiCloudTokensInput) {
+            if (t.accountId.isEmpty() || t.accountId.length > 256 || t.accountId.trim() != t.accountId || hasCtrl(t.accountId) ||
+                t.accessToken.isEmpty() || t.accessToken.length > MAX_TOKEN_BYTES || !isPrintable(t.accessToken) || t.expiresAtMs <= 0L ||
+                (t.refreshToken != null && (t.refreshToken.isEmpty() || t.refreshToken.length > MAX_TOKEN_BYTES || !isPrintable(t.refreshToken))) ||
+                (t.dpopThumbprint != null && !isCanonicalB64Url32(t.dpopThumbprint))
+            ) throw FfiCloudAuthException.InvalidInput()
         }
 
-        private fun encodeTokens(t: FfiCloudTokensInput): String = JSONObject().put("v", 1).put("accountId", t.accountId)
-            .put("accessToken", t.accessToken).put("expiresAtMs", t.expiresAtMs).apply {
-                t.refreshToken?.let { put("refreshToken", it) }
-                t.dpopThumbprint?.let { put("dpopThumbprint", it) }
+        private fun persist(t: FfiCloudTokensInput) {
+            val raw = JSONObject().put("v", 1).put("accountId", t.accountId).put("accessToken", t.accessToken).put("expiresAtMs", t.expiresAtMs).apply {
+                t.refreshToken?.let { put("refreshToken", it) }; t.dpopThumbprint?.let { put("dpopThumbprint", it) }
             }.toString()
-
-        private fun decodeTokens(raw: String): FfiCloudTokensInput? = runCatching {
-            val o = JSONObject(raw)
-            if (o.optInt("v", 0) != 1) return null
-            FfiCloudTokensInput(
-                o.getString("accountId"), o.getString("accessToken"),
-                o.optNullableString("refreshToken"), o.optLong("expiresAtMs", 0L),
-                o.optNullableString("dpopThumbprint"),
-            )
-        }.getOrNull()
-
-        private fun generateUuidV4(): String {
-            val b = ByteArray(16).also(random::nextBytes)
-            b[6] = ((b[6].toInt() and 0x0F) or 0x40).toByte()
-            b[8] = ((b[8].toInt() and 0x3F) or 0x80).toByte()
-            val hex = "0123456789abcdef"
-            return buildString(36) {
-                for (i in b.indices) {
-                    if (i == 4 || i == 6 || i == 8 || i == 10) append('-')
-                    val v = b[i].toInt() and 0xFF
-                    append(hex[v ushr 4]); append(hex[v and 0x0F])
-                }
-            }
+            runCatching { store.setSecret(vaultKey, raw) }.getOrElse { throw FfiCloudAuthException.SecretStoreFailed() }
         }
-
-        private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
     }
 }

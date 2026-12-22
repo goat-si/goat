@@ -13,6 +13,9 @@
     <!-- Voice dictation microphone capture (`AndroidPcmVoiceCaptureBackend`); requested on mic tap. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- U-P0-9: Foreground service permissions for active Live Voice V2 audio sessions (Android 14+). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- Match apps/mobile/app.config.ts:354-357 Play Store permission hygiene. -->
     <uses-permission
@@ -48,7 +51,8 @@
         <activity
             android:name=".app.MainActivity"
             android:exported="true"
-            android:launchMode="singleTask"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -62,6 +66,35 @@
                 <data android:scheme="${appScheme}" />
                 <!-- RN's scheme for this channel (packages/goat2-client/src/shared/mobileAppIdentity.ts:19-49). -->
                 <data android:scheme="${rnAppScheme}" />
+            </intent-filter>
+
+            <!-- U-P0-11: Verified HTTPS App Links for allowlisted GOAT domains. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="goat.si" />
+                <data android:host="app.goat.si" />
+                <data android:host="trygoat.ai" />
+                <data android:host="app.trygoat.ai" />
+                <data android:pathPrefix="/threads" />
+                <data android:pathPrefix="/bots" />
+                <data android:pathPrefix="/bot" />
+                <data android:pathPrefix="/inbox" />
+                <data android:pathPrefix="/library" />
+                <data android:pathPrefix="/decisions" />
+                <data android:pathPrefix="/pull-requests" />
+                <data android:pathPrefix="/artifact" />
+                <data android:pathPrefix="/artifacts" />
+                <data android:pathPrefix="/notes" />
+                <data android:pathPrefix="/settings" />
+                <data android:pathPrefix="/pair" />
+                <data android:pathPrefix="/connections" />
+                <data android:pathPrefix="/new" />
+                <data android:pathPrefix="/media" />
+                <data android:pathPrefix="/projects" />
+                <data android:pathPrefix="/handoff" />
             </intent-filter>
 
             <intent-filter>
@@ -133,5 +166,30 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- U-P0-9: Home-screen Agent Activity AppWidgetProvider. -->
+        <receiver
+            android:name=".features.usage.widget.AgentActivityWidgetProvider"
+            android:exported="true"
+            android:label="@string/bots_activity">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/subscription_usage_widget_info" />
+        </receiver>
+
+        <!-- U-P0-14: Bounded periodic background sync JobService (no extra Gradle deps). -->
+        <service
+            android:name=".app.GoatBackgroundSyncWorker"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- U-P0-9: Live Voice V2 microphone foreground service (Android 14+ foregroundServiceType). -->
+        <service
+            android:name=".app.LiveVoiceForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 </manifest>

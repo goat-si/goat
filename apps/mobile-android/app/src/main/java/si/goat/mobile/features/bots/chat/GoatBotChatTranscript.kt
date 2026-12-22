@@ -13,8 +13,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -25,6 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.threads.find.ConversationFindMatch
 
 private sealed interface TranscriptRenderSlot {
     val key: String
@@ -42,6 +46,7 @@ private sealed interface TranscriptRenderSlot {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GoatBotTranscript(
     transcript: GoatBotTranscriptState,
@@ -66,6 +71,9 @@ internal fun GoatBotTranscript(
     conversationKey: String,
     isReadingOnScreen: Boolean = true,
     sendGeneration: Int = 0,
+    isRefreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    focusedFindMatch: ConversationFindMatch? = null,
 ) {
     val colors = GoatTheme.colors
     val listState = rememberLazyListState()
@@ -237,15 +245,16 @@ internal fun GoatBotTranscript(
         }
     }
 
-    LaunchedEffect(focusedEntryId) {
-        if (focusedEntryId != null) {
-            if (transcript.hasStreaming && transcript.streamingId == focusedEntryId) {
+    val effectiveFocusedId = focusedFindMatch?.entryId ?: focusedEntryId
+    LaunchedEffect(effectiveFocusedId, focusedFindMatch?.occurrence) {
+        if (effectiveFocusedId != null) {
+            if (transcript.hasStreaming && transcript.streamingId == effectiveFocusedId) {
                 listState.scrollToItem(0)
             } else {
                 val matchIdx = reversedSlots.indexOfFirst { slot ->
                     slot is TranscriptRenderSlot.RowSlot &&
                         slot.row is GoatBotChatRow.Item &&
-                        slot.row.entry.id == focusedEntryId
+                        slot.row.entry.id == effectiveFocusedId
                 }
                 if (matchIdx >= 0) {
                     listState.scrollToItem(matchIdx + trailingOffset)
@@ -263,8 +272,9 @@ internal fun GoatBotTranscript(
         onAnswerFreeform(id, text)
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
+    val transcriptBody: @Composable () -> Unit = {
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
             state = listState,
             reverseLayout = true,
             modifier = Modifier.fillMaxSize(),
@@ -375,6 +385,20 @@ internal fun GoatBotTranscript(
                     .padding(bottom = 8.dp),
             )
         }
+        }
+    }
+    if (onRefresh != null) {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("goat-bot-chat-ptr"),
+        ) {
+            transcriptBody()
+        }
+    } else {
+        transcriptBody()
     }
 }
 

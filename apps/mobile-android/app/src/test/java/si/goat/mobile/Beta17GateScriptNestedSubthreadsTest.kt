@@ -354,7 +354,7 @@ class Beta17GateScriptNestedSubthreadsTest {
         assertNotNull("Depth-1 remote child must expose its LaunchGroupRow pill", depth1Group)
         assertEquals(1, depth1Group!!.depth)
         assertFalse(depth1Group.expanded)
-        assertTrue("Depth-1 pill must reflect running grandchild", depth1Group.label.contains("1 working"))
+        assertTrue("Depth-1 pill must reflect running grandchild", depth1Group.label.contains("1 running"))
 
         // Step 2: Expand depth-1 child (also test raw-key tolerance "peer-node:thr_child") -> depth-2 grandchild renders!
         val depth2Expanded = buildThreadListV2Partition(
@@ -446,7 +446,7 @@ class Beta17GateScriptNestedSubthreadsTest {
         val childGroup = partition.entries
             .filterIsInstance<ThreadListV2Entry.LaunchGroupRow>()
             .single { it.parentKey == "peer-node:peer-node::thr_child" }
-        assertTrue("Remote depth-1 group must show combined total 4 from launch_pages", childGroup.label.startsWith("4 launched"))
+        assertTrue("Remote depth-1 group must show combined total 4 from launch_pages", childGroup.label.startsWith("4 threads"))
         val moreRow = partition.entries
             .filterIsInstance<ThreadListV2Entry.LaunchMoreRow>()
             .single { it.parentKey == "peer-node:peer-node::thr_child" }

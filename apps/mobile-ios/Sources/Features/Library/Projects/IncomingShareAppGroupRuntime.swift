@@ -1,0 +1,514 @@
+import Foundation
+
+public extension Notification.Name {
+    /// Posted when `goat2*://share-handoff` is opened so `GoatAppRootView` refreshes its
+    /// `IncomingShareInboxViewModel` from the App Group handoff inbox.
+    static let goatIncomingShareHandoffDidReceive = Notification.Name("si.goat.native.incomingShareHandoffDidReceive")
+}
+
+/// Process-wide cold-start buffer for incoming `share-handoff?id=<id>` deep links so handoffs
+/// opened before `GoatAppRootView` mounts are consumed cleanly once the root view appears.
+public final class PendingIncomingShareHandoffStore: @unchecked Sendable {
+    public static let shared = PendingIncomingShareHandoffStore()
+
+    private let lock = NSLock()
+    private var hasPendingHandoff = false
+    private var pendingHandoffID: String?
+
+    public init() {}
+
+    public func record(handoffID: String?) {
+        let validated = IncomingShareDraftRouter.validateShareHandoffID(handoffID)
+        lock.withLock {
+            hasPendingHandoff = true
+            if let validated {
+                pendingHandoffID = validated
+            }
+        }
+        var userInfo: [AnyHashable: Any] = [:]
+        if let validated {
+            userInfo["handoffID"] = validated
+        }
+        NotificationCenter.default.post(
+            name: .goatIncomingShareHandoffDidReceive,
+            object: nil,
+            userInfo: userInfo
+        )
+    }
+
+    /// Consumes and returns `(hasPending, handoffID)`.
+    public func takePending() -> (hasPending: Bool, handoffID: String?) {
+        lock.withLock {
+            defer {
+                hasPendingHandoff = false
+                pendingHandoffID = nil
+            }
+            return (hasPendingHandoff, pendingHandoffID)
+        }
+    }
+
+    public func reset() {
+        lock.withLock {
+            hasPendingHandoff = false
+            pendingHandoffID = nil
+        }
+    }
+}
+
+/// Validates `share-handoff` identifiers and maps persisted `IncomingShareDraft` records into
+/// `GoatThreadDraft` routes matching RN `Stack.tsx:549-562` and `NewTaskDestinations.model(for:)`.
+public enum IncomingShareDraftRouter {
+    public static func validateShareHandoffID(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.utf8.count <= 128,
+              trimmed.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Resolves dynamic Share Extension App Group ID & URL scheme using the same rules as
+    /// `GoatShareViewController` so host/extension expectations stay verified in unit tests.
+    public static func resolveExtensionIdentity(
+        infoDictionary: [String: Any]?,
+        bundleIdentifier: String?
+    ) -> (bundleIdentifier: String, appGroupID: String, urlScheme: String) {
+        func clean(_ raw: Any?) -> String? {
+            guard let str = raw as? String else { return nil }
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.contains("$(") else { return nil }
+            return trimmed
+        }
+        let extBundleID = clean(bundleIdentifier)
+            ?? clean(infoDictionary?["CFBundleIdentifier"])
+            ?? "si.goat.goat2.native.share"
+        let lowered = extBundleID.lowercased()
+        let hostBundleID: String = {
+            for suffix in [".share", ".sharing", ".shareextension", ".widgets", ".widget", ".watchkitapp"]
+            where lowered.hasSuffix(suffix) {
+                let prefix = String(extBundleID.dropLast(suffix.count))
+                if !prefix.isEmpty { return prefix }
+            }
+            return extBundleID
+        }()
+        let appGroupID: String = {
+            if let configured = clean(infoDictionary?["GOATAppGroupIdentifier"]),
+               hostBundleID.lowercased() == "si.goat.goat2.native" || configured != "group.si.goat.goat2.native"
+            {
+                return configured
+            }
+            return "group.\(hostBundleID)"
+        }()
+        let fallbackScheme: String = switch hostBundleID.lowercased() {
+        case "si.goat.goat2.mobile": "goat2"
+        case "si.goat.goat2.mobile.dev": "goat2-dev"
+        case "si.goat.goat2.native.dev": "goat2-native-dev"
+        default: "goat2-native"
+        }
+        let urlScheme: String = {
+            if let configured = (clean(infoDictionary?["GOATURLScheme"])
+                ?? clean(infoDictionary?["GOATAppURLScheme"]))?.lowercased(),
+               hostBundleID.lowercased() == "si.goat.goat2.native" || configured != "goat2-native"
+            {
+                return configured
+            }
+            return fallbackScheme
+        }()
+        return (extBundleID, appGroupID, urlScheme)
+    }
+
+    public static func makeThreadDraft(from draft: IncomingShareDraft) -> GoatThreadDraft {
+        var extras: [String: String] = ["incomingShareId": draft.id]
+        let trimmedText = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedText.isEmpty {
+            extras["prompt"] = trimmedText
+        }
+        if !draft.attachments.isEmpty {
+            extras["incomingShareAttachmentCount"] = String(draft.attachments.count)
+        }
+        return GoatThreadDraft(
+            requestId: draft.id,
+            environmentId: draft.destination?.environmentId,
+            projectId: draft.destination?.projectId,
+            defaultMachine: true,
+            extras: extras
+        )
+    }
+
+    @MainActor
+    public static func isDraftThreadOpen(in navigator: GoatNavigator) -> Bool {
+        let topRoute: GoatRoute? = {
+            if let topLayer = navigator.presentations.last {
+                return topLayer.path.last ?? topLayer.root
+            }
+            return navigator.path.last
+        }()
+        if case .thread(.draft) = topRoute {
+            return true
+        }
+        return false
+    }
+
+    @MainActor
+    public static func makeDefaultInboxViewModel(
+        client: any GoatCoreClientProtocol,
+        identity: GoatAppIdentity
+    ) -> IncomingShareInboxViewModel {
+        if client is PreviewGoatCoreClient {
+            return IncomingShareInboxViewModel(
+                store: PreviewIncomingShareStore(drafts: []),
+                nativeSource: PreviewIncomingShareNativeSource(payloads: []),
+                fileReader: PreviewIncomingShareFileReader()
+            )
+        }
+        return IncomingShareInboxViewModel(
+            store: FileIncomingShareStore.liveDefault(bundleIdentifier: identity.bundleIdentifier),
+            nativeSource: AppGroupIncomingShareNativeSource(appGroupIdentifier: identity.appGroupIdentifier),
+            fileReader: LocalIncomingShareFileReader.liveDefault(identity: identity)
+        )
+    }
+}
+
+/// Atomic JSON persistence for `IncomingShareDraft` records inside Application Support.
+public actor FileIncomingShareStore: IncomingShareStore {
+    private let directoryURL: URL
+    private let fileName: String
+
+    public init(directoryURL: URL, fileName: String = "drafts.json") {
+        self.directoryURL = directoryURL
+        self.fileName = fileName
+    }
+
+    public static func liveDefault(bundleIdentifier: String) -> FileIncomingShareStore {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let safeBundle = bundleIdentifier
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+        let dir = base
+            .appendingPathComponent("goat-incoming-share", isDirectory: true)
+            .appendingPathComponent(safeBundle.isEmpty ? "default" : safeBundle, isDirectory: true)
+        return FileIncomingShareStore(directoryURL: dir)
+    }
+
+    private var storeFileURL: URL {
+        directoryURL.appendingPathComponent(fileName)
+    }
+
+    public func load() async throws -> [IncomingShareDraft] {
+        let url = storeFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        let data = try Data(contentsOf: url)
+        guard !data.isEmpty else { return [] }
+        return try JSONDecoder().decode([IncomingShareDraft].self, from: data)
+    }
+
+    public func write(_ draft: IncomingShareDraft) async throws {
+        var existing = (try? await load()) ?? []
+        existing.removeAll { $0.id == draft.id }
+        existing.append(draft)
+        try persist(existing)
+    }
+
+    public func remove(id: String) async throws {
+        var existing = (try? await load()) ?? []
+        let beforeCount = existing.count
+        existing.removeAll { $0.id == id }
+        guard existing.count != beforeCount else { return }
+        try persist(existing)
+    }
+
+    private func persist(_ drafts: [IncomingShareDraft]) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: directoryURL.path) {
+            try fm.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var mutableDir = directoryURL
+            try? mutableDir.setResourceValues(values)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(drafts)
+        try data.write(to: storeFileURL, options: [.atomic])
+    }
+}
+
+/// Reads staged `ShareExtensionHandoffPayload` manifests written by `GoatShareViewController`
+/// into `<AppGroupContainer>/ShareHandoffInbox` and acknowledges only consumed manifest JSON files
+/// on `clear()` (never deleting staged attachment files that a written draft still references).
+public actor AppGroupIncomingShareNativeSource: IncomingShareNativeSource {
+    private let inboxDirectoryProvider: @Sendable () -> URL?
+    private var lastReadManifestURLs: [URL] = []
+    private var preferredHandoffID: String?
+
+    public init(appGroupIdentifier: String) {
+        let trimmedGroup = appGroupIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.inboxDirectoryProvider = {
+            guard !trimmedGroup.isEmpty,
+                  let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: trimmedGroup)
+            else {
+                return nil
+            }
+            return container.appendingPathComponent(GoatNativeExtensionIdentity.shareInboxDirectoryName, isDirectory: true)
+        }
+    }
+
+    public init(inboxDirectoryURL: URL) {
+        self.inboxDirectoryProvider = { inboxDirectoryURL }
+    }
+
+    public func setPreferredHandoffID(_ handoffID: String?) {
+        preferredHandoffID = IncomingShareDraftRouter.validateShareHandoffID(handoffID)
+    }
+
+    public func pendingPayloads() async throws -> [IncomingSharePayload] {
+        guard let inboxURL = inboxDirectoryProvider() else { return [] }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: inboxURL.path) else { return [] }
+        let entries = try fm.contentsOfDirectory(
+            at: inboxURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        )
+        let manifestURLs = entries
+            .filter { $0.pathExtension.lowercased() == "json" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard !manifestURLs.isEmpty else { return [] }
+
+        let canonicalInbox = inboxURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let inboxPrefix = canonicalInbox.hasSuffix("/") ? canonicalInbox : canonicalInbox + "/"
+
+        var decodedEnvelopes: [(url: URL, envelope: ShareExtensionHandoffPayload)] = []
+        var invalidManifestURLs: [URL] = []
+        for url in manifestURLs {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  values.isSymbolicLink != true,
+                  let size = values.fileSize,
+                  size > 0,
+                  size <= ShareExtensionHandoffPayload.maxBytes,
+                  let data = try? Data(contentsOf: url),
+                  let envelope = try? ShareExtensionHandoffPayload.decodeJSONData(data)
+            else {
+                invalidManifestURLs.append(url)
+                continue
+            }
+            decodedEnvelopes.append((url, envelope))
+        }
+        // Clean up unreadable/corrupt manifest files so they cannot poison future launches.
+        for bad in invalidManifestURLs {
+            try? fm.removeItem(at: bad)
+        }
+        guard !decodedEnvelopes.isEmpty else { return [] }
+
+        decodedEnvelopes.sort { lhs, rhs in
+            if lhs.envelope.createdAtMs != rhs.envelope.createdAtMs {
+                return lhs.envelope.createdAtMs > rhs.envelope.createdAtMs
+            }
+            return lhs.envelope.id < rhs.envelope.id
+        }
+        let requestedID = preferredHandoffID
+        preferredHandoffID = nil
+        let selected: (url: URL, envelope: ShareExtensionHandoffPayload)
+        if let requestedID,
+           let matched = decodedEnvelopes.first(where: { $0.envelope.id == requestedID })
+        {
+            selected = matched
+        } else if let newest = decodedEnvelopes.first {
+            selected = newest
+        } else {
+            return []
+        }
+        lastReadManifestURLs = [selected.url]
+
+        var payloads: [IncomingSharePayload] = []
+        if let text = selected.envelope.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            payloads.append(IncomingSharePayload(shareType: .text, value: text))
+        }
+        if let urlString = selected.envelope.urlString?.trimmingCharacters(in: .whitespacesAndNewlines), !urlString.isEmpty {
+            payloads.append(IncomingSharePayload(shareType: .url, value: urlString))
+        }
+        for att in selected.envelope.attachments {
+            let fileURL = inboxURL.appendingPathComponent(att.relativeFileName)
+            // Check symlink on the unresolved path BEFORE resolvingSymlinksInPath() (C-Gate R1 #11).
+            guard let rawVals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  rawVals.isSymbolicLink != true,
+                  rawVals.isRegularFile == true
+            else {
+                continue
+            }
+            let canonicalFile = fileURL.resolvingSymlinksInPath().standardizedFileURL
+            guard canonicalFile.path.hasPrefix(inboxPrefix),
+                  let vals = try? canonicalFile.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  vals.isRegularFile == true,
+                  vals.isSymbolicLink != true
+            else {
+                continue
+            }
+            let mime = att.mimeType.lowercased()
+            let kind: IncomingSharePayloadKind
+            if mime.hasPrefix("image/") {
+                kind = .image
+            } else if mime.hasPrefix("audio/") {
+                kind = .audio
+            } else if mime.hasPrefix("video/") {
+                kind = .video
+            } else {
+                kind = .file
+            }
+            let actualSize = vals.fileSize ?? Int(clamping: att.byteCount)
+            payloads.append(
+                IncomingSharePayload(
+                    shareType: kind,
+                    value: canonicalFile.absoluteString,
+                    mimeType: mime,
+                    originalName: att.relativeFileName,
+                    sizeBytes: actualSize
+                )
+            )
+        }
+        return payloads
+    }
+
+    public func clear() async {
+        let fm = FileManager.default
+        let urls = lastReadManifestURLs
+        lastReadManifestURLs = []
+        for url in urls {
+            try? fm.removeItem(at: url)
+        }
+    }
+}
+
+/// Local `IncomingShareFileReader` copying shared files into app-owned Application Support storage
+/// and strictly scoping `removeOwnedFile(_:)` to app-owned inbox / attachment directories.
+public actor LocalIncomingShareFileReader: IncomingShareFileReader {
+    private let ownedDirectories: [URL]
+    private let attachmentsDirectoryURL: URL
+
+    public init(ownedDirectories: [URL], attachmentsDirectoryURL: URL) {
+        self.ownedDirectories = ownedDirectories
+        self.attachmentsDirectoryURL = attachmentsDirectoryURL
+    }
+
+    public static func liveDefault(identity: GoatAppIdentity) -> LocalIncomingShareFileReader {
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
+        let safeBundle = identity.bundleIdentifier
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+        let attachmentsDir = appSupport
+            .appendingPathComponent("goat-incoming-share", isDirectory: true)
+            .appendingPathComponent(safeBundle.isEmpty ? "default" : safeBundle, isDirectory: true)
+            .appendingPathComponent("attachments", isDirectory: true)
+        var dirs = [attachmentsDir]
+        if let groupContainer = fm.containerURL(forSecurityApplicationGroupIdentifier: identity.appGroupIdentifier) {
+            dirs.append(
+                groupContainer.appendingPathComponent(
+                    GoatNativeExtensionIdentity.shareInboxDirectoryName,
+                    isDirectory: true
+                )
+            )
+        }
+        return LocalIncomingShareFileReader(ownedDirectories: dirs, attachmentsDirectoryURL: attachmentsDir)
+    }
+
+    public func readBase64(_ uri: String) async throws -> String {
+        let fileURL = try resolveRegularFileURL(uri)
+        let values = try fileURL.resourceValues(forKeys: [.fileSizeKey])
+        let size = values.fileSize ?? 0
+        guard size > 0, size <= IncomingShareCopy.imageByteLimit else {
+            throw IncomingShareError.unsupported("Image exceeds attachment size limit.")
+        }
+        let data = try Data(contentsOf: fileURL)
+        return data.base64EncodedString()
+    }
+
+    public func readSize(_ uri: String) async -> Int? {
+        guard let fileURL = try? resolveRegularFileURL(uri),
+              let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey]),
+              let size = values.fileSize
+        else {
+            return nil
+        }
+        return size
+    }
+
+    public func persistFile(_ uri: String, name: String) async throws -> String? {
+        let sourceURL = try resolveRegularFileURL(uri)
+        let values = try sourceURL.resourceValues(forKeys: [.fileSizeKey])
+        let size = values.fileSize ?? 0
+        guard size > 0, size <= IncomingShareCopy.fileByteLimit else {
+            throw IncomingShareError.unsupported("File exceeds attachment size limit.")
+        }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: attachmentsDirectoryURL.path) {
+            try fm.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
+            var dirVals = URLResourceValues()
+            dirVals.isExcludedFromBackup = true
+            var mutableDir = attachmentsDirectoryURL
+            try? mutableDir.setResourceValues(dirVals)
+        }
+        let safeFileName = ShareExtensionHandoffPayload.makeSafeRelativeFileName(
+            handoffID: UUID().uuidString.lowercased(),
+            index: 0,
+            rawName: name,
+            fallback: "shared.bin"
+        )
+        let destURL = attachmentsDirectoryURL.appendingPathComponent(safeFileName)
+        try fm.copyItem(at: sourceURL, to: destURL)
+        return destURL.absoluteString
+    }
+
+    public func removeOwnedFile(_ uri: String) async {
+        guard let url = Self.fileURL(from: uri) else { return }
+        // Reject symlinks and verify BOTH unresolved and canonicalized paths reside inside ownedDirectories (C-Gate R1 #11).
+        guard let rawVals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey]),
+              rawVals.isSymbolicLink != true
+        else {
+            return
+        }
+        let unresolvedPath = url.standardizedFileURL.path
+        let canonicalPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let dirs = ownedDirectories
+        let isWithinOwned: (String) -> Bool = { path in
+            dirs.contains { dir in
+                let rawDir = dir.standardizedFileURL.path
+                let rawPrefix = rawDir.hasSuffix("/") ? rawDir : rawDir + "/"
+                let canonDir = dir.resolvingSymlinksInPath().standardizedFileURL.path
+                let canonPrefix = canonDir.hasSuffix("/") ? canonDir : canonDir + "/"
+                return path.hasPrefix(rawPrefix) || path.hasPrefix(canonPrefix)
+            }
+        }
+        guard isWithinOwned(unresolvedPath), isWithinOwned(canonicalPath) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private func resolveRegularFileURL(_ uri: String) throws -> URL {
+        guard let url = Self.fileURL(from: uri) else {
+            throw IncomingShareError.unavailable("Shared file path is invalid.")
+        }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw IncomingShareError.unavailable("Shared file is unavailable.")
+        }
+        return url
+    }
+
+    private static func fileURL(from uri: String) -> URL? {
+        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let url = URL(string: trimmed), url.isFileURL {
+            return url
+        }
+        if trimmed.hasPrefix("/") {
+            return URL(fileURLWithPath: trimmed)
+        }
+        return nil
+    }
+}

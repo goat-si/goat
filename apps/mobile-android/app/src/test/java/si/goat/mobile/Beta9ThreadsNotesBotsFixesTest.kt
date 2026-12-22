@@ -440,6 +440,13 @@ class Beta9ThreadsNotesBotsFixesTest {
             secSocket,
             """{"type":"providers","providers":[{"instanceId":"codex","models":[{"id":"gpt-5","name":"GPT-5"}]}]}""",
         )
+        bridge.rpcResponder = { req ->
+            if (req.method == "list_bots") {
+                true to """{"bots":[{"botId":"bot-main","role":"main","name":"Hub GOAT","sessionThreadId":"thr-hub-main","face":{"shape":"goat"},"defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}}]}"""
+            } else {
+                true to "{}"
+            }
+        }
         bridge.emitInboundFrame(
             "env-sec",
             secSocket,
@@ -473,13 +480,6 @@ class Beta9ThreadsNotesBotsFixesTest {
                 )
                 .toString(),
         )
-        bridge.rpcResponder = { req ->
-            if (req.method == "list_bots") {
-                true to """{"bots":[{"botId":"bot-main","role":"main","name":"Hub GOAT","sessionThreadId":"thr-hub-main","face":{"shape":"goat"},"defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}}]}"""
-            } else {
-                true to "{}"
-            }
-        }
         assertEquals(CoreActionResult.Accepted, client.selectBotRosterMachine("hub-node-9"))
         assertEquals("Hub GOAT", client.botRoster.value.entries.single().name)
 

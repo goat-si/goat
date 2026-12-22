@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.list
 
+import java.util.Locale
 import si.goat.mobile.core.models.CoreConnectionState
 
 /** RN `EnvironmentConnectionPhase` (`state/workspaceModel.ts:36-65`). */
@@ -172,18 +173,24 @@ internal fun toThreadsCatalogEmptyInput(
     }
 }
 
+private fun isKoreanLocale(locale: Locale): Boolean =
+    locale.language.equals(Locale.KOREAN.language, ignoreCase = true)
+
 /**
- * Exact 1:1 port of RN `deriveHomeEmptyState` (`features/home/home-empty-state.ts:18-114`).
+ * Exact 1:1 port of RN `deriveHomeEmptyState` (`features/home/home-empty-state.ts:18-114`),
+ * localized for Korean when [locale] is Korean so non-Compose callers never surface English copy.
  */
 internal fun deriveThreadsEmptyState(
     catalogState: ThreadsCatalogEmptyInput,
     projectCount: Int,
+    locale: Locale = Locale.getDefault(),
 ): ThreadsEmptyState {
+    val ko = isKoreanLocale(locale)
     val base = when {
         catalogState.isLoadingConnections -> ThreadsEmptyState(
             kind = ThreadsEmptyStateKind.LOADING_ENVIRONMENTS,
-            title = "Loading environments",
-            detail = "Checking saved environments on this device.",
+            title = if (ko) "환경 불러오는 중" else "Loading environments",
+            detail = if (ko) "이 기기에 저장된 환경을 확인하고 있어요." else "Checking saved environments on this device.",
             loading = true,
             showSkeleton = true,
             showsAddEnvironment = false,
@@ -192,8 +199,12 @@ internal fun deriveThreadsEmptyState(
 
         !catalogState.hasConnections -> ThreadsEmptyState(
             kind = ThreadsEmptyStateKind.CONNECT_YOUR_HUB,
-            title = "Connect your hub",
-            detail = "Scan the QR code your hub shows to see its sessions here.",
+            title = if (ko) "허브 연결" else "Connect your hub",
+            detail = if (ko) {
+                "허브에 표시된 QR 코드를 스캔하면 이곳에서 세션을 확인할 수 있습니다."
+            } else {
+                "Scan the QR code your hub shows to see its sessions here."
+            },
             loading = false,
             showSkeleton = false,
             showsAddEnvironment = true,
@@ -209,8 +220,12 @@ internal fun deriveThreadsEmptyState(
             when {
                 catalogState.connectionPhase == ThreadsCatalogConnectionPhase.UNSUPPORTED -> ThreadsEmptyState(
                     kind = ThreadsEmptyStateKind.CLIENT_NOT_SUPPORTED,
-                    title = "Client not supported",
-                    detail = customError ?: "Update GOAT Mobile or GOAT Desktop so both use a compatible version.",
+                    title = if (ko) "지원되지 않는 클라이언트" else "Client not supported",
+                    detail = customError ?: if (ko) {
+                        "호환되는 버전을 사용하도록 GOAT Mobile 또는 GOAT Desktop을 업데이트하세요."
+                    } else {
+                        "Update GOAT Mobile or GOAT Desktop so both use a compatible version."
+                    },
                     loading = false,
                     showSkeleton = false,
                     showsAddEnvironment = !catalogState.hasReadyEnvironment,
@@ -221,9 +236,12 @@ internal fun deriveThreadsEmptyState(
                 catalogState.isOffline || catalogState.connectionPhase == ThreadsCatalogConnectionPhase.OFFLINE ->
                     ThreadsEmptyState(
                         kind = ThreadsEmptyStateKind.ENVIRONMENT_UNAVAILABLE_OFFLINE,
-                        title = "Environment unavailable",
-                        detail = customError
-                            ?: "This phone is offline or cannot reach your machine. Check your network, then retry.",
+                        title = if (ko) "환경을 사용할 수 없음" else "Environment unavailable",
+                        detail = customError ?: if (ko) {
+                            "휴대전화가 오프라인이거나 기기에 연결할 수 없습니다. 네트워크를 확인한 뒤 다시 시도하세요."
+                        } else {
+                            "This phone is offline or cannot reach your machine. Check your network, then retry."
+                        },
                         loading = false,
                         showSkeleton = false,
                         showsAddEnvironment = !catalogState.hasReadyEnvironment,
@@ -233,9 +251,12 @@ internal fun deriveThreadsEmptyState(
 
                 else -> ThreadsEmptyState(
                     kind = ThreadsEmptyStateKind.ENVIRONMENT_UNAVAILABLE_SAVED,
-                    title = "Environment unavailable",
-                    detail = customError
-                        ?: "The saved environment is offline. Check the URL or start the environment, then retry.",
+                    title = if (ko) "환경을 사용할 수 없음" else "Environment unavailable",
+                    detail = customError ?: if (ko) {
+                        "저장된 환경이 오프라인 상태예요. URL을 확인하거나 환경을 시작한 뒤 다시 시도하세요."
+                    } else {
+                        "The saved environment is offline. Check the URL or start the environment, then retry."
+                    },
                     loading = false,
                     showSkeleton = false,
                     showsAddEnvironment = !catalogState.hasReadyEnvironment,
@@ -251,8 +272,16 @@ internal fun deriveThreadsEmptyState(
             } else {
                 ThreadsEmptyStateKind.CONNECTING_TO_ENVIRONMENT
             },
-            title = if (catalogState.hasReadyEnvironment) "Loading threads" else "Connecting to environment",
-            detail = "Loading projects and threads from the saved environment.",
+            title = if (catalogState.hasReadyEnvironment) {
+                if (ko) "스레드 불러오는 중" else "Loading threads"
+            } else {
+                if (ko) "환경에 연결 중" else "Connecting to environment"
+            },
+            detail = if (ko) {
+                "저장된 환경에서 프로젝트와 스레드를 불러오는 중입니다."
+            } else {
+                "Loading projects and threads from the saved environment."
+            },
             loading = true,
             showSkeleton = true,
             showsAddEnvironment = false,
@@ -261,8 +290,12 @@ internal fun deriveThreadsEmptyState(
 
         projectCount == 0 && catalogState.hasLoadedShellSnapshot -> ThreadsEmptyState(
             kind = ThreadsEmptyStateKind.NO_PROJECTS_FOUND,
-            title = "No projects found",
-            detail = "The connected environment did not report any projects. Add a project on your computer or start a thread.",
+            title = if (ko) "프로젝트를 찾을 수 없음" else "No projects found",
+            detail = if (ko) {
+                "연결된 환경에 등록된 프로젝트가 없습니다. 컴퓨터에서 프로젝트를 추가하거나 바로 스레드를 시작하세요."
+            } else {
+                "The connected environment did not report any projects. Add a project on your computer or start a thread."
+            },
             loading = false,
             showSkeleton = false,
             showsAddEnvironment = !catalogState.hasReadyEnvironment,
@@ -271,8 +304,12 @@ internal fun deriveThreadsEmptyState(
 
         else -> ThreadsEmptyState(
             kind = ThreadsEmptyStateKind.NO_THREADS_YET,
-            title = "No threads yet",
-            detail = "Start a thread and an agent gets to work on one of your machines.",
+            title = if (ko) "아직 스레드가 없습니다" else "No threads yet",
+            detail = if (ko) {
+                "스레드를 시작하면 에이전트가 연결된 기기에서 바로 작업을 시작합니다."
+            } else {
+                "Start a thread and an agent gets to work on one of your machines."
+            },
             loading = false,
             showSkeleton = false,
             showsAddEnvironment = !catalogState.hasReadyEnvironment,
@@ -309,7 +346,8 @@ data class ThreadsFilteredEmptyState(
 )
 
 /**
- * Exact 1:1 port of RN `v2ListEmpty` (`features/home/HomeScreen.tsx:947-990`).
+ * Exact 1:1 port of RN `v2ListEmpty` (`features/home/HomeScreen.tsx:947-990`),
+ * localized for Korean when [locale] is Korean so direct callers match `values-ko/threads_strings.xml`.
  */
 internal fun deriveThreadsFilteredEmptyState(
     searchQuery: String,
@@ -317,48 +355,62 @@ internal fun deriveThreadsFilteredEmptyState(
     searchFailed: Boolean,
     selectedProjectTitle: String?,
     selectedMachineLabel: String?,
+    locale: Locale = Locale.getDefault(),
 ): ThreadsFilteredEmptyState {
+    val ko = isKoreanLocale(locale)
     val hasSearchQuery = searchQuery.trim().isNotEmpty()
     return when {
         hasSearchQuery && isSearchPending -> ThreadsFilteredEmptyState(
             kind = ThreadsFilteredEmptyKind.SEARCHING_MESSAGES,
-            title = "Searching thread messages…",
-            detail = "Looking for \"$searchQuery\" in messages.",
+            title = if (ko) "스레드 메시지 검색 중…" else "Searching thread messages…",
+            detail = if (ko) "메시지에서 \"$searchQuery\" 검색 중." else "Looking for \"$searchQuery\" in messages.",
             query = searchQuery,
         )
 
         hasSearchQuery && searchFailed -> ThreadsFilteredEmptyState(
             kind = ThreadsFilteredEmptyKind.SEARCH_FAILED,
-            title = "Search failed",
-            detail = "Couldn't search messages for \"$searchQuery\". Change the search to try again.",
+            title = if (ko) "검색 실패" else "Search failed",
+            detail = if (ko) {
+                "\"$searchQuery\"에 대한 메시지를 검색할 수 없습니다. 검색어를 변경하여 다시 시도하세요."
+            } else {
+                "Couldn't search messages for \"$searchQuery\". Change the search to try again."
+            },
             query = searchQuery,
         )
 
         hasSearchQuery -> ThreadsFilteredEmptyState(
             kind = ThreadsFilteredEmptyKind.NO_RESULTS,
-            title = "No results",
-            detail = "No threads matching \"$searchQuery\".",
+            title = if (ko) "결과 없음" else "No results",
+            detail = if (ko) {
+                "\"$searchQuery\"와(과) 일치하는 스레드가 없습니다."
+            } else {
+                "No threads matching \"$searchQuery\"."
+            },
             query = searchQuery,
         )
 
         !selectedProjectTitle.isNullOrBlank() -> ThreadsFilteredEmptyState(
             kind = ThreadsFilteredEmptyKind.NO_THREADS_IN_PROJECT,
-            title = "No threads in $selectedProjectTitle",
-            detail = "Choose another project or create a new task.",
+            title = if (ko) "${selectedProjectTitle}에 스레드가 없습니다" else "No threads in $selectedProjectTitle",
+            detail = if (ko) "다른 프로젝트를 선택하거나 새 작업을 만드세요." else "Choose another project or create a new task.",
             scope = selectedProjectTitle,
         )
 
         !selectedMachineLabel.isNullOrBlank() -> ThreadsFilteredEmptyState(
             kind = ThreadsFilteredEmptyKind.NO_THREADS_IN_ENVIRONMENT,
-            title = "No threads in $selectedMachineLabel",
-            detail = "Choose another environment or create a new task.",
+            title = if (ko) "${selectedMachineLabel}에 스레드가 없습니다" else "No threads in $selectedMachineLabel",
+            detail = if (ko) "다른 환경을 선택하거나 새 작업을 만드세요." else "Choose another environment or create a new task.",
             scope = selectedMachineLabel,
         )
 
         else -> ThreadsFilteredEmptyState(
             kind = ThreadsFilteredEmptyKind.NO_THREADS_YET,
-            title = "No threads yet",
-            detail = "Start a thread and an agent gets to work on one of your machines.",
+            title = if (ko) "아직 스레드가 없습니다" else "No threads yet",
+            detail = if (ko) {
+                "스레드를 시작하면 에이전트가 연결된 기기에서 바로 작업을 시작합니다."
+            } else {
+                "Start a thread and an agent gets to work on one of your machines."
+            },
             offersNewThread = true,
         )
     }

@@ -1,10 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.foundation.BorderStroke
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,24 +11,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,20 +41,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.ComposerPromptSuggestion
+import si.goat.mobile.core.rpc.PromptSuggestionFrameStore
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.ComposerSuggestion
 import si.goat.mobile.features.threads.InlineDecisionState
-import si.goat.mobile.features.threads.OutboxMessageItem
-import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
+import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
 import si.goat.mobile.features.voice.live.ThreadLiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
 import si.goat.mobile.designsystem.components.GoatComposerAttachButton
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
-import si.goat.mobile.designsystem.components.GoatComposerFieldText
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
 import si.goat.mobile.designsystem.components.GoatProviderGlyph
@@ -73,140 +67,16 @@ import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
-@Composable
-internal fun OutboxQueueSection(
-    items: List<OutboxMessageItem>,
-    onRetry: (String) -> Unit,
-    onCancel: (String) -> Unit,
-) {
-    val colors = GoatTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 140.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        items.forEach { item ->
-            val isFailed = item.status == OutboxStatus.FAILED
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isFailed) colors.dangerSurface else colors.warningSurface,
-                border = BorderStroke(
-                    GoatTokens.BorderWidth,
-                    if (isFailed) colors.dangerBorder else colors.warningBorder,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isFailed) "Delivery failed" else "Queued in offline outbox",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isFailed) colors.danger else colors.warning,
-                        )
-                        Text(
-                            text = item.errorReason ?: item.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    IconButton(
-                        onClick = { onRetry(item.id) },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "Retry queued message",
-                            tint = colors.foreground,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = { onCancel(item.id) },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Cancel queued message",
-                            tint = colors.foregroundMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ComposerAutocompletePanel(
-    suggestions: List<ComposerSuggestion>,
-    onSelect: (ComposerSuggestion) -> Unit,
-) {
-    val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 168.dp)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(6.dp),
-        ) {
-            suggestions.take(4).forEach { item ->
-                Surface(
-                    onClick = { onSelect(item) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.card,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = GoatTokens.MinTouchTarget),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.foreground,
-                        )
-                        Text(
-                            text = item.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foregroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 internal fun composerPlaceholderText(
     state: ThreadUiState,
     hasPendingApproval: Boolean = false,
 ): String = when {
-    !state.hasSnapshot -> "Connect a host to message"
+    !state.hasSnapshot -> ComposerCopy.placeholderConnectHost()
     hasPendingApproval ||
         state.hasPendingApproval ||
-        state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } -> "Decline with feedback"
-    else -> "Ask anything"
+        state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } ->
+        ComposerCopy.placeholderDeclineWithFeedback()
+    else -> ComposerCopy.placeholderAskAnything()
 }
 
 /**
@@ -231,6 +101,16 @@ internal data class ThreadComposerRenderSlice(
     val sendBlockedReason: String?,
     val dictationActive: Boolean,
     val hasVisiblePopover: Boolean = false,
+    val promptSuggestion: ComposerPromptSuggestion? = null,
+    val promptSuggestionEnvironmentId: String = "",
+    val promptSuggestionRawThreadId: String = "",
+    val hasPendingApproval: Boolean = false,
+    val isPlanMode: Boolean = false,
+    val environmentName: String = "",
+    val connectionPhase: ComposerConnectionPhase = ComposerConnectionPhase.CONNECTED,
+    val snapshotCapturedAtMs: Long? = null,
+    val liveReconnectStartedAtMs: Long? = null,
+    val enterBehavior: SettingsReturnKeyBehavior = SettingsReturnKeyBehavior.SEND_MESSAGE,
 )
 
 internal fun buildThreadComposerRenderSlice(
@@ -256,6 +136,16 @@ internal fun buildThreadComposerRenderSlice(
     sendBlockedReason = sendBlockedReason,
     dictationActive = dictationActive,
     hasVisiblePopover = state.popoverState?.isVisible == true,
+    promptSuggestion = state.promptSuggestion,
+    promptSuggestionEnvironmentId = state.promptSuggestionEnvironmentId,
+    promptSuggestionRawThreadId = state.promptSuggestionRawThreadId,
+    hasPendingApproval = hasPendingApproval || state.hasPendingApproval,
+    isPlanMode = state.isPlanMode,
+    environmentName = state.environmentName,
+    connectionPhase = state.connectionPhase,
+    snapshotCapturedAtMs = state.snapshotCapturedAtMs,
+    liveReconnectStartedAtMs = state.liveReconnectStartedAtMs,
+    enterBehavior = state.enterBehavior,
 )
 
 /**
@@ -320,6 +210,9 @@ internal fun ThreadComposerBar(
     hasPendingApproval: Boolean = false,
     onStartLiveVoice: (() -> Unit)? = null,
     liveVoiceActive: Boolean = false,
+    onSelectionChange: ((Int) -> Unit)? = null,
+    onPasteImageUris: ((List<Uri>) -> Unit)? = null,
+    onAlternateSend: (() -> Unit)? = null,
 ) {
     val slice = buildThreadComposerRenderSlice(
         state = state,
@@ -342,6 +235,9 @@ internal fun ThreadComposerBar(
         dictation = dictation,
         onStartLiveVoice = onStartLiveVoice,
         liveVoiceActive = liveVoiceActive,
+        onSelectionChange = onSelectionChange,
+        onPasteImageUris = onPasteImageUris,
+        onAlternateSend = onAlternateSend,
     )
 }
 
@@ -359,6 +255,9 @@ private fun ThreadComposerBarContent(
     dictation: (@Composable (Modifier) -> Unit)?,
     onStartLiveVoice: (() -> Unit)? = null,
     liveVoiceActive: Boolean = false,
+    onSelectionChange: ((Int) -> Unit)? = null,
+    onPasteImageUris: ((List<Uri>) -> Unit)? = null,
+    onAlternateSend: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val revisionTracker = remember(slice.threadId) {
@@ -390,12 +289,43 @@ private fun ThreadComposerBarContent(
     }
     val showModelTrigger = slice.hasSnapshot && slice.availableModels.isNotEmpty()
 
-    Box(
+    val parsedThread = remember(slice.threadId) { HostScopedThreadId.parse(slice.threadId) }
+    val suggestionEnvId = slice.promptSuggestionEnvironmentId.ifBlank { parsedThread.environmentId }
+    val suggestionRawTid = slice.promptSuggestionRawThreadId.ifBlank { parsedThread.threadId }
+    val promptSuggestion = slice.promptSuggestion
+    val canShowPromptSuggestion = !slice.isStreaming &&
+        !slice.isSending &&
+        !slice.hasPendingApproval &&
+        !slice.isPlanMode &&
+        slice.draftText.isEmpty() &&
+        slice.attachments.isEmpty() &&
+        !slice.dictationActive &&
+        !slice.hasVisiblePopover
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = GoatLayout.ComposerScreenInset)
             .padding(top = 4.dp, bottom = 10.dp),
     ) {
+        ComposerConnectionNoticeRow(
+            phase = slice.connectionPhase,
+            machineLabel = slice.environmentName,
+            snapshotCapturedAtMs = slice.snapshotCapturedAtMs,
+            liveReconnectStartedAtMs = slice.liveReconnectStartedAtMs,
+        )
+        if (canShowPromptSuggestion && promptSuggestion != null) {
+            ComposerPromptSuggestionChip(
+                suggestion = promptSuggestion,
+                onFill = { suggestedText ->
+                    PromptSuggestionFrameStore.dismiss(suggestionEnvId, suggestionRawTid)
+                    onDraftChange(suggestedText)
+                },
+                onDismiss = {
+                    PromptSuggestionFrameStore.dismiss(suggestionEnvId, suggestionRawTid)
+                },
+            )
+        }
         if (dictation != null && slice.dictationActive) {
             val shape = RoundedCornerShape(GoatRadius.ComposerCompact)
             val surface = GoatComposerStyle.surface(colors)
@@ -455,15 +385,25 @@ private fun ThreadComposerBarContent(
                     }
                 },
                 field = {
-                    GoatComposerFieldText(
+                    ThreadComposerInlineField(
                         value = slice.draftText,
                         onValueChange = onDraftChange,
                         placeholder = slice.placeholder,
                         enabled = slice.hasSnapshot && !slice.isSending,
                         externalRevision = effectiveRevision,
                         resetKey = slice.threadId,
+                        onSelectionChange = onSelectionChange,
+                        onPasteImageUris = onPasteImageUris,
                         // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
-                        modifier = Modifier.adaptiveComposerInput(),
+                        modifier = Modifier
+                            .adaptiveComposerInput()
+                            .composerHardwareEnterKey(
+                                enterBehavior = slice.enterBehavior,
+                                canSend = slice.canSend,
+                                onHardwareSend = { alternate ->
+                                    if (alternate && onAlternateSend != null) onAlternateSend() else onSend()
+                                },
+                            ),
                     )
                 },
                 rail = if (!showModelTrigger && dictation == null) {
@@ -511,8 +451,9 @@ private fun ThreadComposerBarContent(
                             isRunning = slice.isStreaming,
                             onSend = onSend,
                             onStop = onStop,
-                            sendContentDescription = slice.sendBlockedReason ?: if (slice.isOffline) "Queue message" else "Send message",
-                            stopContentDescription = "Stop run",
+                            sendContentDescription = slice.sendBlockedReason
+                                ?: if (slice.isOffline) ComposerCopy.queueMessageA11y() else ComposerCopy.sendMessageA11y(),
+                            stopContentDescription = ComposerCopy.stopRunA11y(),
                             sendIcon = if (slice.isOffline) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
                         )
                     }
@@ -620,7 +561,8 @@ internal fun composerChipIndicators(
 ): ComposerChipIndicators {
     val bolts = ComposerModeSemantics.speedBolts(selection.mode)
     val persistent = ComposerModeSemantics.isPersistent(selection.mode) ||
-        ComposerModeSemantics.isPersistent(selection.effort)
+        ComposerModeSemantics.isPersistent(selection.effort) ||
+        (selection.optionSelections["persistenceMode"] as? si.goat.mobile.features.threads.ComposerOptionValue.Flag)?.value == true
     val effortLabel = if (persistent) null else selection.effort.trim().takeIf { it.isNotEmpty() }
     val modeLabel = if (bolts > 0 || persistent || ComposerModeSemantics.isSilentMode(selection.mode, model)) {
         null
@@ -638,16 +580,7 @@ internal fun composerChipIndicators(
 internal fun composerChipAccessibilityLabel(
     selection: ComposerSelection,
     indicators: ComposerChipIndicators,
-): String = buildList {
-    add("Model " + selection.modelLabel)
-    when (indicators.speedBolts) {
-        1 -> add("Fast")
-        2 -> add("Ultrafast")
-    }
-    if (indicators.persistent) add("Persistent")
-    indicators.effortLabel?.let { add("Effort " + it) }
-    indicators.modeLabel?.let { add("Mode " + it) }
-}.joinToString(", ") + ". Change model and effort"
+): String = ComposerCopy.chipAccessibilityLabel(selection, indicators)
 
 /** Real provider marks from packages/provider-icons (ICON-PROVIDER-01), or a neutral glyph. */
 internal enum class ComposerProviderGlyph { ANTHROPIC, OPENAI, NEUTRAL }

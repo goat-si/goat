@@ -9,6 +9,11 @@ import AppKit
 /// Fullscreen dark media viewer for Media Studio (`MobileMediaViewer.tsx`).
 public struct MediaStudioViewer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     public let items: [MediaLibraryItem]
     public let initialId: String
@@ -118,20 +123,20 @@ public struct MediaStudioViewer: View {
         .sheet(item: $shareFileToPresent) { file in
             MediaStudioShareSheet(file: file)
         }
-        .alert("Unable to share", isPresented: $isShareErrorPresented) {
-            Button("OK", role: .cancel) {}
-        } message: { Text("Please try again.") }
-        .alert("Delete media?", isPresented: $isDeleteConfirmPresented) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { if let current = currentItem { confirmDelete(current) } }
-        } message: { Text("This cannot be undone.") }
+        .alert(MediaL10n.unableToShare(locale: effectiveLocale), isPresented: $isShareErrorPresented) {
+            Button(MediaL10n.ok(locale: effectiveLocale), role: .cancel) {}
+        } message: { Text(MediaL10n.pleaseTryAgain(locale: effectiveLocale)) }
+        .alert(MediaL10n.deleteMediaTitle(locale: effectiveLocale), isPresented: $isDeleteConfirmPresented) {
+            Button(MediaL10n.cancel(locale: effectiveLocale), role: .cancel) {}
+            Button(MediaL10n.delete(locale: effectiveLocale), role: .destructive) { if let current = currentItem { confirmDelete(current) } }
+        } message: { Text(MediaL10n.deleteMediaMessage(locale: effectiveLocale)) }
     }
 
     private var topBar: some View {
         HStack {
-            viewerButton(label: "Close", icon: "xmark", action: onClose)
+            viewerButton(label: MediaL10n.close(locale: effectiveLocale), icon: "xmark", action: onClose)
             Spacer(minLength: 8)
-            viewerButton(label: "Info", icon: "info.circle", selected: isInfoPresented) {
+            viewerButton(label: MediaL10n.info(locale: effectiveLocale), icon: "info.circle", selected: isInfoPresented) {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { isInfoPresented.toggle() }
             }
         }
@@ -141,8 +146,8 @@ public struct MediaStudioViewer: View {
 
     private var beforeAfterToggle: some View {
         HStack(spacing: 8) {
-            beforeAfterButton(title: "Before", selected: showingBefore) { showingBefore = true; gesture.resetZoom() }
-            beforeAfterButton(title: "After", selected: !showingBefore) { showingBefore = false; gesture.resetZoom() }
+            beforeAfterButton(title: MediaL10n.before(locale: effectiveLocale), selected: showingBefore) { showingBefore = true; gesture.resetZoom() }
+            beforeAfterButton(title: MediaL10n.after(locale: effectiveLocale), selected: !showingBefore) { showingBefore = false; gesture.resetZoom() }
         }
         .padding(.bottom, 6)
     }
@@ -150,7 +155,7 @@ public struct MediaStudioViewer: View {
     private func beforeAfterButton(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 14, weight: .medium)).foregroundStyle(Color.white)
+                .font(.subheadline.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale))).foregroundStyle(Color.white)
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .background(selected ? Color.white.opacity(0.2) : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -161,7 +166,7 @@ public struct MediaStudioViewer: View {
     @ViewBuilder
     private func stage(viewportSize: CGSize) -> some View {
         if items.isEmpty {
-            Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
+            Text(MediaL10n.mediaUnavailable(locale: effectiveLocale)).font(.subheadline).foregroundStyle(Color.white)
         } else {
             #if canImport(UIKit) && !os(macOS)
             TabView(selection: $selectedId) {
@@ -189,10 +194,10 @@ public struct MediaStudioViewer: View {
         let canPrev = idx > 0
         let canNext = idx + 1 < items.count
         return HStack {
-            viewerButton(label: "Previous item", icon: "chevron.left") { if canPrev { selectedId = items[idx - 1].id } }
+            viewerButton(label: MediaL10n.previousItem(locale: effectiveLocale), icon: "chevron.left") { if canPrev { selectedId = items[idx - 1].id } }
                 .disabled(!canPrev).opacity(canPrev ? 0.9 : 0.25).keyboardShortcut(.leftArrow, modifiers: [])
             Spacer()
-            viewerButton(label: "Next item", icon: "chevron.right") { if canNext { selectedId = items[idx + 1].id } }
+            viewerButton(label: MediaL10n.nextItem(locale: effectiveLocale), icon: "chevron.right") { if canNext { selectedId = items[idx + 1].id } }
                 .disabled(!canNext).opacity(canNext ? 0.9 : 0.25).keyboardShortcut(.rightArrow, modifiers: [])
         }
         .padding(.horizontal, 12)
@@ -243,13 +248,13 @@ public struct MediaStudioViewer: View {
                     isCurrent: isCurrent
                 )
                 Image(systemName: "play.circle.fill")
-                    .font(.system(size: 48)).foregroundStyle(Color.white.opacity(0.85)).accessibilityHidden(true)
+                    .font(.largeTitle).imageScale(.large).foregroundStyle(Color.white.opacity(0.85)).accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(spacing: 8) {
-                Image(systemName: "film").font(.system(size: 26)).foregroundStyle(Color.white.opacity(0.6)).accessibilityHidden(true)
-                Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
+                Image(systemName: "film").font(.title2).foregroundStyle(Color.white.opacity(0.6)).accessibilityHidden(true)
+                Text(MediaL10n.mediaUnavailable(locale: effectiveLocale)).font(.subheadline).foregroundStyle(Color.white)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -283,9 +288,9 @@ public struct MediaStudioViewer: View {
 
     private func infoDrawer(for item: MediaLibraryItem) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(item.prompt).font(.system(size: 14)).foregroundStyle(Color.white).lineLimit(6).textSelection(.enabled)
+            Text(item.prompt).font(.subheadline).foregroundStyle(Color.white).lineLimit(6).textSelection(.enabled)
             let metadata = metadataLine(for: item)
-            if !metadata.isEmpty { Text(metadata).font(.system(size: 12)).foregroundStyle(Color.white.opacity(0.7)) }
+            if !metadata.isEmpty { Text(metadata).font(.caption).foregroundStyle(Color.white.opacity(0.7)) }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12)
     }
@@ -293,17 +298,20 @@ public struct MediaStudioViewer: View {
     private func bottomToolbar(for item: MediaLibraryItem) -> some View {
         HStack(spacing: 0) {
             shareButton(for: item).frame(maxWidth: .infinity)
-            viewerButton(label: "Favorite", icon: item.saved ? "star.fill" : "star", selected: item.saved) {
+            viewerButton(label: MediaL10n.favorite(locale: effectiveLocale), icon: item.saved ? "star.fill" : "star", selected: item.saved) {
                 onToggleSaved(item)
             }.frame(maxWidth: .infinity)
             if item.kind == .image {
-                viewerButton(label: "Edit", icon: "square.and.pencil") { onEdit(item) }.frame(maxWidth: .infinity)
+                viewerButton(label: MediaL10n.edit(locale: effectiveLocale), icon: "square.and.pencil") { onEdit(item) }.frame(maxWidth: .infinity)
             }
-            viewerButton(label: "Reuse", icon: "repeat") { onReuse(item) }.frame(maxWidth: .infinity)
-            viewerButton(label: copied ? "Copied" : "Copy", icon: copied ? "checkmark" : "doc.on.doc") {
+            viewerButton(label: MediaL10n.reuse(locale: effectiveLocale), icon: "repeat") { onReuse(item) }.frame(maxWidth: .infinity)
+            viewerButton(
+                label: copied ? MediaL10n.copied(locale: effectiveLocale) : MediaL10n.copy(locale: effectiveLocale),
+                icon: copied ? "checkmark" : "doc.on.doc"
+            ) {
                 copyPrompt(item.prompt)
             }.frame(maxWidth: .infinity)
-            viewerButton(label: "Delete", icon: "trash") { isDeleteConfirmPresented = true }.frame(maxWidth: .infinity)
+            viewerButton(label: MediaL10n.delete(locale: effectiveLocale), icon: "trash") { isDeleteConfirmPresented = true }.frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -321,7 +329,7 @@ public struct MediaStudioViewer: View {
         }
         .buttonStyle(.plain)
         .disabled(isPreparingShare)
-        .accessibilityLabel("Share")
+        .accessibilityLabel(MediaL10n.share(locale: effectiveLocale))
     }
 
     private func startShare(for item: MediaLibraryItem) {
@@ -364,7 +372,7 @@ public struct MediaStudioViewer: View {
     }
 
     private func viewerIcon(_ systemName: String) -> some View {
-        Image(systemName: systemName).font(.system(size: 20, weight: .medium)).foregroundStyle(Color.white).goatMinTouchTarget()
+        Image(systemName: systemName).font(.title3.weight(.medium)).foregroundStyle(Color.white).goatMinTouchTarget()
     }
 
     private func metadataLine(for item: MediaLibraryItem) -> String {
@@ -372,7 +380,7 @@ public struct MediaStudioViewer: View {
         let modelLabel = MediaStudioLogic.formatMediaModelLabel(provider: item.provider, modelId: item.model, capabilities: capabilities)
         if !modelLabel.isEmpty { parts.append(modelLabel) }
         if let ratio = item.aspectRatio, !ratio.isEmpty {
-            parts.append(MediaStudioLogic.formatRatioDescriptor(ratio).map { "\(ratio) · \($0)" } ?? ratio)
+            parts.append(MediaL10n.ratioDescriptor(ratio, locale: effectiveLocale).map { "\(ratio) · \($0)" } ?? ratio)
         }
         if let w = item.width, let h = item.height, w > 0, h > 0 { parts.append("\(w) × \(h)") }
         parts.append(Date(timeIntervalSince1970: Double(item.createdAtMs) / 1000).formatted(date: .numeric, time: .omitted))
@@ -463,6 +471,7 @@ public struct MediaStudioViewer: View {
 
 /// Shared disk-cached URLSession + `GoatImageCache.shared` image renderer for `MediaStudioViewer`.
 private struct MediaStudioViewerCachedImageView: View {
+    @Environment(\.locale) private var locale
     let item: MediaLibraryItem
     let resolvedURL: URL?
     let isResolvingURLs: Bool
@@ -508,11 +517,11 @@ private struct MediaStudioViewerCachedImageView: View {
                     .resizable()
                     .scaledToFit()
             } else if let key, failedKey == key {
-                Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
+                Text(MediaL10n.mediaUnavailable(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.subheadline).foregroundStyle(Color.white)
             } else if key != nil || isResolvingURLs {
                 ProgressView().tint(Color.white)
             } else {
-                Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
+                Text(MediaL10n.mediaUnavailable(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.subheadline).foregroundStyle(Color.white)
             }
         }
         .task(id: taskID) {

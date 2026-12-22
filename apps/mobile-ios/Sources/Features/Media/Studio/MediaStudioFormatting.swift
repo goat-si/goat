@@ -113,14 +113,14 @@ public extension MediaStudioLogic {
         )
     }
 
-    /// Sanitizes raw host/HTTP/secret errors before showing in UI (`displayFormat.ts:98-148`).
-    static func sanitizeError(_ raw: String?, fallback: String) -> String {
+    /// Sanitizes raw host/HTTP/secret errors before showing in UI (`displayFormat.ts:98-148`), localized EN/KO.
+    static func sanitizeError(_ raw: String?, fallback: String, locale: Locale = GoatL10n.activeLocale) -> String {
         guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
             return fallback
         }
         let lower = text.lowercased()
         if lower.contains("rate_limit") || lower.contains("rate limit") || lower.contains("too many requests") || lower.range(of: #"\b429\b"#, options: .regularExpression) != nil {
-            return "Too many requests. Please wait a moment and try again."
+            return MediaL10n.errRateLimit(locale: locale)
         }
         if text.range(of: #"\b[A-Z]{2,}_(?:API_KEY|KEY|TOKEN|SECRET)\b"#, options: .regularExpression) != nil
             || lower.contains("unauthorized")
@@ -129,16 +129,16 @@ public extension MediaStudioLogic {
             || lower.contains("authentication")
             || lower.range(of: #"\b(401|403)\b"#, options: .regularExpression) != nil
         {
-            return "Authentication failed. Check your provider account or API key."
+            return MediaL10n.errAuth(locale: locale)
         }
         if lower.contains("econnrefused") || lower.contains("failed to fetch") || lower.contains("networkerror") || lower.contains("enotfound") || lower.contains("socket hang up") {
-            return "Could not reach the host. Check your connection and try again."
+            return MediaL10n.errNetwork(locale: locale)
         }
         if lower.contains("content_policy") || lower.contains("safety") || lower.contains("moderation") || lower.contains("policy_violation") {
-            return "The request was blocked by safety filters. Try adjusting your prompt."
+            return MediaL10n.errSafety(locale: locale)
         }
         if lower.contains("timed out") || lower.contains("timeout") || lower.contains("etimedout") {
-            return "The request timed out. Please try again."
+            return MediaL10n.errTimeout(locale: locale)
         }
         if text.range(of: #"^\s*[\{\[]|\n\s*at\s+\S+|\bHTTP\s+\d{3}\b"#, options: [.regularExpression, .caseInsensitive]) != nil
             || text.range(of: #"^[a-z][a-z0-9_.:-]{2,}$"#, options: .regularExpression) != nil

@@ -23,4 +23,26 @@
     <string name="thread_pr_open_action">Открыть %1$s</string>
     <string name="thread_history_archived">В архиве, восстановится при открытии</string>
     <string name="thread_history_deleted">История инструментов удалена</string>
+    <string name="thread_child_kind_subagent">Субагент</string>
+    <string name="thread_child_kind_subthread">Подпоток</string>
+    <string name="thread_child_kind_side_chat">Побочный чат</string>
+    <string name="thread_child_kind_read_only">Только чтение</string>
+    <string name="thread_agents_sheet_title">Агенты</string>
+    <string name="thread_agents_sheet_title_agents_only">Агенты</string>
+    <string name="thread_agents_sheet_title_subthreads_only">Подпотоки</string>
+    <string name="thread_agents_sheet_close">Закрыть агентов</string>
+    <string name="thread_agents_sheet_empty">В этом шаге нет агентов.</string>
+    <string name="thread_agents_section_subagents">Субагенты (%1$d)</string>
+    <string name="thread_agents_section_subthreads">Подпотоки (%1$d)</string>
+    <string name="thread_agents_native_hint">Субагент провайдера · работает автономно</string>
+    <string name="turn_thread_card_started">Запущено в этом шаге</string>
+    <string name="turn_thread_card_messaged">Отправлено в этом шаге</string>
+    <string name="turn_thread_card_status_working">В работе</string>
+    <string name="turn_thread_card_status_waiting">Ожидание</string>
+    <string name="turn_thread_card_status_done">Готово</string>
+    <string name="turn_thread_card_status_failed">Ошибка</string>
+    <string name="turn_thread_card_status_idle">Не запущено</string>
+    <string name="turn_thread_card_more">+%1$d ещё</string>
+    <string name="turn_thread_card_deleted">Удалено</string>
+    <string name="turn_thread_card_on_host">На %1$s</string>
 </resources>

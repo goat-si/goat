@@ -135,6 +135,7 @@ public struct ThreadsTabView: View {
             if viewModel.isSearchPresented {
                 ThreadsSearchField(text: $viewModel.searchQuery)
             }
+            ThreadsOfflineHubBannerHost(workspace: workspace, machines: resolvedMachines) { viewModel.fleetUI?.select($0) }
             filterRow(machines: resolvedMachines, projectOptions: projectOptions)
             if viewModel.showsTerminalsRoster(terminalRouteAvailable: destinations.openTerminal != nil) {
                 terminals(resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines, isTabActive: active)
@@ -304,6 +305,8 @@ public struct ThreadsTabView: View {
                         .listRowSeparator(.hidden)
                         .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
+                    ThreadsTabGroupsAndAttentionContainerView(viewModel: viewModel, workspace: workspace, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines, onOpenThread: { open($0) })
+                        .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     ForEach(displayItems) { item in
                         displayItemView(item, layout: layout, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
                             .listRowInsets(EdgeInsets())
@@ -441,11 +444,12 @@ public struct ThreadsTabView: View {
             rowView(row, showsMachineLabel: resolvedMachines.count > 1)
         case .launchGroup(let group):
             ThreadLaunchGroupRowView(
-                label: group.summary.text,
+                label: group.summary.localizedDisplayText(locale: effectiveLocale),
                 states: group.summary.dots,
                 depth: group.depth,
                 expanded: group.expanded,
                 showsTrailingDivider: !workspace.navigator.usesColumns && !group.expanded,
+                soleChildKind: group.summary.soleChildKind,
                 onToggle: {
                     withAnimation(.snappy(duration: 0.2)) {
                         viewModel.toggleLaunchGroup(

@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ASC Capability Prerequisites (Team U9ATA49N28, App ID si.goat.goat2.native.dev):
+  Enable Push Notifications (`aps-environment`) and Associated Domains
+  (`applinks:app.trygoat.ai`, `applinks:nightly.app.trygoat.ai`, `applinks:goat.si`)
+  in Apple Developer Portal before adding those entitlement keys here.
+-->
 <plist version="1.0">
 <dict>
 	<key>com.apple.developer.applesignin</key>

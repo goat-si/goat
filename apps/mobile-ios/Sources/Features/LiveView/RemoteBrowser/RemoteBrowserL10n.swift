@@ -1,0 +1,130 @@
+import Foundation
+
+/// EN/KO localization for RemoteBrowser live-view resume, stop disclosure, and tab closing (`U-P2-2`, `U-P0-4`).
+public enum RemoteBrowserL10n {
+    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
+        GoatL10n.isKoreanLocale(locale) ? ko : en
+    }
+
+    public static func defaultMachineLabel(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("this machine", ko: "이 기기", locale: locale)
+    }
+
+    public static func stopDisclosure(
+        machineName: String?,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        let trimmed = machineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let machine = (trimmed?.isEmpty == false) ? trimmed! : defaultMachineLabel(locale: locale)
+        return pick(
+            "Stop pauses all agent control of browsers, screens and devices on \(machine) right away. The conversation keeps going. Tap Resume when ready.",
+            ko: "\(machine)의 브라우저, 화면 및 기기에 대한 모든 에이전트 제어를 즉시 중지해요. 대화는 계속되며 준비되면 재개를 눌러 다시 시작할 수 있어요.",
+            locale: locale
+        )
+    }
+
+    public static func stopDisclosure(
+        machine: String,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        stopDisclosure(machineName: machine, locale: locale)
+    }
+
+    public static func browserStoppedNotice(
+        canResume: Bool,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        if canResume {
+            return pick(
+                "Browser control stopped. The conversation keeps going. Tap Resume when ready.",
+                ko: "브라우저 제어가 중지되었어요. 대화는 계속되며 준비되면 재개를 눌러 다시 시작할 수 있어요.",
+                locale: locale
+            )
+        }
+        return pick(
+            "Browser control stopped. The conversation keeps going.",
+            ko: "브라우저 제어가 중지되었어요. 대화는 계속 진행돼요.",
+            locale: locale
+        )
+    }
+
+    public static func resumeButtonTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Resume", ko: "재개", locale: locale)
+    }
+
+    public static func resumingTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Resuming…", ko: "재개하는 중…", locale: locale)
+    }
+
+    public static func resumeActionLabel(
+        surface: RemoteBrowserSurface,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        switch surface {
+        case .browser:
+            return pick("Resume browser control", ko: "브라우저 제어 재개", locale: locale)
+        case .desktop:
+            return pick("Resume computer use", ko: "컴퓨터 제어 재개", locale: locale)
+        }
+    }
+
+    public static func resumedFeedback(
+        surface: RemoteBrowserSurface,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        switch surface {
+        case .browser:
+            return pick("Browser control resumed.", ko: "브라우저 제어를 재개했어요.", locale: locale)
+        case .desktop:
+            return pick("Computer use resumed.", ko: "컴퓨터 제어를 재개했어요.", locale: locale)
+        }
+    }
+
+    public static func resumeFailed(
+        surface: RemoteBrowserSurface,
+        error: any Error,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        if let serviceError = error as? RemoteBrowserServiceError {
+            if case let .refused(reason, message) = serviceError {
+                let lowerReason = reason.lowercased()
+                if lowerReason == "permission_denied" || lowerReason == "not_authorized" || lowerReason == "local_ui_only" {
+                    return pick(
+                        "This host rejected remote resume (\(message)). Resume from GOAT on desktop.",
+                        ko: "호스트가 원격 재개를 허용하지 않았어요(\(message)). 데스크톱 GOAT에서 재개하세요.",
+                        locale: locale
+                    )
+                }
+                let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+            let trimmed = serviceError.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        switch surface {
+        case .browser:
+            return pick("Could not resume browser control.", ko: "브라우저 제어를 재개할 수 없었어요.", locale: locale)
+        case .desktop:
+            return pick("Could not resume computer use.", ko: "컴퓨터 제어를 재개할 수 없었어요.", locale: locale)
+        }
+    }
+
+    public static func closeTabTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Close tab", ko: "탭 닫기", locale: locale)
+    }
+
+    public static func closingTabTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Closing tab…", ko: "탭 닫는 중…", locale: locale)
+    }
+
+    public static func closeTabFailed(
+        error: any Error,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        if let serviceError = error as? RemoteBrowserServiceError {
+            let trimmed = serviceError.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return pick("Could not close browser tab.", ko: "브라우저 탭을 닫을 수 없었어요.", locale: locale)
+    }
+}

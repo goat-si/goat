@@ -1,7 +1,8 @@
 // GOAT 2 Native Share Extension principal controller.
-// Target: `GOAT2NativeShareExtension` (`si.goat.goat2.native.share`, App Group `group.si.goat.goat2.native`).
-// Stages shared text, URLs, images, and files into the native App Group container and hands off
-// to `goat2-native://share-handoff?id=<uuid>` with strict size, scheme, symlink, and UTF-8 filename bounds.
+// Target: `GOAT2NativeShareExtension` (resolves App Group and URL scheme dynamically from Bundle/Info.plist
+// so Preview, Dev, and Cutover builds route to their own App Group container and custom URL scheme).
+// Stages shared text, URLs, images, and files into the App Group container and hands off
+// to `<urlScheme>://share-handoff?id=<uuid>` with strict size, scheme, symlink, and UTF-8 filename bounds.
 
 #if canImport(UIKit) && os(iOS)
 import Foundation
@@ -9,9 +10,74 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private struct ShareExtensionIdentity: Sendable, Equatable {
+    let bundleIdentifier: String
+    let appGroupID: String
+    let urlScheme: String
+
+    static func resolve(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> ShareExtensionIdentity {
+        let resolvedExtBundleID = cleanString(bundleIdentifier)
+            ?? cleanString(infoDictionary?["CFBundleIdentifier"])
+            ?? "si.goat.goat2.native.share"
+        let hostBundleID = deriveHostBundleIdentifier(from: resolvedExtBundleID)
+        let appGroupID: String = {
+            if let configured = cleanString(infoDictionary?["GOATAppGroupIdentifier"]),
+               hostBundleID.lowercased() == "si.goat.goat2.native" || configured != "group.si.goat.goat2.native"
+            {
+                return configured
+            }
+            return "group.\(hostBundleID)"
+        }()
+        let urlScheme: String = {
+            if let configured = (cleanString(infoDictionary?["GOATURLScheme"])
+                ?? cleanString(infoDictionary?["GOATAppURLScheme"]))?.lowercased(),
+               hostBundleID.lowercased() == "si.goat.goat2.native" || configured != "goat2-native"
+            {
+                return configured
+            }
+            return defaultURLScheme(forHostBundleID: hostBundleID).lowercased()
+        }()
+        return ShareExtensionIdentity(
+            bundleIdentifier: resolvedExtBundleID,
+            appGroupID: appGroupID,
+            urlScheme: urlScheme
+        )
+    }
+
+    private static func deriveHostBundleIdentifier(from extensionBundleID: String) -> String {
+        let lowered = extensionBundleID.lowercased()
+        for suffix in [".share", ".sharing", ".shareextension"] where lowered.hasSuffix(suffix) {
+            let trimmed = String(extensionBundleID.dropLast(suffix.count))
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let dot = extensionBundleID.lastIndex(of: ".") {
+            let parent = String(extensionBundleID[..<dot])
+            if !parent.isEmpty { return parent }
+        }
+        return extensionBundleID
+    }
+
+    private static func defaultURLScheme(forHostBundleID hostBundleID: String) -> String {
+        switch hostBundleID.lowercased() {
+        case "si.goat.goat2.mobile": return "goat2"
+        case "si.goat.goat2.mobile.dev": return "goat2-dev"
+        case "si.goat.goat2.native.dev": return "goat2-native-dev"
+        default: return "goat2-native"
+        }
+    }
+
+    private static func cleanString(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("$(") else { return nil }
+        return trimmed
+    }
+}
+
 private enum ShareExtensionConstants {
-    static let appGroupID = "group.si.goat.goat2.native"
-    static let urlScheme = "goat2-native"
     static let inboxDirectoryName = "ShareHandoffInbox"
     static let maxAttachments = 10
     static let maxAttachmentBytes: Int64 = 25 * 1024 * 1024
@@ -159,15 +225,17 @@ final class GoatShareViewController: UIViewController {
         hostingController = host
     }
 
+    private let identity = ShareExtensionIdentity.resolve()
+
     private func cancelShare() {
         extensionContext?.cancelRequest(
-            withError: NSError(domain: "si.goat.goat2.native.share", code: NSUserCancelledError)
+            withError: NSError(domain: identity.bundleIdentifier, code: NSUserCancelledError)
         )
     }
 
     private func stageAndHandoff(noteText: String) async {
         guard let containerURL = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: ShareExtensionConstants.appGroupID
+            forSecurityApplicationGroupIdentifier: identity.appGroupID
         ) else {
             cancelShare()
             return
@@ -198,7 +266,7 @@ final class GoatShareViewController: UIViewController {
             let data = try encoder.encode(envelope)
             let manifestURL = inboxURL.appendingPathComponent("\(handoffID).json")
             try data.write(to: manifestURL, options: [.atomic])
-            if let handoffURL = URL(string: "\(ShareExtensionConstants.urlScheme)://share-handoff?id=\(handoffID)") {
+            if let handoffURL = URL(string: "\(identity.urlScheme)://share-handoff?id=\(handoffID)") {
                 openContainingApp(handoffURL) { [weak self] in
                     self?.extensionContext?.completeRequest(returningItems: nil)
                 }
@@ -388,14 +456,19 @@ final class GoatShareViewController: UIViewController {
 }
 
 private struct GoatShareSheetView: View {
+    @Environment(\.locale) private var locale
     @State private var noteText = ""
     let onCancel: () -> Void
     let onSend: (String) -> Void
 
+    private var isKorean: Bool {
+        locale.language.languageCode?.identifier.lowercased() == "ko"
+    }
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Add a note for GOAT 2")
+                Text(isKorean ? "GOAT 2에 보낼 메모 추가" : "Add a note for GOAT 2")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
                 TextEditor(text: $noteText)
@@ -409,14 +482,14 @@ private struct GoatShareSheetView: View {
                 Spacer(minLength: 0)
             }
             .padding(16)
-            .navigationTitle("Share to GOAT 2")
+            .navigationTitle(isKorean ? "GOAT 2로 공유" : "Share to GOAT 2")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onCancel)
+                    Button(isKorean ? "취소" : "Cancel", action: onCancel)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
+                    Button(isKorean ? "보내기" : "Send") {
                         onSend(noteText)
                     }
                     .fontWeight(.semibold)

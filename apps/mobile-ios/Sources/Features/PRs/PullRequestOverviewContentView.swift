@@ -87,7 +87,7 @@ public struct PullRequestOverviewContentView: View {
             if let detail = viewModel.detail {
                 if showsIdentity { PullRequestIdentityHeaderView(viewModel: viewModel) }
                 if let stack = viewModel.stack, !stack.layers.isEmpty { stackCard(stack, entry: detail.entry) }
-                statusAndMergeGroup(detail); labelsSection(detail); descriptionSection(detail); changedFilesSection(detail)
+                statusAndMergeGroup(detail); PullRequestCandidateMetadataCard(viewModel: viewModel, detail: detail); labelsSection(detail); descriptionSection(detail); changedFilesSection(detail)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -297,7 +297,7 @@ public struct PullRequestOverviewContentView: View {
             stack: viewModel.stack,
             number: entry.number,
             singular: entry.changeRequestSingular,
-            supportsStackActions: detail.capabilities.supportsStackActions,
+            supportsStackActions: viewModel.supportsStackActions,
             isStackLoaded: viewModel.isStackLoaded,
             stackLoadError: viewModel.stackLoadError
         )
@@ -363,7 +363,7 @@ public struct PullRequestOverviewContentView: View {
                     Text(blockedReason).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                 }
             }
-            if viewModel.stackLoadError != nil && detail.capabilities.supportsStackActions {
+            if viewModel.stackLoadError != nil && viewModel.supportsStackActions {
                 GoatSecondaryButton("Retry stack lookup", systemImage: "arrow.clockwise", isFullWidth: true, isDisabled: viewModel.isReloadingStack) {
                     Task { await viewModel.reloadStack() }
                 }

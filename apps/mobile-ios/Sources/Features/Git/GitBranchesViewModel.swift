@@ -45,7 +45,7 @@ public final class GitBranchesViewModel {
     }
 
     public var currentBranchLabel: String {
-        status?.refName ?? "Detached HEAD"
+        status?.refName ?? GitL10n.detachedHead()
     }
 
     public var currentWorktreePath: String? {
@@ -62,8 +62,7 @@ public final class GitBranchesViewModel {
 
     public var worktreeBaseBranch: String {
         get {
-            worktreeBaseBranchOverride
-                ?? (currentBranchLabel == "Detached HEAD" ? "main" : currentBranchLabel)
+            worktreeBaseBranchOverride ?? status?.refName ?? "main"
         }
         set {
             worktreeBaseBranchOverride = newValue
@@ -96,13 +95,37 @@ public final class GitBranchesViewModel {
         !canManageBranchRefs || isBusy || isOccupiedInAnotherWorktree(branch)
     }
 
-    public func subtitle(for branch: ThreadGitBranchEntry) -> String {
+    /// True when `branch` should display its trailing delete button (`!isBusy` is checked separately
+    /// by `canDeleteBranch` so the row does not reflow while a mutation is running).
+    public func showsDeleteAction(for branch: ThreadGitBranchEntry, cwdOverride: String? = nil) -> Bool {
+        guard canManageBranchRefs,
+              !branch.current,
+              !branch.isDefault,
+              !branch.isRemote,
+              !isOccupiedInAnotherWorktree(branch),
+              client is any GoatGitAndWorkspaceOpsClientProtocol,
+              let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cwd.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    /// True when `branch` can be safely deleted right now (`S1-P2-2`):
+    /// non-current, non-default, non-remote, not occupied in another worktree, not busy, and backed by a live/ops client.
+    public func canDeleteBranch(_ branch: ThreadGitBranchEntry, cwdOverride: String? = nil) -> Bool {
+        !isBusy && showsDeleteAction(for: branch, cwdOverride: cwdOverride)
+    }
+
+    public func subtitle(for branch: ThreadGitBranchEntry, locale: Locale = GoatL10n.activeLocale) -> String {
         if let branchWorktree = branch.worktreePath {
             return branchWorktree == currentWorktreePath
-                ? "Checked out in this thread"
-                : "Checked out in another worktree"
+                ? GitL10n.checkedOutHere(locale: locale)
+                : GitL10n.checkedOutElsewhere(locale: locale)
         }
-        return branch.isDefault ? "Default branch" : "Local branch"
+        return branch.isDefault
+            ? GitL10n.defaultBranch(locale: locale)
+            : GitL10n.localBranch(locale: locale)
     }
 
     public func load() async {
@@ -171,6 +194,49 @@ public final class GitBranchesViewModel {
         }
     }
 
+    /// Reconciles local `branches` entries in place after checkout or branch creation (`S1-P2-2`)
+    /// so `current` and `worktreePath` never remain stale on the previously checked-out branch.
+    private func reconcileLocalCurrentBranch(activeBranchName: String?, activeWorktreePath: String?) {
+        guard let activeName = activeBranchName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !activeName.isEmpty else {
+            return
+        }
+        var foundActive = false
+        branches = branches.map { entry in
+            guard !entry.isRemote else { return entry }
+            if entry.name == activeName {
+                foundActive = true
+                return ThreadGitBranchEntry(
+                    name: entry.name,
+                    current: true,
+                    isDefault: entry.isDefault,
+                    isRemote: entry.isRemote,
+                    worktreePath: activeWorktreePath ?? entry.worktreePath
+                )
+            }
+            let wasInThisWorktree = (activeWorktreePath != nil && entry.worktreePath == activeWorktreePath)
+            if entry.current || wasInThisWorktree {
+                return ThreadGitBranchEntry(
+                    name: entry.name,
+                    current: false,
+                    isDefault: entry.isDefault,
+                    isRemote: entry.isRemote,
+                    worktreePath: wasInThisWorktree ? nil : entry.worktreePath
+                )
+            }
+            return entry
+        }
+        if !foundActive {
+            branches.append(ThreadGitBranchEntry(
+                name: activeName,
+                current: true,
+                isDefault: status?.isDefaultRef ?? false,
+                isRemote: false,
+                worktreePath: activeWorktreePath
+            ))
+        }
+    }
+
     @discardableResult
     public func createBranch() async -> Bool {
         guard canCreateBranch else { return false }
@@ -179,12 +245,13 @@ public final class GitBranchesViewModel {
         )
         guard !sanitized.isEmpty else { return false }
         gitWriteStore.applySnapshot(status: status, branches: branches)
-        return await runBranchMutation(label: "Creating branch") {
+        return await runBranchMutation(label: GitL10n.creatingBranch()) {
             _ = try gitWriteStore.validateCreateBranch(name: sanitized, baseRef: nil, checkout: true)
             status = try await client.createThreadGitBranch(thread: thread, branchName: sanitized)
-            if !branches.contains(where: { $0.name == sanitized }) {
-                branches.append(ThreadGitBranchEntry(name: sanitized, current: true, isDefault: false, isRemote: false, worktreePath: status?.worktreePath))
-            }
+            reconcileLocalCurrentBranch(
+                activeBranchName: status?.refName ?? sanitized,
+                activeWorktreePath: status?.worktreePath ?? currentWorktreePath
+            )
             gitWriteStore.applySnapshot(status: status, branches: branches)
             newBranchName = ""
             return true
@@ -200,7 +267,7 @@ public final class GitBranchesViewModel {
         gitWriteStore.applySnapshot(status: status, branches: branches)
         let trimmedWT = status?.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let effectiveWT = trimmedWT.isEmpty ? "." : trimmedWT
-        return await runBranchMutation(label: "Creating worktree") {
+        return await runBranchMutation(label: GitL10n.creatingWorktree()) {
             _ = try gitWriteStore.validateCreateWorktree(branch: newBranch, worktreePath: effectiveWT, baseRef: baseBranch)
             status = try await client.createThreadGitWorktree(
                 thread: thread,
@@ -215,10 +282,15 @@ public final class GitBranchesViewModel {
     @discardableResult
     public func checkoutBranch(_ branch: ThreadGitBranchEntry) async -> Bool {
         guard !isBranchDisabled(branch) else { return false }
+        let previousWorktreePath = currentWorktreePath
         gitWriteStore.applySnapshot(status: status, branches: branches)
-        return await runBranchMutation(label: "Switching branch") {
+        return await runBranchMutation(label: GitL10n.switchingBranch()) {
             _ = try gitWriteStore.validateCheckoutBranch(name: branch.name)
             status = try await client.checkoutThreadGitBranch(thread: thread, branchName: branch.name)
+            reconcileLocalCurrentBranch(
+                activeBranchName: status?.refName ?? branch.name,
+                activeWorktreePath: status?.worktreePath ?? previousWorktreePath
+            )
             gitWriteStore.applySnapshot(status: status, branches: branches)
             return true
         } ?? false
@@ -253,16 +325,17 @@ public final class GitBranchesViewModel {
         force: Bool = false,
         cwdOverride: String? = nil
     ) async -> GitDeleteBranchOutcome? {
-        guard canManageBranchRefs, !isBusy, !branch.current,
+        guard canDeleteBranch(branch, cwdOverride: cwdOverride),
               let ops = client as? any GoatGitAndWorkspaceOpsClientProtocol,
               let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !cwd.isEmpty else { return nil }
-        return await runBranchMutation(label: "Deleting branch") {
+        return await runBranchMutation(label: GitL10n.deletingBranch()) {
             let outcome = try await ops.deleteGitBranch(
                 environmentID: thread.environmentId, cwd: cwd, branch: branch.name, force: force,
                 threadID: HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId)
             )
             branches.removeAll { $0.name == outcome.branch }
+            gitWriteStore.applySnapshot(status: status, branches: branches)
             return outcome
         }
     }
@@ -278,7 +351,7 @@ public final class GitBranchesViewModel {
               let ops = client as? any GoatGitAndWorkspaceOpsClientProtocol,
               let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !cwd.isEmpty else { return nil }
-        return await runBranchMutation(label: "Preparing pull request branch") {
+        return await runBranchMutation(label: GitL10n.preparingPRBranch()) {
             try await ops.preparePullRequestThread(
                 environmentID: thread.environmentId, cwd: cwd, reference: trimmedRef, mode: mode,
                 threadID: HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId)

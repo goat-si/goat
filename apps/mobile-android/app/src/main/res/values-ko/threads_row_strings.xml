@@ -23,4 +23,27 @@
     <string name="thread_pr_open_action">%1$s 열기</string>
     <string name="thread_history_archived">보관됨, 열면 복원됨</string>
     <string name="thread_history_deleted">도구 기록 삭제됨</string>
+    <!-- Subagent vs Launched Subthread distinction (Beta .19) -->
+    <string name="thread_child_kind_subagent">서브에이전트</string>
+    <string name="thread_child_kind_subthread">하위 스레드</string>
+    <string name="thread_child_kind_side_chat">사이드 챗</string>
+    <string name="thread_child_kind_read_only">읽기 전용</string>
+    <string name="thread_agents_sheet_title">에이전트</string>
+    <string name="thread_agents_sheet_title_agents_only">에이전트</string>
+    <string name="thread_agents_sheet_title_subthreads_only">하위 스레드</string>
+    <string name="thread_agents_sheet_close">에이전트 닫기</string>
+    <string name="thread_agents_sheet_empty">이 턴에 실행된 에이전트가 없습니다.</string>
+    <string name="thread_agents_section_subagents">서브에이전트 (%1$d)</string>
+    <string name="thread_agents_section_subthreads">하위 스레드 (%1$d)</string>
+    <string name="thread_agents_native_hint">프로바이더 관리 서브에이전트 · 독립 실행</string>
+    <string name="turn_thread_card_started">이 턴에서 시작됨</string>
+    <string name="turn_thread_card_messaged">이 턴에서 메시지 보냄</string>
+    <string name="turn_thread_card_status_working">작업 중</string>
+    <string name="turn_thread_card_status_waiting">대기 중</string>
+    <string name="turn_thread_card_status_done">완료</string>
+    <string name="turn_thread_card_status_failed">실패</string>
+    <string name="turn_thread_card_status_idle">시작 안 됨</string>
+    <string name="turn_thread_card_more">+%1$d개 더보기</string>
+    <string name="turn_thread_card_deleted">삭제됨</string>
+    <string name="turn_thread_card_on_host">%1$s에서 실행</string>
 </resources>

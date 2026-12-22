@@ -30,6 +30,9 @@ public final class MediaStudioViewModel {
     public var viewerItemId: String?
     public var isPickingReference: Bool = false
     public var isProvidersSheetPresented: Bool = false
+    public var isMaskCanvasPresented: Bool = false
+    public private(set) var maskPreviewData: Data?
+    public private(set) var isUploadingMask: Bool = false
     public var activeOptionSheet: MediaStudioOptionKind?
     public var capsuleHint: String?
     public private(set) var nowMs: Int64
@@ -123,6 +126,51 @@ public final class MediaStudioViewModel {
 
     public var isFiltered: Bool {
         filter != .all
+    }
+
+    /// True when the active draft can paint an inpainting mask (Edit mode, source image attached,
+    /// and the active edit model supports masks).
+    public var canEditMask: Bool {
+        draft.mode == .edit && !draft.references.isEmpty && (resolvedModel?.supportsMask == true)
+    }
+
+    public var primaryMaskReference: MediaStudioReference? {
+        draft.references.first
+    }
+
+    public func openMaskCanvas() {
+        guard canEditMask else { return }
+        isMaskCanvasPresented = true
+    }
+
+    @discardableResult
+    public func applyMaskPNG(_ pngData: Data) async -> Bool {
+        guard !Task.isCancelled, !disposed, !pngData.isEmpty else { return false }
+        isUploadingMask = true
+        defer { isUploadingMask = false }
+        do {
+            let uploaded = try await client.uploadMediaInput(
+                environmentId: environmentId,
+                data: pngData,
+                mimeType: "image/png"
+            )
+            guard !Task.isCancelled, !disposed else { return false }
+            draft.maskPath = uploaded.path
+            maskPreviewData = pngData
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            if !Task.isCancelled && !disposed {
+                capsuleHint = MediaL10n.couldNotAddImage()
+            }
+            return false
+        }
+    }
+
+    public func clearMask() {
+        draft.maskPath = nil
+        maskPreviewData = nil
     }
 
     public func tickClock() {
@@ -292,7 +340,7 @@ public final class MediaStudioViewModel {
         } catch {
             guard expectedEpoch == listEpoch, !disposed else { return }
             loadingMore = false
-            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: "Could not load more.")
+            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: MediaL10n.errLoadMore())
         }
     }
 
@@ -337,7 +385,7 @@ public final class MediaStudioViewModel {
         } catch {
             guard expectedEpoch == listEpoch, !Task.isCancelled, !disposed else { return }
             status = .error
-            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: "Could not load the library.")
+            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: MediaL10n.errLoadLibrary())
         }
     }
 
@@ -373,7 +421,7 @@ public final class MediaStudioViewModel {
                 items = MediaStudioLogic.mergeLibraryItems(current: items.filter { $0.id != itemId }, incoming: [before])
                 if wasRemoved { total += 1 }
             }
-            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: "Could not update the item.")
+            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: MediaL10n.errUpdateItem())
         }
     }
 
@@ -395,7 +443,7 @@ public final class MediaStudioViewModel {
                 items = MediaStudioLogic.mergeLibraryItems(current: items, incoming: [before])
                 total += 1
             }
-            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: "Could not delete the item.")
+            errorMessage = MediaStudioLogic.sanitizeError(error.localizedDescription, fallback: MediaL10n.errDeleteItem())
         }
     }
 
@@ -502,7 +550,7 @@ public final class MediaStudioViewModel {
                 self.generationTasks.removeValue(forKey: jobId)
                 let sanitized = MediaStudioLogic.sanitizeError(
                     error.localizedDescription,
-                    fallback: "Generation failed"
+                    fallback: MediaL10n.generationFailed()
                 )
                 if let rustID = self.rustJobIDByLocalID.removeValue(forKey: jobId) {
                     try? self.rustStore.failJob(jobID: rustID, errorMessage: sanitized, nowMs: self.nowProvider())
@@ -523,11 +571,11 @@ public final class MediaStudioViewModel {
     public func uploadReference(data: Data, mimeType: String, previewURL: String? = nil) async -> Bool {
         guard !Task.isCancelled, !disposed else { return false }
         guard MediaStudioLogic.supportedUploadMimeTypes.contains(mimeType) else {
-            capsuleHint = "Could not add image"
+            capsuleHint = MediaL10n.couldNotAddImage()
             return false
         }
         guard remainingPhotoPickerSlots > 0 else {
-            capsuleHint = "Could not add image"
+            capsuleHint = MediaL10n.couldNotAddImage()
             return false
         }
         reservedReferenceSlots += 1
@@ -536,7 +584,7 @@ public final class MediaStudioViewModel {
             let uploaded = try await client.uploadMediaInput(environmentId: environmentId, data: data, mimeType: mimeType)
             guard !Task.isCancelled, !disposed else { return false }
             guard draft.references.count < Self.maxPhotoPickerReferences else {
-                capsuleHint = "Could not add image"
+                capsuleHint = MediaL10n.couldNotAddImage()
                 return false
             }
             let reference = MediaStudioReference(
@@ -551,7 +599,7 @@ public final class MediaStudioViewModel {
             return false
         } catch {
             if !Task.isCancelled && !disposed {
-                capsuleHint = "Could not add image"
+                capsuleHint = MediaL10n.couldNotAddImage()
             }
             return false
         }
@@ -560,6 +608,9 @@ public final class MediaStudioViewModel {
     public func removeReference(at index: Int) {
         guard draft.references.indices.contains(index) else { return }
         draft.references.remove(at: index)
+        if index == 0 || draft.references.isEmpty {
+            clearMask()
+        }
     }
 
     public func beginPickingFromLibrary() {
@@ -582,11 +633,13 @@ public final class MediaStudioViewModel {
 
     public func applyEditFromViewer(_ item: MediaLibraryItem) {
         draft = MediaStudioLogic.draftFromItem(draft: draft, item: item, intent: .edit)
+        maskPreviewData = nil
         viewerItemId = nil
     }
 
     public func applyReuseFromViewer(_ item: MediaLibraryItem) {
         draft = MediaStudioLogic.draftFromItem(draft: draft, item: item, intent: .reuse)
+        maskPreviewData = nil
         viewerItemId = nil
     }
 

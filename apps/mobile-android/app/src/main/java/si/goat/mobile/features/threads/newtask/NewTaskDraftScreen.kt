@@ -59,7 +59,12 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
-import si.goat.mobile.designsystem.components.GoatComposerAttachButton
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ComposerAttachHostCalls
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ThreadPersistenceState
+import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
+import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatComposerFieldText
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
@@ -234,10 +239,21 @@ fun NewTaskDraftScreen(
         val modelsForProject = state.modelsFor == project.ref
         val effectiveSelection = state.resolveEffectiveSelection(project.ref)
         val modelsSettled = modelsForProject && (state.models is NewTaskLoad.Loaded || state.models is NewTaskLoad.Failed)
+        val uploadEnvironmentId = environment?.fleet?.transportEnvironmentId ?: project.environmentId
         if (effectiveSelection == null && modelsSettled) {
-            NoModelDraft(state.text, newTaskModelUnavailableMessage(connected, environmentLabel), environmentControl) {
-                controller.setText(requestId, it)
-            }
+            NoModelDraft(
+                requestId = requestId,
+                uploadEnvironmentId = uploadEnvironmentId,
+                coreClient = coreClient,
+                text = state.text,
+                attachments = state.attachments,
+                submitting = state.submitting,
+                message = newTaskModelUnavailableMessage(connected, environmentLabel),
+                environmentControl = environmentControl,
+                onTextChange = { if (!state.submitting) controller.setText(requestId, it) },
+                onAttachmentsAdded = { controller.addAttachments(requestId, it) },
+                onRemoveAttachment = { if (!state.submitting) controller.removeAttachment(requestId, it) },
+            )
             return@Column
         }
         // RN draftContextPlacement: below 380dp the hero gives way to a compact row above the composer.
@@ -303,7 +319,6 @@ fun NewTaskDraftScreen(
         val activeSelection = effectiveSelection ?: ComposerSelection()
         val availableModels = if (modelsForProject) state.availableModels else emptyList()
         val isFleetTarget = environment?.fleet != null
-        val uploadEnvironmentId = environment?.fleet?.transportEnvironmentId ?: project.environmentId
         NewTaskDraftComposerBar(
             requestId = requestId,
             environmentId = project.environmentId,
@@ -328,6 +343,9 @@ fun NewTaskDraftScreen(
             onSend = { controller.send(requestId, project) },
             isFleetTarget = isFleetTarget,
             uploadEnvironmentId = uploadEnvironmentId,
+            draftCwd = draftCwd,
+            onStageContextRecord = { record -> controller.addContextRecord(requestId, record) },
+            onSetInteractionMode = { mode -> controller.setInteractionMode(requestId, mode) },
         )
     }
 
@@ -439,10 +457,28 @@ private fun WorkspaceControls(
     }
 }
 
-/** RN's draft without a model (NewTaskDraftScreen.tsx:1188-1220): the machine, why, and the text so far. */
+/** RN's draft without a model (NewTaskDraftScreen.tsx:1188-1220): the machine, why, and the text + staged attachments so far. */
 @Composable
-private fun NoModelDraft(text: String, message: String, environmentControl: @Composable () -> Unit, onTextChange: (String) -> Unit) {
+private fun NoModelDraft(
+    requestId: String,
+    uploadEnvironmentId: String,
+    coreClient: GoatCoreClient,
+    text: String,
+    attachments: List<ComposerAttachment>,
+    submitting: Boolean,
+    message: String,
+    environmentControl: @Composable () -> Unit,
+    onTextChange: (String) -> Unit,
+    onAttachmentsAdded: (List<ComposerAttachment>) -> Int,
+    onRemoveAttachment: (String) -> Unit,
+) {
     val colors = GoatTheme.colors
+    val draftAttachHostCalls = remember(coreClient) {
+        object : ComposerAttachHostCalls by coreClient {
+            override suspend fun getThreadPersistenceState(threadId: String): CoreValueResult<ThreadPersistenceState> =
+                CoreValueResult.Success(ThreadPersistenceState(supported = false, enabled = false, disabled = true))
+        }
+    }
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
@@ -462,16 +498,37 @@ private fun NoModelDraft(text: String, message: String, environmentControl: @Com
         ) {
             GoatComposerCapsule(
                 modifier = Modifier.fillMaxWidth(),
-                expanded = text.contains('\n'),
+                expanded = attachments.isNotEmpty() || text.contains('\n'),
                 leading = {
-                    GoatComposerAttachButton(onClick = {}, enabled = false)
+                    ComposerAttachmentMenuButton(
+                        threadId = "draft:$requestId",
+                        environmentId = uploadEnvironmentId,
+                        coreClient = coreClient,
+                        existingAttachmentCount = attachments.size,
+                        onAttachmentsAdded = onAttachmentsAdded,
+                        disabled = submitting,
+                        isDraft = true,
+                        hostCalls = draftAttachHostCalls,
+                    )
+                },
+                accessory = if (attachments.isEmpty()) {
+                    null
+                } else {
+                    {
+                        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                            ComposerAttachmentStrip(
+                                attachments = attachments,
+                                onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
+                            )
+                        }
+                    }
                 },
                 field = {
                     GoatComposerFieldText(
                         value = text,
                         onValueChange = onTextChange,
                         placeholder = "Ask anything",
-                        enabled = true,
+                        enabled = !submitting,
                         modifier = Modifier.adaptiveComposerInput(),
                     )
                 },

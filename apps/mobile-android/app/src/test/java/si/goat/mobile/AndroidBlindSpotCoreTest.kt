@@ -478,8 +478,13 @@ class AndroidBlindSpotCoreTest {
     @Test
     fun constructRecordSupportsKotlinSyntheticDefaultArgumentConstructors() {
         // Wave A6 eliminated UniFFIReflectionSupport entirely in favor of compile-time Direct*UniFfi adapters.
-        assertFalse(DirectNativeClientUniFfi.IS_DIRECT_COMPILED)
-        assertFalse(UniFFINativeClientBridge.isAvailable())
+        if (!DirectNativeClientUniFfi.IS_DIRECT_COMPILED) {
+            assertFalse(UniFFINativeClientBridge.isAvailable())
+        }
+        assertTrue(
+            "UniFFIReflectionSupport must stay deleted",
+            runCatching { Class.forName("si.goat.mobile.core.ffi.UniFFIReflectionSupport") }.isFailure,
+        )
     }
 
     @Test

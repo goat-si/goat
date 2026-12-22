@@ -2,6 +2,7 @@ package si.goat.mobile.features.usage
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerSelection
 import java.util.Locale
 
@@ -30,6 +31,40 @@ internal data class ModelDescriptorsRecord(
 
     fun persistenceDescriptor(): ModelOptionDescriptorSpec? =
         descriptors.firstOrNull { it.id == "persistenceMode" }
+
+    fun fastDescriptor(): ModelOptionDescriptorSpec? =
+        descriptors.firstOrNull { d ->
+            d.id.equals("fastMode", ignoreCase = true) ||
+                d.id.equals("serviceTier", ignoreCase = true) ||
+                d.id.equals("speed", ignoreCase = true)
+        }
+
+    fun descriptorById(id: String): ModelOptionDescriptorSpec? =
+        descriptors.firstOrNull { it.id == id }
+
+    /** Canonical UI modes derived from `optionDescriptors` while keeping default interaction modes. */
+    fun uiModes(): List<String> {
+        val out = LinkedHashSet<String>()
+        val fast = fastDescriptor()
+        if (fast != null) {
+            if (fast.type.equals("boolean", ignoreCase = true)) {
+                out.add("Standard")
+                out.add("Fast")
+            } else {
+                fast.allowedValues.forEach { wireVal ->
+                    val lbl = fast.wireValueToLabel[wireVal.lowercase(Locale.US)]
+                        ?: ModelSwitchOptionsSanitizer.formatDisplayLabel(wireVal)
+                    if (lbl.isNotEmpty()) out.add(lbl)
+                }
+            }
+        }
+        out.add("Code")
+        out.add("Plan")
+        if (persistenceDescriptor() != null) {
+            out.add("Persistent")
+        }
+        return out.toList()
+    }
 
     /** Canonical UI effort step labels matching [ModelSwitchOptionsSanitizer.buildSanitizedOptions]. */
     fun uiEffortLabels(): List<String> {
@@ -199,7 +234,7 @@ internal object ModelSwitchOptionsSanitizer {
         if (!uniqueCatalogInstance.isNullOrBlank()) {
             return uniqueCatalogInstance
         }
-        if (currentInst != null && (allowedInstancesForModel == null || !catalogLoadedForEnv)) {
+        if (currentInst != null && !catalogLoadedForEnv) {
             return currentInst
         }
         return null
@@ -207,66 +242,142 @@ internal object ModelSwitchOptionsSanitizer {
 
     /**
      * Builds the canonical `modelSelection.options` array strictly filtered/mapped against the
-     * target model's `optionDescriptors`.
+     * target model's `optionDescriptors` while preserving non-reasoning options such as `fastMode`
+     * and `persistenceMode` (`S1-P0-8`).
      */
     fun buildSanitizedOptions(
         effort: String,
         mode: String,
         descriptorRecord: ModelDescriptorsRecord?,
+        existingOptions: Map<String, ComposerOptionValue> = emptyMap(),
+        explicitPersistence: Boolean? = null,
     ): JSONArray {
-        val options = JSONArray()
+        val merged = LinkedHashMap<String, ComposerOptionValue>()
         val trimmedEffort = effort.trim()
         val trimmedMode = mode.trim()
-        val isPersistent = trimmedEffort.equals("Persistent", ignoreCase = true) ||
-            trimmedMode.equals("Persistent", ignoreCase = true)
+        val isPersistent = explicitPersistence ?: (
+            trimmedEffort.equals("Persistent", ignoreCase = true) ||
+                trimmedMode.equals("Persistent", ignoreCase = true) ||
+                (existingOptions["persistenceMode"] as? ComposerOptionValue.Flag)?.value == true
+            )
 
         if (descriptorRecord != null && descriptorRecord.hasExplicitDescriptors) {
             val reasoning = descriptorRecord.reasoningDescriptor()
+            val persistence = descriptorRecord.persistenceDescriptor()
+            val fast = descriptorRecord.fastDescriptor()
+
+            // 1. Preserve valid non-reasoning existing option selections (e.g. fastMode, custom options).
+            for ((optId, optVal) in existingOptions) {
+                if (reasoning != null && optId == reasoning.id) continue
+                if (optId in REASONING_WIRE_OPTION_IDS) continue
+                if (optId == "persistenceMode") continue
+                val desc = descriptorRecord.descriptorById(optId) ?: continue
+                sanitizeExistingOptionValue(desc, optVal)?.let { merged[desc.id] = it }
+            }
+
+            // 2. Apply reasoning effort using the target model's actual descriptor ID.
             if (reasoning != null && trimmedEffort.isNotEmpty() && !trimmedEffort.equals("Persistent", ignoreCase = true)) {
                 val mapped = matchWireValue(trimmedEffort, reasoning)
                 if (mapped != null) {
-                    options.put(JSONObject().put("id", reasoning.id).put("value", mapped))
+                    merged[reasoning.id] = ComposerOptionValue.Text(mapped)
                 }
             }
-            if (isPersistent) {
-                val persistence = descriptorRecord.persistenceDescriptor()
+
+            // 3. Apply explicit speed mode selection if the model advertises a fast/speed descriptor.
+            if (fast != null && trimmedMode.isNotEmpty()) {
+                val lowerMode = trimmedMode.lowercase(Locale.US)
+                if (fast.type.equals("boolean", ignoreCase = true)) {
+                    when (lowerMode) {
+                        "fast", "ultrafast" -> merged[fast.id] = ComposerOptionValue.Flag(true)
+                        "standard" -> merged[fast.id] = ComposerOptionValue.Flag(false)
+                    }
+                } else {
+                    matchWireValue(trimmedMode, fast)?.let { merged[fast.id] = ComposerOptionValue.Text(it) }
+                }
+            }
+
+            // 4. Apply persistenceMode (including explicit false to fence turn adoption).
+            if (isPersistent || explicitPersistence != null) {
+                val targetFlag = explicitPersistence ?: isPersistent
                 if (persistence != null) {
                     if (persistence.type.equals("boolean", ignoreCase = true)) {
-                        options.put(JSONObject().put("id", persistence.id).put("value", true))
-                    } else {
+                        merged[persistence.id] = ComposerOptionValue.Flag(targetFlag)
+                    } else if (targetFlag) {
                         val wireVal = persistence.allowedValues.firstOrNull {
                             it.equals("persistent", ignoreCase = true) || it.equals("on", ignoreCase = true)
                         } ?: persistence.allowedValues.firstOrNull()
                         if (wireVal != null) {
-                            options.put(JSONObject().put("id", persistence.id).put("value", wireVal))
+                            merged[persistence.id] = ComposerOptionValue.Text(wireVal)
                         }
                     }
-                } else if (reasoning != null) {
+                } else if (targetFlag && reasoning != null) {
                     val mappedPersistent = matchWireValue("persistent", reasoning)
                     if (mappedPersistent != null) {
-                        options.put(JSONObject().put("id", reasoning.id).put("value", mappedPersistent))
+                        merged[reasoning.id] = ComposerOptionValue.Text(mappedPersistent)
                     }
                 }
             }
-            return options
+            return toWireJsonArray(merged)
         }
 
-        if (descriptorRecord != null) {
-            if (descriptorRecord.supportsReasoningLegacy && trimmedEffort.isNotEmpty()) {
+        // Legacy / descriptor-free fallback: preserve existing non-reasoning options + mapped effort.
+        for ((optId, optVal) in existingOptions) {
+            if (optId in REASONING_WIRE_OPTION_IDS || optId == "persistenceMode") continue
+            merged[optId] = optVal
+        }
+        val legacyReasoningAllowed = descriptorRecord == null || descriptorRecord.supportsReasoningLegacy
+        if (legacyReasoningAllowed && trimmedEffort.isNotEmpty()) {
+            if (trimmedEffort.equals("Persistent", ignoreCase = true)) {
+                merged["persistenceMode"] = ComposerOptionValue.Flag(true)
+            } else {
                 mapLegacyEffortToWire(trimmedEffort)?.let { wire ->
-                    options.put(JSONObject().put("id", "reasoningEffort").put("value", wire))
+                    merged["reasoningEffort"] = ComposerOptionValue.Text(wire)
                 }
             }
-            return options
         }
+        if (explicitPersistence != null) {
+            merged["persistenceMode"] = ComposerOptionValue.Flag(explicitPersistence)
+        } else if (isPersistent) {
+            merged["persistenceMode"] = ComposerOptionValue.Flag(true)
+        }
+        return toWireJsonArray(merged)
+    }
 
-        // No descriptor metadata loaded at all (e.g. minimal/legacy providers frame): preserve standard reasoningEffort.
-        if (trimmedEffort.isNotEmpty()) {
-            mapLegacyEffortToWire(trimmedEffort)?.let { wire ->
-                options.put(JSONObject().put("id", "reasoningEffort").put("value", wire))
+    /** Extracts every `{id, value}` option entry (strings and booleans) from `modelSelection.options`. */
+    fun extractAllOptionSelections(options: JSONArray?): Map<String, ComposerOptionValue> {
+        if (options == null || options.length() == 0) return emptyMap()
+        val out = LinkedHashMap<String, ComposerOptionValue>(options.length())
+        for (i in 0 until options.length()) {
+            val item = options.optJSONObject(i) ?: continue
+            val id = item.optNonNull("id").trim()
+            if (id.isEmpty() || item.isNull("value")) continue
+            ComposerOptionValue.fromJsonValue(item.opt("value"))?.let { out[id] = it }
+        }
+        return out
+    }
+
+    private fun sanitizeExistingOptionValue(
+        desc: ModelOptionDescriptorSpec,
+        value: ComposerOptionValue,
+    ): ComposerOptionValue? = when {
+        desc.type.equals("boolean", ignoreCase = true) -> when (value) {
+            is ComposerOptionValue.Flag -> value
+            is ComposerOptionValue.Text -> when (value.value.lowercase(Locale.US)) {
+                "true" -> ComposerOptionValue.Flag(true)
+                "false" -> ComposerOptionValue.Flag(false)
+                else -> null
             }
         }
-        return options
+        else -> when (value) {
+            is ComposerOptionValue.Text -> matchWireValue(value.value, desc)?.let(ComposerOptionValue::Text)
+            is ComposerOptionValue.Flag -> null
+        }
+    }
+
+    private fun toWireJsonArray(entries: Map<String, ComposerOptionValue>): JSONArray = JSONArray().apply {
+        for ((id, value) in entries) {
+            put(JSONObject().put("id", id).put("value", value.toWireValue()))
+        }
     }
 
     /** Extracts a normalized reasoning display label from incoming wire `modelSelection.options`. */

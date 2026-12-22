@@ -110,12 +110,18 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             let devices = Self.parseLiveAccessMode(accessObj["devices"])
             let desktop = Self.parseLiveAccessMode(accessObj["desktop"])
             let browser = Self.parseLiveAccessMode(accessObj["browser"])
-            lock.withLock {
+            let sessionsToSync: [DeviceHubActiveSession] = lock.withLock {
                 var st = envStates[environmentID] ?? EnvState()
                 if let devices { st.devicesAccess = devices }
                 if let desktop { st.desktopAccess = desktop }
                 if let browser { st.browserAccess = browser }
                 envStates[environmentID] = st
+                let prefix = "\(environmentID)::"
+                return hubSessionsByEnvDevice.filter { $0.key.hasPrefix(prefix) }.map(\.value)
+            }
+            if let devices {
+                let mode: RustLiveViewAccessMode = switch devices { case .off: .off; case .view: .viewOnly; case .control: .control }
+                for hub in sessionsToSync { hub.setAccessMode(mode) }
             }
 
         case "computer_use_state":
@@ -257,10 +263,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
     }
 
     func synthesizeTouch(
-        environmentID: String,
-        deviceKey: String,
-        phase: DeviceTouchPhase,
-        point: DeviceNormalizedPoint,
+        environmentID: String, deviceKey: String, phase: DeviceTouchPhase, point: DeviceNormalizedPoint,
         nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000)
     ) -> DeviceInputCommand? {
         lock.withLock { touchSynthesizer.ingest(key: "\(environmentID)::\(deviceKey)", phase: phase, point: point, nowMs: nowMs) }
@@ -274,9 +277,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         lock.withLock { orientationByEnvDevice["\(environmentID)::\(deviceKey)"] = orientation }
     }
 
-    func setDeviceHubSocketOpener(
-        _ opener: (@Sendable (_ environmentID: String, _ wsPath: String) async throws -> any DeviceHubSocketChannel)?
-    ) {
+    func setDeviceHubSocketOpener(_ opener: (@Sendable (_ environmentID: String, _ wsPath: String) async throws -> any DeviceHubSocketChannel)?) {
         lock.withLock { customHubSocketOpener = opener }
     }
 
@@ -285,11 +286,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
     }
 
     @discardableResult
-    func registerHubSession(
-        environmentID: String,
-        deviceKey: String,
-        session: DeviceHubActiveSession
-    ) -> DeviceHubActiveSession? {
+    func registerHubSession(environmentID: String, deviceKey: String, session: DeviceHubActiveSession) -> DeviceHubActiveSession? {
         lock.withLock {
             let key = "\(environmentID)::\(deviceKey)"
             let previous = hubSessionsByEnvDevice[key]
@@ -360,6 +357,18 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         lock.withLock {
             guard let st = envStates[environmentID], st.isConnected, st.sessionGeneration > 0 else { return nil }
             return st.sessionGeneration
+        }
+    }
+
+    func computerUseEmergencyStopped(for environmentID: String) -> Bool {
+        lock.withLock { envStates[environmentID]?.emergencyStopped ?? false }
+    }
+
+    func setComputerUseEmergencyStopped(_ stopped: Bool, for environmentID: String) {
+        lock.withLock {
+            var st = envStates[environmentID] ?? EnvState()
+            st.emergencyStopped = stopped
+            envStates[environmentID] = st
         }
     }
 

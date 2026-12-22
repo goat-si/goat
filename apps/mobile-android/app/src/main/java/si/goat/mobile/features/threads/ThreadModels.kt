@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads
 
 import si.goat.mobile.core.media.TurnArtifactTarget
+import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
 
 /**
  * Presentation-only models for the 120Hz thread detail feed, inline cards, composer, and outbox.
@@ -70,6 +71,9 @@ data class SubagentCallPayload(
     val startedAtEpochMs: Long? = null,
     val completedAtEpochMs: Long? = null,
     val childThreadId: String? = null,
+    val isProviderNative: Boolean = false,
+    val remoteHost: String? = null,
+    val workflow: String? = null,
 )
 
 data class DiffPayload(
@@ -208,7 +212,8 @@ data class ComposerSelection(
     val effort: String = "",
     val mode: String = "",
     val providerInstanceId: String? = null,
-    val runtimeMode: String = "Full access",
+    val runtimeMode: String = ComposerRuntimeMode.DEFAULT.englishLabel,
+    val optionSelections: Map<String, ComposerOptionValue> = emptyMap(),
 )
 
 enum class SuggestionTrigger(val prefix: Char) {
@@ -278,6 +283,7 @@ data class ThreadFeedItem(
     val isInternalDelivery: Boolean = false,
     val deliverySenderLabel: String? = null,
     val deliverySenderThreadId: String? = null,
+    val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"
@@ -309,4 +315,8 @@ data class ThreadDetailSnapshot(
     val localWorkspaceAvailable: Boolean = true,
     val projectName: String = "",
     val runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    /** False on synthetic placeholder snapshots until cache or `read_page` hydrates history. */
+    val hasLoadedHistory: Boolean = true,
+    /** Non-null when `read_page` failed while uncached (distinct from offline). */
+    val loadError: String? = null,
 )

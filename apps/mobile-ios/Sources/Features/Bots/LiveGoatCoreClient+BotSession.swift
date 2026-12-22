@@ -443,7 +443,9 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             profile: confirmed.profile,
             chatThreadID: chatID,
             sessionThreadID: confirmed.sessionThreadID,
+            botEnvironmentID: confirmed.botEnvironmentID,
             transportEnvironmentID: confirmed.transportEnvironmentID,
+            remoteMachineNodeID: confirmed.remoteMachine?.nodeID,
             catalogModels: catalogModels,
             modelChoices: envSnap.modelChoices,
             canChange: canChange,
@@ -472,6 +474,14 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             pageJSON: pageJSON,
             rows: projected.rows
         )
+        if GoatBotLiveTriggerSkillsCache.shared.needsRefresh(forEnvironmentID: confirmed.botEnvironmentID) {
+            let transportEnv = confirmed.transportEnvironmentID
+            let logicalEnv = confirmed.botEnvironmentID
+            Task { [weak self] in
+                guard let self, let inv = try? await self.rescanGlobalSkills(environmentID: transportEnv, threadID: chatID, cwd: nil, includeBuiltIn: true) else { return }
+                GoatBotLiveTriggerSkillsCache.shared.store(inv.skills, forEnvironmentID: logicalEnv)
+            }
+        }
         return GoatBotChatSnapshot(
             botID: projected.botID,
             chatID: projected.chatID,
@@ -484,6 +494,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             turnRunning: projected.turnRunning,
             briefing: briefing,
             modelState: chatModelState,
+            activeTurnProviderInstanceID: activeTurnProviderInstanceID(for: confirmed, chatID: chatID, pageJSON: pageJSON, turnRunning: projected.turnRunning),
             hasMoreHistory: projected.hasMoreHistory,
             oldestSeq: projected.oldestSeq,
             activeWork: projected.activeWork,
@@ -611,20 +622,32 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
         _ = try requireAttachedSocket(for: confirmed.transportEnvironmentID)
 
-        var payload: [String: Any] = [
-            "threadId": chatID,
-            "text": trimmed,
-            "mode": "followup",
-        ]
-        if let machine = confirmed.remoteMachine?.wireObject {
-            payload["machine"] = machine
-        }
-        if let expectedOwner = confirmed.expectedPoolOwner {
-            payload["expectedPoolOwner"] = expectedOwner
-        }
-        if !uploadedWire.isEmpty {
-            payload["attachments"] = uploadedWire
-        }
+        let botTarget = GoatBotPendingSendTargetBridge.shared.peek(clientKey: requestID)
+        let targetEnvID = confirmed.botEnvironmentID
+        let payload = Self.buildGoatBotSendPayload(
+            chatID: chatID,
+            text: trimmed,
+            remoteMachine: confirmed.remoteMachine?.wireObject,
+            expectedPoolOwner: confirmed.expectedPoolOwner,
+            uploadedAttachments: uploadedWire,
+            botTarget: botTarget,
+            remoteMachineForThread: { rawThreadID in
+                for (_, card) in self.frames.threadList.allLifecycleRecords() where card.rawThreadID == rawThreadID {
+                    let transportLabel = self.frames.hostLabel(for: card.transportEnvironmentID)
+                        ?? self.lock.withLock { self.pairedMachines[card.transportEnvironmentID]?.displayName }
+                    if let resolved = ComposerContextWireSerializer.resolveRemoteMachine(
+                        remoteMachineNodeID: card.remoteMachineNodeID,
+                        remoteMachineName: card.remoteMachineName,
+                        transportEnvironmentID: card.transportEnvironmentID,
+                        transportLabel: transportLabel,
+                        targetEnvironmentID: targetEnvID
+                    ) {
+                        return resolved
+                    }
+                }
+                return nil
+            }
+        )
 
         _ = try await performCanonicalRPC(
             environmentID: confirmed.transportEnvironmentID,
@@ -632,10 +655,48 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: requestID
         )
+        GoatBotPendingSendTargetBridge.shared.remove(clientKey: requestID)
         if !trimmedKey.isEmpty {
             frames.botSettings.clearUploadedBotAttachments(environmentID: confirmed.transportEnvironmentID, clientKey: trimmedKey)
         }
         notifyThreadChanged(environmentID: confirmed.transportEnvironmentID, rawThreadID: chatID)
+    }
+
+    /// Builds the canonical `send_input` payload for a bot chat turn with structured `contextRecords`
+    /// (`kind: "bot"` for `@<bot>` addressing, `kind: "thread"` for `goat-thread://v1/...` links).
+    public static func buildGoatBotSendPayload(
+        chatID: String,
+        text: String,
+        remoteMachine: [String: Any]?,
+        expectedPoolOwner: [String: Any]?,
+        uploadedAttachments: [[String: Any]],
+        botTarget: GoatBotComposerTarget?,
+        remoteMachineForThread: (String) -> ComposerContextWireMachine? = { _ in nil }
+    ) -> [String: Any] {
+        let prepared = ComposerContextWireSerializer.prepareForSend(
+            text: text,
+            remoteMachineForThread: remoteMachineForThread,
+            botTarget: botTarget
+        )
+        var payload: [String: Any] = [
+            "threadId": chatID,
+            "text": prepared.text.trimmingCharacters(in: .whitespacesAndNewlines),
+            "mode": "followup",
+        ]
+        if let remoteMachine {
+            payload["machine"] = remoteMachine
+        }
+        if let expectedPoolOwner {
+            payload["expectedPoolOwner"] = expectedPoolOwner
+        }
+        if !uploadedAttachments.isEmpty {
+            payload["attachments"] = uploadedAttachments
+        }
+        let records = prepared.contextRecords
+        if !records.isEmpty {
+            payload["contextRecords"] = records
+        }
+        return payload
     }
 
     public func goatBotStopTurn(botID: String, chatID: String) async throws {

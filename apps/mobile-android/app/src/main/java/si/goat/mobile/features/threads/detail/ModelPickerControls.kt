@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
 
 @Composable
@@ -277,11 +278,13 @@ internal fun OptionsCornerButton(
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
             }
-            PickerMenuSectionHeader("Runtime")
+            PickerMenuSectionHeader(ComposerCopy.runtimeSectionHeader())
+            val selectedRuntime = ComposerRuntimeMode.fromRaw(draft.runtimeMode) ?: ComposerRuntimeMode.DEFAULT
             PICKER_RUNTIME_MODES.forEach { mode ->
+                val parsedMode = ComposerRuntimeMode.fromRaw(mode)
                 PickerCheckMenuItem(
-                    label = mode,
-                    selected = mode == draft.runtimeMode,
+                    label = parsedMode?.label() ?: mode,
+                    selected = parsedMode == selectedRuntime || mode == draft.runtimeMode,
                     onClick = {
                         expanded = false
                         onRuntimeMode(mode)
@@ -375,22 +378,24 @@ internal fun PickerSettingsFooter(
                 Spacer(modifier = Modifier.width(1.dp))
             }
 
-            // Right-aligned runtime permission control (shield-check + "Full access v").
+            // Right-aligned runtime permission control (shield-check + localized mode label).
             Box {
+                val selectedRuntime = ComposerRuntimeMode.fromRaw(draft.runtimeMode) ?: ComposerRuntimeMode.DEFAULT
                 FooterMenuTrigger(
-                    label = draft.runtimeMode,
+                    label = selectedRuntime.label(),
                     leadingIcon = Icons.Outlined.VerifiedUser,
                     trailingIcon = Icons.Rounded.KeyboardArrowDown,
-                    semanticsLabel = "Runtime, ${draft.runtimeMode}",
+                    semanticsLabel = ComposerCopy.runtimeA11y(draft.runtimeMode),
                     spacing = 5.dp,
                     trailingSize = 15.dp,
                     onClick = { runtimeExpanded = true },
                 )
                 PickerDropdownMenu(expanded = runtimeExpanded, onDismissRequest = { runtimeExpanded = false }) {
                     PICKER_RUNTIME_MODES.forEach { mode ->
+                        val parsedMode = ComposerRuntimeMode.fromRaw(mode)
                         PickerCheckMenuItem(
-                            label = mode,
-                            selected = mode == draft.runtimeMode,
+                            label = parsedMode?.label() ?: mode,
+                            selected = parsedMode == selectedRuntime || mode == draft.runtimeMode,
                             onClick = {
                                 runtimeExpanded = false
                                 onRuntimeMode(mode)

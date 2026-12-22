@@ -226,28 +226,52 @@ extension LiveGoatCoreClient {
         )
     }
 
+    /// Resolves whether stack actions are permitted from real host capabilities, viewer permissions,
+    /// device write scope, and auto-merge state (aligned 1:1 with `crates/goat2-host-forge/src/forge/pr_writes_stack.rs:35-38`
+    /// and RN `usePullRequestStack.ts`).
+    static func resolveSupportsStackActions(
+        scopeCanWrite: Bool,
+        hostStacks: Bool,
+        hostStackActions: Bool,
+        effectiveActions: Set<String>,
+        autoMergeEnabled: Bool
+    ) -> Bool {
+        scopeCanWrite
+            && hostStacks
+            && hostStackActions
+            && effectiveActions.contains("merge")
+            && !autoMergeEnabled
+    }
+
     /// Parses `CommandValue.pullRequestCapabilities` (`PullRequestPermissionsResult` in
     /// `crates/goat2-contracts/src/forge_pr_write.rs:297-332`). Intersects host capabilities with
-    /// viewer permissions and device write scope, and always disables unsupported mobile WS stubs
-    /// (`supportsStackActions`, `reviewGuidesEnabled`, `canGenerateReviewGuide`).
+    /// viewer permissions and device write scope.
     static func parsePullRequestCapabilities(
         _ root: [String: Any]?,
         fallbackEntryCanWrite: Bool,
         scopeCanWrite: Bool,
-        scopeCanWatch: Bool = true
+        scopeCanWatch: Bool = true,
+        fallbackSupportsStackActions: Bool = false
     ) -> (capabilities: PullRequestCapabilities, autoMergeMethod: PrMergeMethod?) {
         let baseWrite = scopeCanWrite && fallbackEntryCanWrite
         guard let root,
               let container = (root["pullRequestCapabilities"] as? [String: Any])
                   ?? (root["capabilities"] != nil ? root : nil),
               let capsObj = container["capabilities"] as? [String: Any] else {
-            // Host did not return `pull_request_capabilities`; fail closed on unsupported stubs
-            // and unverified privileged actions while respecting device write scope.
+            // Host did not return `pull_request_capabilities`; fail closed on unverified privileged
+            // actions while respecting device write scope and explicit fallback capabilities.
             let fallbackReview = PRReviewPermissions(
                 verdicts: baseWrite ? ReviewVerdict.allCases : [],
                 canInlineComment: baseWrite,
                 canReply: baseWrite,
                 canResolve: baseWrite
+            )
+            let fallbackStackActions = resolveSupportsStackActions(
+                scopeCanWrite: baseWrite,
+                hostStacks: fallbackSupportsStackActions,
+                hostStackActions: fallbackSupportsStackActions,
+                effectiveActions: baseWrite ? ["merge"] : [],
+                autoMergeEnabled: false
             )
             return (
                 PullRequestCapabilities(
@@ -255,7 +279,7 @@ extension LiveGoatCoreClient {
                     canGenerateReviewGuide: false,
                     canWrite: baseWrite,
                     canWatch: scopeCanWatch,
-                    supportsStackActions: false,
+                    supportsStackActions: fallbackStackActions,
                     canApproveWorkflows: false,
                     waitingWorkflowsCount: 0,
                     reviewPermissions: fallbackReview
@@ -312,6 +336,15 @@ extension LiveGoatCoreClient {
         let viewedFilesMode = ((capsObj["viewedFiles"] as? String) ?? "").lowercased()
         let canToggleViewed = scopeCanWrite && !viewedFilesMode.isEmpty && viewedFilesMode != "none" && viewedFilesMode != "off"
 
+        let autoMergeEnabled = (container["autoMergeEnabled"] as? Bool) == true
+        let canRunStackActions = resolveSupportsStackActions(
+            scopeCanWrite: scopeCanWrite,
+            hostStacks: (capsObj["stacks"] as? Bool) ?? false,
+            hostStackActions: (capsObj["stackActions"] as? Bool) ?? false,
+            effectiveActions: effectiveActions,
+            autoMergeEnabled: autoMergeEnabled
+        )
+
         let capabilities = PullRequestCapabilities(
             diff: (capsObj["diff"] as? Bool) ?? true, comment: canComment, labels: canLabels,
             requestReviewers: canRequestReviewers,
@@ -324,7 +357,7 @@ extension LiveGoatCoreClient {
             autoMerge: canAutoMerge, reviewGuidesEnabled: false, canGenerateReviewGuide: false,
             canEditChangeRequest: canEditCR, canEditMaintainerEdits: canEditMaintainer,
             canReact: scopeCanWrite && ((capsObj["reactions"] as? Bool) ?? false),
-            canWrite: effectiveCanWrite, canWatch: scopeCanWatch, supportsStackActions: false,
+            canWrite: effectiveCanWrite, canWatch: scopeCanWatch, supportsStackActions: canRunStackActions,
             canApproveWorkflows: canApproveWorkflows, waitingWorkflowsCount: max(0, waitingWorkflows),
             canToggleFilesViewed: canToggleViewed,
             reviewPermissions: PRReviewPermissions(verdicts: effectiveVerdicts, canInlineComment: canInlineComment, canReply: canReply, canResolve: canResolve)

@@ -51,6 +51,48 @@ extension LiveGoatCoreClient {
         return nil
     }
 
+    struct LiveServerControlsSnapshot: Sendable {
+        let settings: ServerControlsSettings
+    }
+
+    /// Bounded one-shot `subscribe_settings` hydration for Server Controls (`S1-P0-4`) so full
+    /// `HostSettings` (`blockedBrowserHosts`, `cuaStrictInputGuards`, `finalConfirm`, etc.) are
+    /// loaded from the host before any read-modify-write mutation.
+    func readLiveServerControlsSnapshot(
+        environmentID: String,
+        fallback: ServerControlsSettings = ServerControlsSettings(),
+        timeout: Duration = .milliseconds(1500)
+    ) async -> LiveServerControlsSnapshot? {
+        guard let socketID = try? requireAttachedSocket(for: environmentID),
+              let session = frames.memory.session(environmentID, socketID: socketID) else {
+            return nil
+        }
+        guard let stream = try? frames.memory.subscribe(
+            session,
+            bridge: bridge,
+            topic: "subscribe_settings",
+            response: "settings",
+            timeout: timeout,
+            decode: { frame in
+                guard let settingsObj = frame["settings"] as? [String: Any] else {
+                    throw GoatCoreError.rpcFailure(message: "Missing settings payload.")
+                }
+                let decoded = ServerControlsWireCodec.decodeSettings(from: settingsObj, fallback: fallback)
+                return LiveServerControlsSnapshot(settings: decoded)
+            }
+        ) else {
+            return nil
+        }
+        do {
+            for try await snapshot in stream {
+                return snapshot
+            }
+        } catch {
+            return nil
+        }
+        return nil
+    }
+
     // MARK: - Host Notification Settings (Settings > Notifications)
 
     static func parseHostNotificationSettingsWithPrivacy(_ obj: [String: Any]) -> HostNotificationSettings {
@@ -232,19 +274,74 @@ extension LiveGoatCoreClient {
 
     // MARK: - Default Execution Machine (`update_settings.defaultExecutionMachine`)
 
+    private func resolveExecutionMachineWireID(_ rawMachineID: String) throws -> String {
+        let trimmed = rawMachineID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Invalid execution machine identifier.")
+        }
+        if trimmed == SettingsMachineCopy.lastUsedID || trimmed == "hub" {
+            return trimmed
+        }
+        // Forward lookup `environmentID -> nodeID` (never backwards `nodeID -> environmentID`),
+        // rejecting 26-char Pen transport node IDs (`contract_verify` / `execution_machine.rs`).
+        if let paired = lock.withLock({ pairedMachines[trimmed] }) {
+            if let catalogNode = frames.catalog.localNodeID(forTransport: trimmed),
+               catalogNode != trimmed,
+               MobileWireRoutingBridge.isValidHostEnvironmentID(catalogNode) {
+                return catalogNode
+            }
+            let candidateNode = paired.nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidateNode.isEmpty, MobileWireRoutingBridge.isValidHostEnvironmentID(candidateNode) {
+                return candidateNode
+            }
+            if MobileWireRoutingBridge.isValidHostEnvironmentID(trimmed) {
+                return trimmed
+            }
+            throw GoatCoreError.rpcFailure(message: "Invalid execution machine identifier.")
+        }
+        guard MobileWireRoutingBridge.isValidHostEnvironmentID(trimmed) else {
+            throw GoatCoreError.rpcFailure(message: "Invalid execution machine identifier.")
+        }
+        return trimmed
+    }
+
     public func loadHostExecutionSnapshot(environmentID: String) async throws -> SettingsHostExecutionSnapshot {
         let (envID, _) = try requireConnectedSettingsHost(environmentID)
         await waitForSettingsSnapshotIfNeeded(environmentID: envID)
         let snap = frames.botSettings.snapshot(for: envID)
-        let localName = lock.withLock { pairedMachines[envID] }?.displayName ?? envID
+        let paired = lock.withLock { pairedMachines[envID] }
+        let localName = paired?.displayName ?? envID
+
+        let catalogNode = frames.catalog.localNodeID(forTransport: envID)
+        let pairedNode = paired?.nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Prefer distinct valid catalog localNodeID (matching `resolveExecutionMachineWireID`),
+        // else valid `envID` (keeping host envID over Pen QR nodeID), else valid non-Pen `pairedNode`.
+        let localChoiceID: String = {
+            if let catalogNode, catalogNode != envID,
+               MobileWireRoutingBridge.isValidHostEnvironmentID(catalogNode) {
+                return catalogNode
+            }
+            if MobileWireRoutingBridge.isValidHostEnvironmentID(envID) {
+                return envID
+            }
+            if let pairedNode, !pairedNode.isEmpty,
+               MobileWireRoutingBridge.isValidHostEnvironmentID(pairedNode) {
+                return pairedNode
+            }
+            return envID
+        }()
 
         var choices: [SettingsHostExecutionChoice] = [SettingsHostExecutionChoice(id: SettingsMachineCopy.lastUsedID, label: "Last used")]
         if snap.fleetHomeNodeID != nil || !snap.fleetPeers.isEmpty {
             choices.append(SettingsHostExecutionChoice(id: "hub", label: "Hub"))
         }
-        choices.append(SettingsHostExecutionChoice(id: envID, label: "\(localName) (This computer)"))
+        choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: "\(localName) (This computer)"))
 
-        var seenIDs: Set<String> = [SettingsMachineCopy.lastUsedID, "hub", envID]
+        var localAliases: Set<String> = [localChoiceID, envID]
+        if let catalogNode, !catalogNode.isEmpty { localAliases.insert(catalogNode) }
+        if let pairedNode, !pairedNode.isEmpty { localAliases.insert(pairedNode) }
+
+        var seenIDs: Set<String> = Set([SettingsMachineCopy.lastUsedID, "hub"]).union(localAliases)
         let peerPairs: [(String, String)] = frames.catalog.liveFleetPeers()
             .filter { $0.transportEnvironmentID == envID }.map { ($0.nodeID, $0.label) }
             + snap.fleetPeers.map { ($0.nodeID, $0.name) }
@@ -253,11 +350,20 @@ extension LiveGoatCoreClient {
             if !pid.isEmpty, seenIDs.insert(pid).inserted { choices.append(SettingsHostExecutionChoice(id: pid, label: label)) }
         }
 
+        let rawSelected = snap.defaultExecutionMachineSetting ?? SettingsMachineCopy.lastUsedID
+        let selectedID: String
+        if localAliases.contains(rawSelected),
+           !choices.contains(where: { $0.id == rawSelected }) {
+            selectedID = localChoiceID
+        } else {
+            selectedID = rawSelected
+        }
+
         return SettingsHostExecutionSnapshot(
             localName: localName,
             canWrite: snap.canWriteSettings(connected: true),
             supportsChoice: true,
-            selectedID: snap.defaultExecutionMachineSetting ?? SettingsMachineCopy.lastUsedID,
+            selectedID: selectedID,
             choices: choices
         )
     }
@@ -267,10 +373,55 @@ extension LiveGoatCoreClient {
         guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else { return false }
         let trimmed = machineID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let wireMachineID = lock.withLock { pairedMachines.values.first(where: { $0.nodeID == trimmed })?.environmentID ?? trimmed }
+        let wireMachineID = try resolveExecutionMachineWireID(trimmed)
         let params = LiveGoatCoreClientProjections.encodeJSON(["defaultExecutionMachine": wireMachineID])
-        _ = try await performCanonicalRPC(environmentID: envID, method: "update_settings", paramsJSON: params, clientRequestID: UUID().uuidString)
+        let raw = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "update_settings",
+            paramsJSON: params,
+            clientRequestID: UUID().uuidString
+        )
+        let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(raw)
+        let returnedSettings = parsedRoot?["settings"] as? [String: Any]
+        let confirmedMachine = (returnedSettings?["defaultExecutionMachine"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveMachine = (confirmedMachine?.isEmpty == false) ? confirmedMachine! : wireMachineID
+        updateCachedDefaultExecutionMachine(
+            environmentID: envID,
+            value: effectiveMachine,
+            returnedSettings: returnedSettings
+        )
         return true
+    }
+
+    private func updateCachedDefaultExecutionMachine(
+        environmentID: String,
+        value: String,
+        returnedSettings: [String: Any]?
+    ) {
+        let prior = frames.botSettings.snapshot(for: environmentID)
+        var settingsPayload = returnedSettings ?? [:]
+        settingsPayload["defaultExecutionMachine"] = value
+        _ = frames.botSettings.handleFrame(
+            "settings",
+            root: ["settings": settingsPayload],
+            rawJSON: nil,
+            environmentID: environmentID
+        )
+        let hasThreadSettings = returnedSettings.map { obj in
+            obj["autoResumeLimitedThreads"] != nil
+                || obj["snoozeLimitedThreads"] != nil
+                || obj["sidebarAutoSettleOnMerge"] != nil
+                || obj["sidebarAutoSettleAfterDays"] != nil
+                || obj["autoSettleAfterDays"] != nil
+        } ?? false
+        if !hasThreadSettings, let threadSettings = prior.threadServerSettings {
+            frames.botSettings.updateLocalThreadServerSettings(environmentID: environmentID, settings: threadSettings)
+        }
+        let hasHomeClaim = returnedSettings.map { $0.keys.contains("goatBotHome") } ?? false
+        if !hasHomeClaim, let homeClaim = prior.goatBotHomeClaim {
+            frames.botSettings.updateHostReportedGoatBotHomeClaim(environmentID: environmentID, claim: homeClaim)
+        }
     }
 
     // MARK: - Host Appearance (`read_appearance` / `update_appearance`)
@@ -444,17 +595,27 @@ final class LiveHostExecutionMachineService: SettingsHostExecutionMachineServing
     }
 
     func save(machineID: String) async throws -> Bool {
-        guard let envID = loadedEnvironmentID ?? primaryEnvironmentID(), let live = try? await mobileLiveClient(client) else { return false }
+        guard let envID = loadedEnvironmentID ?? primaryEnvironmentID() else { return false }
+        let live = try await mobileLiveClient(client)
         return try await live.saveDefaultExecutionMachine(environmentID: envID, machineID: machineID)
     }
 }
 
+/// Optional throwing/error-reporting extension for `SettingsHostAppearanceServing` (`S1-P2-1`)
+/// so `SettingsAppearancePageModel` surfaces host reset errors instead of swallowing them.
+@MainActor
+public protocol SettingsHostAppearanceResetReporting: SettingsHostAppearanceServing {
+    var lastResetError: String? { get }
+    func resetToDefaultThrowing() async throws
+}
+
 /// Live `SettingsHostAppearanceServing` backed by `read_appearance` / `update_appearance` and mirrored into Rust `PreferencesStoreHandle`.
 @MainActor
-final class LiveHostAppearanceService: SettingsHostAppearanceServing {
+final class LiveHostAppearanceService: SettingsHostAppearanceResetReporting {
     private let client: any GoatCoreClientProtocol
     private let preferences: SettingsPreferences
     private let machines: @MainActor () -> [SettingsMachineRecord]
+    private(set) var lastResetError: String?
 
     init(client: any GoatCoreClientProtocol, preferences: SettingsPreferences, machines: @escaping @MainActor () -> [SettingsMachineRecord]) {
         self.client = client
@@ -474,9 +635,28 @@ final class LiveHostAppearanceService: SettingsHostAppearanceServing {
         return reading.appearance
     }
 
+    func resetToDefaultThrowing() async throws {
+        lastResetError = nil
+        guard let envID = primaryEnvironmentID() else {
+            let error = GoatCoreError.rpcFailure(message: "No paired computer is available to reset the theme.")
+            lastResetError = SettingsHostErrorText.message(error)
+            throw error
+        }
+        do {
+            let live = try await mobileLiveClient(client)
+            try await live.resetHostAgentTheme(environmentID: envID)
+        } catch {
+            lastResetError = SettingsHostErrorText.message(error)
+            throw error
+        }
+    }
+
     func resetToDefault() async {
-        guard let envID = primaryEnvironmentID(), let live = try? await mobileLiveClient(client) else { return }
-        try? await live.resetHostAgentTheme(environmentID: envID)
+        do {
+            try await resetToDefaultThrowing()
+        } catch {
+            lastResetError = SettingsHostErrorText.message(error)
+        }
     }
 
     func applySyncedThemeIfPresent(_ reading: LiveGoatCoreClient.LiveHostAppearanceReading) {

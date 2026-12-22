@@ -23,4 +23,26 @@
     <string name="thread_pr_open_action">打开 %1$s</string>
     <string name="thread_history_archived">已归档，打开时恢复</string>
     <string name="thread_history_deleted">工具历史记录已删除</string>
+    <string name="thread_child_kind_subagent">子代理</string>
+    <string name="thread_child_kind_subthread">子线程</string>
+    <string name="thread_child_kind_side_chat">旁白对话</string>
+    <string name="thread_child_kind_read_only">只读</string>
+    <string name="thread_agents_sheet_title">代理</string>
+    <string name="thread_agents_sheet_title_agents_only">代理</string>
+    <string name="thread_agents_sheet_title_subthreads_only">子线程</string>
+    <string name="thread_agents_sheet_close">关闭代理</string>
+    <string name="thread_agents_sheet_empty">本轮没有运行中的代理。</string>
+    <string name="thread_agents_section_subagents">子代理 (%1$d)</string>
+    <string name="thread_agents_section_subthreads">子线程 (%1$d)</string>
+    <string name="thread_agents_native_hint">由提供方托管的子代理 · 独立运行</string>
+    <string name="turn_thread_card_started">在本轮启动</string>
+    <string name="turn_thread_card_messaged">在本轮发送消息</string>
+    <string name="turn_thread_card_status_working">进行中</string>
+    <string name="turn_thread_card_status_waiting">等待中</string>
+    <string name="turn_thread_card_status_done">已完成</string>
+    <string name="turn_thread_card_status_failed">失败</string>
+    <string name="turn_thread_card_status_idle">未启动</string>
+    <string name="turn_thread_card_more">还有 +%1$d 项</string>
+    <string name="turn_thread_card_deleted">已删除</string>
+    <string name="turn_thread_card_on_host">在 %1$s 上</string>
 </resources>

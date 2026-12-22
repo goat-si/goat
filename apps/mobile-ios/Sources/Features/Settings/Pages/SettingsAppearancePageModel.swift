@@ -9,6 +9,8 @@ public final class SettingsAppearancePageModel {
     private let onOpen: (SettingsRouteRequest) -> Void
     private let hostAppearanceServing: (any SettingsHostAppearanceServing)?
     public private(set) var hostAppearance: SettingsHostAppearance?
+    public private(set) var isResettingAgentTheme = false
+    public private(set) var resetErrorMessage: String?
 
     public init(
         preferences: SettingsPreferences,
@@ -80,7 +82,24 @@ public final class SettingsAppearancePageModel {
         hostAppearance = await hostAppearanceServing.current()
     }
 
+    public func dismissResetError() {
+        resetErrorMessage = nil
+    }
+
     public func resetAgentTheme() async {
+        guard !isResettingAgentTheme else { return }
+        isResettingAgentTheme = true
+        resetErrorMessage = nil
+        defer { isResettingAgentTheme = false }
+        if let reporting = hostAppearanceServing as? any SettingsHostAppearanceResetReporting {
+            do {
+                try await reporting.resetToDefaultThrowing()
+                hostAppearance = await reporting.current()
+            } catch {
+                resetErrorMessage = SettingsHostErrorText.message(error)
+            }
+            return
+        }
         await hostAppearanceServing?.resetToDefault()
         if let hostAppearanceServing {
             hostAppearance = await hostAppearanceServing.current()

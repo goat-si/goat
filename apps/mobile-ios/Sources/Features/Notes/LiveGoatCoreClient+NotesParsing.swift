@@ -2,65 +2,86 @@ import Foundation
 
 // MARK: - Notes Hub Capability Cache & Wire Parsers (`B18-ILP-03`)
 
+/// Host-side standalone Notes RPC support (`notes.list` / `notes.read` / `notes.write`).
+/// Deliberately decoupled from transient `phone_hello` arrival and connection scopes so a
+/// delayed `phone_hello` never poisons the cache with `.connectionReadOnly` (C-Gate R1 P1 #1).
+enum NotesHubHostRPCSupport: Sendable, Equatable {
+    case supported
+    case unsupported
+}
+
 enum NotesHubCapabilityRegistry {
     private final class EnvMapBox: NSObject {
-        var values: [String: Bool] = [:]
+        var supportByEnv: [String: NotesHubHostRPCSupport] = [:]
     }
 
     private final class Store: @unchecked Sendable {
         private let lock = NSLock()
-        private let writableByClient = NSMapTable<LiveGoatCoreClient, EnvMapBox>.weakToStrongObjects()
+        private let stateByClient = NSMapTable<LiveGoatCoreClient, EnvMapBox>.weakToStrongObjects()
 
-        func setWritable(_ writable: Bool, client: LiveGoatCoreClient, environmentID: String) {
+        func setHostRPCSupport(_ support: NotesHubHostRPCSupport, client: LiveGoatCoreClient, environmentID: String) {
             lock.withLock {
-                let box = writableByClient.object(forKey: client) ?? {
+                let box = stateByClient.object(forKey: client) ?? {
                     let created = EnvMapBox()
-                    writableByClient.setObject(created, forKey: client)
+                    stateByClient.setObject(created, forKey: client)
                     return created
                 }()
-                box.values[environmentID] = writable
+                box.supportByEnv[environmentID] = support
             }
         }
 
-        func anyWritable(client: LiveGoatCoreClient) -> Bool {
+        func supportedEnvironmentIDs(client: LiveGoatCoreClient) -> [String] {
             lock.withLock {
-                writableByClient.object(forKey: client)?.values.values.contains(true) == true
+                guard let map = stateByClient.object(forKey: client)?.supportByEnv else { return [] }
+                return map.compactMap { $0.value == .supported ? $0.key : nil }
             }
         }
 
-        func isWritable(client: LiveGoatCoreClient, environmentID: String) -> Bool? {
+        func hostRPCSupport(client: LiveGoatCoreClient, environmentID: String) -> NotesHubHostRPCSupport? {
             lock.withLock {
-                writableByClient.object(forKey: client)?.values[environmentID]
+                stateByClient.object(forKey: client)?.supportByEnv[environmentID]
             }
         }
     }
 
     private static let store = Store()
 
-    static func setWritable(_ writable: Bool, client: LiveGoatCoreClient, environmentID: String) {
-        store.setWritable(writable, client: client, environmentID: environmentID)
+    static func setHostRPCSupport(_ support: NotesHubHostRPCSupport, client: LiveGoatCoreClient, environmentID: String) {
+        store.setHostRPCSupport(support, client: client, environmentID: environmentID)
     }
 
-    static func anyWritable(client: LiveGoatCoreClient) -> Bool {
-        store.anyWritable(client: client)
+    static func supportedEnvironmentIDs(client: LiveGoatCoreClient) -> [String] {
+        store.supportedEnvironmentIDs(client: client)
     }
 
-    static func isWritable(client: LiveGoatCoreClient, environmentID: String) -> Bool? {
-        store.isWritable(client: client, environmentID: environmentID)
+    static func hostRPCSupport(client: LiveGoatCoreClient, environmentID: String) -> NotesHubHostRPCSupport? {
+        store.hostRPCSupport(client: client, environmentID: environmentID)
     }
 }
 
 extension LiveGoatCoreClient {
     static func parseNotesHubListResponse(
         rawJSON: String?,
-        canOperate: Bool
+        canOperate: Bool,
+        accessState: NotesHubAccessState? = nil
     ) -> GoatNoteFeedSnapshot? {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
         let container = (root["result"] as? [String: Any])
             ?? (root["value"] as? [String: Any])
             ?? (root["notesList"] as? [String: Any])
             ?? root
-        guard let rawNotes = container["notes"] as? [[String: Any]] else {
+        if parseNotesHubErrorMessage(container, defaultMessage: "") != nil {
+            return nil
+        }
+        let rawNotes: [[String: Any]]
+        if let notesArray = container["notes"] as? [[String: Any]] {
+            rawNotes = notesArray
+        } else if let itemsArray = container["items"] as? [[String: Any]] {
+            rawNotes = itemsArray
+        } else if container["truncated"] is Bool {
+            // Host omitted an empty `notes` array (`skip_serializing_if`) on a valid `notes.list` reply.
+            rawNotes = []
+        } else {
             return nil
         }
         var rows: [NotesListRow] = []
@@ -75,11 +96,13 @@ extension LiveGoatCoreClient {
             }
         }
         let truncated = (container["truncated"] as? Bool) ?? false
+        let resolvedAccess: NotesHubAccessState = accessState ?? (canOperate ? .editable : .connectionReadOnly)
         return GoatNoteFeedSnapshot(
             notes: rows,
             truncated: truncated,
-            canEdit: canOperate,
-            canStartWork: canOperate
+            canEdit: canOperate && resolvedAccess == .editable,
+            canStartWork: canOperate,
+            accessState: resolvedAccess
         )
     }
 
@@ -183,7 +206,7 @@ extension LiveGoatCoreClient {
             return nil
         }
         var hosts: [GoatNoteWorkHost] = [
-            GoatNoteWorkHost(id: hubEnvID, label: "This hub (\(hubLabel))", isHub: true),
+            GoatNoteWorkHost(id: hubEnvID, label: NotesL10n.thisHubLabel(hubLabel), isHub: true),
         ]
         var projectsByHost: [String: [GoatNoteWorkProject]] = [:]
         projectsByHost[hubEnvID] = rawHubProjects.compactMap { entry in

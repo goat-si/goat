@@ -19,11 +19,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
+import si.goat.mobile.features.threads.ThreadChildKind
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -154,10 +159,14 @@ object ThreadAgentsPresentation {
     }
 
     fun present(subagent: SubagentEntry, nowMs: Long = System.currentTimeMillis()): SubagentRowPresentation {
-        val title = subagent.label.trim().ifEmpty { "Subagent" }
+        val defaultTitle = if (subagent.childKind == ThreadChildKind.SUBTHREAD) "Subthread" else "Subagent"
+        val title = subagent.label.trim().ifEmpty { defaultTitle }
         val tone = toneFor(subagent.status)
         val elapsed = formatDuration(elapsedMs(subagent, nowMs))
         val detail = subagent.detail?.trim()?.takeIf { it.isNotEmpty() }
+        val canOpen = !subagent.childThreadId.isNullOrBlank() &&
+            !subagent.isProviderNative &&
+            (subagent.remoteHost == null || !subagent.childEnvironmentId.isNullOrBlank())
         return SubagentRowPresentation(
             title = title,
             statusLabel = statusLabel(subagent.status),
@@ -166,7 +175,7 @@ object ThreadAgentsPresentation {
             metadataLine = metadataLine(subagent),
             memoryLimitLine = memoryLimitLine(subagent),
             detail = detail,
-            canOpenThread = !subagent.childThreadId.isNullOrBlank() && subagent.remoteHost == null,
+            canOpenThread = canOpen,
         )
     }
 }
@@ -212,12 +221,14 @@ internal fun ThreadAgentsSheetContent(
     subagents: List<SubagentEntry>,
     onClose: () -> Unit,
     onOpenChildThread: (String) -> Unit = {},
+    onOpenEntry: ((SubagentEntry) -> Unit)? = null,
     onStopSubagent: ((SubagentEntry) -> Unit)? = null,
     nowMs: Long? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val hasActive = subagents.any { it.status.isActive }
+    val agentsOnly = remember(subagents) { groupThreadAgentsEntries(subagents).subagents }
+    val hasActive = agentsOnly.any { it.status.isActive }
     var liveNowMs by remember { mutableLongStateOf(nowMs ?: System.currentTimeMillis()) }
     LaunchedEffect(hasActive, nowMs) {
         if (nowMs != null) {
@@ -230,13 +241,14 @@ internal fun ThreadAgentsSheetContent(
         }
     }
     val effectiveNowMs = nowMs ?: liveNowMs
+    val sheetTitle = stringResource(R.string.thread_agents_sheet_title)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.screen)
             .padding(bottom = 24.dp),
     ) {
-        // Header: centered bold "Agents" + right circular bordered X close button (Screenshot 5).
+        // Header: centered bold localized title ("Agents" / "에이전트") + right circular bordered X close button.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -244,7 +256,7 @@ internal fun ThreadAgentsSheetContent(
                 .padding(horizontal = 16.dp),
         ) {
             Text(
-                text = "Agents",
+                text = sheetTitle,
                 fontSize = 18.sp,
                 lineHeight = 24.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -269,7 +281,7 @@ internal fun ThreadAgentsSheetContent(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close agents",
+                        contentDescription = stringResource(R.string.thread_agents_sheet_close),
                         tint = colors.foreground,
                         modifier = Modifier.size(20.dp),
                     )
@@ -277,9 +289,9 @@ internal fun ThreadAgentsSheetContent(
             }
         }
 
-        if (subagents.isEmpty()) {
+        if (agentsOnly.isEmpty()) {
             Text(
-                text = "No agents in this turn.",
+                text = stringResource(R.string.thread_agents_sheet_empty),
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 color = colors.foregroundMuted,
@@ -289,22 +301,30 @@ internal fun ThreadAgentsSheetContent(
                     .padding(horizontal = 24.dp, vertical = 28.dp),
             )
         } else {
+            val openActionFor: (SubagentEntry, SubagentRowPresentation) -> (() -> Unit)? = { entry, pres ->
+                val childId = entry.childThreadId?.takeIf { pres.canOpenThread }
+                if (childId != null) {
+                    {
+                        if (onOpenEntry != null) onOpenEntry(entry) else onOpenChildThread(childId)
+                    }
+                } else {
+                    null
+                }
+            }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 460.dp)
                     .padding(horizontal = 20.dp),
             ) {
-                items(subagents, key = { it.id }) { subagent ->
+                items(agentsOnly, key = { "subagent:${it.id}" }) { subagent ->
                     val presentation = ThreadAgentsPresentation.present(subagent, effectiveNowMs)
                     Column(modifier = Modifier.fillMaxWidth()) {
                         ThreadAgentRow(
                             subagent = subagent,
                             presentation = presentation,
-                            onOpen = subagent.childThreadId
-                                ?.takeIf { presentation.canOpenThread }
-                                ?.let { childId -> { onOpenChildThread(childId) } },
-                            onStop = if (subagent.status.isActive && onStopSubagent != null) {
+                            onOpen = openActionFor(subagent, presentation),
+                            onStop = if (canStopAgentSheetEntry(subagent) && onStopSubagent != null) {
                                 { onStopSubagent(subagent) }
                             } else null,
                         )
@@ -393,9 +413,9 @@ private fun ThreadAgentRow(
                             color = colors.foregroundMuted,
                         )
                         Text(
-                            text = presentation.statusLabel,
+                            text = localizedSubagentStatus(subagent.status),
                             fontSize = 12.sp,
-                            lineHeight = 16.sp,
+                            lineHeight = 17.sp,
                             fontWeight = FontWeight.Medium,
                             color = toneColor,
                             maxLines = 1,
@@ -416,6 +436,40 @@ private fun ThreadAgentRow(
                             tint = colors.foregroundTertiary,
                             modifier = Modifier.size(16.dp),
                         )
+                    }
+                }
+
+                // Optional read-only / remote host metadata strip (matching RN `SubagentRow.tsx` without redundant kind badges).
+                val showReadOnly = subagent.isProviderNative && subagent.childThreadId.isNullOrBlank()
+                if (showReadOnly || !subagent.remoteHost.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (showReadOnly) {
+                            ProviderNativeReadOnlyBadge(colors = colors)
+                        }
+                        if (!subagent.remoteHost.isNullOrBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Computer,
+                                    contentDescription = null,
+                                    tint = colors.foregroundTertiary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = subagent.remoteHost,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = colors.foregroundTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -489,10 +543,16 @@ private fun ThreadAgentRow(
                     )
                 }
 
-                // Line 4: Progress or result detail (up to 3 lines; danger-tinted when failed).
-                presentation.detail?.let { detailText ->
+                // Line 4: Progress/result detail, or read-only provider-native hint when no detail is present.
+                val detailText = presentation.detail
+                    ?: if (subagent.isProviderNative && subagent.childThreadId.isNullOrBlank()) {
+                        stringResource(R.string.thread_agents_native_hint)
+                    } else {
+                        null
+                    }
+                detailText?.let { text ->
                     Text(
-                        text = detailText,
+                        text = text,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         color = if (presentation.tone == SubagentRowTone.FAILED) colors.danger else colors.foregroundMuted,
@@ -522,6 +582,16 @@ private fun ThreadAgentRow(
     }
 }
 
+@Composable
+private fun localizedSubagentStatus(status: SubagentStatus): String = when (status) {
+    SubagentStatus.PENDING, SubagentStatus.RUNNING -> stringResource(R.string.thread_row_working)
+    SubagentStatus.WAITING -> stringResource(R.string.thread_row_waiting)
+    SubagentStatus.IDLE -> stringResource(R.string.turn_thread_card_status_idle)
+    SubagentStatus.COMPLETED -> stringResource(R.string.turn_thread_card_status_done)
+    SubagentStatus.FAILED -> stringResource(R.string.thread_row_failed)
+    SubagentStatus.CANCELLED, SubagentStatus.INTERRUPTED -> ThreadAgentsPresentation.statusLabel(status)
+}
+
 /**
  * Registers the `GoatRouteName.ThreadAgents` sheet destination when backed by a live subagent
  * roster stream (`ThreadAgentsSheet.tsx`). Navigating to a child thread replaces this leaf sheet
@@ -548,7 +618,21 @@ fun GoatDestinationRegistry.registerThreadAgentsDestination(
                     ),
                 )
             },
-            onStopSubagent = onStopSubagent?.let { stop -> { entry -> stop(agentsRoute.ref, entry) } },
+            onOpenEntry = { entry ->
+                val childId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: return@ThreadAgentsSheetContent
+                val targetEnv = entry.childEnvironmentId?.takeIf { it.isNotBlank() } ?: agentsRoute.ref.environmentId
+                navigator.goBack()
+                navigator.navigate(
+                    GoatRoute.Thread(
+                        GoatThreadTarget.Existing(GoatThreadRef(targetEnv, childId)),
+                    ),
+                )
+            },
+            onStopSubagent = onStopSubagent?.let { stop ->
+                { entry ->
+                    if (canStopAgentSheetEntry(entry)) stop(agentsRoute.ref, entry)
+                }
+            },
         )
     }
 }

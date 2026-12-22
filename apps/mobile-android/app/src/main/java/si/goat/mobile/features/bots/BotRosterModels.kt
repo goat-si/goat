@@ -193,17 +193,23 @@ fun newBotUnavailable(roster: BotRosterSnapshot): String? {
 
 private val BOT_PLAIN_FENCE_REGEX = Regex("```[^\\n]*\\n?")
 private val BOT_PLAIN_LINK_REGEX = Regex("!?\\[([^\\]]*)]\\([^)]*\\)")
+private val BOT_PLAIN_TABLE_SEP_LINE_REGEX = Regex("(?m)^\\s*\\|?\\s*:?-{3,}:?(?:\\s*\\|\\s*:?-{3,}:?)*\\s*\\|?\\s*$")
+private val BOT_PLAIN_HR_LINE_REGEX = Regex("(?m)^\\s*(?:[-*_]\\s*){3,}$")
 private val BOT_PLAIN_PREFIX_REGEX = Regex("(?m)^\\s{0,3}(#{1,6}\\s+|>\\s?|[-*+]\\s+|\\d+[.)]\\s+)")
 private val BOT_PLAIN_EMPHASIS_REGEX = Regex("\\*\\*|__|~~|[*`]")
+private val BOT_PLAIN_INLINE_RULE_REGEX = Regex("(?:^|\\s):?-{3,}:?(?:\\s+:?-{3,}:?)*(?=\\s|$)")
 private val BOT_PLAIN_WHITESPACE_REGEX = Regex("\\s+")
 
-/** RN features/goat-bot/goatBotPlainLine.ts:5-13. */
+/** RN features/goat-bot/goatBotPlainLine.ts:5-13 + markdown table separator / pipe cleanup. */
 fun botPlainLine(markdown: String): String = markdown
     .replace(BOT_PLAIN_FENCE_REGEX, " ")
+    .replace(BOT_PLAIN_TABLE_SEP_LINE_REGEX, " ")
+    .replace(BOT_PLAIN_HR_LINE_REGEX, " ")
     .replace(BOT_PLAIN_LINK_REGEX, "$1")
     .replace(BOT_PLAIN_PREFIX_REGEX, "")
     .replace(BOT_PLAIN_EMPHASIS_REGEX, "")
     .replace('|', ' ')
+    .replace(BOT_PLAIN_INLINE_RULE_REGEX, " ")
     .replace(BOT_PLAIN_WHITESPACE_REGEX, " ")
     .trim()
 

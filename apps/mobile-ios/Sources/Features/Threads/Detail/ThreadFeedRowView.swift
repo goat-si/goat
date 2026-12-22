@@ -89,6 +89,7 @@ public struct ThreadFeedRowView: View {
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.locale) private var locale
     @Environment(\.goatActiveThreadRef) private var activeThreadRef
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     public let row: ThreadFeedRow
     @Bindable public var viewModel: ThreadDetailViewModel
     public let disclose: (() -> Void) -> Void
@@ -301,20 +302,51 @@ public struct ThreadFeedRowView: View {
               entry.status != .sending,
               !viewModel.inFlightOutboxIDs.contains(entry.id) else { return nil }
         let vm = viewModel
+        if !entry.id.hasPrefix("outbox-") && vm.hostQueuedInputs.contains(where: { $0.inputID == entry.id }) {
+            guard !vm.isQueueMutating, !vm.isMachineOffline else { return nil }
+        }
+        if entry.id.hasPrefix("outbox-"), !entry.attachments.isEmpty || {
+            if case .failed = entry.status { return true }
+            return false
+        }() {
+            guard vm.editingQueuedEntry == nil else { return nil }
+            let entryID = entry.id
+            return {
+                Task { @MainActor in
+                    _ = await vm.editPendingOutboxEntry(id: entryID)
+                }
+            }
+        }
         return {
             vm.beginEditingQueuedMessage(entry)
         }
     }
 
-    private func cancelQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
-        guard case .queued(let entry) = message.localTime else { return nil }
+    static func resolveCancelQueuedAction(
+        for message: ThreadMessageItem,
+        viewModel: ThreadDetailViewModel
+    ) -> (@MainActor @Sendable () -> Void)? {
+        guard case .queued(let entry) = message.localTime,
+              !viewModel.inFlightOutboxIDs.contains(entry.id) else { return nil }
         let vm = viewModel
         let entryID = entry.id
+        if !entryID.hasPrefix("outbox-") && vm.hostQueuedInputs.contains(where: { $0.inputID == entryID }) {
+            guard !vm.isQueueMutating, !vm.isMachineOffline else { return nil }
+            return {
+                Task { @MainActor in
+                    _ = await vm.cancelHostQueuedInput(id: entryID)
+                }
+            }
+        }
         return {
             Task { @MainActor in
                 await vm.cancelOutboxEntry(id: entryID)
             }
         }
+    }
+
+    private func cancelQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
+        Self.resolveCancelQueuedAction(for: message, viewModel: viewModel)
     }
 
     private func promoteQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {
@@ -486,6 +518,7 @@ public struct ThreadFeedRowView: View {
                 .environment(\.threadMessagePromoteQueuedAction, promoteQueuedAction(for: displayMessage))
                 .environment(\.threadMessageMoveQueuedUpAction, moveQueuedUpAction(for: displayMessage))
                 .environment(\.threadMessageMoveQueuedDownAction, moveQueuedDownAction(for: displayMessage))
+                .environment(\.threadFeedHighlightInlineTokens, displayMessage.role == .user)
                 // Role-qualified identity prevents LazyVStack from reusing trailing user-bubble layout state
                 // for a leading assistant/system message (or vice versa) during scroll recycling.
                 .id("\(displayMessage.id)::\(displayMessage.role.rawValue)")
@@ -545,6 +578,21 @@ public struct ThreadFeedRowView: View {
                         try? await client.loadKeptItemOutput(threadID: threadID, itemID: itemID)
                     },
                     onOpen: onOpenArtifact
+                )
+            }
+            if model.showsAssistantMeta, !model.turnThreadCards.isEmpty {
+                // Desktop/RN TurnThreadCards: inline child/launched thread cards beneath the turn's reply,
+                // enriched with live workspace thread status/title/excerpt and kept-output placement recovery.
+                let liveThreads = workspace?.untrackedThreads ?? []
+                TurnThreadCardsStackView(
+                    cards: model.turnThreadCards,
+                    onOpenThread: onOpenThread,
+                    resolveLiveThread: liveThreads.isEmpty ? nil : { card in
+                        TurnThreadCardsExtractor.matchLiveThread(for: card, in: liveThreads)
+                    },
+                    resolveKeptOutput: { [client = viewModel.client, threadID = viewModel.threadID] itemID in
+                        try? await client.loadKeptItemOutput(threadID: threadID, itemID: itemID)
+                    }
                 )
             }
         }

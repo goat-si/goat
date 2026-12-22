@@ -3,6 +3,7 @@ import SwiftUI
 /// Native iOS sheet for RN `GitOverviewSheet.tsx` (pass-1 TICKET-20, pass-2 U5-31..U5-34).
 public struct GitOverviewSheetView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
@@ -20,6 +21,10 @@ public struct GitOverviewSheetView: View {
     init(viewModel: GitOverviewViewModel, loadOnAppear: Bool = false) {
         _viewModel = State(initialValue: viewModel)
         self.loadOnAppear = loadOnAppear
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -55,7 +60,7 @@ public struct GitOverviewSheetView: View {
                         .buttonStyle(.plain)
                         .padding(.trailing, -12)
                         .padding(.vertical, -10)
-                        .accessibilityLabel("Dismiss connection error")
+                        .accessibilityLabel(GitL10n.dismissConnectionError(locale: effectiveLocale))
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
@@ -69,7 +74,7 @@ public struct GitOverviewSheetView: View {
 
                 if viewModel.status == nil, let errorMessage = viewModel.loadErrorMessage {
                     GitSheetLoadErrorCard(
-                        title: "Could not load git status",
+                        title: GitL10n.couldNotLoadGitStatus(locale: effectiveLocale),
                         message: errorMessage,
                         isLoading: viewModel.isLoading,
                         allowsRetry: viewModel.allowsLoadRetry
@@ -112,9 +117,9 @@ public struct GitOverviewSheetView: View {
         .background(palette.sheet.color.ignoresSafeArea())
         .modifier(
             GitNativeSheetHeaderModifier(
-                title: viewModel.currentBranchLabel,
-                subtitle: viewModel.statusSummary,
-                closeAccessibilityLabel: "Close",
+                title: viewModel.localizedCurrentBranchLabel(locale: effectiveLocale),
+                subtitle: viewModel.localizedStatusSummary(locale: effectiveLocale),
+                closeAccessibilityLabel: GitL10n.close(locale: effectiveLocale),
                 onClose: closeSheet
             )
         )
@@ -128,28 +133,28 @@ public struct GitOverviewSheetView: View {
             bindableModel.alertTitle ?? "",
             isPresented: $bindableModel.isAlertPresented
         ) {
-            Button("OK", role: .cancel) {}
+            Button(GitL10n.ok(locale: effectiveLocale), role: .cancel) {}
         } message: {
             Text(bindableModel.alertMessage ?? "")
         }
         .alert(
-            "Link \(viewModel.terminology.singular)",
+            GitL10n.linkChangeRequest(singular: viewModel.terminology.singular, locale: effectiveLocale),
             isPresented: $isLinkPromptPresented
         ) {
             TextField(
-                "\(viewModel.terminology.singular.capitalized) URL or #42",
+                GitL10n.linkFieldPlaceholder(singular: viewModel.terminology.singular, locale: effectiveLocale),
                 text: $linkReferenceInput
             )
-            Button("Cancel", role: .cancel) {
+            Button(GitL10n.cancel(locale: effectiveLocale), role: .cancel) {
                 linkReferenceInput = ""
             }
-            Button("Link") {
+            Button(GitL10n.linkAction(locale: effectiveLocale)) {
                 let reference = linkReferenceInput
                 linkReferenceInput = ""
                 Task { _ = await viewModel.linkPullRequest(reference: reference) }
             }
         } message: {
-            Text("Paste a \(viewModel.terminology.singular) URL, or enter 123 / #123 for this thread's repository.")
+            Text(GitL10n.linkPromptMessage(singular: viewModel.terminology.singular, locale: effectiveLocale))
         }
     }
 
@@ -159,7 +164,7 @@ public struct GitOverviewSheetView: View {
 
     private var overviewMenuCard: some View {
         VStack(spacing: 0) {
-            ForEach(viewModel.visibleMenuRows(canOpenPullRequest: canOpenPullRequest)) { row in
+            ForEach(viewModel.visibleMenuRows(canOpenPullRequest: canOpenPullRequest, locale: effectiveLocale)) { row in
                 GitOverviewRow(
                     symbol: row.item.icon.sfSymbol,
                     label: row.item.label,
@@ -170,10 +175,10 @@ public struct GitOverviewSheetView: View {
                 }
             }
 
-            if let pullRow = viewModel.pullLatestRow {
+            if let pullRow = viewModel.localizedPullLatestRow(locale: effectiveLocale) {
                 GitOverviewRow(
                     symbol: "arrow.down.circle",
-                    label: "Pull latest",
+                    label: GitL10n.pullLatest(locale: effectiveLocale),
                     description: pullRow.description,
                     isDisabled: pullRow.disabled
                 ) {
@@ -183,8 +188,8 @@ public struct GitOverviewSheetView: View {
 
             GitOverviewRow(
                 symbol: "text.bubble",
-                label: "Review changes",
-                description: "Inspect changes, uncommitted edits, and turn diffs",
+                label: GitL10n.reviewChanges(locale: effectiveLocale),
+                description: GitL10n.reviewChangesDescription(locale: effectiveLocale),
                 isDisabled: viewModel.isBusy || !viewModel.isRepo
             ) {
                 openReviewChanges()
@@ -192,8 +197,8 @@ public struct GitOverviewSheetView: View {
 
             GitOverviewRow(
                 symbol: "point.topleft.down.curvedto.point.bottomright.up",
-                label: "Branches & worktrees",
-                description: viewModel.branchesDescription,
+                label: GitL10n.branchesAndWorktrees(locale: effectiveLocale),
+                description: viewModel.localizedBranchesDescription(locale: effectiveLocale),
                 isDisabled: viewModel.isBusy || !viewModel.isRepo
             ) {
                 navigator?.navigate(.gitBranches(viewModel.thread))
@@ -202,8 +207,8 @@ public struct GitOverviewSheetView: View {
             if viewModel.canLinkPullRequests {
                 GitOverviewRow(
                     symbol: "link",
-                    label: "Link \(viewModel.terminology.singular)",
-                    description: "Attach a \(viewModel.terminology.singular) by URL or number",
+                    label: GitL10n.linkChangeRequest(singular: viewModel.terminology.singular, locale: effectiveLocale),
+                    description: GitL10n.linkChangeRequestDescription(singular: viewModel.terminology.singular, locale: effectiveLocale),
                     isDisabled: viewModel.isBusy
                 ) {
                     linkReferenceInput = ""
@@ -217,7 +222,7 @@ public struct GitOverviewSheetView: View {
 
     private func worktreeSection(path: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Worktree")
+            Text(GitL10n.worktree(locale: effectiveLocale))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .padding(.horizontal, 8)
@@ -554,6 +559,7 @@ struct GitSheetActionButton: View {
 /// Fail-closed load error card shared across Git sheets; omits Retry when the core bridge is unattached (P7T2a-08).
 struct GitSheetLoadErrorCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let title: String
     let message: String
     let isLoading: Bool
@@ -561,6 +567,7 @@ struct GitSheetLoadErrorCard: View {
     let onRetry: () -> Void
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
@@ -577,7 +584,7 @@ struct GitSheetLoadErrorCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             if allowsRetry {
                 GoatPrimaryButton(
-                    "Retry",
+                    GitL10n.retry(locale: effectiveLocale),
                     systemImage: "arrow.clockwise",
                     isFullWidth: true,
                     isDisabled: isLoading,

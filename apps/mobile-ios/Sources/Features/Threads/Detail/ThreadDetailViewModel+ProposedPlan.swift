@@ -34,25 +34,21 @@ extension ThreadDetailViewModel {
         var nextConfig = composerConfig
         if nextConfig.interactionMode == .plan {
             nextConfig.interactionMode = .build
-            do {
-                let saved = try await client.updateComposerConfiguration(threadID: threadID, configuration: nextConfig)
-                guard saved.interactionMode == .build else {
-                    sessionActionAlert = ComposerAlert(
-                        title: "Could not switch out of Plan mode",
-                        message: "The host kept this thread in Plan mode. Switch to Build and try again."
-                    )
-                    return false
-                }
-                confirmedComposerConfig = saved
-                composerConfig = saved
-                nextConfig = saved
-            } catch {
+            await updateComposerConfiguration(nextConfig)
+            guard composerConfig.interactionMode == .build,
+                  confirmedComposerConfig.interactionMode == .build else {
+                let failureDetail = sendErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
+                sendErrorMessage = nil
+                let message = (failureDetail?.isEmpty == false)
+                    ? failureDetail!
+                    : "The host kept this thread in Plan mode. Switch to Build and try again."
                 sessionActionAlert = ComposerAlert(
                     title: "Could not switch out of Plan mode",
-                    message: error.localizedDescription
+                    message: message
                 )
                 return false
             }
+            nextConfig = composerConfig
         }
 
         do {

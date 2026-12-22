@@ -1,6 +1,11 @@
 package si.goat.mobile.features.threads.detail
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
 import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.TurnArtifactChips
@@ -37,6 +42,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -107,8 +113,10 @@ internal fun ThreadUserMessageRow(
     footer: ThreadUserMessageFooter,
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
+    onOpenActions: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val haptic = LocalHapticFeedback.current
     val splitInstructions = remember(item.body) { StandingInstructionsParser.split(item.body) }
     val displayBody = splitInstructions.text
     val copyText = displayBody.ifBlank { item.body }
@@ -121,6 +129,27 @@ internal fun ThreadUserMessageRow(
                 modifier = Modifier
                     .maxWidthFraction(UserBubbleMaxWidthFraction)
                     .background(colors.groupedCard, RoundedCornerShape(UserBubbleRadius))
+                    .then(
+                        if (onOpenActions != null) {
+                            Modifier
+                                .pointerInput(onOpenActions) {
+                                    detectTapGestures(
+                                        onLongPress = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onOpenActions()
+                                        },
+                                    )
+                                }
+                                .semantics {
+                                    onLongClick(label = "Message actions") {
+                                        onOpenActions()
+                                        true
+                                    }
+                                }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -137,6 +166,7 @@ internal fun ThreadUserMessageRow(
                             onCopyCode = onCopy,
                             onOpenThreadLink = onOpenThreadLink,
                             inCardContainer = true,
+                            highlightComposerTokens = true,
                         )
                     }
                 }
@@ -196,6 +226,9 @@ internal fun ThreadUserMessageRow(
                     }
                 }
             }
+            if (onOpenActions != null) {
+                ReplyActionButton(Icons.Rounded.MoreHoriz, "Message actions", onOpenActions)
+            }
         }
         footer.waitReason?.let { reason ->
             Text(
@@ -233,11 +266,34 @@ internal fun ThreadAssistantMessageRow(
     currentEnvironmentId: String? = null,
     workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
     onOpenThread: ((String) -> Unit)? = null,
+    onOpenActions: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (onOpenActions != null) {
+                    Modifier
+                        .pointerInput(onOpenActions) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onOpenActions()
+                                },
+                            )
+                        }
+                        .semantics {
+                            onLongClick(label = "Message actions") {
+                                onOpenActions()
+                                true
+                            }
+                        }
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 4.dp)
             .padding(bottom = if (footer != null) 20.dp else 4.dp),
     ) {
@@ -259,6 +315,9 @@ internal fun ThreadAssistantMessageRow(
                 ReplyActionButton(Icons.Outlined.ContentCopy, "Copy response", footer.onCopy)
                 footer.onFork?.let { ReplyActionButton(Icons.Outlined.CallSplit, "Fork", it) }
                 footer.onRead?.let { ReplyActionButton(Icons.AutoMirrored.Outlined.MenuBook, "Read", it) }
+                if (onOpenActions != null) {
+                    ReplyActionButton(Icons.Rounded.MoreHoriz, "Message actions", onOpenActions)
+                }
                 Text(item.timestampLabel, style = FooterStyle, color = colors.foregroundMuted)
             }
             if (threadTargets.isNotEmpty()) {

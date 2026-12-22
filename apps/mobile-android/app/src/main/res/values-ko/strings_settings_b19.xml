@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings > Archived threads (S2-P1-13 / S2-P2-6) -->
+    <string name="settings_archive_options_a11y">보관된 스레드 옵션</string>
+    <string name="settings_archive_sort_by_date">보관된 날짜순 정렬</string>
+    <string name="settings_archive_refresh">보관된 스레드 새로고침</string>
+    <string name="settings_archive_empty_detail">보관한 스레드가 여기에 표시됩니다.</string>
+    <string name="settings_archive_no_match_title">일치하는 스레드가 없어요</string>
+    <string name="settings_archive_no_match_detail">다른 검색어나 환경을 선택해 보세요.</string>
+    <string name="settings_archive_remote_manage">이 스레드는 %1$s에서 관리할 수 있어요.</string>
+    <string name="settings_archive_remote_fallback">원격 Mac</string>
+    <string name="settings_archive_unarchive_a11y">%1$s 보관 해제</string>
+    <string name="settings_archive_delete_a11y">%1$s 삭제</string>
+
+    <!-- Settings > Machines (S2-P1-14) -->
+    <string name="settings_machines_empty_detail">이 휴대폰을 GOAT가 실행 중인 컴퓨터와 페어링하면 봇, 스레드, 승인 요청을 여기에서 확인할 수 있어요.</string>
+    <string name="settings_machines_no_hub_selected">선택된 허브 없음</string>
+    <string name="settings_machines_hub_summary">플릿, 모바일 동기화, 봇을 조율하는 상시 가동 기본 머신이에요.</string>
+    <string name="settings_machines_fleet_online_count">플릿 %1$d/%2$d 온라인</string>
+    <string name="settings_machines_saved_environment">저장된 환경</string>
+    <string name="settings_machines_pr_routing_a11y">%1$s 풀 리퀘스트 라우팅</string>
+    <string name="settings_machines_pr_routing_off_label">끄기</string>
+    <string name="settings_machines_pr_routing_off_desc">소스 제어 요청을 이 환경에만 유지해요.</string>
+    <string name="settings_machines_pr_routing_read_label">PR 읽기</string>
+    <string name="settings_machines_pr_routing_read_desc">활성화된 다른 환경과 PR 데이터를 공유해요.</string>
+    <string name="settings_machines_pr_routing_read_write_label">읽기 및 작업</string>
+    <string name="settings_machines_pr_routing_read_write_desc">작업이 원래 환경보다 더 넓은 소스 제어 권한을 사용할 수 있어요.</string>
+    <string name="settings_machines_pr_routing_footer">PR 데이터를 공유하고 서로의 소스 제어 접근 권한을 사용할 신뢰할 수 있는 환경을 선택하세요. 두 환경 모두 활성화해야 하며, 이 클라이언트에만 적용돼요.</string>
+</resources>

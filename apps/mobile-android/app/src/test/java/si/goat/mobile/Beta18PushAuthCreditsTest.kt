@@ -672,17 +672,22 @@ class Beta18PushAuthCreditsTest {
             dispatcher = dispatcher,
         )
         LiveSettingsSuiteRuntimeBindings.attach(context, overlay)
-        val settingsVm = SettingsSuiteViewModel(service = overlay.settingsSuite)
-        assertNull("Before lazy cutover resolves, controller must remain null (fail closed)", settingsVm.providerAuthController())
-        cutoverState.value = CutoverMigrationState.NoLegacyData
-        overlay.settingsSuite.loadSnapshot()
-        runCurrent()
-        val resolvedFromOverlay = overlay.providerAuthClient()
-        assertNotNull("HotShellOverlayGoatCoreClient must resolve ProviderAuthClient after lazy cutover", resolvedFromOverlay)
-        val c1 = settingsVm.providerAuthController()
-        val c2 = settingsVm.providerAuthController()
-        assertNotNull("SettingsSuiteViewModel must resolve ProviderAuthController for HotShellOverlayGoatCoreClient", c1)
-        assertSame("SettingsSuiteViewModel must cache ProviderAuthController across recompositions", c1, c2)
+        try {
+            val settingsVm = SettingsSuiteViewModel(service = overlay.settingsSuite)
+            assertNull("Before lazy cutover resolves, controller must remain null (fail closed)", settingsVm.providerAuthController())
+            cutoverState.value = CutoverMigrationState.NoLegacyData
+            overlay.settingsSuite.loadSnapshot()
+            runCurrent()
+            val resolvedFromOverlay = overlay.providerAuthClient()
+            assertNotNull("HotShellOverlayGoatCoreClient must resolve ProviderAuthClient after lazy cutover", resolvedFromOverlay)
+            val c1 = settingsVm.providerAuthController()
+            val c2 = settingsVm.providerAuthController()
+            assertNotNull("SettingsSuiteViewModel must resolve ProviderAuthController for HotShellOverlayGoatCoreClient", c1)
+            assertSame("SettingsSuiteViewModel must cache ProviderAuthController across recompositions", c1, c2)
+        } finally {
+            LiveSettingsSuiteRuntimeBindings.liveViewHttp = null
+            LiveSettingsSuiteRuntimeBindings.cloudCalls = null
+        }
 
         // Verify ANSI stripping and safe HTTP URL validation
         assertEquals("Paste code: ", ProviderAuthWireCodec.stripAnsi("\u001B[32mPaste code:\u001B[0m "))

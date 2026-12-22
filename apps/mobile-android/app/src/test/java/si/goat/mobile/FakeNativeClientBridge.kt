@@ -47,6 +47,14 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         val attachmentEpoch: Long = 0L,
     )
 
+    data class OfferedTransportCapabilities(
+        val socketId: String,
+        val reqId: String,
+        val includeZstd: Boolean,
+        val includeSchemaBinary: Boolean,
+        val includeTerminalBinary: Boolean,
+    )
+
     val sentRpcs = CopyOnWriteArrayList<SentRpc>()
     val sentSubscriptions = CopyOnWriteArrayList<SentSubscription>()
     val unsubscribedIds = CopyOnWriteArrayList<String>()
@@ -54,6 +62,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     val openedManagedSockets = CopyOnWriteArrayList<Pair<String, PenOpenSocketRequest>>()
     val closedSocketIds = CopyOnWriteArrayList<Triple<String, Int, String>>()
     val offeredZstdSockets = CopyOnWriteArrayList<Triple<String, String, Boolean>>()
+    val offeredTransportCapabilities = CopyOnWriteArrayList<OfferedTransportCapabilities>()
     val wireEventLog = CopyOnWriteArrayList<String>()
     val closedPairingIds = CopyOnWriteArrayList<String>()
     val outboxReconnectGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
@@ -66,6 +75,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     var wakeCallback: ((Long, Long) -> Unit)? = null
     private var registeredInboundFrameListener: ((String, String, String) -> Unit)? = null
+    private var registeredInboundBinaryFrameListener: ((String, String, ByteArray) -> Boolean)? = null
     private var registeredSocketCloseDetailListener: ((String, String, Int, String, String?) -> Unit)? = null
     private var registeredSocketOpenPathListener: ((String, String, String) -> Unit)? = null
     var pairPollResponses = ArrayDeque<PenPairingHttpResponse>()
@@ -113,6 +123,9 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         }
         registeredInboundFrameListener?.invoke(environmentId, socketId, rawJson)
     }
+
+    fun emitInboundBinaryFrame(environmentId: String, socketId: String, payload: ByteArray): Boolean =
+        registeredInboundBinaryFrameListener?.invoke(environmentId, socketId, payload) == true
 
     fun emitCloseDetail(environmentId: String, socketId: String, code: Int, reason: String, refusalReason: String?) {
         registeredSocketCloseDetailListener?.invoke(environmentId, socketId, code, reason, refusalReason)
@@ -172,6 +185,24 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     override fun offerClientWsZstd(socketId: String, reqId: String, includeSchemaBinary: Boolean): Boolean {
         offeredZstdSockets.add(Triple(socketId, reqId, includeSchemaBinary))
         wireEventLog.add("offer_zstd:$socketId:$includeSchemaBinary")
+        return true
+    }
+
+    override fun offerTransportCapabilities(
+        socketId: String,
+        reqId: String,
+        includeZstd: Boolean,
+        includeSchemaBinary: Boolean,
+        includeTerminalBinary: Boolean,
+    ): Boolean {
+        offeredTransportCapabilities.add(
+            OfferedTransportCapabilities(socketId, reqId, includeZstd, includeSchemaBinary, includeTerminalBinary),
+        )
+        if (includeZstd) {
+            offeredZstdSockets.add(Triple(socketId, reqId, includeSchemaBinary))
+            wireEventLog.add("offer_zstd:$socketId:$includeSchemaBinary")
+        }
+        wireEventLog.add("offer_capabilities:$socketId:$includeZstd:$includeSchemaBinary:$includeTerminalBinary")
         return true
     }
 
@@ -490,6 +521,12 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         listener: ((environmentId: String, socketId: String, rawJson: String) -> Unit)?,
     ) {
         registeredInboundFrameListener = listener
+    }
+
+    override fun setInboundBinaryFrameListener(
+        listener: ((environmentId: String, socketId: String, payload: ByteArray) -> Boolean)?,
+    ) {
+        registeredInboundBinaryFrameListener = listener
     }
 
     override fun setSocketCloseDetailListener(

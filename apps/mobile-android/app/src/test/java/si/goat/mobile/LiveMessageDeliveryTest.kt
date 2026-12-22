@@ -123,8 +123,9 @@ class LiveMessageDeliveryTest {
         assertEquals(listOf(attachment), requests.attachments("ask", "q"))
         assertTrue(bridge.sentRpcs.none { it.method == "resolve_request" })
         runtime.disconnect("a")
-        assertTrue(send() is CoreActionResult.Unavailable)
+        val offlineRes = send()
+        assertTrue("Offline send with local attachment queues into outbox for lazy upload on reconnect: $offlineRes", offlineRes is CoreActionResult.QueuedOffline)
         runtime.scope.cancel()
-        assertTrue(bridge.listOutboxEntries("a").isEmpty())
+        assertEquals(1, bridge.listOutboxEntries("a").size)
     }
 }

@@ -61,6 +61,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -191,10 +193,12 @@ private fun GoatBotComposerBarContent(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val coreClient = LocalRichContentScope.current?.host as? GoatCoreClient
     val canSend = slice.canSend
     val oversize = GoatBotComposerRules.isOversize(slice.composerText)
     val latestExistingCount by rememberUpdatedState(slice.attachments.size)
     val latestMaxUploadBytes by rememberUpdatedState(slice.maxUploadBytes)
+    val triggers = rememberGoatBotComposerTriggerController(slice, viewModel, coreClient, scope)
 
     fun ingestPickedUris(uris: List<Uri>, fromVisualMediaPicker: Boolean) {
         if (uris.isEmpty()) return
@@ -330,6 +334,19 @@ private fun GoatBotComposerBarContent(
             }
         }
 
+        if (triggers.sections.isNotEmpty()) {
+            GoatBotTriggerPopover(
+                sections = triggers.sections,
+                onSelect = triggers.onSelectRow,
+                onDismiss = triggers.onDismissPopover,
+            )
+        }
+        triggers.targetBot?.let { chosenBot ->
+            GoatBotTargetChip(
+                target = chosenBot,
+                onClear = triggers.onClearTargetBot,
+            )
+        }
         val hasDraft = slice.composerText.isNotBlank() || slice.attachments.isNotEmpty()
         val dictationActive = voiceTranscriber != null &&
             isGoatBotDictationActive(slice.environmentId, slice.activeThreadId)
@@ -410,10 +427,10 @@ private fun GoatBotComposerBarContent(
             field = {
                 GoatComposerFieldText(
                     value = slice.composerText,
-                    onValueChange = viewModel::updateComposer,
+                    onValueChange = triggers.onTextEdited,
                     placeholder = slice.placeholder,
                     enabled = canSend,
-                    externalRevision = externalRevision,
+                    externalRevision = externalRevision + triggers.triggerRevision,
                     resetKey = slice.conversationKey,
                     onTextLayout = { layout ->
                         if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
@@ -465,9 +482,9 @@ private fun GoatBotComposerBarContent(
                     )
                 } else {
                     GoatComposerSendButton(
-                        canSend = slice.canSubmit && !slice.isSending && !dictationActive,
+                        canSend = slice.canSubmit && !slice.isSending && !triggers.isSendingWithContext && !dictationActive,
                         isRunning = slice.showsStopAction,
-                        onSend = viewModel::send,
+                        onSend = triggers.onDispatchSend,
                         onStop = viewModel::stopActiveRun,
                         stopPending = slice.isStoppingRun,
                         sendContentDescription = "Send message",

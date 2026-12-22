@@ -670,18 +670,17 @@ class LiveTF3AndroidMediaLiveFoldTest {
         assertEquals(listOf("env-mac-1::thr-parent"), visibleThreadRows.map { it.thread.id })
         val groupRow = collapsedRows.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
         assertFalse(groupRow.expanded)
-        assertTrue(
-            "Launch group label should reflect rollup total=3 and running=1; actual='${groupRow.label}'",
-            groupRow.label.contains("3") && groupRow.label.contains("1 working"),
-        )
+        assertEquals(3, groupRow.kindCounts.totalCount)
+        assertEquals("3 threads · 1 running", groupRow.label)
 
-        // Expand launch group: both children appear at depth 1
+        // Expand launch group: RN parity hides worker/parent subagent from Home Threads List;
+        // only the launched subthread (thr-child-remote) appears at depth 1.
         vm.toggleLaunchGroup(groupRow.parentKey, expanded = false)
         runCurrent()
         val expandedChildren = vm.uiState.value.listItems
             .filterIsInstance<ThreadListV2Entry.ThreadRow>()
             .filter { it.depth == 1 }
-        assertEquals(2, expandedChildren.size)
+        assertEquals(listOf("env-linux-2::thr-child-remote"), expandedChildren.map { it.thread.id })
 
         // Live card_changed update preserves expanded state!
         bridge.emitInboundFrame(
@@ -761,6 +760,12 @@ class LiveTF3AndroidMediaLiveFoldTest {
         val badAtt = live.loadThreadAttachment("env-mac-1", "env-mac-1::thr-1", "att-bad")
         assertTrue("External/untrusted asset URL must be refused", badAtt is HostCallResult.Failure)
 
+        bridge.emitInboundFrame(
+            "env-mac-1",
+            "pen-env-mac-1-1",
+            """{"type":"card_changed","subId":"sc","card":{"id":"thr-1","title":"Local","cwd":"/Users/jun/repo","status":"idle","updatedAt":"2026-12-20T06:00:00Z"}}""",
+        )
+        runCurrent()
         live.loadThreadImage("env-mac-1", "env-mac-1::thr-1", "docs/diagram.png")
         assertTrue(
             "Expected workspace_asset_url RPC to be invoked",
@@ -799,7 +804,7 @@ class LiveTF3AndroidMediaLiveFoldTest {
         runCurrent()
 
         val group = vm.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("5 launched · 2 working", group.label)
+        assertEquals("5 threads · 2 running", group.label)
     }
 
     // ---- Perf & Crash Guard Addendum: 120Hz Markdown Memoization + 10+ Older History Pages ----

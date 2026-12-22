@@ -231,6 +231,19 @@ interface NativeClientBridge {
         includeSchemaBinary: Boolean = false,
     ): Boolean = false
 
+    /**
+     * Negotiates combined transport capabilities (`client_ws.zstd/1`, optional schema binary, and
+     * `terminal_ws.binary/1` T1 PTY framing) on an open machine Pen socket via Rust
+     * `PenTransportManager.offerTransportCapabilities`. Returns `true` when queued.
+     */
+    fun offerTransportCapabilities(
+        socketId: String,
+        reqId: String,
+        includeZstd: Boolean = true,
+        includeSchemaBinary: Boolean = false,
+        includeTerminalBinary: Boolean = true,
+    ): Boolean = if (includeZstd) offerClientWsZstd(socketId, reqId, includeSchemaBinary) else false
+
     fun sendRpcRequest(
         environmentId: String,
         method: String,
@@ -404,6 +417,14 @@ interface NativeClientBridge {
      */
     fun setInboundFrameListener(
         listener: ((environmentId: String, socketId: String, rawJson: String) -> Unit)?,
+    ) {}
+
+    /**
+     * Optional observer notified on raw inbound binary WebSocket frames (such as `terminal_ws.binary/1`
+     * T1 PTY output). Returning `true` consumes the frame so it is not decoded as UTF-8 JSON.
+     */
+    fun setInboundBinaryFrameListener(
+        listener: ((environmentId: String, socketId: String, payload: ByteArray) -> Boolean)?,
     ) {}
 
     /**

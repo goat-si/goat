@@ -19,9 +19,19 @@ struct NewTaskDraftComposer: View {
     @State private var cameraRefusal: ComposerCameraRefusal?
     @State private var measuredEditorHeight: CGFloat = 0
     @State private var wrappedCompactLatchLength: Int?
+    @State private var cursorUTF16: Int = 0
+    @State private var cursorRequest: Int?
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
     @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
+
+    private var composerCursor: Int {
+        #if os(iOS)
+        min(cursorUTF16, (viewModel.text as NSString).length)
+        #else
+        (viewModel.text as NSString).length
+        #endif
+    }
 
     /// Matches RN `NewTaskDraftScreen`: allows videos alongside photos whenever attachment import is enabled.
     static func allowsVideoSelection(for viewModel: NewTaskDraftViewModel) -> Bool {
@@ -89,6 +99,19 @@ struct NewTaskDraftComposer: View {
                 .modifier(ComposerCapsuleGlassBackground(style: style, material: material))
                 .animation(.snappy(duration: 0.18), value: layoutMode)
             }
+            .composerFloatingMenus {
+                NewTaskComposerFloatingMenus(
+                    viewModel: viewModel,
+                    cursorUTF16: composerCursor,
+                    onNavigate: onNavigate
+                ) { nextText, nextCursor in
+                    draftOriginTracker.resetPending()
+                    viewModel.text = nextText
+                    externalMutationRevision &+= 1
+                    cursorUTF16 = nextCursor
+                    cursorRequest = nextCursor
+                }
+            }
         }
         .onChange(of: viewModel.text) { _, nextText in
             updateWrapLatch(draftLength: nextText.count, editorHeight: measuredEditorHeight)
@@ -145,6 +168,11 @@ struct NewTaskDraftComposer: View {
             placeholderColor: UIColor(palette.iconMuted.color),
             tintColor: UIColor(palette.focus.color),
             enterBehavior: ComposerPreferences.load().enterBehavior,
+            onSelectionChange: { offset in
+                if cursorUTF16 != offset { cursorUTF16 = offset }
+            },
+            cursorRequest: cursorRequest,
+            onCursorApplied: { cursorRequest = nil },
             externalMutationRevision: externalMutationRevision,
             tracksExternalMutations: true,
             onSubmit: { _ in
@@ -220,12 +248,12 @@ struct NewTaskDraftComposer: View {
     }
 
     private var draftVoiceSnapshot: VoiceDraftSnapshot {
-        let count = viewModel.text.count
+        let cursor = composerCursor
         return VoiceDraftSnapshot(
             ownerKey: viewModel.draftId,
             text: viewModel.text,
-            selectionStart: count,
-            selectionEnd: count,
+            selectionStart: cursor,
+            selectionEnd: cursor,
             revision: 0
         )
     }
@@ -234,6 +262,8 @@ struct NewTaskDraftComposer: View {
         draftOriginTracker.resetPending()
         viewModel.text = text
         externalMutationRevision &+= 1
+        cursorUTF16 = cursor
+        cursorRequest = cursor
     }
 
     private func startDictation() {

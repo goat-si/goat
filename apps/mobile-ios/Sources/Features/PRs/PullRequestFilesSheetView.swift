@@ -37,6 +37,7 @@ public struct PullRequestFilesSheetContentView: View {
     public let onSelectFile: (DiffFileDetail) -> Void
     public let onShowTestFiles: () -> Void
     public let onLoadMore: () -> Void
+    public let onToggleViewed: ((String) -> Void)?
 
     public init(
         files: [DiffFileDetail],
@@ -54,7 +55,8 @@ public struct PullRequestFilesSheetContentView: View {
         onToggleDirectory: @escaping (String) -> Void = { _ in },
         onSelectFile: @escaping (DiffFileDetail) -> Void = { _ in },
         onShowTestFiles: @escaping () -> Void = {},
-        onLoadMore: @escaping () -> Void = {}
+        onLoadMore: @escaping () -> Void = {},
+        onToggleViewed: ((String) -> Void)? = nil
     ) {
         self.files = files; self.viewedPaths = viewedPaths; self.supportsViewed = supportsViewed
         self.hideTestFiles = hideTestFiles; self.collapsedDirectories = collapsedDirectories
@@ -63,6 +65,7 @@ public struct PullRequestFilesSheetContentView: View {
         self.unavailableMessage = unavailableMessage; self.errorMessage = errorMessage
         self.viewedError = viewedError; self.onToggleDirectory = onToggleDirectory
         self.onSelectFile = onSelectFile; self.onShowTestFiles = onShowTestFiles; self.onLoadMore = onLoadMore
+        self.onToggleViewed = onToggleViewed
     }
 
     private var visibleFiles: [DiffFileDetail] {
@@ -240,49 +243,65 @@ public struct PullRequestFilesSheetContentView: View {
         let isViewed = viewedPaths.contains(summary.path)
         let basename = PullRequestFilterRules.fileBasename(for: summary.path)
         return VStack(spacing: 0) {
-            Button {
-                onSelectFile(file)
-            } label: {
-                HStack(spacing: 10) {
-                    GoatFileEntryGlyph(path: summary.path, kind: .file, size: 20)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(basename)
-                            .font(GoatTokens.Typography.rowTitle)
-                            .foregroundStyle(palette.foreground.color)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        if let oldPath = summary.oldPath, !oldPath.isEmpty, oldPath != summary.path {
-                            Text("Renamed from \(oldPath)")
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+            HStack(spacing: 8) {
+                Button {
+                    onSelectFile(file)
+                } label: {
+                    HStack(spacing: 10) {
+                        GoatFileEntryGlyph(path: summary.path, kind: .file, size: 20)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(basename)
+                                .font(GoatTokens.Typography.rowTitle)
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            if let oldPath = summary.oldPath, !oldPath.isEmpty, oldPath != summary.path {
+                                Text("Renamed from \(oldPath)")
+                                    .font(GoatTokens.Typography.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        PullRequestDiffStatsView(additions: summary.additions, deletions: summary.deletions, compact: true)
+
+                        if !(supportsViewed && onToggleViewed != nil), isViewed {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(palette.statusOnline.color)
+                        }
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.iconMuted.color)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    PullRequestDiffStatsView(additions: summary.additions, deletions: summary.deletions, compact: true)
-
-                    if isViewed {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(palette.statusOnline.color)
-                    }
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
                 }
-                .padding(.vertical, 10)
-                .frame(minHeight: 52)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    isViewed
+                        ? "View diff for \(summary.path), \(summary.additions) additions, \(summary.deletions) deletions, viewed"
+                        : "View diff for \(summary.path), \(summary.additions) additions, \(summary.deletions) deletions"
+                )
+
+                if supportsViewed, let onToggleViewed {
+                    Button {
+                        onToggleViewed(summary.path)
+                    } label: {
+                        Image(systemName: isViewed ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(isViewed ? palette.statusOnline.color : palette.iconMuted.color)
+                            .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isViewed ? "Mark \(basename) unviewed" : "Mark \(basename) viewed")
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-                isViewed
-                    ? "View diff for \(summary.path), \(summary.additions) additions, \(summary.deletions) deletions, viewed"
-                    : "View diff for \(summary.path), \(summary.additions) additions, \(summary.deletions) deletions"
-            )
 
             Rectangle()
                 .fill(palette.hairlineColor)
@@ -332,7 +351,11 @@ public struct PullRequestFilesSheetView: View {
     @State private var nextCursor: String?
     @State private var truncationNotice: String?
     @State private var viewedPaths: Set<String> = []
-    @State private var supportsViewed = false
+    @State private var confirmedViewedPaths: Set<String> = []
+    @State private var pendingViewedOverrides: [String: (desired: Bool, generation: UInt64)] = [:]
+    @State private var viewedMutationGeneration: UInt64 = 0
+    @State private var lastAppliedViewedGeneration: UInt64 = 0
+    @State private var supportsViewed = true
     @State private var unavailableMessage: String?
     @State private var collapsedDirectories: Set<String> = []
     @State private var isLoading = false
@@ -381,6 +404,9 @@ public struct PullRequestFilesSheetView: View {
                     },
                     onLoadMore: {
                         Task { await loadMore() }
+                    },
+                    onToggleViewed: { path in
+                        Task { await toggleViewed(path: path) }
                     }
                 )
             }
@@ -466,7 +492,11 @@ public struct PullRequestFilesSheetView: View {
         isLoading = true
         errorMessage = nil
         viewedError = nil
+        let viewedGenAtStart = viewedMutationGeneration
         defer { isLoading = false }
+        if params.commit != nil {
+            supportsViewed = false
+        }
         if let detail = try? await coordinator.client.loadPullRequestDetailV2(target: params.target) {
             if !detail.capabilities.diff {
                 unavailableMessage = "Changed files aren\u{2019}t available on this host."
@@ -492,7 +522,11 @@ public struct PullRequestFilesSheetView: View {
         }
         if supportsViewed {
             do {
-                viewedPaths = try await coordinator.client.loadPullRequestFilesViewed(target: params.target)
+                let serverPaths = try await coordinator.client.loadPullRequestFilesViewed(target: params.target)
+                if viewedMutationGeneration == viewedGenAtStart {
+                    confirmedViewedPaths = serverPaths
+                    viewedPaths = applyPendingViewedOverrides(to: confirmedViewedPaths)
+                }
             } catch {
                 viewedError = ReviewAndDecisionsFormatting.actionErrorMessage(
                     error,
@@ -525,5 +559,52 @@ public struct PullRequestFilesSheetView: View {
                 fallback: "Could not load more files."
             )
         }
+    }
+
+    private func toggleViewed(path: String) async {
+        guard supportsViewed else { return }
+        let nextViewed = !viewedPaths.contains(path)
+        viewedMutationGeneration &+= 1
+        let generation = viewedMutationGeneration
+        pendingViewedOverrides[path] = (desired: nextViewed, generation: generation)
+        viewedPaths = applyPendingViewedOverrides(to: confirmedViewedPaths)
+        viewedError = nil
+        do {
+            let serverPaths = try await coordinator.client.setPullRequestFilesViewed(
+                target: params.target,
+                updates: [path: nextViewed]
+            )
+            if pendingViewedOverrides[path]?.generation == generation {
+                pendingViewedOverrides.removeValue(forKey: path)
+            }
+            if generation >= lastAppliedViewedGeneration {
+                lastAppliedViewedGeneration = generation
+                confirmedViewedPaths = serverPaths
+            }
+            viewedPaths = applyPendingViewedOverrides(to: confirmedViewedPaths)
+            coordinator.bumpRefresh(for: params.target)
+        } catch {
+            if pendingViewedOverrides[path]?.generation == generation {
+                pendingViewedOverrides.removeValue(forKey: path)
+                viewedPaths = applyPendingViewedOverrides(to: confirmedViewedPaths)
+            }
+            viewedError = ReviewAndDecisionsFormatting.actionErrorMessage(
+                error,
+                fallback: "Could not update viewed state."
+            )
+        }
+    }
+
+    private func applyPendingViewedOverrides(to base: Set<String>) -> Set<String> {
+        guard !pendingViewedOverrides.isEmpty else { return base }
+        var merged = base
+        for (path, override) in pendingViewedOverrides {
+            if override.desired {
+                merged.insert(path)
+            } else {
+                merged.remove(path)
+            }
+        }
+        return merged
     }
 }

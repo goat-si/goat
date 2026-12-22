@@ -4,6 +4,7 @@ import SwiftUI
 /// selects Node, Project, and optional Model, then starts a live thread from the note.
 public struct NoteStartWorkView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: NoteStartWorkViewModel
     private let onStarted: (GoatThreadRef) -> Void
 
@@ -13,6 +14,10 @@ public struct NoteStartWorkView: View {
     ) {
         self.viewModel = viewModel
         self.onStarted = onStarted
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     private var isDark: Bool {
@@ -47,7 +52,7 @@ public struct NoteStartWorkView: View {
                 }
 
                 if viewModel.isLoading && viewModel.hosts.isEmpty {
-                    LibraryLoadingCard(label: "Loading targets…")
+                    LibraryLoadingCard(label: NotesL10n.loadingTargets(locale: effectiveLocale))
                 } else {
                     nodeSection
                     projectSection
@@ -60,7 +65,9 @@ public struct NoteStartWorkView: View {
                             }
                         }
                     } label: {
-                        Text(viewModel.isLaunching ? "Starting work…" : "Start work")
+                        Text(viewModel.isLaunching
+                            ? NotesL10n.startingWork(locale: effectiveLocale)
+                            : NotesL10n.startWork(locale: effectiveLocale))
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(
                                 viewModel.canLaunch ? palette.primaryForeground.color : palette.foregroundMuted.color
@@ -87,7 +94,7 @@ public struct NoteStartWorkView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle("Start work")
+        .navigationTitle(NotesL10n.startWork(locale: effectiveLocale))
         .task {
             await viewModel.load()
         }
@@ -95,7 +102,7 @@ public struct NoteStartWorkView: View {
 
     private var nodeSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Node")
+            Text(NotesL10n.nodeSectionTitle(locale: effectiveLocale))
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
             ForEach(viewModel.hosts) { host in
@@ -109,11 +116,11 @@ public struct NoteStartWorkView: View {
 
     private var projectSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Project")
+            Text(NotesL10n.projectSectionTitle(locale: effectiveLocale))
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
             if viewModel.projectsForSelectedHost.isEmpty {
-                Text("No projects available on this node.")
+                Text(NotesL10n.noProjectsOnNode(locale: effectiveLocale))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
@@ -132,10 +139,10 @@ public struct NoteStartWorkView: View {
         let models = viewModel.modelsForSelectedHost
         if !models.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Model")
+                Text(NotesL10n.modelSectionTitle(locale: effectiveLocale))
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(palette.foreground.color)
-                selectionRow(title: "Default model", subtitle: nil, isSelected: viewModel.selectedModelID == nil) {
+                selectionRow(title: NotesL10n.defaultModel(locale: effectiveLocale), subtitle: nil, isSelected: viewModel.selectedModelID == nil) {
                     viewModel.selectedModelID = nil
                 }
                 ForEach(models) { option in

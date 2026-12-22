@@ -15,8 +15,10 @@ import si.goat.mobile.features.richcontent.livehtml.evictWidgetWebViewsOnMemoryW
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.richcontent.mermaid.MermaidRenderCache
 import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Process lifecycle state matching `NativeSuspension` across iOS and Android.
@@ -162,6 +164,10 @@ class GoatAndroidLifecycleDriver(
     },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val quiesceDeadlineMs: Long = DEFAULT_QUIESCE_DEADLINE_MS,
+    private val backgroundSyncScheduler: (Context) -> Boolean = { context ->
+        GoatBackgroundSyncScheduler.schedulePeriodicSync(context)
+    },
+    private val backgroundSyncCooldownMs: Long = GoatBackgroundSyncScheduler.MIN_RESCHEDULE_COOLDOWN_MS,
 ) : DefaultLifecycleObserver, ComponentCallbacks2 {
 
     private data class RegisteredLifecycle(
@@ -192,6 +198,7 @@ class GoatAndroidLifecycleDriver(
     private var lastBridgeResignedAtEpoch: Pair<NativeClientBridge, Long>? = null
     private var attachedContext: Context? = null
     private var attachedOwner: LifecycleOwner? = null
+    private var lastBackgroundSyncScheduledAtMs: Long = Long.MIN_VALUE
 
     val currentState: ProcessAppState
         get() = synchronized(lock) { state }
@@ -213,13 +220,15 @@ class GoatAndroidLifecycleDriver(
         lifecycleOwner: LifecycleOwner = ProcessLifecycleOwner.get(),
     ) {
         val appContext = context.applicationContext
-        synchronized(lock) {
+        val shouldSchedule = synchronized(lock) {
             if (attachedOwner != null) return
             attachedContext = appContext
             attachedOwner = lifecycleOwner
+            enqueueBackgroundSyncIfDueLocked(appContext, force = true)
         }
         lifecycleOwner.lifecycle.addObserver(this)
         appContext.registerComponentCallbacks(this)
+        scheduleDrainIfNeeded(shouldSchedule)
     }
 
     fun detach() {
@@ -227,6 +236,7 @@ class GoatAndroidLifecycleDriver(
             val pair = attachedContext to attachedOwner
             attachedContext = null
             attachedOwner = null
+            lastBackgroundSyncScheduledAtMs = Long.MIN_VALUE
             pair
         }
         owner?.lifecycle?.removeObserver(this)
@@ -403,7 +413,8 @@ class GoatAndroidLifecycleDriver(
     override fun onStop(owner: LifecycleOwner) {
         // Genuine process backgrounding: skip if already BACKGROUND so duplicate ON_STOP never
         // double-quiesces Rust SQLite handles. Notify participants first so they update surface
-        // state, then flush SQLite WAL and close handles cleanly once via Rust.
+        // state, then flush SQLite WAL and close handles cleanly once via Rust, and ensure
+        // bounded periodic background sync is scheduled (`U-P0-14`).
         dispatchLifecycle(
             what = "didEnterBackground",
             nextState = { ProcessAppState.BACKGROUND },
@@ -411,6 +422,48 @@ class GoatAndroidLifecycleDriver(
             bridgeFirst = false,
             invokeBridge = { it.quiesceAndClose(quiesceDeadlineMs, clockMs()) },
         ) { it.didEnterBackground() }
+        val shouldScheduleSync = synchronized(lock) {
+            val context = attachedContext ?: return@synchronized false
+            enqueueBackgroundSyncIfDueLocked(context, force = false)
+        }
+        scheduleDrainIfNeeded(shouldScheduleSync)
+    }
+
+    /** Schedules bounded periodic background sync off the main thread when cooldown has elapsed. */
+    fun ensureBackgroundSyncScheduled(force: Boolean = false): Boolean {
+        val shouldSchedule = synchronized(lock) {
+            val context = attachedContext ?: return false
+            enqueueBackgroundSyncIfDueLocked(context, force = force)
+        }
+        scheduleDrainIfNeeded(shouldSchedule)
+        return true
+    }
+
+    /** Drains queued lifecycle executor tasks in unit tests so background threads never race assertions. */
+    internal fun awaitIdleForTests(timeoutMs: Long = 2_000L): Boolean {
+        val latch = CountDownLatch(1)
+        return runCatching {
+            executor.execute { latch.countDown() }
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+    }
+
+    /** Must be called only while holding [lock]. */
+    private fun enqueueBackgroundSyncIfDueLocked(context: Context, force: Boolean): Boolean {
+        val now = clockMs()
+        if (!force &&
+            lastBackgroundSyncScheduledAtMs != Long.MIN_VALUE &&
+            (now - lastBackgroundSyncScheduledAtMs) < backgroundSyncCooldownMs
+        ) {
+            return false
+        }
+        lastBackgroundSyncScheduledAtMs = now
+        return enqueueOnLock {
+            val stillAttached = synchronized(lock) { attachedContext === context }
+            if (stillAttached) {
+                guarded("scheduleBackgroundSync") { backgroundSyncScheduler(context) }
+            }
+        }
     }
 
     // ComponentCallbacks2

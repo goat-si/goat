@@ -130,6 +130,7 @@ extension ThreadDetailViewModel {
                 inputIDs: inputIDs,
                 expectedQueueRevision: queueRevision
             )
+            silentRefreshGeneration &+= 1
             queueRevision = snap.queueRevision
             if !snap.queuedInputs.isEmpty {
                 hostQueuedInputs = snap.queuedInputs
@@ -164,6 +165,7 @@ extension ThreadDetailViewModel {
         }
         do {
             let result = try await ops.promoteQueuedToSteer(threadID: threadID, inputID: id)
+            silentRefreshGeneration &+= 1
             if let snap = result.queueState {
                 queueRevision = snap.queueRevision
                 hostQueuedInputs = snap.queuedInputs
@@ -263,5 +265,257 @@ extension ThreadDetailViewModel {
     public func undoLastCheckpointRevert() async -> ThreadCheckpointRevertResult? {
         guard let last = lastCheckpointRevertResult, last.undoAvailable else { return nil }
         return await revertCheckpoint(turn: nil, restoreFiles: last.restoredFiles, undo: true)
+    }
+
+    // MARK: - Host-Queued Edit / Cancel (S1-P0-3) & Local Outbox `editPending` (S2-P2-1)
+
+    /// Begins editing a host-queued input (`edit_queued`) inside the composer.
+    public func beginEditingHostQueuedInput(_ input: ThreadQueuedInputSummary) {
+        let entry = OutboxMessageEntry(
+            id: input.inputID,
+            threadID: threadID,
+            text: input.text,
+            attachments: [],
+            createdAt: Date(),
+            status: .queued
+        )
+        beginEditingQueuedMessage(entry)
+    }
+
+    /// Cancels a host-queued input directly via `cancel_queued`, propagating host RPC failures
+    /// instead of requiring a local SQLite outbox row or swallowing errors (S1-P0-3).
+    @discardableResult
+    public func cancelHostQueuedInput(id: String) async -> Bool {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("outbox-"),
+              !isQueueMutating,
+              !inFlightOutboxIDs.contains(trimmed) else { return false }
+        isQueueMutating = true
+        inFlightOutboxIDs.insert(trimmed)
+        sendErrorMessage = nil
+        defer {
+            isQueueMutating = false
+            inFlightOutboxIDs.remove(trimmed)
+        }
+        do {
+            if let hostCancel = client as? any ThreadHostQueueCancelClient {
+                try await hostCancel.cancelHostQueuedInput(
+                    threadID: threadID,
+                    machineID: machineID,
+                    inputID: trimmed
+                )
+            } else {
+                try await client.cancelOutboxMessage(entryID: trimmed)
+            }
+            silentRefreshGeneration &+= 1
+            hostQueuedInputs.removeAll { $0.inputID == trimmed }
+            locallyQueuedOutboxEntries.removeAll { $0.entry.id == trimmed }
+            outboxEntries.removeAll { $0.id == trimmed }
+            if editingQueuedEntry?.id == trimmed {
+                cancelEditingQueuedMessage()
+            }
+            return true
+        } catch {
+            let message = GoatCoreError.userFacingMessage(for: error)
+            sendErrorMessage = message
+            let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
+            sessionActionAlert = ComposerAlert(
+                title: isKo ? "대기 중인 메시지를 취소할 수 없음" : "Could not cancel queued message",
+                message: message
+            )
+            return false
+        }
+    }
+
+    static func scopedThreadIDForSessionAction(threadID: String, machineID: String?) -> String {
+        if HostScopedThreadID.environmentID(from: threadID) != nil {
+            return threadID
+        }
+        if let env = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !env.isEmpty {
+            return HostScopedThreadID.format(environmentID: env, threadID: threadID)
+        }
+        return threadID
+    }
+
+    /// Pulls a local pending/failed outbox entry (text + attachments) back into the composer and
+    /// cancels the outbox entry atomically, rolling back the draft if cancellation fails (S2-P2-1,
+    /// parity with Android `ThreadViewModel.editPending`).
+    @discardableResult
+    public func editPendingOutboxEntry(id: String) async -> Bool {
+        guard editingQueuedEntry == nil,
+              id.hasPrefix("outbox-"),
+              !id.hasPrefix("new-thread-"),
+              !inFlightOutboxIDs.contains(id),
+              let entry = outboxEntries.first(where: { $0.id == id }),
+              entry.status != .sending else {
+            return false
+        }
+        let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
+        let mergedText = Self.mergedPendingEditDraftText(currentDraft: draftText, pendingText: entry.text)
+        let uniqueIncoming = entry.attachments.filter { incoming in
+            !stagedAttachments.contains(where: { $0.id == incoming.id })
+        }
+        if stagedAttachments.count + uniqueIncoming.count > Self.maxAttachmentsPerMessage {
+            sendErrorMessage = isKo
+                ? "이 메시지를 편집하기 전에 입력창의 첨부 파일을 일부 제거하세요."
+                : "Remove attachments from the composer before editing this message."
+            return false
+        }
+        let combinedAttachments = stagedAttachments + uniqueIncoming
+        let totalImageBytes = Self.totalImageAttachmentBytes(for: combinedAttachments)
+        if totalImageBytes > Self.maxTotalImageAttachmentBytes {
+            sendErrorMessage = Self.totalImageLimitErrorMessage(isKorean: isKo)
+            return false
+        }
+
+        let previousDraft = draftText
+        let previousAttachments = stagedAttachments
+        inFlightOutboxIDs.insert(id)
+        sendErrorMessage = nil
+        pinDraftAttachments(entry.attachments)
+        defer {
+            inFlightOutboxIDs.remove(id)
+            unpinDraftAttachments(entry.attachments)
+        }
+
+        isRestoringDraft = true
+        draftText = mergedText
+        stagedAttachments = combinedAttachments
+        isRestoringDraft = false
+        persistDraft()
+
+        do {
+            try await client.cancelOutboxMessage(entryID: id)
+            silentRefreshGeneration &+= 1
+            locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
+            outboxEntries.removeAll { $0.id == id }
+            requestComposerFocus()
+            return true
+        } catch {
+            // Roll back draft only if the person has not edited it while awaiting cancellation.
+            if draftText == mergedText && stagedAttachments == combinedAttachments {
+                isRestoringDraft = true
+                draftText = previousDraft
+                stagedAttachments = previousAttachments
+                isRestoringDraft = false
+                persistDraft()
+            }
+            sendErrorMessage = GoatCoreError.userFacingMessage(for: error)
+            return false
+        }
+    }
+
+    static func mergedPendingEditDraftText(currentDraft: String, pendingText: String) -> String {
+        if pendingText.isEmpty { return currentDraft }
+        if currentDraft.isEmpty { return pendingText }
+        if currentDraft == pendingText || currentDraft.hasSuffix("\n\n\(pendingText)") {
+            return currentDraft
+        }
+        return "\(currentDraft)\n\n\(pendingText)"
+    }
+}
+
+/// Localized EN/KO blocker classification for `clear_session` (`reset_preflight_blocker` in
+/// `crates/goat2-host-core/src/core/actor/clear_session.rs:14-38`, S1-P1-6).
+public enum ClearSessionBlockerKind: Sendable, Equatable {
+    case forking
+    case resendHold
+    case steerInFlight
+    case offline
+    case remoteUnsupported
+    case unavailable
+    case generic
+}
+
+public enum ClearSessionBlockerPresentation {
+    public struct ClassifiedBlocker: Sendable, Equatable {
+        public let kind: ClearSessionBlockerKind
+        public let alert: ComposerAlert
+    }
+
+    public static func classify(
+        error: any Error,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> ClassifiedBlocker {
+        let isKo = GoatL10n.isKoreanLocale(locale)
+        if case GoatCoreError.environmentOffline = error {
+            return ClassifiedBlocker(kind: .offline, alert: offlineAlert(locale: locale))
+        }
+        let raw = GoatCoreError.userFacingMessage(for: error)
+        let lower = raw.lowercased()
+        if lower.contains("being forked") || lower.contains("fork is made") {
+            return ClassifiedBlocker(
+                kind: .forking,
+                alert: ComposerAlert(
+                    title: isKo ? "세션을 아직 비울 수 없음" : "Cannot clear session yet",
+                    message: isKo
+                        ? "스레드를 분기하는 중입니다. 분기가 완료된 후 세션을 다시 비워 보세요."
+                        : "This thread is being forked. Wait for the fork to finish, then try clearing the session again."
+                )
+            )
+        }
+        if lower.contains("unconfirmed message") || (lower.contains("resend") && lower.contains("drop")) {
+            return ClassifiedBlocker(
+                kind: .resendHold,
+                alert: ComposerAlert(
+                    title: isKo ? "확인되지 않은 메시지를 먼저 처리하세요" : "Resolve unconfirmed message first",
+                    message: isKo
+                        ? "세션을 비우기 전에 확인되지 않은 메시지를 다시 보내거나 삭제하세요."
+                        : "Resend or drop the unconfirmed message before clearing the session."
+                )
+            )
+        }
+        if lower.contains("steer") && (lower.contains("in flight") || lower.contains("settles")) {
+            return ClassifiedBlocker(
+                kind: .steerInFlight,
+                alert: ComposerAlert(
+                    title: isKo ? "세션을 아직 비울 수 없음" : "Cannot clear session yet",
+                    message: isKo
+                        ? "방향 전환 메시지가 처리 중입니다. 완료된 후 세션을 다시 비워 보세요."
+                        : "A steering message is still in flight. Wait for it to settle, then try clearing the session again."
+                )
+            )
+        }
+        if lower.contains("only supported on the local paired host") {
+            return ClassifiedBlocker(kind: .remoteUnsupported, alert: remoteUnsupportedAlert(locale: locale))
+        }
+        return ClassifiedBlocker(
+            kind: .generic,
+            alert: ComposerAlert(
+                title: isKo ? "세션을 비울 수 없음" : "Could not clear the session",
+                message: raw
+            )
+        )
+    }
+
+    public static func unavailableAlert(locale: Locale = GoatL10n.activeLocale) -> ComposerAlert {
+        let isKo = GoatL10n.isKoreanLocale(locale)
+        return ComposerAlert(
+            title: isKo ? "세션을 비울 수 없음" : "Could not clear the session",
+            message: isKo
+                ? "이 호스트에서는 세션 비우기를 사용할 수 없습니다."
+                : "Clearing the session is unavailable on this host."
+        )
+    }
+
+    public static func offlineAlert(locale: Locale = GoatL10n.activeLocale) -> ComposerAlert {
+        let isKo = GoatL10n.isKoreanLocale(locale)
+        return ComposerAlert(
+            title: isKo ? "세션을 비울 수 없음" : "Could not clear the session",
+            message: isKo
+                ? "세션을 비우려면 이 환경에 연결하세요."
+                : "Connect to this environment to clear the session."
+        )
+    }
+
+    public static func remoteUnsupportedAlert(locale: Locale = GoatL10n.activeLocale) -> ComposerAlert {
+        let isKo = GoatL10n.isKoreanLocale(locale)
+        return ComposerAlert(
+            title: isKo ? "세션을 비울 수 없음" : "Could not clear the session",
+            message: isKo
+                ? "세션 비우기는 로컬로 페어링된 호스트에서만 지원됩니다."
+                : "Clearing a session is only supported on the local paired host."
+        )
     }
 }

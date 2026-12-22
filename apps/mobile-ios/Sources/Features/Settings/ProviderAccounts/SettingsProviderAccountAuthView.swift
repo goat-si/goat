@@ -3,17 +3,23 @@ import SwiftUI
 /// Provider sign-in interactions (apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:225-533, origin/goat2).
 struct SettingsProviderAccountAuthView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @State private var model: SettingsProviderAccountViewModel
     @State private var revealed = false
     @State private var authRetryGeneration = 0
     @State private var showsSignOutDialog = false
+    @State private var refreshingStatus = false
     let environment: SettingsProviderEnvironment
     let provider: SettingsProviderAccount
+    private let configClient: SettingsProviderConfigurationClient
+    private let onChange: @MainActor () async -> Void
 
     @MainActor
     init(environment: SettingsProviderEnvironment, provider: SettingsProviderAccount, client: any GoatCoreClientProtocol,
          onChange: @escaping @MainActor () async -> Void) {
         self.environment = environment; self.provider = provider
+        self.configClient = SettingsProviderConfigurationClient(client: client)
+        self.onChange = onChange
         _model = State(initialValue: SettingsProviderAccountViewModel(
             environmentID: environment.id, instanceID: provider.instanceID,
             auth: SettingsProviderAuthClient(client: client), canManage: { environment.canManageProviders },
@@ -92,6 +98,19 @@ struct SettingsProviderAccountAuthView: View {
                 }
                     .disabled(disabled || model.state == nil)
             }
+            if !model.active && environment.canRefreshProviders {
+                Button(
+                    SettingsL10n.pair(
+                        en: refreshingStatus ? "Checking status…" : "Check status",
+                        ko: refreshingStatus ? "상태 확인 중…" : "상태 확인",
+                        locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                    ),
+                    systemImage: "arrow.clockwise"
+                ) {
+                    Task { await refreshProviderStatus() }
+                }
+                .disabled(refreshingStatus || model.pending || !provider.enabled)
+            }
             if !model.active {
                 ForEach((model.state?.methods ?? []).filter { SettingsProviderAuthPresentation.showsRemoveMethod(active: model.active, removable: $0.canRemove) }) { method in
                     Button("Remove incomplete connection · \(method.name)", systemImage: "xmark", role: .destructive) {
@@ -142,6 +161,134 @@ struct SettingsProviderAccountAuthView: View {
     }
     private func value(_ name: String, limit: Int = 16_384) -> Binding<String> {
         Binding(get: { model.values[name] ?? "" }, set: { model.values[name] = String($0.prefix(limit)) })
+    }
+
+    private func refreshProviderStatus() async {
+        guard !refreshingStatus, environment.canRefreshProviders else { return }
+        refreshingStatus = true
+        defer { refreshingStatus = false }
+        do {
+            _ = try await configClient.refresh(environmentID: environment.id, instanceID: provider.instanceID)
+            await onChange()
+        } catch {
+            model.reportError(SettingsProviderErrorText.message(error, fallback: "Could not check provider status."))
+        }
+    }
+}
+
+/// Phone-allowed read & refresh status row when provider sign-in mutations are desktop-only (`U-P1-7`).
+struct SettingsProviderReadOnlyStatusRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    @State private var revealed = false
+    @State private var refreshing = false
+    @State private var errorMessage: String?
+    let environment: SettingsProviderEnvironment
+    let provider: SettingsProviderAccount
+    private let configClient: SettingsProviderConfigurationClient
+    private let onChange: @MainActor () async -> Void
+
+    @MainActor
+    init(
+        environment: SettingsProviderEnvironment,
+        provider: SettingsProviderAccount,
+        client: any GoatCoreClientProtocol,
+        onChange: @escaping @MainActor () async -> Void
+    ) {
+        self.environment = environment
+        self.provider = provider
+        self.configClient = SettingsProviderConfigurationClient(client: client)
+        self.onChange = onChange
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
+    private var statusText: String {
+        switch provider.authStatus.lowercased() {
+        case "authenticated":
+            return SettingsL10n.pair(en: "Signed in", ko: "로그인됨", locale: effectiveLocale)
+        case "unauthenticated":
+            return SettingsL10n.pair(en: "Not signed in", ko: "로그인 안 됨", locale: effectiveLocale)
+        default:
+            return provider.installed
+                ? SettingsL10n.pair(en: "Ready on host", ko: "호스트에 설치됨", locale: effectiveLocale)
+                : SettingsL10n.pair(en: "Not installed", ko: "설치되지 않음", locale: effectiveLocale)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(SettingsProviderAccountsSelection.displayName(
+                driver: provider.driver,
+                instanceID: provider.instanceID,
+                displayName: provider.displayName,
+                modelRoute: provider.modelRoute
+            ))
+            .font(.headline)
+            .foregroundStyle(palette.foreground.color)
+
+            Text(statusText)
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+
+            if provider.authStatus.lowercased() == "authenticated",
+               let email = provider.email,
+               !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button(revealed ? email : "••••••@••••••") { revealed.toggle() }
+                    .accessibilityLabel(
+                        SettingsL10n.pair(
+                            en: revealed ? "Hide account email" : "Reveal account email",
+                            ko: revealed ? "계정 이메일 숨기기" : "계정 이메일 표시",
+                            locale: effectiveLocale
+                        )
+                    )
+            }
+
+            if environment.canRefreshProviders && provider.enabled {
+                Button(
+                    SettingsL10n.pair(
+                        en: refreshing ? "Checking status…" : "Check status",
+                        ko: refreshing ? "상태 확인 중…" : "상태 확인",
+                        locale: effectiveLocale
+                    ),
+                    systemImage: "arrow.clockwise"
+                ) {
+                    Task { await refreshStatus() }
+                }
+                .disabled(refreshing)
+            }
+
+            if let rawURL = provider.documentationURL,
+               let url = SettingsProviderSignInURL.parse(rawURL) {
+                Button(
+                    SettingsL10n.pair(en: "Open docs", ko: "문서 열기", locale: effectiveLocale),
+                    systemImage: "globe"
+                ) {
+                    Task { _ = await SettingsSystemLinks.open(url) }
+                }
+            }
+
+            if let errorMessage {
+                SettingsProviderErrorLine(text: errorMessage)
+            }
+        }
+        .buttonStyle(.settingsRowAction)
+        .onChange(of: provider.email) { _, _ in revealed = false }
+    }
+
+    private func refreshStatus() async {
+        guard !refreshing, environment.canRefreshProviders else { return }
+        refreshing = true
+        errorMessage = nil
+        defer { refreshing = false }
+        do {
+            _ = try await configClient.refresh(environmentID: environment.id, instanceID: provider.instanceID)
+            await onChange()
+        } catch {
+            errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not check provider status.")
+        }
     }
 }
 

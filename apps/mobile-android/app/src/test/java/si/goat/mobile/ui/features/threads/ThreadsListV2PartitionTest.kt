@@ -351,7 +351,7 @@ class ThreadsListV2PartitionTest {
             collapsed.entries.map { it.key },
         )
         val group = collapsed.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals("27 launched · 1 needs you", group.label)
+        assertEquals("27 threads · 1 needs you", group.label)
         assertFalse(group.expanded)
 
         // Expanded launch group: shows first 25 children at depth 1 + "+2 more" row (PR #6838 / #6404).

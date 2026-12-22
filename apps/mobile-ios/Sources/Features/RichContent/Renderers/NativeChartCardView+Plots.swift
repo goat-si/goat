@@ -605,6 +605,9 @@ extension NativeChartCardView {
     }
 
     func plotAccessibilityValue(for spec: GoatChartSpec) -> String {
+        if spec.kind == .scatter {
+            return scatterAccessibilityValue(for: spec)
+        }
         guard let idx = selectedIndex, idx >= 0, idx < spec.labels.count else {
             return voiceOverSummary(for: spec)
         }
@@ -630,6 +633,17 @@ extension NativeChartCardView {
             let values = spec.series.first?.values.compactMap { $0 } ?? []
             let total = values.reduce(0, +)
             return "\(titlePart), \(spec.kind.displayName), \(spec.labels.count) slices, total \(GoatChartValueFormatter.format(total, unit: spec.unit, format: spec.format))"
+        case .scatter:
+            let points = GoatScatterPlotMath.flattenedData(from: spec.series).map(\.point)
+            if let xMin = points.map(\.x).min(), let xMax = points.map(\.x).max(),
+               let yMin = points.map(\.y).min(), let yMax = points.map(\.y).max() {
+                let xLo = GoatChartValueFormatter.format(xMin)
+                let xHi = GoatChartValueFormatter.format(xMax)
+                let yLo = GoatChartValueFormatter.format(yMin, unit: spec.unit, format: spec.format)
+                let yHi = GoatChartValueFormatter.format(yMax, unit: spec.unit, format: spec.format)
+                return "\(titlePart), \(spec.kind.displayName), \(points.count) points, X \(xLo) to \(xHi), Y \(yLo) to \(yHi)"
+            }
+            return "\(titlePart), \(spec.kind.displayName)"
         default:
             let allVals = spec.series.flatMap { $0.values.compactMap { $0 } }
             if let minV = allVals.min(), let maxV = allVals.max() {

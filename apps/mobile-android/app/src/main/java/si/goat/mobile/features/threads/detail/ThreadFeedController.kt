@@ -175,11 +175,18 @@ class ThreadFeedController(
         inboxSnap: InboxQueueSnapshot,
         state: FeedLocalState,
     ): ThreadFeedUiState {
+        val hasLoadedDetail = snapshot != null &&
+            (snapshot.hasLoadedHistory || snapshot.items.isNotEmpty() || snapshot.outbox.isNotEmpty())
+        val effectivePhase = if (snapshot?.isOffline == true) {
+            ThreadConnectionPhase.DISCONNECTED
+        } else {
+            connection.toThreadConnectionPhase()
+        }
         val presentation = projectThreadContentPresentation(
-            hasDetail = snapshot != null,
-            detailError = null,
+            hasDetail = hasLoadedDetail,
+            detailError = snapshot?.loadError,
             detailDeleted = false,
-            connectionState = connection.toThreadConnectionPhase(),
+            connectionState = effectivePhase,
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
         val atHistoryCap = isSnapshotAtHistoryCap(snapshot)
@@ -285,7 +292,7 @@ class ThreadFeedController(
             visible
         }
         val pendingResends = snapshot.pendingResends.filterNot { it.requestId in state.closedRequestIds }
-        val heldTurnId = ThreadRequestWireParser.extractHeldTurnId(boundedSnapshot.items)
+        val heldTurnId = ThreadRequestWireParser.extractHeldTurnId(boundedSnapshot.items, scopedThreadId = threadId)
         val checkpointTurnByRunId = ThreadRequestWireParser.resolveCheckpointTurnsByRunId(boundedSnapshot, atHistoryCap)
         val latestCheckpointTurn = boundedSnapshot.runBoundaries
             .lastOrNull { it.runId in checkpointTurnByRunId }

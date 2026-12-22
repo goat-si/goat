@@ -26,6 +26,24 @@ class ThreadsRowLocalizationTest {
         expected.forEach { (id, text) -> assertEquals(text, context.getString(id)) }
     }
 
+    @Test fun subagentVsSubthreadLabelsLocalizedInEnAndKo() {
+        val en = localized("en")
+        assertEquals("Subagent", en.getString(R.string.thread_child_kind_subagent))
+        assertEquals("Subthread", en.getString(R.string.thread_child_kind_subthread))
+        assertEquals("Side chat", en.getString(R.string.thread_child_kind_side_chat))
+        assertEquals("Read-only", en.getString(R.string.thread_child_kind_read_only))
+        assertEquals("Subagents (2)", en.getString(R.string.thread_agents_section_subagents, 2))
+        assertEquals("Subthreads (3)", en.getString(R.string.thread_agents_section_subthreads, 3))
+
+        val ko = localized("ko")
+        assertEquals("서브에이전트", ko.getString(R.string.thread_child_kind_subagent))
+        assertEquals("하위 스레드", ko.getString(R.string.thread_child_kind_subthread))
+        assertEquals("사이드 챗", ko.getString(R.string.thread_child_kind_side_chat))
+        assertEquals("읽기 전용", ko.getString(R.string.thread_child_kind_read_only))
+        assertEquals("서브에이전트 (2)", ko.getString(R.string.thread_agents_section_subagents, 2))
+        assertEquals("하위 스레드 (3)", ko.getString(R.string.thread_agents_section_subthreads, 3))
+    }
+
     @Test fun pullRequestAccessibilityFormatsInEverySupportedLocale() {
         listOf("en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh").forEach { locale ->
             val context = localized(locale)

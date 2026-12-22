@@ -120,6 +120,7 @@ extension RemoteBrowserViewModel {
         isStopping = true
         inputLatchedOff = true
         errorMessage = nil
+        resumeFeedbackMessage = nil
         controlEpoch += 1
         controlInFlight = false
         isControlBusy = false
@@ -143,6 +144,81 @@ extension RemoteBrowserViewModel {
             log("stop failed: \(Self.message(for: error, fallback: "unknown"))")
         }
         isStopping = false
+    }
+
+    /// Resumes computer use / browser control directly in-sheet via `resume_computer_use` (`U-P2-2`),
+    /// serialized on `enqueueControl` so it never races in-flight take/release requests.
+    @discardableResult
+    public func resumeComputerUse() async -> Bool {
+        guard isStopped, !isResuming, !isStopping, capabilities.canOperate else { return false }
+        let resumeTargetEpoch = targetEpoch
+        isResuming = true
+        errorMessage = nil
+        resumeFeedbackMessage = nil
+        let resumed = await enqueueControl { [self] in
+            guard targetEpoch == resumeTargetEpoch, isStopped else { return false }
+            do {
+                try await service.resumeBrowserControl(surface: surface, threadId: threadId)
+                guard targetEpoch == resumeTargetEpoch else { return false }
+                browserStoppedNotice = nil
+                inputLatchedOff = false
+                if streamUnavailableReason == .stopped {
+                    streamUnavailableReason = nil
+                }
+                if frame == nil, loadState == .live {
+                    retarget()
+                }
+                resumeFeedbackMessage = RemoteBrowserL10n.resumedFeedback(surface: surface)
+                log("resume computer use")
+                return true
+            } catch {
+                if targetEpoch == resumeTargetEpoch {
+                    errorMessage = RemoteBrowserL10n.resumeFailed(surface: surface, error: error)
+                }
+                log("resume failed: \(Self.message(for: error, fallback: "unknown"))")
+                return false
+            }
+        }
+        isResuming = false
+        return resumed
+    }
+
+    /// Closes the currently selected browser tab via `live_view_close_tab` (`U-P0-4`).
+    @discardableResult
+    public func closeActiveTab() async -> Bool {
+        guard let tabId = activeTabId else { return false }
+        return await closeTab(tabId)
+    }
+
+    /// Closes one host-served browser tab via `live_view_close_tab` (`U-P0-4`).
+    @discardableResult
+    public func closeTab(_ tabId: String) async -> Bool {
+        let trimmedTab = tabId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard surface == .browser, !trimmedTab.isEmpty, !isClosingTab,
+              capabilities.canOperate, capabilities.liveControl else {
+            return false
+        }
+        isClosingTab = true
+        errorMessage = nil
+        defer { isClosingTab = false }
+        do {
+            try await service.closeTab(threadId: threadId, tabId: trimmedTab)
+            if activeLease?.tabId == trimmedTab {
+                activeLease = nil
+            }
+            pendingReleases[Self.releaseKey(trimmedTab)] = nil
+            tabs.removeAll { $0.id == trimmedTab }
+            let nextActive = RemoteBrowserTabs.resolveActive(tabs, selected: activeTabId == trimmedTab ? nil : activeTabId)
+            if nextActive != activeTabId {
+                changeActiveTab(to: nextActive)
+            }
+            log("close browser tab")
+            return true
+        } catch {
+            errorMessage = RemoteBrowserL10n.closeTabFailed(error: error)
+            log("close tab failed: \(Self.message(for: error, fallback: "unknown"))")
+            return false
+        }
     }
 
     func enqueueControl<T: Sendable>(_ operation: @escaping @MainActor () async -> T) async -> T {

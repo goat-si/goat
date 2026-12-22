@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import si.goat.mobile.core.media.ArtifactDetail
 import si.goat.mobile.core.media.ArtifactRecord
 import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallError
 import si.goat.mobile.core.media.HostCallResult
 
 /**
@@ -357,6 +358,18 @@ class ArtifactsController(
         }
     }
 
+    /**
+     * Guard for viewer write mutations (`pin`, `rename`, `star`, `delete`, `restore`, `update`):
+     * write-only `LocalUiOnly` / permission refusals must NOT wipe the offline cache or brick
+     * mounted screens into `denied = true` (S1-P0-16); only true environment auth revocation does.
+     */
+    internal suspend fun stopOnWriteDenial(result: HostCallResult<*>): Boolean {
+        if (!cache.current()) return true
+        if (result !is HostCallResult.Failure || !result.error.isDenied) return false
+        if (isWriteOnlyPermissionDenial(result.error)) return false
+        return stopOnDenial(result)
+    }
+
     internal suspend fun stopOnDenial(result: HostCallResult<*>): Boolean {
         if (!cache.current()) return true
         if (result !is HostCallResult.Failure || !result.error.isDenied) return false
@@ -376,6 +389,24 @@ class ArtifactsController(
         }
         withCacheIo { cache.clear() }
         return true
+    }
+
+    companion object {
+        private val WRITE_ONLY_DENIAL_CODES: Set<String> = setOf(
+            "permission_denied",
+            "permission",
+            "access_denied",
+            "forbidden",
+            "not_authorized",
+        )
+
+        internal fun isWriteOnlyPermissionDenial(error: HostCallError): Boolean {
+            if (error.code in WRITE_ONLY_DENIAL_CODES) return true
+            return listOfNotNull(error.code, error.message).any { raw ->
+                raw.contains("local_ui_only", ignoreCase = true) ||
+                    raw.contains("localuionly", ignoreCase = true)
+            }
+        }
     }
 
     private suspend fun stopOnMissing(result: HostCallResult<*>, artifactId: String): Boolean {

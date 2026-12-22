@@ -133,7 +133,14 @@ fun deriveRunFolds(
             } == true
             entry.id != terminalId && !retained && entry.id !in context && entry.id != visibleCompaction && !prominent
         }.map { it.id }.toSet()
-        fun hidesWork(segment: List<ThreadFeedGroupedEntry>) = segment.any { it.id in hidden && !it.isCompaction }
+        fun isCoveredThreadCreatedOnly(entry: ThreadFeedGroupedEntry): Boolean {
+            val acts = entry.group?.activities ?: return false
+            return acts.isNotEmpty() && acts.all {
+                it.kind == ThreadFeedItemKind.THREAD_CREATED && it.threadCardTargets.isNotEmpty()
+            }
+        }
+        fun hidesWork(segment: List<ThreadFeedGroupedEntry>) =
+            segment.any { it.id in hidden && !it.isCompaction && !isCoveredThreadCreatedOnly(it) }
         if (!hidesWork(entries)) continue
         val first = entries.first()
         val last = entries.last()

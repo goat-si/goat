@@ -9,7 +9,12 @@ import PhotosUI
 public struct MediaStudioPromptCapsule: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
     @Bindable public var viewModel: MediaStudioViewModel
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
     public let onConnectKey: (() -> Void)?
     public let onPickFromLibrary: () -> Void
 
@@ -44,7 +49,7 @@ public struct MediaStudioPromptCapsule: View {
             promptWrapRow
             if let hint = viewModel.capsuleHint, !hint.isEmpty {
                 Text(hint)
-                    .font(.system(size: 12, weight: .regular))
+                    .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 2)
@@ -95,14 +100,14 @@ public struct MediaStudioPromptCapsule: View {
                 referenceChip(reference: reference, index: index)
             }
             addImageMenu
-            TextField("Describe…", text: promptBinding, axis: .vertical)
+            TextField(MediaL10n.describePlaceholder(locale: effectiveLocale), text: promptBinding, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 16, weight: .regular))
+                .font(.body)
                 .foregroundStyle(palette.foreground.color)
                 .tint(palette.focus.color)
                 .lineLimit(1...5)
                 .focused($isPromptFocused)
-                .accessibilityLabel("Prompt")
+                .accessibilityLabel(MediaL10n.promptLabel(locale: effectiveLocale))
         }
     }
 
@@ -124,7 +129,7 @@ public struct MediaStudioPromptCapsule: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else {
                 Image(systemName: "photo")
-                    .font(.system(size: 16, weight: .regular))
+                    .font(.body)
                     .foregroundStyle(palette.icon.color)
                     .frame(width: 32, height: 32)
                     .background(palette.recessedTray.color, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -134,13 +139,13 @@ public struct MediaStudioPromptCapsule: View {
                 viewModel.removeReference(at: index)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.icon.color)
                     .padding(4)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Remove image")
+            .accessibilityLabel(MediaL10n.removeImage(locale: effectiveLocale))
         }
         .padding(4)
         .background(innerPillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -155,17 +160,17 @@ public struct MediaStudioPromptCapsule: View {
             Button {
                 onPickFromLibrary()
             } label: {
-                Label("Library", systemImage: "photo.on.rectangle")
+                Label(MediaL10n.library(locale: effectiveLocale), systemImage: "photo.on.rectangle")
             }
 
             Button {
                 handlePhotosMenuSelection()
             } label: {
-                Label("Photos", systemImage: "photo")
+                Label(MediaL10n.photos(locale: effectiveLocale), systemImage: "photo")
             }
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 20, weight: .regular))
+                .font(.title3)
                 .foregroundStyle(palette.icon.color)
                 .frame(width: 40, height: 40)
                 .contentShape(Circle())
@@ -175,18 +180,18 @@ public struct MediaStudioPromptCapsule: View {
         .menuIndicator(.hidden)
         #endif
         .buttonStyle(.plain)
-        .accessibilityLabel("Add image")
+        .accessibilityLabel(MediaL10n.addImage(locale: effectiveLocale))
     }
 
     private var bottomControlsRow: some View {
         HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    optionPill(label: viewModel.draft.mode.label, target: .mode)
+                    optionPill(label: MediaL10n.modeLabel(viewModel.draft.mode, locale: effectiveLocale), target: .mode)
 
                     if viewModel.configuredModels.isEmpty {
                         if let onConnectKey {
-                            pillButton(label: "Connect key", ratioGlyph: nil, action: onConnectKey)
+                            pillButton(label: MediaL10n.connectKey(locale: effectiveLocale), ratioGlyph: nil, action: onConnectKey)
                         }
                     } else if let model = viewModel.resolvedModel, model.configured {
                         optionPill(label: model.displayName, target: .model)
@@ -201,13 +206,17 @@ public struct MediaStudioPromptCapsule: View {
 
                         if viewModel.draft.mode == .video {
                             if let duration = viewModel.activeDurationSeconds {
-                                optionPill(label: "\(duration)s", target: .duration)
+                                optionPill(label: MediaL10n.seconds(duration, locale: effectiveLocale), target: .duration)
                             }
                         } else {
                             optionPill(label: "×\(viewModel.draft.count)", target: .count)
                         }
+
+                        if viewModel.canEditMask {
+                            maskPillButton
+                        }
                     } else {
-                        optionPill(label: "Choose model", target: .model)
+                        optionPill(label: MediaL10n.chooseModel(locale: effectiveLocale), target: .model)
                     }
                 }
             }
@@ -224,7 +233,7 @@ public struct MediaStudioPromptCapsule: View {
             }
         } label: {
             Image(systemName: "arrow.up")
-                .font(.system(size: 20, weight: .medium))
+                .font(.title3.weight(.medium))
                 .foregroundStyle(palette.primaryForeground.color)
                 .frame(width: 40, height: 40)
                 .background(palette.primary.color, in: Circle())
@@ -233,7 +242,7 @@ public struct MediaStudioPromptCapsule: View {
         .buttonStyle(MediaStudioPressScaleButtonStyle(pressedScale: 0.94))
         .opacity(viewModel.canGenerate ? 1 : 0.5)
         .disabled(!viewModel.canGenerate)
-        .accessibilityLabel("Generate")
+        .accessibilityLabel(MediaL10n.generate(locale: effectiveLocale))
     }
 
     private var promptBinding: Binding<String> {
@@ -269,7 +278,7 @@ public struct MediaStudioPromptCapsule: View {
                     MediaRatioGlyphView(ratio: ratioGlyph, size: 16)
                 }
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
             }
@@ -286,15 +295,62 @@ public struct MediaStudioPromptCapsule: View {
         .accessibilityLabel(label)
     }
 
+    private var maskPillButton: some View {
+        let hasMask = viewModel.draft.maskPath != nil
+        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
+        let title = hasMask
+            ? (isKo ? "마스크 적용됨" : "Mask active")
+            : (isKo ? "마스크" : "Mask")
+        return HStack(spacing: 4) {
+            Button {
+                viewModel.openMaskCanvas()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "paintbrush.pointed")
+                        .font(.caption)
+                        .foregroundStyle(hasMask ? palette.primaryForeground.color : palette.icon.color)
+                    Text(title)
+                        .font(.caption.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
+                        .foregroundStyle(hasMask ? palette.primaryForeground.color : palette.foreground.color)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(hasMask ? palette.primary.color : innerPillColor, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isKo ? "인페인팅 마스크 편집" : "Edit inpaint mask")
+
+            if hasMask {
+                Button {
+                    viewModel.clearMask()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.icon.color)
+                        .padding(6)
+                        .background(innerPillColor, in: Circle())
+                        .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isKo ? "마스크 지우기" : "Clear mask")
+            }
+        }
+    }
+
     private func handlePhotosMenuSelection() {
         #if canImport(PhotosUI) && os(iOS)
         guard viewModel.remainingPhotoPickerSlots > 0 else {
-            viewModel.capsuleHint = "Could not add image"
+            viewModel.capsuleHint = MediaL10n.couldNotAddImage(locale: effectiveLocale)
             return
         }
         isPhotoPickerPresented = true
         #else
-        viewModel.capsuleHint = "Could not add image"
+        viewModel.capsuleHint = MediaL10n.couldNotAddImage(locale: effectiveLocale)
         #endif
     }
 

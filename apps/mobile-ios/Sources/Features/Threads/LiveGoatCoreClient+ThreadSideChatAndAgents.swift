@@ -24,7 +24,9 @@ extension LiveGoatCoreClient {
         var payload: [String: Any] = ["threadId": target.wireThreadID]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedPrompt.isEmpty { payload["prompt"] = trimmedPrompt }
+        if !trimmedPrompt.isEmpty {
+            ComposerContextSerializer.applyToSideChatPayload(&payload, prompt: trimmedPrompt, currentEnvironmentID: target.logicalEnvironmentID)
+        }
         let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "create_side_chat",
@@ -232,51 +234,146 @@ extension LiveGoatCoreClient {
         return false
     }
 
-    private func buildThreadAgentRoster(environmentID: String, rawThreadID: String) -> ThreadAgentRoster {
-        let all = frames.liveThreads(environmentID: environmentID)
-        let hostName = lock.withLock { pairedMachines[environmentID]?.displayName }
-            ?? frames.hostLabel(for: environmentID) ?? environmentID
-        let parentScoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
-        let parent = all.first(where: { $0.id == parentScoped })
-        let runtime = frames.botSettings.runtimeStore
-        let activeRunID = runtime.activeRunID(environmentID: environmentID, rawThreadID: rawThreadID)
-        let runStatus: AgentRunStatus = (activeRunID != nil || parent?.runState == .running) ? .running : .completed
-        let resolvedRunID = activeRunID ?? "run-\(rawThreadID)"
-        let runs: [AgentRun] = (parent != nil || activeRunID != nil)
-            ? [AgentRun(id: resolvedRunID, status: runStatus, ordinal: 1, startedAt: parent?.updatedAt)]
-            : []
+    private static func decodeRemoteThreadTarget(
+        environmentID: String,
+        rawThreadID: String
+    ) -> (logicalEnvID: String, bareThreadID: String) {
+        if rawThreadID.hasPrefix("goat2-remote:") {
+            let parts = rawThreadID.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            if parts.count == 3 {
+                let remoteNode = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let bare = String(parts[2]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !remoteNode.isEmpty, !bare.isEmpty {
+                    return (remoteNode, bare)
+                }
+            }
+        }
+        return (environmentID, rawThreadID)
+    }
 
+    private func buildThreadAgentRoster(environmentID: String, rawThreadID: String) -> ThreadAgentRoster {
+        let runtime = frames.botSettings.runtimeStore
+        let target = Self.decodeRemoteThreadTarget(environmentID: environmentID, rawThreadID: rawThreadID)
+        let logicalEnvID = runtime.canonicalEnvironmentID(target.logicalEnvID)
+        let bareThreadID = target.bareThreadID
+        let all = frames.liveThreads(environmentID: logicalEnvID)
+        let hostName = lock.withLock { pairedMachines[logicalEnvID]?.displayName ?? pairedMachines[target.logicalEnvID]?.displayName }
+            ?? frames.hostLabel(for: logicalEnvID) ?? frames.hostLabel(for: target.logicalEnvID) ?? logicalEnvID
+        let parentScoped = HostScopedThreadID.format(environmentID: logicalEnvID, threadID: bareThreadID)
+        let rawNodeScoped = HostScopedThreadID.format(environmentID: target.logicalEnvID, threadID: bareThreadID)
+        let transportScoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
+        let parent = all.first(where: { $0.id == parentScoped || $0.id == rawNodeScoped || $0.id == transportScoped })
+            ?? frames.liveThreads().first(where: { $0.id == parentScoped || $0.id == rawNodeScoped || $0.id == transportScoped })
+        let activeRunID = runtime.activeRunID(environmentID: logicalEnvID, rawThreadID: bareThreadID)
+        var runs = runtime.runs(environmentID: logicalEnvID, rawThreadID: bareThreadID)
+        if runs.isEmpty, activeRunID != nil || parent?.runState == .running {
+            runs = [AgentRun(
+                id: activeRunID ?? "run-\(bareThreadID)",
+                status: .running,
+                ordinal: 1,
+                startedAt: parent?.updatedAt ?? Date()
+            )]
+        } else if let activeRunID, !runs.contains(where: { $0.id == activeRunID }) {
+            runs.append(AgentRun(
+                id: activeRunID,
+                status: .running,
+                ordinal: (runs.map(\.ordinal).max() ?? 0) + 1,
+                startedAt: parent?.updatedAt ?? Date()
+            ))
+        }
+        let latestStartedRun = runs
+            .filter { $0.startedAt != nil && $0.status != .rolledBack }
+            .max(by: { $0.ordinal < $1.ordinal })
+        let parentFallbackRunID = activeRunID ?? latestStartedRun?.id
+        let childDraftRunIDs = runtime.childDraftRunIDs(environmentID: logicalEnvID, rawThreadID: bareThreadID)
+
+        // RN `threadRegistry.ts:175-186` + `threadSubagents.ts:32-117`:
+        // Only subagents (`parent.threadId` local subagents + remote `delegate_task` subagents) belong in
+        // the floating capsule & Agents sheet — NEVER launched subthreads (`thread.launch` / `.subthread`)!
+        let childRecords = runtime.childThreads(environmentID: logicalEnvID, parentRawThreadID: bareThreadID)
+            .filter { $0.childKind == .subagent }
+        // First pass: collect displayHost -> distinct environmentIDs so duplicate peer display names
+        // are detected symmetrically before constructing any AgentSnapshot or hostEnvironments entry.
+        var hostLabelTargets: [String: Set<String>] = [hostName: [logicalEnvID]]
+        for child in childRecords where child.childEnvironmentID != logicalEnvID {
+            let displayHost = child.remoteHost ?? child.childEnvironmentID
+            hostLabelTargets[displayHost, default: []].insert(child.childEnvironmentID)
+        }
         var agents: [AgentSnapshot] = []
         var metadataByAgentID: [String: String] = [:]
-        for child in runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID) {
+        // `hostEnvironments` maps host key -> canonical target environmentID (ThreadAgentsViewModel.swift:83).
+        var hostEnvironments: [String: String] = [environmentID: environmentID]
+        hostEnvironments[logicalEnvID] = logicalEnvID
+        if (hostLabelTargets[hostName]?.count ?? 0) <= 1 {
+            hostEnvironments[hostName] = logicalEnvID
+        }
+        for child in childRecords {
+            let isRemote = child.childEnvironmentID != logicalEnvID
+            let displayHost = child.remoteHost ?? child.childEnvironmentID
+            let resolvedRemoteHost: String?
+            if isRemote {
+                hostEnvironments[child.childEnvironmentID] = child.childEnvironmentID
+                if (hostLabelTargets[displayHost]?.count ?? 0) > 1 {
+                    resolvedRemoteHost = child.childEnvironmentID
+                } else {
+                    hostEnvironments[displayHost] = child.childEnvironmentID
+                    resolvedRemoteHost = displayHost
+                }
+            } else {
+                resolvedRemoteHost = nil
+            }
+            let scopedChildID = HostScopedThreadID.format(environmentID: child.childEnvironmentID, threadID: child.rawThreadID)
+            let snapshotID = isRemote ? "\(child.childEnvironmentID)::\(child.rawThreadID)" : child.rawThreadID
+            // RN `threadProjectionSubagents.ts:278-282`: preserve the spawning turn's `runId` from `child.started`,
+            // fall back to `parentFallbackRunID` ONLY for active subagents, and skip historical settled child
+            // cards that are not linked to any replayed turn so idle threads never inflate into "N done".
+            let draftRun = childDraftRunIDs[child.rawThreadID] ?? childDraftRunIDs[snapshotID]
+            let resolvedChildRunID: String?
+            if let draftRun, !draftRun.isEmpty {
+                resolvedChildRunID = draftRun
+            } else if child.status.isActive {
+                resolvedChildRunID = parentFallbackRunID
+            } else {
+                continue
+            }
             agents.append(AgentSnapshot(
-                id: child.rawThreadID, threadID: rawThreadID, runID: child.activeRunID ?? resolvedRunID,
+                id: snapshotID, threadID: rawThreadID, runID: resolvedChildRunID,
                 title: child.title, prompt: child.title, status: child.status,
                 progress: nil, result: nil,
-                childThreadID: HostScopedThreadID.format(environmentID: environmentID, threadID: child.rawThreadID),
-                remoteHost: nil, remoteThreadID: nil, workflowName: nil, isWorkflow: false,
+                childThreadID: isRemote ? nil : scopedChildID,
+                remoteHost: resolvedRemoteHost,
+                remoteThreadID: isRemote ? scopedChildID : nil,
+                workflowName: nil, isWorkflow: false,
                 origin: .appOwned, driver: nil, nativeTaskID: nil, nativeRefStrong: false,
                 startedAt: child.updatedAt, completedAt: child.status.isTerminal ? child.updatedAt : nil,
-                updatedAt: child.updatedAt
+                updatedAt: child.updatedAt,
+                childKind: .subagent
             ))
-            metadataByAgentID[child.rawThreadID] = hostName
+            metadataByAgentID[snapshotID] = isRemote ? displayHost : hostName
         }
-        for native in runtime.nativeAgents(environmentID: environmentID, rawThreadID: rawThreadID) {
+        let latestStartedAt = latestStartedRun?.startedAt
+        for native in runtime.nativeAgents(environmentID: logicalEnvID, rawThreadID: bareThreadID) {
+            // A settled runless native agent from an earlier turn must not outlive a newer started run.
+            if !native.status.isActive, native.runID.isEmpty,
+               let latestStartedAt, native.updatedAt < latestStartedAt {
+                continue
+            }
             agents.append(AgentSnapshot(
                 id: native.subagentID, threadID: rawThreadID,
-                runID: native.runID.isEmpty ? resolvedRunID : native.runID,
+                runID: native.runID.isEmpty ? nil : native.runID,
                 title: native.title, prompt: native.task.isEmpty ? native.title : native.task,
                 status: native.status, progress: nil, result: nil, childThreadID: nil,
                 remoteHost: nil, remoteThreadID: nil, workflowName: nil, isWorkflow: false,
                 origin: .providerNative, driver: native.driver, nativeTaskID: native.subagentID,
                 nativeRefStrong: !native.runID.isEmpty,
                 startedAt: native.updatedAt, completedAt: native.status.isTerminal ? native.updatedAt : nil,
-                updatedAt: native.updatedAt
+                updatedAt: native.updatedAt,
+                childKind: .subagent
             ))
             metadataByAgentID[native.subagentID] = native.driver
         }
         return ThreadAgentRoster(
-            runs: runs, agents: agents, hostEnvironments: [environmentID: hostName],
+            runs: runs, agents: agents, hostEnvironments: hostEnvironments,
             metadataByAgentID: metadataByAgentID, workflowGroups: []
         )
     }
@@ -297,29 +394,36 @@ extension LiveGoatCoreClient {
     }
 
     private func buildThreadBackgroundWork(environmentID: String, rawThreadID: String) -> ThreadBackgroundWork {
-        let scoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
-        let parent = frames.liveThreads(environmentID: environmentID).first(where: { $0.id == scoped })
         let runtime = frames.botSettings.runtimeStore
-        let parentBusy = runtime.activeRunID(environmentID: environmentID, rawThreadID: rawThreadID) != nil
+        let target = Self.decodeRemoteThreadTarget(environmentID: environmentID, rawThreadID: rawThreadID)
+        let logicalEnvID = runtime.canonicalEnvironmentID(target.logicalEnvID)
+        let bareThreadID = target.bareThreadID
+        let scoped = HostScopedThreadID.format(environmentID: logicalEnvID, threadID: bareThreadID)
+        let transportScoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
+        let parent = frames.liveThreads(environmentID: logicalEnvID).first(where: { $0.id == scoped || $0.id == transportScoped })
+            ?? frames.liveThreads().first(where: { $0.id == scoped || $0.id == transportScoped })
+        let parentBusy = runtime.activeRunID(environmentID: logicalEnvID, rawThreadID: bareThreadID) != nil
             || parent?.runState == .running
         let canOperate = frames.botSettings.snapshot(for: environmentID).canOperate(connected: true)
 
         var items: [ThreadBackgroundWork.Item] = []
-        for child in runtime.childThreads(environmentID: environmentID, parentRawThreadID: rawThreadID) where child.status.isActive {
+        // Background work tracks active subagents (local parent.threadId + remote delegate_task), never independent launched subthreads.
+        for child in runtime.childThreads(environmentID: logicalEnvID, parentRawThreadID: bareThreadID)
+            where child.childKind == .subagent && child.status.isActive {
             items.append(ThreadBackgroundWork.Item(
-                taskID: child.rawThreadID, kind: .subagent, label: child.title, description: nil,
-                childThreadID: HostScopedThreadID.format(environmentID: environmentID, threadID: child.rawThreadID),
+                taskID: child.rawThreadID, kind: .subagent, label: child.title, description: child.remoteHost,
+                childThreadID: HostScopedThreadID.format(environmentID: child.childEnvironmentID, threadID: child.rawThreadID),
                 waiting: child.status == .waiting
             ))
         }
-        for native in runtime.nativeAgents(environmentID: environmentID, rawThreadID: rawThreadID) where native.status.isActive {
+        for native in runtime.nativeAgents(environmentID: logicalEnvID, rawThreadID: bareThreadID) where native.status.isActive {
             items.append(ThreadBackgroundWork.Item(
                 taskID: native.subagentID, kind: .subagent, label: native.title,
                 description: native.task.isEmpty ? nil : native.task, childThreadID: nil,
                 waiting: native.status == .waiting
             ))
         }
-        for task in runtime.backgroundTasks(environmentID: environmentID, rawThreadID: rawThreadID) {
+        for task in runtime.backgroundTasks(environmentID: logicalEnvID, rawThreadID: bareThreadID) {
             items.append(ThreadBackgroundWork.Item(
                 taskID: task.taskID, kind: task.kind, label: task.label,
                 description: task.description, childThreadID: nil, waiting: task.waiting
@@ -567,226 +671,5 @@ extension CutoverGatedGoatCoreClient: GoatCoreTurnItemDetailClient {
 
     public func localMachineNodeID(forEnvironmentID environmentID: String) -> String? {
         (underlying as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: environmentID)
-    }
-}
-
-// MARK: - Build 19 Turn Item Detail & Search Result Parser
-
-/// Parses `get_turn_item` payloads matching RN `itemDetail.ts` (full input, output text, links, images, ScreenCell merge).
-public enum ThreadWorkItemDetailParser {
-    private static let maxBlockDepth = 4
-    private static let maxImages = 8
-    private static let supportedImageMimes: Set<String> = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]
-
-    /// Parses raw `get_turn_item` JSON (or plain text fallback from mock `loadKeptItemOutput`) into a full detail record.
-    public static func parse(rawJSON: String, activity: ThreadFeedActivity) -> ThreadWorkItemFetchedDetail? {
-        let trimmed = rawJSON.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(trimmed) else {
-            if isNonObjectJSONLiteral(trimmed) { return nil }
-            return ThreadWorkItemFetchedDetail(outputText: rawJSON)
-        }
-        let unwrapped = (root["value"] as? [String: Any]) ?? root
-        let itemObj = (unwrapped["turnItem"] as? [String: Any])
-            ?? (unwrapped["item"] as? [String: Any])
-            ?? unwrapped
-        let bodyObj = (itemObj["body"] as? [String: Any]) ?? itemObj
-        let rawType = ((bodyObj["type"] as? String) ?? (itemObj["type"] as? String) ?? "").lowercased()
-
-        let rawInput = bodyObj["input"] ?? itemObj["input"] ?? bodyObj["arguments"] ?? itemObj["arguments"] ?? bodyObj["command"]
-        let callText = formatInputValue(rawInput, isCommand: activity.kind == .commandExecution || rawType == "command_execution")
-        let rawOutput = bodyObj["output"] ?? itemObj["output"] ?? bodyObj["result"] ?? itemObj["result"] ?? bodyObj["text"]
-
-        let links = collectOutputLinks(rawOutput, depth: 0)
-        var images = collectBase64Images(rawOutput)
-        let outputText = formatOutputValue(rawOutput, hasImageBlocks: !images.isEmpty, omitLinks: !links.isEmpty)
-        let exitCode = (bodyObj["exitCode"] as? NSNumber)?.intValue ?? (itemObj["exitCode"] as? NSNumber)?.intValue
-
-        var parsedScreenCell: ThreadScreenCellData?
-        if activity.screenCell != nil || rawType == "screen_cell" {
-            let toolName = (bodyObj["toolName"] as? String) ?? (itemObj["toolName"] as? String) ?? ""
-            let fresh = rawType == "screen_cell"
-                ? ThreadScreenCellParser.parseScreenCellItem(bodyObj, hostTitle: activity.label)
-                : (ThreadScreenCellParser.parseDynamicToolScreenCell(
-                    bodyObj, toolName: toolName.isEmpty ? "screen_run" : toolName,
-                    hostTitle: activity.label, lifecycle: activity.lifecycle
-                ) ?? ThreadScreenCellParser.parseScreenCellItem(bodyObj, hostTitle: activity.label))
-            parsedScreenCell = mergeScreenCell(existing: activity.screenCell, fetched: fresh)
-            if let sc = parsedScreenCell {
-                for img in sc.images where !images.contains(where: { $0.id == img.attachmentID }) {
-                    images.append(.attachment(img))
-                }
-            }
-        }
-
-        let detail = ThreadWorkItemFetchedDetail(
-            callText: callText, outputText: outputText, links: links,
-            images: images, screenCell: parsedScreenCell, exitCode: exitCode
-        )
-        return detail.hasRenderableContent ? detail : nil
-    }
-
-    private static func mergeScreenCell(existing: ThreadScreenCellData?, fetched: ThreadScreenCellData) -> ThreadScreenCellData {
-        guard let existing else { return fetched }
-        return ThreadScreenCellData(
-            title: fetched.usesActionFallbackTitle ? existing.title : fetched.title,
-            usesActionFallbackTitle: fetched.usesActionFallbackTitle && existing.usesActionFallbackTitle,
-            targetLabel: fetched.targetLabel ?? existing.targetLabel, targetKind: fetched.targetKind ?? existing.targetKind,
-            activityLabel: fetched.activityLabel ?? existing.activityLabel, actionCount: fetched.actionCount ?? existing.actionCount,
-            action: fetched.action == "run" ? existing.action : fetched.action, status: fetched.status,
-            durationMs: fetched.durationMs ?? existing.durationMs, durationLabel: fetched.durationLabel ?? existing.durationLabel,
-            images: fetched.images.isEmpty ? existing.images : fetched.images,
-            receipts: fetched.receipts.isEmpty ? existing.receipts : fetched.receipts,
-            diagnosticNote: fetched.diagnosticNote ?? existing.diagnosticNote,
-            engineLabel: fetched.engineLabel ?? existing.engineLabel, engineReason: fetched.engineReason ?? existing.engineReason
-        )
-    }
-
-    private static func formatInputValue(_ raw: Any?, isCommand: Bool) -> String? {
-        guard let raw else { return nil }
-        if isCommand, let str = raw as? String { return str.feedTrimmedNonEmpty }
-        if LiveGoatCoreClientFeedProjection.isSummarizedValue(raw) {
-            return LiveGoatCoreClientFeedProjection.summarizedSummaryText(raw)
-        }
-        if let dict = raw as? [String: Any], !dict.isEmpty {
-            let lines = dict.keys.sorted().compactMap { key -> String? in
-                guard let val = dict[key], !(val is NSNull) else { return "\(key) null" }
-                if let s = val as? String { return s.isEmpty ? "\(key) \"\"" : "\(key) \(s)" }
-                if let encoded = prettyJSONString(val, pretty: false) { return "\(key) \(encoded)" }
-                return "\(key) \(val)"
-            }
-            return lines.isEmpty ? nil : lines.joined(separator: "\n")
-        }
-        return formatOutputValue(raw, hasImageBlocks: false, omitLinks: false)
-    }
-
-    private static func formatOutputValue(_ raw: Any?, hasImageBlocks: Bool, omitLinks: Bool) -> String? {
-        guard let raw, !(raw is NSNull) else { return nil }
-        if let text = textFromBlocks(raw, depth: 0, omitImages: hasImageBlocks, omitLinks: omitLinks) {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : prettyJSONIfObject(trimmed)
-        }
-        return prettyJSONString(raw, pretty: true)
-    }
-
-    private static func textFromBlocks(_ value: Any, depth: Int, omitImages: Bool, omitLinks: Bool) -> String? {
-        guard depth <= maxBlockDepth else { return nil }
-        if let str = value as? String { return str }
-        if let arr = value as? [Any] {
-            let parts = arr.map { textFromBlocks($0, depth: depth + 1, omitImages: omitImages, omitLinks: omitLinks) }
-            guard parts.allSatisfy({ $0 != nil }) else { return nil }
-            return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-        }
-        guard let dict = value as? [String: Any] else { return nil }
-        let blockType = (dict["type"] as? String)?.lowercased()
-        if blockType == "text", let text = dict["text"] as? String { return text }
-        if blockType == "image" { return omitImages ? "" : "[image]" }
-        if omitLinks, parseOutputLink(dict) != nil { return "" }
-        if blockType == "resource_link", let uri = dict["uri"] as? String { return uri }
-        if blockType == "resource", let res = dict["resource"] as? [String: Any] {
-            if let text = res["text"] as? String { return text }
-            if let uri = res["uri"] as? String { return uri }
-        }
-        let nonErrKeys = dict.keys.filter { $0 != "isError" && $0 != "is_error" }
-        if nonErrKeys == ["content"], let content = dict["content"] {
-            return textFromBlocks(content, depth: depth + 1, omitImages: omitImages, omitLinks: omitLinks)
-        }
-        if Set(nonErrKeys) == ["content", "structuredContent"], let content = dict["content"] {
-            if let text = textFromBlocks(content, depth: depth + 1, omitImages: omitImages, omitLinks: omitLinks),
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return text
-            }
-            if omitLinks, !collectOutputLinks(content, depth: depth + 1).isEmpty { return "" }
-            return dict["structuredContent"].flatMap { prettyJSONString($0, pretty: true) }
-        }
-        return nil
-    }
-
-    private static func collectOutputLinks(_ raw: Any?, depth: Int) -> [ThreadWorkItemOutputLink] {
-        guard depth <= maxBlockDepth, let raw else { return [] }
-        if let arr = raw as? [Any] {
-            return arr.flatMap { collectOutputLinks($0, depth: depth + 1) }
-        }
-        guard let dict = raw as? [String: Any] else { return [] }
-        if let link = parseOutputLink(dict) { return [link] }
-        let nonErrKeys = Set(dict.keys.filter { $0 != "isError" && $0 != "is_error" })
-        if nonErrKeys.contains("content"), nonErrKeys.isSubset(of: ["content", "structuredContent"]) {
-            return collectOutputLinks(dict["content"], depth: depth + 1)
-        }
-        return []
-    }
-
-    private static func parseOutputLink(_ dict: [String: Any]) -> ThreadWorkItemOutputLink? {
-        let blockType = (dict["type"] as? String)?.lowercased()
-        if blockType == "resource_link", let uri = (dict["uri"] as? String)?.feedTrimmedNonEmpty {
-            let name = (dict["title"] as? String)?.feedTrimmedNonEmpty
-                ?? (dict["name"] as? String)?.feedTrimmedNonEmpty
-                ?? uri
-            return ThreadWorkItemOutputLink(uri: uri, name: name)
-        }
-        if blockType == "resource", let res = dict["resource"] as? [String: Any],
-           res["text"] as? String == nil,
-           let uri = (res["uri"] as? String)?.feedTrimmedNonEmpty {
-            let name = (res["title"] as? String)?.feedTrimmedNonEmpty
-                ?? (res["name"] as? String)?.feedTrimmedNonEmpty
-                ?? uri
-            return ThreadWorkItemOutputLink(uri: uri, name: name)
-        }
-        return nil
-    }
-
-    private static func collectBase64Images(_ raw: Any?) -> [ThreadWorkItemOutputImage] {
-        guard let raw else { return [] }
-        let blocks: [Any]
-        if let arr = raw as? [Any] { blocks = arr }
-        else if let dict = raw as? [String: Any], let arr = dict["content"] as? [Any] { blocks = arr }
-        else { blocks = [raw] }
-        var images: [ThreadWorkItemOutputImage] = []
-        for (idx, block) in blocks.enumerated() {
-            guard images.count < maxImages,
-                  let dict = block as? [String: Any],
-                  (dict["type"] as? String)?.lowercased() == "image" else { continue }
-            let source = dict["source"] as? [String: Any]
-            if let source, (source["type"] as? String)?.lowercased() != "base64" { continue }
-            let mime = ((source?["media_type"] as? String) ?? (dict["mimeType"] as? String) ?? "").lowercased()
-            guard supportedImageMimes.contains(mime) else { continue }
-            let b64 = (source?["data"] as? String) ?? (dict["data"] as? String) ?? ""
-            guard !b64.isEmpty, let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty else { continue }
-            images.append(.base64(id: "b64-\(idx)-\(data.count)", mimeType: mime, data: data))
-        }
-        return images
-    }
-
-    private static func prettyJSONString(_ raw: Any, pretty: Bool) -> String? {
-        guard JSONSerialization.isValidJSONObject(raw) else {
-            if let s = raw as? String { return s }
-            // Distinguish CFBoolean from integer 0/1 (`NSNumber(0) as? Bool` bridges to `false` on Darwin).
-            if let n = raw as? NSNumber {
-                return CFGetTypeID(n) == CFBooleanGetTypeID() ? (n.boolValue ? "true" : "false") : n.stringValue
-            }
-            if let b = raw as? Bool { return b ? "true" : "false" }
-            return nil
-        }
-        let opts: JSONSerialization.WritingOptions = pretty ? [.prettyPrinted, .sortedKeys] : [.sortedKeys]
-        guard let data = try? JSONSerialization.data(withJSONObject: raw, options: opts),
-              let str = String(data: data, encoding: .utf8),
-              str != "{}", str != "[]" else { return nil }
-        return str
-    }
-
-    private static func prettyJSONIfObject(_ text: String) -> String {
-        guard text.hasPrefix("{") || text.hasPrefix("["),
-              let data = text.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data),
-              let pretty = prettyJSONString(obj, pretty: true) else { return text }
-        return pretty
-    }
-
-    private static func isNonObjectJSONLiteral(_ trimmed: String) -> Bool {
-        guard let data = trimmed.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
-            return false
-        }
-        return !(parsed is String)
     }
 }

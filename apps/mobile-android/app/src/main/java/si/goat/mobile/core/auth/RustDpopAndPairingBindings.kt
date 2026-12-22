@@ -1,12 +1,15 @@
 package si.goat.mobile.core.auth
 
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.DirectCloudAuthUniFfi
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.PenPairingDialRequest
 import si.goat.mobile.core.ffi.PenPairingHttpResponse
 import si.goat.mobile.core.ffi.PenPairingOpenedRecord
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.ffi.RustPenPairingServiceHandle
 import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.transport.PenChannel
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPair
@@ -21,9 +24,7 @@ import java.security.spec.X509EncodedKeySpec
 
 /**
  * Zero-reflection, R8-safe platform bridges matching Rust UniFFI exports:
- * - `DpopSignerBridge` (`crates/goat2-client-ffi/src/dpop_signer_ffi.rs`)
- * - `SecretStoreBridge` (`crates/goat2-client-ffi/src/secret_store_ffi.rs`)
- * - `PenPairingService` (`crates/goat2-client-ffi/src/pen_pairing_ffi.rs`)
+ * `DpopSignerBridge`, `SecretStoreBridge`, and `PenPairingService`.
  */
 
 data class FfiDpopPublicJwk(val kty: String, val crv: String, val x: String, val y: String)
@@ -58,14 +59,13 @@ interface RustSecretStoreBridge {
 class AndroidSecretStoreBridge(private val secretStore: SecureSecretStore?) : RustSecretStoreBridge {
     override fun getSecret(key: String): String? {
         if (key.isEmpty()) throw FfiSecretStoreError.InvalidKey()
-        return runCatching { secretStore?.getString(key) }.getOrElse { throw mapError(it) }
+        return runCatching { secretStore?.getString(key) }.getOrElse { throw mapErr(it) }
     }
 
     override fun setSecret(key: String, value: String) {
         if (key.isEmpty()) throw FfiSecretStoreError.InvalidKey()
         val store = secretStore ?: return
-        val ok = runCatching { store.putString(key, value) }.getOrElse { throw mapError(it) }
-        if (!ok) throw FfiSecretStoreError.Storage()
+        if (!runCatching { store.putString(key, value) }.getOrElse { throw mapErr(it) }) throw FfiSecretStoreError.Storage()
     }
 
     override fun deleteSecret(key: String) {
@@ -74,18 +74,16 @@ class AndroidSecretStoreBridge(private val secretStore: SecureSecretStore?) : Ru
         runCatching {
             store.remove(key)
             if (store.contains(key)) throw FfiSecretStoreError.Storage()
-        }.getOrElse { err ->
-            if (err is FfiSecretStoreError) throw err else throw mapError(err)
-        }
+        }.getOrElse { throw (it as? FfiSecretStoreError ?: mapErr(it)) }
     }
 
-    private fun mapError(err: Throwable): FfiSecretStoreError =
+    private fun mapErr(err: Throwable): FfiSecretStoreError =
         if (err is SecurityException) FfiSecretStoreError.Locked() else FfiSecretStoreError.Storage()
 }
 
 /**
- * Platform P-256 ES256 [RustDpopSignerBridge] using `java.security` EC `secp256r1` and normalizing
- * ASN.1 DER signatures to exact 64-byte compact IEEE P1363 `r || s` (parity with iOS `MobileCloudVault`).
+ * Platform P-256 ES256 [RustDpopSignerBridge] using JCA `secp256r1` and normalizing ASN.1 DER
+ * signatures to exact 64-byte compact IEEE P1363 `r || s` (parity with iOS `MobileCloudVault`).
  */
 class AndroidDpopSigner(
     private val secretStore: SecureSecretStore?,
@@ -95,131 +93,97 @@ class AndroidDpopSigner(
     private var cachedKeyPair: KeyPair? = null
 
     override fun publicKeyJwk(): FfiDpopPublicJwk {
-        val kp = loadOrCreateChecked()
-        val pub = kp.public as? ECPublicKey ?: throw FfiDpopSignerError.InvalidPublicKey()
-        val xBytes = toFixed32Unsigned(pub.w.affineX)
-        val yBytes = toFixed32Unsigned(pub.w.affineY)
-        if (xBytes.all { it == 0.toByte() } || yBytes.all { it == 0.toByte() }) {
-            throw FfiDpopSignerError.InvalidPublicKey()
-        }
-        return FfiDpopPublicJwk("EC", "P-256", b64UrlEncode(xBytes), b64UrlEncode(yBytes))
+        val pub = loadOrCreateChecked().public as? ECPublicKey ?: throw FfiDpopSignerError.InvalidPublicKey()
+        val x = toFixed32Unsigned(pub.w.affineX)
+        val y = toFixed32Unsigned(pub.w.affineY)
+        if (x.all { it == 0.toByte() } || y.all { it == 0.toByte() }) throw FfiDpopSignerError.InvalidPublicKey()
+        return FfiDpopPublicJwk("EC", "P-256", b64UrlEncode(x), b64UrlEncode(y))
     }
 
     override fun signEs256(signingInput: ByteArray): ByteArray {
         if (signingInput.isEmpty()) throw FfiDpopSignerError.SigningFailed()
-        val kp = loadOrCreateChecked()
         val der = runCatching {
-            Signature.getInstance("SHA256withECDSA").run {
-                initSign(kp.private)
-                update(signingInput)
-                sign()
-            }
+            Signature.getInstance("SHA256withECDSA").run { initSign(loadOrCreateChecked().private); update(signingInput); sign() }
         }.getOrElse { throw FfiDpopSignerError.SigningFailed() }
         return derEcdsaToCompactP1363(der) ?: throw FfiDpopSignerError.SigningFailed()
     }
 
     private fun loadOrCreateChecked(): KeyPair = try {
-        loadOrCreateKeyPair()
-    } catch (err: FfiDpopSignerError) {
-        throw err
-    } catch (_: Throwable) {
-        throw FfiDpopSignerError.Unavailable()
-    }
-
-    private fun loadOrCreateKeyPair(): KeyPair = synchronized(lock) {
-        cachedKeyPair?.let { return it }
-        val stored = secretStore?.let { store ->
-            runCatching { store.getString(keyStorageKey) }.getOrElse {
-                throw if (it is SecurityException) FfiDpopSignerError.Locked() else FfiDpopSignerError.Unavailable()
+        synchronized(lock) {
+            cachedKeyPair?.let { return it }
+            val stored = secretStore?.let { s ->
+                runCatching { s.getString(keyStorageKey) }.getOrElse {
+                    throw if (it is SecurityException) FfiDpopSignerError.Locked() else FfiDpopSignerError.Unavailable()
+                }
             }
-        }
-        if (!stored.isNullOrBlank()) {
-            val decoded = decodeStoredKeyPair(stored) ?: throw FfiDpopSignerError.InvalidPublicKey()
-            cachedKeyPair = decoded
-            return decoded
-        }
-        val generated = KeyPairGenerator.getInstance("EC").run {
-            initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
-            generateKeyPair()
-        }
-        val encoded = JSONObject()
-            .put("priv", b64StandardEncode(generated.private.encoded))
-            .put("pub", b64StandardEncode(generated.public.encoded))
-            .toString()
-        secretStore?.let { store ->
-            val persisted = runCatching { store.putString(keyStorageKey, encoded) }.getOrElse {
-                throw if (it is SecurityException) FfiDpopSignerError.Locked() else FfiDpopSignerError.Unavailable()
+            if (!stored.isNullOrBlank()) {
+                val decoded = runCatching {
+                    val o = JSONObject(stored); val kf = KeyFactory.getInstance("EC")
+                    val priv = b64StandardDecode(o.getString("priv")) ?: return@runCatching null
+                    val pub = b64StandardDecode(o.getString("pub")) ?: return@runCatching null
+                    KeyPair(kf.generatePublic(X509EncodedKeySpec(pub)), kf.generatePrivate(PKCS8EncodedKeySpec(priv)))
+                }.getOrNull() ?: throw FfiDpopSignerError.InvalidPublicKey()
+                return decoded.also { cachedKeyPair = it }
             }
-            if (!persisted) throw FfiDpopSignerError.Unavailable()
+            val kp = KeyPairGenerator.getInstance("EC").run { initialize(ECGenParameterSpec("secp256r1"), SecureRandom()); generateKeyPair() }
+            val encoded = JSONObject().put("priv", b64StandardEncode(kp.private.encoded)).put("pub", b64StandardEncode(kp.public.encoded)).toString()
+            secretStore?.let { s ->
+                val ok = runCatching { s.putString(keyStorageKey, encoded) }.getOrElse {
+                    throw if (it is SecurityException) FfiDpopSignerError.Locked() else FfiDpopSignerError.Unavailable()
+                }
+                if (!ok) throw FfiDpopSignerError.Unavailable()
+            }
+            kp.also { cachedKeyPair = it }
         }
-        cachedKeyPair = generated
-        generated
-    }
-
-    private fun decodeStoredKeyPair(raw: String): KeyPair? = runCatching {
-        val obj = JSONObject(raw)
-        val kf = KeyFactory.getInstance("EC")
-        val privBytes = b64StandardDecode(obj.getString("priv")) ?: return null
-        val pubBytes = b64StandardDecode(obj.getString("pub")) ?: return null
-        val priv = kf.generatePrivate(PKCS8EncodedKeySpec(privBytes))
-        val pub = kf.generatePublic(X509EncodedKeySpec(pubBytes))
-        KeyPair(pub, priv)
-    }.getOrNull()
+    } catch (err: FfiDpopSignerError) { throw err } catch (_: Throwable) { throw FfiDpopSignerError.Unavailable() }
 
     companion object {
         const val DEFAULT_DPOP_KEY_STORAGE_KEY: String = "goat.cloud.dpop-signing.v1"
 
         internal fun toFixed32Unsigned(value: BigInteger): ByteArray {
-            val raw = value.toByteArray()
-            val out = ByteArray(32)
-            val srcStart = (raw.size - 32).coerceAtLeast(0)
+            val raw = value.toByteArray(); val out = ByteArray(32)
             val copyLen = minOf(raw.size, 32)
-            System.arraycopy(raw, srcStart, out, 32 - copyLen, copyLen)
+            System.arraycopy(raw, (raw.size - 32).coerceAtLeast(0), out, 32 - copyLen, copyLen)
             return out
         }
 
         internal fun derEcdsaToCompactP1363(der: ByteArray): ByteArray? {
             if (der.size < 8 || der[0] != 0x30.toByte()) return null
-            var pos = 1
-            var seqLen = der[pos++].toInt() and 0xFF
-            if ((seqLen and 0x80) != 0) {
-                if ((seqLen and 0x7F) != 1 || pos >= der.size) return null
-                seqLen = der[pos++].toInt() and 0xFF
-            }
+            var pos = 1; var seqLen = der[pos++].toInt() and 0xFF
+            if ((seqLen and 0x80) != 0) { if ((seqLen and 0x7F) != 1 || pos >= der.size) return null; seqLen = der[pos++].toInt() and 0xFF }
             if (pos + seqLen != der.size) return null
-            val r = readDerInt32(der, pos) ?: return null
-            val s = readDerInt32(der, r.second) ?: return null
+            val r = readInt32(der, pos) ?: return null; val s = readInt32(der, r.second) ?: return null
             if (s.second != der.size || r.first.all { it == 0.toByte() } || s.first.all { it == 0.toByte() }) return null
-            return ByteArray(64).apply {
-                System.arraycopy(r.first, 0, this, 0, 32)
-                System.arraycopy(s.first, 0, this, 32, 32)
-            }
+            return ByteArray(64).apply { System.arraycopy(r.first, 0, this, 0, 32); System.arraycopy(s.first, 0, this, 32, 32) }
         }
 
-        private fun readDerInt32(der: ByteArray, start: Int): Pair<ByteArray, Int>? {
+        private fun readInt32(der: ByteArray, start: Int): Pair<ByteArray, Int>? {
             if (start + 2 > der.size || der[start] != 0x02.toByte()) return null
-            val len = der[start + 1].toInt() and 0xFF
-            val end = start + 2 + len
+            val len = der[start + 1].toInt() and 0xFF; val end = start + 2 + len
             if (len == 0 || end > der.size || (der[start + 2].toInt() and 0x80) != 0) return null
-            var off = start + 2
-            var rem = len
+            var off = start + 2; var rem = len
             while (rem > 1 && der[off] == 0.toByte()) { off++; rem-- }
             if (rem > 32) return null
-            val out = ByteArray(32)
-            System.arraycopy(der, off, out, 32 - rem, rem)
-            return out to end
+            return ByteArray(32).also { System.arraycopy(der, off, it, 32 - rem, rem) } to end
         }
     }
 }
 
-/**
- * Direct compile-time facade over Rust `PenPairingService` (`crates/goat2-client-ffi/src/pen_pairing_ffi.rs`).
- * // BETA7_DIRECT_UNIFFI_BIND: bind directly to `expo.modules.goatpenrs.core.PenPairingService`.
- */
+/** Direct compile-time facade over Rust `PenPairingService` (`DirectCloudAuthUniFfi` + [NativeClientBridge]). */
 class RustPenPairingServiceAdapter(private val bridge: NativeClientBridge) {
     fun compiledRelays(): List<String> = bridge.compiledRelays()
-    fun newPenIdentity(): PenPhoneIdentityRecord = bridge.newPenIdentity()
-    fun identityFromNoiseKey(noiseKeyB64: String): PenPhoneIdentityRecord = bridge.identityFromNoiseKey(noiseKeyB64)
+    fun newPenIdentity(): PenPhoneIdentityRecord =
+        if (DirectCloudAuthUniFfi.defaultCloudAuthConfig() != null) {
+            DirectCloudAuthUniFfi.newPenIdentity() ?: throw IllegalStateException("Rust Pen identity generation failed")
+        } else {
+            bridge.newPenIdentity()
+        }
+    fun identityFromNoiseKey(noiseKeyB64: String): PenPhoneIdentityRecord =
+        if (DirectCloudAuthUniFfi.defaultCloudAuthConfig() != null) {
+            DirectCloudAuthUniFfi.identityFromNoiseKey(noiseKeyB64) ?: throw IllegalArgumentException("Invalid Pen noise key")
+        } else {
+            bridge.identityFromNoiseKey(noiseKeyB64)
+        }
     fun pairOpen(dial: PenPairingDialRequest, inviteSecretB64: String): PenPairingOpenedRecord = bridge.pairOpen(dial, inviteSecretB64)
     fun pairRequest(pairingId: String, method: String, path: String, body: String, timeoutMs: Long = 25_000L): PenPairingHttpResponse =
         bridge.pairRequest(pairingId, method, path, body, timeoutMs)
@@ -230,74 +194,56 @@ class RustPenPairingServiceAdapter(private val bridge: NativeClientBridge) {
         bridge.pollDeviceToken(noiseKeyB64, loginUrl, deviceCode)
     fun requestAccountPhoneAdmit(dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String = "android"): String =
         bridge.requestAccountPhoneAdmit(dial, assertionJson, deviceName, platform)
+
+    companion object {
+        fun openStandaloneService(penChannel: PenChannel): RustPenPairingServiceHandle? =
+            DirectCloudAuthUniFfi.createPenPairingService(penChannel)
+    }
 }
 
-private const val B64_STD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-private const val B64_URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+private const val B64_STD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+private const val B64_URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
-/** Pure-Kotlin RFC 4648 Base64 encoder (safe on Android API 24-25 and JVM unit tests). */
-private fun encodeBase64Internal(bytes: ByteArray, alphabet: String, pad: Boolean): String {
+private fun encodeB64(bytes: ByteArray, alpha: String, pad: Boolean): String {
     if (bytes.isEmpty()) return ""
-    val outLen = if (pad) ((bytes.size + 2) / 3) * 4 else (bytes.size * 4 + 2) / 3
-    val sb = StringBuilder(outLen)
+    val sb = StringBuilder(if (pad) ((bytes.size + 2) / 3) * 4 else (bytes.size * 4 + 2) / 3)
     var i = 0
     while (i < bytes.size) {
         val b0 = bytes[i++].toInt() and 0xFF
-        val has1 = i < bytes.size
-        val b1 = if (has1) bytes[i++].toInt() and 0xFF else 0
-        val has2 = i < bytes.size
-        val b2 = if (has2) bytes[i++].toInt() and 0xFF else 0
-        sb.append(alphabet[(b0 ushr 2) and 0x3F])
-        sb.append(alphabet[((b0 and 0x03) shl 4) or ((b1 ushr 4) and 0x0F)])
-        if (has1) sb.append(alphabet[((b1 and 0x0F) shl 2) or ((b2 ushr 6) and 0x03)]) else if (pad) sb.append('=')
-        if (has2) sb.append(alphabet[b2 and 0x3F]) else if (pad) sb.append('=')
+        val h1 = i < bytes.size; val b1 = if (h1) bytes[i++].toInt() and 0xFF else 0
+        val h2 = i < bytes.size; val b2 = if (h2) bytes[i++].toInt() and 0xFF else 0
+        sb.append(alpha[(b0 ushr 2) and 0x3F]).append(alpha[((b0 and 3) shl 4) or (b1 ushr 4)])
+        if (h1) sb.append(alpha[((b1 and 0x0F) shl 2) or (b2 ushr 6)]) else if (pad) sb.append('=')
+        if (h2) sb.append(alpha[b2 and 0x3F]) else if (pad) sb.append('=')
     }
     return sb.toString()
 }
 
-/** Pure-Kotlin RFC 4648 Base64/Base64Url decoder (safe on Android API 24-25 and JVM unit tests). */
-private fun decodeBase64Internal(input: String, urlSafe: Boolean): ByteArray? {
-    val clean = if (urlSafe) input else input.filterNot { it == '\r' || it == '\n' }
+private fun decodeB64(input: String, url: Boolean): ByteArray? {
+    val clean = if (url) input else input.filterNot { it == '\r' || it == '\n' }
     if (clean.isEmpty()) return ByteArray(0)
     var end = clean.length
-    if (!urlSafe) {
-        var padCount = 0
-        while (end > 0 && clean[end - 1] == '=') {
-            padCount++
-            end--
-        }
-        if (padCount > 2 || (padCount > 0 && clean.length % 4 != 0)) return null
+    if (!url) {
+        var pad = 0; while (end > 0 && clean[end - 1] == '=') { pad++; end-- }
+        if (pad > 2 || (pad > 0 && clean.length % 4 != 0)) return null
     }
     if (end % 4 == 1) return null
-    val out = ByteArray((end * 3) / 4)
-    var outIdx = 0
-    var buffer = 0
-    var bits = 0
+    val out = ByteArray((end * 3) / 4); var idx = 0; var buf = 0; var bits = 0
     for (i in 0 until end) {
-        val ch = clean[i]
+        val c = clean[i]
         val v = when {
-            ch in 'A'..'Z' -> ch.code - 'A'.code
-            ch in 'a'..'z' -> ch.code - 'a'.code + 26
-            ch in '0'..'9' -> ch.code - '0'.code + 52
-            !urlSafe && ch == '+' -> 62
-            !urlSafe && ch == '/' -> 63
-            urlSafe && ch == '-' -> 62
-            urlSafe && ch == '_' -> 63
+            c in 'A'..'Z' -> c.code - 65; c in 'a'..'z' -> c.code - 71; c in '0'..'9' -> c.code + 4
+            !url && c == '+' -> 62; !url && c == '/' -> 63; url && c == '-' -> 62; url && c == '_' -> 63
             else -> return null
         }
-        buffer = (buffer shl 6) or v
-        bits += 6
-        if (bits >= 8) {
-            bits -= 8
-            out[outIdx++] = ((buffer ushr bits) and 0xFF).toByte()
-        }
+        buf = (buf shl 6) or v; bits += 6
+        if (bits >= 8) { bits -= 8; out[idx++] = ((buf ushr bits) and 0xFF).toByte() }
     }
-    if (bits > 0 && (buffer and ((1 shl bits) - 1)) != 0) return null
-    return out
+    return if (bits > 0 && (buf and ((1 shl bits) - 1)) != 0) null else out
 }
 
-internal fun b64StandardEncode(bytes: ByteArray): String = encodeBase64Internal(bytes, B64_STD_ALPHABET, pad = true)
-internal fun b64StandardDecode(input: String): ByteArray? = decodeBase64Internal(input, urlSafe = false)
-internal fun b64UrlEncode(bytes: ByteArray): String = encodeBase64Internal(bytes, B64_URL_ALPHABET, pad = false)
-internal fun b64UrlDecode(input: String): ByteArray? = decodeBase64Internal(input, urlSafe = true)
+internal fun b64StandardEncode(bytes: ByteArray): String = encodeB64(bytes, B64_STD, pad = true)
+internal fun b64StandardDecode(input: String): ByteArray? = decodeB64(input, url = false)
+internal fun b64UrlEncode(bytes: ByteArray): String = encodeB64(bytes, B64_URL, pad = false)
+internal fun b64UrlDecode(input: String): ByteArray? = decodeB64(input, url = true)
 internal fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)

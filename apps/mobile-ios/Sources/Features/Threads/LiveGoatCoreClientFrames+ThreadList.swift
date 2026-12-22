@@ -1,7 +1,6 @@
 import Foundation
 
-/// Per-card lifecycle metadata parsed from live `ThreadCard` frames (`HostFrame::CardsChanged` /
-/// `CardChanged`) for `#6718` (`ThreadListActionsClient` & `ThreadListLifecycle`).
+/// Per-card lifecycle metadata parsed from live `ThreadCard` frames for `#6718`.
 struct LiveThreadCardLifecycleRecord: Sendable {
     let transportEnvironmentID: String
     let rawThreadID: String
@@ -9,9 +8,9 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     let settled: Bool
     let snoozedUntil: Date?
     let snoozedAtMs: Int64?
-    let wokeAt: Date?
-    let wokeAtMs: Int64?
-    let unread: Bool
+    var wokeAt: Date?
+    var wokeAtMs: Int64?
+    var unread: Bool
     let openAsks: Int
     let isWorking: Bool
     let isWaiting: Bool
@@ -29,76 +28,15 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     let remoteMachineName: String?
     let autoSettleDisabled: Bool
     let providerInstanceID: String?
-    let queueRevision: UInt64?
-    let heldNativeTurnID: String?
-
-    init(
-        transportEnvironmentID: String,
-        rawThreadID: String,
-        appliedSeq: UInt64,
-        settled: Bool,
-        snoozedUntil: Date?,
-        snoozedAtMs: Int64?,
-        wokeAt: Date?,
-        wokeAtMs: Int64?,
-        unread: Bool,
-        openAsks: Int,
-        isWorking: Bool,
-        isWaiting: Bool,
-        needsInput: Bool,
-        hasOpenApprovalOrOtherRequest: Bool,
-        hasChildAttention: Bool,
-        isQueuedOnHost: Bool,
-        needsYouAtMs: Int64?,
-        latestFailedAtMs: Int64?,
-        latestUserMessageAtMs: Int64?,
-        latestRunCompletedAtMs: Int64?,
-        updatedAtMs: Int64,
-        branch: String?,
-        remoteMachineNodeID: String?,
-        remoteMachineName: String?,
-        autoSettleDisabled: Bool,
-        providerInstanceID: String?,
-        queueRevision: UInt64? = nil,
-        heldNativeTurnID: String? = nil
-    ) {
-        self.transportEnvironmentID = transportEnvironmentID
-        self.rawThreadID = rawThreadID
-        self.appliedSeq = appliedSeq
-        self.settled = settled
-        self.snoozedUntil = snoozedUntil
-        self.snoozedAtMs = snoozedAtMs
-        self.wokeAt = wokeAt
-        self.wokeAtMs = wokeAtMs
-        self.unread = unread
-        self.openAsks = openAsks
-        self.isWorking = isWorking
-        self.isWaiting = isWaiting
-        self.needsInput = needsInput
-        self.hasOpenApprovalOrOtherRequest = hasOpenApprovalOrOtherRequest
-        self.hasChildAttention = hasChildAttention
-        self.isQueuedOnHost = isQueuedOnHost
-        self.needsYouAtMs = needsYouAtMs
-        self.latestFailedAtMs = latestFailedAtMs
-        self.latestUserMessageAtMs = latestUserMessageAtMs
-        self.latestRunCompletedAtMs = latestRunCompletedAtMs
-        self.updatedAtMs = updatedAtMs
-        self.branch = branch
-        self.remoteMachineNodeID = remoteMachineNodeID
-        self.remoteMachineName = remoteMachineName
-        self.autoSettleDisabled = autoSettleDisabled
-        self.providerInstanceID = providerInstanceID
-        self.queueRevision = queueRevision
-        self.heldNativeTurnID = heldNativeTurnID
-    }
+    var queueRevision: UInt64? = nil
+    var heldNativeTurnID: String? = nil
 }
 
-/// Host capability flags advertised on `HostFrame::HostStatus` (`host_frame_status.rs:173-290`).
 struct LiveHostStatusCapabilities: Sendable, Equatable {
-    var remoteMarkRead: Bool = false
-    var remoteThreadCommands: Bool = false
-    var remoteDeleteArchive: Bool = false
-    var remoteMoreThreadCommands: Bool = false
+    var remoteMarkRead = false
+    var remoteThreadCommands = false
+    var remoteDeleteArchive = false
+    var remoteMoreThreadCommands = false
     var softDeleteReceipts: Bool? = nil
 }
 
@@ -113,37 +51,18 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     private var providerDriversByEnv: [String: [String: String]] = [:]
     private var localVisitedAtMsByScopedID: [String: Int64] = [:]
 
-    private func incrementRemoteTransportLocked(for record: LiveThreadCardLifecycleRecord) {
-        guard let remoteNodeID = record.remoteMachineNodeID else { return }
-        var counts = remoteNodeTransportCounts[remoteNodeID] ?? [:]
-        counts[record.transportEnvironmentID, default: 0] += 1
-        remoteNodeTransportCounts[remoteNodeID] = counts
-    }
-
-    private func decrementRemoteTransportLocked(for record: LiveThreadCardLifecycleRecord) {
-        guard let remoteNodeID = record.remoteMachineNodeID,
-              var counts = remoteNodeTransportCounts[remoteNodeID] else { return }
-        if let existing = counts[record.transportEnvironmentID] {
-            if existing <= 1 {
-                counts.removeValue(forKey: record.transportEnvironmentID)
-            } else {
-                counts[record.transportEnvironmentID] = existing - 1
-            }
-        }
-        if counts.isEmpty {
-            remoteNodeTransportCounts.removeValue(forKey: remoteNodeID)
-        } else {
-            remoteNodeTransportCounts[remoteNodeID] = counts
-        }
+    private func adjustRemoteCountLocked(_ rec: LiveThreadCardLifecycleRecord, delta: Int) {
+        guard let node = rec.remoteMachineNodeID else { return }
+        var counts = remoteNodeTransportCounts[node] ?? [:]
+        let next = (counts[rec.transportEnvironmentID] ?? 0) + delta
+        if next <= 0 { counts.removeValue(forKey: rec.transportEnvironmentID) } else { counts[rec.transportEnvironmentID] = next }
+        if counts.isEmpty { remoteNodeTransportCounts.removeValue(forKey: node) } else { remoteNodeTransportCounts[node] = counts }
     }
 
     func clearEnvironment(_ environmentID: String) {
         lock.withLock {
-            let removedKeys = lifecyclesByScopedID.filter { $0.value.transportEnvironmentID == environmentID }.map(\.key)
-            for key in removedKeys {
-                if let removed = lifecyclesByScopedID.removeValue(forKey: key) {
-                    decrementRemoteTransportLocked(for: removed)
-                }
+            for key in lifecyclesByScopedID.keys where lifecyclesByScopedID[key]?.transportEnvironmentID == environmentID {
+                if let removed = lifecyclesByScopedID.removeValue(forKey: key) { adjustRemoteCountLocked(removed, delta: -1) }
                 localVisitedAtMsByScopedID.removeValue(forKey: key)
             }
             hostStatusByEnv.removeValue(forKey: environmentID)
@@ -153,20 +72,12 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     func clearCards(transportEnvironmentID: String, remoteNodeID: String?) {
         lock.withLock {
-            let removedKeys: [String]
-            if let remoteNodeID, !remoteNodeID.isEmpty {
-                removedKeys = lifecyclesByScopedID.filter {
-                    $0.value.transportEnvironmentID == transportEnvironmentID && $0.value.remoteMachineNodeID == remoteNodeID
-                }.map(\.key)
-            } else {
-                removedKeys = lifecyclesByScopedID.filter {
-                    $0.value.transportEnvironmentID == transportEnvironmentID
-                }.map(\.key)
+            let matchRemote = remoteNodeID?.isEmpty == false ? remoteNodeID : nil
+            let keys = lifecyclesByScopedID.compactMap { k, v in
+                (v.transportEnvironmentID == transportEnvironmentID && (matchRemote == nil || v.remoteMachineNodeID == matchRemote)) ? k : nil
             }
-            for key in removedKeys {
-                if let removed = lifecyclesByScopedID.removeValue(forKey: key) {
-                    decrementRemoteTransportLocked(for: removed)
-                }
+            for key in keys {
+                if let removed = lifecyclesByScopedID.removeValue(forKey: key) { adjustRemoteCountLocked(removed, delta: -1) }
                 localVisitedAtMsByScopedID.removeValue(forKey: key)
             }
         }
@@ -174,48 +85,34 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     func recordLifecycle(_ record: LiveThreadCardLifecycleRecord, forScopedID scopedID: String) {
         lock.withLock {
-            if let existing = lifecyclesByScopedID[scopedID] {
-                decrementRemoteTransportLocked(for: existing)
-            }
+            if let existing = lifecyclesByScopedID[scopedID] { adjustRemoteCountLocked(existing, delta: -1) }
             lifecyclesByScopedID[scopedID] = record
-            incrementRemoteTransportLocked(for: record)
+            adjustRemoteCountLocked(record, delta: 1)
         }
     }
 
     func removeLifecycle(forScopedID scopedID: String) {
         lock.withLock {
-            if let removed = lifecyclesByScopedID.removeValue(forKey: scopedID) {
-                decrementRemoteTransportLocked(for: removed)
-            }
+            if let removed = lifecyclesByScopedID.removeValue(forKey: scopedID) { adjustRemoteCountLocked(removed, delta: -1) }
             _ = localVisitedAtMsByScopedID.removeValue(forKey: scopedID)
         }
     }
 
-    func lifecycleRecord(forScopedID scopedID: String) -> LiveThreadCardLifecycleRecord? {
-        lock.withLock { lifecyclesByScopedID[scopedID] }
-    }
-
-    func allLifecycleRecords() -> [String: LiveThreadCardLifecycleRecord] {
-        lock.withLock { lifecyclesByScopedID }
-    }
-
-    func allLifecycleRecordsAndLocalVisitedMs() -> (
-        records: [String: LiveThreadCardLifecycleRecord],
-        visitedMs: [String: Int64]
-    ) {
+    func lifecycleRecord(forScopedID scopedID: String) -> LiveThreadCardLifecycleRecord? { lock.withLock { lifecyclesByScopedID[scopedID] } }
+    func allLifecycleRecords() -> [String: LiveThreadCardLifecycleRecord] { lock.withLock { lifecyclesByScopedID } }
+    func allLifecycleRecordsAndLocalVisitedMs() -> (records: [String: LiveThreadCardLifecycleRecord], visitedMs: [String: Int64]) {
         lock.withLock { (lifecyclesByScopedID, localVisitedAtMsByScopedID) }
     }
 
     @discardableResult
     func updateHostStatus(from root: [String: Any], environmentID: String) -> Bool {
-        var caps = LiveHostStatusCapabilities()
-        caps.remoteMarkRead = (root["remoteMarkRead"] as? Bool) ?? false
-        caps.remoteThreadCommands = (root["remoteThreadCommands"] as? Bool) ?? false
-        caps.remoteDeleteArchive = (root["remoteDeleteArchive"] as? Bool) ?? false
-        caps.remoteMoreThreadCommands = (root["remoteMoreThreadCommands"] as? Bool) ?? false
-        if let soft = root["softDeleteReceipts"] as? Bool {
-            caps.softDeleteReceipts = soft
-        }
+        let caps = LiveHostStatusCapabilities(
+            remoteMarkRead: (root["remoteMarkRead"] as? Bool) ?? false,
+            remoteThreadCommands: (root["remoteThreadCommands"] as? Bool) ?? false,
+            remoteDeleteArchive: (root["remoteDeleteArchive"] as? Bool) ?? false,
+            remoteMoreThreadCommands: (root["remoteMoreThreadCommands"] as? Bool) ?? false,
+            softDeleteReceipts: root["softDeleteReceipts"] as? Bool
+        )
         return lock.withLock {
             let changed = hostStatusByEnv[environmentID] != caps
             hostStatusByEnv[environmentID] = caps
@@ -223,483 +120,310 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         }
     }
 
-    func hostStatus(for environmentID: String) -> LiveHostStatusCapabilities {
-        lock.withLock { hostStatusByEnv[environmentID] ?? LiveHostStatusCapabilities() }
-    }
+    func hostStatus(for environmentID: String) -> LiveHostStatusCapabilities { lock.withLock { hostStatusByEnv[environmentID] ?? LiveHostStatusCapabilities() } }
 
-    /// Parses `HostFrame::Providers` and maps each `instanceId` to its canonical `driver`
-    /// (RN `runtime.providerInstanceId ?? modelSelection.instanceId` -> `driver`).
     @discardableResult
     func updateProviders(from root: [String: Any], environmentID: String) -> Bool {
         guard let providers = root["providers"] as? [[String: Any]] else { return false }
         let targetEnv = Self.nonEmpty((root["machine"] as? [String: Any])?["nodeId"]) ?? environmentID
         var map: [String: String] = [:]
-        for provider in providers {
-            guard let instanceID = Self.nonEmpty(provider["instanceId"]),
-                  let driver = Self.nonEmpty(provider["driver"]) else { continue }
-            let resolved = (driver == "acpRegistry" || driver == "acp")
-                ? (Self.nonEmpty(provider["acpAgentId"]) ?? driver)
-                : driver
-            map[instanceID] = resolved
+        for p in providers {
+            guard let id = Self.nonEmpty(p["instanceId"]), let driver = Self.nonEmpty(p["driver"]) else { continue }
+            map[id] = (driver == "acpRegistry" || driver == "acp") ? (Self.nonEmpty(p["acpAgentId"]) ?? driver) : driver
         }
         guard !map.isEmpty else { return false }
-        lock.withLock {
-            providerDriversByEnv[targetEnv] = map
-        }
+        lock.withLock { providerDriversByEnv[targetEnv] = map }
         return true
     }
 
-    func resolveProviderDriver(
-        environmentID: String,
-        transportEnvironmentID: String,
-        engineObj: [String: Any]?,
-        engineRefObj: [String: Any]?
-    ) -> (providerID: String?, rawInstanceID: String?) {
-        let rawInstanceID = Self.nonEmpty(engineObj?["providerInstanceId"])
-            ?? Self.nonEmpty((engineObj?["modelSelection"] as? [String: Any])?["instanceId"])
-
-        if let rawInstanceID {
-            if let exactEnvDriver = lock.withLock({ providerDriversByEnv[environmentID]?[rawInstanceID] }) {
-                return (exactEnvDriver, rawInstanceID)
-            }
+    func resolveProviderDriver(environmentID: String, transportEnvironmentID: String, engineObj: [String: Any]?, engineRefObj: [String: Any]?) -> (providerID: String?, rawInstanceID: String?) {
+        let rawID = Self.nonEmpty(engineObj?["providerInstanceId"]) ?? Self.nonEmpty((engineObj?["modelSelection"] as? [String: Any])?["instanceId"])
+        if let rawID, let exact = lock.withLock({ providerDriversByEnv[environmentID]?[rawID] }) { return (exact, rawID) }
+        if let ref = engineRefObj {
+            if let s = Self.nonEmpty(ref["driver"]) { return (s, rawID) }
+            if let acp = (ref["driver"] as? [String: Any])?["acpRegistry"] as? [String: Any], let id = Self.nonEmpty(acp["agentId"]) { return (id, rawID) }
         }
-        if let engineRef = engineRefObj {
-            if let driverStr = Self.nonEmpty(engineRef["driver"]) {
-                return (driverStr, rawInstanceID)
-            }
-            if let driverDict = engineRef["driver"] as? [String: Any],
-               let acp = driverDict["acpRegistry"] as? [String: Any],
-               let agentID = Self.nonEmpty(acp["agentId"]) {
-                return (agentID, rawInstanceID)
-            }
-        }
-        if let rawInstanceID, environmentID == transportEnvironmentID {
-            if let transportDriver = lock.withLock({ providerDriversByEnv[transportEnvironmentID]?[rawInstanceID] }) {
-                return (transportDriver, rawInstanceID)
-            }
-        }
-        return (rawInstanceID, rawInstanceID)
+        if let rawID, environmentID == transportEnvironmentID,
+           let fallback = lock.withLock({ providerDriversByEnv[transportEnvironmentID]?[rawID] }) { return (fallback, rawID) }
+        return (rawID, rawID)
     }
 
     func mappedDriver(forInstanceID instanceID: String, environmentID: String, transportEnvironmentID: String) -> String? {
         lock.withLock {
-            if let direct = providerDriversByEnv[environmentID]?[instanceID] {
-                return direct
-            }
-            if environmentID == transportEnvironmentID {
-                return providerDriversByEnv[transportEnvironmentID]?[instanceID]
-            }
-            return nil
+            providerDriversByEnv[environmentID]?[instanceID]
+                ?? (environmentID == transportEnvironmentID ? providerDriversByEnv[transportEnvironmentID]?[instanceID] : nil)
         }
     }
 
-    /// Advances the local `visitedAt` watermark monotonically AFTER the host accepts `mark_read`.
     func markLocallyVisited(scopedID: String, visitedAtMs: Int64) {
         lock.withLock {
-            let existing = localVisitedAtMsByScopedID[scopedID] ?? Int64.min
-            let effective = max(existing, visitedAtMs)
+            let effective = max(localVisitedAtMsByScopedID[scopedID] ?? Int64.min, visitedAtMs)
             localVisitedAtMsByScopedID[scopedID] = effective
-            if let rec = lifecyclesByScopedID[scopedID] {
-                let clearWake = rec.wokeAtMs.map { effective >= $0 } ?? true
-                lifecyclesByScopedID[scopedID] = LiveThreadCardLifecycleRecord(
-                    transportEnvironmentID: rec.transportEnvironmentID,
-                    rawThreadID: rec.rawThreadID,
-                    appliedSeq: rec.appliedSeq,
-                    settled: rec.settled,
-                    snoozedUntil: rec.snoozedUntil,
-                    snoozedAtMs: rec.snoozedAtMs,
-                    wokeAt: clearWake ? nil : rec.wokeAt,
-                    wokeAtMs: clearWake ? nil : rec.wokeAtMs,
-                    unread: false,
-                    openAsks: rec.openAsks,
-                    isWorking: rec.isWorking,
-                    isWaiting: rec.isWaiting,
-                    needsInput: rec.needsInput,
-                    hasOpenApprovalOrOtherRequest: rec.hasOpenApprovalOrOtherRequest,
-                    hasChildAttention: rec.hasChildAttention,
-                    isQueuedOnHost: rec.isQueuedOnHost,
-                    needsYouAtMs: rec.needsYouAtMs,
-                    latestFailedAtMs: rec.latestFailedAtMs,
-                    latestUserMessageAtMs: rec.latestUserMessageAtMs,
-                    latestRunCompletedAtMs: rec.latestRunCompletedAtMs,
-                    updatedAtMs: rec.updatedAtMs,
-                    branch: rec.branch,
-                    remoteMachineNodeID: rec.remoteMachineNodeID,
-                    remoteMachineName: rec.remoteMachineName,
-                    autoSettleDisabled: rec.autoSettleDisabled,
-                    providerInstanceID: rec.providerInstanceID,
-                    queueRevision: rec.queueRevision,
-                    heldNativeTurnID: rec.heldNativeTurnID
-                )
+            if var rec = lifecyclesByScopedID[scopedID] {
+                if rec.wokeAtMs.map({ effective >= $0 }) ?? true { rec.wokeAt = nil; rec.wokeAtMs = nil }
+                rec.unread = false
+                lifecyclesByScopedID[scopedID] = rec
             }
         }
     }
 
-    func buildThreadListLifecycle(
-        forScopedID scopedID: String,
-        hasLocalOutboxSend: Bool,
-        isConnected: Bool,
-        now: Date
-    ) -> ThreadListLifecycle {
-        let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
-        let (rec, localVisitedMs) = lock.withLock {
-            (lifecyclesByScopedID[scopedID], localVisitedAtMsByScopedID[scopedID])
-        }
-        return Self.makeLifecycle(
-            record: rec,
-            localVisitedMs: localVisitedMs,
-            hasLocalOutboxSend: hasLocalOutboxSend,
-            isConnected: isConnected,
-            nowMs: nowMs
-        )
+    func buildThreadListLifecycle(forScopedID scopedID: String, hasLocalOutboxSend: Bool, isConnected: Bool, now: Date) -> ThreadListLifecycle {
+        let (rec, visited) = lock.withLock { (lifecyclesByScopedID[scopedID], localVisitedAtMsByScopedID[scopedID]) }
+        return Self.makeLifecycle(record: rec, localVisitedMs: visited, hasLocalOutboxSend: hasLocalOutboxSend, isConnected: isConnected, nowMs: Int64(now.timeIntervalSince1970 * 1000.0))
     }
 
-    /// Single-lock batch snapshot for `loadThreadListLifecycle`, replacing 2×N lock acquisitions + full
-    /// dictionary copy with one O(T + E) lock hold.
     func buildLifecycleSnapshotBatch(
-        threadIDs: [String],
-        envIDs: [String],
-        connectedEnvs: Set<String>,
-        fallbackActiveEnv: String?,
-        queuedScopedKeys: Set<String>,
-        now: Date
-    ) -> (
-        lifecycles: [String: ThreadListLifecycle],
-        hostStatusByEnv: [String: LiveHostStatusCapabilities],
-        remoteHostStatusByNodeID: [String: LiveHostStatusCapabilities]
-    ) {
+        threadIDs: [String], envIDs: [String], connectedEnvs: Set<String>,
+        fallbackActiveEnv: String?, queuedScopedKeys: Set<String>, now: Date
+    ) -> (lifecycles: [String: ThreadListLifecycle], hostStatusByEnv: [String: LiveHostStatusCapabilities], remoteHostStatusByNodeID: [String: LiveHostStatusCapabilities]) {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
         return lock.withLock {
-            var lifecycles: [String: ThreadListLifecycle] = [:]
+            var lifecycles: [String: ThreadListLifecycle] = [:], remoteCaps: [String: LiveHostStatusCapabilities] = [:]
             lifecycles.reserveCapacity(threadIDs.count)
-            var remoteHostStatus: [String: LiveHostStatusCapabilities] = [:]
-            for threadID in threadIDs {
-                let rec = lifecyclesByScopedID[threadID]
-                let localVisitedMs = localVisitedAtMsByScopedID[threadID]
-                let transportEnv = rec?.transportEnvironmentID
-                    ?? HostScopedThreadID.environmentID(from: threadID)
-                    ?? fallbackActiveEnv
-                    ?? ""
-                let isConnected = connectedEnvs.contains(transportEnv)
-                let hasLocalOutbox = queuedScopedKeys.contains(threadID)
-                lifecycles[threadID] = Self.makeLifecycle(
-                    record: rec,
-                    localVisitedMs: localVisitedMs,
-                    hasLocalOutboxSend: hasLocalOutbox,
-                    isConnected: isConnected,
-                    nowMs: nowMs
-                )
-                if let remoteNodeID = rec?.remoteMachineNodeID,
-                   remoteHostStatus[remoteNodeID] == nil,
-                   let transport = rec?.transportEnvironmentID {
-                    remoteHostStatus[remoteNodeID] = hostStatusByEnv[transport] ?? LiveHostStatusCapabilities()
+            for id in threadIDs {
+                let rec = lifecyclesByScopedID[id]
+                let transport = rec?.transportEnvironmentID ?? HostScopedThreadID.environmentID(from: id) ?? fallbackActiveEnv ?? ""
+                lifecycles[id] = Self.makeLifecycle(record: rec, localVisitedMs: localVisitedAtMsByScopedID[id], hasLocalOutboxSend: queuedScopedKeys.contains(id), isConnected: connectedEnvs.contains(transport), nowMs: nowMs)
+                if let rNode = rec?.remoteMachineNodeID, remoteCaps[rNode] == nil, let tEnv = rec?.transportEnvironmentID {
+                    remoteCaps[rNode] = hostStatusByEnv[tEnv] ?? LiveHostStatusCapabilities()
                 }
             }
-            var envCaps: [String: LiveHostStatusCapabilities] = [:]
-            envCaps.reserveCapacity(envIDs.count)
-            for envID in envIDs {
-                envCaps[envID] = hostStatusByEnv[envID] ?? LiveHostStatusCapabilities()
+            let envCaps = Dictionary(uniqueKeysWithValues: envIDs.map { ($0, hostStatusByEnv[$0] ?? LiveHostStatusCapabilities()) })
+            for (rNode, counts) in remoteNodeTransportCounts where envCaps[rNode] == nil && remoteCaps[rNode] == nil {
+                if let tEnv = counts.keys.min() { remoteCaps[rNode] = hostStatusByEnv[tEnv] ?? LiveHostStatusCapabilities() }
             }
-            // Also include any remote machine nodes present in the store via O(remoteNodes) index
-            // instead of scanning all 9,000+ lifecycles on every snapshot batch.
-            for (remoteNodeID, transportCounts) in remoteNodeTransportCounts {
-                guard envCaps[remoteNodeID] == nil,
-                      remoteHostStatus[remoteNodeID] == nil,
-                      let transportEnv = transportCounts.keys.min() else { continue }
-                remoteHostStatus[remoteNodeID] = hostStatusByEnv[transportEnv] ?? LiveHostStatusCapabilities()
-            }
-            return (lifecycles, envCaps, remoteHostStatus)
+            return (lifecycles, envCaps, remoteCaps)
         }
     }
 
-    private static func makeLifecycle(
-        record rec: LiveThreadCardLifecycleRecord?,
-        localVisitedMs: Int64?,
-        hasLocalOutboxSend: Bool,
-        isConnected: Bool,
-        nowMs: Int64
-    ) -> ThreadListLifecycle {
-        guard let rec else {
-            return ThreadListLifecycle(
-                canOperate: isConnected,
-                hasQueuedSend: hasLocalOutboxSend
-            )
-        }
-        let raisedHand = Self.raisedHandWhileSnoozed(rec)
-        let isWoke = Self.isWoke(rec, localVisitedMs: localVisitedMs, raisedHand: raisedHand, nowMs: nowMs)
-        let queuedTurnStart = Self.hasQueuedTurnStart(rec, nowMs: nowMs)
-        let canSnooze = !rec.hasOpenApprovalOrOtherRequest
-            && !rec.hasChildAttention
-            && !queuedTurnStart
-            && !hasLocalOutboxSend
+    private static func makeLifecycle(record rec: LiveThreadCardLifecycleRecord?, localVisitedMs: Int64?, hasLocalOutboxSend: Bool, isConnected: Bool, nowMs: Int64) -> ThreadListLifecycle {
+        guard let rec else { return ThreadListLifecycle(canOperate: isConnected, hasQueuedSend: hasLocalOutboxSend) }
+        let raisedHand = raisedHandWhileSnoozed(rec)
         var lifecycle = ThreadListLifecycle(
-            settled: rec.settled,
-            snoozedUntil: rec.snoozedUntil,
-            isWorking: rec.isWorking,
-            canSnooze: canSnooze,
-            branch: rec.branch,
-            remoteMachineName: rec.remoteMachineName,
-            canOperate: isConnected,
-            canMarkUnread: false,
-            canTurnIntoProject: false,
-            turnIntoProjectBlocked: false,
-            autoSettleDisabled: rec.autoSettleDisabled,
-            needsInput: rec.needsInput,
-            hasChildAttention: rec.hasChildAttention,
-            isWaiting: rec.isWaiting,
-            isWoke: isWoke,
-            hasQueuedSend: hasLocalOutboxSend,
-            raisedHandWhileSnoozed: raisedHand,
-            operateScopePending: false
+            settled: rec.settled, snoozedUntil: rec.snoozedUntil, isWorking: rec.isWorking,
+            canSnooze: !rec.hasOpenApprovalOrOtherRequest && !rec.hasChildAttention && !hasQueuedTurnStart(rec, nowMs: nowMs) && !hasLocalOutboxSend,
+            branch: rec.branch, remoteMachineName: rec.remoteMachineName, canOperate: isConnected,
+            canMarkUnread: false, canTurnIntoProject: false, turnIntoProjectBlocked: false,
+            autoSettleDisabled: rec.autoSettleDisabled, needsInput: rec.needsInput,
+            hasChildAttention: rec.hasChildAttention, isWaiting: rec.isWaiting,
+            isWoke: isWoke(rec, localVisitedMs: localVisitedMs, raisedHand: raisedHand, nowMs: nowMs),
+            hasQueuedSend: hasLocalOutboxSend, raisedHandWhileSnoozed: raisedHand, operateScopePending: false
         )
         lifecycle.wokeAt = rec.wokeAt
         return lifecycle
     }
 
-    /// Mirrors RN `hasQueuedTurnStart` (`threadSettled.ts:37-66`, 2-minute grace window).
     static func hasQueuedTurnStart(_ rec: LiveThreadCardLifecycleRecord, nowMs: Int64) -> Bool {
         if rec.isQueuedOnHost { return true }
-        guard let msgMs = rec.latestUserMessageAtMs else { return false }
-        guard rec.latestFailedAtMs == nil else { return false }
-        guard abs(nowMs - msgMs) <= 120_000 else { return false }
-        if let completedMs = rec.latestRunCompletedAtMs, completedMs >= msgMs {
-            return false
-        }
+        guard let msgMs = rec.latestUserMessageAtMs, rec.latestFailedAtMs == nil, abs(nowMs - msgMs) <= 120_000 else { return false }
+        if let completedMs = rec.latestRunCompletedAtMs, completedMs >= msgMs { return false }
         return !rec.isWorking
     }
 
-    /// Mirrors RN `threadRaisedHandWhileSnoozed` (`packages/client-runtime/src/state/threadSettled.ts:93-115`).
     static func raisedHandWhileSnoozed(_ rec: LiveThreadCardLifecycleRecord) -> Bool {
-        if rec.hasOpenApprovalOrOtherRequest || rec.hasChildAttention {
+        if rec.hasOpenApprovalOrOtherRequest || rec.hasChildAttention { return true }
+        if rec.needsInput {
+            guard let s = rec.snoozedAtMs, let q = rec.needsYouAtMs else { return true }
+            if q > s { return true }
+        }
+        if let f = rec.latestFailedAtMs, rec.snoozedAtMs == nil || f > (rec.snoozedAtMs ?? 0) { return true }
+        return false
+    }
+
+    static func isWoke(_ rec: LiveThreadCardLifecycleRecord, localVisitedMs: Int64?, raisedHand: Bool, nowMs: Int64) -> Bool {
+        guard !rec.settled else { return false }
+        let candidateMs: Int64?
+        if let until = rec.snoozedUntil {
+            let wakeAtMs = Int64(until.timeIntervalSince1970 * 1000.0)
+            if raisedHand {
+                if let f = rec.latestFailedAtMs, rec.snoozedAtMs == nil || f > (rec.snoozedAtMs ?? 0) { candidateMs = f }
+                else if rec.needsInput, let q = rec.needsYouAtMs, let s = rec.snoozedAtMs, q > s { candidateMs = q }
+                else { candidateMs = rec.updatedAtMs > 0 ? rec.updatedAtMs : rec.snoozedAtMs }
+            } else {
+                candidateMs = wakeAtMs <= nowMs ? wakeAtMs : nil
+            }
+        } else {
+            candidateMs = rec.wokeAtMs
+        }
+        guard let wakeMs = candidateMs else { return false }
+        return localVisitedMs.map { $0 < wakeMs } ?? true
+    }
+
+    static func parseLifecycleRecord(
+        from obj: [String: Any], transportEnvironmentID: String, rawThreadID: String,
+        status: ThreadListStatus, branch: String?, providerInstanceID: String?, updatedAtMs: Int64
+    ) -> LiveThreadCardLifecycleRecord {
+        let rawStatus = ((obj["status"] as? String) ?? "idle").lowercased()
+        let fenced = (obj["fenced"] as? [String: Any]) != nil
+        let openAsks = (obj["openAsks"] as? Int) ?? 0
+        let childrenNeedsYou = ((obj["children"] as? [String: Any])?["needsYou"] as? Int) ?? 0
+        let needsYouKind = nonEmpty((obj["needsYou"] as? [String: Any])?["kind"])?.lowercased()
+        let isUserInput = needsYouKind == "question" || needsYouKind == "decision" || needsYouKind == "resend"
+        let hasQuestion = !fenced && (isUserInput || status == .input)
+        let hasOtherRequest = !fenced && ((needsYouKind != nil && !isUserInput && needsYouKind != "usage_limit") || (!hasQuestion && openAsks > 0))
+        let settledOverride = nonEmpty(obj["settledOverride"])?.lowercased()
+        let settledAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["settledAt"] as? String)
+        let unsettledAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["unsettledAt"] as? String)
+        let isSettled = settledOverride == "settled" ? true : (settledOverride == "active" ? false : (settledAtMs.map { s in unsettledAtMs.map { s >= $0 } ?? true } ?? false))
+        let snoozedUntilMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["snoozedUntil"] as? String)
+        let wokeAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["wokeAt"] as? String)
+        let latestRunCompletedAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["latestRunCompletedAt"] as? String)
+        let remoteObj = obj["machine"] as? [String: Any]
+        let remoteNodeID = nonEmpty(remoteObj?["nodeId"])
+        let isRelayedRemote = remoteNodeID != nil && remoteNodeID != transportEnvironmentID
+        let queueRevision: UInt64? = (obj["queueRevision"] as? UInt64)
+            ?? (obj["queueRevision"] as? Int).flatMap { $0 >= 0 ? UInt64($0) : nil }
+            ?? (obj["queueRevision"] as? NSNumber).flatMap { $0.int64Value >= 0 ? UInt64($0.int64Value) : nil }
+        let heldNativeTurnID: String? = (!fenced ? (obj["startHold"] as? [String: Any]) : nil).flatMap { hold in
+            let reason = nonEmpty(hold["reason"])?.lowercased() ?? ""
+            return (reason.isEmpty || reason == "unowned_turn") ? nonEmpty(hold["nativeTurnId"]) : nil
+        }
+        let isWorking = !fenced && (
+            status == .working
+                || (status != .waiting && status != .failed && status != .limited && status != .ready
+                    && nonEmpty(obj["activeRunId"]) != nil
+                    && !LiveGoatCoreClientFrames.isWaitingRunControl(from: obj))
+        )
+        return LiveThreadCardLifecycleRecord(
+            transportEnvironmentID: transportEnvironmentID, rawThreadID: rawThreadID,
+            appliedSeq: (obj["appliedSeq"] as? UInt64) ?? (obj["appliedSeq"] as? NSNumber)?.uint64Value ?? 0,
+            settled: isSettled,
+            snoozedUntil: snoozedUntilMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) },
+            snoozedAtMs: LiveGoatCoreClientFrames.parseRFC3339Ms(obj["snoozedAt"] as? String),
+            wokeAt: wokeAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }, wokeAtMs: wokeAtMs,
+            unread: (obj["unread"] as? Bool) ?? false, openAsks: openAsks,
+            isWorking: isWorking,
+            isWaiting: !fenced && status == .waiting, needsInput: hasQuestion,
+            hasOpenApprovalOrOtherRequest: hasOtherRequest, hasChildAttention: !fenced && childrenNeedsYou > 0,
+            isQueuedOnHost: !fenced && rawStatus == "queued",
+            needsYouAtMs: LiveGoatCoreClientFrames.parseRFC3339Ms(obj["needsYouAt"] as? String),
+            latestFailedAtMs: (!fenced && rawStatus == "failed") ? latestRunCompletedAtMs : nil,
+            latestUserMessageAtMs: LiveGoatCoreClientFrames.parseRFC3339Ms(obj["latestUserMessageAt"] as? String),
+            latestRunCompletedAtMs: latestRunCompletedAtMs, updatedAtMs: updatedAtMs, branch: branch,
+            remoteMachineNodeID: isRelayedRemote ? remoteNodeID : nil,
+            remoteMachineName: isRelayedRemote ? (nonEmpty(remoteObj?["name"]) ?? remoteNodeID) : nil,
+            autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
+            providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID
+        )
+    }
+
+    static func defaultSnoozePresets(now: Date) -> [ThreadListSnoozePreset] {
+        let cal = Calendar.current
+        let q = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / 60.0) * 60.0)
+        let in3H = q.addingTimeInterval(3 * 3600)
+        let tomorrow = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: q) ?? q.addingTimeInterval(86_400)) ?? q.addingTimeInterval(86_400)
+        let nextWeek = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 7, to: q) ?? q.addingTimeInterval(7 * 86_400)) ?? q.addingTimeInterval(7 * 86_400)
+        return [
+            ThreadListSnoozePreset(id: "in-3-hours", label: "In 3 hours", whenLabel: in3H.formatted(date: .omitted, time: .shortened), until: in3H),
+            ThreadListSnoozePreset(id: "tomorrow", label: "Tomorrow", whenLabel: tomorrow.formatted(date: .omitted, time: .shortened), until: tomorrow),
+            ThreadListSnoozePreset(id: "next-week", label: "Next week", whenLabel: nextWeek.formatted(date: .abbreviated, time: .shortened), until: nextWeek),
+        ]
+    }
+
+    private static func nonEmpty(_ raw: Any?) -> String? {
+        guard let t = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
+    }
+}
+
+extension LiveGoatCoreClientFrames {
+    private static let workingRawStatuses: Set<String> = ["running", "working", "preparing", "starting"]
+    private static let runtimeWorkingStatuses: Set<String> = ["preparing", "queued", "starting", "running", "working", "waiting"]
+
+    /// True when the card's active run is waiting on provider retry (not `exhausted`), start-hold
+    /// while starting (`isRunStartHeld`), or `blockedOnThreadWait` while running.
+    static func isWaitingRunControl(from obj: [String: Any]) -> Bool {
+        if let pw = obj["providerWait"] as? [String: Any] {
+            let state = ((pw["state"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if state != "exhausted" { return true }
+        }
+        if (obj["startHold"] as? [String: Any]) != nil { return true }
+        let raw = ((obj["status"] as? String) ?? "idle").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let runtimeStatus = (((obj["runtime"] as? [String: Any])?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let activityStatus = ((obj["activityRunStatus"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let latestRunStatus = (((obj["latestRun"] as? [String: Any])?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isStarting = raw == "starting" || runtimeStatus == "starting" || activityStatus == "starting" || latestRunStatus == "starting"
+        if isStarting && (obj["latestRunStartHeld"] as? Bool) == true { return true }
+        let hasActiveRun = !((obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        if (obj["blockedOnThreadWait"] as? Bool) == true
+            && (raw == "running" || runtimeStatus == "running" || activityStatus == "running" || hasActiveRun) {
             return true
         }
-        if rec.needsInput {
-            guard let snoozedAt = rec.snoozedAtMs, let questionAt = rec.needsYouAtMs else {
-                return true
-            }
-            if questionAt > snoozedAt {
-                return true
+        return false
+    }
+
+    /// Matches `packages/shared/src/orchestrationV2PendingBackgroundWork.ts:89-105` (`backgroundWorkHoldsCompletion`)
+    /// plus `crates/goat2-contracts/src/card.rs:25` (`activeBackgroundProcesses` with `mode == "completion"`).
+    static func backgroundWorkHoldsCompletion(from obj: [String: Any]) -> Bool {
+        if let tasks = obj["pendingBackgroundTasks"] as? [[String: Any]] {
+            for task in tasks {
+                if (task["awaited"] as? Bool) == true { return true }
+                let kind = ((task["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if kind == "subagent" || kind == "background_task" { return true }
             }
         }
-        if let failedAt = rec.latestFailedAtMs {
-            if rec.snoozedAtMs == nil || failedAt > (rec.snoozedAtMs ?? 0) {
-                return true
+        if let processes = obj["activeBackgroundProcesses"] as? [[String: Any]] {
+            for proc in processes {
+                let mode = ((proc["mode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if mode == "completion" { return true }
             }
         }
         return false
     }
 
-    /// Mirrors RN `threadWokeAt` + `isThreadWoke` (`threadSettled.ts:166-198`, `threadListPriority.ts:148-152`).
-    static func isWoke(
-        _ rec: LiveThreadCardLifecycleRecord,
-        localVisitedMs: Int64?,
-        raisedHand: Bool,
-        nowMs: Int64
-    ) -> Bool {
-        // RN `resolveThreadListV2WokeAt` (`threadListV2LaunchFold.ts:72`): settled threads are never woke.
-        guard !rec.settled else { return false }
-        let candidateWakeMs: Int64?
-        if let snoozedUntil = rec.snoozedUntil {
-            let wakeAtMs = Int64(snoozedUntil.timeIntervalSince1970 * 1000.0)
-            if raisedHand {
-                if let failedAt = rec.latestFailedAtMs, rec.snoozedAtMs == nil || failedAt > (rec.snoozedAtMs ?? 0) {
-                    candidateWakeMs = failedAt
-                } else if rec.needsInput, let qAt = rec.needsYouAtMs, let sAt = rec.snoozedAtMs, qAt > sAt {
-                    candidateWakeMs = qAt
-                } else {
-                    candidateWakeMs = rec.updatedAtMs > 0 ? rec.updatedAtMs : rec.snoozedAtMs
-                }
-            } else {
-                candidateWakeMs = wakeAtMs <= nowMs ? wakeAtMs : nil
-            }
-        } else {
-            candidateWakeMs = rec.wokeAtMs
-        }
-        guard let wakeMs = candidateWakeMs else { return false }
-        if let visitedMs = localVisitedMs, visitedMs >= wakeMs {
-            return false
-        }
-        return true
-    }
-
-    static func parseLifecycleRecord(
-        from obj: [String: Any],
-        transportEnvironmentID: String,
-        rawThreadID: String,
-        status: ThreadListStatus,
-        branch: String?,
-        providerInstanceID: String?,
-        updatedAtMs: Int64
-    ) -> LiveThreadCardLifecycleRecord {
-        let rawStatus = ((obj["status"] as? String) ?? "idle").lowercased()
-        let fenced = (obj["fenced"] as? [String: Any]) != nil
-        let activeRunID = nonEmpty(obj["activeRunId"])
-        let openAsks = (obj["openAsks"] as? Int) ?? 0
-        let childrenNeedsYou = ((obj["children"] as? [String: Any])?["needsYou"] as? Int) ?? 0
-        let needsYouObj = obj["needsYou"] as? [String: Any]
-        let needsYouKind = nonEmpty(needsYouObj?["kind"])?.lowercased()
-        // Matches RN `shellProjection.ts:113-125`: question/decision/resend are user_input (snoozable).
-        let isUserInputKind = needsYouKind == "question" || needsYouKind == "decision" || needsYouKind == "resend"
-        let hasQuestion = !fenced && (isUserInputKind || status == .input)
-        let hasOtherRequest = !fenced && (
-            (needsYouKind != nil && !isUserInputKind && needsYouKind != "usage_limit")
-                || (!hasQuestion && openAsks > 0)
-        )
-
-        let settledOverride = nonEmpty(obj["settledOverride"])?.lowercased()
-        let settledAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["settledAt"] as? String)
-        let unsettledAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["unsettledAt"] as? String)
-        let isSettled: Bool
-        if settledOverride == "settled" {
-            isSettled = true
-        } else if settledOverride == "active" {
-            isSettled = false
-        } else if let sMs = settledAtMs {
-            isSettled = unsettledAtMs.map { sMs >= $0 } ?? true
-        } else {
-            isSettled = false
-        }
-
-        let snoozedUntilMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["snoozedUntil"] as? String)
-        let snoozedUntil = snoozedUntilMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
-        let snoozedAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["snoozedAt"] as? String)
-        let wokeAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["wokeAt"] as? String)
-        let wokeAt = wokeAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
-        let needsYouAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["needsYouAt"] as? String)
-        let latestRunCompletedAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["latestRunCompletedAt"] as? String)
-        let latestUserMessageAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["latestUserMessageAt"] as? String)
-        // Per `card.rs:967-969` & `threadSettled.ts:119-127`: never failure-wake on absent latestRunCompletedAt or fenced.
-        let latestFailedAtMs: Int64? = (!fenced && rawStatus == "failed") ? latestRunCompletedAtMs : nil
-        let appliedSeq = (obj["appliedSeq"] as? UInt64)
-            ?? (obj["appliedSeq"] as? NSNumber)?.uint64Value
-            ?? 0
-        let remoteMachineObj = obj["machine"] as? [String: Any]
-        let remoteNodeID = nonEmpty(remoteMachineObj?["nodeId"])
-        let remoteName = nonEmpty(remoteMachineObj?["name"])
-        let isRelayedRemote = remoteNodeID != nil && remoteNodeID != transportEnvironmentID
-        // Live ephemeral overlays served on ThreadCard frames (`card_overlay.rs:56-77`, never in checkpoint).
-        let queueRevision: UInt64? = {
-            if let v = obj["queueRevision"] as? UInt64 { return v }
-            if let v = obj["queueRevision"] as? Int, v >= 0 { return UInt64(v) }
-            if let v = obj["queueRevision"] as? NSNumber {
-                let raw = v.int64Value
-                return raw >= 0 ? UInt64(raw) : nil
-            }
-            return nil
-        }()
-        let heldNativeTurnID: String? = {
-            guard !fenced, let startHold = obj["startHold"] as? [String: Any] else { return nil }
-            let reason = nonEmpty(startHold["reason"])?.lowercased() ?? ""
-            guard reason.isEmpty || reason == "unowned_turn" else { return nil }
-            return nonEmpty(startHold["nativeTurnId"])
-        }()
-
-        return LiveThreadCardLifecycleRecord(
-            transportEnvironmentID: transportEnvironmentID,
-            rawThreadID: rawThreadID,
-            appliedSeq: appliedSeq,
-            settled: isSettled,
-            snoozedUntil: snoozedUntil,
-            snoozedAtMs: snoozedAtMs,
-            wokeAt: wokeAt,
-            wokeAtMs: wokeAtMs,
-            unread: (obj["unread"] as? Bool) ?? false,
-            openAsks: openAsks,
-            isWorking: !fenced && (activeRunID != nil || rawStatus == "running"),
-            isWaiting: !fenced && status == .waiting,
-            needsInput: hasQuestion,
-            hasOpenApprovalOrOtherRequest: hasOtherRequest,
-            hasChildAttention: !fenced && childrenNeedsYou > 0,
-            isQueuedOnHost: !fenced && rawStatus == "queued",
-            needsYouAtMs: needsYouAtMs,
-            latestFailedAtMs: latestFailedAtMs,
-            latestUserMessageAtMs: latestUserMessageAtMs,
-            latestRunCompletedAtMs: latestRunCompletedAtMs,
-            updatedAtMs: updatedAtMs,
-            branch: branch,
-            remoteMachineNodeID: isRelayedRemote ? remoteNodeID : nil,
-            remoteMachineName: isRelayedRemote ? (remoteName ?? remoteNodeID) : nil,
-            autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
-            providerInstanceID: providerInstanceID,
-            queueRevision: queueRevision,
-            heldNativeTurnID: heldNativeTurnID
-        )
-    }
-
-    /// Quantizes `now` to the minute boundary so sub-second / 1.5s live lifecycle refreshes produce
-    /// byte-for-byte identical snooze presets instead of perpetually tripping `lifecycle != snapshot`.
-    static func defaultSnoozePresets(now: Date) -> [ThreadListSnoozePreset] {
-        let cal = Calendar.current
-        let quantizedNow = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / 60.0) * 60.0)
-        let in3Hours = quantizedNow.addingTimeInterval(3 * 3600)
-        let tomorrowBase = cal.date(byAdding: .day, value: 1, to: quantizedNow) ?? quantizedNow.addingTimeInterval(86_400)
-        let tomorrow = cal.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrowBase) ?? tomorrowBase
-        let nextWeekBase = cal.date(byAdding: .day, value: 7, to: quantizedNow) ?? quantizedNow.addingTimeInterval(7 * 86_400)
-        let nextWeek = cal.date(bySettingHour: 9, minute: 0, second: 0, of: nextWeekBase) ?? nextWeekBase
-        return [
-            ThreadListSnoozePreset(
-                id: "in-3-hours",
-                label: "In 3 hours",
-                whenLabel: in3Hours.formatted(date: .omitted, time: .shortened),
-                until: in3Hours
-            ),
-            ThreadListSnoozePreset(
-                id: "tomorrow",
-                label: "Tomorrow",
-                whenLabel: tomorrow.formatted(date: .omitted, time: .shortened),
-                until: tomorrow
-            ),
-            ThreadListSnoozePreset(
-                id: "next-week",
-                label: "Next week",
-                whenLabel: nextWeek.formatted(date: .abbreviated, time: .shortened),
-                until: nextWeek
-            ),
-        ]
-    }
-
-    private static func nonEmpty(_ raw: Any?) -> String? {
-        guard let str = raw as? String else { return nil }
-        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-}
-
-extension LiveGoatCoreClientFrames {
-    /// Maps `ThreadCard` wire fields onto all 8 `ThreadListStatus` cases (`#6659`, RN `threadListPriority.ts:9-64`).
-    /// Tests `needsYou` by dictionary value (never `!= nil`, because JSON `null` decodes as `NSNull`).
     static func resolveThreadListStatus(from obj: [String: Any]) -> ThreadListStatus {
-        // Per `card.rs:672-674`: while fenced, show thread as stopped and drop live run/queue/starting.
         if (obj["fenced"] as? [String: Any]) != nil { return .ready }
-        let rawStatus = ((obj["status"] as? String) ?? "idle").lowercased()
-        let openAsks = (obj["openAsks"] as? Int) ?? 0
-        if let needsYouObj = obj["needsYou"] as? [String: Any] {
-            let kind = ((needsYouObj["kind"] as? String) ?? "").lowercased()
-            switch kind {
+        let raw = ((obj["status"] as? String) ?? "idle").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pendingSubagent = ((obj["pendingSubagentRequest"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let ny = obj["needsYou"] as? [String: Any] {
+            switch ((ny["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "usage_limit": return .limited
-            case "approval": return .approval
             case "question": return .input
             case "decision", "handoff", "secret", "signin", "resend": return .request
             default: return .approval
             }
         }
-        if openAsks > 0 || rawStatus == "needs_you" { return .approval }
-        if (obj["providerWait"] as? [String: Any]) != nil
-            || (obj["startHold"] as? [String: Any]) != nil
-            || rawStatus == "queued"
-            || rawStatus == "waiting" {
+        if ((obj["hasPendingApprovals"] as? Bool) == true) || pendingSubagent == "approval"
+            || ((obj["openAsks"] as? Int) ?? 0) > 0 || raw == "needs_you" {
+            return .approval
+        }
+        if ((obj["hasPendingUserInput"] as? Bool) == true) || pendingSubagent == "user_input" {
+            return .input
+        }
+        if ((obj["pendingGuestMessageCount"] as? Int) ?? 0) > 0 {
+            return .request
+        }
+        if isWaitingRunControl(from: obj) {
             return .waiting
         }
-        let activeRunID = (obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !activeRunID.isEmpty || rawStatus == "running" || rawStatus == "working" {
+        let runtimeObj = obj["runtime"] as? [String: Any]
+        let runtimeStatus = ((runtimeObj?["status"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let activityStatus = ((obj["activityRunStatus"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let latestRunStatus = (((obj["latestRun"] as? [String: Any])?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasActiveRun = !((obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        if hasActiveRun
+            || workingRawStatuses.contains(raw)
+            || runtimeWorkingStatuses.contains(activityStatus)
+            || runtimeWorkingStatuses.contains(runtimeStatus)
+            || workingRawStatuses.contains(latestRunStatus) {
             return .working
         }
-        if rawStatus == "failed" || rawStatus == "error" {
-            return .failed
+        if raw != "failed" && raw != "error" && runtimeStatus != "failed" && backgroundWorkHoldsCompletion(from: obj) {
+            return .working
         }
-        if rawStatus == "limited" || rawStatus == "usage_limit" {
-            return .limited
+        if raw == "queued" || raw == "waiting" || runtimeStatus == "idle" {
+            return .waiting
         }
+        if raw == "limited" || raw == "usage_limit" { return .limited }
+        if runtimeStatus == "failed" {
+            let errClass = ((runtimeObj?["lastErrorClass"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return errClass == "usage_limit" ? .limited : .failed
+        }
+        if raw == "failed" || raw == "error" { return .failed }
         return .ready
     }
 
@@ -708,34 +432,23 @@ extension LiveGoatCoreClientFrames {
             guard var envCards = cardsByEnv[environmentID] else { return }
             var changed = false
             for (scopedID, entry) in envCards {
-                guard let rec = threadList.lifecycleRecord(forScopedID: scopedID),
-                      let instanceID = rec.providerInstanceID,
-                      let driver = threadList.mappedDriver(
-                          forInstanceID: instanceID,
-                          environmentID: entry.summary.machineID,
-                          transportEnvironmentID: environmentID
-                      ),
+                guard let inst = threadList.lifecycleRecord(forScopedID: scopedID)?.providerInstanceID,
+                      let driver = threadList.mappedDriver(forInstanceID: inst, environmentID: entry.summary.machineID, transportEnvironmentID: environmentID),
                       driver != entry.summary.providerID else { continue }
-                let s = entry.summary
-                let updated = s.copying(providerID: driver)
-                envCards[scopedID] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: entry.metadata)
+                envCards[scopedID] = CardEntry(summary: entry.summary.copying(providerID: driver), updatedMs: entry.updatedMs, metadata: entry.metadata)
                 changed = true
             }
-            if changed {
-                cardsByEnv[environmentID] = envCards
-            }
+            if changed { cardsByEnv[environmentID] = envCards }
         }
     }
 
     func markCardLocallyRead(scopedID: String, visitedAtMs: Int64) {
         threadList.markLocallyVisited(scopedID: scopedID, visitedAtMs: visitedAtMs)
-        let preservedOpenAsks = threadList.lifecycleRecord(forScopedID: scopedID)?.openAsks ?? 0
+        let asks = max(0, threadList.lifecycleRecord(forScopedID: scopedID)?.openAsks ?? 0)
         lock.withLock {
-            for (envID, var envCards) in cardsByEnv {
-                guard let entry = envCards[scopedID] else { continue }
-                let s = entry.summary
-                let updated = s.copying(unreadCount: max(0, preservedOpenAsks))
-                envCards[scopedID] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: entry.metadata)
+            for (envID, var envCards) in cardsByEnv where envCards[scopedID] != nil {
+                let e = envCards[scopedID]!
+                envCards[scopedID] = CardEntry(summary: e.summary.copying(unreadCount: asks), updatedMs: e.updatedMs, metadata: e.metadata)
                 cardsByEnv[envID] = envCards
                 break
             }

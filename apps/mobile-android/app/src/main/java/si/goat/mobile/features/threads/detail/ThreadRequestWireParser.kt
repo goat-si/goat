@@ -727,11 +727,17 @@ object ThreadRequestWireParser {
         raw.replace('\r', ' ').replace('\n', ' ').trim().take(200)
 
     /**
-     * Extracts an active held-turn `nativeTurnId` from the latest unsettled segment when the host
-     * emitted a held-turn marker (`heldTurn:<nativeTurnId>` revision or `start_hold`/`held_turn` item).
+     * Extracts an active held-turn `nativeTurnId` from `ThreadCard.startHold` (`ServerQueueAndHoldStore`)
+     * or the latest unsettled segment (`heldTurn:<nativeTurnId>` revision or `start_hold`/`held_turn` item).
      */
-    internal fun extractHeldTurnId(itemsNewestFirst: List<ThreadFeedItem>): String? =
-        latestOpenSegmentItems(itemsNewestFirst).firstNotNullOfOrNull { item ->
+    internal fun extractHeldTurnId(
+        itemsNewestFirst: List<ThreadFeedItem>,
+        scopedThreadId: String? = null,
+    ): String? {
+        scopedThreadId?.takeIf { it.isNotBlank() }?.let { key ->
+            si.goat.mobile.features.threads.ServerQueueAndHoldStore.startHoldFor(key)?.nativeTurnId?.let { return it }
+        }
+        val fromItems = latestOpenSegmentItems(itemsNewestFirst).firstNotNullOfOrNull { item ->
             val fromRev = item.revision
                 ?.takeIf { it.startsWith(HELD_TURN_REVISION_PREFIX) }
                 ?.removePrefix(HELD_TURN_REVISION_PREFIX)
@@ -745,6 +751,11 @@ object ThreadRequestWireParser {
                 null
             }
         }
+        if (fromItems != null) return fromItems
+        return itemsNewestFirst.firstNotNullOfOrNull { item ->
+            item.runId?.let(si.goat.mobile.features.threads.ServerQueueAndHoldStore::startHoldByRunId)?.nativeTurnId
+        }
+    }
 
     /**
      * Resolves verified checkpoint turn numbers by `runId`: explicit `checkpointTurn:<N>` wire

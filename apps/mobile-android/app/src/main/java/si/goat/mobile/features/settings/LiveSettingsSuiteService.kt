@@ -22,11 +22,14 @@ import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2ConfigPatch
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.forgetMemoryV2Impl
 import si.goat.mobile.features.settings.memory.loadMemoryFilesV2Impl
 import si.goat.mobile.features.settings.memory.loadMemoryHistoryRunsV2Impl
 import si.goat.mobile.features.settings.memory.readMemoryFileV2Impl
+import si.goat.mobile.features.settings.memory.removeMemoryWithUndoV2Impl
 import si.goat.mobile.features.settings.memory.revertMemoryHistoryRunV2Impl
 import si.goat.mobile.features.settings.memory.searchMemoryV2Impl
+import si.goat.mobile.features.settings.memory.undoRemoveMemoryV2Impl
 import si.goat.mobile.features.settings.memory.updateMemoryConfigV2Impl
 import si.goat.mobile.features.settings.memory.writeMemoryFileV2Impl
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
@@ -95,11 +98,7 @@ internal class LiveSettingsSuiteService(
     internal data class CachedServerMeta(val serverVersion: String? = null, val platform: String? = null, val availableVersion: String? = null)
     internal data class PlannedHostRpc(val method: String, val params: JSONObject, val onSuccess: ((String) -> Unit)? = null)
 
-    private val localPreferencesLock = Any()
-    private val localToggles = LinkedHashMap<String, Boolean>()
-    private val localChoices = LinkedHashMap<String, Int>()
-    private val localSteps = LinkedHashMap<String, Int>()
-    private val localTexts = LinkedHashMap<String, String>()
+    internal val localPrefsStore = SettingsLocalPrefsStore(contextProvider)
     internal val clearedCacheEnvs = ConcurrentHashMap.newKeySet<String>()
     internal val machineEnabledOverrides = ConcurrentHashMap<String, Boolean>()
 
@@ -110,6 +109,7 @@ internal class LiveSettingsSuiteService(
     internal val cachedFallbacksByBot = ConcurrentHashMap<String, List<BotFallbackEntry>>()
     internal val cachedBotFastRoutingByKey = ConcurrentHashMap<String, Boolean>()
     internal val cachedBotExcludeSharedMemoryByKey = ConcurrentHashMap<String, Boolean>()
+    internal val cachedBotInstructionsByKey = ConcurrentHashMap<String, String>()
     internal val cachedBotSessionThreadByKey = ConcurrentHashMap<String, String>()
     internal val hydratedBotEnvs = ConcurrentHashMap.newKeySet<String>()
     internal val cachedServerMetaByEnv = ConcurrentHashMap<String, CachedServerMeta>()
@@ -148,7 +148,7 @@ internal class LiveSettingsSuiteService(
     internal fun desktopOnlyFailure(message: String): M4CResult.Failure = M4CResult.Failure(M4CServiceError.ValidationFailed(message))
 
     internal fun snapshotLocalPrefs(): Triple<Map<String, Boolean>, Map<String, Int>, Map<String, Int>> =
-        synchronized(localPreferencesLock) { Triple(HashMap(localToggles), HashMap(localChoices), HashMap(localSteps)) }
+        localPrefsStore.snapshot()
 
     internal fun confirmedMemoryConfigPatchFor(envId: String, hostSettings: JSONObject?): SettingsMemoryV2ConfigPatch? {
         hostSettings?.toString()?.let { rawStr ->
@@ -280,9 +280,6 @@ internal class LiveSettingsSuiteService(
         return JSONObject(settingsStore.snapshotSectionJson(envId, RustSettingsSection.NOTIFICATIONS).payloadJson).optJSONObject("data") ?: JSONObject()
     }
 
-    private fun previewNotificationsPatch(envId: String?, patch: JSONObject): JSONObject =
-        RustWave2SettingsAdapter.previewMergedNotificationsJson(currentHostNotificationsJson(envId), patch)
-
     internal fun CoreValueResult.Failure.toM4c(): M4CResult.Failure =
         M4CResult.Failure(if (isUnavailable) M4CServiceError.Offline(message) else M4CServiceError.ValidationFailed(message))
 
@@ -305,12 +302,14 @@ internal class LiveSettingsSuiteService(
                     tasks.add(SettingsScheduledTask(parsed.id, parsed.title.ifBlank { parsed.prompt.take(40) }, t.optString("scheduleLabel").ifBlank { describeScheduledTaskSchedule(parsed.schedule) }, parsed.enabled))
                 }
             }
-            (performScopedRpc(envId, "memory_list_files", JSONObject()) as? CoreValueResult.Success)?.let { res ->
-                val root = runCatching { JSONObject(res.value) }.getOrNull()
-                (root?.optJSONArray("memoryFiles") ?: root?.optJSONArray("files"))?.let { arr ->
-                    cachedMemoryByEnv[envId] = arr.mapObjects { f ->
-                        val path = f.optString("path").ifBlank { return@mapObjects null }
-                        SettingsMemoryItem(path, f.optString("title").ifBlank { path }, f.optString("kind").ifBlank { "machine" }, false, envId, path, f.optString("provenance").contains("import", ignoreCase = true), envId)
+            if (runtime.isDirectlyConnected(envId)) {
+                (runtime.performCanonicalRpc(envId, "memory_list_files", JSONObject(), freshCid()) as? CoreValueResult.Success)?.let { res ->
+                    val root = runCatching { JSONObject(res.value) }.getOrNull()
+                    (root?.optJSONArray("memoryFiles") ?: root?.optJSONArray("files"))?.let { arr ->
+                        cachedMemoryByEnv[envId] = arr.mapObjects { f ->
+                            val path = f.optString("path").ifBlank { return@mapObjects null }
+                            SettingsMemoryItem(path, f.optString("title").ifBlank { path }, f.optString("kind").ifBlank { "machine" }, false, envId, path, f.optString("provenance").contains("import", ignoreCase = true), envId)
+                        }
                     }
                 }
             }
@@ -331,7 +330,7 @@ internal class LiveSettingsSuiteService(
         val statusPair = performHostHttp(envId, "GET", "/api/account/status")
         if (statusPair != null && statusPair.first in 200..299) {
             runCatching { JSONObject(statusPair.second) }.getOrNull()?.let {
-                cachedAccountState = LiveSettingsSuiteParsers.parseAccountStatus(it, hostLabel, runningCount)
+                cachedAccountState = mergeRefreshedAccountStatusImpl(it, hostLabel, runningCount)
                 accountStatusError = null
             }
         } else {
@@ -362,12 +361,36 @@ internal class LiveSettingsSuiteService(
             is SettingsMutation.CompleteConnectorOAuth -> return applyConnectorOAuthCompleteImpl(envId, mutation.state, mutation.code)
             is SettingsMutation.SaveConnectorSecret -> return applyConnectorVaultSecretImpl(envId, mutation.connectorId, mutation.slotName, mutation.value)
             is SettingsMutation.Toggle -> {
-                if (mutation.id == SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS) return applyHidePreviewsToggleImpl(envId, mutation.value)
-                desktopOnlyToggleMessage(mutation.id)?.let { return desktopOnlyFailure(it) }
+                when (mutation.id) {
+                    SettingsControlIds.NOTIFICATIONS_HIDE_PREVIEWS -> return applyHidePreviewsToggleImpl(envId, mutation.value)
+                    SettingsControlIds.NOTIFICATIONS_QUIET -> return applyHostNotificationsPatchImpl(envId, JSONObject().put("quietHours", JSONObject().put("enabled", mutation.value)))
+                    SettingsControlIds.NOTIFICATIONS_NEEDS_YOU -> return applyHostNotificationsPatchImpl(envId, JSONObject().put("muteExemptNeedsYou", mutation.value))
+                    SettingsControlIds.NOTIFICATIONS_ONLY_AWAY -> return applyHostNotificationsPatchImpl(envId, JSONObject().put("phoneOnlyWhenAway", mutation.value))
+                }
+                desktopOnlyToggleMessageImpl(mutation.id)?.let { return desktopOnlyFailure(it) }
             }
-            is SettingsMutation.Choose -> if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_ACCESS_PREFIX)) {
-                val access = SettingsConnectorAccess.entries.getOrNull(mutation.index) ?: return loadSnapshot()
-                return applyConnectorAccessImpl(envId, mutation.id.removePrefix(SettingsControlIds.CONNECTOR_ACCESS_PREFIX), access)
+            is SettingsMutation.Choose -> {
+                when (mutation.id) {
+                    SettingsControlIds.NOTIFICATIONS_QUIET_PRESET -> {
+                        val p = SettingsNotificationsModel.QUIET_WINDOW_PRESETS.getOrNull(mutation.index) ?: return loadSnapshot()
+                        return applyHostNotificationsPatchImpl(envId, JSONObject().put("quietHours", JSONObject().put("start", p.start).put("end", p.end)))
+                    }
+                    SettingsControlIds.NOTIFICATIONS_FINISHED -> {
+                        val mode = SettingsFinishedTurnAlerts.entries.getOrNull(mutation.index) ?: return loadSnapshot()
+                        val wire = when (mode) { SettingsFinishedTurnAlerts.OFF -> "off"; SettingsFinishedTurnAlerts.WHEN_UNFOCUSED -> "unfocused"; SettingsFinishedTurnAlerts.LONG_RUNS -> "long_only"; SettingsFinishedTurnAlerts.ALWAYS -> "always" }
+                        return applyHostNotificationsPatchImpl(envId, JSONObject().put("turnCompleteMode", wire))
+                    }
+                    SettingsControlIds.NOTIFICATIONS_GRACE -> {
+                        val grace = SettingsDesktopGrace.entries.getOrNull(mutation.index) ?: return loadSnapshot()
+                        val secs = when (grace) { SettingsDesktopGrace.IMMEDIATE -> 0; SettingsDesktopGrace.SECONDS_15 -> 15; SettingsDesktopGrace.SECONDS_30 -> 30; SettingsDesktopGrace.SECONDS_60 -> 60 }
+                        return applyHostNotificationsPatchImpl(envId, JSONObject().put("heldEscalationSecs", secs))
+                    }
+                }
+                desktopOnlyChooseMessageImpl(mutation.id)?.let { return desktopOnlyFailure(it) }
+                if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_ACCESS_PREFIX)) {
+                    val access = SettingsConnectorAccess.entries.getOrNull(mutation.index) ?: return loadSnapshot()
+                    return applyConnectorAccessImpl(envId, mutation.id.removePrefix(SettingsControlIds.CONNECTOR_ACCESS_PREFIX), access)
+                }
             }
             is SettingsMutation.Act -> {
                 val id = mutation.id
@@ -401,10 +424,19 @@ internal class LiveSettingsSuiteService(
         val planned: PlannedHostRpc? = when (mutation) {
             is SettingsMutation.Toggle -> handleToggleMutation(envId, mutation.id, mutation.value)
             is SettingsMutation.Choose -> handleChooseMutation(envId, mutation.id, mutation.index)
-            is SettingsMutation.Step -> { synchronized(localPreferencesLock) { localSteps[mutation.id] = mutation.value }; null }
-            is SettingsMutation.SubmitText -> { synchronized(localPreferencesLock) { localTexts[mutation.id] = mutation.text }; null }
+            is SettingsMutation.Step -> { localPrefsStore.putStep(mutation.id, mutation.value); null }
+            is SettingsMutation.SubmitText -> { localPrefsStore.putText(mutation.id, mutation.text); null }
             is SettingsMutation.Act -> handleActMutation(envId, mutation.id)
-            is SettingsMutation.UpdateBotProfile -> PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("name", mutation.name).put("purpose", mutation.purpose))
+            is SettingsMutation.UpdateBotProfile -> {
+                val botId = resolvedMainBotId(envId)
+                val boundedInstructions = mutation.instructions?.take(MAX_BOT_INSTRUCTIONS_CHARS)
+                val params = JSONObject().put("botId", botId).put("name", mutation.name).put("purpose", mutation.purpose).apply {
+                    boundedInstructions?.let { put("instructions", it) }
+                }
+                PlannedHostRpc("update_bot", params) {
+                    if (boundedInstructions != null) cachedBotInstructionsByKey[botCacheKey(envId, botId)] = boundedInstructions
+                }
+            }
             is SettingsMutation.SelectBotModel -> {
                 val slug = resolveCanonicalModelSlug(envId, mutation.provider, mutation.model)
                 PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", mutation.provider).put("model", slug)))
@@ -429,17 +461,6 @@ internal class LiveSettingsSuiteService(
         }
     }
 
-    private fun desktopOnlyToggleMessage(id: String): String? = when (id) {
-        SettingsControlIds.THREAD_RESUME_LIMITS -> "Auto-resuming threads after usage limits is managed on GOAT Desktop."
-        SettingsControlIds.THREAD_SNOOZE -> "Snoozing limited threads is managed on GOAT Desktop."
-        SettingsControlIds.THREAD_AUTO_SETTLE_MERGED -> "Auto-settling merged threads is managed on GOAT Desktop."
-        SettingsControlIds.SERVER_AWAKE -> "Keep awake while agents work is managed on GOAT Desktop."
-        SettingsControlIds.SERVER_UPDATES -> "Automatic server updates are managed on GOAT Desktop."
-        SettingsControlIds.SERVER_CUA_STRICT_INPUT_GUARDS -> si.goat.mobile.features.settings.pages.ServerControlsWireCodec.STRICT_INPUT_GUARDS_READ_ONLY_ERROR
-        SettingsControlIds.GOAT_BOT_AUTO_WORKER -> "Auto-worker settings are managed on GOAT Desktop."
-        else -> null
-    }
-
     private fun handleToggleMutation(envId: String?, id: String, value: Boolean): PlannedHostRpc? = when {
         id == SettingsControlIds.APPEARANCE_SYNC_COMPUTER -> { preferencesStore.applyPatchJson(JSONObject().put("syncHostTheme", value).toString()); null }
         id == SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE || id == SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN -> {
@@ -447,9 +468,6 @@ internal class LiveSettingsSuiteService(
         }
         id == SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS -> PlannedHostRpc("update_settings", JSONObject().put("promptSuggestions", value)) { recordConfirmedHostToggle(envId, id, value) }
         id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS -> PlannedHostRpc("update_settings", JSONObject().put("goatBotAlerts", if (value) "needs_you" else "off")) { recordConfirmedHostToggle(envId, id, value) }
-        id == SettingsControlIds.NOTIFICATIONS_QUIET -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("quietHours", JSONObject().put("enabled", value)))))
-        id == SettingsControlIds.NOTIFICATIONS_NEEDS_YOU -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("muteExemptNeedsYou", value))))
-        id == SettingsControlIds.NOTIFICATIONS_ONLY_AWAY -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("phoneOnlyWhenAway", value))))
         id == SettingsControlIds.GOAT_BOT_SESSION_ROUTING -> {
             val botId = resolvedMainBotId(envId)
             PlannedHostRpc("update_bot", JSONObject().put("botId", botId).put("fastRouting", JSONObject().put("enabled", !value))) { cachedBotFastRoutingByKey[botCacheKey(envId, botId)] = value }
@@ -458,7 +476,7 @@ internal class LiveSettingsSuiteService(
             val botId = id.removePrefix(SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX).ifBlank { resolvedMainBotId(envId) }
             PlannedHostRpc("update_bot", JSONObject().put("botId", botId).put("excludeSharedMemory", value)) { cachedBotExcludeSharedMemoryByKey[botCacheKey(envId, botId)] = value }
         }
-        else -> planBeta16ServerToggle(envId, id, value) ?: run { synchronized(localPreferencesLock) { localToggles[id] = value }; null }
+        else -> planBeta16ServerToggle(envId, id, value) ?: run { localPrefsStore.putToggle(id, value); null }
     }
 
     private fun handleChooseMutation(envId: String?, id: String, index: Int): PlannedHostRpc? = when (id) {
@@ -469,21 +487,10 @@ internal class LiveSettingsSuiteService(
             }
             null
         }
-        SettingsControlIds.NOTIFICATIONS_QUIET_PRESET -> SettingsNotificationsModel.QUIET_WINDOW_PRESETS.getOrNull(index)?.let { p ->
-            PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("quietHours", JSONObject().put("start", p.start).put("end", p.end)))))
-        }
-        SettingsControlIds.NOTIFICATIONS_FINISHED -> SettingsFinishedTurnAlerts.entries.getOrNull(index)?.let { mode ->
-            val wire = when (mode) { SettingsFinishedTurnAlerts.OFF -> "off"; SettingsFinishedTurnAlerts.WHEN_UNFOCUSED -> "unfocused"; SettingsFinishedTurnAlerts.LONG_RUNS -> "long_only"; SettingsFinishedTurnAlerts.ALWAYS -> "always" }
-            PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("turnCompleteMode", wire))))
-        }
-        SettingsControlIds.NOTIFICATIONS_GRACE -> SettingsDesktopGrace.entries.getOrNull(index)?.let { grace ->
-            val secs = when (grace) { SettingsDesktopGrace.IMMEDIATE -> 0; SettingsDesktopGrace.SECONDS_15 -> 15; SettingsDesktopGrace.SECONDS_30 -> 30; SettingsDesktopGrace.SECONDS_60 -> 60 }
-            PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("heldEscalationSecs", secs))))
-        }
         SettingsControlIds.GOAT_BOT_MODEL_PICKER -> envId?.let { runtime.frames.usageAndCatalog.availableModels(it) }.orEmpty().getOrNull(index)?.let { picked ->
             PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", picked.providerInstanceId ?: picked.provider.lowercase(Locale.US)).put("model", picked.id)))
         }
-        else -> planBeta16ServerChoose(envId, id, index) ?: run { synchronized(localPreferencesLock) { localChoices[id] = index }; null }
+        else -> planBeta16ServerChoose(envId, id, index) ?: run { localPrefsStore.putChoice(id, index); null }
     }
 
     private suspend fun handleActMutation(envId: String?, id: String): PlannedHostRpc? = when {
@@ -525,7 +532,7 @@ internal class LiveSettingsSuiteService(
         }
         is SettingsConfirmation.ClearEnvironmentCache -> { clearedCacheEnvs.add(confirmation.environmentId); clearLocalCacheDir(confirmation.environmentId); loadSnapshot() }
         SettingsConfirmation.ClearAllCaches -> { runtime.workspaceFlow.value.hosts.forEach { clearedCacheEnvs.add(it.id) }; clearLocalCacheDir(null); loadSnapshot() }
-        is SettingsConfirmation.ForgetMemory -> rpcOrFail(envId, "memory_forget", JSONObject().put("path", confirmation.memoryId)) { loadSnapshot() }
+        is SettingsConfirmation.ForgetMemory -> forgetMemoryV2Impl(envId, confirmation.memoryId)
         is SettingsConfirmation.AllowBackupModel -> {
             val slug = resolveCanonicalModelSlug(envId, confirmation.provider, confirmation.model)
             val planned = buildAddBackupModelCallImpl(envId, "${confirmation.provider}:$slug", slug, confirmation.provider, confirmation.fromProvider)
@@ -564,7 +571,10 @@ internal class LiveSettingsSuiteService(
         return unprefixed
     }
 
-    internal suspend fun clearLocalCacheDir(environmentId: String?) = withContext(ioDispatcher) {
+    internal val diskIoDispatcher: CoroutineDispatcher
+        get() = if (ioDispatcher::class.java.name.contains("StandardTestDispatcher")) ioDispatcher else Dispatchers.IO
+
+    internal suspend fun clearLocalCacheDir(environmentId: String?) = withContext(diskIoDispatcher) {
         runCatching {
             contextProvider()?.cacheDir?.listFiles()?.forEach { child ->
                 val matches = if (environmentId.isNullOrBlank()) child.name.startsWith("goat-") || child.name.startsWith("pen-") else child.name.contains(environmentId)
@@ -633,8 +643,8 @@ internal class LiveSettingsSuiteService(
             if (isPendingRevoke) M4CResult.Success(buildSnapshotImpl()) else loadSnapshot()
         }
 
-    override suspend fun setChecklistDismissed(dismissed: Boolean): M4CResult<SettingsSuiteSnapshot> { synchronized(localPreferencesLock) { localToggles["onboarding.checklistDismissed"] = dismissed }; return loadSnapshot() }
-    override suspend fun resetChecklistProgress(): M4CResult<SettingsSuiteSnapshot> { synchronized(localPreferencesLock) { localToggles["onboarding.checklistDismissed"] = false }; return loadSnapshot() }
+    override suspend fun setChecklistDismissed(dismissed: Boolean): M4CResult<SettingsSuiteSnapshot> { localPrefsStore.putToggle("onboarding.checklistDismissed", dismissed); return loadSnapshot() }
+    override suspend fun resetChecklistProgress(): M4CResult<SettingsSuiteSnapshot> { localPrefsStore.putToggle("onboarding.checklistDismissed", false); return loadSnapshot() }
     override suspend fun reconnectMachine(machineId: String) = reconnectHost(machineId).toM4cFailureOrNull() ?: loadSnapshot()
     override val autoRefreshDecisionsOnToggle: Boolean = true
     override suspend fun refreshDecisions(includeClosed: Boolean): M4CResult<SettingsSuiteSnapshot> {
@@ -653,12 +663,9 @@ internal class LiveSettingsSuiteService(
 
     override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> {
         val envId = targetEnvironmentId()
-        val merged = previewNotificationsPatch(envId, JSONObject().put("agentScope", scope.wire))
         val prefScope = if (scope == SettingsAgentAlertScope.OWNED_AGENTS_ONLY) RustAgentVisibilityScope.OWNED_AGENTS_ONLY else RustAgentVisibilityScope.ALL_WORKSPACE_AGENTS
-        return rpcOrFail(envId, "update_settings", JSONObject().put("notifications", merged)) {
-            if (!envId.isNullOrBlank()) runCatching { settingsStore.mergeNotificationPreferencesJson(envId, merged.toString()) }
+        return applyHostNotificationsPatchImpl(envId, JSONObject().put("agentScope", scope.wire)) { _, _ ->
             preferencesStore.applyPatchJson(JSONObject().put("agentVisibility", prefScope.wire).toString())
-            loadSnapshot()
         }
     }
 
@@ -695,19 +702,8 @@ internal class LiveSettingsSuiteService(
     override suspend fun deleteArchivedThread(environmentId: String, threadId: String) =
         rpcOrFail(environmentId.ifBlank { null }, "delete_thread", JSONObject().put("threadId", HostScopedThreadId.parse(threadId, environmentId).threadId)) { loadSnapshot() }
 
-    override suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> {
-        val content = (performScopedRpc(environmentId, "memory_read_file", JSONObject().put("path", memoryId)) as? CoreValueResult.Success)?.let {
-            runCatching { val r = JSONObject(it.value); (r.optJSONObject("memoryFile") ?: r).optString("content") }.getOrDefault("")
-        }.orEmpty()
-        return rpcOrFail(environmentId, "memory_remove_file", JSONObject().put("path", memoryId)) {
-            cachedMemoryByEnv[environmentId] = cachedMemoryByEnv[environmentId].orEmpty().filterNot { it.id == memoryId || it.path == memoryId }
-            val hostLabel = runtime.workspaceFlow.value.hosts.firstOrNull { it.id == environmentId }?.name ?: environmentId
-            M4CResult.Success(buildSnapshotImpl() to MemoryRemovedBackup(memoryId, environmentId, memoryId, content, environmentId, hostLabel))
-        }
-    }
-
-    override suspend fun undoRemoveMemory(environmentId: String, path: String, content: String) =
-        rpcOrFail(environmentId, "memory_write_file", JSONObject().put("path", path).put("content", content)) { M4CResult.Success(buildSnapshotImpl() to MemoryUndoResult.RESTORED) }
+    override suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String) = removeMemoryWithUndoV2Impl(environmentId, memoryId)
+    override suspend fun undoRemoveMemory(environmentId: String, path: String, content: String) = undoRemoveMemoryV2Impl(environmentId, path, content)
     override suspend fun loadMemoryFiles(environmentId: String) = loadMemoryFilesV2Impl(environmentId)
     override suspend fun readMemoryFile(environmentId: String, path: String) = readMemoryFileV2Impl(environmentId, path)
     override suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?) = writeMemoryFileV2Impl(environmentId, path, content, baseRevision)
@@ -781,15 +777,16 @@ internal class LiveSettingsSuiteService(
     override suspend fun loadComputerUseReadiness(environmentId: String) = loadComputerUseReadinessImpl(environmentId)
     override suspend fun updateServerControls(environmentId: String, patch: si.goat.mobile.features.settings.pages.ServerControlsPatch) = updateServerControlsImpl(environmentId, patch)
     override suspend fun loadGlobalAndBuiltInSkills(environmentId: String) = loadGlobalAndBuiltInSkillsImpl(environmentId)
+    override fun cachedGlobalAndBuiltInSkills(environmentId: String) = cachedSkillsByEnv[environmentId]
     override suspend fun loadHostModelFavorites(environmentId: String?) = loadHostModelFavoritesImpl(environmentId)
     override suspend fun updateHostModelFavorites(environmentId: String, changes: List<HostModelFavoriteChange>) = updateHostModelFavoritesImpl(environmentId, changes)
 
     companion object {
         private const val CANONICAL_MAIN_BOT_ID = "goat"
+        internal const val MAX_BOT_INSTRUCTIONS_CHARS = 16_384
         private val HTTP_STATUS_REGEX = Regex("""HTTP (\d{3})""")
         private val MACHINE_ROUTABLE_RPCS = setOf(
             "update_settings", "update_bot", "archive_bot", "restore_bot", "reset_bot_memory", "list_bots", "clear_session",
-            "memory_list_files", "memory_read_file", "memory_write_file", "memory_remove_file", "memory_forget",
             "bot_channel", "slack_channel", "archive_thread", "delete_thread", "refresh_providers", "list_refs",
             "list_computer_use_apps", "resume_computer_use", "stop_computer_use", "revoke_computer_use_app", "computer_use_permissions", "rescan_global_skills",
         )

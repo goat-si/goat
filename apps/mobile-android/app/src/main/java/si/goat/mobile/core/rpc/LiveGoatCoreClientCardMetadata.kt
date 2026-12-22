@@ -89,7 +89,10 @@ internal object LiveGoatCoreClientCardMetadata {
         val remoteName = remoteMachine?.optNonNullString("name")?.ifBlank { null }
 
         val kindRaw = obj.optNonNullString("kind").trim().lowercase()
-        val isSubagent = kindRaw == "subagent"
+        val lineageObj = obj.optJSONObject("lineage")
+        val lineageRelationship = lineageObj?.optNonNullString("relationshipToParent")?.trim()?.lowercase()?.ifEmpty { null }
+            ?: if (kindRaw == "subagent") "subagent" else null
+        val isSubagent = kindRaw == "subagent" || lineageRelationship == "subagent"
         val hasOrganizedParentKey = obj.has("organizedParentThreadId")
         val organizedParentId = if (hasOrganizedParentKey && !obj.isNull("organizedParentThreadId")) {
             obj.optNonNullString("organizedParentThreadId").trim().ifEmpty { null }
@@ -99,6 +102,8 @@ internal object LiveGoatCoreClientCardMetadata {
         val launchedByDetached = hasOrganizedParentKey && organizedParentId == null
         val launchedBy = obj.optJSONObject("launchedBy")
         val parentObj = obj.optJSONObject("parent")
+        val directParentThreadId = parentObj?.optNonNullString("threadId")?.trim()?.ifEmpty { null }
+            ?: lineageObj?.optNonNullString("parentThreadId")?.trim()?.ifEmpty { null }
         val launchedKind = launchedBy?.optNonNullString("kind")?.lowercase().orEmpty()
         val launchedVia = launchedBy?.optNonNullString("via")?.lowercase().orEmpty()
         val launchedWorkKind = launchedBy?.optNonNullString("workKind")?.trim()?.lowercase()?.ifEmpty { null }
@@ -234,6 +239,9 @@ internal object LiveGoatCoreClientCardMetadata {
             hasParsedPromptTimestamp = true,
             launchedByDetached = launchedByDetached,
             isRemoteDelegatedChild = isRemoteDelegatedChild,
+            directParentThreadId = directParentThreadId,
+            lineageRelationship = lineageRelationship,
+            isWorkerKind = kindRaw == "worker",
         )
     }
 

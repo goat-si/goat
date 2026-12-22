@@ -684,6 +684,7 @@ final class Build19SlashForceStopNoReplyTests: XCTestCase {
                 "at": "2026-12-22T01:10:00Z",
                 "text": "Ping",
                 "createdBy": "user",
+                "startsRun": true,
             ],
         ]
         let pageData = try JSONSerialization.data(withJSONObject: ["lines": lines])

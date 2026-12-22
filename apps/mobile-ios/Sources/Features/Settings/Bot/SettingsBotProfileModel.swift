@@ -70,20 +70,20 @@ final class SettingsBotProfileModel {
                                  supportsInstructions: previous.supportsInstructions, supportsTools: previous.supportsTools,
                                  imageModels: previous.imageModels, bots: previous.bots)
             } else { snapshot = nil; savedIsolation = [:] }
-            self.error = "Couldn't load bot profile. Try again."
+            self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't load bot profile. Try again.")
         }
     }
     func saveName(botID: String, name: String, avatarImageURL: String? = nil) async {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let snapshot, snapshot.supportsProfileEditing, snapshot.connected, snapshot.writable, !busy, !name.isEmpty,
               snapshot.bots.contains(where: { $0.id == botID && !$0.archived }) else { return }
-        busy = true
+        busy = true; error = nil
         do {
             if let avatarImageURL { try await updateProfile(snapshot.environmentID, botID, name, avatarImageURL) }
             else { try await rename(snapshot.environmentID, botID, name) }
             await refresh()
         }
-        catch { self.error = "Couldn't save bot profile. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save bot profile. Try again.") }
         busy = false
     }
     func setArchived(botID: String, archived: Bool, confirmed: Bool) async {
@@ -91,9 +91,9 @@ final class SettingsBotProfileModel {
               (!archived || confirmed), snapshot.bots.contains(where: {
                   $0.id == botID && !$0.isMain && $0.archived != archived
               }) else { return }
-        busy = true
+        busy = true; error = nil
         do { try await archive(snapshot.environmentID, botID, archived); await refresh() }
-        catch { self.error = "Couldn't change bot archive status. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't change bot archive status. Try again.") }
         busy = false
     }
     func resetMemory(botID: String, confirmed: Bool) async {
@@ -103,7 +103,7 @@ final class SettingsBotProfileModel {
         do {
             try await reset(snapshot.environmentID, botID)
             feedback = "Bot memory reset. Active sessions will start fresh without prior memory."
-        } catch { self.error = "Couldn't reset bot memory. Try again." }
+        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't reset bot memory. Try again.") }
         busy = false
     }
     func resetSession(botID: String) async {
@@ -114,7 +114,7 @@ final class SettingsBotProfileModel {
         do {
             try await clearSession(snapshot.environmentID, threadID)
             feedback = "Session reset. The next message starts a fresh context."
-        } catch { self.error = "Couldn't reset the session. Try again." }
+        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't reset the session. Try again.") }
         busy = false
     }
     func memoryIsSeparate(_ bot: SettingsBotProfile) -> Bool { savedIsolation[bot.id]?.value ?? bot.excludeSharedMemory }
@@ -123,7 +123,7 @@ final class SettingsBotProfileModel {
               snapshot.bots.contains(where: { $0.id == botID && !$0.archived }) else { return }
         busy = true; error = nil
         do { try await changeIsolation(snapshot.environmentID, botID, excluded); savedIsolation[botID] = (excluded, readSerial) }
-        catch { self.error = "Couldn't change bot memory. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't change bot memory. Try again.") }
         busy = false
     }
     func uploadAvatar(data: Data, mimeType: String) async -> String? {
@@ -131,7 +131,7 @@ final class SettingsBotProfileModel {
         busy = true; error = nil
         defer { busy = false }
         do { return try await upload(snapshot.environmentID, data, mimeType) }
-        catch { self.error = "Couldn't upload image. Try again."; return nil }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't upload image. Try again."); return nil }
     }
     func photoReadFailed() { error = "Could not read the selected photo." }
     func beginEditing() { error = nil }
@@ -154,13 +154,13 @@ final class SettingsBotProfileModel {
               name?.isEmpty != true,
               (!update.colorChanged || snapshot.supportsColor), (update.instructions == nil || snapshot.supportsInstructions),
               snapshot.bots.contains(where: { $0.id == botID && !$0.archived }) else { return }
-        busy = true
+        busy = true; error = nil
         let clean = SettingsBotProfileUpdate(name: name, avatarImageURL: update.avatarImageURL,
             colorChanged: update.colorChanged, color: update.color, purpose: update.purpose,
             runtimeMode: update.runtimeMode, finalConfirm: update.finalConfirm, instructions: update.instructions,
             avatarImageChanged: update.avatarImageChanged, avatar: update.avatar, avatarCrop: update.avatarCrop)
         do { try await saveProfileUpdate(snapshot.environmentID, botID, clean); await refresh() }
-        catch { self.error = "Couldn't save bot profile. Try again." }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save bot profile. Try again.") }
         busy = false
     }
     func generateAvatar(prompt: String, model: String?) async -> SettingsBotAvatarCandidate? {
@@ -169,13 +169,13 @@ final class SettingsBotProfileModel {
         busy = true; error = nil
         defer { busy = false }
         do { return try await generate(snapshot.environmentID, prompt, model) }
-        catch { self.error = "Couldn't generate image. Try again."; return nil }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't generate image. Try again."); return nil }
     }
     func adoptAvatar(mediaID: String) async -> String? {
         guard let snapshot, snapshot.supportsProfileEditing, snapshot.connected, snapshot.writable, !busy, !snapshot.imageModels.isEmpty else { return nil }
         busy = true; error = nil
         defer { busy = false }
         do { return try await adopt(snapshot.environmentID, mediaID) }
-        catch { self.error = "Couldn't apply generated image. Try again."; return nil }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't apply generated image. Try again."); return nil }
     }
 }

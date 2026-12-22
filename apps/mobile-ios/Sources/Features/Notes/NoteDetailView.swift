@@ -5,12 +5,19 @@ import SwiftUI
 /// `Start work` entry point, and destructive delete confirmation.
 public struct NoteDetailView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: NoteDetailViewModel
     private let onOpenConflict: (() -> Void)?
     private let onStartWork: (() -> Void)?
     private let onDeleted: (() -> Void)?
     @State private var showDeleteConfirm = false
     @State private var showDiscardConfirm = false
+    @State private var undoHistory: NoteUndoHistory
+    @State private var editorSelection: TextSelection?
+    @State private var isPreviewingMarkdown = false
+    @State private var showLinkSheet = false
+    @State private var linkSheetInitialTitle = ""
+    @State private var pendingLinkRange: NSRange?
 
     public init(
         viewModel: NoteDetailViewModel,
@@ -22,6 +29,11 @@ public struct NoteDetailView: View {
         self.onOpenConflict = onOpenConflict
         self.onStartWork = onStartWork
         self.onDeleted = onDeleted
+        self._undoHistory = State(initialValue: NoteUndoHistory(initialText: viewModel.body))
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     private var isDark: Bool {
@@ -46,7 +58,7 @@ public struct NoteDetailView: View {
                 }
 
                 if viewModel.isLoading && !viewModel.hasLoaded {
-                    LibraryLoadingCard(label: "Loading note…")
+                    LibraryLoadingCard(label: NotesL10n.loadingNote(locale: effectiveLocale))
                 } else if viewModel.isEditing {
                     editorCard
                 } else {
@@ -71,20 +83,22 @@ public struct NoteDetailView: View {
             if viewModel.canEdit {
                 ToolbarItem(placement: .primaryAction) {
                     if viewModel.isEditing {
-                        Button(viewModel.isSaving ? "Saving…" : "Save") {
+                        Button(viewModel.isSaving
+                            ? NotesL10n.saving(locale: effectiveLocale)
+                            : GoatL10n.string(.actionSave, locale: effectiveLocale)) {
                             Task { _ = await viewModel.save() }
                         }
                         .disabled(viewModel.isSaving)
                     } else {
-                        Button("Edit") {
+                        Button(GoatL10n.string(.actionEdit, locale: effectiveLocale)) {
                             viewModel.isEditing = true
                         }
-                        .disabled(viewModel.isDeleting)
+                        .disabled(viewModel.isDeleting || viewModel.isSaving)
                     }
                 }
                 if viewModel.isEditing {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
+                        Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) {
                             if viewModel.isDirty {
                                 showDiscardConfirm = true
                             } else {
@@ -96,17 +110,46 @@ public struct NoteDetailView: View {
                 }
             }
         }
-        .alert("Unsaved note", isPresented: $showDiscardConfirm) {
-            Button("Keep editing", role: .cancel) {}
-            Button("Discard edits", role: .destructive) {
+        .alert(NotesL10n.unsavedNoteTitle(locale: effectiveLocale), isPresented: $showDiscardConfirm) {
+            Button(NotesL10n.keepEditing(locale: effectiveLocale), role: .cancel) {}
+            Button(NotesL10n.discardEdits(locale: effectiveLocale), role: .destructive) {
                 viewModel.discardEdits()
+                undoHistory.reset(to: viewModel.body)
+                isPreviewingMarkdown = false
             }
         } message: {
-            Text("Save your edits on this phone before leaving, or discard them.")
+            Text(NotesL10n.unsavedNoteMessage(locale: effectiveLocale))
         }
-        .alert("Delete note?", isPresented: $showDeleteConfirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) {
+        .sheet(isPresented: $showLinkSheet, onDismiss: { pendingLinkRange = nil }) {
+            NoteLinkInsertSheet(initialTitle: linkSheetInitialTitle) { title, url in
+                let captured = pendingLinkRange.map {
+                    NoteMarkdownFormatter.safeUTF16Range($0, in: viewModel.body)
+                }
+                applyFormatting(.link, overrideSelection: captured, linkTitle: title, linkURL: url)
+                pendingLinkRange = nil
+            }
+        }
+        .onChange(of: viewModel.body) { _, newValue in
+            guard newValue != undoHistory.currentText else { return }
+            if viewModel.isEditing {
+                undoHistory.record(newValue)
+            } else {
+                undoHistory.reset(to: newValue)
+            }
+        }
+        .onChange(of: viewModel.isEditing) { _, editing in
+            if editing {
+                if !viewModel.isDirty {
+                    undoHistory.reset(to: viewModel.body)
+                }
+                isPreviewingMarkdown = false
+            } else {
+                isPreviewingMarkdown = false
+            }
+        }
+        .alert(NotesL10n.deleteNoteConfirmTitle(locale: effectiveLocale), isPresented: $showDeleteConfirm) {
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
+            Button(GoatL10n.string(.actionDelete, locale: effectiveLocale), role: .destructive) {
                 Task {
                     if await viewModel.delete() {
                         onDeleted?()
@@ -114,13 +157,16 @@ public struct NoteDetailView: View {
                 }
             }
         } message: {
-            Text("This removes \(viewModel.path) from the hub.")
+            Text(NotesL10n.deleteNoteConfirmMessage(path: viewModel.path, locale: effectiveLocale))
         }
         .task {
             await viewModel.load()
+            if !viewModel.isEditing || !viewModel.isDirty {
+                undoHistory.reset(to: viewModel.body)
+            }
         }
         .onAppear {
-            if viewModel.hasLoaded && !viewModel.isEditing {
+            if viewModel.hasLoaded && !viewModel.isEditing && !viewModel.isSaving && !viewModel.isDeleting {
                 Task { await viewModel.load() }
             }
         }
@@ -142,7 +188,7 @@ public struct NoteDetailView: View {
                             Task { _ = await viewModel.save() }
                         }
                     } label: {
-                        Text(option.label)
+                        Text(option.localizedLabel(locale: effectiveLocale))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(selected ? palette.primaryForeground.color : palette.foreground.color)
                             .padding(.horizontal, 14)
@@ -157,7 +203,7 @@ public struct NoteDetailView: View {
                             )
                     }
                     .buttonStyle(GoatPlainChromeButtonStyle())
-                    .disabled(!viewModel.canEdit || viewModel.isSaving)
+                    .disabled(!viewModel.canEdit || viewModel.isSaving || viewModel.isDeleting)
                 }
             }
         }
@@ -166,17 +212,17 @@ public struct NoteDetailView: View {
     private var conflictBanner: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Conflict needs review")
+                Text(NotesL10n.syncConflict(locale: effectiveLocale))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
-                Text("Another change landed on the hub while this draft was edited.")
+                Text(NotesL10n.conflictBannerDetail(locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if let onOpenConflict {
-                Button("Compare versions", action: onOpenConflict)
+                Button(NotesL10n.compareVersions(locale: effectiveLocale), action: onOpenConflict)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.primaryForeground.color)
                     .padding(.horizontal, 12)
@@ -202,7 +248,7 @@ public struct NoteDetailView: View {
     private var readerCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             if viewModel.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("Empty note")
+                Text(NotesL10n.emptyNote(locale: effectiveLocale))
                     .goatFont(.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
@@ -227,28 +273,117 @@ public struct NoteDetailView: View {
     }
 
     private var editorCard: some View {
-        TextEditor(text: $viewModel.body)
-            .font(.system(size: 15, weight: .regular, design: .monospaced))
-            .foregroundStyle(palette.foreground.color)
-            .scrollContentBackground(.hidden)
-            .frame(minHeight: 260)
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                    .fill(palette.card.color)
+        VStack(alignment: .leading, spacing: 0) {
+            NoteWysiwygToolbar(
+                isDisabled: viewModel.isSaving || viewModel.isDeleting || !viewModel.canEdit,
+                canUndo: undoHistory.canUndo,
+                canRedo: undoHistory.canRedo,
+                isPreviewing: isPreviewingMarkdown,
+                onFormat: { action in
+                    if action == .link {
+                        let safe = NoteMarkdownFormatter.safeRange(currentSelectionRange(), in: viewModel.body)
+                        linkSheetInitialTitle = String(viewModel.body[safe])
+                        pendingLinkRange = NSRange(safe, in: viewModel.body)
+                        showLinkSheet = true
+                    } else {
+                        applyFormatting(action)
+                    }
+                },
+                onUndo: performUndo,
+                onRedo: performRedo,
+                onTogglePreview: { isPreviewingMarkdown.toggle() }
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-            )
-            .accessibilityLabel("Note markdown editor")
+
+            Rectangle()
+                .fill(palette.hairlineColor)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+
+            if isPreviewingMarkdown {
+                Group {
+                    if viewModel.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(NotesL10n.emptyNote(locale: effectiveLocale))
+                            .goatFont(.body)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    } else {
+                        ThreadMarkdownRendererView(
+                            markdown: viewModel.body,
+                            isMutedProse: false,
+                            insideBorderedSurface: true
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
+                .padding(14)
+            } else {
+                TextEditor(text: $viewModel.body, selection: $editorSelection)
+                    .font(.system(size: 15, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.foreground.color)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 260)
+                    .padding(12)
+                    .accessibilityLabel(NotesL10n.markdownEditorLabel(locale: effectiveLocale))
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
+                .fill(palette.card.color)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+    }
+
+    private func currentSelectionRange() -> Range<String.Index>? {
+        guard let selection = editorSelection else { return nil }
+        switch selection.indices {
+        case .selection(let range):
+            return range
+        case .multiSelection(let rangeSet):
+            return rangeSet.ranges.first
+        @unknown default:
+            return nil
+        }
+    }
+
+    private func applyFormatting(
+        _ action: NoteMarkdownFormatAction,
+        overrideSelection: Range<String.Index>? = nil,
+        linkTitle: String? = nil,
+        linkURL: String? = nil
+    ) {
+        let selection = overrideSelection ?? currentSelectionRange()
+        let result = NoteMarkdownFormatter.apply(
+            action,
+            to: viewModel.body,
+            selection: selection,
+            linkTitle: linkTitle,
+            linkURL: linkURL
+        )
+        guard result.text != viewModel.body else { return }
+        undoHistory.record(result.text)
+        viewModel.body = result.text
+        editorSelection = TextSelection(range: result.selectionRange)
+    }
+
+    private func performUndo() {
+        guard let previous = undoHistory.undo() else { return }
+        viewModel.body = previous
+        editorSelection = TextSelection(insertionPoint: previous.endIndex)
+    }
+
+    private func performRedo() {
+        guard let next = undoHistory.redo() else { return }
+        viewModel.body = next
+        editorSelection = TextSelection(insertionPoint: next.endIndex)
     }
 
     private var actionsBar: some View {
         VStack(spacing: 10) {
             if let onStartWork {
                 Button(action: onStartWork) {
-                    Text("Start work")
+                    Text(NotesL10n.startWork(locale: effectiveLocale))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(palette.primaryForeground.color)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -264,7 +399,9 @@ public struct NoteDetailView: View {
                 Button {
                     showDeleteConfirm = true
                 } label: {
-                    Text(viewModel.isDeleting ? "Deleting…" : "Delete note")
+                    Text(viewModel.isDeleting
+                        ? NotesL10n.deleting(locale: effectiveLocale)
+                        : NotesL10n.deleteNote(locale: effectiveLocale))
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(palette.danger.color)
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -278,7 +415,7 @@ public struct NoteDetailView: View {
                         )
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .disabled(viewModel.isDeleting)
+                .disabled(viewModel.isDeleting || viewModel.isSaving)
             }
         }
     }

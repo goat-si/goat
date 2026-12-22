@@ -9,6 +9,7 @@ public protocol GoatBotFullServicing: Sendable {
     /// Live feed operations for one chat. Ending the consumer (task cancellation) terminates the stream.
     func chatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
+    func cancelQueued(botID: String, chatID: String, inputID: String) async throws
     func stopTurn(botID: String, chatID: String) async throws
     func resetSession(botID: String, chatID: String) async throws
     func resetBotMemory(botID: String) async throws
@@ -39,6 +40,9 @@ public protocol GoatBotFullServicing: Sendable {
 }
 
 public extension GoatBotFullServicing {
+    func cancelQueued(botID: String, chatID: String, inputID: String) async throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "cancelQueued")
+    }
     func isRosterSyncing(machineID: String?) async -> Bool { false }
     func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
@@ -197,6 +201,10 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
         emit(botID, chatID, .appendText(rowID: reply.id, offset: 0, text: "Got it"))
         emit(botID, chatID, .appendText(rowID: reply.id, offset: 6, text: " — working on it."))
         emit(botID, chatID, .finishRow(rowID: reply.id))
+    }
+
+    public func cancelQueued(botID: String, chatID: String, inputID: String) async throws {
+        emit(botID, chatID, .removeRow(rowID: inputID))
     }
 
     public func stopTurn(botID: String, chatID: String) async throws {

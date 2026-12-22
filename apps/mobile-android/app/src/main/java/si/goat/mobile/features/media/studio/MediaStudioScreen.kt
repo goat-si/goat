@@ -31,10 +31,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.models.CoreConnectionState
@@ -273,6 +278,7 @@ private fun MediaConnectHostEmpty(onBack: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MediaStudioContent(
     controller: MediaStudioController,
@@ -294,6 +300,7 @@ private fun MediaStudioContent(
     var picking by remember { mutableStateOf(false) }
     var providersOpen by remember { mutableStateOf(false) }
     var activeOption by remember { mutableStateOf<MediaOptionKind?>(null) }
+    var maskEditorOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(controller, lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -317,6 +324,8 @@ private fun MediaStudioContent(
     val hasProviders = (capabilities.data?.providers?.size ?: 0) > 0
     val isFiltered = state.filter != MediaLibraryFilter.ALL
     val gridState = rememberLazyStaggeredGridState()
+    val uiScope = rememberCoroutineScope()
+    val pullState = rememberPullToRefreshState()
 
     val shouldLoadMore by remember(gridState, state.nextCursor, state.items.size) {
         derivedStateOf {
@@ -396,7 +405,13 @@ private fun MediaStudioContent(
                         ),
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) { controller.setFilter(filter) }
+                            .clickable(role = Role.Button) {
+                                if (isSelected) {
+                                    uiScope.launch { gridState.animateScrollToItem(0) }
+                                } else {
+                                    controller.setFilter(filter)
+                                }
+                            }
                             .semantics { selected = isSelected },
                     ) {
                         Text(
@@ -414,7 +429,12 @@ private fun MediaStudioContent(
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .pullToRefresh(
+                        isRefreshing = state.isRefreshing,
+                        state = pullState,
+                        onRefresh = { controller.pullRefresh() },
+                    ),
             ) {
                 val tileWidthPx = remember(maxWidth, density) {
                     val colWidth = ((maxWidth - 32.dp - 8.dp) / 2f).coerceAtLeast(80.dp)
@@ -505,6 +525,11 @@ private fun MediaStudioContent(
                         }
                     }
                 }
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = state.isRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
             }
 
             MediaPromptCapsule(
@@ -523,6 +548,23 @@ private fun MediaStudioContent(
                     picking = true
                 },
                 onOpenOption = { activeOption = it },
+                onOpenMaskEditor = { maskEditorOpen = true },
+                onClearMask = controller::clearMask,
+            )
+        }
+
+        val maskSourcePreview = draft.references.firstOrNull()?.let { it.previewUrl ?: it.path }
+        LaunchedEffect(maskEditorOpen, maskSourcePreview) {
+            if (maskEditorOpen && maskSourcePreview == null) {
+                maskEditorOpen = false
+            }
+        }
+        if (maskEditorOpen && maskSourcePreview != null) {
+            MediaMaskCanvasOverlay(
+                sourcePreviewPath = maskSourcePreview,
+                loadBitmap = { path -> loadBitmap(path, viewerWidthPx) },
+                onCancel = { maskEditorOpen = false },
+                onExportMask = controller::uploadMaskBytes,
             )
         }
 

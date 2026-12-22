@@ -3,7 +3,6 @@ package si.goat.mobile.features.bots.chat
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,11 +36,13 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -142,6 +143,7 @@ fun GoatBotChatScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GoatBotChatScreenContent(
     viewModel: GoatBotFullViewModel,
@@ -184,13 +186,10 @@ private fun GoatBotChatScreenContent(
             viewModel.load()
         }
     }
-    BackHandler(enabled = state.findOpen) {
-        viewModel.closeFind()
-    }
     val snapshot = state.snapshot
     val botName = snapshot?.botName?.takeIf { it.isNotBlank() } ?: "GOAT Bot"
     val headerVis = GoatBotHeaderVisibility.resolve(snapshot, hasEditBotDestination = onEditBot != null)
-    val selectedMatchEntryId = state.findMatchEntryIds.getOrNull(state.findSelectedIndex)
+    val selectedMatchEntryId = state.focusedFindMatch?.entryId ?: state.findMatchEntryIds.getOrNull(state.findSelectedIndex)
     val conversationKey = "${snapshot?.environmentId.orEmpty()}:${snapshot?.activeChatTabId ?: snapshot?.activeThreadId ?: "main"}"
 
     // S1-01: Suppress foreground pushes & unread badges while this bot chat is foreground & uncovered.
@@ -242,6 +241,11 @@ private fun GoatBotChatScreenContent(
                     navigateAfterClosingHomeSheet { open(envId, threadId) }
                 }
             },
+            onOpenArtifact = onOpenArtifact?.let { opener ->
+                { artId, ver ->
+                    navigateAfterClosingHomeSheet { opener(artId, ver) }
+                }
+            },
         )
     }
     GoatBotRunConfirmationDialog(state = state, viewModel = viewModel)
@@ -280,12 +284,18 @@ private fun GoatBotChatScreenContent(
                 onOpenFind = viewModel::openFind,
             )
             if (state.findOpen) {
+                val findEntries = remember(snapshot) {
+                    GoatBotFindMatches.toFindEntries(GoatBotCleanView.filterEntries(snapshot))
+                }
                 GoatBotFindBar(
+                    entries = findEntries,
                     query = state.findQuery,
-                    matchCount = state.findMatchEntryIds.size,
-                    selectedIndex = state.findSelectedIndex,
+                    openId = state.findOpenId,
+                    hasOlderHistory = snapshot?.hasMoreHistory == true,
+                    isLoadingOlder = state.isLoadingOlderHistory,
                     onQueryChange = viewModel::updateFindQuery,
-                    onStep = viewModel::stepFind,
+                    onRevealMatch = viewModel::revealFindMatch,
+                    onLoadOlder = if (snapshot?.hasMoreHistory == true) viewModel::loadOlderHistory else null,
                     onClose = viewModel::closeFind,
                 )
             }
@@ -304,13 +314,19 @@ private fun GoatBotChatScreenContent(
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (!transcript.hasAnyRows) {
-                GoatBotEmptyChat(
-                    state = state,
-                    botName = botName,
-                    onSelectStarter = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = false) },
-                    onRetry = viewModel::load,
-                    loadAvatarImage = avatarLoader,
-                )
+                PullToRefreshBox(
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = viewModel::pullRefresh,
+                    modifier = Modifier.fillMaxSize().testTag("goat-bot-chat-ptr"),
+                ) {
+                    GoatBotEmptyChat(
+                        state = state,
+                        botName = botName,
+                        onSelectStarter = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = false) },
+                        onRetry = viewModel::load,
+                        loadAvatarImage = avatarLoader,
+                    )
+                }
             } else {
                 key(conversationKey) {
                     GoatBotTranscript(
@@ -336,6 +352,9 @@ private fun GoatBotChatScreenContent(
                         conversationKey = conversationKey,
                         isReadingOnScreen = isReadingOnScreen,
                         sendGeneration = state.sendGeneration,
+                        isRefreshing = state.isRefreshing,
+                        onRefresh = viewModel::pullRefresh,
+                        focusedFindMatch = state.focusedFindMatch,
                     )
                 }
             }
@@ -358,6 +377,14 @@ private fun GoatBotChatScreenContent(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+        snapshot?.deferredModelSwitch?.let { deferred ->
+            GoatBotDeferredSwitchBanner(
+                deferred = deferred,
+                mayStop = canDraftRoutine,
+                stopping = state.isStoppingRun,
+                onSwitchNow = viewModel::switchModelNow,
             )
         }
         GoatBotLiveStatusFooter(

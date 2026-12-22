@@ -35,7 +35,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import java.util.Locale
+import si.goat.mobile.features.threads.formatLaunchGroupSummary
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -102,7 +105,7 @@ internal fun ThreadListV2BotsFoldHeader(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(colors.statusOnline),
+                            .background(colors.foregroundTertiary),
                     )
                 }
             }
@@ -140,7 +143,7 @@ internal fun ThreadListV2BotsFoldRow(
             modifier = Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(colors.statusOnline),
+                .background(colors.foregroundTertiary),
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -294,6 +297,12 @@ internal fun ThreadListV2LaunchGroupRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val config = LocalConfiguration.current
+    val activeLocale = if (!config.locales.isEmpty) config.locales[0] ?: Locale.getDefault() else Locale.getDefault()
+    val displayLabel = remember(entry.kindCounts, entry.label, activeLocale) {
+        if (entry.kindCounts.totalCount > 0) formatLaunchGroupSummary(entry.kindCounts, activeLocale) else entry.label
+    }
+    val stateDesc = stringResource(if (entry.expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
     val startPad = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 4).dp
     Box(
         modifier = modifier
@@ -303,12 +312,11 @@ internal fun ThreadListV2LaunchGroupRow(
             .clickable(
                 enabled = !entry.disabled,
                 role = Role.Button,
-                onClickLabel = "${if (entry.expanded) "Collapses" else "Expands"} the threads this thread launched.",
                 onClick = { onToggle(entry.parentKey, entry.expanded) },
             )
             .semantics(mergeDescendants = true) {
-                contentDescription = "Launched threads: ${entry.label}"
-                stateDescription = if (entry.expanded) "Expanded" else "Collapsed"
+                contentDescription = displayLabel
+                stateDescription = stateDesc
             }
             .padding(start = startPad, end = 20.dp, top = 4.dp, bottom = 4.dp),
         contentAlignment = Alignment.CenterStart,
@@ -329,7 +337,7 @@ internal fun ThreadListV2LaunchGroupRow(
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = entry.label,
+                text = displayLabel,
                 style = GoatTokens.TabularNumericStyle.copy(fontSize = 12.sp),
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -344,7 +352,7 @@ internal fun ThreadListV2LaunchGroupRow(
                         val dotColor = when (state) {
                             ThreadListV2LaunchChildState.WORKING -> colors.foregroundMuted
                             ThreadListV2LaunchChildState.ATTENTION -> colors.focus
-                            ThreadListV2LaunchChildState.FINISHED -> colors.statusOnline
+                            ThreadListV2LaunchChildState.FINISHED -> colors.foregroundTertiary
                         }
                         Box(
                             modifier = Modifier

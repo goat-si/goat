@@ -328,14 +328,62 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
     }
 
+    /// Applies canonical `ComposerContextRecord` extraction (`thread`, `app`) and `<goat_context version="1">`
+    /// capability serialization (`@Computer`, `@Browser`, `@Phone`) to `start_thread` params.
+    public static func applyStartThreadContextWire(
+        to params: inout [String: Any],
+        text: String,
+        remoteMachineForThread: (String) -> ComposerContextWireMachine?
+    ) {
+        let prepared = ComposerContextWireSerializer.prepareForSend(
+            text: text,
+            remoteMachineForThread: remoteMachineForThread
+        )
+        let trimmedText = prepared.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedText.isEmpty {
+            params["text"] = trimmedText
+        }
+        let records = prepared.contextRecords
+        if !records.isEmpty {
+            params["contextRecords"] = records
+        }
+    }
+
+    private func remoteMachineForMentionedThread(
+        rawThreadID: String,
+        targetEnvironmentID: String
+    ) -> ComposerContextWireMachine? {
+        for (_, card) in frames.threadList.allLifecycleRecords() where card.rawThreadID == rawThreadID {
+            let transportLabel = frames.hostLabel(for: card.transportEnvironmentID)
+                ?? lock.withLock { pairedMachines[card.transportEnvironmentID]?.displayName }
+            if let resolved = ComposerContextWireSerializer.resolveRemoteMachine(
+                remoteMachineNodeID: card.remoteMachineNodeID,
+                remoteMachineName: card.remoteMachineName,
+                transportEnvironmentID: card.transportEnvironmentID,
+                transportLabel: transportLabel,
+                targetEnvironmentID: targetEnvironmentID
+            ) {
+                return resolved
+            }
+        }
+        return nil
+    }
+
     private func buildStartThreadParams(
         environmentID: String, transportEnvironmentID: String, remoteMachine: RemoteMachineWireTarget?, projectId: String, cwd: String?,
         workspace: NewTaskWorkspaceSelection, configuration: ComposerConfiguration, text: String, uploadedAttachments: [NewTaskUploadedAttachment]
     ) throws -> [String: Any] {
         var params: [String: Any] = ["kind": "user", "runtimeMode": configuration.runtimeMode.rawValue, "interactionMode": configuration.interactionMode.rawValue]
-        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedText.isEmpty { params["text"] = trimmedText }
-        params["title"] = LiveThreadTitleSeed.derive(text: text, attachments: uploadedAttachments.map { att in
+        let targetEnvID = remoteMachine?.nodeID ?? environmentID
+        Self.applyStartThreadContextWire(
+            to: &params,
+            text: text,
+            remoteMachineForThread: { rawThreadID in
+                self.remoteMachineForMentionedThread(rawThreadID: rawThreadID, targetEnvironmentID: targetEnvID)
+            }
+        )
+        let titleSeedText = ComposerContextWireSerializer.plainTextForTitleSeed(text)
+        params["title"] = LiveThreadTitleSeed.derive(text: titleSeedText, attachments: uploadedAttachments.map { att in
             let meta = cachedUploadedAttachmentMetadata(environmentID: att.transportEnvironmentId.isEmpty ? transportEnvironmentID : att.transportEnvironmentId, uploadedAttachmentID: att.uploadedAttachmentId)
             return LiveThreadTitleSeed.AttachmentInput(type: meta?.type ?? (att.mimeType.lowercased().hasPrefix("image/") ? "image" : "file"), name: meta?.name ?? att.fileName)
         })
@@ -390,5 +438,77 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     private static func environmentKind(for label: String) -> NewTaskEnvironmentOption.Kind {
         let l = label.lowercased()
         return (l.contains("book") || l.contains("mbp") || l.contains("laptop")) ? .laptop : (l.contains("linux") || l.contains("server") || l.contains("oracle")) ? .server : l.contains("cloud") ? .cloud : .desktop
+    }
+}
+
+extension LiveGoatCoreClient: NewTaskMentionAppsClientProtocol {
+    public func listNewTaskDesktopAppsListing(environmentID: String) async throws -> NewTaskDesktopAppsListing {
+        let (transportEnvID, remote) = try resolveNewTaskTransport(for: environmentID)
+        // `list_desktop_apps` is a closed local frame without a `machine` field.
+        guard remote == nil else { return NewTaskDesktopAppsListing(apps: []) }
+        let raw = try await performCanonicalRPC(
+            environmentID: transportEnvID,
+            method: "list_desktop_apps",
+            paramsJSON: "{}",
+            clientRequestID: UUID().uuidString
+        )
+        return Self.parseDesktopAppsListing(from: raw)
+    }
+
+    public static func parseDesktopAppsListing(from rawJSON: String?) -> NewTaskDesktopAppsListing {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else {
+            return NewTaskDesktopAppsListing(apps: [])
+        }
+        let container = (root["desktopApps"] as? [String: Any]) ?? root
+        let entries = (container["apps"] as? [[String: Any]]) ?? []
+        let enabled = (container["computerUseEnabled"] as? Bool) ?? true
+        let rawUnavailable = (container["unavailableReason"] as? String)?.trimmedNonEmpty
+        let unavailableReason: String? = {
+            if !enabled { return "Computer Use is turned off on this computer." }
+            guard let rawUnavailable else { return nil }
+            switch rawUnavailable {
+            case "computer_use_disabled", "disabled":
+                return "Computer Use is turned off on this computer."
+            case "unsupported_platform":
+                return "Computer Use is not supported on this computer."
+            case "permissions_needed", "missing_permission":
+                return "Grant Screen Recording and Accessibility permissions on this computer."
+            case "helper_unavailable":
+                return "Computer Use helper is unavailable on this computer."
+            default:
+                return "Computer Use is unavailable on this computer."
+            }
+        }()
+        let apps: [NewTaskMentionApp] = entries.compactMap { item in
+            guard let id = (item["id"] as? String)?.trimmedNonEmpty else { return nil }
+            let name = (item["name"] as? String)?.trimmedNonEmpty ?? id
+            let aliases = ((item["aliases"] as? [String]) ?? []).compactMap(\.trimmedNonEmpty)
+            return NewTaskMentionApp(bundleID: id, name: name, aliases: aliases)
+        }
+        return NewTaskDesktopAppsListing(
+            apps: apps,
+            computerUseEnabled: enabled,
+            unavailableReason: unavailableReason
+        )
+    }
+}
+
+extension CutoverGatedGoatCoreClient: NewTaskMentionAppsClientProtocol {
+    public func listNewTaskDesktopAppsListing(environmentID: String) async throws -> NewTaskDesktopAppsListing {
+        try await gated("loading desktop apps") { underlying in
+            guard let provider = underlying as? any NewTaskMentionAppsClientProtocol else {
+                return NewTaskDesktopAppsListing(apps: [])
+            }
+            return try await provider.listNewTaskDesktopAppsListing(environmentID: environmentID)
+        }
+    }
+}
+
+extension DeferredLiveGoatCoreClient: NewTaskMentionAppsClientProtocol {
+    func listNewTaskDesktopAppsListing(environmentID: String) async throws -> NewTaskDesktopAppsListing {
+        guard let provider = resolveForPenPairing() as? any NewTaskMentionAppsClientProtocol else {
+            return NewTaskDesktopAppsListing(apps: [])
+        }
+        return try await provider.listNewTaskDesktopAppsListing(environmentID: environmentID)
     }
 }

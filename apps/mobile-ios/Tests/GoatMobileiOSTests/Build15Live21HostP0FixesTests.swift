@@ -985,8 +985,12 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let chatViewSource = try String(
-            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView.swift"),
+        let chatTabsSource = try String(
+            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatChromeViews.swift"),
+            encoding: .utf8
+        )
+        let attachmentStripSource = try String(
+            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotComposerAttachments.swift"),
             encoding: .utf8
         )
         let composerSource = try String(
@@ -994,13 +998,13 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(
-            chatViewSource.contains(".frame(height: GoatTokens.Layout.minTouchTarget)")
-                && chatViewSource.contains(".fixedSize(horizontal: false, vertical: true)"),
+            chatTabsSource.contains(".frame(height: GoatTokens.Layout.minTouchTarget)")
+                && chatTabsSource.contains(".fixedSize(horizontal: false, vertical: true)"),
             "GoatBotChatTabs horizontal ScrollView must constrain its vertical height so 2+ chats never create a giant blank gap"
         )
         XCTAssertTrue(
-            composerSource.contains(".frame(height: GoatBotFullMetrics.attachmentTile)")
-                && composerSource.contains(".fixedSize(horizontal: false, vertical: true)")
+            attachmentStripSource.contains(".frame(height: GoatBotFullMetrics.attachmentTile)")
+                && attachmentStripSource.contains(".fixedSize(horizontal: false, vertical: true)")
                 && composerSource.contains("ComposerCapsuleLayout("),
             "GoatBotAttachmentStrip must constrain height and GoatBotComposerBar must reuse single-identity ComposerCapsuleLayout"
         )

@@ -85,6 +85,10 @@ internal class LivePullRequestCoreCalls(
     )
 
     internal data class PullRequestCheckLogResult(val log: String?, val detail: String?)
+    internal data class PullRequestAssigneeCandidate(val id: String, val login: String, val name: String?, val avatarUrl: String?, val isAssigned: Boolean)
+    internal data class PullRequestAssigneeCandidateList(val candidates: List<PullRequestAssigneeCandidate>, val truncated: Boolean)
+    internal data class PullRequestMilestoneCandidate(val number: Int, val title: String, val description: String?, val dueOn: String?, val isCurrent: Boolean)
+    internal data class PullRequestMilestoneCandidateList(val candidates: List<PullRequestMilestoneCandidate>, val truncated: Boolean)
 
     private val observedSeq = AtomicLong(1L)
 
@@ -641,6 +645,30 @@ internal class LivePullRequestCoreCalls(
         prRpc(ref, "pull_request_check_log", { put("checkUrl", checkUrl) }) { root ->
             val payload = root.optJSONObject("pullRequestCheckLog") ?: root
             PullRequestCheckLogResult(payload.optStrOrNull("log"), payload.optStrOrNull("detail"))
+        }
+
+    internal suspend fun loadPullRequestAssigneeCandidates(ref: PullRequestRef, query: String? = null): CoreValueResult<PullRequestAssigneeCandidateList> =
+        prRpc(ref, "pull_request_assignee_candidates", { put("input", JSONObject().apply { query?.trim()?.takeIf { it.isNotEmpty() }?.let { put("query", it) } }) }) { root ->
+            val p = root.optJSONObject("pullRequestAssigneeCandidates") ?: root
+            val list = p.optJSONArray("candidates").mapObjects { c ->
+                PullRequestAssigneeCandidate(c.optString("id").ifBlank { c.optString("login") }, c.optString("login"), c.optStrOrNull("name"), c.optStrOrNull("avatarUrl"), c.optBoolean("isAssigned", false))
+            }
+            PullRequestAssigneeCandidateList(list, p.optBoolean("truncated", false))
+        }
+
+    internal suspend fun loadPullRequestBaseCandidates(ref: PullRequestRef): CoreValueResult<List<String>> =
+        prRpc(ref, "pull_request_base_candidates", { put("input", JSONObject()) }) { root ->
+            val arr = root.optJSONArray("pullRequestBaseCandidates") ?: root.optJSONObject("pullRequestBaseCandidates")?.optJSONArray("branches") ?: return@prRpc emptyList()
+            buildList(arr.length()) { for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add) }
+        }
+
+    internal suspend fun loadPullRequestMilestoneCandidates(ref: PullRequestRef, query: String? = null): CoreValueResult<PullRequestMilestoneCandidateList> =
+        prRpc(ref, "pull_request_milestone_candidates", { put("input", JSONObject().apply { query?.trim()?.takeIf { it.isNotEmpty() }?.let { put("query", it) } }) }) { root ->
+            val p = root.optJSONObject("pullRequestMilestoneCandidates") ?: root
+            val list = p.optJSONArray("candidates").mapObjects { c ->
+                c.optInt("number", 0).takeIf { it > 0 }?.let { PullRequestMilestoneCandidate(it, c.optString("title"), c.optStrOrNull("description"), c.optStrOrNull("dueOn"), c.optBoolean("isCurrent", false)) }
+            }.filterNotNull()
+            PullRequestMilestoneCandidateList(list, p.optBoolean("truncated", false))
         }
 
     internal suspend fun setPullRequestAssignees(ref: PullRequestRef, assignees: List<String>, assigned: Boolean): CoreValueResult<Unit> =

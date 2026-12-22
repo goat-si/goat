@@ -43,6 +43,11 @@ struct GoatBotComposerBar: View {
     @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
     @FocusState private var isComposerFocused: Bool
 
+    /// Matches RN & `NewTaskDraftComposer`: allows videos alongside photos whenever attachments are accepted.
+    static func allowsVideoSelection(for viewModel: GoatBotFullViewModel) -> Bool {
+        viewModel.bot?.acceptsAttachments == true
+    }
+
     private var title: String { viewModel.bot?.name ?? "" }
 
     private var layoutMode: GoatBotComposerLayoutMode {
@@ -57,6 +62,21 @@ struct GoatBotComposerBar: View {
         VStack(spacing: 6) {
             suggestionMenu
             if !staticLayout {
+                if let deferred = viewModel.deferredProviderSwitch {
+                    GoatBotDeferredSwitchBanner(
+                        info: deferred,
+                        mayStop: viewModel.chatCanSend,
+                        isStopping: viewModel.stopPending,
+                        onSwitchNow: { Task { await viewModel.switchNowFromDeferredSwitch() } }
+                    )
+                    .padding(.horizontal, 12)
+                }
+                GoatBotTargetChipView(
+                    target: viewModel.addressedBotTarget,
+                    unknownHandle: viewModel.unknownBotHandle,
+                    onClear: { viewModel.clearAddressedBotTarget() }
+                )
+                .padding(.horizontal, 12)
                 ComposerDictationStatusRow(voice: voice)
                     .padding(.horizontal, 12)
             }
@@ -86,13 +106,18 @@ struct GoatBotComposerBar: View {
         }
     }
 
-    /// RN GoatBotSuggestTray: the / and @ rows right above the box, shown only while something matches.
+    /// RN GoatBotSuggestTray: `$`, `@`, and `/` rows right above the box, shown while something matches.
     @ViewBuilder
     private var suggestionMenu: some View {
         let items = viewModel.composerSuggestions
         if !items.isEmpty {
-            GoatBotSuggestTray(items: items) { viewModel.pickSuggestion($0) }
-                .padding(.horizontal, 12)
+            GoatBotSuggestTray(
+                items: items,
+                loadAvatar: viewModel.loadAvatar,
+                onSelect: { viewModel.pickSuggestion($0) },
+                onDismiss: { viewModel.dismissSuggestions() }
+            )
+            .padding(.horizontal, 12)
         }
     }
 
@@ -128,8 +153,6 @@ struct GoatBotComposerBar: View {
         }
         .padding(.horizontal, ComposerCapsuleStyle.horizontalScreenInset)
         .padding(.bottom, 8)
-        .photosPicker(isPresented: $showsPhotos, selection: $photoSelection, matching: .images)
-        .onChange(of: photoSelection) { _, items in stagePhotos(items) }
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): viewModel.stageFiles(urls)
@@ -137,6 +160,17 @@ struct GoatBotComposerBar: View {
             }
         }
         #if os(iOS)
+        .sheet(isPresented: $showsPhotos) {
+            ComposerPhotoLibraryPicker(
+                selectionLimit: max(1, GoatBotAttachmentLimits.maxCount - viewModel.attachments.count),
+                includesVideos: Self.allowsVideoSelection(for: viewModel)
+            ) { results in
+                showsPhotos = false
+                guard !results.isEmpty else { return }
+                stagePickerResults(results)
+            }
+            .ignoresSafeArea()
+        }
         .fullScreenCover(isPresented: $showsCamera) {
             GoatBotCameraPicker { data in
                 if let data {
@@ -151,6 +185,13 @@ struct GoatBotComposerBar: View {
             }
             .ignoresSafeArea()
         }
+        #else
+        .photosPicker(
+            isPresented: $showsPhotos,
+            selection: $photoSelection,
+            matching: Self.allowsVideoSelection(for: viewModel) ? .any(of: [.images, .videos]) : .images
+        )
+        .onChange(of: photoSelection) { _, items in stagePhotos(items) }
         #endif
     }
 
@@ -233,7 +274,11 @@ struct GoatBotComposerBar: View {
 
     private func perform(_ item: GoatBotComposerMenuItem) {
         switch item {
-        case .photoLibrary: showsPhotos = true
+        case .photoLibrary:
+            Task { @MainActor in
+                await Task.yield()
+                showsPhotos = true
+            }
         case .takePhoto: openCamera()
         case .chooseFiles: showsFiles = true
         case .newRoutine: viewModel.newRoutine()
@@ -256,6 +301,37 @@ struct GoatBotComposerBar: View {
         #endif
     }
 
+    #if os(iOS)
+    private func stagePickerResults(_ results: [PHPickerResult]) {
+        let generation = viewModel.generation
+        let limit = max(0, GoatBotAttachmentLimits.maxCount - viewModel.attachments.count)
+        let capped = Array(results.prefix(limit))
+        Task {
+            for result in capped {
+                do {
+                    guard let url = try await ComposerAttachmentPickers.copyPickerItemToTemp(result.itemProvider) else { continue }
+                    defer { try? FileManager.default.removeItem(at: url) }
+                    let data = try Data(contentsOf: url)
+                    let mime = GoatBotFullViewModel.mimeType(for: url)
+                    viewModel.stageData(
+                        data,
+                        fileName: url.lastPathComponent,
+                        mimeType: mime,
+                        failureTitle: GoatBotChatCopy.attachFailed,
+                        expectedGeneration: generation
+                    )
+                } catch {
+                    viewModel.reportAttachmentFailure(
+                        title: GoatBotChatCopy.attachFailed,
+                        message: error.localizedDescription,
+                        expectedGeneration: generation
+                    )
+                }
+            }
+        }
+    }
+    #endif
+
     private func stagePhotos(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         photoSelection = []
@@ -263,13 +339,21 @@ struct GoatBotComposerBar: View {
         Task {
             for (index, item) in items.enumerated() {
                 let type = item.supportedContentTypes.first
-                let name = "photo-\(index + 1).\(type?.preferredFilenameExtension ?? "jpg")"
+                let isVideo = DraftAttachmentMediaMIME.isPickedVideoContentTypes(item.supportedContentTypes)
+                let ext = DraftAttachmentMediaMIME.preferredFileExtension(
+                    forMimeType: type?.preferredMIMEType,
+                    isVideoHint: isVideo,
+                    existingExtension: type?.preferredFilenameExtension ?? ""
+                )
+                let prefix = isVideo ? "video" : "photo"
+                let name = "\(prefix)-\(index + 1).\(ext)"
+                let fallbackMime = isVideo ? "video/mp4" : "image/jpeg"
                 do {
                     guard let data = try await item.loadTransferable(type: Data.self) else { continue }
                     viewModel.stageData(
                         data,
                         fileName: name,
-                        mimeType: type?.preferredMIMEType ?? "image/jpeg",
+                        mimeType: type?.preferredMIMEType ?? fallbackMime,
                         failureTitle: GoatBotChatCopy.attachFailed,
                         expectedGeneration: generation
                     )
@@ -387,19 +471,22 @@ struct GoatBotComposerBar: View {
         )
         switch resolvedAction {
         case .stop:
+            let stopStyle = ComposerCapsuleStyle.resolved(for: palette)
             Button {
                 Task { await viewModel.stop() }
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(GoatHexColor(hex: 0xFFFFFF).color)
+                    .foregroundStyle(stopStyle.stopForeground.color)
                     .frame(width: 34, height: 34)
-                    .background(palette.danger.color, in: Circle())
+                    .background(
+                        (viewModel.stopPending ? stopStyle.stopPendingBackground : stopStyle.stopBackground).color,
+                        in: Circle()
+                    )
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OpaqueComposerActionButtonStyle())
             .disabled(viewModel.stopPending)
-            .opacity(viewModel.stopPending ? 0.5 : 1)
             .accessibilityLabel(viewModel.stopPending ? GoatBotChatCopy.stopping(title) : GoatBotChatCopy.stop(title))
         case .stopAndSendDictation:
             Button {
@@ -410,7 +497,7 @@ struct GoatBotComposerBar: View {
                         phaseAfter: voice.state.phase,
                         canSend: viewModel.canSubmit
                     ) else { return }
-                    viewModel.send()
+                    viewModel.sendWithComposerTriggers()
                 }
             } label: {
                 Image(systemName: "arrow.up")
@@ -444,7 +531,7 @@ struct GoatBotComposerBar: View {
             .accessibilityLabel(viewModel.isLiveVoicePresented ? "Open live voice" : "Start live voice")
         case .send(let enabled):
             Button {
-                viewModel.send()
+                viewModel.sendWithComposerTriggers()
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .semibold))
@@ -460,122 +547,4 @@ struct GoatBotComposerBar: View {
         }
     }
 }
-
-/// RN ComposerAttachmentStrip: 72pt tiles with a remove button on each.
-struct GoatBotAttachmentStrip: View {
-    @Environment(\.goatPalette) private var palette
-    let attachments: [ComposerAttachmentItem]
-    let staticLayout: Bool
-    let onRemove: (String) -> Void
-
-    var body: some View {
-        Group {
-            if staticLayout {
-                tiles
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) { tiles }
-                    .frame(height: GoatBotFullMetrics.attachmentTile)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var tiles: some View {
-        HStack(spacing: 10) {
-            ForEach(attachments) { item in
-                ZStack(alignment: .topTrailing) {
-                    tile(item)
-                    Button {
-                        onRemove(item.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(GoatHexColor(hex: 0xFFFFFF).color)
-                            .frame(width: GoatBotFullMetrics.attachmentRemove, height: GoatBotFullMetrics.attachmentRemove)
-                            .background(Color.black.opacity(0.55), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(4)
-                    .accessibilityLabel(GoatBotChatCopy.removeAttachment(item.fileName))
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func tile(_ item: ComposerAttachmentItem) -> some View {
-        let shape = RoundedRectangle(cornerRadius: GoatBotFullMetrics.attachmentRadius, style: .continuous)
-        if item.mimeType.hasPrefix("image/"), let image = GoatBotLocalImage.load(item.localURI) {
-            image
-                .resizable()
-                .scaledToFill()
-                .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
-                .clipShape(shape)
-                .accessibilityLabel("Open \(item.fileName)")
-        } else {
-            VStack(spacing: 4) {
-                Image(systemName: "doc")
-                    .font(.system(size: 22))
-                    .foregroundStyle(palette.iconMuted.color)
-                Text(item.fileName)
-                    .font(.caption2)
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
-                    .padding(.horizontal, 4)
-            }
-            .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
-            .background(palette.groupedCard.color, in: shape)
-            .accessibilityLabel("Open \(item.fileName)")
-        }
-    }
-}
-
-enum GoatBotLocalImage {
-    static func load(_ uri: String) -> Image? {
-        guard let url = URL(string: uri), let data = try? Data(contentsOf: url) else { return nil }
-        #if canImport(UIKit)
-        return UIImage(data: data).map { Image(uiImage: $0) }
-        #elseif canImport(AppKit)
-        return NSImage(data: data).map { Image(nsImage: $0) }
-        #else
-        return nil
-        #endif
-    }
-}
-
-#if os(iOS)
-/// The system camera for Take Photo; returns a JPEG or nil when cancelled.
-struct GoatBotCameraPicker: UIViewControllerRepresentable {
-    let onFinish: (Data?) -> Void
-
-    func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController()
-        picker.sourceType = .camera
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
-
-    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let onFinish: (Data?) -> Void
-
-        init(onFinish: @escaping (Data?) -> Void) { self.onFinish = onFinish }
-
-        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            let image = info[.originalImage] as? UIImage
-            onFinish(image?.jpegData(compressionQuality: 0.9))
-            picker.dismiss(animated: true)
-        }
-
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-            onFinish(nil)
-            picker.dismiss(animated: true)
-        }
-    }
-}
-#endif
 

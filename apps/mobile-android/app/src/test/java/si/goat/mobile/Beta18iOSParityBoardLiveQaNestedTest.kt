@@ -359,18 +359,24 @@ class Beta18iOSParityBoardLiveQaNestedTest {
             )
             val notes = LiveNotesHostCalls(runtime)
 
-            // 1. notes.list returning a structured NoteError inside Success JSON must surface Failure (never empty feed!).
+            // 1. S1-P1-19: notes.list on a relayed peer fails closed locally without issuing a remote RPC,
+            //    while notes.list on the direct Hub returning a structured NoteError must surface Failure (never empty feed!).
+            val peerListRes = notes.loadNotesFeed("peer-mini")
+            assertTrue("Relayed peer notes.list must fail closed: $peerListRes", peerListRes is CoreValueResult.Failure)
+            assertEquals("local_only", (peerListRes as CoreValueResult.Failure).errorCode)
+            assertTrue(peerListRes.isUnavailable)
+            assertTrue("Relayed peer notes.list must not send an RPC", bridge.sentRpcs.none { it.method == "notes.list" })
+
             bridge.rpcResponder = { _ ->
-                true to """{"_tag":"NoteError","reason":"forbidden","message":"Notes access denied on peer-mini."}"""
+                true to """{"_tag":"NoteError","reason":"forbidden","message":"Notes access denied on env-hub."}"""
             }
-            val listRes = notes.loadNotesFeed("peer-mini")
+            val listRes = notes.loadNotesFeed("env-hub")
             val lastListRpc = bridge.sentRpcs.last()
             assertEquals("notes.list", lastListRpc.method)
             assertEquals("env-hub", lastListRpc.environmentId)
-            assertEquals(
-                "Remote peer notes.list must carry machine.nodeId=peer-mini, got: ${lastListRpc.paramsJson}",
-                "peer-mini",
-                JSONObject(lastListRpc.paramsJson).optJSONObject("machine")?.optString("nodeId"),
+            assertTrue(
+                "Direct Hub notes.list must omit machine routing, got: ${lastListRpc.paramsJson}",
+                JSONObject(lastListRpc.paramsJson).optJSONObject("machine") == null,
             )
             assertTrue("Structured NoteError on notes.list must fail honestly: $listRes", listRes is CoreValueResult.Failure)
             val listMsg = (listRes as CoreValueResult.Failure).message

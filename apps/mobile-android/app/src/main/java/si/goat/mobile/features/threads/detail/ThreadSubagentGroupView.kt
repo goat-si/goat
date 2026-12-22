@@ -17,9 +17,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -231,7 +233,7 @@ private fun SubagentMemberRow(
         else -> colors.foregroundMuted
     }
     val statusLabel = subagentStatusLabel(agent.status)
-    val openableChild = if (onOpenChildThread != null) agent.childThreadId else null
+    val openableChild = agent.childThreadId?.takeIf { it.isNotBlank() && onOpenChildThread != null }
 
     Row(
         modifier = Modifier
@@ -309,6 +311,37 @@ private fun SubagentMemberRow(
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(14.dp),
                     )
+                }
+            }
+            val showReadOnly = agent.isProviderNative && agent.childThreadId.isNullOrBlank()
+            if (showReadOnly || !agent.remoteHost.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (showReadOnly) {
+                        ProviderNativeReadOnlyBadge(colors = colors)
+                    }
+                    if (!agent.remoteHost.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Computer,
+                                contentDescription = null,
+                                tint = colors.foregroundTertiary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = agent.remoteHost,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
             if (!agent.modelLabel.isNullOrBlank() || !agent.providerId.isNullOrBlank()) {

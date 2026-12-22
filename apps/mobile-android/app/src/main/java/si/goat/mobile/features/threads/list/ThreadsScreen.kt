@@ -73,6 +73,8 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 internal enum class ThreadsListItemContentType {
     FEEDBACK,
     PENDING_DRAFTS,
+    LIVE_ATTENTION,
+    THREAD_GROUPS,
     BOTS_FOLD_HEADER,
     BOTS_FOLD_ROW,
     PRIORITY_HEADER,
@@ -207,6 +209,7 @@ fun ThreadsScreen(
     modifier: Modifier = Modifier,
     onNewTerminal: (() -> Unit)? = null,
     immediateHubBanner: Boolean = false,
+    scrollToTopNonce: Int = 0,
 ) {
     val activeViewModel = viewModel ?: rememberLocalThreadsViewModel(coreClient)
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
@@ -417,6 +420,9 @@ fun ThreadsScreen(
                 onResetFilters = activeViewModel::resetThreadFilters,
             )
 
+            val groupsMount = if (!state.terminalsSelected && !state.isSearchOpen) {
+                rememberThreadsListGroupsMountState(coreClient, state.selectedMachineId ?: preferredHubId, state.allThreads, state.metadataByThreadId)
+            } else null
             val savedDrafts = si.goat.mobile.features.threads.newtask.rememberNewTaskPendingDrafts(coreClient)
             if (!state.terminalsSelected && savedDrafts.isNotEmpty() && state.listItems.isEmpty() && !state.isProjectingInitial) {
                 si.goat.mobile.features.threads.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
@@ -438,6 +444,9 @@ fun ThreadsScreen(
                     threadTitles = threadTitles,
                     onNewTerminal = resolvedNewTerminal,
                     onOpenTerminal = resolvedOpenTerminal,
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = onPullRefresh,
+                    scrollToTopNonce = scrollToTopNonce,
                     modifier = Modifier.weight(1f),
                 )
             } else if (state.isProjectingInitial && state.listItems.isEmpty()) {
@@ -464,24 +473,15 @@ fun ThreadsScreen(
                 )
             } else {
                 val listState = rememberLazyListState()
+                LaunchedEffect(scrollToTopNonce) { if (scrollToTopNonce > 0) listState.animateScrollToItem(0) }
                 val botsFoldExpanded = (state.listItems.firstOrNull() as? ThreadListV2Entry.BotsFoldHeader)?.expanded == true
                 val listScopeKey = remember(
-                    state.selectedMachineId,
-                    state.selectedProjectKey,
-                    state.searchQuery,
-                    state.workingShelfExpanded,
-                    state.snoozedShelfExpanded,
-                    state.settledShelfExpanded,
-                    botsFoldExpanded,
+                    state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
+                    state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
                 ) {
                     listOf(
-                        state.selectedMachineId,
-                        state.selectedProjectKey,
-                        state.searchQuery,
-                        state.workingShelfExpanded,
-                        state.snoozedShelfExpanded,
-                        state.settledShelfExpanded,
-                        botsFoldExpanded,
+                        state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
+                        state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
                     )
                 }
 
@@ -531,6 +531,7 @@ fun ThreadsScreen(
                                 si.goat.mobile.features.threads.newtask.NewTaskPendingDraftSection(coreClient, savedDrafts)
                             }
                         }
+                        threadsListAttentionAndGroupsHeader(groupsMount, state.selectedMachineId ?: preferredHubId.orEmpty(), onOpenThreadByRef)
                         items(
                             items = displayedListItems,
                             key = { entry -> entry.key },

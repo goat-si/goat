@@ -48,6 +48,7 @@ import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.storage.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
+import si.goat.mobile.features.usage.widget.attachAgentActivityWidgetCoordinator
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
 import si.goat.mobile.features.voice.VoiceAudioPermissionHost
 import si.goat.mobile.features.voice.VoicePermission
@@ -210,10 +211,11 @@ class MainActivity : FragmentActivity() {
         contentView.doOnAttach {
             ViewCompat.requestApplyInsets(it)
         }
-        // Defer home-screen widget coordinator attachment off Frame 0 so setContent paints first.
+        // Defer home-screen widget coordinator attachments off Frame 0 so setContent paints first.
         scheduleAfterFirstFrame(contentView) {
             if (!isDestroyed && !isFinishing) {
                 attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
+                attachAgentActivityWidgetCoordinator(activity = this, coreClient = client)
             }
         }
         // Keep Android notification badge count synchronized off the main thread while started (PAR-14).
@@ -303,7 +305,7 @@ class MainActivity : FragmentActivity() {
         super.onDestroy()
     }
 
-    /** A link delivered to the running app (launchMode singleTask). */
+    /** A link delivered to the running app (launchMode singleTop, multi-window safe). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -341,8 +343,7 @@ class MainActivity : FragmentActivity() {
             ?: GoatPushMessageHandler.extractDeepLinkFromPushExtras(extras)
             ?: return
         if (action != Intent.ACTION_VIEW && action != Intent.ACTION_MAIN && action != null) return
-        if (rawUrl.substringBefore(':').lowercase() !in GoatDeepLink.schemes) return
-        val normalized = normalizeNativeDeepLinkUrl(rawUrl)
+        val normalized = resolveIncomingDeepLinkUrl(rawUrl) ?: return
         if (MobileOAuthContract.isOAuthCallbackUrl(normalized)) {
             val oauthClient = activeCoreClient as? OAuthCallbackClient ?: return
             lifecycleScope.launch { oauthClient.handleOAuthCallback(normalized) }
@@ -400,6 +401,22 @@ class MainActivity : FragmentActivity() {
                 BiometricAuthorizationResult.Authorized -> InboxBiometricOutcome.Authorized
                 is BiometricAuthorizationResult.Cancelled -> InboxBiometricOutcome.Cancelled
                 is BiometricAuthorizationResult.Unavailable -> InboxBiometricOutcome.Unavailable(outcome.reason)
+            }
+        }
+
+        /**
+         * Resolves either an allowlisted custom GOAT scheme URL or an allowlisted `https://` App
+         * Link (`U-P0-11`) into a canonical deep-link URL safe for [GoatNavigationState.deliverLink].
+         */
+        internal fun resolveIncomingDeepLinkUrl(rawUri: String): String? {
+            if (rawUri.any(Char::isISOControl)) return null
+            val trimmed = rawUri.trim()
+            if (trimmed.isEmpty()) return null
+            val scheme = trimmed.substringBefore(':', "").lowercase()
+            return when {
+                scheme in GoatDeepLink.schemes -> normalizeNativeDeepLinkUrl(trimmed)
+                scheme == "https" -> GoatDeepLink.normalizeHttpsAppLink(trimmed)
+                else -> null
             }
         }
 

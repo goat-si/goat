@@ -121,6 +121,8 @@ public final class NoteDetailViewModel {
 
     private var savedBody: String = ""
     private var savedStatus: GoatNoteStatus = .idea
+    private var loadGeneration: UInt64 = 0
+    private var mutationGeneration: UInt64 = 0
 
     public init(
         environmentID: String,
@@ -160,13 +162,27 @@ public final class NoteDetailViewModel {
     }
 
     public func load() async {
+        // S1-P0-6: Never let a load race an active save or delete.
+        guard !isSaving, !isDeleting else { return }
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        let mutationGen = mutationGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if generation == loadGeneration {
+                isLoading = false
+            }
+        }
         if let draft = outbox.entry(environmentID: environmentID, path: path) {
+            guard generation == loadGeneration, mutationGen == mutationGeneration, !isSaving, !isDeleting else { return }
+            canEdit = client.canEditNotes(environmentID: environmentID)
+            if !canEdit { isEditing = false }
             if let draftTitle = draft.title, !draftTitle.isEmpty { title = draftTitle }
-            body = draft.body
-            status = draft.status
+            if !(isEditing && isDirty) {
+                body = draft.body
+                status = draft.status
+            }
             revision = draft.baseRevision
             conflictCurrent = draft.conflictCurrent
             errorMessage = draft.lastError
@@ -177,17 +193,21 @@ public final class NoteDetailViewModel {
         }
         do {
             let doc = try await client.readNote(environmentID: environmentID, path: path)
+            guard generation == loadGeneration, mutationGen == mutationGeneration, !isSaving, !isDeleting else { return }
             canEdit = client.canEditNotes(environmentID: environmentID)
             if !canEdit { isEditing = false }
             title = doc.title
-            body = doc.body
-            status = doc.status
             revision = doc.revision
             savedBody = doc.body
             savedStatus = doc.status
             conflictCurrent = nil
+            if !(isEditing && isDirty) {
+                body = doc.body
+                status = doc.status
+            }
             hasLoaded = true
         } catch {
+            guard generation == loadGeneration, mutationGen == mutationGeneration, !isSaving, !isDeleting else { return }
             canEdit = client.canEditNotes(environmentID: environmentID)
             if !canEdit { isEditing = false }
             // If this is a brand-new note being drafted, let the user author it cleanly;
@@ -202,6 +222,7 @@ public final class NoteDetailViewModel {
     @discardableResult
     public func save() async -> Bool {
         guard canEdit, !isSaving, !isDeleting else { return false }
+        mutationGeneration &+= 1
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
@@ -216,13 +237,13 @@ public final class NoteDetailViewModel {
             let clientRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
             let outboxRevoked = try outbox.isRevokedEnv(environmentID: environmentID)
             if clientRevoked || outboxRevoked {
-                errorMessage = "This hub was revoked. Re-pair to edit notes."
+                errorMessage = NotesL10n.revokedEditError()
                 return false
             }
             if let existing = existingEntry {
                 if existing.isConflict {
                     conflictCurrent = existing.conflictCurrent
-                    errorMessage = "This note has an unresolved conflict. Compare versions to resolve."
+                    errorMessage = NotesL10n.unresolvedConflictSaveError()
                     return false
                 }
                 if existing.inFlight {
@@ -281,22 +302,38 @@ public final class NoteDetailViewModel {
                 title = doc.title
                 revision = doc.revision
                 conflictCurrent = nil
-                if let remaining {
+                savedBody = doc.body
+                savedStatus = doc.status
+                // S1-P0-6: Fence against in-flight typing while `writeNote` was awaiting!
+                let userEditedDuringSave = (body != draftBody || status != draftStatus)
+                if userEditedDuringSave {
+                    // Keep the user's live edits & keep the editor open so newer keystrokes are never wiped.
+                    isEditing = true
+                } else if let remaining {
                     body = remaining.body
                     status = remaining.status
-                    savedBody = doc.body
-                    savedStatus = doc.status
                 } else {
                     body = doc.body
                     status = doc.status
-                    savedBody = doc.body
-                    savedStatus = doc.status
                     isEditing = false
                 }
                 return true
             case .conflict(let current):
                 conflictCurrent = current
                 do {
+                    // C-Gate R2 P2 #5: Preserve any typing performed while `writeNote` was awaiting before marking conflict.
+                    if body != draftBody || status != draftStatus {
+                        _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+                        _ = try outbox.enqueue(
+                            environmentID: environmentID,
+                            path: path,
+                            title: title,
+                            body: body,
+                            status: status,
+                            tags: draftTags,
+                            baseRevision: draftRevision
+                        )
+                    }
                     _ = try outbox.markConflict(
                         environmentID: environmentID,
                         path: path,
@@ -306,7 +343,7 @@ public final class NoteDetailViewModel {
                     errorMessage = error.localizedDescription
                     return false
                 }
-                errorMessage = "This note changed on the hub. Compare versions to resolve."
+                errorMessage = NotesL10n.noteChangedOnHubError()
                 return false
             }
         } catch {
@@ -317,9 +354,10 @@ public final class NoteDetailViewModel {
                 // Preserve any newer concurrent edit & tags written during the in-flight await.
                 let live = outbox.entry(environmentID: environmentID, path: path)
                 let hasNewerConcurrentEdit = live.map { $0.localUpdatedAtMs > inFlightEntry.localUpdatedAtMs } ?? false
+                let userEditedInMemory = (body != draftBody || status != draftStatus)
                 let keepTitle = hasNewerConcurrentEdit ? live?.title : draftTitle
-                let keepBody = hasNewerConcurrentEdit ? (live?.body ?? draftBody) : draftBody
-                let keepStatus = hasNewerConcurrentEdit ? (live?.status ?? draftStatus) : draftStatus
+                let keepBody = userEditedInMemory ? body : (hasNewerConcurrentEdit ? (live?.body ?? draftBody) : draftBody)
+                let keepStatus = userEditedInMemory ? status : (hasNewerConcurrentEdit ? (live?.status ?? draftStatus) : draftStatus)
                 let keepTags = live?.tags ?? draftTags
                 let keepRevision = hasNewerConcurrentEdit ? live?.baseRevision : draftRevision
                 do {
@@ -344,14 +382,19 @@ public final class NoteDetailViewModel {
     }
 
     public func discardEdits() {
+        mutationGeneration &+= 1
         body = savedBody
         status = savedStatus
         isEditing = false
+        if let entry = outbox.entry(environmentID: environmentID, path: path), !entry.isConflict {
+            _ = try? outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+        }
     }
 
     @discardableResult
     public func delete() async -> Bool {
         guard canEdit, !isDeleting, !isSaving else { return false }
+        mutationGeneration &+= 1
         isDeleting = true
         errorMessage = nil
         defer { isDeleting = false }

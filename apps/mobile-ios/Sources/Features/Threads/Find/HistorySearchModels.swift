@@ -9,12 +9,12 @@ public enum HistorySearchScope: String, CaseIterable, Identifiable, Sendable, Eq
 
     public var id: String { rawValue }
 
-    /// Tab chip title matching RN `HistorySearchSheet.tsx:111-112`.
-    public func label(thisLabel: String) -> String {
+    /// Tab chip title matching RN `HistorySearchSheet.tsx:111-112`, localized EN/KO.
+    public func label(thisLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
         switch self {
-        case .thread: return thisLabel
-        case .subtree: return "Subtree"
-        case .all: return "All chats"
+        case .thread: return FindL10n.localizedThisLabel(thisLabel, locale: locale)
+        case .subtree: return FindL10n.scopeSubtree(locale: locale)
+        case .all: return FindL10n.scopeAllChats(locale: locale)
         }
     }
 }
@@ -26,10 +26,14 @@ public enum HistorySearchHitSource: String, Sendable, Equatable, Hashable {
     case title
 
     public var displayLabel: String {
+        displayLabel(locale: GoatL10n.activeLocale)
+    }
+
+    public func displayLabel(locale: Locale) -> String {
         switch self {
-        case .user: return "You"
-        case .assistant: return "Assistant"
-        case .title: return "Title"
+        case .user: return FindL10n.sourceYou(locale: locale)
+        case .assistant: return FindL10n.sourceAssistant(locale: locale)
+        case .title: return FindL10n.sourceTitle(locale: locale)
         }
     }
 }

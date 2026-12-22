@@ -460,6 +460,7 @@ public final class GoatBotFullViewModel {
         alert = nil
         pendingMemoryReset = false
         isModelPickerPresented = false
+        resetModelSwitchStateForChatSwitch()
         guard id != nil else {
             loadPhase = .loaded
             return
@@ -509,10 +510,11 @@ public final class GoatBotFullViewModel {
     func loadChat(generation captured: Int) async {
         guard let bot, let chatID else { return }
         let serviceBotID = canonicalServiceBotID(for: bot)
+        let startedModelSwitchSeq = currentModelSwitchSeq
         do {
             let snapshot = try await service.loadChat(botID: serviceBotID, chatID: chatID)
             guard captured == generation, !Task.isCancelled else { return }
-            apply(snapshot: snapshot)
+            apply(snapshot: snapshot, startedModelSwitchSeq: startedModelSwitchSeq)
             loadPhase = .loaded
             syncUnreadStateAfterRowChange(
                 snapshotLastVisitedAt: snapshot.lastVisitedAt,
@@ -529,7 +531,7 @@ public final class GoatBotFullViewModel {
         }
     }
 
-    func apply(snapshot: GoatBotChatSnapshot) {
+    func apply(snapshot: GoatBotChatSnapshot, startedModelSwitchSeq: UInt64? = nil) {
         let mergedRows = Self.reconcileSnapshotRows(
             existing: rows,
             incoming: snapshot.rows,
@@ -539,8 +541,11 @@ public final class GoatBotFullViewModel {
             baselineCounts: optimisticBaselineUserCountByKey
         )
         replaceRows(mergedRows)
-        if let snapModel = snapshot.modelState, activeModelState != snapModel {
+        if let snapModel = snapshot.modelState,
+           !shouldIgnoreSnapshotModelState(snapModel, startedModelSwitchSeq: startedModelSwitchSeq),
+           activeModelState != snapModel {
             activeModelState = snapModel
+            recordAcceptedSnapshotModelState()
         }
         let incomingIDs = Set(snapshot.rows.map(\.id))
         let preservedEarlierRows = mergedRows.contains { row in
@@ -577,6 +582,7 @@ public final class GoatBotFullViewModel {
         }
         if liveStatus != snapshot.liveStatus { liveStatus = snapshot.liveStatus }
         if turnRunning != snapshot.turnRunning { turnRunning = snapshot.turnRunning }
+        syncRunningProviderState(turnRunning: snapshot.turnRunning, snapshotProviderInstanceID: snapshot.activeTurnProviderInstanceID)
         if !snapshot.turnRunning, stopPending { stopPending = false }
         if snapshotActiveWork != snapshot.activeWork { snapshotActiveWork = snapshot.activeWork }
         let nextBriefing = (bot?.isMain == true && chatID == chats.first?.id) ? snapshot.briefing : nil

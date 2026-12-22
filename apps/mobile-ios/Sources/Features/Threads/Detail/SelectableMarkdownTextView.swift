@@ -5,123 +5,74 @@ import UIKit
 import AppKit
 #endif
 
-/// Pure width-constrained intrinsic sizing policy for `SelectableMarkdownTextView`.
-/// Ensures strictly positive SwiftUI layout flexibility (`minWidth < maxWidth`) so `HStack`/`VStack`
-/// NEVER crush prose to 50% width, while allowing assistant prose to span 100% of viewport width
-/// and user message bubbles (`shrinkWrapsWidth: true`) to hug short messages without clipping.
-enum SelectableMarkdownSizing {
-    static let maxMeasureWidth: CGFloat = 4_096
-
-    static func resolveSize(
-        proposal: ProposedViewSize,
-        fallbackWidth: CGFloat = 390,
-        shrinkWrapsWidth: Bool,
-        measure: (CGFloat) -> CGSize
-    ) -> CGSize {
-        let safeFallback = (fallbackWidth.isFinite && fallbackWidth > 0)
-            ? min(maxMeasureWidth, max(1, fallbackWidth))
-            : 390
-
-        guard let proposedWidth = proposal.width, !proposedWidth.isNaN else {
-            let fit = measure(safeFallback)
-            let width = min(safeFallback, max(1, finiteCeil(fit.width)))
-            return CGSize(width: width, height: finiteCeil(fit.height))
-        }
-
-        if proposedWidth <= 0 {
-            let fit = measure(safeFallback)
-            return CGSize(width: 1, height: finiteCeil(fit.height))
-        }
-
-        if !proposedWidth.isFinite {
-            let fit = measure(maxMeasureWidth)
-            let width = min(maxMeasureWidth, max(1, finiteCeil(fit.width)))
-            return CGSize(width: width, height: finiteCeil(fit.height))
-        }
-
-        let targetWidth = min(maxMeasureWidth, max(1, proposedWidth))
-        let fit = measure(targetWidth)
-        let baseHeight = finiteCeil(fit.height)
-
-        if shrinkWrapsWidth {
-            let naturalWidth = finiteCeil(fit.width)
-            let paddedWidth = min(targetWidth, max(1, naturalWidth + 1))
-            if paddedWidth < targetWidth {
-                let remeasured = measure(paddedWidth)
-                return CGSize(width: paddedWidth, height: max(baseHeight, finiteCeil(remeasured.height)))
-            }
-            return CGSize(width: targetWidth, height: baseHeight)
-        }
-
-        return CGSize(width: targetWidth, height: baseHeight)
-    }
-
-    static func widthBucket(
-        proposal: ProposedViewSize,
-        fallbackWidth: CGFloat = 390
-    ) -> (bucket: Int, finiteTargetWidth: CGFloat?) {
-        let safeFallback = (fallbackWidth.isFinite && fallbackWidth > 0)
-            ? min(maxMeasureWidth, max(1, fallbackWidth))
-            : 390
-        let fallbackQuarterPt = max(1, Int((safeFallback * 4).rounded()))
-        guard let proposedWidth = proposal.width, !proposedWidth.isNaN else {
-            return (-fallbackQuarterPt, nil)
-        }
-        if proposedWidth <= 0 {
-            return (-10_000_000 - fallbackQuarterPt, nil)
-        }
-        if !proposedWidth.isFinite {
-            return (Int.max, nil)
-        }
-        let targetWidth = min(maxMeasureWidth, max(1, proposedWidth))
-        let bucket = max(1, Int((targetWidth * 4).rounded()))
-        return (bucket, targetWidth)
-    }
-
-    @MainActor
-    static func resolveSizeCached(
-        cacheKey: ThreadMarkdownProseCacheKey,
-        proposal: ProposedViewSize,
-        fallbackWidth: CGFloat = 390,
-        shrinkWrapsWidth: Bool,
-        cache: SelectableMarkdownSizeCache = .shared,
-        measure: (CGFloat) -> CGSize
-    ) -> CGSize {
-        let (bucket, finiteTargetWidth) = widthBucket(proposal: proposal, fallbackWidth: fallbackWidth)
-        let key = SelectableMarkdownSizeCacheKey(
-            proseCacheKey: cacheKey,
-            widthBucket: bucket,
-            shrinkWrapsWidth: shrinkWrapsWidth
-        )
-        if let cached = cache.get(key) {
-            if let targetWidth = finiteTargetWidth {
-                let resolvedWidth = shrinkWrapsWidth ? min(targetWidth, cached.width) : targetWidth
-                return CGSize(width: resolvedWidth, height: cached.height)
-            }
-            return cached
-        }
-        let computed = resolveSize(
-            proposal: proposal,
-            fallbackWidth: fallbackWidth,
-            shrinkWrapsWidth: shrinkWrapsWidth,
-            measure: measure
-        )
-        cache.set(key, value: computed)
-        return computed
-    }
-
-    private static func finiteCeil(_ value: CGFloat) -> CGFloat {
-        (value.isFinite && value >= 0) ? ceil(value) : 0
-    }
-}
-
 #if canImport(UIKit)
 /// Lightweight `UITextView` subclass that draws RN 1:1 rounded surface + 1pt hairline borders
 /// behind contiguous `.goatBlockquoteSurface` attributed ranges without breaking continuous
 /// cross-block text selection.
 final class GoatSelectableProseUITextView: UITextView {
+    static let defaultContainerWidth: CGFloat = 390
     var quoteFillColor: UIColor = .clear
     var quoteBorderColor: UIColor = .clear
+    private var lastSyncedLayoutWidth: CGFloat = 0
+    private var lastSyncedTextLength: Int = -1
+    private var needsTextLayoutSync: Bool = true
+
+    func markTextLayoutDirty() {
+        needsTextLayoutSync = true
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let targetWidth = bounds.width > 0 ? bounds.width : textContainer.size.width
+        guard targetWidth > 0 else { return }
+        let widthChanged = abs(textContainer.size.width - targetWidth) > 0.5
+        if widthChanged || textContainer.size.height < bounds.height {
+            textContainer.size = CGSize(width: targetWidth, height: .greatestFiniteMagnitude)
+        }
+        let currentLength = attributedText?.length ?? 0
+        if needsTextLayoutSync || widthChanged || abs(lastSyncedLayoutWidth - targetWidth) > 0.5 || lastSyncedTextLength != currentLength {
+            syncTextLayoutIfNeeded(width: targetWidth)
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        ensurePositiveContainerWidth(fallback: window?.windowScene?.screen.bounds.width ?? Self.defaultContainerWidth)
+        needsTextLayoutSync = true
+        setNeedsLayout()
+        setNeedsDisplay()
+    }
+
+    func ensurePositiveContainerWidth(fallback: CGFloat = GoatSelectableProseUITextView.defaultContainerWidth) {
+        let preferred = bounds.width > 0
+            ? bounds.width
+            : (fallback.isFinite && fallback > 0 ? fallback : Self.defaultContainerWidth)
+        if textContainer.size.width <= 0 || (bounds.width > 0 && abs(textContainer.size.width - bounds.width) > 0.5) {
+            textContainer.size = CGSize(width: preferred, height: .greatestFiniteMagnitude)
+            needsTextLayoutSync = true
+        }
+    }
+
+    func syncTextLayoutIfNeeded(width: CGFloat? = nil) {
+        guard let attributed = attributedText, attributed.length > 0 else {
+            lastSyncedTextLength = 0
+            needsTextLayoutSync = false
+            return
+        }
+        let targetWidth = width ?? (bounds.width > 0 ? bounds.width : textContainer.size.width)
+        let effectiveWidth = targetWidth > 0 ? targetWidth : Self.defaultContainerWidth
+        if textContainer.size.width <= 0 || abs(textContainer.size.width - effectiveWidth) > 0.5 {
+            textContainer.size = CGSize(width: effectiveWidth, height: .greatestFiniteMagnitude)
+        }
+        if let layoutManager = textLayoutManager {
+            layoutManager.ensureLayout(for: layoutManager.documentRange)
+            layoutManager.textViewportLayoutController.layoutViewport()
+        }
+        lastSyncedLayoutWidth = effectiveWidth
+        lastSyncedTextLength = attributed.length
+        needsTextLayoutSync = false
+    }
 
     override func draw(_ rect: CGRect) {
         drawBlockquoteSurfaces()
@@ -208,6 +159,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
     let quoteFillColor: UIColor
     let quoteBorderColor: UIColor
     let shrinkWrapsWidth: Bool
+    var highlightInlineTokens: Bool = false
     let onOpenURL: (URL) -> Void
     let onPerformMenuAction: (ThreadFeedLinkMenu.Action) -> Void
 
@@ -225,6 +177,10 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.textContainer.maximumNumberOfLines = 0
         view.textContainer.lineBreakMode = .byWordWrapping
         view.textContainer.widthTracksTextView = true
+        view.textContainer.size = CGSize(
+            width: GoatSelectableProseUITextView.defaultContainerWidth,
+            height: .greatestFiniteMagnitude
+        )
         view.linkTextAttributes = [:]
         view.dataDetectorTypes = []
         view.showsVerticalScrollIndicator = false
@@ -236,23 +192,15 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> GoatSelectableProseUITextView {
-        let view = GoatSelectableProseUITextViewPool.shared.dequeueOrCreate {
-            Self.makeConfiguredTextView()
-        }
+        // Allocate a fresh view per SwiftUI host instead of reparenting pooled TextKit 2 UITextViews across
+        // LazyVStack PlatformViewHosts (which leaves recycled cells blank white on iOS 18/26/27 until keyboard resize).
+        let view = Self.makeConfiguredTextView()
         view.delegate = context.coordinator
         return view
     }
 
     static func dismantleUIView(_ uiView: GoatSelectableProseUITextView, coordinator: Coordinator) {
         resetForReuse(uiView, coordinator: coordinator)
-        // Defer pooling to the next main-runloop turn so an outgoing LazyVStack PlatformViewHost
-        // finishes detaching `uiView` before another row can dequeue and reparent it (C-Gate P1-2).
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                guard uiView.superview == nil else { return }
-                GoatSelectableProseUITextViewPool.shared.recycle(uiView)
-            }
-        }
     }
 
     static func resetForReuse(_ uiView: GoatSelectableProseUITextView, coordinator: Coordinator) {
@@ -265,13 +213,18 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         uiView.quoteFillColor = .clear
         uiView.quoteBorderColor = .clear
         uiView.contentOffset = .zero
-        // Resetting frame to .zero forces SwiftUI placement to transition bounds.size on reuse
-        // so UIKit's `widthTracksTextView` always syncs `textContainer.size.width` (C-Gate P1-1).
         uiView.frame = .zero
-        uiView.textContainer.size = CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        // Keep a positive container width on reset: width == 0 causes TextKit 2 to treat layout as unconstrained/empty
+        // and paint blank white on reuse until an external bounds change (like keyboard presentation) fires.
+        uiView.textContainer.size = CGSize(
+            width: GoatSelectableProseUITextView.defaultContainerWidth,
+            height: .greatestFiniteMagnitude
+        )
+        uiView.markTextLayoutDirty()
         uiView.invalidateIntrinsicContentSize()
         uiView.setNeedsLayout()
         coordinator.lastAppliedCacheKey = nil
+        coordinator.lastAppliedHighlightInlineTokens = false
         coordinator.menusByKey = [:]
         coordinator.menuOnlyLinks = []
         coordinator.onOpenURL = { _ in }
@@ -279,6 +232,9 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: GoatSelectableProseUITextView, context: Context) {
+        if view.delegate !== context.coordinator {
+            view.delegate = context.coordinator
+        }
         context.coordinator.menusByKey = result.menusByKey
         context.coordinator.menuOnlyLinks = result.menuOnlyLinks
         context.coordinator.onOpenURL = onOpenURL
@@ -292,28 +248,42 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
 
         // Avoid reassigning `attributedText` when the cached prose result is unchanged so active
         // iOS selection handles are never interrupted during parent SwiftUI re-renders.
-        if context.coordinator.lastAppliedCacheKey != result.cacheKey {
+        let needsContentUpdate = context.coordinator.lastAppliedCacheKey != result.cacheKey
+            || context.coordinator.lastAppliedHighlightInlineTokens != highlightInlineTokens
+        if needsContentUpdate {
+            view.ensurePositiveContainerWidth(fallback: view.window?.windowScene?.screen.bounds.width ?? GoatSelectableProseUITextView.defaultContainerWidth)
             view.attributedText = result.attributedString
             context.coordinator.lastAppliedCacheKey = result.cacheKey
-            if view.textContainer.size.width <= 0, view.bounds.width > 0 {
-                view.textContainer.size = CGSize(width: view.bounds.width, height: .greatestFiniteMagnitude)
-            }
+            context.coordinator.lastAppliedHighlightInlineTokens = highlightInlineTokens
+            view.markTextLayoutDirty()
+            view.syncTextLayoutIfNeeded()
             view.invalidateIntrinsicContentSize()
+            view.setNeedsLayout()
             view.setNeedsDisplay()
+        } else {
+            view.ensurePositiveContainerWidth(fallback: view.window?.windowScene?.screen.bounds.width ?? GoatSelectableProseUITextView.defaultContainerWidth)
         }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: GoatSelectableProseUITextView, context: Context) -> CGSize? {
-        let fallbackWidth = uiView.window?.windowScene?.screen.bounds.width ?? 390
-        return SelectableMarkdownSizing.resolveSizeCached(
+        let fallbackWidth = uiView.window?.windowScene?.screen.bounds.width ?? GoatSelectableProseUITextView.defaultContainerWidth
+        let sizeCache = highlightInlineTokens
+            ? SelectableMarkdownSizing.highlightedSizeCache
+            : SelectableMarkdownSizeCache.shared
+        let resolved = SelectableMarkdownSizing.resolveSizeCached(
             cacheKey: result.cacheKey,
             proposal: proposal,
             fallbackWidth: fallbackWidth,
-            shrinkWrapsWidth: shrinkWrapsWidth
+            shrinkWrapsWidth: shrinkWrapsWidth,
+            cache: sizeCache
         ) { measureWidth in
-            if context.coordinator.lastAppliedCacheKey != result.cacheKey {
+            let needsApply = context.coordinator.lastAppliedCacheKey != result.cacheKey
+                || context.coordinator.lastAppliedHighlightInlineTokens != highlightInlineTokens
+            if needsApply {
                 uiView.attributedText = result.attributedString
                 context.coordinator.lastAppliedCacheKey = result.cacheKey
+                context.coordinator.lastAppliedHighlightInlineTokens = highlightInlineTokens
+                uiView.markTextLayoutDirty()
                 uiView.setNeedsDisplay()
             }
             let savedSize = uiView.textContainer.size
@@ -345,7 +315,6 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             {
                 height += 6
             }
-            // Never restore a zero container width (TextKit 2 treats width == 0 as unconstrained/unwrapped, C-Gate P1-1).
             if savedSize.width > 0 {
                 uiView.textContainer.size = savedSize
             } else if uiView.bounds.width > 0 {
@@ -355,11 +324,31 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             }
             return CGSize(width: measuredWidth, height: height)
         }
+        // Only sync container width & TextKit 2 layout on concrete finite proposals (never `.infinity` / `nil` probes)
+        // so scrolled-in LazyVStack cells paint immediately without clipping right-edge text.
+        if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth > 1 {
+            let concreteWidth = uiView.bounds.width > 0 ? uiView.bounds.width : resolved.width
+            let needsApply = context.coordinator.lastAppliedCacheKey != result.cacheKey
+                || context.coordinator.lastAppliedHighlightInlineTokens != highlightInlineTokens
+            if needsApply {
+                uiView.textContainer.size = CGSize(width: concreteWidth, height: .greatestFiniteMagnitude)
+                uiView.attributedText = result.attributedString
+                context.coordinator.lastAppliedCacheKey = result.cacheKey
+                context.coordinator.lastAppliedHighlightInlineTokens = highlightInlineTokens
+                uiView.syncTextLayoutIfNeeded(width: concreteWidth)
+                uiView.setNeedsDisplay()
+            } else if uiView.textContainer.size.width <= 0 || abs(uiView.textContainer.size.width - concreteWidth) > 0.5 {
+                uiView.textContainer.size = CGSize(width: concreteWidth, height: .greatestFiniteMagnitude)
+                uiView.syncTextLayoutIfNeeded(width: concreteWidth)
+            }
+        }
+        return resolved
     }
 
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var lastAppliedCacheKey: ThreadMarkdownProseCacheKey?
+        var lastAppliedHighlightInlineTokens: Bool = false
         var menusByKey: [String: ThreadFeedLinkMenu] = [:]
         var menuOnlyLinks: Set<String> = []
         var onOpenURL: (URL) -> Void = { _ in }
@@ -408,6 +397,7 @@ struct ThreadMarkdownProseSegmentView: View {
     @Environment(\.threadWorkspaceRoot) private var workspaceRoot
     @Environment(\.goatHaptics) private var haptics
     @Environment(\.threadFeedStaticRendering) private var staticRendering
+    @Environment(\.threadFeedHighlightInlineTokens) private var highlightInlineTokens
     @Environment(\.openURL) private var parentOpenURL
     @State private var mediaPreview: ThreadMediaItem?
 
@@ -435,6 +425,20 @@ struct ThreadMarkdownProseSegmentView: View {
                 canOpenFeedFile: openFeedFile != nil,
                 canOpenFeedMedia: workspaceMediaLoader != nil
             )
+            let displayResult: ThreadMarkdownProseRenderResult = if highlightInlineTokens {
+                ThreadMarkdownProseRenderResult(
+                    attributedString: ComposerInlineTokens.applyingHighlightsCached(
+                        to: built.attributedString,
+                        cacheKey: built.cacheKey,
+                        isDark: ThreadRNFeedStyle.isDark(palette)
+                    ),
+                    menusByKey: built.menusByKey,
+                    menuOnlyLinks: built.menuOnlyLinks,
+                    cacheKey: built.cacheKey
+                )
+            } else {
+                built
+            }
             let quoteFill = UIColor(
                 insideBorderedSurface ? palette.card.color : ThreadRNFeedStyle.blockquoteBg(for: palette).color
             )
@@ -442,10 +446,11 @@ struct ThreadMarkdownProseSegmentView: View {
                 ? UIColor.clear
                 : UIColor(ThreadRNFeedStyle.subtleBorder(for: palette).color)
             SelectableMarkdownTextView(
-                result: built,
+                result: displayResult,
                 quoteFillColor: quoteFill,
                 quoteBorderColor: quoteBorder,
                 shrinkWrapsWidth: insideBorderedSurface,
+                highlightInlineTokens: highlightInlineTokens,
                 onOpenURL: openFromTextView,
                 onPerformMenuAction: performLinkAction
             )
@@ -575,15 +580,27 @@ struct ThreadMarkdownProseSegmentView: View {
             .accessibilityAddTraits(.isHeader)
 
         case .paragraph(let id, let text):
-            ThreadInlineProseView(
-                source: text,
-                precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
-                baseFont: ThreadRNFeedStyle.bodyFont,
-                baseColor: proseColor,
-                lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
-                insideBorderedSurface: insideBorderedSurface,
-                onOpenThreadReference: onOpenThreadReference
-            )
+            if highlightInlineTokens,
+               ComposerInlineTokens.canUsePlainStaticHighlight(for: text) {
+                Text(ComposerInlineTokens.highlightedSwiftUIString(
+                    text,
+                    baseFont: ThreadRNFeedStyle.bodyFont,
+                    baseColor: proseColor,
+                    isDark: ThreadRNFeedStyle.isDark(palette)
+                ))
+                .lineSpacing(ThreadRNFeedStyle.bodyLineSpacing)
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ThreadInlineProseView(
+                    source: text,
+                    precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
+                    baseFont: ThreadRNFeedStyle.bodyFont,
+                    baseColor: proseColor,
+                    lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                    insideBorderedSurface: insideBorderedSurface,
+                    onOpenThreadReference: onOpenThreadReference
+                )
+            }
 
         case .bulletList(let id, let items):
             let itemSpans = rustDoc?.listItemSpansByBlockID[id]

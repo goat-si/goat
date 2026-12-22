@@ -10,10 +10,10 @@ public struct SettingsNavigationPage: View {
     }
 
     private static let mobileTabs: [TabItem] = [
-        TabItem(id: "bots", symbol: "sparkles", titleKey: .tabBots),
-        TabItem(id: "threads", symbol: "bubble.left.and.bubble.right", titleKey: .tabThreads),
+        TabItem(id: "bots", symbol: "cpu", titleKey: .tabBots),
+        TabItem(id: "threads", symbol: "text.alignleft", titleKey: .tabThreads),
         TabItem(id: "inbox", symbol: "tray", titleKey: .tabInbox),
-        TabItem(id: "library", symbol: "books.vertical", titleKey: .tabLibrary),
+        TabItem(id: "library", symbol: "square.grid.2x2", titleKey: .tabLibrary),
     ]
 
     @Environment(\.goatPalette) private var palette

@@ -149,7 +149,7 @@ sealed interface SettingsMutation {
     data class Step(val id: String, val value: Int) : SettingsMutation
     data class RunConfirmed(val confirmation: SettingsConfirmation) : SettingsMutation
     data class SubmitText(val id: String, val text: String) : SettingsMutation
-    data class UpdateBotProfile(val name: String, val purpose: String) : SettingsMutation
+    data class UpdateBotProfile(val name: String, val purpose: String, val instructions: String? = null) : SettingsMutation
     data class SelectBotModel(val model: String, val provider: String) : SettingsMutation
     data class AddBackupModel(val id: String, val model: String, val provider: String) : SettingsMutation
     data class RemoveBackupModel(val id: String) : SettingsMutation

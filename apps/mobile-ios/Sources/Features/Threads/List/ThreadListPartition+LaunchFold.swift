@@ -4,31 +4,17 @@ extension ThreadListPartition {
 
     // MARK: - O(N) Single-Pass Parent-Child Folding
 
-    /// True when a local `parent.threadId` subagent (`task.create` / `thread.start`) is actively
-    /// running, waiting, requesting user attention, or hosting an active nested child, so it folds
-    /// cleanly under its parent row instead of leaving an empty void under `v 1 thread · 1 running`.
-    /// Idle/finished local subagents stay hidden so they never fabricate phantom groups or inflate
-    /// launched-child totals (Build 17 C-Gate R1 P0-1).
+    /// Strict RN `threadListV2.ts:390` + `launchFold.ts:70-105` parity:
+    /// local subagents (`lineage.relationshipToParent == "subagent"`) NEVER appear in the Threads List
+    /// (not top-level, not inside expanded launch groups, and never counted in fold pills).
+    /// They stay in `hiddenSubagentOwnerMap` solely as invisible owner-chain bridges so a thread
+    /// launched by a subagent folds under the subagent's visible parent row.
     static func isActiveLocalSubagent(
         _ thread: ThreadSummary,
         lifecycle: ThreadListLifecycleSnapshot = .empty
     ) -> Bool {
-        guard thread.sideChatOfThreadID == nil,
-              let directParent = thread.parentThreadID,
-              !directParent.isEmpty,
-              thread.lineageRelationship?.lowercased() == "subagent" else {
-            return false
-        }
-        if [.approval, .input, .working, .waiting].contains(thread.status)
-            || thread.childCounts.running > 0
-            || thread.childCounts.needsYou > 0 {
-            return true
-        }
-        let life = lifecycle.lifecycle(for: thread.id)
-        return life.isWorking
-            || (life.isWaiting && thread.status == .ready)
-            || life.needsInput
-            || life.hasChildAttention
+        _ = (thread, lifecycle)
+        return false
     }
 
     /// Maps each hidden idle local subagent (`"machineID\0rawID"`) to its parent (`"machineID\0rawParentID"`)

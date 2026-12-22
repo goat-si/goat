@@ -82,6 +82,7 @@ internal class LiveGitHostCalls(
         threadId: String,
         method: String,
         requireCwd: Boolean = true,
+        includeTopLevelCwd: Boolean = true,
         buildParams: JSONObject.(rawTid: String, cwd: String?) -> Unit,
         parse: (JSONObject) -> T,
     ): CoreValueResult<T> {
@@ -94,7 +95,7 @@ internal class LiveGitHostCalls(
             null
         }
         val params = JSONObject().apply {
-            if (cwd != null) put("cwd", cwd)
+            if (cwd != null && includeTopLevelCwd) put("cwd", cwd)
             buildParams(route.rawThreadId, cwd)
             if (machineRef != null && !has("machine")) put("machine", machineRef)
         }
@@ -259,6 +260,164 @@ internal class LiveGitHostCalls(
         )
     }
 
+    override suspend fun deleteGitBranch(
+        environmentId: String,
+        threadId: String,
+        branchName: String,
+        force: Boolean,
+    ): CoreValueResult<GitDeleteBranchOutcome> {
+        RustWave2GitWriteStoreAdapter.validateGitBranchName(branchName).onFailure { err ->
+            return CoreValueResult.Failure(err.message ?: "Invalid branch name.", isUnavailable = false)
+        }
+        return runGitRpc(
+            environmentId, threadId, METHOD_GIT_DELETE_BRANCH,
+            buildParams = { rawTid, _ ->
+                put("branch", branchName)
+                put("force", force)
+                if (rawTid.isNotEmpty()) put("threadId", rawTid)
+            },
+            parse = { outer ->
+                val root = outer.optJSONObject("gitDeleteBranch") ?: outer
+                GitDeleteBranchOutcome(
+                    branch = root.optString("branch").ifBlank { branchName },
+                    deleted = root.optBoolean("deleted", true),
+                    updatedStatus = unwrapStatus(outer, root),
+                )
+            },
+        )
+    }
+
+    override suspend fun preparePullRequestThread(
+        environmentId: String,
+        threadId: String,
+        reference: String,
+        mode: GitPreparePullRequestThreadMode,
+    ): CoreValueResult<GitPreparePullRequestThreadOutcome> {
+        val cleanRef = reference.trim()
+        if (cleanRef.isEmpty()) {
+            return CoreValueResult.Failure("Pull request reference is required.", isUnavailable = false)
+        }
+        return runGitRpc(
+            environmentId, threadId, METHOD_GIT_PREPARE_PULL_REQUEST_THREAD,
+            buildParams = { rawTid, _ ->
+                put("reference", cleanRef)
+                put("mode", mode.wireValue)
+                if (rawTid.isNotEmpty()) put("threadId", rawTid)
+            },
+            parse = { outer ->
+                val root = outer.optJSONObject("gitPreparePullRequestThread") ?: outer
+                val resolvedBranch = root.optString("branch").ifBlank {
+                    root.optJSONObject("pullRequest")?.optString("headBranch").orEmpty()
+                }
+                val worktreePath = if (root.isNull("worktreePath")) null else root.optString("worktreePath").ifBlank { null }
+                val resolvedCwd = if (root.isNull("cwd")) worktreePath else root.optString("cwd").ifBlank { worktreePath }
+                GitPreparePullRequestThreadOutcome(
+                    branch = resolvedBranch,
+                    worktreePath = worktreePath,
+                    mode = mode,
+                    cwd = resolvedCwd,
+                )
+            },
+        )
+    }
+
+    override suspend fun refreshVcsUpstream(
+        environmentId: String,
+        threadId: String,
+        includePr: Boolean,
+        includeBranchChanges: Boolean,
+    ): CoreValueResult<GitThreadStatusSnapshot> = runGitRpc(
+        environmentId, threadId, METHOD_VCS_REFRESH_UPSTREAM,
+        buildParams = { rawTid, _ ->
+            if (rawTid.isNotEmpty()) put("threadId", rawTid)
+            put("includePr", includePr)
+            put("includeBranchChanges", includeBranchChanges)
+        },
+        parse = { outer ->
+            if (outer.length() == 0) GitThreadStatusSnapshot(isRepo = false)
+            else parseGitStatusObject(outer.optJSONObject("gitStatus") ?: outer.optJSONObject("status") ?: outer)
+        },
+    )
+
+    override suspend fun loadWorkspaceGitStatus(
+        environmentId: String,
+        threadId: String,
+    ): CoreValueResult<WorkspaceGitStatusResult> = runGitRpc(
+        environmentId, threadId, METHOD_WORKSPACE_GIT_STATUS,
+        buildParams = { rawTid, _ -> if (rawTid.isNotEmpty()) put("threadId", rawTid) },
+        parse = { outer ->
+            val root = outer.optJSONObject("workspaceGitStatus") ?: outer
+            val entriesArr = root.optJSONArray("entries") ?: JSONArray()
+            val entries = buildList(entriesArr.length()) {
+                for (i in 0 until entriesArr.length()) {
+                    val item = entriesArr.optJSONObject(i) ?: continue
+                    val path = item.optString("path").ifBlank { continue }
+                    add(WorkspaceGitStatusEntry(path = path, status = item.optString("status", "modified")))
+                }
+            }
+            WorkspaceGitStatusResult(entries = entries, truncated = root.optBoolean("truncated", false))
+        },
+    )
+
+    override suspend fun searchWorkspaceContents(
+        environmentId: String,
+        threadId: String,
+        query: String,
+        limit: Int,
+        caseSensitive: Boolean,
+        wholeWord: Boolean,
+        useRegex: Boolean,
+    ): CoreValueResult<WorkspaceSearchContentsResult> {
+        if (query.isEmpty()) {
+            return CoreValueResult.Success(WorkspaceSearchContentsResult(emptyList()))
+        }
+        val boundedQuery = if (query.length > 256) query.substring(0, 256) else query
+        return runGitRpc(
+            environmentId, threadId, METHOD_WORKSPACE_SEARCH_CONTENTS,
+            requireCwd = true,
+            includeTopLevelCwd = false,
+            buildParams = { rawTid, cwd ->
+                put(
+                    "input",
+                    JSONObject()
+                        .put("cwd", cwd.orEmpty())
+                        .put("query", boundedQuery)
+                        .put("limit", limit.coerceIn(1, 500))
+                        .put("caseSensitive", caseSensitive)
+                        .put("wholeWord", wholeWord)
+                        .put("useRegex", useRegex),
+                )
+                if (rawTid.isNotEmpty()) put("threadId", rawTid)
+            },
+            parse = { outer ->
+                val root = outer.optJSONObject("workspaceSearchContents") ?: outer
+                val matchesArr = root.optJSONArray("matches") ?: JSONArray()
+                val matches = buildList(matchesArr.length()) {
+                    for (i in 0 until matchesArr.length()) {
+                        val item = matchesArr.optJSONObject(i) ?: continue
+                        val path = item.optString("path").ifBlank { continue }
+                        val lineNum = item.optInt("lineNumber", 1).coerceAtLeast(1)
+                        val lineContent = item.optString("lineContent", "")
+                        val rangesArr = item.optJSONArray("matchRanges") ?: JSONArray()
+                        val ranges = buildList(rangesArr.length()) {
+                            for (j in 0 until rangesArr.length()) {
+                                val r = rangesArr.optJSONObject(j) ?: continue
+                                add(WorkspaceSearchMatchRange(start = r.optInt("start", 0), end = r.optInt("end", 0)))
+                            }
+                        }
+                        add(WorkspaceSearchMatch(path = path, lineNumber = lineNum, lineContent = lineContent, matchRanges = ranges))
+                    }
+                }
+                val fallbackErr = if (root.isNull("regexFallbackError")) null else root.optString("regexFallbackError").ifBlank { null }
+                WorkspaceSearchContentsResult(
+                    matches = matches,
+                    truncated = root.optBoolean("truncated", false),
+                    regexFallbackError = fallbackErr,
+                )
+            },
+        )
+    }
+
     internal fun subscribeVcsStatus(environmentId: String, threadId: String): String? {
         val route = decodeThreadRoute(environmentId, threadId)
         val (transportEnvId, machineRef) = resolveTransportRoute(route)
@@ -389,5 +548,10 @@ internal class LiveGitHostCalls(
         const val METHOD_GIT_CHECKOUT_BRANCH = "git_checkout_branch"
         const val METHOD_GIT_CREATE_BRANCH = "git_create_branch"
         const val METHOD_HANDOFF_WORKTREE = "handoff_worktree"
+        const val METHOD_GIT_DELETE_BRANCH = "git_delete_branch"
+        const val METHOD_GIT_PREPARE_PULL_REQUEST_THREAD = "git_prepare_pull_request_thread"
+        const val METHOD_VCS_REFRESH_UPSTREAM = "vcs_refresh_upstream"
+        const val METHOD_WORKSPACE_GIT_STATUS = "workspace_git_status"
+        const val METHOD_WORKSPACE_SEARCH_CONTENTS = "workspace_search_contents"
     }
 }

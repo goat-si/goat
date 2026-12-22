@@ -1,8 +1,10 @@
 package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.R
+import si.goat.mobile.features.threads.LaunchGroupKindCounts
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.core.models.PullRequestBadgeState
+import si.goat.mobile.features.threads.ThreadChildKind
 import si.goat.mobile.features.threads.ThreadHistoryArchive
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
@@ -213,6 +215,7 @@ sealed interface ThreadListV2Entry {
         val canMoveUp: Boolean = false,
         val canMoveDown: Boolean = false,
         val historyArchive: ThreadHistoryArchive? = null,
+        val childKind: ThreadChildKind? = null,
         override val key: String = "v2-thread:${thread.environmentId}:${thread.id}",
     ) : ThreadListV2Entry
 
@@ -224,6 +227,7 @@ sealed interface ThreadListV2Entry {
         val expanded: Boolean,
         val disabled: Boolean,
         val loaded: Int = 0,
+        val kindCounts: LaunchGroupKindCounts = LaunchGroupKindCounts(totalCount = 0),
         override val key: String = "v2-launch-group:$parentKey",
     ) : ThreadListV2Entry
 

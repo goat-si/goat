@@ -9,12 +9,15 @@ import AppKit
 // MARK: - MermaidDiagramView
 
 /// Native SwiftUI Mermaid diagram renderer matching RN `MermaidCodeBlock.tsx`:
-/// - Supports flowchart, sequence, state, class, ER, and xychart diagrams.
-/// - Renders real 2D layered vector diagrams via `MermaidGraphLayoutEngine` + `MermaidGraphCanvasView`
-///   and `MermaidSequenceCanvasView`, wrapped in horizontal scroll for wide graphs.
-/// - Diagram / Source toggle, Copy source button, tap-to-fullscreen PNG export, and optional expand callback.
-/// - Renders pre-rendered SVG through hardened `LiveHtmlWebView(mode: .svg, chromeStyle: .embedded, fullscreen: false)`
-///   so inline SVGs still obey `GoatWebViewLRUPolicy` (`2/1/0`).
+/// - Renders simple flowchart, sequence, state, class, ER, and xychart diagrams via native vector canvases
+///   (`MermaidGraphLayoutEngine` + `MermaidGraphCanvasView` / `MermaidSequenceCanvasView`).
+/// - Renders ALL 33 Mermaid diagram types (including `gantt`, `pie`, `gitGraph`, `mindmap`, `timeline`, `journey`,
+///   `quadrantChart`, `requirement`, `c4`, `sankey`, `block`, `packet`, `kanban`, `architecture`, `radar`,
+///   `treemap`, `info`, `agentflow`, `usecase`, `railroad`, `treeView`, `venn`, `cynefin`, `wardley`,
+///   `swimlane`, `ishikawa`, `eventmodeling`, plus advanced syntax for the core 6 types) offline via
+///   `MermaidPeleEngine` (`pele 1.8.0` + Apple `JavaScriptCore`) through hardened
+///   `LiveHtmlWebView(mode: .svg, chromeStyle: .embedded, fullscreen: false)`.
+/// - Diagram / Source toggle, Copy source button, tap-to-fullscreen viewer, and optional expand callback.
 public struct MermaidDiagramView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
@@ -34,8 +37,12 @@ public struct MermaidDiagramView: View {
     @State private var showSource: Bool = false
     @State private var didCopy: Bool = false
     @State private var expandedDiagram: URL?
+    @State private var isSVGFullscreenPresented: Bool = false
+    @State private var generatedSlotID: String = UUID().uuidString
     @State private var measuredWidth: CGFloat?
     @State private var directionPreference: MermaidDirectionPreference
+    @State private var peleResult: MermaidPeleRenderResult?
+    @State private var peleRenderedSource: String?
 
     /// Minimum inline scale before falling back to horizontal scrolling so node text stays `>= 12pt`.
     private static let minInlineFitScale: CGFloat = 0.92
@@ -72,8 +79,37 @@ public struct MermaidDiagramView: View {
         )
     }
 
+    private var effectiveSlotID: String {
+        if let slotID, !slotID.isEmpty {
+            return slotID
+        }
+        return "mermaid-svg:\(generatedSlotID)"
+    }
+
+    private var activePeleResult: MermaidPeleRenderResult? {
+        if peleRenderedSource == source, let peleResult {
+            return peleResult
+        }
+        return MermaidPeleEngine.shared.cachedResult(for: source)
+    }
+
     public var body: some View {
         let parsed = MermaidParser.parse(source)
+        let hasPreRenderedSVG = preRenderedSVG?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let needsPeleRender = !hasPreRenderedSVG && parsed.isFallback
+        let currentPeleResult = needsPeleRender ? activePeleResult : nil
+        let effectiveDiagramType = Self.resolvedDiagramType(
+            parsed: parsed,
+            source: source,
+            peleResult: currentPeleResult
+        )
+        let rawSVGForDisplay: String? = {
+            if let preRenderedSVG, hasPreRenderedSVG { return preRenderedSVG }
+            if case .ready(let diagram) = currentPeleResult { return diagram.svg }
+            return nil
+        }()
+        let themedSVGFragment = rawSVGForDisplay.map { themedSVG($0) }
+        let canToggleSource = !parsed.isFallback || themedSVGFragment != nil
         let viewportWidth = effectiveViewportWidth
         let autoReflows = MermaidGraphLayoutEngine.shouldReflowToVertical(
             diagram: parsed,
@@ -89,6 +125,10 @@ public struct MermaidDiagramView: View {
         VStack(alignment: .leading, spacing: 0) {
             headerBar(
                 parsed: parsed,
+                diagramType: effectiveDiagramType,
+                canToggleSource: canToggleSource,
+                rawSVG: rawSVGForDisplay,
+                hasSVGDisplay: themedSVGFragment != nil,
                 isReflowedVertical: isReflowedVertical,
                 autoReflows: autoReflows
             )
@@ -98,18 +138,13 @@ public struct MermaidDiagramView: View {
                 .frame(height: GoatTokens.Layout.hairlineWidth)
 
             Group {
-                if showSource {
+                if showSource && canToggleSource {
                     sourceCodeView
-                } else if let preRenderedSVG, !preRenderedSVG.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    LiveHtmlWebView(
-                        fragment: themedSVG(preRenderedSVG),
-                        mode: .svg,
-                        chromeStyle: .embedded,
-                        title: "Mermaid · \(parsed.diagramType.displayName)",
-                        slotID: slotID,
-                        minHeight: 120,
-                        maxHeight: 420,
-                        fullscreen: false
+                } else if let svgFragment = themedSVGFragment {
+                    svgDiagramPreview(
+                        fragment: svgFragment,
+                        rawSVG: rawSVGForDisplay,
+                        diagramType: effectiveDiagramType
                     )
                 } else if !parsed.isFallback {
                     interactiveDiagramPreview(
@@ -127,8 +162,10 @@ public struct MermaidDiagramView: View {
                             index: 0,
                             loader: ThreadMediaLoader(loadWorkspace: nil)
                         )
+                } else if case .error(let message) = currentPeleResult {
+                    errorPreview(message: message, rawSource: source)
                 } else {
-                    fallbackPreview(parsed: parsed)
+                    loadingPreview
                 }
             }
         }
@@ -141,12 +178,46 @@ public struct MermaidDiagramView: View {
             if let current = measuredWidth, abs(current - newWidth) < 1 { return }
             measuredWidth = newWidth
         }
+        .task(id: "\(needsPeleRender):\(source)") {
+            guard needsPeleRender else { return }
+            if let cached = MermaidPeleEngine.shared.cachedResult(for: source) {
+                peleRenderedSource = source
+                peleResult = cached
+                return
+            }
+            let rendered = await MermaidPeleEngine.shared.render(source)
+            guard !Task.isCancelled else { return }
+            peleRenderedSource = source
+            peleResult = rendered
+        }
+        .onChange(of: source) { _, _ in
+            showSource = false
+            didCopy = false
+            isSVGFullscreenPresented = false
+        }
+        .sheet(isPresented: $isSVGFullscreenPresented) {
+            MermaidSVGFullscreenSheet(
+                fragment: themedSVGFragment,
+                diagramType: effectiveDiagramType
+            ) {
+                isSVGFullscreenPresented = false
+            }
+        }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(accessibilitySummary(for: parsed))
+        .accessibilityLabel(accessibilitySummary(
+            for: parsed,
+            diagramType: effectiveDiagramType,
+            peleResult: currentPeleResult,
+            hasPreRenderedSVG: hasPreRenderedSVG
+        ))
     }
 
     private func headerBar(
         parsed: ParsedMermaidDiagram,
+        diagramType: MermaidDiagramType,
+        canToggleSource: Bool,
+        rawSVG: String?,
+        hasSVGDisplay: Bool,
         isReflowedVertical: Bool,
         autoReflows: Bool
     ) -> some View {
@@ -170,7 +241,7 @@ public struct MermaidDiagramView: View {
                 )
             }
 
-            if !parsed.isFallback || preRenderedSVG != nil {
+            if canToggleSource {
                 Button {
                     showSource.toggle()
                 } label: {
@@ -196,15 +267,9 @@ public struct MermaidDiagramView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Copy Mermaid source")
 
-            if let onExpand {
+            if onExpand != nil || hasSVGDisplay {
                 Button {
-                    onExpand(
-                        MermaidExpandPayload(
-                            diagramType: parsed.diagramType,
-                            source: source,
-                            preRenderedSVG: preRenderedSVG
-                        )
-                    )
+                    triggerExpand(diagramType: diagramType, rawSVG: rawSVG)
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 13, weight: .medium))
@@ -218,6 +283,43 @@ public struct MermaidDiagramView: View {
         .padding(.leading, 12)
         .padding(.trailing, 4)
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+    }
+
+    private func triggerExpand(diagramType: MermaidDiagramType, rawSVG: String?) {
+        haptics?.selectionTick()
+        if let onExpand {
+            onExpand(
+                MermaidExpandPayload(
+                    diagramType: diagramType,
+                    source: source,
+                    preRenderedSVG: rawSVG ?? preRenderedSVG
+                )
+            )
+        } else {
+            isSVGFullscreenPresented = true
+        }
+    }
+
+    private func svgDiagramPreview(
+        fragment: String,
+        rawSVG: String?,
+        diagramType: MermaidDiagramType
+    ) -> some View {
+        let slotKey = effectiveSlotID
+        return MermaidSVGTapExpandHost(slotID: slotKey) {
+            triggerExpand(diagramType: diagramType, rawSVG: rawSVG)
+        } content: {
+            LiveHtmlWebView(
+                fragment: fragment,
+                mode: .svg,
+                chromeStyle: .embedded,
+                title: "Mermaid · \(diagramType.displayName)",
+                slotID: slotKey,
+                minHeight: 88,
+                maxHeight: 480,
+                fullscreen: false
+            )
+        }
     }
 
     private func directionToggleButton(
@@ -377,8 +479,8 @@ public struct MermaidDiagramView: View {
             .accessibilityLabel("Mermaid diagram")
             .accessibilityHint("Opens the diagram full screen")
 
-        case .unknown:
-            fallbackPreview(parsed: parsed)
+        default:
+            loadingPreview
         }
     }
 
@@ -457,7 +559,7 @@ public struct MermaidDiagramView: View {
         .padding(14)
     }
 
-    // MARK: - Source & Graceful Fallback Views
+    // MARK: - Source, Loading & Explicit Error Views
 
     private var sourceCodeView: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -469,12 +571,26 @@ public struct MermaidDiagramView: View {
         }
     }
 
-    private func fallbackPreview(parsed: ParsedMermaidDiagram) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Showing Mermaid source (offline preview unavailable)")
+    private var loadingPreview: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(palette.foregroundMuted.color)
+            Text("Rendering diagram…")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
-            let code = Text(verbatim: parsed.rawSource)
+        }
+        .frame(maxWidth: .infinity, minHeight: 88, alignment: .center)
+        .padding(12)
+    }
+
+    /// Explicit syntax/render error banner + source matching RN `MermaidCodeBlock.tsx:141-145`.
+    private func errorPreview(message: String, rawSource: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Unable to render diagram: \(message)")
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(palette.foregroundMuted.color)
+            let code = Text(verbatim: rawSource)
                 .font(GoatTokens.Typography.mono)
                 .foregroundStyle(palette.foreground.color)
                 .textSelection(.enabled)
@@ -570,23 +686,56 @@ public struct MermaidDiagramView: View {
         return max(48, floor(safeW * scale))
     }
 
+    nonisolated static func shouldTriggerSVGTapExpand(slotID: String, isSlotActive: Bool) -> Bool {
+        !slotID.isEmpty && isSlotActive
+    }
+
+    nonisolated static func resolvedDiagramType(
+        parsed: ParsedMermaidDiagram,
+        source: String,
+        peleResult: MermaidPeleRenderResult?
+    ) -> MermaidDiagramType {
+        if case .ready(let rendered) = peleResult, rendered.diagramType != .unknown {
+            return rendered.diagramType
+        }
+        if parsed.diagramType != .unknown {
+            return parsed.diagramType
+        }
+        return MermaidDiagramType.detect(from: source)
+    }
+
     private func themedSVG(_ rawSVG: String) -> String {
+        let resolved = MermaidPeleEngine.themedSVG(rawSVG, palette: palette)
+        guard resolved.contains("<style") else { return resolved }
         let vars = MermaidThemeVariables.variables(for: palette)
             .sorted(by: { $0.key < $1.key })
             .map { "\($0.key):\(LiveHtmlSecurityPolicy.sanitizeCSSValue($0.value));" }
             .joined()
-        return "<style>:root{\(vars)}</style>\(rawSVG)"
+        return "<style>:root{\(vars)}</style>\(resolved)"
     }
 
-    private func accessibilitySummary(for parsed: ParsedMermaidDiagram) -> String {
-        if parsed.isFallback && preRenderedSVG == nil { return "Mermaid diagram source" }
+    private func accessibilitySummary(
+        for parsed: ParsedMermaidDiagram,
+        diagramType: MermaidDiagramType,
+        peleResult: MermaidPeleRenderResult?,
+        hasPreRenderedSVG: Bool
+    ) -> String {
+        if case .error = peleResult {
+            return "Mermaid diagram syntax error"
+        }
+        if parsed.isFallback {
+            if hasPreRenderedSVG || peleResult != nil {
+                return "Mermaid \(diagramType.displayName.lowercased()) diagram"
+            }
+            return "Mermaid diagram"
+        }
         switch parsed.diagramType {
         case .sequence:
             return "Mermaid sequence diagram with \(parsed.participants.count) participants and \(parsed.sequenceMessages.count) messages"
         case .xyChart:
             return "Mermaid XY chart with \(parsed.xySeries.count) series"
         case .unknown:
-            return "Mermaid diagram source"
+            return "Mermaid diagram"
         default:
             if parsed.subgraphs.isEmpty {
                 return "Mermaid \(parsed.diagramType.displayName.lowercased()) diagram with \(parsed.nodes.count) nodes and \(parsed.edges.count) connections"

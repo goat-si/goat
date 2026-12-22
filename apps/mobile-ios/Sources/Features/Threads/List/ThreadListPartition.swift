@@ -85,7 +85,7 @@ public enum ThreadListPartition {
         let live = input.threads.filter {
             !$0.isArchived
                 && $0.sideChatOfThreadID == nil
-                && !(query.isEmpty && $0.isHiddenLineageChild && !isActiveLocalSubagent($0, lifecycle: lifecycle))
+                && !$0.isHiddenLineageChild
                 && !hiddenBotIDs.contains($0.id)
         }
         let hiddenSubagentOwners = query.isEmpty
@@ -279,8 +279,9 @@ public enum ThreadListPartition {
         ) {
             let children = fold.childrenByParentID[thread.id] ?? []
             let loadedStates = children.map { fold.stateByID[$0.id] ?? .finished }
-            let sameMachineLoadedCount = children.reduce(into: 0) { count, child in
-                if child.machineID == thread.machineID { count += 1 }
+            var sameMachineLoadedCount = 0
+            for child in children where child.machineID == thread.machineID {
+                sameMachineLoadedCount += 1
             }
             let rollup = input.launcherRollups[thread.id]
             let launchPage = input.launchPages[thread.id]

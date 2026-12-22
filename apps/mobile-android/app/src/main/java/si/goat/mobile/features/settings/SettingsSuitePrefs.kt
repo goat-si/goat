@@ -256,6 +256,7 @@ data class SettingsGoatBotPrefs(
     val mainBotId: String = "bot-main",
     val mainBotName: String = "GOAT Bot",
     val mainBotPurpose: String = "",
+    val mainBotInstructions: String = "",
     val homeEnvironmentId: String? = null,
     val modelProvider: String = "",
     val modelChoices: List<SettingsModelChoice> = emptyList(),

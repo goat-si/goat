@@ -182,6 +182,39 @@ internal object LiveGoatBotRouting {
         return unscoped
     }
 
+    /**
+     * Resolves a directly-connected Hub environment id for 1-hop frames (`update_scheduled_task`,
+     * `run_scheduled_task`, `list_bot_proposals`, `resolve_bot_proposal`, `list_bot_artifacts`,
+     * `read_bot_artifact`, `artifact_list`, `artifact_get`, `artifact_read_text`) that carry no
+     * `machine` relay field (`S1-P1-17`, `S2-P1-8`).
+     *
+     * Never returns a local secondary transport when targeting a remote Pool Hub.
+     */
+    fun resolveDirectHubEnvironmentId(
+        route: BotTargetRoute,
+        runtime: LiveGoatCoreClientRuntime,
+    ): String? {
+        if (!route.isRemoteHub) {
+            return route.transportEnvId?.takeIf { runtime.isDirectlyConnected(it) }
+        }
+        val target = route.targetNodeId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (runtime.isDirectlyConnected(target)) return target
+        val mapped = runtime.frames.localNodeIdToEnvironmentIdSnapshot()[target]
+        if (mapped != null && runtime.isDirectlyConnected(mapped)) return mapped
+        return null
+    }
+
+    fun hubDisplayName(
+        route: BotTargetRoute,
+        runtime: LiveGoatCoreClientRuntime,
+    ): String {
+        val ws = runtime.workspaceFlow.value
+        val target = route.targetNodeId?.trim()
+        return ws.hosts.firstOrNull { it.id == target }?.name
+            ?: route.effectiveEnvId?.let { eff -> ws.hosts.firstOrNull { it.id == eff }?.name }
+            ?: "the Hub computer"
+    }
+
     fun JSONObject.withRoute(
         route: BotTargetRoute,
         runtime: LiveGoatCoreClientRuntime,

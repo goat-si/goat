@@ -76,7 +76,7 @@ func makeHardenedConfiguration(
 
 @MainActor
 func cleanupHardenedWebView(_ webView: WKWebView, coordinator: LiveHtmlWebViewCoordinator) {
-    coordinator.mcpChannel?.attach(nil)
+    coordinator.mcpChannel?.detach(id: coordinator.mcpAttachmentID)
     let controller = webView.configuration.userContentController
     controller.removeScriptMessageHandler(forName: LiveHtmlSecurityPolicy.heightHandlerName, contentWorld: .defaultClient)
     controller.removeScriptMessageHandler(forName: LiveHtmlSecurityPolicy.readyHandlerName, contentWorld: .defaultClient)

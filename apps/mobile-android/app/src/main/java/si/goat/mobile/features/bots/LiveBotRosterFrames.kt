@@ -33,21 +33,11 @@ internal data class LiveBotProfile(
     val modelJson: String?,
     val chatTabs: List<LiveBotChatTabRecord> = emptyList(),
     val parsedModel: ParsedBotModelSelection? = null,
+    val pendingDeferredSwitch: ParsedBotModelSelection? = null,
 )
 
-internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? {
-    val obj = raw?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-    val instanceId = obj.string("instanceId") ?: return null
-    val modelId = obj.string("model") ?: return null
-    val options = obj.optJSONArray("options")
-    val effortRaw = (0 until (options?.length() ?: 0)).firstNotNullOfOrNull { idx ->
-        options?.optJSONObject(idx)?.takeIf { it.string("id") == "reasoningEffort" }?.string("value")
-    }.orEmpty()
-    val effort = effortRaw.trim().takeIf { it.isNotEmpty() }
-        ?.replaceFirstChar { it.uppercaseChar() }
-        .orEmpty()
-    return ParsedBotModelSelection(instanceId = instanceId, modelId = modelId, reasoningEffort = effort)
-}
+internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? =
+    LiveGoatBotModelSelection.parseModelSelectionWithDescriptors(raw, descriptors = null)
 
 internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
     val id = row.string("botId") ?: return null
@@ -73,6 +63,9 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         }
     }
     val modelStr = model?.toString()
+    val deferredObj = row.optJSONObject("pendingDeferredSwitch")?.takeIf {
+        it.string("instanceId") != null && it.string("model") != null
+    }
     return LiveBotProfile(
         entry = BotRosterEntry(
             id = id,
@@ -89,6 +82,7 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         modelJson = modelStr,
         chatTabs = chatTabs,
         parsedModel = parseBotModelSelectionJson(modelStr),
+        pendingDeferredSwitch = parseBotModelSelectionJson(deferredObj?.toString()),
     )
 }
 

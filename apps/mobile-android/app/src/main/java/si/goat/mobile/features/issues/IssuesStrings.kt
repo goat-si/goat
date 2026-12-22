@@ -1,0 +1,99 @@
+package si.goat.mobile.features.issues
+
+import java.util.Locale
+
+/** EN/KO copy for Forge Issues screens (list, detail, comments, creation, state transitions). */
+object IssuesStrings {
+    fun isKorean(locale: Locale = Locale.getDefault()): Boolean =
+        locale.language.lowercase(Locale.US) == "ko"
+
+    fun title(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈" else "Issues"
+
+    fun searchPlaceholder(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈 검색..." else "Search issues..."
+
+    fun stateOpen(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "열림" else "Open"
+
+    fun stateClosed(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "닫힘" else "Closed"
+
+    fun assignedToMe(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "내게 할당됨" else "Assigned to me"
+
+    fun newIssue(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "새 이슈" else "New issue"
+
+    fun createIssueAction(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈 만들기" else "Create issue"
+
+    fun titleLabel(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "제목" else "Title"
+
+    fun descriptionLabel(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "설명" else "Description"
+
+    fun commentPlaceholder(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "댓글을 입력하세요..." else "Write a comment..."
+
+    fun postComment(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "댓글 작성" else "Post comment"
+
+    fun closeIssue(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈 닫기" else "Close issue"
+
+    fun reopenIssue(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "다시 열기" else "Reopen issue"
+
+    fun loadMore(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "더 불러오기" else "Load more"
+
+    fun loadOlderComments(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이전 댓글 불러오기" else "Load older comments"
+
+    fun retry(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "다시 시도" else "Retry"
+
+    fun refresh(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "새로고침" else "Refresh"
+
+    fun cancel(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "취소" else "Cancel"
+
+    fun emptyTitle(state: IssueState, locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) {
+            if (state == IssueState.OPEN) "열린 이슈가 없어요" else "닫힌 이슈가 없어요"
+        } else {
+            if (state == IssueState.OPEN) "No open issues" else "No closed issues"
+        }
+
+    fun emptySubtitle(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "검색 조건을 바꾸거나 새 이슈를 만들어 보세요."
+        else "Adjust your filters or create a new issue."
+
+    fun noComments(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "아직 댓글이 없어요." else "No comments yet."
+
+    fun noDescription(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "설명이 제공되지 않았습니다." else "No description provided."
+
+    fun bodyTruncatedNotice(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "본문 일부만 표시됩니다. 전체 내용은 저장소에서 확인하세요."
+        else "Showing a bounded preview. Open on the forge for full text."
+
+    fun commentCount(count: Int, locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "댓글 ${count}개" else "$count comments"
+
+    fun loading(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "불러오는 중..." else "Loading..."
+
+    fun backContentDescription(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "뒤로" else "Back"
+
+    fun writeAccountUnavailable(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈를 작성할 계정 권한을 확인할 수 없어요." else "Issue write account unavailable."
+
+    fun repositoryUnavailable(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈를 만들 저장소 정보가 없어요." else "Repository is unavailable for creating an issue."
+}

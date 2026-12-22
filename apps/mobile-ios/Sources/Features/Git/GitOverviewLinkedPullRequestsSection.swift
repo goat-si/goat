@@ -9,6 +9,7 @@ import AppKit
 /// and `LinkedPullRequestList.tsx:56-178`.
 struct GitOverviewLinkedPullRequestsSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let terminology: ChangeRequestTerminology
     let links: [ThreadGitLinkedPullRequest]
     let canEdit: Bool
@@ -17,9 +18,13 @@ struct GitOverviewLinkedPullRequestsSection: View {
     let onToggleWatch: (ThreadGitLinkedPullRequest) -> Void
     let onUnlink: (ThreadGitLinkedPullRequest) -> Void
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Linked \(terminology.plural)")
+            Text(GitL10n.linkedChangeRequests(plural: terminology.plural, locale: effectiveLocale))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .padding(.horizontal, 8)
@@ -63,7 +68,7 @@ struct GitOverviewLinkedPullRequestsSection: View {
             Button {
                 copyLink(link.url)
             } label: {
-                Label("Copy link", systemImage: "link")
+                Label(GitL10n.copyLink(locale: effectiveLocale), systemImage: "link")
             }
 
             if canWatch && (link.isWatching || link.isOpen) {
@@ -71,7 +76,9 @@ struct GitOverviewLinkedPullRequestsSection: View {
                     onToggleWatch(link)
                 } label: {
                     Label(
-                        link.isWatching ? "Stop watching" : "Watch for changes",
+                        link.isWatching
+                            ? GitL10n.stopWatching(locale: effectiveLocale)
+                            : GitL10n.watchForChanges(locale: effectiveLocale),
                         systemImage: link.isWatching ? "eye.slash" : "eye"
                     )
                 }
@@ -82,7 +89,9 @@ struct GitOverviewLinkedPullRequestsSection: View {
                     onUnlink(link)
                 } label: {
                     Label(
-                        link.source == "stack" ? "Dismiss from thread" : "Unlink from thread",
+                        link.source == "stack"
+                            ? GitL10n.dismissFromThread(locale: effectiveLocale)
+                            : GitL10n.unlinkFromThread(locale: effectiveLocale),
                         systemImage: "xmark"
                     )
                 }
@@ -136,7 +145,7 @@ struct GitOverviewLinkedPullRequestsSection: View {
                     }
                 }
 
-                Text(link.title ?? "Waiting for host state")
+                Text(link.title ?? GitL10n.waitingForHostState(locale: effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)

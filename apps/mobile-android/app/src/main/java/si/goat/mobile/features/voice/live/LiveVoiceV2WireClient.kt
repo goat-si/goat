@@ -1,10 +1,12 @@
 package si.goat.mobile.features.voice.live
 
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
-import org.json.JSONException
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.DirectWave19BinaryWsAndPushUniFfi
+import si.goat.mobile.core.ffi.RustLiveVoiceV2TransportBinding
 
 data class LiveVoiceHttpResponse(
     val status: Int,
@@ -13,12 +15,7 @@ data class LiveVoiceHttpResponse(
 )
 
 interface LiveVoiceHttpTransport {
-    suspend fun request(
-        method: String,
-        path: String,
-        contentType: String? = null,
-        body: ByteArray? = null,
-    ): LiveVoiceHttpResponse
+    suspend fun request(method: String, path: String, contentType: String? = null, body: ByteArray? = null): LiveVoiceHttpResponse
 }
 
 sealed interface LiveVoiceWsFrame {
@@ -39,105 +36,62 @@ interface LiveVoiceWebSocketTransport {
 }
 
 object LiveVoiceV2Codec {
+    private fun validId(v: String?): String? = v?.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_ID) }
+    private fun validText(v: String?, max: Int = LIVE_V2_MAX_TEXT): String? = v?.takeIf { withinCodePoints(it, max) }
+    private fun optLong(o: JSONObject, k: String): Long? =
+        if (!o.has(k) || o.isNull(k)) null else when (val r = o.opt(k)) { is Int -> r.toLong(); is Long -> r; else -> null }
+    private fun optInt(o: JSONObject, k: String): Int? = optLong(o, k)?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
+    private fun optU32(o: JSONObject, k: String): Long? = optLong(o, k)?.takeIf { it in 0L..MAX_U32 }
+    private inline fun optValidId(o: JSONObject, k: String, bad: () -> Nothing): String? =
+        if (!o.has(k) || o.isNull(k)) null else validId(o.optStringOrNull(k)) ?: bad()
+    private inline fun optValidU32(o: JSONObject, k: String, bad: () -> Nothing): Long? =
+        if (!o.has(k) || o.isNull(k)) null else optU32(o, k) ?: bad()
 
-    private fun validId(value: String?): String? =
-        value?.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_ID) }
-
-    private fun validText(value: String?, max: Int = LIVE_V2_MAX_TEXT): String? =
-        value?.takeIf { withinCodePoints(it, max) }
-
-    private fun optStrictLong(obj: JSONObject, key: String): Long? {
-        if (!obj.has(key) || obj.isNull(key)) return null
-        return when (val raw = obj.opt(key)) {
-            is Int -> raw.toLong()
-            is Long -> raw
-            else -> null
-        }
-    }
-
-    private fun optStrictInt(obj: JSONObject, key: String): Int? {
-        val value = optStrictLong(obj, key) ?: return null
-        return value.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
-    }
-
-    private fun optU32(obj: JSONObject, key: String): Long? =
-        optStrictLong(obj, key)?.takeIf { it in 0L..MAX_U32 }
-
-    private inline fun optValidId(obj: JSONObject, key: String, onInvalid: () -> Nothing): String? {
-        if (!obj.has(key) || obj.isNull(key)) return null
-        return validId(obj.optStringOrNull(key)) ?: onInvalid()
-    }
-
-    private inline fun optValidU32(obj: JSONObject, key: String, onInvalid: () -> Nothing): Long? {
-        if (!obj.has(key) || obj.isNull(key)) return null
-        return optU32(obj, key) ?: onInvalid()
-    }
-
-    private fun decodeVoicesArray(arr: JSONArray?): List<LiveVoiceVoiceOption> = buildList {
+    private fun decodeVoices(arr: JSONArray?): List<LiveVoiceVoiceOption> = buildList {
         if (arr == null) return@buildList
         for (i in 0 until arr.length()) {
-            val vo = arr.optJSONObject(i) ?: continue
-            val id = vo.optStringOrNull("id")?.trim().orEmpty()
-            val name = vo.optStringOrNull("name")?.trim().orEmpty()
-            if (id.isNotEmpty() && name.isNotEmpty()) {
-                add(LiveVoiceVoiceOption(id, name, vo.optStringOrNull("category")?.ifBlank { null }))
-            }
+            val v = arr.optJSONObject(i) ?: continue
+            val id = v.optStringOrNull("id")?.trim().orEmpty()
+            val name = v.optStringOrNull("name")?.trim().orEmpty()
+            if (id.isNotEmpty() && name.isNotEmpty()) add(LiveVoiceVoiceOption(id, name, v.optStringOrNull("category")?.ifBlank { null }))
         }
     }
 
-    private fun decodeFeatures(obj: JSONObject): LiveV2Features? {
-        val canType = obj.opt("canType") as? Boolean ?: return null
-        val canSaveSummary = obj.opt("canSaveSummary") as? Boolean ?: return null
-        val playbackFeedback = obj.opt("playbackFeedback") as? Boolean ?: return null
-        val scopesArr = obj.optJSONArray("workScopes") ?: return null
-        val obsArr = obj.optJSONArray("observations") ?: return null
-        if (scopesArr.length() > LIVE_V2_MAX_CARDS || obsArr.length() > LIVE_V2_MAX_CARDS) return null
+    private fun decodeFeatures(o: JSONObject): LiveV2Features? {
+        val canType = o.opt("canType") as? Boolean ?: return null
+        val canSave = o.opt("canSaveSummary") as? Boolean ?: return null
+        val playback = o.opt("playbackFeedback") as? Boolean ?: return null
+        val scopesArr = o.optJSONArray("workScopes")?.takeIf { it.length() <= LIVE_V2_MAX_CARDS } ?: return null
+        val obsArr = o.optJSONArray("observations")?.takeIf { it.length() <= LIVE_V2_MAX_CARDS } ?: return null
         val scopes = List(scopesArr.length()) { LiveV2Scope.fromWire(scopesArr.optStringOrNull(it)) ?: return null }
-        val observations = List(obsArr.length()) { LiveV2Observation.fromWire(obsArr.optStringOrNull(it)) ?: return null }
-        return LiveV2Features(canType, canSaveSummary, scopes, playbackFeedback, observations)
+        val obs = List(obsArr.length()) { LiveV2Observation.fromWire(obsArr.optStringOrNull(it)) ?: return null }
+        return LiveV2Features(canType, canSave, scopes, playback, obs)
     }
 
     fun decodeCapabilities(raw: String): LiveV2Capabilities? {
         if (!fitsUtf8Bytes(raw, LIVE_V2_SERVER_MAX_BYTES)) return null
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        val features = decodeFeatures(json) ?: return null
-        val transportsArr = json.optJSONArray("transports") ?: return null
-        val providersArr = json.optJSONArray("providers") ?: return null
-        if (transportsArr.length() > LIVE_V2_MAX_CARDS || providersArr.length() > LIVE_V2_MAX_CARDS) return null
-        val transports = List(transportsArr.length()) { LiveV2Transport.fromWire(transportsArr.optStringOrNull(it)) ?: return null }
-        val providers = List(providersArr.length()) { LiveV2Provider.fromWire(providersArr.optStringOrNull(it)) ?: return null }
-        val unavailable = if (json.has("unavailableReason") && !json.isNull("unavailableReason")) {
-            LiveV2ErrorCode.fromWire(json.optStringOrNull("unavailableReason")) ?: return null
-        } else null
-        return LiveV2Capabilities(features, transports, providers, unavailable)
+        val j = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val features = decodeFeatures(j) ?: return null
+        val tArr = j.optJSONArray("transports")?.takeIf { it.length() <= LIVE_V2_MAX_CARDS } ?: return null
+        val pArr = j.optJSONArray("providers")?.takeIf { it.length() <= LIVE_V2_MAX_CARDS } ?: return null
+        val transports = List(tArr.length()) { LiveV2Transport.fromWire(tArr.optStringOrNull(it)) ?: return null }
+        val providers = List(pArr.length()) { LiveV2Provider.fromWire(pArr.optStringOrNull(it)) ?: return null }
+        val unavail = if (j.has("unavailableReason") && !j.isNull("unavailableReason")) LiveV2ErrorCode.fromWire(j.optStringOrNull("unavailableReason")) ?: return null else null
+        return LiveV2Capabilities(features, transports, providers, unavail)
     }
 
     fun encodeStartRequest(request: LiveV2StartRequest): String? {
         val targetRef = validId(request.targetRef) ?: return null
-        val mediaJson = JSONObject()
-        when (val media = request.media) {
-            is LiveV2Offer.CodexWebrtc -> {
-                if (media.offer.isBlank() || !withinCodePoints(media.offer, LIVE_V2_MAX_SDP)) return null
-                mediaJson.put("kind", LiveV2Transport.CODEX_WEBRTC.wireValue).put("offer", media.offer)
-            }
-            is LiveV2Offer.OpenaiWebrtc -> {
-                if (media.offer.isBlank() || !withinCodePoints(media.offer, LIVE_V2_MAX_SDP)) return null
-                mediaJson.put("kind", LiveV2Transport.OPENAI_WEBRTC.wireValue).put("offer", media.offer)
-            }
-            is LiveV2Offer.GeminiPcm -> {
-                if (media.sampleRateHz <= 0) return null
-                mediaJson.put("kind", LiveV2Transport.GEMINI_PCM.wireValue).put("format", media.format.wireValue).put("sampleRateHz", media.sampleRateHz)
-            }
-            is LiveV2Offer.XaiPcm -> {
-                if (media.sampleRateHz <= 0) return null
-                mediaJson.put("kind", LiveV2Transport.XAI_PCM.wireValue).put("format", media.format.wireValue).put("sampleRateHz", media.sampleRateHz)
-            }
-            is LiveV2Offer.LocalStt -> {
-                if (media.sampleRateHz <= 0) return null
-                mediaJson.put("kind", LiveV2Transport.LOCAL_STT.wireValue).put("format", media.format.wireValue).put("sampleRateHz", media.sampleRateHz)
-            }
+        val media = when (val m = request.media) {
+            is LiveV2Offer.CodexWebrtc -> m.offer.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_SDP) }
+                ?.let { JSONObject().put("kind", LiveV2Transport.CODEX_WEBRTC.wireValue).put("offer", it) } ?: return null
+            is LiveV2Offer.OpenaiWebrtc -> m.offer.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_SDP) }
+                ?.let { JSONObject().put("kind", LiveV2Transport.OPENAI_WEBRTC.wireValue).put("offer", it) } ?: return null
+            is LiveV2Offer.GeminiPcm -> if (m.sampleRateHz <= 0) return null else JSONObject().put("kind", LiveV2Transport.GEMINI_PCM.wireValue).put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
+            is LiveV2Offer.XaiPcm -> if (m.sampleRateHz <= 0) return null else JSONObject().put("kind", LiveV2Transport.XAI_PCM.wireValue).put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
+            is LiveV2Offer.LocalStt -> if (m.sampleRateHz <= 0) return null else JSONObject().put("kind", LiveV2Transport.LOCAL_STT.wireValue).put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
         }
-        val root = JSONObject().put("targetRef", targetRef).put("media", mediaJson)
+        val root = JSONObject().put("targetRef", targetRef).put("media", media)
         request.model?.let { root.put("model", validId(it) ?: return null) }
         request.voice?.let { root.put("voice", validId(it) ?: return null) }
         request.locale?.let { root.put("locale", validId(it) ?: return null) }
@@ -146,123 +100,95 @@ object LiveVoiceV2Codec {
 
     fun decodeStartedSession(raw: String): LiveV2StartedSession? {
         if (!fitsUtf8Bytes(raw, LIVE_V2_SERVER_MAX_BYTES)) return null
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        val sessionId = json.optStringOrNull("sessionId")?.takeIf(::isValidLiveV2SocketId) ?: return null
-        val epoch = validId(json.optStringOrNull("epoch")) ?: return null
-        val scopeRevision = optU32(json, "scopeRevision") ?: return null
-        val acceptedFeatures = json.optJSONObject("acceptedFeatures")?.let(::decodeFeatures) ?: return null
-        val expiresAt = optStrictLong(json, "expiresAt")?.takeIf { it in 1L..MAX_SAFE_WIRE_INT } ?: return null
-        val mediaJson = json.optJSONObject("media") ?: return null
-        val media = when (mediaJson.optStringOrNull("kind")) {
-            LiveV2Transport.CODEX_WEBRTC.wireValue -> mediaJson.optStringOrNull("answer")?.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_SDP) }?.let(LiveV2Media::CodexWebrtc) ?: return null
-            LiveV2Transport.OPENAI_WEBRTC.wireValue -> mediaJson.optStringOrNull("answer")?.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_SDP) }?.let(LiveV2Media::OpenaiWebrtc) ?: return null
-            LiveV2Transport.GEMINI_PCM.wireValue -> {
-                val fmt = LiveV2AudioFormat.fromWire(mediaJson.optStringOrNull("format")) ?: return null
-                val hz = optStrictInt(mediaJson, "sampleRateHz")?.takeIf { it > 0 } ?: return null
-                LiveV2Media.GeminiPcm(fmt, hz)
-            }
-            LiveV2Transport.XAI_PCM.wireValue -> {
-                val fmt = LiveV2AudioFormat.fromWire(mediaJson.optStringOrNull("format")) ?: return null
-                val hz = optStrictInt(mediaJson, "sampleRateHz")?.takeIf { it > 0 } ?: return null
-                LiveV2Media.XaiPcm(fmt, hz)
-            }
-            LiveV2Transport.LOCAL_STT.wireValue -> {
-                val fmt = LiveV2AudioFormat.fromWire(mediaJson.optStringOrNull("format")) ?: return null
-                val hz = optStrictInt(mediaJson, "sampleRateHz")?.takeIf { it > 0 } ?: return null
-                LiveV2Media.LocalStt(fmt, hz)
-            }
+        val j = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val sid = j.optStringOrNull("sessionId")?.takeIf(::isValidLiveV2SocketId) ?: return null
+        val epoch = validId(j.optStringOrNull("epoch")) ?: return null
+        val scopeRev = optU32(j, "scopeRevision") ?: return null
+        val accepted = j.optJSONObject("acceptedFeatures")?.let(::decodeFeatures) ?: return null
+        val expiresAt = optLong(j, "expiresAt")?.takeIf { it in 1L..MAX_SAFE_WIRE_INT } ?: return null
+        val mj = j.optJSONObject("media") ?: return null
+        fun pcm(): Pair<LiveV2AudioFormat, Int>? {
+            val fmt = LiveV2AudioFormat.fromWire(mj.optStringOrNull("format")) ?: return null
+            val hz = optInt(mj, "sampleRateHz")?.takeIf { it > 0 } ?: return null
+            return fmt to hz
+        }
+        val media = when (mj.optStringOrNull("kind")) {
+            LiveV2Transport.CODEX_WEBRTC.wireValue -> mj.optStringOrNull("answer")?.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_SDP) }?.let(LiveV2Media::CodexWebrtc) ?: return null
+            LiveV2Transport.OPENAI_WEBRTC.wireValue -> mj.optStringOrNull("answer")?.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_SDP) }?.let(LiveV2Media::OpenaiWebrtc) ?: return null
+            LiveV2Transport.GEMINI_PCM.wireValue -> pcm()?.let { LiveV2Media.GeminiPcm(it.first, it.second) } ?: return null
+            LiveV2Transport.XAI_PCM.wireValue -> pcm()?.let { LiveV2Media.XaiPcm(it.first, it.second) } ?: return null
+            LiveV2Transport.LOCAL_STT.wireValue -> pcm()?.let { LiveV2Media.LocalStt(it.first, it.second) } ?: return null
             else -> return null
         }
-        return LiveV2StartedSession(sessionId, epoch, scopeRevision, acceptedFeatures, media, expiresAt)
+        return LiveV2StartedSession(sid, epoch, scopeRev, accepted, media, expiresAt)
     }
 
-    private fun decodeCaption(obj: JSONObject, requireText: Boolean): LiveV2Caption? {
-        val turnId = validId(obj.optStringOrNull("turnId")) ?: return null
-        val segmentId = validId(obj.optStringOrNull("segmentId")) ?: return null
-        val utteranceId = validId(obj.optStringOrNull("utteranceId")) ?: return null
-        val role = LiveV2Role.fromWire(obj.optStringOrNull("role")) ?: return null
-        val op = LiveV2CaptionOp.fromWire(obj.optStringOrNull("op")) ?: return null
-        val rev = optU32(obj, "rev") ?: return null
+    private fun decodeCaption(o: JSONObject, requireText: Boolean): LiveV2Caption? {
+        val role = LiveV2Role.fromWire(o.optStringOrNull("role")) ?: return null
+        val op = LiveV2CaptionOp.fromWire(o.optStringOrNull("op")) ?: return null
         if (op == LiveV2CaptionOp.INTERRUPT && role != LiveV2Role.ASSISTANT) return null
-        val text = if (obj.has("text") && !obj.isNull("text")) validText(obj.optStringOrNull("text")) ?: return null else null
+        val text = if (o.has("text") && !o.isNull("text")) validText(o.optStringOrNull("text")) ?: return null else null
         if ((requireText || op == LiveV2CaptionOp.APPEND || op == LiveV2CaptionOp.REPLACE) && text == null) return null
         return LiveV2Caption(
-            turnId = turnId, segmentId = segmentId, utteranceId = utteranceId, role = role, op = op, rev = rev, text = text,
-            outputGeneration = optValidId(obj, "outputGeneration") { return null },
-            reason = optValidId(obj, "reason") { return null },
-            heardMs = optValidU32(obj, "heardMs") { return null },
-            heardChars = optValidU32(obj, "heardChars") { return null },
-            clientEventId = optValidId(obj, "clientEventId") { return null },
+            turnId = validId(o.optStringOrNull("turnId")) ?: return null,
+            segmentId = validId(o.optStringOrNull("segmentId")) ?: return null,
+            utteranceId = validId(o.optStringOrNull("utteranceId")) ?: return null,
+            role = role, op = op, rev = optU32(o, "rev") ?: return null, text = text,
+            outputGeneration = optValidId(o, "outputGeneration") { return null },
+            reason = optValidId(o, "reason") { return null },
+            heardMs = optValidU32(o, "heardMs") { return null },
+            heardChars = optValidU32(o, "heardChars") { return null },
+            clientEventId = optValidId(o, "clientEventId") { return null },
         )
     }
 
-    private fun decodeSnapshotSegments(arr: JSONArray?): List<LiveV2SnapshotSegment>? {
-        if (arr == null || arr.length() > LIVE_V2_MAX_CARDS) return null
-        return List(arr.length()) { i ->
-            val item = arr.optJSONObject(i) ?: return null
-            val firstSeq = optU32(item, "firstSeq") ?: return null
-            val cap = item.optJSONObject("caption")?.let { decodeCaption(it, requireText = true) } ?: return null
-            LiveV2SnapshotSegment(firstSeq, cap)
+    private fun decodeSegments(arr: JSONArray?): List<LiveV2SnapshotSegment>? =
+        arr?.takeIf { it.length() <= LIVE_V2_MAX_CARDS }?.let { a ->
+            List(a.length()) { i ->
+                val o = a.optJSONObject(i) ?: return null
+                LiveV2SnapshotSegment(optU32(o, "firstSeq") ?: return null, o.optJSONObject("caption")?.let { decodeCaption(it, true) } ?: return null)
+            }
         }
-    }
 
     fun decodeServerFrame(raw: String, binding: LiveV2Binding): LiveV2ServerFrame? {
         if (!fitsUtf8Bytes(raw, LIVE_V2_SERVER_MAX_BYTES)) return null
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        if (optStrictInt(json, "v") != 2 || json.optStringOrNull("sessionId") != binding.sessionId || json.optStringOrNull("epoch") != binding.epoch) return null
-        val seq = optU32(json, "seq") ?: return null
-        val scopeRevision = optU32(json, "scopeRevision") ?: return null
-        val payloadObj = json.optJSONObject("payload") ?: return null
-        val payload: LiveV2ServerPayload = when (val kind = payloadObj.optStringOrNull("kind")) {
-            "caption" -> LiveV2ServerPayload.Caption(decodeCaption(payloadObj, requireText = false) ?: return null)
+        val j = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (optInt(j, "v") != 2 || j.optStringOrNull("sessionId") != binding.sessionId || j.optStringOrNull("epoch") != binding.epoch) return null
+        val seq = optU32(j, "seq") ?: return null
+        val scopeRev = optU32(j, "scopeRevision") ?: return null
+        val p = j.optJSONObject("payload") ?: return null
+        val payload: LiveV2ServerPayload = when (val kind = p.optStringOrNull("kind")) {
+            "caption" -> LiveV2ServerPayload.Caption(decodeCaption(p, false) ?: return null)
             "phase" -> LiveV2ServerPayload.Phase(
                 LiveV2Phase(
-                    turnId = validId(payloadObj.optStringOrNull("turnId")) ?: return null,
-                    input = LiveV2InputPhase.fromWire(payloadObj.optStringOrNull("input")) ?: return null,
-                    output = LiveV2OutputPhase.fromWire(payloadObj.optStringOrNull("output")) ?: return null,
-                    outputGeneration = optValidId(payloadObj, "outputGeneration") { return null },
-                    reason = optValidId(payloadObj, "reason") { return null },
+                    validId(p.optStringOrNull("turnId")) ?: return null,
+                    LiveV2InputPhase.fromWire(p.optStringOrNull("input")) ?: return null,
+                    LiveV2OutputPhase.fromWire(p.optStringOrNull("output")) ?: return null,
+                    optValidId(p, "outputGeneration") { return null },
+                    optValidId(p, "reason") { return null },
                 ),
             )
             "snapshot" -> {
-                val throughSeq = optU32(payloadObj, "throughSeq") ?: return null
-                val active = decodeSnapshotSegments(payloadObj.optJSONArray("activeSegments")) ?: return null
-                val finals = decodeSnapshotSegments(payloadObj.optJSONArray("recentFinals")) ?: return null
-                val gensArr = payloadObj.optJSONArray("generations") ?: return null
-                if (gensArr.length() > LIVE_V2_MAX_CARDS) return null
+                val gensArr = p.optJSONArray("generations")?.takeIf { it.length() <= LIVE_V2_MAX_CARDS } ?: return null
                 val gens = List(gensArr.length()) { i ->
                     val g = gensArr.optJSONObject(i) ?: return null
-                    LiveV2GenerationState(
-                        validId(g.optStringOrNull("turnId")) ?: return null,
-                        validId(g.optStringOrNull("outputGeneration")) ?: return null,
-                        g.opt("cut") as? Boolean ?: return null,
-                    )
+                    LiveV2GenerationState(validId(g.optStringOrNull("turnId")) ?: return null, validId(g.optStringOrNull("outputGeneration")) ?: return null, g.opt("cut") as? Boolean ?: return null)
                 }
-                LiveV2ServerPayload.Snapshot(LiveV2Snapshot(throughSeq, active, finals, gens))
+                LiveV2ServerPayload.Snapshot(LiveV2Snapshot(optU32(p, "throughSeq") ?: return null, decodeSegments(p.optJSONArray("activeSegments")) ?: return null, decodeSegments(p.optJSONArray("recentFinals")) ?: return null, gens))
             }
             "work" -> {
-                val summary = if (payloadObj.has("summary") && !payloadObj.isNull("summary")) validText(payloadObj.optStringOrNull("summary")) ?: return null else null
-                LiveV2ServerPayload.Work(
-                    LiveV2WorkNotice(
-                        jobId = validId(payloadObj.optStringOrNull("jobId")) ?: return null,
-                        revision = optU32(payloadObj, "revision") ?: return null,
-                        state = validId(payloadObj.optStringOrNull("state")) ?: return null,
-                        targetRef = validId(payloadObj.optStringOrNull("targetRef")) ?: return null,
-                        title = validText(payloadObj.optStringOrNull("title"))?.takeIf { it.isNotBlank() } ?: return null,
-                        summary = summary,
-                    ),
-                )
+                val summary = if (p.has("summary") && !p.isNull("summary")) validText(p.optStringOrNull("summary")) ?: return null else null
+                LiveV2ServerPayload.Work(LiveV2WorkNotice(validId(p.optStringOrNull("jobId")) ?: return null, optU32(p, "revision") ?: return null, validId(p.optStringOrNull("state")) ?: return null, validId(p.optStringOrNull("targetRef")) ?: return null, validText(p.optStringOrNull("title"))?.takeIf { it.isNotBlank() } ?: return null, summary))
             }
             "error", "closed" -> {
-                val code = LiveV2ErrorCode.fromWire(payloadObj.optStringOrNull("code")) ?: return null
-                val recoverable = payloadObj.opt("recoverable") as? Boolean ?: return null
-                val retryAfterMs = optValidU32(payloadObj, "retryAfterMs") { return null }
-                if (kind == "error") LiveV2ServerPayload.Error(code, recoverable, retryAfterMs)
-                else LiveV2ServerPayload.Closed(code, recoverable, retryAfterMs)
+                val code = LiveV2ErrorCode.fromWire(p.optStringOrNull("code")) ?: return null
+                val rec = p.opt("recoverable") as? Boolean ?: return null
+                val retry = optValidU32(p, "retryAfterMs") { return null }
+                if (kind == "error") LiveV2ServerPayload.Error(code, rec, retry) else LiveV2ServerPayload.Closed(code, rec, retry)
             }
             else -> return null
         }
-        return LiveV2ServerFrame(binding.sessionId, binding.epoch, seq, scopeRevision, payload)
+        return LiveV2ServerFrame(binding.sessionId, binding.epoch, seq, scopeRev, payload)
     }
 
     fun encodeClientControl(binding: LiveV2Binding, control: LiveV2ClientControl, clientEventId: String): String? {
@@ -271,20 +197,13 @@ object LiveVoiceV2Codec {
             is LiveV2ClientControl.Interrupt -> "interrupt" to JSONObject().put("outputGeneration", validId(control.outputGeneration) ?: return null)
             LiveV2ClientControl.Stop -> "stop" to JSONObject()
             is LiveV2ClientControl.Resync -> if (control.afterSeq in 0L..MAX_U32) "resync" to JSONObject().put("afterSeq", control.afterSeq) else return null
-            is LiveV2ClientControl.TypedInput -> {
-                val trimmed = control.text.trim()
-                if (trimmed.isEmpty() || !withinCodePoints(trimmed, LIVE_V2_MAX_TEXT)) return null
-                "typed_input" to JSONObject().put("text", trimmed)
-            }
+            is LiveV2ClientControl.TypedInput -> control.text.trim().takeIf { it.isNotEmpty() && withinCodePoints(it, LIVE_V2_MAX_TEXT) }
+                ?.let { "typed_input" to JSONObject().put("text", it) } ?: return null
             is LiveV2ClientControl.Decide -> "decide" to JSONObject().put("requestId", validId(control.requestId) ?: return null).put("approve", control.approve)
             is LiveV2ClientControl.CancelJob -> "cancel_job" to JSONObject().put("jobId", validId(control.jobId) ?: return null)
-            is LiveV2ClientControl.Playback -> {
-                if (control.heardMs !in 0L..MAX_U32) return null
-                "playback" to JSONObject().put("outputGeneration", validId(control.outputGeneration) ?: return null).put("heardMs", control.heardMs)
-            }
+            is LiveV2ClientControl.Playback -> if (control.heardMs in 0L..MAX_U32) "playback" to JSONObject().put("outputGeneration", validId(control.outputGeneration) ?: return null).put("heardMs", control.heardMs) else return null
         }
-        return JSONObject()
-            .put("sessionId", binding.sessionId).put("epoch", binding.epoch).put("scopeRevision", binding.scopeRevision)
+        return JSONObject().put("sessionId", binding.sessionId).put("epoch", binding.epoch).put("scopeRevision", binding.scopeRevision)
             .put("clientEventId", clientEventId).put("kind", kind).put("args", args)
             .toString().takeIf { fitsUtf8Bytes(it, LIVE_V2_CLIENT_MAX_BYTES) }
     }
@@ -292,52 +211,33 @@ object LiveVoiceV2Codec {
     fun decodeBargeInResponse(raw: String): LiveV2BargeInResponse? {
         if (!fitsUtf8Bytes(raw, 16 * 1024)) return null
         return runCatching {
-            val json = JSONObject(raw)
+            val j = JSONObject(raw)
             LiveV2BargeInResponse(
-                sessionId = json.optStringOrNull("sessionId")?.takeIf(::isValidLiveV2SocketId) ?: return null,
-                accepted = json.opt("accepted") as? Boolean ?: return null,
-                cancelledTurnId = optStrictLong(json, "cancelledTurnId")?.takeIf { it in 0L..MAX_SAFE_WIRE_INT } ?: return null,
-                activeTurnId = optStrictLong(json, "activeTurnId")?.takeIf { it in 0L..MAX_SAFE_WIRE_INT } ?: return null,
-                state = validId(json.optStringOrNull("state")) ?: return null,
+                j.optStringOrNull("sessionId")?.takeIf(::isValidLiveV2SocketId) ?: return null,
+                j.opt("accepted") as? Boolean ?: return null,
+                optLong(j, "cancelledTurnId")?.takeIf { it in 0L..MAX_SAFE_WIRE_INT } ?: return null,
+                optLong(j, "activeTurnId")?.takeIf { it in 0L..MAX_SAFE_WIRE_INT } ?: return null,
+                validId(j.optStringOrNull("state")) ?: return null,
             )
         }.getOrNull()
     }
 
     fun decodeByokConfigSnapshot(raw: String): Result<LiveVoiceByokConfigSnapshot> {
-        if (!fitsUtf8Bytes(raw, LIVE_V2_SERVER_MAX_BYTES)) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
-        val json = runCatching { JSONObject(raw) }.getOrElse { return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false)) }
-        if ((json.opt("consumerOauthProxyingAllowed") as? Boolean) != false) {
-            return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.NOT_ALLOWED, recoverable = false, detail = "Host violated consumer OAuth proxying invariant."))
+        if (!fitsUtf8Bytes(raw, LIVE_V2_SERVER_MAX_BYTES)) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, false))
+        val j = runCatching { JSONObject(raw) }.getOrElse { return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false)) }
+        if ((j.opt("consumerOauthProxyingAllowed") as? Boolean) != false) {
+            return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.NOT_ALLOWED, false, detail = "Host violated consumer OAuth proxying invariant."))
         }
-        val providersArr = json.optJSONArray("providers") ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
-        val settingsObj = json.optJSONObject("settings") ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
-        val providers = buildList(providersArr.length()) {
-            for (i in 0 until providersArr.length()) {
-                val pObj = providersArr.optJSONObject(i) ?: continue
-                val provider = LiveVoiceByokProvider.fromWireSlug(pObj.optStringOrNull("provider")) ?: continue
-                add(
-                    LiveVoiceProviderStatus(
-                        provider = provider,
-                        label = pObj.optStringOrNull("label")?.ifBlank { null } ?: provider.displayName,
-                        hasStoredKey = pObj.optBoolean("hasStoredKey", false),
-                        keySource = LiveVoiceKeySource.fromWire(pObj.optStringOrNull("keySource")),
-                        ready = pObj.optBoolean("ready", false),
-                        supportsRealtime = pObj.optBoolean("supportsRealtime", false),
-                        supportsStt = pObj.optBoolean("supportsStt", false),
-                        supportsTts = pObj.optBoolean("supportsTts", false),
-                        defaultVoice = pObj.optStringOrNull("defaultVoice").orEmpty(),
-                        voices = decodeVoicesArray(pObj.optJSONArray("voices")),
-                        reason = pObj.optStringOrNull("reason")?.ifBlank { null },
-                    ),
-                )
+        val pArr = j.optJSONArray("providers") ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+        val sObj = j.optJSONObject("settings") ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+        val providers = buildList(pArr.length()) {
+            for (i in 0 until pArr.length()) {
+                val p = pArr.optJSONObject(i) ?: continue
+                val prov = LiveVoiceByokProvider.fromWireSlug(p.optStringOrNull("provider")) ?: continue
+                add(LiveVoiceProviderStatus(prov, p.optStringOrNull("label")?.ifBlank { null } ?: prov.displayName, p.optBoolean("hasStoredKey", false), LiveVoiceKeySource.fromWire(p.optStringOrNull("keySource")), p.optBoolean("ready", false), p.optBoolean("supportsRealtime", false), p.optBoolean("supportsStt", false), p.optBoolean("supportsTts", false), p.optStringOrNull("defaultVoice").orEmpty(), decodeVoices(p.optJSONArray("voices")), p.optStringOrNull("reason")?.ifBlank { null }))
             }
         }
-        val settings = LiveVoiceByokSettings(
-            hearingProvider = LiveVoiceHearingProvider.fromWire(settingsObj.optStringOrNull("hearingProvider")),
-            speakingProvider = LiveVoiceSpeakingProvider.fromWire(settingsObj.optStringOrNull("speakingProvider")),
-            voices = readStringMap(settingsObj.optJSONObject("voices")),
-            models = readStringMap(settingsObj.optJSONObject("models")),
-        )
+        val settings = LiveVoiceByokSettings(LiveVoiceHearingProvider.fromWire(sObj.optStringOrNull("hearingProvider")), LiveVoiceSpeakingProvider.fromWire(sObj.optStringOrNull("speakingProvider")), readStringMap(sObj.optJSONObject("voices")), readStringMap(sObj.optJSONObject("models")))
         return Result.success(LiveVoiceByokConfigSnapshot(false, providers, settings))
     }
 
@@ -345,37 +245,42 @@ object LiveVoiceV2Codec {
         .put("hearingProvider", settings.hearingProvider.wireValue)
         .put("speakingProvider", settings.speakingProvider.wireValue)
         .put("voices", JSONObject().apply { settings.voices.forEach { (k, v) -> put(k, v) } })
-        .put("models", JSONObject().apply { settings.models.forEach { (k, v) -> put(k, v) } })
-        .toString()
+        .put("models", JSONObject().apply { settings.models.forEach { (k, v) -> put(k, v) } }).toString()
 
     fun decodeVoiceOptions(raw: String): List<LiveVoiceVoiceOption> =
-        if (!fitsUtf8Bytes(raw, LIVE_V2_SERVER_MAX_BYTES)) emptyList()
-        else runCatching { decodeVoicesArray(JSONArray(raw)) }.getOrDefault(emptyList())
+        if (!fitsUtf8Bytes(raw, LIVE_V2_SERVER_MAX_BYTES)) emptyList() else runCatching { decodeVoices(JSONArray(raw)) }.getOrDefault(emptyList())
 
-    private fun readStringMap(obj: JSONObject?): Map<String, String> = buildMap {
-        if (obj == null) return@buildMap
-        val iter = obj.keys()
-        while (iter.hasNext()) {
-            val k = iter.next()
-            obj.optStringOrNull(k)?.trim()?.takeIf { it.isNotEmpty() }?.let { put(k, it) }
-        }
+    private fun readStringMap(o: JSONObject?): Map<String, String> = buildMap {
+        if (o == null) return@buildMap
+        val it = o.keys()
+        while (it.hasNext()) { val k = it.next(); o.optStringOrNull(k)?.trim()?.takeIf { s -> s.isNotEmpty() }?.let { v -> put(k, v) } }
     }
 }
 
-/**
- * Wire client for GOAT 2 Live Voice v2 HTTP + WebSocket endpoints and BYOK vault endpoints.
- */
+/** Wire client for GOAT 2 Live Voice v2 HTTP + R-19D binary WebSocket endpoints and BYOK vault endpoints. */
 class LiveVoiceV2WireClient(
     private val http: LiveVoiceHttpTransport,
     private val webSocket: LiveVoiceWebSocketTransport,
     private val eventIdGenerator: () -> String = { UUID.randomUUID().toString() },
     private val voiceAdapter: RustWave2LiveVoiceAdapter = RustWave2LiveVoiceAdapter.create(),
 ) {
-    private fun boundedBodyString(body: ByteArray, maxBytes: Int = LIVE_V2_SERVER_MAX_BYTES): String? =
-        if (body.size <= maxBytes) body.toString(Charsets.UTF_8) else null
+    private fun boundedBody(body: ByteArray, max: Int = LIVE_V2_SERVER_MAX_BYTES): String? =
+        if (body.size <= max) body.toString(Charsets.UTF_8) else null
 
-    private fun httpError(response: LiveVoiceHttpResponse): LiveVoiceV2Error =
-        classifyLiveVoiceHttpError(response.status, boundedBodyString(response.body, 16 * 1024).orEmpty())
+    private fun httpError(res: LiveVoiceHttpResponse): LiveVoiceV2Error =
+        classifyLiveVoiceHttpError(res.status, boundedBody(res.body, 16 * 1024).orEmpty())
+
+    private fun validateRustHttpResponse(rustResponseKind: String?, status: Int, text: String): LiveVoiceV2Error? {
+        if (rustResponseKind == null || !DirectWave19BinaryWsAndPushUniFfi.IS_DIRECT_COMPILED) return null
+        return try {
+            voiceAdapter.parseVoiceHttpResponseJson(rustResponseKind, status, text)
+            null
+        } catch (err: RustLiveVoiceError) {
+            mapRustLiveVoiceError(err)
+        } catch (_: Throwable) {
+            LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false, status)
+        }
+    }
 
     private suspend fun <T> requestAndDecode(
         method: String,
@@ -383,144 +288,158 @@ class LiveVoiceV2WireClient(
         contentType: String? = null,
         body: ByteArray? = null,
         maxBytes: Int = LIVE_V2_SERVER_MAX_BYTES,
+        rustResponseKind: String? = null,
         decode: (String) -> Result<T>,
     ): Result<T> {
         val response = runHttp(method, path, contentType, body).getOrElse { return Result.failure(it) }
         if (response.status !in 200..299) return Result.failure(httpError(response))
-        val bodyText = boundedBodyString(response.body, maxBytes)
-            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
-        return decode(bodyText)
+        val text = boundedBody(response.body, maxBytes) ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, false))
+        val decoded = decode(text)
+        if (decoded.isFailure) return decoded
+        validateRustHttpResponse(rustResponseKind, response.status, text)?.let { return Result.failure(it) }
+        return decoded
     }
 
-    private fun byokPath(kind: String, provider: LiveVoiceByokProvider? = null): String {
-        val req = JSONObject().put("kind", kind).apply { provider?.let { put("provider", it.wireSlug) } }
-        val env = JSONObject(voiceAdapter.buildByokRequestJson(req.toString()).payloadJson)
-        return env.getJSONObject("request").getString("path")
+    private fun byokPath(kind: String, provider: LiveVoiceByokProvider? = null, settings: JSONObject? = null): Result<String> = try {
+        val req = JSONObject().put("kind", kind).apply {
+            provider?.let { put("provider", it.wireSlug) }
+            settings?.let { put("settings", it) }
+        }
+        Result.success(JSONObject(voiceAdapter.buildByokRequestJson(req.toString()).payloadJson).getJSONObject("request").getString("path"))
+    } catch (err: RustLiveVoiceError) {
+        Result.failure(mapRustLiveVoiceError(err))
+    } catch (_: Throwable) {
+        Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
     }
 
-    suspend fun fetchCapabilities(): Result<LiveV2Capabilities> = requestAndDecode("GET", LIVE_V2_CAPABILITIES_PATH) { text ->
-        LiveVoiceV2Codec.decodeCapabilities(text)?.let { Result.success(it) }
-            ?: Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
+    private fun voicePath(kind: String, requestObj: JSONObject? = null): Result<String> = try {
+        val cmd = JSONObject().put("kind", kind).apply { requestObj?.let { put("request", it) } }
+        Result.success(JSONObject(voiceAdapter.buildVoiceHttpRequestJson(cmd.toString()).payloadJson).getJSONObject("request").getString("path"))
+    } catch (err: RustLiveVoiceError) {
+        Result.failure(mapRustLiveVoiceError(err))
+    } catch (_: Throwable) {
+        Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+    }
+
+    suspend fun fetchCapabilities(): Result<LiveV2Capabilities> {
+        val path = voicePath("live_v2_capabilities").getOrElse { return Result.failure(it) }
+        return requestAndDecode("GET", path, rustResponseKind = "live_v2_capabilities") { t ->
+            LiveVoiceV2Codec.decodeCapabilities(t)?.let { Result.success(it) } ?: Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+        }
     }
 
     suspend fun startSession(request: LiveV2StartRequest): Result<LiveV2StartedSession> {
-        val body = LiveVoiceV2Codec.encodeStartRequest(request)
-            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
-        return requestAndDecode("POST", LIVE_V2_SESSIONS_PATH, "application/json", body.toByteArray(Charsets.UTF_8)) { text ->
-            LiveVoiceV2Codec.decodeStartedSession(text)?.let { Result.success(it) }
-                ?: Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
+        val body = LiveVoiceV2Codec.encodeStartRequest(request) ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+        val path = voicePath("live_v2_start", JSONObject(body)).getOrElse { return Result.failure(it) }
+        return requestAndDecode("POST", path, "application/json", body.toByteArray(Charsets.UTF_8), rustResponseKind = "live_v2_started") { t ->
+            LiveVoiceV2Codec.decodeStartedSession(t)?.let { Result.success(it) } ?: Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
         }
     }
 
     suspend fun openSessionSocket(sessionId: String): Result<LiveVoiceWebSocketConnection> {
-        if (!isValidLiveV2SocketId(sessionId)) {
-            return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false, detail = "Invalid Live Voice session identifier."))
+        val path = "$LIVE_V2_WS_PATH_PREFIX$sessionId"
+        if (!isValidLiveVoiceV2WsPath(path)) {
+            return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false, detail = "Invalid Live Voice session identifier."))
         }
         return try {
-            Result.success(webSocket.connect("$LIVE_V2_WS_PATH_PREFIX$sessionId"))
-        } catch (c: kotlinx.coroutines.CancellationException) {
+            Result.success(webSocket.connect(path))
+        } catch (c: CancellationException) {
             throw c
         } catch (err: LiveVoiceV2Error) {
             Result.failure(err)
         } catch (t: Throwable) {
-            Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true, detail = t.message?.take(160) ?: "Failed to open Live Voice WebSocket."))
+            Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, true, detail = t.message?.take(160) ?: "Failed to open Live Voice WebSocket."))
         }
     }
 
-    suspend fun sendControl(
-        connection: LiveVoiceWebSocketConnection,
-        binding: LiveV2Binding,
-        control: LiveV2ClientControl,
-    ): Result<String> {
-        val eventId = eventIdGenerator()
-        val encoded = LiveVoiceV2Codec.encodeClientControl(binding, control, eventId)
-            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
+    /** Opens an R-19D Rust `LiveVoiceV2TransportHandle` session directly over Pen binary WebSocket. */
+    suspend fun openRustTransportSession(
+        rawPenTransport: Any?,
+        environmentId: String,
+        sessionId: String,
+        bootstrap: RustLiveVoiceSessionBootstrap,
+        transportFactory: (Any?, String, Int) -> RustLiveVoiceV2TransportBinding? =
+            DirectWave19BinaryWsAndPushUniFfi::createLiveVoiceV2Transport,
+    ): Result<LiveVoiceWebSocketConnection> {
+        val path = "$LIVE_V2_WS_PATH_PREFIX$sessionId"
         return try {
-            if (connection.sendText(encoded)) Result.success(eventId)
-            else Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true))
+            Result.success(RustPenVoiceWsTransport({ rawPenTransport }, environmentId, { bootstrap }, transportFactory).connect(path))
+        } catch (c: CancellationException) {
+            throw c
+        } catch (err: LiveVoiceV2Error) {
+            Result.failure(err)
+        } catch (t: Throwable) {
+            Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, true, detail = t.message?.take(160) ?: "Failed to open Rust Live Voice transport."))
+        }
+    }
+
+    suspend fun sendControl(connection: LiveVoiceWebSocketConnection, binding: LiveV2Binding, control: LiveV2ClientControl): Result<String> {
+        val id = eventIdGenerator()
+        val encoded = LiveVoiceV2Codec.encodeClientControl(binding, control, id) ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+        return try {
+            if (connection.sendText(encoded)) Result.success(id) else Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, true))
         } catch (_: Throwable) {
-            Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true))
+            Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, true))
         }
     }
 
     suspend fun sendAudioChunk(connection: LiveVoiceWebSocketConnection, pcm16Bytes: ByteArray): Result<Unit> {
-        if (pcm16Bytes.isEmpty() || pcm16Bytes.size % 2 != 0 || pcm16Bytes.size > LIVE_V2_PCM_CHUNK_MAX_BYTES) {
-            return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
-        }
+        if (!isValidLiveVoicePcm16Chunk(pcm16Bytes)) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, false))
         return try {
-            if (connection.sendAudio(pcm16Bytes)) Result.success(Unit)
-            else Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true))
+            if (connection.sendAudio(pcm16Bytes)) Result.success(Unit) else Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, true))
         } catch (_: Throwable) {
-            Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true))
+            Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, true))
         }
     }
 
-    suspend fun bargeIn(
-        sessionId: String,
-        request: LiveV2BargeInRequest = LiveV2BargeInRequest(),
-    ): Result<LiveV2BargeInResponse> {
-        if (!isValidLiveV2SocketId(sessionId)) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
-        val payload = JSONObject().apply {
-            request.expectedTurnId?.let { put("expectedTurnId", it) }
-            request.reason?.let { put("reason", it) }
-        }.toString().toByteArray(Charsets.UTF_8)
-        return requestAndDecode("POST", "$LIVE_V1_SESSIONS_PATH/$sessionId/barge-in", "application/json", payload, 16 * 1024) { text ->
-            LiveVoiceV2Codec.decodeBargeInResponse(text)?.let { Result.success(it) }
-                ?: Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
+    suspend fun bargeIn(sessionId: String, request: LiveV2BargeInRequest = LiveV2BargeInRequest()): Result<LiveV2BargeInResponse> {
+        if (!isValidLiveV2SocketId(sessionId)) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+        val payload = JSONObject().apply { request.expectedTurnId?.let { put("expectedTurnId", it) }; request.reason?.let { put("reason", it) } }.toString().toByteArray(Charsets.UTF_8)
+        return requestAndDecode("POST", "$LIVE_V1_SESSIONS_PATH/$sessionId/barge-in", "application/json", payload, 16 * 1024) { t ->
+            LiveVoiceV2Codec.decodeBargeInResponse(t)?.let { Result.success(it) } ?: Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
         }
     }
 
     suspend fun stopSession(sessionId: String): Result<Unit> {
-        if (!isValidLiveV2SocketId(sessionId)) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
-        val response = runHttp("POST", "$LIVE_V1_SESSIONS_PATH/$sessionId/stop", "application/json", ByteArray(0)).getOrElse { return Result.failure(it) }
-        return if (response.status in 200..299) Result.success(Unit) else Result.failure(httpError(response))
+        if (!isValidLiveV2SocketId(sessionId)) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+        val res = runHttp("POST", "$LIVE_V1_SESSIONS_PATH/$sessionId/stop", "application/json", ByteArray(0)).getOrElse { return Result.failure(it) }
+        return if (res.status in 200..299) Result.success(Unit) else Result.failure(httpError(res))
     }
 
-    suspend fun fetchByokProviders(): Result<LiveVoiceByokConfigSnapshot> =
-        requestAndDecode("GET", byokPath("providers"), decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
-
-    suspend fun saveByokProviderKey(
-        provider: LiveVoiceByokProvider,
-        secret: LiveVoiceByokSecret,
-    ): Result<LiveVoiceByokConfigSnapshot> {
-        if (secret.isCleared()) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, recoverable = false))
-        val payloadBytes = secret.useRaw { raw -> JSONObject().put("apiKey", raw).toString().toByteArray(Charsets.UTF_8) }
-        val response = try {
-            runHttp("PUT", "$LIVE_BYOK_PROVIDERS_PATH/${provider.wireSlug}/key", "application/json", payloadBytes)
-        } finally {
-            payloadBytes.fill(0)
-        }.getOrElse { return Result.failure(it) }
-        if (response.status !in 200..299) return Result.failure(httpError(response))
-        val bodyText = boundedBodyString(response.body)
-            ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, recoverable = false))
-        return LiveVoiceV2Codec.decodeByokConfigSnapshot(bodyText)
+    suspend fun fetchByokProviders(): Result<LiveVoiceByokConfigSnapshot> {
+        val path = byokPath("providers").getOrElse { return Result.failure(it) }
+        return requestAndDecode("GET", path, rustResponseKind = "byok_config_snapshot", decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
     }
 
-    suspend fun removeByokProviderKey(provider: LiveVoiceByokProvider): Result<LiveVoiceByokConfigSnapshot> =
-        requestAndDecode("DELETE", byokPath("key_delete", provider), decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
-
-    suspend fun updateByokSettings(settings: LiveVoiceByokSettings): Result<LiveVoiceByokConfigSnapshot> =
-        requestAndDecode(
-            "PUT",
-            LIVE_BYOK_SETTINGS_PATH,
-            "application/json",
-            LiveVoiceV2Codec.encodeByokSettings(settings).toByteArray(Charsets.UTF_8),
-            decode = LiveVoiceV2Codec::decodeByokConfigSnapshot,
-        )
-
-    suspend fun fetchByokVoices(provider: LiveVoiceByokProvider): Result<List<LiveVoiceVoiceOption>> =
-        requestAndDecode("GET", byokPath("voices", provider)) { text ->
-            Result.success(LiveVoiceV2Codec.decodeVoiceOptions(text))
-        }
-
-    private suspend fun runHttp(
-        method: String,
-        path: String,
-        contentType: String? = null,
-        body: ByteArray? = null,
-    ): Result<LiveVoiceHttpResponse> = try {
-        Result.success(http.request(method, path, contentType, body))
-    } catch (_: Throwable) {
-        Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.HOST_OFFLINE, recoverable = true))
+    suspend fun saveByokProviderKey(provider: LiveVoiceByokProvider, secret: LiveVoiceByokSecret): Result<LiveVoiceByokConfigSnapshot> {
+        if (secret.isCleared()) return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.INVALID_FRAME, false))
+        val payload = secret.useRaw { JSONObject().put("apiKey", it).toString().toByteArray(Charsets.UTF_8) }
+        val res = try { runHttp("PUT", "$LIVE_BYOK_PROVIDERS_PATH/${provider.wireSlug}/key", "application/json", payload) } finally { payload.fill(0) }
+            .getOrElse { return Result.failure(it) }
+        if (res.status !in 200..299) return Result.failure(httpError(res))
+        val text = boundedBody(res.body) ?: return Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.LIMIT, false))
+        val decoded = LiveVoiceV2Codec.decodeByokConfigSnapshot(text)
+        if (decoded.isFailure) return decoded
+        validateRustHttpResponse("byok_config_snapshot", res.status, text)?.let { return Result.failure(it) }
+        return decoded
     }
+
+    suspend fun removeByokProviderKey(provider: LiveVoiceByokProvider): Result<LiveVoiceByokConfigSnapshot> {
+        val path = byokPath("key_delete", provider).getOrElse { return Result.failure(it) }
+        return requestAndDecode("DELETE", path, rustResponseKind = "byok_config_snapshot", decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
+    }
+
+    suspend fun updateByokSettings(settings: LiveVoiceByokSettings): Result<LiveVoiceByokConfigSnapshot> {
+        val bodyJson = LiveVoiceV2Codec.encodeByokSettings(settings)
+        val path = byokPath("settings_put", settings = JSONObject(bodyJson)).getOrElse { return Result.failure(it) }
+        return requestAndDecode("PUT", path, "application/json", bodyJson.toByteArray(Charsets.UTF_8), rustResponseKind = "byok_config_snapshot", decode = LiveVoiceV2Codec::decodeByokConfigSnapshot)
+    }
+
+    suspend fun fetchByokVoices(provider: LiveVoiceByokProvider): Result<List<LiveVoiceVoiceOption>> {
+        val path = byokPath("voices", provider).getOrElse { return Result.failure(it) }
+        return requestAndDecode("GET", path, rustResponseKind = "byok_provider_voices") { Result.success(LiveVoiceV2Codec.decodeVoiceOptions(it)) }
+    }
+
+    private suspend fun runHttp(method: String, path: String, contentType: String? = null, body: ByteArray? = null): Result<LiveVoiceHttpResponse> =
+        try { Result.success(http.request(method, path, contentType, body)) } catch (_: Throwable) { Result.failure(LiveVoiceV2Error(LiveV2ErrorCode.HOST_OFFLINE, true)) }
 }

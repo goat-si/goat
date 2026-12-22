@@ -23,4 +23,27 @@
     <string name="thread_pr_open_action">Open %1$s</string>
     <string name="thread_history_archived">Archived, restores on open</string>
     <string name="thread_history_deleted">Tool history deleted</string>
+    <!-- Subagent vs Launched Subthread distinction (Beta .19) -->
+    <string name="thread_child_kind_subagent">Subagent</string>
+    <string name="thread_child_kind_subthread">Subthread</string>
+    <string name="thread_child_kind_side_chat">Side chat</string>
+    <string name="thread_child_kind_read_only">Read-only</string>
+    <string name="thread_agents_sheet_title">Agents</string>
+    <string name="thread_agents_sheet_title_agents_only">Agents</string>
+    <string name="thread_agents_sheet_title_subthreads_only">Subthreads</string>
+    <string name="thread_agents_sheet_close">Close agents</string>
+    <string name="thread_agents_sheet_empty">No agents in this turn.</string>
+    <string name="thread_agents_section_subagents">Subagents (%1$d)</string>
+    <string name="thread_agents_section_subthreads">Subthreads (%1$d)</string>
+    <string name="thread_agents_native_hint">Provider-managed subagent · runs on its own</string>
+    <string name="turn_thread_card_started">Started in this turn</string>
+    <string name="turn_thread_card_messaged">Messaged in this turn</string>
+    <string name="turn_thread_card_status_working">Working</string>
+    <string name="turn_thread_card_status_waiting">Waiting</string>
+    <string name="turn_thread_card_status_done">Done</string>
+    <string name="turn_thread_card_status_failed">Failed</string>
+    <string name="turn_thread_card_status_idle">Not started</string>
+    <string name="turn_thread_card_more">+%1$d more</string>
+    <string name="turn_thread_card_deleted">Deleted</string>
+    <string name="turn_thread_card_on_host">On %1$s</string>
 </resources>

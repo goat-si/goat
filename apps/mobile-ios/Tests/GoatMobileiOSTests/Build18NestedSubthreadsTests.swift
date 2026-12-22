@@ -56,7 +56,7 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             childCounts: ThreadChildCounts(running: 1, total: 1)
         )
 
-        // Depth 2: local `task.create` grandchild on macbookpro2 (wire `parent: { threadId }` -> `lineageRelationship: "subagent"`)
+        // Depth 2: launched subthread grandchild on macbookpro2 (`thread.launch`)
         let depth2Grandchild = ThreadSummary(
             id: "macbookpro2::thr_cgate_r1",
             title: "Independent Neon C-Gate R1",
@@ -69,13 +69,15 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             machineID: "macbookpro2",
             status: .working,
             updatedAt: base.addingTimeInterval(20),
+            launchedBy: "launch",
+            launchedByVia: "thread_launch",
             lineageParentThreadID: "thr_lane_sidechat",
-            lineageRelationship: "subagent",
-            parentThreadID: "thr_lane_sidechat",
+            lineageRelationship: "launch",
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_lane_sidechat", via: "thread_launch"),
             childCounts: ThreadChildCounts(running: 1, total: 1)
         )
 
-        // Depth 3: local `task.create` great-grandchild under depth 2
+        // Depth 3: launched subthread great-grandchild under depth 2 (`thread.launch`)
         let depth3GreatGrandchild = ThreadSummary(
             id: "macbookpro2::thr_cgate_probe",
             title: "Diff Probe Subtask",
@@ -88,9 +90,11 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             machineID: "macbookpro2",
             status: .working,
             updatedAt: base.addingTimeInterval(30),
+            launchedBy: "launch",
+            launchedByVia: "thread_launch",
             lineageParentThreadID: "thr_cgate_r1",
-            lineageRelationship: "subagent",
-            parentThreadID: "thr_cgate_r1"
+            lineageRelationship: "launch",
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_cgate_r1", via: "thread_launch")
         )
 
         let all = [coordinator, depth1Lane, depth2Grandchild, depth3GreatGrandchild]
@@ -441,9 +445,11 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             machineID: "macbookpro2",
             status: .working,
             updatedAt: base.addingTimeInterval(10),
+            launchedBy: "launch",
+            launchedByVia: "thread_launch",
             lineageParentThreadID: "thr_d1_lazy",
-            lineageRelationship: "subagent",
-            parentThreadID: "thr_d1_lazy",
+            lineageRelationship: "launch",
+            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_d1_lazy", via: "thread_launch"),
             childCounts: ThreadChildCounts(running: 1, total: 1)
         )
         let depth3Fetched = ThreadSummary(
@@ -579,13 +585,13 @@ final class Build18NestedSubthreadsTests: XCTestCase {
         // Record distinct transport env ID -> peer nodeId mapping (C-Gate R1 P1-3).
         client.frames.catalog.recordLocalNodeID("node-mbp2-real", forTransport: "env-mbp2")
 
-        // Pre-populate one relayed remote child on `env-mbp2`
+        // Pre-populate one relayed remote child on `env-mbp2` (`thread.launch`; local subagents stay hidden in Threads List per RN)
         client.frames.handleInboundFrame(
             environmentID: "env-hub",
             rawJSON: """
             {"type":"card_changed","card":{"id":"thr_grand_1","title":"Remote Grandchild","status":"running",
              "machine":{"nodeId":"node-mbp2-real","name":"macbookpro2"},
-             "parent":{"threadId":"thr_d1_remote","byItemId":"it-1"}}}
+             "launchedBy":{"kind":"launch","threadId":"thr_d1_remote","via":"thread_launch"}}}
             """,
             machineNameLookup: { $0 }
         )
@@ -922,7 +928,8 @@ final class Build18NestedSubthreadsTests: XCTestCase {
         await vm.loadLifecycle(threads: [parent, lifeSub], client: lifeClient)
         vm.toggleLaunchGroup(parentID: parent.id, isExpanded: false, onRoute: false)
         let listedLife = vm.listedThreads(workspaceThreads: [parent, lifeSub], selectedThreadID: nil)
-        XCTAssertTrue(listedLife.contains { $0.id == lifeSub.id }, "Lifecycle-only active local subagent must materialize via LiveThreadsLookupIndex")
+        // Strict RN `threadListV2.ts:390` parity: local subagents stay excluded from Threads List even when active via lifecycle.
+        XCTAssertFalse(listedLife.contains { $0.id == lifeSub.id }, "Local subagent must remain excluded from Threads List even when lifecycle is active")
 
         // P2-1a: Working remote `delegate_task` grandchild under idle depth-1 must survive cap WITHOUT lifting depth-0 into Priority!
         let d0 = ThreadSummary(

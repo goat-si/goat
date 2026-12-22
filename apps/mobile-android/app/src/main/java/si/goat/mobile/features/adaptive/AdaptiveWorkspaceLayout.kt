@@ -39,6 +39,28 @@ class AdaptiveWorkspaceController {
     var sidebarPreferredVisible by mutableStateOf(true)
         private set
 
+    /** Live foldable posture derived from Jetpack WindowManager (`U-P0-8` / `U-P2-3`). */
+    var foldPosture by mutableStateOf(FoldPosture.FLAT)
+        internal set
+
+    /** Active normalized window fold feature in window dp, or null when flat/non-foldable. */
+    var activeFold by mutableStateOf<WindowFold?>(null)
+        internal set
+
+    /** Active horizontal tabletop band, or null when not in separating horizontal fold. */
+    var activeFoldBand by mutableStateOf<FoldWorkspaceBand?>(null)
+        internal set
+
+    /** Active separating vertical hinge bounds in window dp, or null when none. */
+    var separatingVerticalFold by mutableStateOf<FoldRect?>(null)
+        internal set
+
+    val isTabletopPosture: Boolean
+        get() = foldPosture == FoldPosture.TABLETOP
+
+    val isBookPosture: Boolean
+        get() = foldPosture == FoldPosture.BOOK || foldPosture == FoldPosture.DUAL_SCREEN
+
     /** Cross-pane drag-and-drop handoff channel for the active detail pane composer (PAR-15). */
     val dragDropHandoff: AdaptiveDragDropHandoffChannel = AdaptiveDragDropHandoffChannel()
 
@@ -121,17 +143,32 @@ fun AdaptiveWorkspaceLayout(
                 ),
             )
         }
+        val normalizedFold = normalizeFold(fold, maxWidth.value, maxHeight.value)
         SideEffect {
             controller.usesSplitView = panes.usesSplitView
+            controller.foldPosture = panes.posture
+            controller.activeFold = normalizedFold
+            controller.activeFoldBand = panes.foldBand
+            controller.separatingVerticalFold = panes.separatingVerticalFold
             controller.listPinned = listPinned
             controller.composerKeyboardActive = panes.composerKeyboardActive
             controller.dismissKeyboard = navigator.effects.dismissKeyboard
         }
-        CompositionLocalProvider(LocalAdaptiveWorkspace provides controller) {
+        CompositionLocalProvider(
+            LocalAdaptiveWorkspace provides controller,
+            LocalWindowFoldPosture provides panes.posture,
+        ) {
             if (!panes.usesSplitView) {
-                // A tabletop fold keeps the phone shell in one half as well (RN renderColumns pads every window, over
-                // its bg-header background, so the other half stays painted).
-                Box(Modifier.fillMaxSize().background(GoatTheme.colors.navSurface).foldBand(panes.foldBand)) { compactContent() }
+                // Tabletop and book/dual-screen folds keep the compact shell clear of the hinge
+                // over the navSurface background so the opposite half remains cleanly painted.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(GoatTheme.colors.navSurface)
+                        .foldPostureAware(panes, maxWidth.value),
+                ) {
+                    compactContent()
+                }
             } else {
                 AdaptiveSplitHost(
                     navigator = navigator,

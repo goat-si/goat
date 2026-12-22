@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.find.ConversationFindMatch
 import si.goat.mobile.features.settings.FailClosedM4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
@@ -31,8 +32,7 @@ class GoatBotFullViewModel(
     private val writeMutex = Mutex()
     private val loadGeneration = AtomicLong(0L)
     private val snapshotEpoch = AtomicLong(0L)
-    private val searchGeneration = AtomicLong(0L)
-    private val peekGeneration = AtomicLong(0L)
+    private val modelSelectGeneration = AtomicLong(0L)
     private var loadJob: Job? = null
     private var updatesJob: Job? = null
     private var autoRecoveryReloads = 0
@@ -50,6 +50,13 @@ class GoatBotFullViewModel(
     val streamingEntry: StateFlow<GoatBotEntry.Bot?> = _streamingEntry.asStateFlow()
 
     internal val routineEdits = RoutineEdits(service, viewModelScope, writeMutex, { uiState.value.snapshot }) { applySnapshot(it) }
+    private val filesController = GoatBotFilesController(service, viewModelScope, { _uiState.value }, ::edit)
+    private val homeTasksController = GoatBotHomeTaskController(service, viewModelScope, { _uiState.value }, ::edit)
+    private val historyRefreshController = GoatBotHistoryRefreshController(
+        service, viewModelScope, loadGeneration, snapshotEpoch, { _uiState.value }, ::edit,
+        replaceLoadJob = { job -> loadJob?.cancel(); loadJob = job },
+        ensureLiveUpdates = ::ensureLiveUpdatesStarted,
+    )
 
     init {
         val initial = render(_uiState.value)
@@ -59,6 +66,8 @@ class GoatBotFullViewModel(
     }
 
     fun load() = loadInternal(isAutoRecovery = false)
+
+    fun pullRefresh() = historyRefreshController.pullRefresh()
 
     private fun loadInternal(isAutoRecovery: Boolean) {
         if (!isAutoRecovery) autoRecoveryReloads = 0
@@ -90,7 +99,7 @@ class GoatBotFullViewModel(
                         autoRecoveryReloads = 0
                     }
                     snapshotEpoch.incrementAndGet()
-                    edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
+                    edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(result.value)), s.snapshot, result.value, explicitReload = true) }
                     ensureLiveUpdatesStarted()
                 }
             }
@@ -137,7 +146,7 @@ class GoatBotFullViewModel(
                     return@collect
                 }
                 if (nextSnap != null) {
-                    edit { it.copy(loadState = GoatBotLoadState.Loaded(nextSnap)) }
+                    edit { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(nextSnap)), s.snapshot, nextSnap, explicitReload = false) }
                 }
             }
         }
@@ -383,15 +392,21 @@ class GoatBotFullViewModel(
 
     // An error left in the chat stays there; the sheet alerts only for its own actions (RN MobileBotFollowedThread.tsx:48-50).
     fun openHomeSheet() {
-        edit { it.copy(homeSheetOpen = true, findOpen = false, actionErrorMessage = null) }
+        edit {
+            it.copy(
+                homeSheetOpen = true, findOpen = false, findQuery = "", findMatchEntryIds = emptyList(),
+                findMatches = emptyList(), findSelectedIndex = -1, focusedFindMatch = null, actionErrorMessage = null,
+            )
+        }
         if (uiState.value.snapshot?.routineContext != null) load()
+        if (uiState.value.homeTab == GoatBotHomeTab.LIBRARY) filesController.loadBotFiles(force = true)
     }
 
     fun dismissActionError() = edit { it.copy(actionErrorMessage = null) }
 
     fun closeHomeSheet() {
-        searchGeneration.incrementAndGet()
-        peekGeneration.incrementAndGet()
+        homeTasksController.resetOnSheetClose()
+        filesController.resetOnSheetClose()
         edit {
             it.copy(
                 homeSheetOpen = false, peekTaskId = null, peekSearchHit = null,
@@ -400,7 +415,18 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun selectHomeTab(tab: GoatBotHomeTab) = edit { it.copy(homeTab = tab) }
+    fun selectHomeTab(tab: GoatBotHomeTab) {
+        edit { it.copy(homeTab = tab) }
+        if (tab == GoatBotHomeTab.LIBRARY) filesController.loadBotFiles(force = false)
+    }
+
+    fun loadBotFiles(force: Boolean = false) = filesController.loadBotFiles(force)
+    fun updateBotFilesSearchQuery(query: String) = filesController.updateSearchQuery(query)
+    fun selectBotFilesFilter(filter: GoatBotFilesFilter) = filesController.selectFilter(filter)
+    fun showMoreBotFiles() = filesController.showMore()
+    fun openBotFilePreview(file: GoatBotLibraryFile) = filesController.openPreview(file)
+    fun retryBotFilePreview() = filesController.retryPreview()
+    fun closeBotFilePreview() = filesController.closePreview()
 
     fun toggleShowAllFinishedTasks() = edit { it.copy(showAllFinishedTasks = !it.showAllFinishedTasks) }
 
@@ -426,74 +452,28 @@ class GoatBotFullViewModel(
         )
     }
 
-    fun updateTaskSearchQuery(text: String) {
-        val tooLong = GoatBotHomeWorkLogic.isTaskSearchTooLong(text)
-        val normalized = GoatBotHomeWorkLogic.normalizedSearchQuery(text)
-        val generation = searchGeneration.incrementAndGet()
-        if (normalized == null) {
-            edit { it.copy(taskSearch = GoatBotTaskSearchUiState(query = text, tooLong = tooLong)) }
-            return
-        }
-        edit { it.copy(taskSearch = GoatBotTaskSearchUiState(query = text, loading = true)) }
-        viewModelScope.launch {
-            val result = service.searchBotTasks(normalized)
-            if (generation != searchGeneration.get()) return@launch
-            edit { state ->
-                when (result) {
-                    is M4CResult.Failure -> state.copy(
-                        taskSearch = state.taskSearch.copy(loading = false, failed = true),
-                    )
-                    is M4CResult.Success -> state.copy(
-                        taskSearch = state.taskSearch.copy(loading = false, failed = false, result = result.value),
-                    )
-                }
-            }
-        }
-    }
-
-    fun retryTaskSearch() = updateTaskSearchQuery(_uiState.value.taskSearch.query)
-
-    fun openTaskPeek(taskId: String, fromSearch: GoatBotTaskSearchHit? = null) {
-        val snap = _uiState.value.snapshot ?: return
-        if (!GoatBotHomeWorkLogic.isWorkListEnabled(snap)) return
-        val local = snap.workTasks.firstOrNull { it.taskId == taskId }
-        val fallback = local?.let { GoatBotTaskPeek(it.taskId, it.activityPreview, it.threads) }
-        val generation = peekGeneration.incrementAndGet()
-        edit { it.copy(peekTaskId = taskId, peekSearchHit = fromSearch, peekLoading = true, peekFailed = false, peekData = fallback) }
-        viewModelScope.launch {
-            val loaded = service.loadTaskPeek(taskId)
-            if (generation != peekGeneration.get()) return@launch
-            edit { state ->
-                when (loaded) {
-                    is M4CResult.Success -> state.copy(peekLoading = false, peekFailed = false, peekData = loaded.value ?: state.peekData)
-                    is M4CResult.Failure -> state.copy(peekLoading = false, peekFailed = true)
-                }
-            }
-        }
-    }
-
-    fun closeTaskPeek() {
-        peekGeneration.incrementAndGet()
-        edit { it.copy(peekTaskId = null, peekSearchHit = null, peekLoading = false, peekFailed = false, peekData = null) }
-    }
+    fun updateTaskSearchQuery(text: String) = homeTasksController.updateTaskSearchQuery(text)
+    fun retryTaskSearch() = homeTasksController.retryTaskSearch()
+    fun openTaskPeek(taskId: String, fromSearch: GoatBotTaskSearchHit? = null) = homeTasksController.openTaskPeek(taskId, fromSearch)
+    fun closeTaskPeek() = homeTasksController.closeTaskPeek()
 
     fun openNewChat() {
         val state = _uiState.value
         if (state.isSwitchingChat || state.snapshot?.chatTabsSupported != true) return
-        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.openNewChat() })
+        runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.openNewChat() })
     }
 
     fun reopenClosedChat() {
         val state = _uiState.value
         val snap = state.snapshot ?: return
         if (state.isSwitchingChat || !snap.chatTabsSupported || !snap.canReopenClosedChat) return
-        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.reopenClosedChat() })
+        runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.reopenClosedChat() })
     }
 
     fun selectChatTab(tabId: String, threadId: String) {
         val state = _uiState.value
         if (state.isSwitchingChat || state.snapshot?.activeChatTabId == tabId) return
-        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.selectChatTab(tabId, threadId) })
+        runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.selectChatTab(tabId, threadId) })
     }
 
     fun closeChatTab(threadId: String) {
@@ -580,54 +560,30 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun loadOlderHistory() {
-        val state = _uiState.value
-        val snap = state.snapshot ?: return
-        if (state.isLoadingOlderHistory || !snap.hasMoreHistory) return
-        edit { it.copy(isLoadingOlderHistory = true) }
-        val generation = loadGeneration.get()
-        viewModelScope.launch {
-            try {
-                when (val result = service.loadOlderHistory()) {
-                    is M4CResult.Failure -> {
-                        if (generation == loadGeneration.get()) {
-                            edit { it.copy(actionErrorMessage = result.error.message) }
-                        }
-                    }
-                    is M4CResult.Success -> {
-                        if (generation == loadGeneration.get()) {
-                            snapshotEpoch.incrementAndGet()
-                            edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
-                        }
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: Throwable) {
-                if (generation == loadGeneration.get()) {
-                    edit { it.copy(actionErrorMessage = err.message ?: "Could not load earlier messages.") }
-                }
-            } finally {
-                edit { it.copy(isLoadingOlderHistory = false) }
-            }
-        }
-    }
+    fun loadOlderHistory() = historyRefreshController.loadOlderHistory()
 
     fun openFind() {
-        if (_uiState.value.snapshot?.canFindInChat == true) edit { it.copy(findOpen = true) }
+        if (_uiState.value.snapshot?.canFindInChat == true) edit { it.copy(findOpen = true, findOpenId = it.findOpenId + 1) }
     }
 
     fun closeFind() = edit {
-        it.copy(findOpen = false, findQuery = "", findMatchEntryIds = emptyList(), findSelectedIndex = -1)
+        it.copy(findOpen = false, findQuery = "", findMatchEntryIds = emptyList(), findMatches = emptyList(), findSelectedIndex = -1, focusedFindMatch = null)
     }
 
     fun updateFindQuery(query: String) = edit { state ->
-        val matches = GoatBotFindMatches.matchingEntryIds(GoatBotCleanView.filterEntries(state.snapshot), query)
-        state.copy(findQuery = query, findMatchEntryIds = matches, findSelectedIndex = matches.lastIndex)
+        val matches = GoatBotFindMatches.findMatches(GoatBotCleanView.filterEntries(state.snapshot), query)
+        val idx = matches.lastIndex
+        state.copy(findQuery = query, findMatches = matches, findMatchEntryIds = matches.map { it.entryId }, findSelectedIndex = idx, focusedFindMatch = matches.getOrNull(idx))
     }
 
     fun stepFind(delta: Int) = edit { state ->
-        state.copy(findSelectedIndex = GoatBotFindMatches.stepIndex(state.findSelectedIndex, state.findMatchEntryIds.size, delta))
+        val idx = GoatBotFindMatches.stepIndex(state.findSelectedIndex, state.findMatches.size, delta)
+        state.copy(findSelectedIndex = idx, focusedFindMatch = state.findMatches.getOrNull(idx))
+    }
+
+    fun revealFindMatch(match: ConversationFindMatch) = edit { state ->
+        val idx = state.findMatches.indexOfFirst { it.entryId == match.entryId && it.occurrence == match.occurrence }
+        state.copy(findSelectedIndex = if (idx >= 0) idx else state.findSelectedIndex, focusedFindMatch = match)
     }
 
     /** Populates an empty draft without clobbering non-blank text or attachments (`GoatBotComposerPane.tsx:341-362`). */
@@ -688,6 +644,9 @@ class GoatBotFullViewModel(
         runMutating({ it.copy(isStoppingRun = true, actionErrorMessage = null) }, { it.copy(isStoppingRun = false) }, { service.stopActiveRun() })
     }
 
+    /** Stops the active turn so a deferred cross-provider model switch applies immediately (`S1-P0-14`). */
+    fun switchModelNow() = stopActiveRun()
+
     fun openModelPicker() {
         val snap = _uiState.value.snapshot ?: return
         if (snap.availableModels.isNotEmpty() && snap.selectedModel != null) edit { it.copy(modelPickerOpen = true) }
@@ -695,8 +654,19 @@ class GoatBotFullViewModel(
 
     fun closeModelPicker() = edit { it.copy(modelPickerOpen = false) }
 
-    fun selectModel(selection: ComposerSelection) =
-        runMutating({ it.copy(modelPickerOpen = false, actionErrorMessage = null) }, { it }, { service.selectModel(selection) })
+    fun selectModel(selection: ComposerSelection) {
+        val gen = modelSelectGeneration.incrementAndGet()
+        edit { it.copy(modelPickerOpen = false, actionErrorMessage = null) }
+        viewModelScope.launch {
+            writeMutex.withLock {
+                if (gen != modelSelectGeneration.get()) return@launch
+                when (val result = service.selectModel(selection)) {
+                    is M4CResult.Failure -> if (gen == modelSelectGeneration.get()) edit { it.copy(actionErrorMessage = result.error.message) }
+                    is M4CResult.Success -> if (gen == modelSelectGeneration.get()) applySnapshot(result.value)
+                }
+            }
+        }
+    }
 
     private fun runMutating(
         markBusy: (GoatBotFullUiState) -> GoatBotFullUiState,

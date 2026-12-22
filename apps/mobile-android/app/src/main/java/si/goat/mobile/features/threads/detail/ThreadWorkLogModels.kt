@@ -9,7 +9,11 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.agents.SubagentEntry
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
+import si.goat.mobile.features.threads.agents.SubagentRoster
+import si.goat.mobile.features.threads.agents.SubagentStatus
+import si.goat.mobile.features.threads.agents.buildTurnRunsFromChronological
 import java.util.Locale
 
 /**
@@ -560,38 +564,55 @@ internal fun buildThreadFeedPresentation(
 }
 
 /**
- * Derives the floating [SubagentPillSegment] (`2 done` / `1/2` working) for the latest turn's
- * subagents (`SubagentRoster.pillSegment`, RN `floating-working-control.tsx`).
+ * Derives the floating [SubagentPillSegment] (`2 done` / `1/2` working) strictly following RN
+ * `deriveThreadTurnSubagents` + `resolveSubagentPillSegment`
+ * (`packages/client-runtime/src/state/threadSubagents.ts:39-117`, `floating-working-control.tsx`).
  */
 internal fun deriveThreadSubagentPill(
     itemsNewestFirst: List<ThreadFeedItem>,
+    runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    isStreaming: Boolean = false,
 ): SubagentPillSegment? {
-    val subagents = itemsNewestFirst.mapNotNull { item ->
-        val payload = item.subagent ?: return@mapNotNull null
-        item.runId to payload
-    }
-    if (subagents.isEmpty()) return null
-    val latestRunId = subagents.first().first
-    val turnAgents = subagents.filter { (runId, payload) ->
-        runId == latestRunId || payload.status.isActive
-    }.map { it.second }
-    if (turnAgents.isEmpty()) return null
-    val total = turnAgents.size
-    val liveCount = turnAgents.count { it.status.isActive }
-    val settledCount = turnAgents.count { it.status.isTerminal }
-    if (liveCount > 0) {
-        val word = if (total == 1) "agent" else "agents"
-        return SubagentPillSegment(
-            label = "$liveCount/$total",
-            accessibilityLabel = "$liveCount of $total $word working",
+    if (itemsNewestFirst.isEmpty()) return null
+    val chronological = itemsNewestFirst.asReversed()
+    val byId = LinkedHashMap<String, SubagentEntry>()
+
+    for (item in chronological) {
+        val rid = item.runId?.trim()?.takeIf { it.isNotEmpty() }
+        val payload = item.subagent ?: continue
+        val prev = byId[payload.subagentId]
+        val ts = payload.completedAtEpochMs ?: payload.startedAtEpochMs ?: item.createdAtEpochMs ?: 0L
+        val started = listOfNotNull(prev?.startedAtMs, payload.startedAtEpochMs ?: item.createdAtEpochMs)
+            .filter { it > 0L }
+            .minOrNull()
+        val mappedStatus = when (payload.status) {
+            SubagentRunStatus.PENDING -> SubagentStatus.PENDING
+            SubagentRunStatus.RUNNING -> SubagentStatus.RUNNING
+            SubagentRunStatus.WAITING -> SubagentStatus.WAITING
+            SubagentRunStatus.IDLE -> SubagentStatus.IDLE
+            SubagentRunStatus.COMPLETED -> SubagentStatus.COMPLETED
+            SubagentRunStatus.FAILED -> SubagentStatus.FAILED
+            SubagentRunStatus.CANCELLED -> SubagentStatus.CANCELLED
+            SubagentRunStatus.INTERRUPTED -> SubagentStatus.INTERRUPTED
+        }
+        byId[payload.subagentId] = SubagentEntry(
+            id = payload.subagentId,
+            label = payload.title.ifBlank { prev?.label.orEmpty() },
+            runId = rid ?: prev?.runId,
+            status = mappedStatus,
+            startedAtMs = started,
+            updatedAtMs = maxOf(prev?.updatedAtMs ?: 0L, ts),
+            workflow = payload.workflow ?: prev?.workflow,
+            childThreadId = payload.childThreadId ?: prev?.childThreadId,
+            completedAtMs = payload.completedAtEpochMs ?: prev?.completedAtMs,
         )
     }
-    if (settledCount > 0) {
-        val word = if (settledCount == 1) "agent" else "agents"
-        return SubagentPillSegment(
-            label = "$settledCount done",
-            accessibilityLabel = "$settledCount $word done",
-        )
-    }
-    return null
+    if (byId.isEmpty()) return null
+
+    val runs = buildTurnRunsFromChronological(
+        runBoundaries = runBoundaries,
+        chronologicalItems = chronological,
+        isStreaming = isStreaming,
+    )
+    return SubagentRoster.pillSegment(SubagentRoster.derive(runs, byId.values.toList()))
 }

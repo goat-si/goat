@@ -51,7 +51,19 @@ internal class LiveNotesHostCalls(
                 isUnavailable = true,
             )
         }
+        val isLocalOnlyNotes = method.startsWith("notes.")
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
+        if (isLocalOnlyNotes) {
+            params.remove("machine")
+            if (machineRef != null) {
+                return CoreValueResult.Failure(
+                    "Notes require a direct connection to this Hub.",
+                    isUnavailable = true,
+                    errorCode = "local_only",
+                )
+            }
+            return runtime.performCanonicalRpc(environmentId, method, params, clientRequestId)
+        }
         val targetEnv = transportEnv ?: environmentId
         if (machineRef != null && !params.has("machine")) {
             params.put("machine", machineRef)
@@ -60,12 +72,13 @@ internal class LiveNotesHostCalls(
     }
 
     override suspend fun loadNotesEnvironmentAccess(environmentId: String): CoreValueResult<NotesEnvironmentAccess> {
-        val (transportEnv, _) = runtime.resolveTransportAndMachine(environmentId)
-        val known = runtime.workspaceFlow.value.hosts.any { it.id == environmentId } ||
-            runtime.isConnected(environmentId) ||
-            (transportEnv != null && runtime.isConnected(transportEnv))
-        val connected = runtime.isConnected(environmentId) ||
-            (transportEnv != null && runtime.isConnected(transportEnv))
+        val (_, machineRef) = runtime.resolveTransportAndMachine(environmentId)
+        val isRelayedPeer = machineRef != null
+        val known = !isRelayedPeer && (
+            runtime.workspaceFlow.value.hosts.any { it.id == environmentId } ||
+                runtime.isConnected(environmentId)
+            )
+        val connected = !isRelayedPeer && runtime.isConnected(environmentId)
         val revoked = (outboxBridge.isEnvironmentRevoked(environmentId) as? CoreValueResult.Success)?.value == true
         val wireWriteBlocked = hasBotNotesWireCollision(METHOD_NOTES_WRITE)
         val models = runtime.frames.usageAndCatalog.availableModels(environmentId).map { opt ->

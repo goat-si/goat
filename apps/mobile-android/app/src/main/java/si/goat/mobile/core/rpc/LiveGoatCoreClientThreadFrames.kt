@@ -1,23 +1,87 @@
 package si.goat.mobile.core.rpc
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.DirectThreadSessionUniFfi
+import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
+import si.goat.mobile.core.ffi.RustBackfillMachineRef
+import si.goat.mobile.core.ffi.RustHistoryBackfillCommand
+import si.goat.mobile.core.ffi.RustNormalizedHostFrame
+import si.goat.mobile.core.ffi.RustThreadBackfillState
+import si.goat.mobile.core.ffi.RustThreadSessionBinding
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
 import si.goat.mobile.features.threads.LiveThreadModels
+import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
+import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
+import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
+internal data class ThreadUsageEvent(
+    val scopedThreadId: String,
+    val subId: String,
+    val usageJson: JSONObject,
+    val updatedAt: String,
+)
+
+internal data class ThreadFindMatchesEvent(
+    val reqId: String,
+    val scopedThreadId: String,
+    val total: Int,
+    val truncated: Boolean,
+    val incomplete: Boolean,
+    val scannedThroughSeq: Long,
+    val matchesJson: JSONArray,
+)
+
+internal data class ThreadGroupsSnapshot(
+    val subId: String,
+    val groups: List<JSONObject>,
+    val nextCursor: String? = null,
+    val hasMore: Boolean = false,
+)
+
+internal data class AttentionFrameSnapshot(
+    val subId: String,
+    val events: List<JSONObject>,
+    val hasGap: Boolean,
+)
+
+internal val ALL_85_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
+    "projects", "thread_groups", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
+    "card_page", "cards_changed", "card_removed", "cards_caught_up", "mesh_hello", "phone_hello", "thread_reset",
+    "thread_event", "thread_event_batch", "thread_usage", "prompt_suggestion", "thread_caught_up", "browser_tab_owner",
+    "browser_tab_owners_caught_up", "agent_cursor", "item_started", "text_append", "page", "thread_find_matches",
+    "history_backfill", "project_clones", "storage_cleanup_report", "storage_cleanup_run", "artifact_updated",
+    "fleet", "fleet_summary", "fleet_delta", "fleet_usage", "fleet_usage_delta", "memory_status", "usage", "host_status",
+    "phones", "phone_pairing", "phone_pairing_ended", "phone_invite_ended", "notification_dismissed",
+    "temporary_web_session_alert", "phone_alert", "vcs_commits", "vcs_diff", "vcs_patch", "vcs_diff_file_contents",
+    "checkpoint_restore", "checkpoint_redo", "git_action_progress", "error", "ping", "command_result", "bot_changed",
+    "bot_removed", "bot_work_changed", "proactive_changed", "terminal_output", "terminal_exited", "terminal_resized",
+    "terminal_status", "terminal_resume", "workspace_watching", "workspace_changed", "screen_tab_request",
+    "screen_browser_policy", "screen_tab_cancel", "show_permission_guide", "close_permission_guide", "pull_request_changed",
+    "vcs_status_changed", "vcs_branch_changed", "pull_request_refreshes", "computer_use_state", "appearance_updated",
+    "keybindings_updated", "sign_in_changed", "preview_frame", "live_view_control_changed", "live_view_remote_changed",
+    "board_update",
+)
+
 /**
- * Owns thread stream state, single-writer `P0-08` raw `text_append` buffers, `thread_reset`,
- * `thread_caught_up`, `item_started`, `thread_event`/`thread_event_batch` projection, and run
- * boundary merging for [LiveGoatCoreClientFrames].
+ * Owns thread stream state, single-writer `P0-08` raw `text_append` buffers, Rust `R-17B`
+ * `ThreadSessionHandle` `replayGap` / `history_backfill` tracking, `thread_reset`,
+ * `thread_caught_up`, `thread_usage`, `thread_find_matches`, `item_started`, and
+ * `thread_event`/`thread_event_batch` projection for [LiveGoatCoreClientFrames].
  */
 internal class LiveGoatCoreClientThreadFrames(
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
@@ -34,6 +98,10 @@ internal class LiveGoatCoreClientThreadFrames(
     private val updateCardFromThreadEvents: (String, String, Boolean?, String?, Long) -> Unit,
     private val clockMs: () -> Long,
 ) {
+    private val nativeThreadSession: RustThreadSessionBinding? by lazy { DirectThreadSessionUniFfi.create() }
+    @Volatile internal var threadSessionOverride: RustThreadSessionBinding? = null
+    private fun session(): RustThreadSessionBinding? = threadSessionOverride ?: nativeThreadSession
+
     private val threadCursorByScopedId = ConcurrentHashMap<String, String>()
     private val liveCoveredInputIdsByThread = ConcurrentHashMap<String, MutableSet<String>>()
     private val liveSuppressedInputIdsByThread = ConcurrentHashMap<String, MutableSet<String>>()
@@ -44,34 +112,98 @@ internal class LiveGoatCoreClientThreadFrames(
     private val rawTextAppendBufferByScopedId = ConcurrentHashMap<String, String>()
     private val streamScopeByTransportThread = ConcurrentHashMap<String, String>()
 
+    private val _threadUsageByScopedId = MutableStateFlow<Map<String, ThreadUsageEvent>>(emptyMap())
+    val threadUsageByScopedId: StateFlow<Map<String, ThreadUsageEvent>> = _threadUsageByScopedId.asStateFlow()
+
+    private val _threadFindMatchesByScopedId = MutableStateFlow<Map<String, ThreadFindMatchesEvent>>(emptyMap())
+    val threadFindMatchesByScopedId: StateFlow<Map<String, ThreadFindMatchesEvent>> = _threadFindMatchesByScopedId.asStateFlow()
+
+    private val _agentCursorsByThread = MutableStateFlow<Map<String, Map<String, JSONObject>>>(emptyMap())
+    val agentCursorsByThread: StateFlow<Map<String, Map<String, JSONObject>>> = _agentCursorsByThread.asStateFlow()
+
+    private data class PendingBackfillWaiter(
+        val environmentId: String,
+        val scopedThreadId: String,
+        val deferred: CompletableDeferred<Long?>,
+    )
+
+    private val browserTabOwnerEpochByThread = ConcurrentHashMap<String, String>()
+    private val pendingBackfillWaiters = ConcurrentHashMap<String, PendingBackfillWaiter>()
+    private val agentCursorWatermarkByKey = ConcurrentHashMap<String, Pair<Long, Long>>()
+    private val trackedReplayGapThreads = ConcurrentHashMap.newKeySet<String>()
+
+    fun registerBackfillWaiter(
+        reqId: String,
+        environmentId: String = "",
+        scopedThreadId: String = "",
+    ): CompletableDeferred<Long?> = CompletableDeferred<Long?>().also { deferred ->
+        pendingBackfillWaiters[reqId] = PendingBackfillWaiter(environmentId.trim(), scopedThreadId.trim(), deferred)
+    }
+
+    fun removeBackfillWaiter(reqId: String) {
+        pendingBackfillWaiters.remove(reqId)
+    }
+
+    fun failBackfillWaiter(reqId: String, message: String) {
+        if (reqId.isBlank()) return
+        pendingBackfillWaiters.remove(reqId)?.deferred?.completeExceptionally(
+            IllegalStateException(message.ifBlank { "history_backfill failed" }),
+        )
+    }
+
+    fun browserTabOwnerEpochFor(scopedThreadId: String): String? = browserTabOwnerEpochByThread[scopedThreadId]
+
+    fun recordBrowserTabOwnerEpoch(scopedThreadId: String, epoch: String) {
+        if (scopedThreadId.isNotBlank() && epoch.isNotBlank()) browserTabOwnerEpochByThread[scopedThreadId] = epoch
+    }
+
+    fun handleAgentCursor(targetEnv: String, root: JSONObject) {
+        val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
+        val snapshot = root.optJSONObject("snapshot") ?: return
+        if (rawThreadId.isEmpty()) return
+        val identity = snapshot.optJSONObject("identity")
+        val targetId = identity?.optNullableString("targetId")?.trim().orEmpty().ifEmpty { "default" }
+        val generation = identity?.optLong("generation", -1L) ?: -1L
+        val sequence = identity?.optLong("sequence", -1L) ?: -1L
+        val scopedId = HostScopedThreadId.format(targetEnv, rawThreadId)
+        if (generation >= 0L && sequence >= 0L) {
+            var accepted = false
+            agentCursorWatermarkByKey.compute("$scopedId::$targetId") { _, prev ->
+                if (prev != null && (generation < prev.first || (generation == prev.first && sequence < prev.second))) {
+                    prev
+                } else {
+                    accepted = true
+                    generation to sequence
+                }
+            }
+            if (!accepted) return
+        }
+        val hidden = snapshot.optNonNullString("phase").equals("hidden", ignoreCase = true)
+        _agentCursorsByThread.update { current ->
+            val byTarget = (current[scopedId] ?: emptyMap()).toMutableMap()
+            if (hidden) byTarget.remove(targetId) else byTarget[targetId] = snapshot
+            if (byTarget.isEmpty()) current - scopedId else current + (scopedId to byTarget)
+        }
+    }
+
     fun isNonAssistantStreamItem(environmentId: String, threadId: String, itemId: String): Boolean {
         if (itemId.isBlank()) return false
-        val resolvedEnv = resolveStreamScopeEnv(environmentId, threadId)
-        val scoped = HostScopedThreadId.format(resolvedEnv, threadId)
-        return nonAssistantStreamItems.contains("$scoped::$itemId") ||
-            nonAssistantStreamItems.contains("$environmentId::$threadId::$itemId")
+        val scoped = HostScopedThreadId.format(resolveStreamScopeEnv(environmentId, threadId), threadId)
+        return "$scoped::$itemId" in nonAssistantStreamItems || "$environmentId::$threadId::$itemId" in nonAssistantStreamItems
     }
 
     fun isRawTextAppendDriven(environmentId: String, threadId: String, itemId: String): Boolean {
-        val resolvedEnv = resolveStreamScopeEnv(environmentId, threadId)
-        val scoped = HostScopedThreadId.format(resolvedEnv, threadId)
-        if (itemId.isNotBlank()) {
-            if (rawTextAppendDrivenItems.contains("$scoped::$itemId") ||
-                rawTextAppendDrivenItems.contains("$environmentId::$threadId::$itemId")
-            ) {
-                return true
-            }
-        }
-        return rawTextAppendDrivenItems.contains("$scoped::*") ||
-            rawTextAppendDrivenItems.contains("$environmentId::$threadId::*")
+        val scoped = HostScopedThreadId.format(resolveStreamScopeEnv(environmentId, threadId), threadId)
+        if (itemId.isNotBlank() &&
+            ("$scoped::$itemId" in rawTextAppendDrivenItems || "$environmentId::$threadId::$itemId" in rawTextAppendDrivenItems)
+        ) return true
+        return "$scoped::*" in rawTextAppendDrivenItems || "$environmentId::$threadId::*" in rawTextAppendDrivenItems
     }
 
     fun clearRawStreamBuffer(scopedThreadId: String) {
         rawTextAppendBufferByScopedId.remove(scopedThreadId)
         val rawTid = HostScopedThreadId.parse(scopedThreadId).threadId
-        rawTextAppendDrivenItems.removeAll { key ->
-            key.startsWith("$scopedThreadId::") || (rawTid.isNotEmpty() && key.contains("::$rawTid::"))
-        }
+        rawTextAppendDrivenItems.removeAll { it.startsWith("$scopedThreadId::") || (rawTid.isNotEmpty() && it.contains("::$rawTid::")) }
     }
 
     fun resolveStreamScopeEnv(transportEnvId: String, rawThreadId: String): String =
@@ -79,23 +211,87 @@ internal class LiveGoatCoreClientThreadFrames(
 
     fun threadCursorFor(scopedThreadId: String): String? = threadCursorByScopedId[scopedThreadId]
 
+    fun routeHostFrameViaSession(environmentId: String, rawJson: String): RustNormalizedHostFrame? =
+        runCatching { session()?.routeHostFrameJson(environmentId, rawJson) }.getOrNull()
+
+    fun replayGapState(environmentId: String, rawThreadId: String): RustThreadBackfillState? =
+        runCatching { session()?.replayGapState(environmentId, rawThreadId) }.getOrNull()
+
+    fun beginHistoryBackfill(
+        environmentId: String,
+        rawThreadId: String,
+        reqId: String,
+        machine: RustBackfillMachineRef? = null,
+        limit: Int = 100,
+        maxBytes: Int? = null,
+    ): RustHistoryBackfillCommand? {
+        trackedReplayGapThreads.add(HostScopedThreadId.format(environmentId, rawThreadId))
+        return runCatching { session()?.beginHistoryBackfill(environmentId, rawThreadId, reqId, machine, limit, maxBytes) }.getOrNull()
+    }
+
+    fun failHistoryBackfill(environmentId: String, rawThreadId: String, reqId: String, errorMessage: String): Boolean =
+        runCatching { session()?.failHistoryBackfill(environmentId, rawThreadId, reqId, errorMessage) == true }.getOrDefault(false)
+
+    fun reconcilePageReadWithReplayGap(
+        environmentId: String,
+        rawThreadId: String,
+        requestedBeforeSeq: Long?,
+        lineSeqs: List<Long>,
+        hasMore: Boolean,
+        isInternal: Boolean = false,
+    ): RustThreadBackfillState? = runCatching {
+        session()?.reconcilePageReadWithReplayGap(environmentId, rawThreadId, requestedBeforeSeq, lineSeqs, hasMore, isInternal)
+    }.getOrNull()
+
+    fun noteThreadWindowEvicted(environmentId: String, rawThreadId: String, oldestRetainedSeq: Long): RustThreadBackfillState? =
+        runCatching { session()?.noteThreadWindowEvicted(environmentId, rawThreadId, oldestRetainedSeq) }.getOrNull()
+
     fun evictThread(scopedId: String) {
+        val parsed = HostScopedThreadId.parse(scopedId)
+        if (parsed.environmentId.isNotBlank() && parsed.threadId.isNotBlank()) {
+            runCatching { session()?.clearReplayGap(parsed.environmentId, parsed.threadId) }
+        }
+        trackedReplayGapThreads.remove(scopedId)
         threadCursorByScopedId.remove(scopedId)
         threadModels.remove(scopedId)
         liveCoveredInputIdsByThread.remove(scopedId)
         liveSuppressedInputIdsByThread.remove(scopedId)
         liveInputHumanByThread.remove(scopedId)
         liveReadAtMsByThread.remove(scopedId)
+        browserTabOwnerEpochByThread.remove(scopedId)
         nonAssistantStreamItems.removeAll { it.startsWith("$scopedId::") }
+        agentCursorWatermarkByKey.keys.removeAll { it.startsWith("$scopedId::") }
+        _threadUsageByScopedId.update { it - scopedId }
+        _threadFindMatchesByScopedId.update { it - scopedId }
+        _agentCursorsByThread.update { it - scopedId }
         clearRawStreamBuffer(scopedId)
     }
 
     fun clearEnvironment(environmentId: String) {
-        threadCursorByScopedId.keys.removeAll { key ->
-            HostScopedThreadId.parse(key, environmentId).environmentId == environmentId
+        val cleanEnv = environmentId.trim()
+        trackedReplayGapThreads.toList().forEach { scopedId ->
+            val parsed = HostScopedThreadId.parse(scopedId, cleanEnv)
+            if (parsed.environmentId == cleanEnv) {
+                runCatching { session()?.clearReplayGap(parsed.environmentId, parsed.threadId) }
+                trackedReplayGapThreads.remove(scopedId)
+            }
         }
-        liveReadAtMsByThread.keys.removeAll { key ->
-            HostScopedThreadId.parse(key, environmentId).environmentId == environmentId
+        threadCursorByScopedId.keys.removeAll { HostScopedThreadId.parse(it, cleanEnv).environmentId == cleanEnv }
+        liveReadAtMsByThread.keys.removeAll { HostScopedThreadId.parse(it, cleanEnv).environmentId == cleanEnv }
+        browserTabOwnerEpochByThread.keys.removeAll { HostScopedThreadId.parse(it, cleanEnv).environmentId == cleanEnv }
+        agentCursorWatermarkByKey.keys.removeAll { key ->
+            val scoped = key.substringBeforeLast("::")
+            HostScopedThreadId.parse(scoped, cleanEnv).environmentId == cleanEnv
+        }
+        _threadUsageByScopedId.update { map -> map.filterKeys { HostScopedThreadId.parse(it, cleanEnv).environmentId != cleanEnv } }
+        _threadFindMatchesByScopedId.update { map -> map.filterKeys { HostScopedThreadId.parse(it, cleanEnv).environmentId != cleanEnv } }
+        _agentCursorsByThread.update { map -> map.filterKeys { HostScopedThreadId.parse(it, cleanEnv).environmentId != cleanEnv } }
+        pendingBackfillWaiters.entries.toList().forEach { (reqId, waiter) ->
+            if (waiter.environmentId == cleanEnv ||
+                (waiter.scopedThreadId.isNotEmpty() && HostScopedThreadId.parse(waiter.scopedThreadId, cleanEnv).environmentId == cleanEnv)
+            ) {
+                failBackfillWaiter(reqId, "environment cleared")
+            }
         }
     }
 
@@ -103,6 +299,9 @@ internal class LiveGoatCoreClientThreadFrames(
         val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
         if (rawThreadId.isEmpty()) return
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
+        pendingBackfillWaiters.entries.toList().forEach { (reqId, waiter) ->
+            if (waiter.scopedThreadId == scopedId) failBackfillWaiter(reqId, "thread reset")
+        }
         latestSeqByThread.remove(scopedId)
         evictThread(scopedId)
         onThreadReset(scopedId)
@@ -113,14 +312,12 @@ internal class LiveGoatCoreClientThreadFrames(
                 pendingResends = emptyList(),
                 pendingApprovals = emptyList(),
                 pendingUserInputs = emptyList(),
+                hasLoadedHistory = false,
+                loadError = null,
             )
         }
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
-            environmentId = environmentId,
-            threadId = scopedId,
-            eventKind = "reset",
-            isStreaming = false,
-            nowMs = clockMs(),
+            environmentId = environmentId, threadId = scopedId, eventKind = "reset", isStreaming = false, nowMs = clockMs(),
         )
     }
 
@@ -130,23 +327,21 @@ internal class LiveGoatCoreClientThreadFrames(
         root: JSONObject,
         canonicalScopeEnv: String? = null,
     ) {
-        val projectedRoot = MobileWireFfi.projectThreadCaughtUpJson(rawJson)
-            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val projectedRoot = MobileWireFfi.projectThreadCaughtUpJson(rawJson)?.let { runCatching { JSONObject(it) }.getOrNull() }
         val rawThreadId = projectedRoot?.optNonNullString("threadId")?.trim().orEmpty()
             .ifEmpty { root.optNonNullString("threadId").trim() }
         if (rawThreadId.isEmpty()) return
-        val machineNodeId = canonicalScopeEnv?.trim()?.takeIf { it.isNotEmpty() }
-            ?: projectedRoot?.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
+        val machineNodeId = canonicalScopeEnv?.trim()?.takeIf(String::isNotEmpty)
+            ?: projectedRoot?.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()?.takeIf(String::isNotEmpty)
             ?: resolveFrameScopeEnv(environmentId, root)
         val scopedId = HostScopedThreadId.format(machineNodeId, rawThreadId)
+        trackedReplayGapThreads.add(scopedId)
+        val backfillState = runCatching { session()?.applyThreadCaughtUpJson(machineNodeId, rawJson) }.getOrNull()
+        val hasReplayGap = backfillState?.replayGap != null || (root.has("replayGap") && !root.isNull("replayGap"))
         val cursorJson = root.optJSONObject("cursor")?.toString() ?: projectedRoot?.let { proj ->
             val epoch = proj.optNonNullString("cursorEpoch").ifEmpty { proj.optNonNullString("cursor_epoch") }
             val seq = proj.optLong("cursorSeq", proj.optLong("cursor_seq", -1L))
-            if (epoch.isNotEmpty() || seq >= 0L) {
-                JSONObject().put("epoch", epoch).put("seq", seq.coerceAtLeast(0L)).toString()
-            } else {
-                null
-            }
+            if (epoch.isNotEmpty() || seq >= 0L) JSONObject().put("epoch", epoch).put("seq", seq.coerceAtLeast(0L)).toString() else null
         }
         if (!cursorJson.isNullOrBlank()) {
             threadCursorByScopedId[scopedId] = cursorJson
@@ -155,43 +350,96 @@ internal class LiveGoatCoreClientThreadFrames(
         val fold = root.optJSONObject("fold")
         var caughtUpStreaming: Boolean? = null
         if (fold != null) {
-            val activeRunId = if (fold.isNull("activeRunId")) "" else fold.optString("activeRunId", "").trim()
-            val shouldStream = activeRunId.isNotEmpty()
+            val shouldStream = !fold.isNull("activeRunId") && fold.optString("activeRunId", "").trim().isNotEmpty()
             caughtUpStreaming = shouldStream
-            val foldProj = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.parseFold(fold)
+            val foldProj = ThreadHeldInputsParser.parseFold(fold)
+            val serverQueueState = ServerQueueAndHoldStore.recordFold(scopedId, fold)
             threadFlows[scopedId]?.update { current ->
-                if (current == null) {
-                    null
-                } else {
-                    val nextApprovals = foldProj.pendingApprovals
-                    val nextInputs = foldProj.pendingUserInputs
+                if (current == null) null else {
+                    val localOnly = current.outbox.filterNot { ThreadControlCoordinator.isServerQueuedInputId(it.id) }
+                    val mergedOutbox = ServerQueueAndHoldStore.mergeOutbox(serverQueueState.queuedInputs, localOnly)
+                    val nextHasMore = current.hasMoreHistory || hasReplayGap || (backfillState?.hasOlder == true)
                     if (current.isStreaming == shouldStream &&
                         current.pendingResends == foldProj.pendingResends &&
-                        current.pendingApprovals == nextApprovals &&
-                        current.pendingUserInputs == nextInputs
-                    ) {
-                        current
-                    } else {
-                        current.copy(
-                            isStreaming = shouldStream,
-                            pendingResends = foldProj.pendingResends,
-                            pendingApprovals = nextApprovals,
-                            pendingUserInputs = nextInputs,
-                        )
-                    }
+                        current.pendingApprovals == foldProj.pendingApprovals &&
+                        current.pendingUserInputs == foldProj.pendingUserInputs &&
+                        current.outbox == mergedOutbox &&
+                        current.hasMoreHistory == nextHasMore
+                    ) current else current.copy(
+                        isStreaming = shouldStream,
+                        pendingResends = foldProj.pendingResends,
+                        pendingApprovals = foldProj.pendingApprovals,
+                        pendingUserInputs = foldProj.pendingUserInputs,
+                        outbox = mergedOutbox,
+                        hasMoreHistory = nextHasMore,
+                    )
                 }
             }
+        } else if (hasReplayGap || backfillState?.hasOlder == true) {
+            threadFlows[scopedId]?.update { cur -> if (cur == null || cur.hasMoreHistory) cur else cur.copy(hasMoreHistory = true) }
         }
         val caughtUpSeq = root.optJSONObject("cursor")?.optLong("seq", -1L)?.takeIf { it >= 0L }
             ?: projectedRoot?.optLong("cursorSeq", projectedRoot.optLong("cursor_seq", -1L))?.takeIf { it >= 0L }
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
-            environmentId = machineNodeId,
-            threadId = scopedId,
-            eventKind = "caught_up",
-            isStreaming = caughtUpStreaming,
-            seq = caughtUpSeq,
-            nowMs = clockMs(),
+            environmentId = machineNodeId, threadId = scopedId, eventKind = "caught_up",
+            isStreaming = caughtUpStreaming, seq = caughtUpSeq, nowMs = clockMs(),
         )
+    }
+
+    fun handleHistoryBackfill(
+        environmentId: String,
+        rawJson: String,
+        root: JSONObject,
+        canonicalScopeEnv: String? = null,
+    ) {
+        val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
+        if (rawThreadId.isEmpty()) return
+        val reqId = root.optNullableString("reqId")?.trim().orEmpty()
+        val targetEnv = canonicalScopeEnv?.trim()?.takeIf(String::isNotEmpty) ?: resolveFrameScopeEnv(environmentId, root)
+        val scopedId = HostScopedThreadId.format(targetEnv, rawThreadId)
+        val rustApplied = runCatching { session()?.applyHistoryBackfillJson(targetEnv, rawJson) }.getOrNull()
+        if (rustApplied != null && !rustApplied.applied) return
+        val lines = root.optJSONArray("lines")?.let(::collectJsonObjects).orEmpty()
+        val minAppliedSeq = lines.mapNotNull { it.optLong("seq", 0L).takeIf { s -> s > 0L } }.minOrNull()
+        if (lines.isNotEmpty()) {
+            applyThreadLines(targetEnv, rawThreadId, lines, replace = false, transportEnvId = environmentId)
+        }
+        val nextHasMore = rustApplied?.hasOlder ?: root.optBoolean("hasMore", false)
+        threadFlows[scopedId]?.update { current ->
+            val base = current ?: defaultThreadSnapshot(scopedId)
+            base.copy(hasMoreHistory = nextHasMore, hasLoadedHistory = base.hasLoadedHistory || lines.isNotEmpty())
+        }
+        if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.deferred?.complete(minAppliedSeq)
+    }
+
+    fun handleThreadUsage(targetEnv: String, root: JSONObject) {
+        val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
+        val usage = root.optJSONObject("usage") ?: return
+        if (rawThreadId.isEmpty()) return
+        val scopedId = HostScopedThreadId.format(targetEnv, rawThreadId)
+        val event = ThreadUsageEvent(
+            scopedThreadId = scopedId,
+            subId = root.optNonNullString("subId"),
+            usageJson = usage,
+            updatedAt = root.optNonNullString("updatedAt"),
+        )
+        _threadUsageByScopedId.update { it + (scopedId to event) }
+    }
+
+    fun handleThreadFindMatches(targetEnv: String, root: JSONObject) {
+        val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
+        if (rawThreadId.isEmpty()) return
+        val scopedId = HostScopedThreadId.format(targetEnv, rawThreadId)
+        val event = ThreadFindMatchesEvent(
+            reqId = root.optNonNullString("reqId"),
+            scopedThreadId = scopedId,
+            total = root.optInt("total", 0).coerceAtLeast(0),
+            truncated = root.optBoolean("truncated", false),
+            incomplete = root.optBoolean("incomplete", false),
+            scannedThroughSeq = root.optLong("scannedThroughSeq", 0L).coerceAtLeast(0L),
+            matchesJson = root.optJSONArray("matches") ?: JSONArray(),
+        )
+        _threadFindMatchesByScopedId.update { it + (scopedId to event) }
     }
 
     fun handleItemStarted(transportEnvId: String, root: JSONObject) {
@@ -202,18 +450,10 @@ internal class LiveGoatCoreClientThreadFrames(
         val scopedId = HostScopedThreadId.format(scopedEnv, rawThreadId)
         val runId = root.optNonNullString("runId").trim().ifEmpty { itemObj.optNonNullString("runId").trim().ifEmpty { null } }
         val tsMs = LiveGoatCoreClientFeedParser.extractTimestampMs(itemObj) ?: clockMs()
-        val startedObj = JSONObject(itemObj.toString()).apply {
-            if (!has("status") || isNull("status")) put("status", "running")
-        }
+        val startedObj = JSONObject(itemObj.toString()).apply { if (!has("status") || isNull("status")) put("status", "running") }
         val parsed = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-            item = startedObj,
-            seq = 0L,
-            index = 0,
-            timestampLabel = "now",
-            runId = runId,
-            tsMs = tsMs,
-            hostRequestIdByItemId = emptyMap(),
-            runStartMsById = emptyMap(),
+            item = startedObj, seq = 0L, index = 0, timestampLabel = "now", runId = runId, tsMs = tsMs,
+            hostRequestIdByItemId = emptyMap(), runStartMsById = emptyMap(),
         ) ?: return
         val runningItem = parsed.copy(
             isStreaming = parsed.kind == ThreadMessageKind.ASSISTANT,
@@ -222,19 +462,11 @@ internal class LiveGoatCoreClientThreadFrames(
         val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
         flow.update { current ->
             val base = current ?: defaultThreadSnapshot(scopedId)
-            val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(
-                existingNewestFirst = base.items,
-                incomingChronological = listOf(runningItem),
-                evictStreamingPlaceholders = false,
-            )
-            base.copy(items = merged, isStreaming = true, isOffline = !isConnected(transportEnvId))
+            val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(base.items, listOf(runningItem), false)
+            base.copy(items = merged, isStreaming = true, isOffline = !isConnected(transportEnvId), hasLoadedHistory = true, loadError = null)
         }
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
-            environmentId = scopedEnv,
-            threadId = scopedId,
-            eventKind = "item_started",
-            isStreaming = true,
-            nowMs = tsMs,
+            environmentId = scopedEnv, threadId = scopedId, eventKind = "item_started", isStreaming = true, nowMs = tsMs,
         )
     }
 
@@ -246,8 +478,7 @@ internal class LiveGoatCoreClientThreadFrames(
         streamScopeByTransportThread["$transportEnvId::$rawThreadId"] = scopedEnv
         val itemId = root.optNonNullString("itemId").trim()
         val streamKind = root.optNonNullString("streamKind").trim().ifEmpty { null }
-        val isAssistantStream = MobileWireFfi.isAssistantMarkdownStream(streamKind)
-        if (!isAssistantStream) {
+        if (!MobileWireFfi.isAssistantMarkdownStream(streamKind)) {
             if (itemId.isNotEmpty()) {
                 nonAssistantStreamItems.add("$scopedId::$itemId")
                 nonAssistantStreamItems.add("$transportEnvId::$rawThreadId::$itemId")
@@ -257,12 +488,8 @@ internal class LiveGoatCoreClientThreadFrames(
             val authoritative = rawTextAppendBufferByScopedId[scopedId].orEmpty()
             streamingDeltaFlows[scopedId]?.let { if (it.value != authoritative) it.value = authoritative }
             SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
-                environmentId = scopedEnv,
-                threadId = scopedId,
-                eventKind = "delta_non_assistant",
-                deltaChars = root.optNonNullString("text").length,
-                isStreaming = true,
-                nowMs = clockMs(),
+                environmentId = scopedEnv, threadId = scopedId, eventKind = "delta_non_assistant",
+                deltaChars = root.optNonNullString("text").length, isStreaming = true, nowMs = clockMs(),
             )
             return
         }
@@ -278,21 +505,12 @@ internal class LiveGoatCoreClientThreadFrames(
         val replace = root.optBoolean("replace", false)
         // Maintain the single authoritative stream buffer for raw `text_append` frames (`P0-08`),
         // overwriting `deltaFlow` directly so an async Rust `VISIBLE_THREAD_DELTA` race can never double tokens.
-        val nextText = rawTextAppendBufferByScopedId.compute(scopedId) { _, prev ->
-            if (replace) text else (prev ?: "") + text
-        }.orEmpty()
-        val deltaFlow = streamingDeltaFlows.getOrPut(scopedId) { MutableStateFlow("") }
-        deltaFlow.value = nextText
-        threadFlows[scopedId]?.update { current ->
-            if (current == null || current.isStreaming) current else current.copy(isStreaming = true)
-        }
+        val nextText = rawTextAppendBufferByScopedId.compute(scopedId) { _, prev -> if (replace) text else (prev ?: "") + text }.orEmpty()
+        streamingDeltaFlows.getOrPut(scopedId) { MutableStateFlow("") }.value = nextText
+        threadFlows[scopedId]?.update { current -> if (current == null || current.isStreaming) current else current.copy(isStreaming = true) }
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
-            environmentId = scopedEnv,
-            threadId = scopedId,
-            eventKind = if (replace) "delta_replace" else "delta",
-            deltaChars = text.length,
-            isStreaming = true,
-            nowMs = clockMs(),
+            environmentId = scopedEnv, threadId = scopedId, eventKind = if (replace) "delta_replace" else "delta",
+            deltaChars = text.length, isStreaming = true, nowMs = clockMs(),
         )
     }
 
@@ -309,12 +527,8 @@ internal class LiveGoatCoreClientThreadFrames(
         val hostRequestIdByItemId = LinkedHashMap<String, String>()
         val runStartMsById = LinkedHashMap<String, Long>()
         val runFinishMsById = LinkedHashMap<String, Long>()
-        val coveredInputIds = liveCoveredInputIdsByThread.computeIfAbsent(scopedId) {
-            Collections.newSetFromMap(ConcurrentHashMap())
-        }
-        val suppressedInputIds = liveSuppressedInputIdsByThread.computeIfAbsent(scopedId) {
-            Collections.newSetFromMap(ConcurrentHashMap())
-        }
+        val coveredInputIds = liveCoveredInputIdsByThread.computeIfAbsent(scopedId) { Collections.newSetFromMap(ConcurrentHashMap()) }
+        val suppressedInputIds = liveSuppressedInputIdsByThread.computeIfAbsent(scopedId) { Collections.newSetFromMap(ConcurrentHashMap()) }
         val inputHumanMap = liveInputHumanByThread.computeIfAbsent(scopedId) { ConcurrentHashMap() }
         val readAtMsByInputId = liveReadAtMsByThread.computeIfAbsent(scopedId) { ConcurrentHashMap() }
         if (replace) readAtMsByInputId.clear()
@@ -325,15 +539,9 @@ internal class LiveGoatCoreClientThreadFrames(
         var latestAssistantExcerpt: String? = null
         var latestEventTsMs: Long? = null
 
-        fun lineInputId(line: JSONObject): String =
-            line.optNonNullString("inputId").trim().ifEmpty { line.optNonNullString("id").trim() }
-
+        fun lineInputId(line: JSONObject): String = line.optNonNullString("inputId").trim().ifEmpty { line.optNonNullString("id").trim() }
         fun suppressInput(line: JSONObject) {
-            val id = lineInputId(line)
-            if (id.isNotEmpty()) {
-                suppressedInputIds.add(id)
-                newlySuppressedIds.add(id)
-            }
+            lineInputId(line).takeIf(String::isNotEmpty)?.let { suppressedInputIds.add(it); newlySuppressedIds.add(it) }
         }
 
         for (line in lines) {
@@ -341,16 +549,15 @@ internal class LiveGoatCoreClientThreadFrames(
             val tsMs = LiveGoatCoreClientFeedParser.extractTimestampMs(line)
             if (tsMs != null && (latestEventTsMs == null || tsMs > latestEventTsMs)) latestEventTsMs = tsMs
             when (tag) {
-                "input.accepted" -> lineInputId(line).takeIf { it.isNotEmpty() }?.let {
+                "input.accepted" -> lineInputId(line).takeIf(String::isNotEmpty)?.let {
                     inputHumanMap[it] = LiveGoatCoreClientItemParser.isHumanInputAccepted(line)
                 }
                 "input.cancelled", "input.dropped" -> suppressInput(line)
                 "input.changed" -> if (line.optBoolean("cancelled", false)) suppressInput(line)
                 "input.delivered" -> {
                     val outcome = line.optNonNullString("outcome")
-                    if (outcome.equals("refused", ignoreCase = true)) {
-                        suppressInput(line)
-                    } else if (outcome.equals("accepted", ignoreCase = true)) {
+                    if (outcome.equals("refused", ignoreCase = true)) suppressInput(line)
+                    else if (outcome.equals("accepted", ignoreCase = true)) {
                         val iid = lineInputId(line)
                         val at = tsMs ?: clockMs()
                         if (iid.isNotEmpty() && at > 0L && readAtMsByInputId.putIfAbsent(iid, at) == null) sawNewReadAt = true
@@ -364,8 +571,8 @@ internal class LiveGoatCoreClientThreadFrames(
                 "item.completed" -> {
                     val nested = line.optJSONObject("item")
                     if (nested != null && nested.optNonNullString("type").equals("user_message", ignoreCase = true)) {
-                        nested.optNonNullString("messageId").trim().takeIf { it.isNotEmpty() }?.let { coveredInputIds.add(it) }
-                        nested.optNonNullString("id").trim().takeIf { it.isNotEmpty() }?.let { coveredInputIds.add(it) }
+                        nested.optNonNullString("messageId").trim().takeIf(String::isNotEmpty)?.let(coveredInputIds::add)
+                        nested.optNonNullString("id").trim().takeIf(String::isNotEmpty)?.let(coveredInputIds::add)
                     }
                 }
                 "request.opened" -> {
@@ -395,11 +602,19 @@ internal class LiveGoatCoreClientThreadFrames(
         val resolutionObjects = ArrayList<JSONObject>()
         for ((index, line) in lines.withIndex()) {
             val seq = line.optLong("seq", 0L)
+            val lineTag = line.optNonNullString("type").lowercase()
             if (seq > maxSeq) {
                 threadModels.line(scopedId, line)
                 maxSeq = seq
+            } else if (ServerQueueAndHoldStore.isQueueLifecycleTag(lineTag) && ServerQueueAndHoldStore.applyLiveLine(scopedId, line)) {
+                val serverQueued = ServerQueueAndHoldStore.serverQueuedFor(scopedId)
+                threadFlows[scopedId]?.update { cur ->
+                    if (cur == null) null else {
+                        val localOnly = cur.outbox.filterNot { ThreadControlCoordinator.isServerQueuedInputId(it.id) }
+                        cur.copy(outbox = ServerQueueAndHoldStore.mergeOutbox(serverQueued, localOnly))
+                    }
+                }
             }
-            val lineTag = line.optNonNullString("type").lowercase()
             if (lineTag == "input.accepted") {
                 val inputId = lineInputId(line)
                 if (inputId.isNotEmpty() && (inputId in coveredInputIds || inputId in suppressedInputIds)) continue
@@ -411,20 +626,12 @@ internal class LiveGoatCoreClientThreadFrames(
             LiveGoatCoreClientProjections.parseLogLine(
                 line, index, hostRequestIdByItemId, runStartMsById, inputHumanMap, readAtMsByInputId,
             )?.let { item ->
-                if (item.kind == ThreadMessageKind.ASSISTANT &&
-                    !item.isStreaming &&
-                    item.stallNotice == null &&
-                    item.attachments.isEmpty() &&
-                    item.artifacts.isEmpty() &&
-                    item.toolCall == null &&
-                    item.subagent == null &&
-                    item.diff == null &&
-                    item.approval == null &&
-                    item.ask == null &&
-                    MobileWireFfi.isNoReplySuppressed(item.body)
-                ) {
-                    return@let
-                }
+                val isSuppressedAssistant = ThreadInternalDeliveryClassifier.isSuppressedAssistantMessage(item.body, streaming = false)
+                if (item.kind == ThreadMessageKind.ASSISTANT && !item.isStreaming && item.stallNotice == null &&
+                    item.attachments.isEmpty() && item.artifacts.isEmpty() && item.toolCall == null &&
+                    item.subagent == null && item.diff == null && item.approval == null && item.ask == null &&
+                    isSuppressedAssistant
+                ) return@let
                 item.approval?.approvalId?.let { recordThreadRequestTarget(it, environmentId, rawThreadId) }
                 item.ask?.let { ask ->
                     recordThreadRequestTarget(ask.askId, environmentId, rawThreadId)
@@ -432,11 +639,8 @@ internal class LiveGoatCoreClientThreadFrames(
                 }
                 item.attachments.forEach { att -> recordAttachmentThread(environmentId, rawThreadId, att.id) }
                 if (item.kind == ThreadMessageKind.USER) sawNewUserTurn = true
-                if (item.kind == ThreadMessageKind.ASSISTANT &&
-                    !item.isStreaming &&
-                    !item.isNotificationAck &&
-                    item.body.isNotBlank() &&
-                    !MobileWireFfi.isNoReplySuppressed(item.body)
+                if (item.kind == ThreadMessageKind.ASSISTANT && !item.isStreaming && !item.isNotificationAck &&
+                    item.body.isNotBlank() && !isSuppressedAssistant
                 ) {
                     latestAssistantExcerpt = LiveGoatCoreClientProjections.plainLine(item.body)
                 }
@@ -461,16 +665,9 @@ internal class LiveGoatCoreClientThreadFrames(
         flow.update { current ->
             val base = current ?: defaultThreadSnapshot(scopedId)
             val nextBoundaries = mergeRunBoundaries(
-                existing = if (replace) emptyList() else base.runBoundaries,
-                starts = runStartMsById,
-                finishes = runFinishMsById,
-                closeAllOpen = sawAnonymousRunFinish,
-                nowMs = nowMs,
+                if (replace) emptyList() else base.runBoundaries, runStartMsById, runFinishMsById, sawAnonymousRunFinish, nowMs,
             )
-            val nextStreaming = when {
-                hasRunBoundaryUpdates -> nextBoundaries.any { it.startedAtEpochMs != null && it.finishedAtEpochMs == null }
-                else -> base.isStreaming
-            }
+            val nextStreaming = if (hasRunBoundaryUpdates) nextBoundaries.any { it.startedAtEpochMs != null && it.finishedAtEpochMs == null } else base.isStreaming
             settledActiveRun = hasRunBoundaryUpdates && !nextStreaming
             startedActiveRun = runStartMsById.isNotEmpty() && nextStreaming
             val evictPartial = settledActiveRun || hasCompletedAssistant || sawNewUserTurn || runStartMsById.isNotEmpty()
@@ -479,20 +676,13 @@ internal class LiveGoatCoreClientThreadFrames(
                 newlySuppressedIds.isEmpty() -> base.items
                 else -> base.items.filterNot { it.id in newlySuppressedIds }
             }
-            val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(
-                existingNewestFirst = existingFiltered,
-                incomingChronological = parsedItems,
-                evictStreamingPlaceholders = evictPartial,
-            ).toMutableList()
-            for (resObj in resolutionObjects) {
-                LiveGoatCoreClientProjections.applyRequestResolution(resObj, merged)
-            }
+            val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(existingFiltered, parsedItems, evictPartial).toMutableList()
+            resolutionObjects.forEach { LiveGoatCoreClientProjections.applyRequestResolution(it, merged) }
             if (readAtMsByInputId.isNotEmpty()) {
                 for (mIdx in merged.indices) {
                     val cur = merged[mIdx]
                     if (cur.kind == ThreadMessageKind.USER && cur.readAtEpochMs == null) {
-                        val readAt = readAtMsByInputId[cur.id]
-                        if (readAt != null && readAt > 0L) merged[mIdx] = cur.copy(readAtEpochMs = readAt)
+                        readAtMsByInputId[cur.id]?.takeIf { it > 0L }?.let { merged[mIdx] = cur.copy(readAtEpochMs = it) }
                     }
                 }
             }
@@ -500,12 +690,8 @@ internal class LiveGoatCoreClientThreadFrames(
                 streamingDeltaFlows[scopedId]?.value = ""
                 clearRawStreamBuffer(scopedId)
             }
-            val liveFold = si.goat.mobile.features.threads.detail.ThreadHeldInputsParser.applyLiveFoldLines(
-                existingResends = base.pendingResends,
-                existingApprovals = base.pendingApprovals,
-                existingUserInputs = base.pendingUserInputs,
-                lines = lines,
-                replace = replace,
+            val liveFold = ThreadHeldInputsParser.applyLiveFoldLines(
+                base.pendingResends, base.pendingApprovals, base.pendingUserInputs, lines, replace,
             )
             base.copy(
                 items = merged,
@@ -515,33 +701,22 @@ internal class LiveGoatCoreClientThreadFrames(
                 pendingResends = liveFold.pendingResends,
                 pendingApprovals = liveFold.pendingApprovals,
                 pendingUserInputs = liveFold.pendingUserInputs,
+                hasLoadedHistory = base.hasLoadedHistory || merged.isNotEmpty(),
+                loadError = if (merged.isNotEmpty()) null else base.loadError,
             )
         }
         if (settledActiveRun || startedActiveRun || latestAssistantExcerpt != null) {
             updateCardFromThreadEvents(
-                environmentId,
-                scopedId,
-                when {
-                    settledActiveRun -> false
-                    startedActiveRun -> true
-                    else -> null
-                },
-                latestAssistantExcerpt,
-                latestEventTsMs ?: nowMs,
+                environmentId, scopedId,
+                when { settledActiveRun -> false; startedActiveRun -> true; else -> null },
+                latestAssistantExcerpt, latestEventTsMs ?: nowMs,
             )
         }
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
-            environmentId = environmentId,
-            threadId = scopedId,
-            eventKind = if (replace) "lines_replace" else "lines",
+            environmentId = environmentId, threadId = scopedId, eventKind = if (replace) "lines_replace" else "lines",
             eventCountDelta = lines.size.coerceAtLeast(1),
-            isStreaming = when {
-                settledActiveRun -> false
-                startedActiveRun -> true
-                else -> null
-            },
-            seq = maxSeq.takeIf { it > 0L },
-            nowMs = nowMs,
+            isStreaming = when { settledActiveRun -> false; startedActiveRun -> true; else -> null },
+            seq = maxSeq.takeIf { it > 0L }, nowMs = nowMs,
         )
     }
 
@@ -554,28 +729,14 @@ internal class LiveGoatCoreClientThreadFrames(
     ): List<ThreadRunBoundary> {
         if (starts.isEmpty() && finishes.isEmpty() && !closeAllOpen) return existing
         val byId = LinkedHashMap<String, ThreadRunBoundary>(existing.size + starts.size + finishes.size)
-        for (b in existing) byId[b.runId] = b
+        existing.forEach { byId[it.runId] = it }
         if (starts.isNotEmpty()) {
-            for ((rid, prev) in byId.entries.toList()) {
-                if (rid !in starts && prev.finishedAtEpochMs == null) {
-                    byId[rid] = prev.copy(finishedAtEpochMs = nowMs)
-                }
-            }
+            byId.entries.toList().forEach { (rid, prev) -> if (rid !in starts && prev.finishedAtEpochMs == null) byId[rid] = prev.copy(finishedAtEpochMs = nowMs) }
         }
-        for ((rid, startMs) in starts) {
-            val prev = byId[rid]
-            byId[rid] = ThreadRunBoundary(rid, prev?.startedAtEpochMs ?: startMs, prev?.finishedAtEpochMs)
-        }
-        for ((rid, finishMs) in finishes) {
-            val prev = byId[rid]
-            byId[rid] = ThreadRunBoundary(rid, prev?.startedAtEpochMs, finishMs)
-        }
+        starts.forEach { (rid, startMs) -> val prev = byId[rid]; byId[rid] = ThreadRunBoundary(rid, prev?.startedAtEpochMs ?: startMs, prev?.finishedAtEpochMs) }
+        finishes.forEach { (rid, finishMs) -> val prev = byId[rid]; byId[rid] = ThreadRunBoundary(rid, prev?.startedAtEpochMs, finishMs) }
         if (closeAllOpen) {
-            for ((rid, prev) in byId.entries.toList()) {
-                if (prev.finishedAtEpochMs == null && rid !in starts) {
-                    byId[rid] = prev.copy(finishedAtEpochMs = nowMs)
-                }
-            }
+            byId.entries.toList().forEach { (rid, prev) -> if (prev.finishedAtEpochMs == null && rid !in starts) byId[rid] = prev.copy(finishedAtEpochMs = nowMs) }
         }
         return byId.values.toList()
     }
@@ -587,11 +748,7 @@ internal class LiveGoatCoreClientThreadFrames(
             FeedReadReceiptRow(
                 id = item.id,
                 isUser = item.kind == ThreadMessageKind.USER,
-                delivery = if (item.kind == ThreadMessageKind.USER && item.seq != null && item.seq > 0L) {
-                    FeedRowDeliveryState.READ
-                } else {
-                    FeedRowDeliveryState.SENT
-                },
+                delivery = if (item.kind == ThreadMessageKind.USER && item.seq != null && item.seq > 0L) FeedRowDeliveryState.READ else FeedRowDeliveryState.SENT,
             )
         }
         return MobileWireFfi.resolveLatestReadUserRowId(chronological)

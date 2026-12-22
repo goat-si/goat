@@ -140,6 +140,7 @@ public struct ThreadDetailView: View {
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
             ThreadRunStopBannerView(viewModel: viewModel)
+            ThreadBranchSwitcherContainerView(viewModel: viewModel)
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
             ThreadCheckpointRevertUndoBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)
@@ -738,9 +739,11 @@ public struct ThreadDetailView: View {
             }
             ConversationFindBarView(
                 viewModel: find,
-                placeholder: "Find in thread",
+                placeholder: FindL10n.findInThread(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                olderHistory: ConversationFindOlderHistory(hasMore: viewModel.hasMoreHistory, isLoading: viewModel.isLoadingOlderHistory),
                 // RN stops following the end for a find jump (ThreadFeed.tsx:430-433); the feed tells it apart by this count.
                 onReveal: { match in scrolledMessageID = match.entryId; viewModel.markFindReveal() },
+                onLoadOlder: { Task { _ = await viewModel.loadOlderHistory() } },
                 onSearchHistory: searchHistoryAction,
                 onClose: { chrome.closeFind() }
             )
@@ -770,10 +773,16 @@ public struct ThreadDetailView: View {
         case .loaded(let loaded):
             // Queued outbox messages end the thread inside the feed (RN renderMessageEntry.tsx:550-585).
             let detail = viewModel.feedDetail ?? loaded
-            // RN ThreadFeed.tsx:965-984: an empty, ready thread with no work running shows RN's placeholder.
-            if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail) {
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            // RN ThreadFeed.tsx:965-984 + B20 seq 920: show offline-uncached Retry state or empty placeholder.
+            if let placeholder = ThreadFeedPlaceholderView.loadedContent(for: detail, locale: effectiveLocale) {
                 ThreadFeedNonScrollingContent {
-                    ThreadFeedPlaceholderView(title: placeholder.title, detail: placeholder.detail)
+                    ThreadFeedPlaceholderView(
+                        title: placeholder.title, detail: placeholder.detail,
+                        icon: placeholder.showsRetry ? "wifi.slash" : nil,
+                        retryLabel: placeholder.showsRetry ? ThreadFeedPlaceholderView.retryLabel(locale: effectiveLocale) : nil,
+                        onRetry: placeholder.showsRetry ? { Task { await viewModel.load() } } : nil
+                    )
                 }
             } else {
                 // Feed hook (lane s7 owns ThreadFeedScrollView).

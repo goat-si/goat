@@ -119,6 +119,7 @@ class PullRequestLabelsStateHolder(
                     recompute()
                 }
                 is CoreValueResult.Success -> {
+                    coreClient.invalidatePullRequests(target.environmentId, target.ref)
                     PullRequestRefreshSignals.changed(target)
                     when (val refreshed = coreClient.loadPullRequestLabelCandidates(target.ref)) {
                         is CoreValueResult.Success -> loaded = refreshed.value

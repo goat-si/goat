@@ -10,6 +10,7 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
 import si.goat.mobile.features.threads.matchesInlineApp
 import si.goat.mobile.features.threads.toolResult
 import si.goat.mobile.features.threads.turnArtifact
@@ -159,6 +160,7 @@ internal object Beta18TurnItemHelpers {
             ),
             runId = runId,
             createdAtEpochMs = tsMs,
+            threadCardTargets = parseTurnThreadCardTargets(item, "dynamic_tool"),
         )
     }
 
@@ -281,6 +283,7 @@ internal object Beta18TurnItemHelpers {
                 status = parseToolStatus(item), durationLabel = durationLabel, itemType = "thread_created",
             ),
             runId = runId, createdAtEpochMs = tsMs,
+            threadCardTargets = parseTurnThreadCardTargets(item, "thread_created"),
         )
     }
 

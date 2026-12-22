@@ -30,12 +30,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.pages.SettingsArchiveLogic
 import si.goat.mobile.features.settings.SettingsArchivedThread
@@ -78,22 +85,49 @@ internal fun archivedThreadSwipeAction(
  * Android header menu refresh, and per-row Unarchive + confirmed Delete (buttons and Material 3
  * `SwipeToDismissBox` swipe actions).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsArchiveScreen(
     snapshot: SettingsSuiteSnapshot,
     state: SettingsSuiteUiState,
     viewModel: SettingsSuiteViewModel,
+    recoveryRpc: LiveViewHostRpc? = LiveSettingsSuiteRuntimeBindings.liveViewHttp,
+    recoveryController: DeletedThreadRecoveryController? = null,
 ) {
     val colors = GoatTheme.colors
     var optionsOpen by remember { mutableStateOf(false) }
     val pageUi = state.pageUi()
     val filtered = SettingsArchiveLogic.filterAndSort(snapshot, pageUi)
     val isFiltered = SettingsArchiveLogic.isFiltered(pageUi)
+    val archivedFallbackGroup = stringResource(R.string.threads_archived)
     val groups = filtered.groupBy { thread ->
-        thread.projectTitle.ifBlank { thread.machine.ifBlank { "Archived" } }
+        thread.projectTitle.ifBlank { thread.machine.ifBlank { archivedFallbackGroup } }
+    }
+    val recoveryScope = rememberCoroutineScope()
+    val targetRecoveryEnv = state.archivedEnvironmentId
+        ?: snapshot.environments.firstOrNull { it.connected }?.id
+        ?: snapshot.environments.firstOrNull()?.id
+    val activeRecoveryController = recoveryController ?: remember(recoveryRpc, targetRecoveryEnv) {
+        DeletedThreadRecoveryController(
+            rpc = recoveryRpc,
+            environmentId = targetRecoveryEnv,
+            scope = recoveryScope,
+            onRestored = { _, _ -> viewModel.refreshArchivedThreads() },
+        )
+    }
+    val recoveryState by activeRecoveryController.state.collectAsState()
+    DisposableEffect(activeRecoveryController, recoveryController) {
+        onDispose {
+            if (recoveryController == null) activeRecoveryController.cancel()
+        }
+    }
+    LaunchedEffect(activeRecoveryController, targetRecoveryEnv) {
+        if (recoveryController == null && recoveryRpc != null) {
+            activeRecoveryController.load()
+        }
     }
 
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -101,7 +135,7 @@ internal fun SettingsArchiveScreen(
         ) {
             GoatSearchField(
                 query = state.archivedQuery,
-                placeholder = SettingsArchiveLogic.SEARCH_PLACEHOLDER,
+                placeholder = stringResource(R.string.settings_suite_search_archived),
                 onQueryChange = viewModel::setArchivedQuery,
                 modifier = Modifier.weight(1f),
             )
@@ -109,7 +143,7 @@ internal fun SettingsArchiveScreen(
                 IconButton(onClick = { optionsOpen = true }) {
                     Icon(
                         imageVector = Icons.Outlined.FilterList,
-                        contentDescription = SettingsArchiveLogic.OPTIONS_A11Y,
+                        contentDescription = stringResource(R.string.settings_archive_options_a11y),
                         tint = if (state.archivedEnvironmentId != null || !state.archivedNewestFirst) {
                             colors.focus
                         } else {
@@ -144,7 +178,7 @@ internal fun SettingsArchiveScreen(
                     }
                     HorizontalDivider(color = colors.divider)
                     Text(
-                        text = "Sort by archived date",
+                        text = stringResource(R.string.settings_archive_sort_by_date),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -167,69 +201,96 @@ internal fun SettingsArchiveScreen(
                     )
                     HorizontalDivider(color = colors.divider)
                     DropdownMenuItem(
-                        text = { Text("Refresh archived threads") },
+                        text = { Text(stringResource(R.string.settings_archive_refresh)) },
                         onClick = {
                             optionsOpen = false
-                            viewModel.apply(SettingsMutation.Act(SettingsControlIds.ARCHIVED_REFRESH))
-                            viewModel.load(preserveStatus = true)
+                            viewModel.refreshArchivedThreads()
+                            activeRecoveryController.load()
                         },
                     )
                 }
             }
         }
 
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (filtered.isEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = SettingsArchiveLogic.emptyTitle(isFiltered),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.foreground,
-                        )
-                        Text(
-                            text = SettingsArchiveLogic.emptyDetail(isFiltered),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.foregroundMuted,
-                        )
+        PullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = {
+                viewModel.refreshArchivedThreads()
+                activeRecoveryController.load()
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (filtered.isEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (isFiltered) R.string.settings_archive_no_match_title else R.string.settings_suite_no_archived,
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.foreground,
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (isFiltered) R.string.settings_archive_no_match_detail else R.string.settings_archive_empty_detail,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.foregroundMuted,
+                            )
+                        }
                     }
                 }
-                return@LazyColumn
-            }
 
-            groups.forEach { (groupTitle, threads) ->
-                item(key = "archive-group-$groupTitle") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = groupTitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.foregroundMuted,
-                        )
-                        Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
-                            Column(Modifier.fillMaxWidth()) {
-                                threads.forEachIndexed { index, thread ->
-                                    if (index > 0) HorizontalDivider(color = colors.divider)
-                                    key("${thread.environmentId}:${thread.id}") {
-                                        ArchivedThreadRowItem(
-                                            thread = thread,
-                                            busy = state.isMutating,
-                                            onUnarchive = {
-                                                viewModel.apply(
-                                                    SettingsMutation.Act(SettingsControlIds.ARCHIVED_UNARCHIVE_PREFIX + thread.id),
-                                                )
-                                            },
-                                            onDelete = {
-                                                viewModel.request(SettingsArchiveLogic.deleteConfirmation(thread))
-                                            },
-                                        )
+                groups.forEach { (groupTitle, threads) ->
+                    item(key = "archive-group-$groupTitle") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = groupTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.foregroundMuted,
+                            )
+                            Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    threads.forEachIndexed { index, thread ->
+                                        if (index > 0) HorizontalDivider(color = colors.divider)
+                                        key("${thread.environmentId}:${thread.id}") {
+                                            ArchivedThreadRowItem(
+                                                thread = thread,
+                                                busy = state.isMutating,
+                                                onUnarchive = {
+                                                    viewModel.apply(
+                                                        SettingsMutation.Act(SettingsControlIds.ARCHIVED_UNARCHIVE_PREFIX + thread.id),
+                                                    )
+                                                },
+                                                onDelete = {
+                                                    viewModel.request(SettingsArchiveLogic.deleteConfirmation(thread))
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                }
+
+                if (recoveryRpc != null || recoveryController != null || recoveryState.receipts.isNotEmpty()) {
+                    item(key = "recently-deleted-recovery-shelf") {
+                        DeletedThreadRecoverySection(
+                            state = recoveryState,
+                            onRetry = activeRecoveryController::load,
+                            onRestore = activeRecoveryController::restore,
+                            onPurge = activeRecoveryController::purge,
+                        )
                     }
                 }
             }
@@ -360,8 +421,9 @@ private fun ArchivedThreadRowContent(
                 )
             }
             if (thread.isRemoteMachine) {
+                val remoteLabel = thread.machine.ifBlank { stringResource(R.string.settings_archive_remote_fallback) }
                 Text(
-                    text = "Manage this thread on ${thread.machine.ifBlank { "the remote Mac" }}.",
+                    text = stringResource(R.string.settings_archive_remote_manage, remoteLabel),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
@@ -375,13 +437,13 @@ private fun ArchivedThreadRowContent(
             ) {
                 AutomationPillButton(
                     label = stringResource(R.string.settings_suite_unarchive),
-                    accessibilityLabel = SettingsArchiveLogic.unarchiveAccessibility(thread.title),
+                    accessibilityLabel = stringResource(R.string.settings_archive_unarchive_a11y, thread.title),
                     enabled = !busy,
                     onClick = onUnarchive,
                 )
                 AutomationPillButton(
                     label = stringResource(R.string.settings_suite_delete),
-                    accessibilityLabel = SettingsArchiveLogic.deleteAccessibility(thread.title),
+                    accessibilityLabel = stringResource(R.string.settings_archive_delete_a11y, thread.title),
                     destructive = true,
                     enabled = !busy,
                     onClick = onDelete,

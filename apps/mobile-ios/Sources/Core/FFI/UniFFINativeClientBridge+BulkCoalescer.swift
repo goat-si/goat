@@ -1,82 +1,50 @@
 import Foundation
 
 extension UniFFINativeClientBridge {
-    /// Maximum number of consecutive `card_changed` frames coalesced into a single `cards_changed`
-    /// batch before crossing Rust FFI (`handle.ingestRawFrame`) and Swift projection (`notifyInboundFrame`).
     static let maxCoalescedCardBatchSize = 256
-    /// Cumulative UTF-8 byte cap per coalesced `cards_changed` batch (well under Rust's 8 MiB
-    /// `MAX_RPC_FRAME_BYTES`), preventing `PayloadTooLarge` rejections on bursts of huge cards.
     static let maxCoalescedCardBatchBytes = 1 * 1024 * 1024
-    /// Timed batch-accumulation window for live async `card_changed` frames so real Tokio arrivals
-    /// coalesce into multi-card `cards_changed` SQLite transactions instead of 9,622 batch-of-1 writes.
     static let defaultCardCoalesceDelayNanoseconds: UInt64 = 30_000_000
     static let clientWsZstdOfferReqIDPrefix = "transport-zstd-"
     private static let maxTransportReqIDBytes = 128
 
-    /// Matches Rust `pen_transport_ffi::codec::is_speech_route`: strips `?`/`#`, percent-decodes
-    /// path octets, and returns `true` iff the decoded path starts with `"/ws/speech/"`.
+    /// Matches Rust `pen_transport_ffi::codec::is_speech_route`.
     static func isSpeechWebSocketPath(_ wsPath: String) -> Bool {
-        let basePath = wsPath.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "?" || $0 == "#" }).first ?? ""
+        let base = wsPath.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "?" || $0 == "#" }).first ?? ""
+        let raw = Array(base.utf8)
         var decoded: [UInt8] = []
-        let rawBytes = Array(basePath.utf8)
-        decoded.reserveCapacity(rawBytes.count)
-        var idx = 0
-        while idx < rawBytes.count {
-            let b = rawBytes[idx]
-            if b != 0x25 { // '%'
-                decoded.append(b)
-                idx += 1
-                continue
-            }
-            guard idx + 2 < rawBytes.count,
-                  let hi = hexNibble(rawBytes[idx + 1]),
-                  let lo = hexNibble(rawBytes[idx + 2]) else {
-                return false
-            }
+        decoded.reserveCapacity(raw.count)
+        var i = 0
+        while i < raw.count {
+            if raw[i] != 0x25 { decoded.append(raw[i]); i += 1; continue }
+            guard i + 2 < raw.count, let hi = hexNibble(raw[i + 1]), let lo = hexNibble(raw[i + 2]) else { return false }
             decoded.append((hi << 4) | lo)
-            idx += 3
+            i += 3
         }
-        let speechPrefix: [UInt8] = Array("/ws/speech/".utf8)
-        guard decoded.count >= speechPrefix.count else { return false }
-        return decoded.prefix(speechPrefix.count).elementsEqual(speechPrefix)
+        let prefix = Array("/ws/speech/".utf8)
+        return decoded.count >= prefix.count && decoded.prefix(prefix.count).elementsEqual(prefix)
     }
 
-    private static func hexNibble(_ byte: UInt8) -> UInt8? {
-        switch byte {
-        case 0x30...0x39: return byte - 0x30 // '0'...'9'
-        case 0x41...0x46: return byte - 0x41 + 10 // 'A'...'F'
-        case 0x61...0x66: return byte - 0x61 + 10 // 'a'...'f'
-        default: return nil
+    private static func hexNibble(_ b: UInt8) -> UInt8? {
+        switch b {
+        case 0x30...0x39: b - 0x30
+        case 0x41...0x46: b - 0x41 + 10
+        case 0x61...0x66: b - 0x61 + 10
+        default: nil
         }
     }
 
-    /// Deterministic `transport-zstd-*` request ID strictly bounded to `<= 128` UTF-8 bytes
-    /// (matching Rust host `transport_negotiation.rs:94`).
     static func clientWsZstdOfferReqID(socketID: String, epoch: UInt64) -> String {
         let candidate = "\(clientWsZstdOfferReqIDPrefix)\(socketID)-\(epoch)"
-        if candidate.utf8.count <= maxTransportReqIDBytes {
-            return candidate
+        if candidate.utf8.count <= maxTransportReqIDBytes { return candidate }
+        var h1: UInt64 = 14_695_981_039_346_656_037, h2: UInt64 = 0x9e37_79b9_7f4a_7c15
+        for b in "\(socketID)\u{0000}\(epoch)".utf8 {
+            h1 = (h1 ^ UInt64(b)) &* 1_099_511_628_211
+            h2 = (h2 &+ UInt64(b)) &* 0xbf58_476d_1ce4_e5b9
+            h2 ^= h2 >> 30
         }
-        let digest = sha256HexPrefixForTransport("\(socketID)\u{0000}\(epoch)", bytes: 16)
-        return "\(clientWsZstdOfferReqIDPrefix)\(digest)-\(epoch)"
+        return "\(clientWsZstdOfferReqIDPrefix)\(String(format: "%016llx%016llx", h1, h2))-\(epoch)"
     }
 
-    private static func sha256HexPrefixForTransport(_ text: String, bytes: Int) -> String {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        var hash2: UInt64 = 0x9e37_79b9_7f4a_7c15
-        for b in text.utf8 {
-            hash ^= UInt64(b)
-            hash &*= 1_099_511_628_211
-            hash2 = (hash2 &+ UInt64(b)) &* 0xbf58_476d_1ce4_e5b9
-            hash2 ^= hash2 >> 30
-        }
-        let combined = String(format: "%016llx%016llx", hash, hash2)
-        return String(combined.prefix(max(2, bytes * 2)))
-    }
-
-    /// Offers `client_ws.zstd/1` (+ pinned dictionary, without SchemaBinary so outbound `sendText`
-    /// remains untouched) on non-speech machine sockets immediately on `onOpen`. Any transport error
-    /// is logged and swallowed so the socket continues seamlessly on uncompressed JSON.
     @discardableResult
     static func negotiateClientWsZstdOnOpen(
         socketID: String,
@@ -86,124 +54,70 @@ extension UniFFINativeClientBridge {
     ) -> Bool {
         guard !socketID.isEmpty, !isSpeechWebSocketPath(wsPath) else { return false }
         let reqID = clientWsZstdOfferReqID(socketID: socketID, epoch: epoch)
-        do {
-            try offer(socketID, reqID, false)
-            return true
-        } catch {
-            GoatCoreLog.warning("client_ws.zstd/1 offer skipped socketId=\(socketID) reqId=\(reqID): \(error)")
-            return false
-        }
+        do { try offer(socketID, reqID, false); return true }
+        catch { GoatCoreLog.warning("client_ws.zstd/1 offer skipped socketId=\(socketID) reqId=\(reqID): \(error)"); return false }
     }
 
-    /// True for transport-layer negotiation replies (`transport_negotiated` or `error` matching our
-    /// `transport-zstd-*` offer) that Rust `PenTransportManager` already observed synchronously and
-    /// that must never be forwarded into RPC error tracking or host frame ingestion.
     static func isTransportNegotiationFrame(frameType: String?, reqID: String?) -> Bool {
-        if frameType == "transport_negotiated" {
-            return true
-        }
-        if frameType == "error", let reqID, reqID.hasPrefix(clientWsZstdOfferReqIDPrefix) {
-            return true
-        }
-        return false
+        frameType == "transport_negotiated"
+            || (frameType == "error" && (reqID?.hasPrefix(clientWsZstdOfferReqIDPrefix) == true || reqID?.hasPrefix("zstd-") == true))
     }
 
-    /// Formats a secret-free diagnostic log line for `transport_negotiated` so live QA can verify
-    /// whether `client_ws.zstd/1` (and optional dictionary) was granted by the host.
-    static func formatTransportNegotiatedLog(
-        environmentID: String,
-        socketID: String,
-        rawJSON: String
-    ) -> String {
+    static func formatTransportNegotiatedLog(environmentID: String, socketID: String, rawJSON: String) -> String {
         let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) ?? [:]
         let reqID = (root["reqId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "-"
-        let grantedList: [String] = {
-            if let list = root["granted"] as? [String], !list.isEmpty { return list }
-            if let list = root["modes"] as? [String], !list.isEmpty { return list }
-            if let list = root["capabilities"] as? [String], !list.isEmpty { return list }
-            var out: [String] = []
-            if let mode = (root["mode"] as? String) ?? (root["compression"] as? String), !mode.isEmpty {
-                out.append(mode)
-            } else if (root["zstd"] as? Bool) == true {
-                out.append("client_ws.zstd/1")
-            }
-            if let dict = (root["dictionary"] as? String) ?? (root["dictionaryId"] as? String), !dict.isEmpty {
-                out.append("dict=\(dict)")
-            }
-            return out
-        }()
-        let granted = grantedList.isEmpty ? "none" : grantedList.joined(separator: ",")
-        return "Transport negotiated env=\(environmentID) socketId=\(socketID) reqId=\(reqID) granted=\(granted)"
+        let list: [String] = (root["granted"] as? [String]).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (root["modes"] as? [String]).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (root["capabilities"] as? [String]).flatMap { $0.isEmpty ? nil : $0 }
+            ?? {
+                var out: [String] = []
+                if let m = (root["mode"] as? String) ?? (root["compression"] as? String), !m.isEmpty { out.append(m) }
+                else if (root["zstd"] as? Bool) == true { out.append("client_ws.zstd/1") }
+                if let d = (root["dictionary"] as? String) ?? (root["dictionaryId"] as? String), !d.isEmpty { out.append("dict=\(d)") }
+                return out
+            }()
+        return "Transport negotiated env=\(environmentID) socketId=\(socketID) reqId=\(reqID) granted=\(list.isEmpty ? "none" : list.joined(separator: ","))"
     }
 
-    /// Zero-`JSONSerialization` extractor pulling `("subId", raw "card" JSON object slice)` from a
-    /// canonical `card_changed` frame whose top-level keys are strictly a subset of `{"type", "subId", "card"}`.
-    /// Returns `nil` for malformed or extended frames so they pass through unmodified.
     enum CardChangedPayloadExtractor {
-        struct Extracted: Equatable, Sendable {
-            let subID: String?
-            let cardJSONSlice: String
-        }
+        struct Extracted: Equatable, Sendable { let subID: String?; let cardJSONSlice: String }
 
         static func extract(from rawJSON: String) -> Extracted? {
             var copy = rawJSON
-            return copy.withUTF8 { bytes -> Extracted? in
+            return copy.withUTF8 { bytes in
                 let count = bytes.count
                 var i = 0
                 while i < count && isWS(bytes[i]) { i += 1 }
-                guard i < count, bytes[i] == 0x7B else { return nil } // '{'
+                guard i < count, bytes[i] == 0x7B else { return nil }
                 i += 1
-                var sawCardChangedType = false
-                var subID: String?
-                var cardRange: Range<Int>?
-
+                var sawType = false, subID: String? = nil, cardRange: Range<Int>? = nil
                 while i < count {
                     while i < count && (isWS(bytes[i]) || bytes[i] == 0x2C) { i += 1 }
-                    if i >= count { return nil }
-                    if bytes[i] == 0x7D { // '}'
+                    guard i < count else { return nil }
+                    if bytes[i] == 0x7D {
                         i += 1
                         while i < count && isWS(bytes[i]) { i += 1 }
-                        guard i == count, sawCardChangedType, let cardRange else { return nil }
-                        let slice = String(decoding: bytes[cardRange], as: UTF8.self)
-                        return Extracted(subID: subID, cardJSONSlice: slice)
+                        guard i == count, sawType, let cardRange else { return nil }
+                        return Extracted(subID: subID, cardJSONSlice: String(decoding: bytes[cardRange], as: UTF8.self))
                     }
-                    guard bytes[i] == 0x22,
-                          let (key, afterKey) = InboundFrameLaneClassifier.readSimpleString(bytes, from: i) else {
-                        return nil
-                    }
+                    guard bytes[i] == 0x22, let (key, afterKey) = InboundFrameLaneClassifier.readSimpleString(bytes, from: i) else { return nil }
                     i = afterKey
                     while i < count && isWS(bytes[i]) { i += 1 }
-                    guard i < count, bytes[i] == 0x3A else { return nil } // ':'
+                    guard i < count, bytes[i] == 0x3A else { return nil }
                     i += 1
                     while i < count && isWS(bytes[i]) { i += 1 }
                     guard i < count else { return nil }
-
                     switch key {
                     case "type":
-                        guard bytes[i] == 0x22,
-                              let (val, afterVal) = InboundFrameLaneClassifier.readSimpleString(bytes, from: i),
-                              val == "card_changed" else {
-                            return nil
-                        }
-                        sawCardChangedType = true
-                        i = afterVal
+                        guard bytes[i] == 0x22, let (v, next) = InboundFrameLaneClassifier.readSimpleString(bytes, from: i), v == "card_changed" else { return nil }
+                        sawType = true; i = next
                     case "subId":
-                        guard bytes[i] == 0x22,
-                              let (val, afterVal) = InboundFrameLaneClassifier.readSimpleString(bytes, from: i) else {
-                            return nil
-                        }
-                        subID = val
-                        i = afterVal
+                        guard bytes[i] == 0x22, let (v, next) = InboundFrameLaneClassifier.readSimpleString(bytes, from: i) else { return nil }
+                        subID = v; i = next
                     case "card":
-                        guard bytes[i] == 0x7B,
-                              let afterObj = InboundFrameLaneClassifier.skipJSONValue(bytes, from: i) else {
-                            return nil
-                        }
-                        cardRange = i..<afterObj
-                        i = afterObj
-                    default:
-                        // Unexpected top-level field: do not coalesce; pass frame through untouched.
-                        return nil
+                        guard bytes[i] == 0x7B, let next = InboundFrameLaneClassifier.skipJSONValue(bytes, from: i) else { return nil }
+                        cardRange = i..<next; i = next
+                    default: return nil
                     }
                 }
                 return nil
@@ -211,16 +125,25 @@ extension UniFFINativeClientBridge {
         }
 
         static func buildCoalescedCardsChangedJSON(subID: String?, cardSlices: [String]) -> String {
-            var estimatedBytes = 32 + (subID?.utf8.count ?? 0)
-            for slice in cardSlices {
-                estimatedBytes += slice.utf8.count + 1
-            }
             var out = String()
-            out.reserveCapacity(estimatedBytes)
+            out.reserveCapacity(32 + (subID?.utf8.count ?? 0) + cardSlices.reduce(0) { $0 + $1.utf8.count + 1 })
             out.append(#"{"type":"cards_changed""#)
             if let subID {
-                out.append(#","subId":"#)
-                appendJSONStringLiteral(subID, to: &out)
+                out.append(#","subId":""#)
+                for scalar in subID.unicodeScalars {
+                    switch scalar.value {
+                    case 0x22: out.append("\\\"")
+                    case 0x5C: out.append("\\\\")
+                    case 0x08: out.append("\\b")
+                    case 0x0C: out.append("\\f")
+                    case 0x0A: out.append("\\n")
+                    case 0x0D: out.append("\\r")
+                    case 0x09: out.append("\\t")
+                    case 0x00...0x1F: out.append(String(format: "\\u%04x", scalar.value))
+                    default: out.unicodeScalars.append(scalar)
+                    }
+                }
+                out.append("\"")
             }
             out.append(#","cards":["#)
             for (idx, slice) in cardSlices.enumerated() {
@@ -231,121 +154,54 @@ extension UniFFINativeClientBridge {
             return out
         }
 
-        private static func appendJSONStringLiteral(_ value: String, to out: inout String) {
-            out.append("\"")
-            for scalar in value.unicodeScalars {
-                switch scalar.value {
-                case 0x22: out.append("\\\"")
-                case 0x5C: out.append("\\\\")
-                case 0x08: out.append("\\b")
-                case 0x0C: out.append("\\f")
-                case 0x0A: out.append("\\n")
-                case 0x0D: out.append("\\r")
-                case 0x09: out.append("\\t")
-                case 0x00...0x1F:
-                    out.append(String(format: "\\u%04x", scalar.value))
-                default:
-                    out.unicodeScalars.append(scalar)
-                }
-            }
-            out.append("\"")
-        }
-
-        private static func isWS(_ b: UInt8) -> Bool {
-            b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
-        }
+        private static func isWS(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D }
     }
 
-    /// O(1) amortized FIFO deque avoiding Swift `Array.removeFirst()` O(N) shifts on 10k-frame bursts.
     struct HeadIndexDeque<Element> {
         private var storage: [Element?] = []
-        private var head: Int = 0
-
+        private var head = 0
         var isEmpty: Bool { head >= storage.count }
         var count: Int { storage.count - head }
         var first: Element? { head < storage.count ? storage[head] : nil }
-
-        mutating func append(_ element: Element) {
-            storage.append(element)
-        }
-
-        mutating func append<S: Sequence>(contentsOf elements: S) where S.Element == Element {
-            for element in elements {
-                storage.append(element)
-            }
-        }
-
+        mutating func append(_ element: Element) { storage.append(element) }
+        mutating func append<S: Sequence>(contentsOf elements: S) where S.Element == Element { elements.forEach { storage.append($0) } }
         mutating func popFirst() -> Element? {
             guard head < storage.count else { return nil }
-            let element = storage[head]
-            storage[head] = nil
-            head += 1
-            if head >= storage.count {
-                storage.removeAll(keepingCapacity: true)
-                head = 0
-            } else if head >= 256 && head * 2 >= storage.count {
-                storage.removeFirst(head)
-                head = 0
-            }
+            let element = storage[head]; storage[head] = nil; head += 1
+            if head >= storage.count { storage.removeAll(keepingCapacity: true); head = 0 }
+            else if head >= 256 && head * 2 >= storage.count { storage.removeFirst(head); head = 0 }
             return element
         }
     }
 
-    /// Priority-aware coalescing queue for bulk inbound Pen frames:
-    /// - Coalesces consecutive `card_changed` frames with matching `(environmentID, socketID, attachmentEpoch, subId)`
-    ///   into a single `cards_changed` batch (up to `maxCoalescedCardBatchSize` = 256) BEFORE Rust FFI & Swift projection.
-    /// - Unblocks bot roster frames (`bot_changed`, `bot_removed`, `bot_upsert`, `bot_delete`, `bot_profiles`,
-    ///   `bot_work_changed`, `proactive_changed`) ahead of queued `card_changed` backlogs while strictly preserving
-    ///   `cards_reset` -> `bot_changed` -> `cards_caught_up` ordering via per-environment reset sequence gates.
     final class BulkPriorityCoalescingQueue: @unchecked Sendable {
         static let botPriorityFrameTypes: Set<String> = [
-            "bot_changed",
-            "bot_removed",
-            "bot_upsert",
-            "bot_delete",
-            "bot_profiles",
-            "bot_work_changed",
-            "proactive_changed",
+            "bot_changed", "bot_removed", "bot_upsert", "bot_delete",
+            "bot_profiles", "bot_work_changed", "proactive_changed",
         ]
 
         struct Delivery: Sendable {
-            let environmentID: String
-            let socketID: String
-            let attachmentEpoch: UInt64
-            let rawJSON: String
-            let preParsed: PreParsedJSONObject?
-            let coalescedCardCount: Int
+            let environmentID: String, socketID: String, attachmentEpoch: UInt64
+            let rawJSON: String, preParsed: PreParsedJSONObject?, coalescedCardCount: Int
         }
 
         typealias StalePredicate = @Sendable (_ environmentID: String, _ socketID: String, _ attachmentEpoch: UInt64) -> Bool
         typealias DeliveryHandler = @Sendable (_ delivery: Delivery) -> Void
 
         private struct Entry {
-            let environmentID: String
-            let socketID: String
-            let attachmentEpoch: UInt64
-            let frameType: String
-            let rawJSON: String
-            let resetSeq: UInt64?
-            let isStale: StalePredicate
-            let deliver: DeliveryHandler
+            let environmentID: String, socketID: String, attachmentEpoch: UInt64
+            let frameType: String, rawJSON: String, resetSeq: UInt64?
+            let isStale: StalePredicate, deliver: DeliveryHandler
         }
 
         private let queue: DispatchQueue
-        private let maxBatchSize: Int
-        private let maxBatchBytes: Int
-        private let cardCoalesceDelayNanoseconds: UInt64
+        private let maxBatchSize: Int, maxBatchBytes: Int, cardCoalesceDelayNanoseconds: UInt64
         private let lock = NSLock()
-        private var botFastQueue = HeadIndexDeque<Entry>()
-        private var standardBulkQueue = HeadIndexDeque<Entry>()
-        private var enqueuedResetSeqByEnv: [String: UInt64] = [:]
-        private var processedResetSeqByEnv: [String: UInt64] = [:]
+        private var botFastQueue = HeadIndexDeque<Entry>(), standardBulkQueue = HeadIndexDeque<Entry>()
+        private var enqueuedResetSeqByEnv: [String: UInt64] = [:], processedResetSeqByEnv: [String: UInt64] = [:]
         private var gatedBotQueuesByEnv: [String: [UInt64: [Entry]]] = [:]
-        private var isDrainScheduled = false
-        private var pendingCardCount = 0
-        private var pendingCardBytes = 0
-        private var pendingCoalesceWorkItem: DispatchWorkItem?
-        private var pendingCoalesceGeneration: UInt64 = 0
+        private var isDrainScheduled = false, pendingCardCount = 0, pendingCardBytes = 0
+        private var pendingCoalesceWorkItem: DispatchWorkItem?, pendingCoalesceGeneration: UInt64 = 0
         private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
         init(
@@ -361,283 +217,153 @@ extension UniFFINativeClientBridge {
         }
 
         func enqueue(
-            environmentID: String,
-            socketID: String,
-            attachmentEpoch: UInt64,
-            frameType: String,
-            rawJSON: String,
-            isStale: @escaping StalePredicate,
-            deliver: @escaping DeliveryHandler
+            environmentID: String, socketID: String, attachmentEpoch: UInt64,
+            frameType: String, rawJSON: String,
+            isStale: @escaping StalePredicate, deliver: @escaping DeliveryHandler
         ) {
-            // Schedule `queue.async` / `queue.asyncAfter` INSIDE `lock` so `waitUntilIdle()` can
-            // never observe an empty window between enqueue and drain scheduling.
             var cancelledTimer: DispatchWorkItem?
             lock.withLock {
-                let isCardChanged = (frameType == "card_changed")
+                let isCard = frameType == "card_changed"
                 if frameType == "cards_reset" {
-                    let nextSeq = (enqueuedResetSeqByEnv[environmentID] ?? 0) &+ 1
-                    enqueuedResetSeqByEnv[environmentID] = nextSeq
-                    standardBulkQueue.append(Entry(
-                        environmentID: environmentID,
-                        socketID: socketID,
-                        attachmentEpoch: attachmentEpoch,
-                        frameType: frameType,
-                        rawJSON: rawJSON,
-                        resetSeq: nextSeq,
-                        isStale: isStale,
-                        deliver: deliver
-                    ))
+                    let seq = (enqueuedResetSeqByEnv[environmentID] ?? 0) &+ 1
+                    enqueuedResetSeqByEnv[environmentID] = seq
+                    standardBulkQueue.append(Entry(environmentID: environmentID, socketID: socketID, attachmentEpoch: attachmentEpoch, frameType: frameType, rawJSON: rawJSON, resetSeq: seq, isStale: isStale, deliver: deliver))
                 } else if Self.botPriorityFrameTypes.contains(frameType) {
-                    let entry = Entry(
-                        environmentID: environmentID,
-                        socketID: socketID,
-                        attachmentEpoch: attachmentEpoch,
-                        frameType: frameType,
-                        rawJSON: rawJSON,
-                        resetSeq: nil,
-                        isStale: isStale,
-                        deliver: deliver
-                    )
-                    let enqueued = enqueuedResetSeqByEnv[environmentID] ?? 0
-                    let processed = processedResetSeqByEnv[environmentID] ?? 0
-                    if processed == enqueued {
-                        botFastQueue.append(entry)
-                    } else {
-                        gatedBotQueuesByEnv[environmentID, default: [:]][enqueued, default: []].append(entry)
-                    }
+                    let entry = Entry(environmentID: environmentID, socketID: socketID, attachmentEpoch: attachmentEpoch, frameType: frameType, rawJSON: rawJSON, resetSeq: nil, isStale: isStale, deliver: deliver)
+                    let enq = enqueuedResetSeqByEnv[environmentID] ?? 0
+                    if (processedResetSeqByEnv[environmentID] ?? 0) == enq { botFastQueue.append(entry) }
+                    else { gatedBotQueuesByEnv[environmentID, default: [:]][enq, default: []].append(entry) }
                 } else {
-                    standardBulkQueue.append(Entry(
-                        environmentID: environmentID,
-                        socketID: socketID,
-                        attachmentEpoch: attachmentEpoch,
-                        frameType: frameType,
-                        rawJSON: rawJSON,
-                        resetSeq: nil,
-                        isStale: isStale,
-                        deliver: deliver
-                    ))
-                    if isCardChanged {
-                        pendingCardCount += 1
-                        pendingCardBytes += rawJSON.utf8.count
-                    }
+                    standardBulkQueue.append(Entry(environmentID: environmentID, socketID: socketID, attachmentEpoch: attachmentEpoch, frameType: frameType, rawJSON: rawJSON, resetSeq: nil, isStale: isStale, deliver: deliver))
+                    if isCard { pendingCardCount += 1; pendingCardBytes += rawJSON.utf8.count }
                 }
-
                 guard !isDrainScheduled else { return }
-
-                let shouldDeferCardBatch = isCardChanged
-                    && cardCoalesceDelayNanoseconds > 0
-                    && maxBatchSize > 1
-                    && botFastQueue.isEmpty
-                    && pendingCardCount < maxBatchSize
-                    && pendingCardBytes < maxBatchBytes
+                let deferCard = isCard && cardCoalesceDelayNanoseconds > 0 && maxBatchSize > 1
+                    && botFastQueue.isEmpty && pendingCardCount < maxBatchSize && pendingCardBytes < maxBatchBytes
                     && standardBulkQueue.count == pendingCardCount
-
-                if shouldDeferCardBatch {
-                    if pendingCoalesceWorkItem == nil {
-                        scheduleCoalesceTimerLocked()
-                    }
+                if deferCard {
+                    if pendingCoalesceWorkItem == nil { scheduleCoalesceTimerLocked() }
                 } else {
                     cancelledTimer = cancelCoalesceTimerLocked()
                     isDrainScheduled = true
-                    queue.async { [weak self] in
-                        self?.drainLoop(triggeredByCoalesceTimer: false)
-                    }
+                    queue.async { [weak self] in self?.drainLoop(triggeredByCoalesceTimer: false) }
                 }
             }
             cancelledTimer?.cancel()
         }
 
         func waitUntilIdle() async {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let alreadyIdle = lock.withLock { () -> Bool in
-                    if !isDrainScheduled && pendingCoalesceWorkItem == nil && standardBulkQueue.isEmpty && botFastQueue.isEmpty {
-                        return true
-                    }
-                    idleWaiters.append(continuation)
-                    return false
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let idle = lock.withLock { () -> Bool in
+                    if !isDrainScheduled && pendingCoalesceWorkItem == nil && standardBulkQueue.isEmpty && botFastQueue.isEmpty { return true }
+                    idleWaiters.append(cont); return false
                 }
-                if alreadyIdle {
-                    continuation.resume()
-                }
+                if idle { cont.resume() }
             }
         }
 
         private func scheduleCoalesceTimerLocked() {
             pendingCoalesceGeneration &+= 1
             let token = pendingCoalesceGeneration
-            let delayNs = Int(min(cardCoalesceDelayNanoseconds, UInt64(Int.max)))
             let item = DispatchWorkItem { [weak self] in
                 guard let self else { return }
-                let shouldRun = self.lock.withLock { () -> Bool in
-                    guard self.pendingCoalesceGeneration == token, self.pendingCoalesceWorkItem != nil else {
-                        return false
-                    }
+                let run = self.lock.withLock { () -> Bool in
+                    guard self.pendingCoalesceGeneration == token, self.pendingCoalesceWorkItem != nil else { return false }
                     self.pendingCoalesceWorkItem = nil
                     guard !self.isDrainScheduled else { return false }
-                    self.isDrainScheduled = true
-                    return true
+                    self.isDrainScheduled = true; return true
                 }
-                if shouldRun {
-                    self.drainLoop(triggeredByCoalesceTimer: true)
-                }
+                if run { self.drainLoop(triggeredByCoalesceTimer: true) }
             }
             pendingCoalesceWorkItem = item
-            queue.asyncAfter(deadline: .now() + .nanoseconds(delayNs), execute: item)
+            queue.asyncAfter(deadline: .now() + .nanoseconds(Int(min(cardCoalesceDelayNanoseconds, UInt64(Int.max)))), execute: item)
         }
 
         private func cancelCoalesceTimerLocked() -> DispatchWorkItem? {
-            let prev = pendingCoalesceWorkItem
-            pendingCoalesceWorkItem = nil
-            pendingCoalesceGeneration &+= 1
-            return prev
+            let prev = pendingCoalesceWorkItem; pendingCoalesceWorkItem = nil; pendingCoalesceGeneration &+= 1; return prev
         }
 
         private enum PoppedWork {
-            case single(Entry)
-            case cardBatch(first: Entry, subID: String?, cardSlices: [String])
-            case empty([CheckedContinuation<Void, Never>])
-            case deferred
+            case single(Entry), cardBatch(first: Entry, subID: String?, cardSlices: [String])
+            case empty([CheckedContinuation<Void, Never>]), deferred
         }
 
         private func drainLoop(triggeredByCoalesceTimer: Bool) {
-            var allowTrailingSingleCardFlush = triggeredByCoalesceTimer
+            var allowTrailingFlush = triggeredByCoalesceTimer
             while true {
-                let work = popNextWork(allowSingleCardFlush: allowTrailingSingleCardFlush)
-                allowTrailingSingleCardFlush = false
+                let work = popNextWork(allowSingleCardFlush: allowTrailingFlush)
+                allowTrailingFlush = false
                 switch work {
-                case .empty(let waiters):
-                    for waiter in waiters { waiter.resume() }
-                    return
-                case .deferred:
-                    return
-                case .single(let entry):
+                case .empty(let waiters): waiters.forEach { $0.resume() }; return
+                case .deferred: return
+                case .single(let e):
                     autoreleasepool {
-                        let stale = entry.isStale(entry.environmentID, entry.socketID, entry.attachmentEpoch)
-                        if !stale {
-                            let parsed = LiveGoatCoreClientProjections.parseJSONObject(entry.rawJSON)
-                            entry.deliver(Delivery(
-                                environmentID: entry.environmentID,
-                                socketID: entry.socketID,
-                                attachmentEpoch: entry.attachmentEpoch,
-                                rawJSON: entry.rawJSON,
-                                preParsed: parsed.map(PreParsedJSONObject.init),
-                                coalescedCardCount: entry.frameType == "card_changed" ? 1 : 0
-                            ))
+                        if !e.isStale(e.environmentID, e.socketID, e.attachmentEpoch) {
+                            let parsed = LiveGoatCoreClientProjections.parseJSONObject(e.rawJSON)
+                            e.deliver(Delivery(environmentID: e.environmentID, socketID: e.socketID, attachmentEpoch: e.attachmentEpoch, rawJSON: e.rawJSON, preParsed: parsed.map(PreParsedJSONObject.init), coalescedCardCount: e.frameType == "card_changed" ? 1 : 0))
                         }
-                        if let resetSeq = entry.resetSeq {
-                            promoteGatedBots(forEnvironment: entry.environmentID, completedResetSeq: resetSeq)
-                        }
+                        if let resetSeq = e.resetSeq { promoteGatedBots(forEnvironment: e.environmentID, completedResetSeq: resetSeq) }
                     }
-                case .cardBatch(let first, let subID, let cardSlices):
+                case .cardBatch(let first, let subID, let slices):
                     autoreleasepool {
-                        guard !first.isStale(first.environmentID, first.socketID, first.attachmentEpoch) else {
-                            return
-                        }
-                        let batchJSON = CardChangedPayloadExtractor.buildCoalescedCardsChangedJSON(
-                            subID: subID,
-                            cardSlices: cardSlices
-                        )
-                        let parsed = LiveGoatCoreClientProjections.parseJSONObject(batchJSON)
-                        first.deliver(Delivery(
-                            environmentID: first.environmentID,
-                            socketID: first.socketID,
-                            attachmentEpoch: first.attachmentEpoch,
-                            rawJSON: batchJSON,
-                            preParsed: parsed.map(PreParsedJSONObject.init),
-                            coalescedCardCount: cardSlices.count
-                        ))
+                        guard !first.isStale(first.environmentID, first.socketID, first.attachmentEpoch) else { return }
+                        let json = CardChangedPayloadExtractor.buildCoalescedCardsChangedJSON(subID: subID, cardSlices: slices)
+                        let parsed = LiveGoatCoreClientProjections.parseJSONObject(json)
+                        first.deliver(Delivery(environmentID: first.environmentID, socketID: first.socketID, attachmentEpoch: first.attachmentEpoch, rawJSON: json, preParsed: parsed.map(PreParsedJSONObject.init), coalescedCardCount: slices.count))
                     }
                 }
             }
         }
 
-        private func promoteGatedBots(forEnvironment environmentID: String, completedResetSeq: UInt64) {
+        private func promoteGatedBots(forEnvironment envID: String, completedResetSeq: UInt64) {
             lock.withLock {
-                processedResetSeqByEnv[environmentID] = completedResetSeq
-                if var bySeq = gatedBotQueuesByEnv.removeValue(forKey: environmentID) {
-                    if let ready = bySeq.removeValue(forKey: completedResetSeq) {
-                        botFastQueue.append(contentsOf: ready)
-                    }
-                    if !bySeq.isEmpty {
-                        gatedBotQueuesByEnv[environmentID] = bySeq
-                    }
-                }
+                processedResetSeqByEnv[envID] = completedResetSeq
+                guard var bySeq = gatedBotQueuesByEnv.removeValue(forKey: envID) else { return }
+                if let ready = bySeq.removeValue(forKey: completedResetSeq) { botFastQueue.append(contentsOf: ready) }
+                if !bySeq.isEmpty { gatedBotQueuesByEnv[envID] = bySeq }
             }
         }
 
         private func popNextWork(allowSingleCardFlush: Bool) -> PoppedWork {
             lock.withLock {
-                if let botEntry = botFastQueue.popFirst() {
-                    return .single(botEntry)
-                }
+                if let bot = botFastQueue.popFirst() { return .single(bot) }
                 guard let peekFirst = standardBulkQueue.first else {
                     isDrainScheduled = false
-                    let waiters = (pendingCoalesceWorkItem == nil) ? idleWaiters : []
+                    let waiters = pendingCoalesceWorkItem == nil ? idleWaiters : []
                     if !waiters.isEmpty { idleWaiters.removeAll() }
                     return .empty(waiters)
                 }
-                if peekFirst.frameType == "card_changed",
-                   !allowSingleCardFlush,
-                   cardCoalesceDelayNanoseconds > 0,
-                   maxBatchSize > 1,
-                   standardBulkQueue.count == 1,
-                   pendingCardCount == 1,
-                   pendingCardBytes < maxBatchBytes {
+                if peekFirst.frameType == "card_changed", !allowSingleCardFlush, cardCoalesceDelayNanoseconds > 0,
+                   maxBatchSize > 1, standardBulkQueue.count == 1, pendingCardCount == 1, pendingCardBytes < maxBatchBytes {
                     isDrainScheduled = false
-                    if pendingCoalesceWorkItem == nil {
-                        scheduleCoalesceTimerLocked()
-                    }
+                    if pendingCoalesceWorkItem == nil { scheduleCoalesceTimerLocked() }
                     return .deferred
                 }
-                guard let first = standardBulkQueue.popFirst() else {
-                    isDrainScheduled = false
-                    let waiters = (pendingCoalesceWorkItem == nil) ? idleWaiters : []
-                    if !waiters.isEmpty { idleWaiters.removeAll() }
-                    return .empty(waiters)
-                }
+                guard let first = standardBulkQueue.popFirst() else { isDrainScheduled = false; return .empty([]) }
                 if first.frameType == "card_changed" {
                     pendingCardCount = max(0, pendingCardCount - 1)
                     pendingCardBytes = max(0, pendingCardBytes - first.rawJSON.utf8.count)
                 }
-                guard first.frameType == "card_changed",
-                      maxBatchSize > 1,
-                      let nextCandidate = standardBulkQueue.first,
-                      nextCandidate.frameType == "card_changed",
-                      nextCandidate.environmentID == first.environmentID,
-                      nextCandidate.socketID == first.socketID,
-                      nextCandidate.attachmentEpoch == first.attachmentEpoch,
-                      let firstExtracted = CardChangedPayloadExtractor.extract(from: first.rawJSON) else {
-                    return .single(first)
-                }
-
-                var slices: [String] = []
-                slices.reserveCapacity(min(maxBatchSize, standardBulkQueue.count + 1))
-                slices.append(firstExtracted.cardJSONSlice)
-                var cumulativeBytes = firstExtracted.cardJSONSlice.utf8.count + (firstExtracted.subID?.utf8.count ?? 0) + 48
-
-                while slices.count < maxBatchSize,
-                      let peek = standardBulkQueue.first,
-                      peek.frameType == "card_changed",
-                      peek.environmentID == first.environmentID,
-                      peek.socketID == first.socketID,
-                      peek.attachmentEpoch == first.attachmentEpoch,
-                      let extracted = CardChangedPayloadExtractor.extract(from: peek.rawJSON),
-                      extracted.subID == firstExtracted.subID {
-                    let addedBytes = extracted.cardJSONSlice.utf8.count + 1
-                    if cumulativeBytes + addedBytes > maxBatchBytes {
-                        break
-                    }
+                guard first.frameType == "card_changed", maxBatchSize > 1,
+                      let next = standardBulkQueue.first, next.frameType == "card_changed",
+                      next.environmentID == first.environmentID, next.socketID == first.socketID,
+                      next.attachmentEpoch == first.attachmentEpoch,
+                      let firstEx = CardChangedPayloadExtractor.extract(from: first.rawJSON) else { return .single(first) }
+                var slices = [firstEx.cardJSONSlice]
+                var bytes = firstEx.cardJSONSlice.utf8.count + (firstEx.subID?.utf8.count ?? 0) + 48
+                while slices.count < maxBatchSize, let p = standardBulkQueue.first,
+                      p.frameType == "card_changed", p.environmentID == first.environmentID,
+                      p.socketID == first.socketID, p.attachmentEpoch == first.attachmentEpoch,
+                      let ex = CardChangedPayloadExtractor.extract(from: p.rawJSON), ex.subID == firstEx.subID {
+                    let add = ex.cardJSONSlice.utf8.count + 1
+                    if bytes + add > maxBatchBytes { break }
                     _ = standardBulkQueue.popFirst()
                     pendingCardCount = max(0, pendingCardCount - 1)
-                    pendingCardBytes = max(0, pendingCardBytes - peek.rawJSON.utf8.count)
-                    slices.append(extracted.cardJSONSlice)
-                    cumulativeBytes += addedBytes
+                    pendingCardBytes = max(0, pendingCardBytes - p.rawJSON.utf8.count)
+                    slices.append(ex.cardJSONSlice)
+                    bytes += add
                 }
-
-                if slices.count == 1 {
-                    return .single(first)
-                }
-                return .cardBatch(first: first, subID: firstExtracted.subID, cardSlices: slices)
+                return slices.count == 1 ? .single(first) : .cardBatch(first: first, subID: firstEx.subID, cardSlices: slices)
             }
         }
     }

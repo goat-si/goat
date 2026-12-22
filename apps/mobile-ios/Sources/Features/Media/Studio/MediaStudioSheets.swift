@@ -4,9 +4,14 @@ import SwiftUI
 /// Picker sheet for Media Studio generation options (`MobileMediaOptionsSheet.tsx`).
 public struct MediaStudioOptionsSheet: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var viewModel: MediaStudioViewModel
     public let option: MediaStudioOptionKind
     public let onClose: () -> Void
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     public init(
         viewModel: MediaStudioViewModel,
@@ -19,7 +24,7 @@ public struct MediaStudioOptionsSheet: View {
     }
 
     public var body: some View {
-        MediaStudioSheetContainer(title: option.title, onClose: onClose) {
+        MediaStudioSheetContainer(title: MediaL10n.optionTitle(option, locale: effectiveLocale), onClose: onClose) {
             switch option {
             case .model: modelPickerContent
             case .mode: modePickerContent
@@ -36,7 +41,7 @@ public struct MediaStudioOptionsSheet: View {
         let activeId = viewModel.resolvedModel?.id
         return VStack(alignment: .leading, spacing: 12) {
             if groups.isEmpty {
-                Text("No enabled models")
+                Text(MediaL10n.noEnabledModels(locale: effectiveLocale))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,7 +49,7 @@ public struct MediaStudioOptionsSheet: View {
             } else {
                 ForEach(groups) { group in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(group.title)
+                        Text(MediaL10n.routeGroupTitle(group.routeKind, locale: effectiveLocale))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .padding(.horizontal, 4)
@@ -71,7 +76,7 @@ public struct MediaStudioOptionsSheet: View {
     private var modePickerContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(MediaStudioMode.allCases) { mode in
-                optionRow(title: mode.label, selected: mode == viewModel.draft.mode) {
+                optionRow(title: MediaL10n.modeLabel(mode, locale: effectiveLocale), selected: mode == viewModel.draft.mode) {
                     viewModel.draft = MediaStudioLogic.withMode(draft: viewModel.draft, mode: mode)
                     onClose()
                 }
@@ -85,7 +90,7 @@ public struct MediaStudioOptionsSheet: View {
         return LazyVGrid(columns: columns, spacing: 8) {
             ForEach(viewModel.availableRatios, id: \.self) { ratio in
                 let selected = ratio == active
-                let subtitle = MediaStudioLogic.formatRatioDescriptor(ratio)
+                let subtitle = MediaL10n.ratioDescriptor(ratio, locale: effectiveLocale)
                 let glyphSize = MediaStudioLogic.ratioGlyphSize(ratio, size: 16)
                 Button {
                     viewModel.draft.aspectRatio = ratio
@@ -148,7 +153,7 @@ public struct MediaStudioOptionsSheet: View {
         let active = viewModel.activeDurationSeconds
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(durations, id: \.self) { seconds in
-                optionRow(title: "\(seconds)s", tabular: true, selected: seconds == active) {
+                optionRow(title: MediaL10n.seconds(seconds, locale: effectiveLocale), tabular: true, selected: seconds == active) {
                     viewModel.draft.durationSeconds = seconds
                     onClose()
                 }
@@ -189,7 +194,7 @@ public struct MediaStudioOptionsSheet: View {
                 }
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(palette.icon.color)
                         .accessibilityHidden(true)
                 }
@@ -215,10 +220,15 @@ public struct MediaStudioOptionsSheet: View {
 /// Providers enable/disable and BYOK API key management sheet (`MobileMediaProvidersSheet.tsx`).
 public struct MediaStudioProvidersSheet: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var viewModel: MediaStudioViewModel
     public let onClose: () -> Void
 
     @State private var draftKeys: [String: String] = [:]
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     public init(
         viewModel: MediaStudioViewModel,
@@ -233,9 +243,9 @@ public struct MediaStudioProvidersSheet: View {
         let localProviders = providers.filter { $0.routeKind == .byosCli }
         let byokProviders = providers.filter { $0.routeKind == .byok }
 
-        MediaStudioSheetContainer(title: "Providers", onClose: onClose) {
+        MediaStudioSheetContainer(title: MediaL10n.providers(locale: effectiveLocale), onClose: onClose) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Only enabled and ready providers appear in the model picker.")
+                Text(MediaL10n.providersHint(locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
 
@@ -255,7 +265,7 @@ public struct MediaStudioProvidersSheet: View {
                 }
 
                 if localProviders.isEmpty && byokProviders.isEmpty {
-                    Text("No media providers are available on this host.")
+                    Text(MediaL10n.noProvidersAvailable(locale: effectiveLocale))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .multilineTextAlignment(.center)
@@ -264,10 +274,10 @@ public struct MediaStudioProvidersSheet: View {
                 }
 
                 if !localProviders.isEmpty {
-                    providerSection(title: "Subscription & local", providers: localProviders)
+                    providerSection(title: MediaL10n.sectionSubscriptionLocal(locale: effectiveLocale), providers: localProviders)
                 }
                 if !byokProviders.isEmpty {
-                    providerSection(title: "API keys", providers: byokProviders)
+                    providerSection(title: MediaL10n.sectionApiKeys(locale: effectiveLocale), providers: byokProviders)
                 }
             }
         }
@@ -301,7 +311,7 @@ public struct MediaStudioProvidersSheet: View {
                     Text(provider.displayName)
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foreground.color)
-                    Text(MediaStudioLogic.providerStatusLabel(provider))
+                    Text(MediaL10n.providerStatusLabel(provider, locale: effectiveLocale))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -320,7 +330,12 @@ public struct MediaStudioProvidersSheet: View {
 
             if provider.routeKind == .byok {
                 HStack(spacing: 8) {
-                    SecureField(provider.hasStoredKey ? "Replace key" : "Enter API key", text: keyBinding)
+                    SecureField(
+                        provider.hasStoredKey
+                            ? MediaL10n.replaceKey(locale: effectiveLocale)
+                            : MediaL10n.enterApiKey(locale: effectiveLocale),
+                        text: keyBinding
+                    )
                         .textFieldStyle(.plain)
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -337,9 +352,9 @@ public struct MediaStudioProvidersSheet: View {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                         )
-                        .accessibilityLabel("\(provider.displayName) API key")
+                        .accessibilityLabel(MediaL10n.providerApiKeyLabel(provider.displayName, locale: effectiveLocale))
 
-                    keyActionButton(title: "Save", disabled: isBusy || isKeyEmpty) {
+                    keyActionButton(title: MediaL10n.save(locale: effectiveLocale), disabled: isBusy || isKeyEmpty) {
                         let candidate = draftKeys[provider.provider] ?? ""
                         Task {
                             if await viewModel.saveProviderKey(provider.provider, apiKey: candidate) {
@@ -349,7 +364,7 @@ public struct MediaStudioProvidersSheet: View {
                     }
 
                     if provider.hasStoredKey {
-                        keyActionButton(title: "Remove", disabled: isBusy) {
+                        keyActionButton(title: MediaL10n.remove(locale: effectiveLocale), disabled: isBusy) {
                             Task { await viewModel.deleteProviderKey(provider.provider) }
                         }
                     }
@@ -388,6 +403,7 @@ public struct MediaStudioProvidersSheet: View {
 
 private struct MediaStudioSheetContainer<Content: View>: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let title: String
     let onClose: () -> Void
     @ViewBuilder let content: () -> Content
@@ -417,12 +433,12 @@ private struct MediaStudioSheetContainer<Content: View>: View {
     private var closeButton: some View {
         Button(action: onClose) {
             Image(systemName: "xmark")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.icon.color)
                 .goatMinTouchTarget()
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Close")
+        .accessibilityLabel(MediaL10n.close(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
     }
 }
 

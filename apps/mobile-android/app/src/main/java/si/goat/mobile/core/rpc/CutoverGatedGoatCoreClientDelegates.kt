@@ -46,6 +46,8 @@ import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
 import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
 import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.SettingsBeta16Service
+import si.goat.mobile.features.settings.SettingsBeta17Service
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.scheduledtasks.SettingsTaskPatch
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
@@ -238,6 +240,12 @@ internal class CutoverGatedGoatCoreClientDelegates(
     private suspend inline fun <T> gatedM4c(block: (GoatCoreClient) -> M4CResult<T>): M4CResult<T> =
         resolveClient()?.let(block) ?: M4CResult.Failure(M4CServiceError.Offline(reason("Cutover pending.")))
 
+    private suspend inline fun <T> gatedBeta16(name: String, block: (SettingsBeta16Service) -> M4CResult<T>): M4CResult<T> =
+        gatedM4c { (it.settingsSuite as? SettingsBeta16Service)?.let(block) ?: M4CResult.Failure(M4CServiceError.CoreBindingNotAttached(name)) }
+
+    private suspend inline fun <T> gatedBeta17(name: String, block: (SettingsBeta17Service) -> M4CResult<T>): M4CResult<T> =
+        gatedM4c { (it.settingsSuite as? SettingsBeta17Service)?.let(block) ?: M4CResult.Failure(M4CServiceError.CoreBindingNotAttached(name)) }
+
     private suspend inline fun <reified C : Any> optAction(fallback: String, block: (C) -> CoreActionResult): CoreActionResult =
         resolveAs<C>()?.let(block) ?: CoreActionResult.Unavailable(reason(fallback))
 
@@ -253,7 +261,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
 
     val newTaskCatalog: StateFlow<NewTaskCatalog> = gatedLazyStateFlow(NewTaskCatalog.NotAttached) { it.newTaskCatalog }
 
-    val settingsSuite: SettingsSuiteService = object : SettingsSuiteService {
+    val settingsSuite: SettingsSuiteService = object : SettingsSuiteService, SettingsBeta16Service, SettingsBeta17Service {
         override suspend fun loadSnapshot() = gatedM4c { it.settingsSuite.loadSnapshot() }
         override suspend fun apply(mutation: SettingsMutation) = gatedM4c { it.settingsSuite.apply(mutation) }
         override suspend fun deleteAccount(email: String, phrase: String) = gatedM4c { it.settingsSuite.deleteAccount(email, phrase) }
@@ -321,6 +329,20 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun rescanGlobalSkills(environmentId: String, threadId: String?, cwd: String?, includeBuiltIn: Boolean?) = gatedM4c { it.settingsSuite.rescanGlobalSkills(environmentId, threadId, cwd, includeBuiltIn) }
         override suspend fun writeBotNotes(environmentId: String, botId: String, text: String, expectedRevision: String?) = gatedM4c { it.settingsSuite.writeBotNotes(environmentId, botId, text, expectedRevision) }
         override suspend fun readAppearance(environmentId: String) = gatedM4c { it.settingsSuite.readAppearance(environmentId) }
+        // SettingsBeta16Service (S5-01 Live Voice BYOK, S5-04 Server Controls + CUA, P1 Skills)
+        override suspend fun fetchLiveVoiceByokProviders(environmentId: String) = gatedBeta16("fetchLiveVoiceByokProviders") { it.fetchLiveVoiceByokProviders(environmentId) }
+        override suspend fun saveLiveVoiceByokProviderKey(environmentId: String, provider: si.goat.mobile.features.settings.pages.LiveVoiceByokProvider, apiKey: String) = gatedBeta16("saveLiveVoiceByokProviderKey") { it.saveLiveVoiceByokProviderKey(environmentId, provider, apiKey) }
+        override suspend fun removeLiveVoiceByokProviderKey(environmentId: String, provider: si.goat.mobile.features.settings.pages.LiveVoiceByokProvider) = gatedBeta16("removeLiveVoiceByokProviderKey") { it.removeLiveVoiceByokProviderKey(environmentId, provider) }
+        override suspend fun updateLiveVoiceByokSettings(environmentId: String, settings: si.goat.mobile.features.settings.pages.LiveVoiceSettings) = gatedBeta16("updateLiveVoiceByokSettings") { it.updateLiveVoiceByokSettings(environmentId, settings) }
+        override suspend fun fetchLiveVoiceByokProviderVoices(environmentId: String, provider: si.goat.mobile.features.settings.pages.LiveVoiceByokProvider) = gatedBeta16("fetchLiveVoiceByokProviderVoices") { it.fetchLiveVoiceByokProviderVoices(environmentId, provider) }
+        override suspend fun loadServerControls(environmentId: String) = gatedBeta16("loadServerControls") { it.loadServerControls(environmentId) }
+        override suspend fun loadComputerUseReadiness(environmentId: String) = gatedBeta16("loadComputerUseReadiness") { it.loadComputerUseReadiness(environmentId) }
+        override suspend fun updateServerControls(environmentId: String, patch: si.goat.mobile.features.settings.pages.ServerControlsPatch) = gatedBeta16("updateServerControls") { it.updateServerControls(environmentId, patch) }
+        override suspend fun loadGlobalAndBuiltInSkills(environmentId: String) = gatedBeta16("loadGlobalAndBuiltInSkills") { it.loadGlobalAndBuiltInSkills(environmentId) }
+        override fun cachedGlobalAndBuiltInSkills(environmentId: String) = (currentClient()?.settingsSuite as? SettingsBeta16Service)?.cachedGlobalAndBuiltInSkills(environmentId)
+        // SettingsBeta17Service (B18-SET-02 Host model favorites)
+        override suspend fun loadHostModelFavorites(environmentId: String?) = gatedBeta17("loadHostModelFavorites") { it.loadHostModelFavorites(environmentId) }
+        override suspend fun updateHostModelFavorites(environmentId: String, changes: List<si.goat.mobile.features.settings.HostModelFavoriteChange>) = gatedBeta17("updateHostModelFavorites") { it.updateHostModelFavorites(environmentId, changes) }
     }
 
     fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService = object : GoatBotFullService {

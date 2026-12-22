@@ -289,9 +289,36 @@ fun boardNeedsYouCount(
     events: List<BoardEvent>,
     memberships: List<BoardMembership>,
 ): Int {
+    if (items.isEmpty()) return 0
+    val latestDoneSeqByMember = HashMap<String, Long>()
+    for (event in events) {
+        val author = event.author
+        if (event.kind == BoardEventKind.DONE && author is BoardAuthor.Member) {
+            val prev = latestDoneSeqByMember[author.memberId] ?: 0L
+            if (event.seq > prev) latestDoneSeqByMember[author.memberId] = event.seq
+        }
+    }
+    val presenceByMember = HashMap<String, BoardPresence>(memberships.size * 2)
+    for (member in memberships) {
+        val prev = presenceByMember[member.memberId]
+        presenceByMember[member.memberId] = if (member.active || prev == BoardPresence.ACTIVE) {
+            BoardPresence.ACTIVE
+        } else {
+            BoardPresence.DEPARTED
+        }
+    }
     var count = 0
     for (item in items) {
-        if (!isBoardAttentionItemStale(item, events, memberships)) count += 1
+        val stale = item.entries.isNotEmpty() && item.entries.all { entry ->
+            val author = entry.author
+            if (entry.kind == BoardAttentionKind.EMERGENCY || author !is BoardAuthor.Member) {
+                false
+            } else {
+                (latestDoneSeqByMember[author.memberId] ?: 0L) > entry.seq ||
+                    presenceByMember[author.memberId] == BoardPresence.DEPARTED
+            }
+        }
+        if (!stale) count += 1
     }
     return count
 }

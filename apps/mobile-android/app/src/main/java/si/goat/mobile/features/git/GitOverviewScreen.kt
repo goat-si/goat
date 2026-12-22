@@ -16,8 +16,10 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,6 +73,7 @@ class GitOverviewController(
 ) {
     private val _uiState = MutableStateFlow(GitOverviewUiState())
     val uiState: StateFlow<GitOverviewUiState> = _uiState.asStateFlow()
+    private var loadGeneration = 0L
     private var liveSubscriptionJob: Job? = null
     private var liveBaselineSeeded = false
     private var activeWorkspaceSubId: String? = null
@@ -124,16 +127,21 @@ class GitOverviewController(
     }
 
     fun load(refresh: Boolean = false) {
+        val gen = ++loadGeneration
         scope.launch {
-            if (refresh) _uiState.update { it.copy(isRefreshing = true) }
-            when (val result = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = refresh)) {
-                is CoreValueResult.Success -> _uiState.update {
-                    it.copy(status = result.value, isRefreshing = false, loadError = null)
+            _uiState.update { it.copy(isRefreshing = refresh) }
+            try {
+                when (val result = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = refresh)) {
+                    is CoreValueResult.Success -> if (gen == loadGeneration) {
+                        _uiState.update { it.copy(status = result.value, isRefreshing = false, loadError = null) }
+                    }
+                    is CoreValueResult.Failure -> if (gen == loadGeneration) {
+                        _uiState.update { it.copy(isRefreshing = false, loadError = result.message) }
+                        actionStore.showError(ref, result.message, title = GitText.Res(R.string.a8_git_action_failed))
+                    }
                 }
-                is CoreValueResult.Failure -> {
-                    _uiState.update { it.copy(isRefreshing = false, loadError = result.message) }
-                    actionStore.showError(ref, result.message, title = GitText.Res(R.string.a8_git_action_failed))
-                }
+            } finally {
+                if (gen == loadGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
             }
         }
     }
@@ -175,6 +183,7 @@ class GitOverviewController(
 /**
  * Entry composable for `GoatRoute.GitOverview` — 1:1 port of RN Android `GitOverviewSheet.tsx`.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GitOverviewDestination(
     route: GoatRoute.GitOverview,
@@ -326,14 +335,24 @@ fun GitOverviewDestination(
             },
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        PullToRefreshBox(
+            isRefreshing = uiState.isRefreshing,
+            onRefresh = {
+                if (!busy && !uiState.isRefreshing) {
+                    controller.load(refresh = true)
+                    linkedPrs.load()
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             GitActionFailureCard(
                 notification = notification,
                 onDismiss = { GitActionStateStore.dismissNotification(route.ref) },
@@ -502,6 +521,7 @@ fun GitOverviewDestination(
                         )
                     }
                 }
+            }
             }
         }
     }

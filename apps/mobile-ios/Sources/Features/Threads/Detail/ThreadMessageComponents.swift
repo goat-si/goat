@@ -94,6 +94,58 @@ public struct StreamingMessageTailView: View {
     }
 }
 
+/// Actions exposed by the long-press `.contextMenu` on normal thread message bubbles (W5-P1-6).
+public enum ThreadMessageContextAction: String, Sendable, Equatable, Hashable, CaseIterable {
+    case copy
+    case selectText
+    case share
+    case copyPromptLink
+    case fork
+    case read
+    case editQueued
+    case promoteQueued
+    case moveQueuedUp
+    case moveQueuedDown
+    case cancelQueued
+}
+
+/// Pure policy resolving which long-press actions apply to a thread message bubble.
+public enum ThreadMessageContextMenuSpec {
+    public static func actions(
+        role: ThreadMessageRole,
+        text: String,
+        hasFork: Bool,
+        canRead: Bool,
+        hasEditQueued: Bool = false,
+        hasPromoteQueued: Bool = false,
+        hasMoveQueuedUp: Bool = false,
+        hasMoveQueuedDown: Bool = false,
+        hasCancelQueued: Bool = false
+    ) -> [ThreadMessageContextAction] {
+        var result: [ThreadMessageContextAction] = []
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasText {
+            result.append(.copy)
+            result.append(.selectText)
+            result.append(.share)
+        }
+        if role == .user {
+            if hasText, ThreadPromptLink.link(forMessage: text) != nil {
+                result.append(.copyPromptLink)
+            }
+            if hasEditQueued { result.append(.editQueued) }
+            if hasPromoteQueued { result.append(.promoteQueued) }
+            if hasMoveQueuedUp { result.append(.moveQueuedUp) }
+            if hasMoveQueuedDown { result.append(.moveQueuedDown) }
+            if hasCancelQueued { result.append(.cancelQueued) }
+        } else {
+            if hasFork { result.append(.fork) }
+            if canRead && hasText { result.append(.read) }
+        }
+        return result
+    }
+}
+
 /// Thread message view implementing 1:1 RN `FeedUserCell` / `FeedAssistantCell` parity (`RN-Parity-Spec-2` §1.2–§1.5):
 /// - Zero author header rows (`"You"` / `"Assistant"` / `"Claude"`) and zero top-right timestamps.
 /// - `.user` renders as a trailing-aligned shrink-wrapped borderless bubble (`maxWidth: 82%`, `userBubble`
@@ -104,9 +156,19 @@ public struct StreamingMessageTailView: View {
 ///   leading footer below when not streaming.
 public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.goatHaptics) private var haptics
     @Environment(\.locale) private var locale
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatActiveThreadRef) private var activeThreadRef
+    @Environment(\.threadMessageForkAction) private var forkAction
+    @Environment(\.threadMessageForkBusy) private var isForkBusy
+    @Environment(\.threadMessageEditQueuedAction) private var editQueuedAction
+    @Environment(\.threadMessageCancelQueuedAction) private var cancelQueuedAction
+    @Environment(\.threadMessagePromoteQueuedAction) private var promoteQueuedAction
+    @Environment(\.threadMessageMoveQueuedUpAction) private var moveQueuedUpAction
+    @Environment(\.threadMessageMoveQueuedDownAction) private var moveQueuedDownAction
+    @State private var selectedTextForSheet: String?
+    @State private var isReadingFromContextMenu = false
     public let message: ThreadMessageItem
     public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
@@ -260,6 +322,19 @@ public struct ThreadMessageCardView: View, Equatable {
                             style: .continuous
                         )
                     )
+                    .contextMenu {
+                        messageContextMenuItems(role: .user, actionText: message.body)
+                    }
+                    .accessibilityAction(named: "Copy") {
+                        copyMessageText(message.body)
+                    }
+                    .accessibilityAction(named: "Select text") {
+                        let trimmed = message.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { selectedTextForSheet = message.body }
+                    }
+            }
+            .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
+                GoatBotSelectTextSheet(text: selectedTextForSheet ?? "") { selectedTextForSheet = nil }
             }
 
             ThreadMessageFooterView(
@@ -286,6 +361,22 @@ public struct ThreadMessageCardView: View, Equatable {
                 threadRef: activeThreadRef,
                 inlineAttachmentIDs: message.inlineAttachmentIDs
             )
+            .contextMenu {
+                if !message.isStreaming {
+                    messageContextMenuItems(role: message.role, actionText: sanitizedBody)
+                }
+            }
+            .accessibilityAction(named: "Copy") {
+                if !message.isStreaming { copyMessageText(sanitizedBody) }
+            }
+            .accessibilityAction(named: "Select text") {
+                let trimmed = sanitizedBody.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !message.isStreaming, !trimmed.isEmpty { selectedTextForSheet = sanitizedBody }
+            }
+            .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
+                GoatBotSelectTextSheet(text: selectedTextForSheet ?? "") { selectedTextForSheet = nil }
+            }
+            .threadResponseReader(isPresented: $isReadingFromContextMenu, text: sanitizedBody)
 
             // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
@@ -300,6 +391,87 @@ public struct ThreadMessageCardView: View, Equatable {
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func messageContextMenuItems(role: ThreadMessageRole, actionText: String) -> some View {
+        let actions = ThreadMessageContextMenuSpec.actions(
+            role: role,
+            text: actionText,
+            hasFork: forkAction != nil,
+            canRead: canReadResponse,
+            hasEditQueued: editQueuedAction != nil,
+            hasPromoteQueued: promoteQueuedAction != nil,
+            hasMoveQueuedUp: moveQueuedUpAction != nil,
+            hasMoveQueuedDown: moveQueuedDownAction != nil,
+            hasCancelQueued: cancelQueuedAction != nil
+        )
+        ForEach(actions, id: \.self) { action in
+            switch action {
+            case .copy:
+                Button("Copy", systemImage: "doc.on.doc") { copyMessageText(actionText) }
+            case .selectText:
+                Button("Select text", systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
+            case .share:
+                ShareLink("Share", item: actionText)
+            case .copyPromptLink:
+                if let link = ThreadPromptLink.link(forMessage: actionText) {
+                    Button("Copy prompt link", systemImage: "link") { copyMessageText(link) }
+                }
+            case .fork:
+                if let forkAction {
+                    Button("Fork from this response", systemImage: "arrow.triangle.branch") {
+                        haptics?.selectionTick()
+                        forkAction()
+                    }
+                    .disabled(isForkBusy)
+                }
+            case .read:
+                Button("Read", systemImage: "book") { isReadingFromContextMenu = true }
+            case .editQueued:
+                if let editQueuedAction {
+                    Button("Edit pending message", systemImage: "pencil") {
+                        haptics?.selectionTick()
+                        editQueuedAction()
+                    }
+                }
+            case .promoteQueued:
+                if let promoteQueuedAction {
+                    Button("Steer now", systemImage: "arrow.turn.left.up") {
+                        haptics?.selectionTick()
+                        promoteQueuedAction()
+                    }
+                }
+            case .moveQueuedUp:
+                if let moveQueuedUpAction {
+                    Button("Move up", systemImage: "chevron.up") {
+                        haptics?.selectionTick()
+                        moveQueuedUpAction()
+                    }
+                }
+            case .moveQueuedDown:
+                if let moveQueuedDownAction {
+                    Button("Move down", systemImage: "chevron.down") {
+                        haptics?.selectionTick()
+                        moveQueuedDownAction()
+                    }
+                }
+            case .cancelQueued:
+                if let cancelQueuedAction {
+                    Button("Cancel queued message", systemImage: "trash", role: .destructive) {
+                        haptics?.selectionTick()
+                        cancelQueuedAction()
+                    }
+                }
+            }
+        }
+    }
+
+    private func copyMessageText(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        ThreadMessageClipboard.copy(value)
+        haptics?.selectionTick()
     }
 
     /// Returns attachments rendered on a message card across all roles (`.user`, `.assistant`, `.tool`, `.system`),

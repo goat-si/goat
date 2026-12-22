@@ -23,4 +23,26 @@
     <string name="thread_pr_open_action">%1$s öffnen</string>
     <string name="thread_history_archived">Archiviert, wird beim Öffnen wiederhergestellt</string>
     <string name="thread_history_deleted">Tool-Verlauf gelöscht</string>
+    <string name="thread_child_kind_subagent">Subagent</string>
+    <string name="thread_child_kind_subthread">Unterthread</string>
+    <string name="thread_child_kind_side_chat">Nebenchat</string>
+    <string name="thread_child_kind_read_only">Schreibgeschützt</string>
+    <string name="thread_agents_sheet_title">Agenten</string>
+    <string name="thread_agents_sheet_title_agents_only">Agenten</string>
+    <string name="thread_agents_sheet_title_subthreads_only">Unterthreads</string>
+    <string name="thread_agents_sheet_close">Agenten schließen</string>
+    <string name="thread_agents_sheet_empty">Keine Agenten in diesem Schritt.</string>
+    <string name="thread_agents_section_subagents">Subagenten (%1$d)</string>
+    <string name="thread_agents_section_subthreads">Unterthreads (%1$d)</string>
+    <string name="thread_agents_native_hint">Vom Anbieter verwalteter Subagent · läuft eigenständig</string>
+    <string name="turn_thread_card_started">In diesem Schritt gestartet</string>
+    <string name="turn_thread_card_messaged">In diesem Schritt angeschrieben</string>
+    <string name="turn_thread_card_status_working">Aktiv</string>
+    <string name="turn_thread_card_status_waiting">Wartet</string>
+    <string name="turn_thread_card_status_done">Fertig</string>
+    <string name="turn_thread_card_status_failed">Fehlgeschlagen</string>
+    <string name="turn_thread_card_status_idle">Nicht gestartet</string>
+    <string name="turn_thread_card_more">+%1$d weitere</string>
+    <string name="turn_thread_card_deleted">Gelöscht</string>
+    <string name="turn_thread_card_on_host">Auf %1$s</string>
 </resources>

@@ -5,6 +5,7 @@ import SwiftUI
 /// and grouped note list rows.
 public struct NotesRouteView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: NotesRouteViewModel
     private let onOpenNote: ((String, NotesListRow) -> Void)?
 
@@ -14,6 +15,10 @@ public struct NotesRouteView: View {
     ) {
         self.viewModel = viewModel
         self.onOpenNote = onOpenNote
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     private var isDark: Bool {
@@ -32,8 +37,8 @@ public struct NotesRouteView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(viewModel.selectedHub?.canEdit == true
-                    ? "Notes sync with the selected hub. Offline edits queue until reconnected."
-                    : "Select a hub to view and edit notes.")
+                    ? NotesL10n.introEditable(locale: effectiveLocale)
+                    : NotesL10n.introSelectHub(locale: effectiveLocale))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -46,8 +51,8 @@ public struct NotesRouteView: View {
                     environmentNotesBody(for: hub)
                 } else {
                     emptyCard(
-                        title: "Connect a hub",
-                        detail: "Pair with your hub to read and edit notes."
+                        title: NotesL10n.connectHubTitle(locale: effectiveLocale),
+                        detail: NotesL10n.connectHubDetail(locale: effectiveLocale)
                     )
                 }
             }
@@ -60,7 +65,7 @@ public struct NotesRouteView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle("Notes")
+        .navigationTitle(NotesL10n.title(locale: effectiveLocale))
     }
 
     private var hubChipsRow: some View {
@@ -97,7 +102,7 @@ public struct NotesRouteView: View {
         VStack(alignment: .leading, spacing: 16) {
             if !hub.isConnected {
                 neutralNotice(
-                    "This hub is offline."
+                    NotesL10n.hubOfflineNotice(locale: effectiveLocale)
                 )
             }
 
@@ -116,7 +121,7 @@ public struct NotesRouteView: View {
                     #endif
                     .autocorrectionDisabled()
                     .tint(palette.focus.color)
-                    .accessibilityLabel("New note path")
+                    .accessibilityLabel(NotesL10n.newNotePathAccessibilityLabel(locale: effectiveLocale))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                     .frame(minHeight: 46)
@@ -130,11 +135,11 @@ public struct NotesRouteView: View {
                     )
 
                     Button {
-                        if let created = viewModel.createNote() {
+                        if let created = viewModel.createNote(locale: effectiveLocale) {
                             onOpenNote?(hub.id, created)
                         }
                     } label: {
-                        Text("Create note")
+                        Text(NotesL10n.createNote(locale: effectiveLocale))
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(
                                 viewModel.canCreateNote
@@ -150,8 +155,8 @@ public struct NotesRouteView: View {
                     .buttonStyle(GoatPlainChromeButtonStyle())
                     .disabled(!viewModel.canCreateNote)
                 }
-            } else {
-                Text("This connection has read-only access.")
+            } else if !viewModel.isLoading, let banner = viewModel.accessBanner(for: hub, locale: effectiveLocale) {
+                Text(banner)
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -167,22 +172,24 @@ public struct NotesRouteView: View {
             }
 
             if viewModel.isTruncated {
-                Text("The hub returned a partial list.")
+                Text(NotesL10n.partialListNotice(locale: effectiveLocale))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
 
             if viewModel.isLoading && viewModel.rows.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Connecting to the hub…")
+                    Text(NotesL10n.connectingToHub(locale: effectiveLocale))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
-                    LibraryLoadingCard(label: "Connecting to the hub…")
+                    LibraryLoadingCard(label: NotesL10n.connectingToHub(locale: effectiveLocale))
                 }
             } else if viewModel.rows.isEmpty {
                 emptyCard(
-                    title: "No notes yet.",
-                    detail: hub.canEdit ? "Create a draft above." : "This hub has no notes to show."
+                    title: NotesL10n.emptyNotesTitle(locale: effectiveLocale),
+                    detail: hub.canEdit
+                        ? NotesL10n.emptyNotesDetailEditable(locale: effectiveLocale)
+                        : NotesL10n.emptyNotesDetailReadOnly(locale: effectiveLocale)
                 )
             } else {
                 noteRowsList(hubID: hub.id)
@@ -206,7 +213,7 @@ public struct NotesRouteView: View {
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel("Dismiss notice")
+                .accessibilityLabel(NotesL10n.dismissNotice(locale: effectiveLocale))
             }
         }
         .padding(14)
@@ -264,8 +271,9 @@ public struct NotesRouteView: View {
         LazyVStack(alignment: .leading, spacing: 14) {
             ForEach(Array(viewModel.rows.enumerated()), id: \.element.id) { index, row in
                 VStack(alignment: .leading, spacing: 8) {
-                    if index == 0 || viewModel.rows[index - 1].groupLabel != row.groupLabel {
-                        Text(row.groupLabel)
+                    let currentGroup = row.localizedGroupLabel(locale: effectiveLocale)
+                    if index == 0 || viewModel.rows[index - 1].localizedGroupLabel(locale: effectiveLocale) != currentGroup {
+                        Text(currentGroup)
                             .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(palette.foreground.color)
                     }
@@ -288,7 +296,7 @@ public struct NotesRouteView: View {
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
-                            if let syncLabel = row.sync.label {
+                            if let syncLabel = row.sync.localizedLabel(locale: effectiveLocale) {
                                 HStack(spacing: 6) {
                                     Circle()
                                         .fill(row.sync == .conflict ? palette.warning.color : palette.foregroundMuted.color)
@@ -321,13 +329,24 @@ public struct NotesRouteView: View {
 /// Stateful route host for `.notes` that retains `NotesRouteViewModel` across parent redraws,
 /// syncs hubs from `WorkspaceViewModel`, and loads live hub notes + session outbox drafts/conflicts.
 public struct NotesRouteScreen: View {
+    @Environment(\.locale) private var locale
     private let workspace: WorkspaceViewModel
     @State private var viewModel: NotesRouteViewModel
     @State private var draftDetail: NotesListRow?
+    @State private var hasAppeared = false
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
         _viewModel = State(initialValue: NotesRouteViewModel(hubs: Self.makeHubs(from: workspace.snapshot?.machines ?? [], client: workspace.client)))
+    }
+
+    private struct SelectedHubLoadKey: Equatable {
+        let id: String?
+        let isConnected: Bool?
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -337,7 +356,7 @@ public struct NotesRouteScreen: View {
                 let isRevoked = (try? workspace.client.isNotesEnvironmentRevoked(environmentID: hubID)) == true
                     || (try? store.isRevokedEnv(environmentID: hubID)) == true
                 if isRevoked {
-                    viewModel.inlineError = "This hub was revoked. Re-pair to create notes."
+                    viewModel.inlineError = NotesL10n.revokedCreateError(locale: effectiveLocale)
                     viewModel.rows.removeAll { $0.path == row.path && $0.sync == .pending }
                     return
                 }
@@ -361,22 +380,45 @@ public struct NotesRouteScreen: View {
                 List {
                     Text(note.path)
                     if let preview = note.preview { Text(preview) }
-                    if let label = note.sync.label { Text(label) }
+                    if let label = note.sync.localizedLabel(locale: effectiveLocale) { Text(label) }
                 }
                 .navigationTitle(note.title)
-                .toolbar { Button("Done") { draftDetail = nil } }
+                .toolbar { Button(GoatL10n.string(.actionDone, locale: effectiveLocale)) { draftDetail = nil } }
             }
         }
-        .task(id: viewModel.selectedHubID) {
+        .task(id: SelectedHubLoadKey(id: viewModel.selectedHubID, isConnected: viewModel.selectedHub?.isConnected)) {
             await loadSelectedHubNotes()
         }
         .onAppear {
-            if let hubID = viewModel.selectedHub?.id, !viewModel.isLoading {
-                mergeOutboxRows(for: hubID, base: viewModel.rows.filter { $0.sync == .synced })
+            // S1-P0-6: When returning from NoteDetailView (after creating or deleting a note),
+            // reload from the hub instead of merging stale `.synced` rows so created notes never
+            // vanish and deleted notes never linger as zombies.
+            if hasAppeared {
+                if !viewModel.isLoading {
+                    Task { await loadSelectedHubNotes() }
+                }
+            } else {
+                hasAppeared = true
             }
         }
         .onChange(of: workspace.snapshot?.machines) { _, machines in
-            viewModel.hubs = Self.makeHubs(from: machines ?? [], client: workspace.client)
+            let previousByID = Dictionary(uniqueKeysWithValues: viewModel.hubs.map { ($0.id, $0) })
+            viewModel.hubs = Self.makeHubs(from: machines ?? [], client: workspace.client).map { hub in
+                guard hub.isConnected,
+                      hub.accessState == .checking,
+                      let prior = previousByID[hub.id],
+                      prior.isConnected,
+                      prior.accessState != .checking else {
+                    return hub
+                }
+                return NotesHubOption(
+                    id: hub.id,
+                    label: hub.label,
+                    isConnected: hub.isConnected,
+                    canEdit: prior.canEdit,
+                    accessState: prior.accessState
+                )
+            }
             if viewModel.selectedHub == nil {
                 draftDetail = nil
                 if let first = viewModel.hubs.first { viewModel.selectHub(first.id) }
@@ -386,81 +428,30 @@ public struct NotesRouteScreen: View {
 
     @MainActor
     private func loadSelectedHubNotes() async {
-        guard let hub = viewModel.selectedHub else { return }
-        guard hub.isConnected else {
-            viewModel.isLoading = false
-            viewModel.hostError = nil
-            mergeOutboxRows(for: hub.id, base: [])
-            return
-        }
-        viewModel.isLoading = true
-        viewModel.hostError = nil
-        defer { viewModel.isLoading = false }
-        do {
-            let feed = try await workspace.client.loadNotesFeed(environmentID: hub.id)
-            viewModel.isTruncated = feed.truncated
-            if let hubIndex = viewModel.hubs.firstIndex(where: { $0.id == hub.id }) {
-                let existing = viewModel.hubs[hubIndex]
-                if existing.canEdit != feed.canEdit {
-                    viewModel.hubs[hubIndex] = NotesHubOption(
-                        id: existing.id,
-                        label: existing.label,
-                        isConnected: existing.isConnected,
-                        canEdit: feed.canEdit
-                    )
-                }
-            }
-            mergeOutboxRows(for: hub.id, base: feed.notes)
-        } catch {
-            viewModel.isTruncated = false
-            viewModel.hostError = error.localizedDescription
-            mergeOutboxRows(for: hub.id, base: [])
-        }
-    }
-
-    @MainActor
-    private func mergeOutboxRows(for hubID: String, base: [NotesListRow]) {
-        var byPath: [String: NotesListRow] = Dictionary(uniqueKeysWithValues: base.map { ($0.path, $0) })
-        let store = GoatNotesOutboxStore.forClient(workspace.client)
-        for draft in store.entries(environmentID: hubID) {
-            let sync: NotesListRow.SyncState = draft.isConflict ? .conflict : .pending
-            let existing = byPath[draft.path]
-            let parts = draft.path.split(separator: "/").map(String.init)
-            let fileName = parts.last ?? draft.path
-            let draftTitle = draft.title.flatMap { $0.isEmpty ? nil : $0 }
-            let title = draftTitle ?? existing?.title ?? (fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName)
-            let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
-            let preview = draft.body
-                .split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first(where: { !$0.isEmpty })
-                .map { String($0.prefix(120)) } ?? existing?.preview
-            byPath[draft.path] = NotesListRow(
-                path: draft.path,
-                title: title,
-                preview: preview,
-                folder: folder,
-                status: draft.status.label,
-                pinned: existing?.pinned ?? false,
-                sync: sync
-            )
-        }
-        viewModel.rows = byPath.values.sorted { lhs, rhs in
-            if lhs.pinned != rhs.pinned { return lhs.pinned }
-            if lhs.groupLabel != rhs.groupLabel { return lhs.groupLabel < rhs.groupLabel }
-            return lhs.path < rhs.path
-        }
+        await viewModel.loadSelectedHubNotes(client: workspace.client)
     }
 
     static func makeHubs(from machines: [MachineSummary], client: any GoatCoreClientProtocol) -> [NotesHubOption] {
         machines.map { machine in
             let connected = LibraryTabModel.isConnected(machine)
-            let canEdit = client.canEditNotes(environmentID: machine.id)
+            let isPreview = client is PreviewGoatCoreClient
+            let clientCanEdit = client.canEditNotes(environmentID: machine.id)
+            let canEdit = clientCanEdit && (isPreview || connected)
+            let accessState: NotesHubAccessState
+            if canEdit {
+                accessState = .editable
+            } else if !connected && !isPreview {
+                accessState = .offline
+            } else {
+                let raw = client.notesAccessState(environmentID: machine.id)
+                accessState = raw == .editable ? .connectionReadOnly : raw
+            }
             return NotesHubOption(
                 id: machine.id,
                 label: machine.name,
                 isConnected: connected,
-                canEdit: canEdit && (client is PreviewGoatCoreClient || connected)
+                canEdit: canEdit,
+                accessState: accessState
             )
         }
     }

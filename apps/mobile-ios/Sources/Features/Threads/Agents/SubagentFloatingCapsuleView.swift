@@ -45,6 +45,7 @@ public struct AgentCapsuleStopButtonStyle: ButtonStyle {
 
 public struct SubagentFloatingCapsuleView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     private let state: FloatingControlState
     private let actions: FloatingControlActions
     private let status: AnyView?
@@ -155,12 +156,14 @@ public struct SubagentFloatingCapsuleView: View {
                 action: actions.openBrowserPreview
             )
         case .agents(let pill):
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
             Button(action: actions.openAgents) {
                 HStack(spacing: 6) {
                     Image(systemName: "person.2")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(palette.iconMuted.color)
-                    Text(pill.label)
+                    Text(pill.localizedLabel(locale: effectiveLocale))
                         .agentText(size: 12, weight: .medium, relativeTo: .caption, digits: true)
                         .foregroundStyle(palette.foreground.color)
                 }
@@ -169,8 +172,8 @@ public struct SubagentFloatingCapsuleView: View {
                 .contentShape([.interaction, .accessibility], Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(pill.accessibilityLabel)
-            .accessibilityHint("Opens this turn's agents")
+            .accessibilityLabel(pill.localizedAccessibilityLabel(locale: effectiveLocale))
+            .accessibilityHint(isKo ? "이 턴의 에이전트를 엽니다" : "Opens this turn's agents")
         case .queued(let count):
             Button(action: actions.openQueue) {
                 HStack(spacing: 8) {

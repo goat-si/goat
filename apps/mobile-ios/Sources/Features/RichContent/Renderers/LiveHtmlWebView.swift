@@ -76,6 +76,7 @@ public struct LiveHtmlHeightCoalescer: Sendable, Equatable {
 public struct LiveHtmlWebView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
 
     public let fragment: String
     public let sourceURL: URL?
@@ -165,12 +166,24 @@ public struct LiveHtmlWebView: View {
         return "\(mode.rawValue):\(generatedSlotID)"
     }
 
+    private func localizedModeTitle(locale effectiveLocale: Locale) -> String {
+        guard GoatL10n.isKoreanLocale(effectiveLocale) else { return mode.displayTitle }
+        switch mode {
+        case .liveHtml: return "라이브 비주얼"
+        case .svg: return "SVG 비주얼"
+        case .htmlRender: return "HTML 렌더"
+        case .mcpApp: return "MCP 앱"
+        }
+    }
+
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let ko = GoatL10n.isKoreanLocale(effectiveLocale)
         let slotKey = effectiveSlotID
         let isSlotActive = fullscreen || pool.isActive(slotID: slotKey)
         let displayTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             ? title!
-            : mode.displayTitle
+            : localizedModeTitle(locale: effectiveLocale)
         let showCardChrome = !fullscreen && chromeStyle == .card
 
         let frameBody = ZStack {
@@ -255,7 +268,7 @@ public struct LiveHtmlWebView: View {
                         .tint(palette.primary.color)
                 }
                 #else
-                Text("WebKit rendering is unavailable on this platform.")
+                Text(ko ? "이 플랫폼에서는 WebKit 렌더링을 사용할 수 없습니다." : "WebKit rendering is unavailable on this platform.")
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(14)
@@ -331,11 +344,13 @@ public struct LiveHtmlWebView: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(displayTitle) sandboxed visual")
+        .accessibilityLabel(ko ? "\(displayTitle) 샌드박스 비주얼" : "\(displayTitle) sandboxed visual")
     }
 
     private func headerBar(displayTitle: String) -> some View {
-        let headerLabel = displayMode == .wide ? "\(displayTitle) (Wide)" : displayTitle
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let ko = GoatL10n.isKoreanLocale(effectiveLocale)
+        let headerLabel = displayMode == .wide ? (ko ? "\(displayTitle) (와이드)" : "\(displayTitle) (Wide)") : displayTitle
         return HStack(spacing: 8) {
             Text(headerLabel)
                 .font(.system(size: 12, weight: .regular))
@@ -358,21 +373,23 @@ public struct LiveHtmlWebView: View {
                     .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Expand \(displayTitle)")
+            .accessibilityLabel(ko ? "\(displayTitle) 펼치기" : "Expand \(displayTitle)")
         }
     }
 
     private func evictedPlaceholderView(displayTitle: String, slotKey: String) -> some View {
-        Button {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let ko = GoatL10n.isKoreanLocale(effectiveLocale)
+        return Button {
             isReady = false
             pool.acquire(slotID: slotKey, holder: poolHolder)
         } label: {
             VStack(spacing: 4) {
                 Text(displayTitle)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 14, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
-                Text("Tap or scroll to restore visual")
+                Text(ko ? "탭하거나 스크롤하여 비주얼 복원" : "Tap or scroll to restore visual")
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -381,17 +398,35 @@ public struct LiveHtmlWebView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Restore \(displayTitle)")
+        .accessibilityLabel(ko ? "\(displayTitle) 복원" : "Restore \(displayTitle)")
+    }
+
+    /// Builds the fullscreen expanded `LiveHtmlWebView`, preserving interactive callbacks (`onSendPrompt`,
+    /// `onMcpAppMessage`, `mcpChannel`, `onOpenExternalURL`, `onRequestFix`) (`S2-P1-4`).
+    func makeExpandedWebView() -> LiveHtmlWebView {
+        LiveHtmlWebView(
+            fragment: fragment,
+            sourceURL: sourceURL,
+            mode: mode,
+            isFinal: isFinal,
+            chromeStyle: .embedded,
+            title: title,
+            fullscreen: true,
+            allowedFrameDomains: allowedFrameDomains,
+            mcpChannel: mcpChannel,
+            onOpenExternalURL: onOpenExternalURL,
+            onMcpAppMessage: onMcpAppMessage,
+            onSendPrompt: onSendPrompt,
+            onRequestFix: onRequestFix
+        )
     }
 
     /// The expanded visual in a page sheet with its title and Done (RN `LiveVisualWebView.tsx:1862-1882`).
     private func expandedSheet(displayTitle: String) -> some View {
-        NavigationStack {
-            LiveHtmlWebView(
-                fragment: fragment, sourceURL: sourceURL, mode: mode, isFinal: isFinal, chromeStyle: .embedded,
-                title: title, fullscreen: true, allowedFrameDomains: allowedFrameDomains,
-                onOpenExternalURL: onOpenExternalURL, onRequestFix: onRequestFix
-            )
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let ko = GoatL10n.isKoreanLocale(effectiveLocale)
+        return NavigationStack {
+            makeExpandedWebView()
             .background(palette.screen.color.ignoresSafeArea())
             .navigationTitle(displayTitle)
             #if os(iOS)
@@ -399,8 +434,8 @@ public struct LiveHtmlWebView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { isExpandedSheetPresented = false }
-                        .accessibilityLabel("Close \(displayTitle)")
+                    Button(ko ? "완료" : "Done") { isExpandedSheetPresented = false }
+                        .accessibilityLabel(ko ? "\(displayTitle) 닫기" : "Close \(displayTitle)")
                 }
             }
         }

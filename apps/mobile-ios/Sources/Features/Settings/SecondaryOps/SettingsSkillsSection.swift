@@ -134,7 +134,7 @@ public struct SettingsSkillsSection: View {
             model.inspect(skill)
         } label: {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: isBuiltIn ? "hammer" : "sparkles")
+                Image(systemName: isBuiltIn ? "hammer" : "puzzlepiece.extension")
                     .font(.body)
                     .foregroundStyle(palette.icon.color)
                     .frame(width: 24)

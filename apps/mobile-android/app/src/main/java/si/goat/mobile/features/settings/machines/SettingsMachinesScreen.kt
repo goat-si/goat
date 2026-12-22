@@ -90,7 +90,7 @@ internal fun SettingsMachinesScreen(
                 ) {
                     Text(stringResource(R.string.settings_suite_no_machine_paired), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                     Text(
-                        "Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here.",
+                        stringResource(R.string.settings_machines_empty_detail),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -123,7 +123,7 @@ internal fun SettingsMachinesScreen(
         if (machines.size > 1 || hub == null) {
             item {
                 MachinesHubCard(
-                    hubLabel = hub?.label ?: "No Hub selected",
+                    hubLabel = hub?.label ?: stringResource(R.string.settings_machines_no_hub_selected),
                     onlineCount = onlineCount,
                     totalCount = machines.size,
                 )
@@ -241,12 +241,12 @@ private fun MachinesHubCard(
                 )
             }
             Text(
-                "Always-on primary machine that coordinates your fleet, mobile sync, and bots.",
+                stringResource(R.string.settings_machines_hub_summary),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
             Text(
-                "Fleet $onlineCount/$totalCount online",
+                stringResource(R.string.settings_machines_fleet_online_count, onlineCount, totalCount),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -316,8 +316,22 @@ private fun OfflineHubRecoveryBannerCard(
     actions: SettingsActions,
 ) {
     val colors = GoatTheme.colors
-    val title = OfflineHubRecoveryEvaluator.title(recovery) ?: return
-    val detail = OfflineHubRecoveryEvaluator.detail(recovery) ?: return
+    val title = when (recovery) {
+        OfflineHubRecovery.None -> return
+        is OfflineHubRecovery.FailedOverToStandby -> stringResource(R.string.threads_hub_standby_title, recovery.standby.label)
+        is OfflineHubRecovery.HubOfflineStandbyAvailable -> stringResource(R.string.threads_hub_offline_title, recovery.offlineHub.label)
+        is OfflineHubRecovery.HubOfflineNoStandby -> stringResource(R.string.threads_hub_offline_title, recovery.offlineHub.label)
+    }
+    val detail = when (recovery) {
+        OfflineHubRecovery.None -> return
+        is OfflineHubRecovery.FailedOverToStandby -> when (recovery.recoveryPhase) {
+            StandbyHubRecoveryPhase.OFFLINE -> stringResource(R.string.threads_hub_recovery_offline, recovery.offlineHub.label)
+            StandbyHubRecoveryPhase.CHECKING -> stringResource(R.string.threads_hub_recovery_checking, recovery.offlineHub.label)
+            StandbyHubRecoveryPhase.BACK -> stringResource(R.string.threads_hub_recovery_back, recovery.offlineHub.label)
+        }
+        is OfflineHubRecovery.HubOfflineStandbyAvailable -> stringResource(R.string.threads_hub_standby_available_detail, recovery.standby.label)
+        is OfflineHubRecovery.HubOfflineNoStandby -> stringResource(R.string.threads_hub_no_standby_detail)
+    }
     val onStandby = recovery is OfflineHubRecovery.FailedOverToStandby
     val dotColor = if (onStandby) colors.foregroundMuted else colors.attention
     Surface(color = colors.groupedCard, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
@@ -335,7 +349,7 @@ private fun OfflineHubRecoveryBannerCard(
                         val standbyTarget = SettingsTarget.EnvironmentDetail(recovery.standby.id)
                         if (actions.canOpen(standbyTarget)) {
                             TextButton(onClick = { actions.open(standbyTarget) }) {
-                                Text("Use ${recovery.standby.label}", color = colors.foreground)
+                                Text(stringResource(R.string.threads_hub_action_use, recovery.standby.label), color = colors.foreground)
                             }
                         }
                         OfflineHubRecoveryEvaluator.promoteConfirmation(recovery)?.let { confirm ->
@@ -344,7 +358,7 @@ private fun OfflineHubRecoveryBannerCard(
                                 enabled = !busy,
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.foreground, contentColor = colors.screen),
                             ) {
-                                Text("Set ${recovery.standby.label} as Hub")
+                                Text(stringResource(R.string.threads_hub_action_set_as_hub, recovery.standby.label))
                             }
                         }
                     }
@@ -355,7 +369,7 @@ private fun OfflineHubRecoveryBannerCard(
                                 enabled = !busy,
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.foreground, contentColor = colors.screen),
                             ) {
-                                Text("Set ${recovery.standby.label} as Hub")
+                                Text(stringResource(R.string.threads_hub_action_set_as_hub, recovery.standby.label))
                             }
                         }
                     }
@@ -375,6 +389,20 @@ private fun OfflineHubRecoveryBannerCard(
     }
 }
 
+@Composable
+private fun localizedPrRoutingLabel(option: SettingsPullRequestRouting): String = when (option) {
+    SettingsPullRequestRouting.OFF -> stringResource(R.string.settings_machines_pr_routing_off_label)
+    SettingsPullRequestRouting.READ -> stringResource(R.string.settings_machines_pr_routing_read_label)
+    SettingsPullRequestRouting.READ_WRITE -> stringResource(R.string.settings_machines_pr_routing_read_write_label)
+}
+
+@Composable
+private fun localizedPrRoutingDescription(option: SettingsPullRequestRouting): String = when (option) {
+    SettingsPullRequestRouting.OFF -> stringResource(R.string.settings_machines_pr_routing_off_desc)
+    SettingsPullRequestRouting.READ -> stringResource(R.string.settings_machines_pr_routing_read_desc)
+    SettingsPullRequestRouting.READ_WRITE -> stringResource(R.string.settings_machines_pr_routing_read_write_desc)
+}
+
 /**
  * Pull request routing settings matching RN PullRequestRoutingSettings.tsx:21-124.
  */
@@ -388,6 +416,7 @@ private fun PullRequestRoutingSection(
     if (machines.isEmpty()) return
     val colors = GoatTheme.colors
     var expandedId by remember { mutableStateOf<String?>(null) }
+    val savedEnvFallback = stringResource(R.string.settings_machines_saved_environment)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.settings_suite_pull_request_routing), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
@@ -397,14 +426,15 @@ private fun PullRequestRoutingSection(
                     if (index > 0) HorizontalDivider(color = colors.divider)
                     val isExpanded = expandedId == machine.id
                     val subtitle = machine.displayUrl?.takeIf { it.isNotBlank() }
-                        ?: if (goatConnectEnabled) "GOAT Connect" else "Saved environment"
+                        ?: if (goatConnectEnabled) "GOAT Connect" else savedEnvFallback
                     val disabled = saving || !machine.pullRequestRoutingEligible
+                    val rowA11y = stringResource(R.string.settings_machines_pr_routing_a11y, machine.label)
                     Column {
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = GoatTokens.MinTouchTarget)
-                                .semantics { contentDescription = "${machine.label} pull request routing" }
+                                .semantics { contentDescription = rowA11y }
                                 .clickable { expandedId = if (isExpanded) null else machine.id }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -414,7 +444,7 @@ private fun PullRequestRoutingSection(
                                 Text(machine.label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Text(machine.pullRequestRouting.label, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                            Text(localizedPrRoutingLabel(machine.pullRequestRouting), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                             Icon(
                                 imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                                 contentDescription = null,
@@ -440,8 +470,8 @@ private fun PullRequestRoutingSection(
                                 ) {
                                     RadioButton(selected = selected, onClick = null, enabled = !disabled)
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(option.label, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                                        Text(option.description, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                        Text(localizedPrRoutingLabel(option), style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+                                        Text(localizedPrRoutingDescription(option), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                                     }
                                 }
                             }
@@ -451,7 +481,7 @@ private fun PullRequestRoutingSection(
             }
         }
         Text(
-            "Choose environments you trust to share PR data and use each other's source control access. Enable both environments. This applies only to this client.",
+            stringResource(R.string.settings_machines_pr_routing_footer),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 4.dp),

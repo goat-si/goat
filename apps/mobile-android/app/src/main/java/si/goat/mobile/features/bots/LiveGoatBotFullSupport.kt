@@ -107,51 +107,27 @@ internal object LiveGoatBotFullSupport {
         runtime: LiveGoatCoreClientRuntime,
         localOverride: ComposerSelection?,
         clearOverride: () -> Unit,
-    ): ComposerSelection? {
-        val profileModel = parseBotModelSelectionJson(profile?.modelJson)
-        if (localOverride != null && profileModel != null &&
-            localOverride.modelId == profileModel.modelId &&
-            (localOverride.providerInstanceId.isNullOrBlank() || localOverride.providerInstanceId == profileModel.instanceId) &&
-            localOverride.effort.equals(profileModel.reasoningEffort, ignoreCase = true)
-        ) {
-            clearOverride()
-        }
-        val threadModel = scopedKey?.let { runtime.frames.threadModels.current(it) }
-            ?.takeIf { it.modelId.isNotBlank() }
-        val profileSelection = profileModel?.let {
-            ComposerSelection(
-                modelId = it.modelId,
-                modelLabel = it.modelId,
-                effort = it.reasoningEffort,
-                providerInstanceId = it.instanceId,
+    ): ComposerSelection? = LiveGoatBotModelSelection.resolveSelectedModel(
+        scopedKey = scopedKey,
+        isPrimarySessionThread = isPrimarySessionThread,
+        profile = profile,
+        availableModels = availableModels,
+        runtime = runtime,
+        pendingOverride = localOverride?.let {
+            PendingBotModelOverride(
+                selection = it,
+                generation = 0L,
+                createdAtMs = runtime.clockMs(),
+                baselineProfileJson = null,
+                baselineThreadModelSignature = null,
+                isPrimarySessionThread = isPrimarySessionThread,
+                scopedThreadKey = scopedKey,
             )
-        }
-        val authoritative = if (isPrimarySessionThread) {
-            profileSelection ?: threadModel
-        } else {
-            threadModel ?: profileSelection
-        }
-        val base = localOverride
-            ?: authoritative
-            ?: availableModels.firstOrNull()?.let {
-                ComposerSelection(
-                    modelId = it.id,
-                    modelLabel = it.label,
-                    effort = it.efforts.firstOrNull().orEmpty(),
-                    providerInstanceId = it.providerInstanceId,
-                )
-            }
-            ?: return null
-        val matched = ComposerModelOption.resolve(
-            models = availableModels,
-            modelId = base.modelId,
-            providerInstanceId = base.providerInstanceId,
-        )
-        return base.copy(
-            modelLabel = matched?.label?.takeIf { it.isNotBlank() } ?: base.modelLabel.ifBlank { base.modelId },
-            providerInstanceId = base.providerInstanceId?.takeIf { it.isNotBlank() } ?: matched?.providerInstanceId,
-        )
-    }
+        },
+        clearOverride = { clearOverride() },
+        envIdForDescriptors = scopedKey?.let { HostScopedThreadId.parse(it).environmentId.ifBlank { null } },
+        fallbackEnvId = null,
+    )
 
     fun mapApprovalPayload(payload: InlineApprovalPayload): GoatBotApprovalRequest {
         val kind = when (payload.requestKind.lowercase()) {

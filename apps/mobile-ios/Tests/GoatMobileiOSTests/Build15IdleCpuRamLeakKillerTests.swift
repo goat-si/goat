@@ -377,24 +377,33 @@ final class Build15IdleCpuRamLeakKillerTests: XCTestCase {
             "shellSummary() must NEVER run a 1+M per-environment SQLite cardsCounts loop"
         )
 
-        // 3. Source guards: `ingestRawFrame(` must NOT execute inside `ffiLifecycleLock.withLock`!
+        // 3. Source guards: R-18A `ManagedSocketBridgeListener` delegates ingestion to Rust
+        // `InternalPenSocketBridge` (ZERO Swift `handle.ingestRawFrame(` ping-pong), and
+        // `onPassthroughFrame` must NEVER hold `ffiLifecycleLock.withLock` while retaining
+        // pre/post `isStaleSocket(` checks around frame delivery!
         let socketsSource = try readSource("Core/FFI/UniFFINativeClientBridge+SocketsAndPairing.swift")
-        let ingestRanges = socketsSource.components(separatedBy: "handle.ingestRawFrame(")
-        XCTAssertEqual(ingestRanges.count, 3, "Expected exactly 2 ingestRawFrame call sites (bulk + urgent)")
-        for idx in 0..<(ingestRanges.count - 1) {
-            let preLines = ingestRanges[idx].split(separator: "\n", omittingEmptySubsequences: false).suffix(12).joined(separator: "\n")
-            let postLines = ingestRanges[idx + 1].split(separator: "\n", omittingEmptySubsequences: false).prefix(12).joined(separator: "\n")
-            XCTAssertFalse(
-                preLines.contains("ffiLifecycleLock.withLock"),
-                "handle.ingestRawFrame must NOT hold global ffiLifecycleLock"
-            )
+        XCTAssertTrue(
+            socketsSource.contains("ManagedSocketBridgeListener") && socketsSource.contains("func onPassthroughFrame("),
+            "R-18A ManagedSocketBridgeListener must handle passthrough frames"
+        )
+        XCTAssertFalse(
+            socketsSource.contains("handle.ingestRawFrame("),
+            "R-18A ManagedSocketBridgeListener must not run duplicate Swift handle.ingestRawFrame calls"
+        )
+        let passthroughParts = socketsSource.components(separatedBy: "func onPassthroughFrame(")
+        XCTAssertEqual(passthroughParts.count, 2, "Expected exactly 1 onPassthroughFrame implementation")
+        let passthroughBody = passthroughParts[1].components(separatedBy: "public func openManagedSocket(").first ?? ""
+        XCTAssertFalse(
+            passthroughBody.contains("ffiLifecycleLock.withLock"),
+            "onPassthroughFrame must NOT hold global ffiLifecycleLock"
+        )
+        let notifyParts = passthroughBody.components(separatedBy: "bridge.notifyInboundFrame(")
+        XCTAssertEqual(notifyParts.count, 3, "Expected exactly 2 notifyInboundFrame call sites (bulk + urgent)")
+        for idx in 0..<(notifyParts.count - 1) {
+            let preLines = notifyParts[idx].split(separator: "\n", omittingEmptySubsequences: false).suffix(12).joined(separator: "\n")
             XCTAssertTrue(
                 preLines.contains("isStaleSocket("),
-                "handle.ingestRawFrame must retain pre-call stale-socket check"
-            )
-            XCTAssertTrue(
-                postLines.contains("isStaleSocket("),
-                "handle.ingestRawFrame must retain post-call stale-socket check before notifyInboundFrame"
+                "notifyInboundFrame must retain stale-socket check immediately before delivery"
             )
         }
     }

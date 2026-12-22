@@ -154,3 +154,63 @@ internal suspend fun LiveSettingsSuiteService.updateMemoryConfigV2Impl(
         M4CResult.Success(buildSnapshotImpl())
     }
 }
+
+/**
+ * Direct-only `memory_read_file` + `memory_remove_file` (`S1-P1-15`): never attaches `machine`
+ * and fails closed on relayed remote peers (`phone_policy.rs:155-177`).
+ */
+internal suspend fun LiveSettingsSuiteService.removeMemoryWithUndoV2Impl(
+    environmentId: String,
+    memoryId: String,
+): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> {
+    val cleanId = memoryId.trim()
+    if (cleanId.isEmpty()) return desktopOnlyFailure("Memory file path is required.")
+    val envId = environmentId.trim()
+    val isRemotePeer = envId.isNotEmpty() && runtime.resolveRouteTarget(envId)?.remoteMachine != null
+    if (envId.isEmpty() || isRemotePeer || runtime.resolveAttachedSocket(envId) == null) {
+        return M4CResult.Failure(
+            M4CServiceError.Offline("Memory management requires a direct connection to this computer."),
+        )
+    }
+    val content = (runtime.performCanonicalRpc(envId, "memory_read_file", JSONObject().put("path", cleanId), freshCid()) as? CoreValueResult.Success)?.let {
+        runCatching { val r = JSONObject(it.value); (r.optJSONObject("memoryFile") ?: r).optString("content") }.getOrDefault("")
+    }.orEmpty()
+    return performDirectMemoryRpc(envId, "memory_remove_file", JSONObject().put("path", cleanId)) {
+        cachedMemoryByEnv[envId] = cachedMemoryByEnv[envId].orEmpty().filterNot { it.id == cleanId || it.path == cleanId }
+        val hostLabel = runtime.workspaceFlow.value.hosts.firstOrNull { it.id == envId }?.name ?: envId
+        M4CResult.Success(buildSnapshotImpl() to MemoryRemovedBackup(cleanId, envId, cleanId, content, envId, hostLabel))
+    }
+}
+
+/** Direct-only `memory_write_file` undo restore (`S1-P1-15`), refreshing the cached file list on success. */
+internal suspend fun LiveSettingsSuiteService.undoRemoveMemoryV2Impl(
+    environmentId: String,
+    path: String,
+    content: String,
+): M4CResult<Pair<SettingsSuiteSnapshot, MemoryUndoResult>> {
+    val cleanPath = path.trim()
+    if (cleanPath.isEmpty()) return desktopOnlyFailure("Memory file path is required.")
+    return performDirectMemoryRpc(
+        environmentId = environmentId,
+        method = "memory_write_file",
+        params = JSONObject().put("path", cleanPath).put("content", content),
+    ) {
+        val snap = when (val loaded = loadMemoryFilesV2Impl(environmentId)) {
+            is M4CResult.Success -> loaded.value
+            is M4CResult.Failure -> buildSnapshotImpl()
+        }
+        M4CResult.Success(snap to MemoryUndoResult.RESTORED)
+    }
+}
+
+/** Direct-only `memory_forget` confirmation handler (`S1-P1-15`). */
+internal suspend fun LiveSettingsSuiteService.forgetMemoryV2Impl(
+    environmentId: String?,
+    memoryId: String,
+): M4CResult<SettingsSuiteSnapshot> = performDirectMemoryRpc(
+    environmentId = environmentId.orEmpty(),
+    method = "memory_forget",
+    params = JSONObject().put("path", memoryId),
+) {
+    loadMemoryFilesV2Impl(environmentId.orEmpty())
+}

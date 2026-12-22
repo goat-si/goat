@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings > Archived threads (S2-P1-13 / S2-P2-6) -->
+    <string name="settings_archive_options_a11y">アーカイブ済みスレッドのオプション</string>
+    <string name="settings_archive_sort_by_date">アーカイブ日時順に並べ替え</string>
+    <string name="settings_archive_refresh">アーカイブ済みスレッドを更新</string>
+    <string name="settings_archive_empty_detail">アーカイブしたスレッドがここに表示されます。</string>
+    <string name="settings_archive_no_match_title">一致するスレッドがありません</string>
+    <string name="settings_archive_no_match_detail">別の検索語や環境を試してください。</string>
+    <string name="settings_archive_remote_manage">このスレッドは %1$s で管理してください。</string>
+    <string name="settings_archive_remote_fallback">リモート Mac</string>
+    <string name="settings_archive_unarchive_a11y">%1$s のアーカイブを解除</string>
+    <string name="settings_archive_delete_a11y">%1$s を削除</string>
+
+    <!-- Settings > Machines (S2-P1-14) -->
+    <string name="settings_machines_empty_detail">GOAT が稼働しているコンピューターとこのスマートフォンをペアリングすると、ボット・スレッド・承認をここで操作できます。</string>
+    <string name="settings_machines_no_hub_selected">ハブ未選択</string>
+    <string name="settings_machines_hub_summary">フリート、モバイル同期、ボットを調整する常時稼働のプライマリマシンです。</string>
+    <string name="settings_machines_fleet_online_count">フリート %1$d/%2$d オンライン</string>
+    <string name="settings_machines_saved_environment">保存された環境</string>
+    <string name="settings_machines_pr_routing_a11y">%1$s のプルリクエストルーティング</string>
+    <string name="settings_machines_pr_routing_off_label">オフ</string>
+    <string name="settings_machines_pr_routing_off_desc">ソース管理リクエストをこの環境内にとどめます。</string>
+    <string name="settings_machines_pr_routing_read_label">PR を読み取る</string>
+    <string name="settings_machines_pr_routing_read_desc">有効な他の環境と PR データを共有します。</string>
+    <string name="settings_machines_pr_routing_read_write_label">読み取りと操作</string>
+    <string name="settings_machines_pr_routing_read_write_desc">操作時に元の環境より広いソース管理権限を使用する場合があります。</string>
+    <string name="settings_machines_pr_routing_footer">PR データとソース管理アクセスを共有する信頼できる環境を選択してください。両方の環境を有効にしてください。この設定はこのクライアントのみに適用されます。</string>
+</resources>

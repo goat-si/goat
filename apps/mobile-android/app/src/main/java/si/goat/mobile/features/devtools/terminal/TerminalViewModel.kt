@@ -46,30 +46,12 @@ class TerminalViewModel(
     private sealed interface SessionOp {
         val sessionId: String
         val clientEpoch: Long
-
-        data class SendInput(
-            override val sessionId: String,
-            override val clientEpoch: Long,
-            val payload: String,
-            val restoreDraftOnFailure: String? = null,
-        ) : SessionOp
-
-        data class ClearScrollback(
-            override val sessionId: String,
-            override val clientEpoch: Long,
-        ) : SessionOp
-
-        data class Reconnect(
-            override val sessionId: String,
-            override val clientEpoch: Long,
-        ) : SessionOp
+        data class SendInput(override val sessionId: String, override val clientEpoch: Long, val payload: String, val restoreDraftOnFailure: String? = null) : SessionOp
+        data class ClearScrollback(override val sessionId: String, override val clientEpoch: Long) : SessionOp
+        data class Reconnect(override val sessionId: String, override val clientEpoch: Long) : SessionOp
     }
 
-    private data class ActiveSubscription(
-        val sessionId: String,
-        val environmentId: String?,
-        val subId: String,
-    )
+    private data class ActiveSubscription(val sessionId: String, val environmentId: String?, val subId: String)
 
     @Volatile
     private var activeClient: GoatCoreClient = coreClient
@@ -314,6 +296,23 @@ class TerminalViewModel(
                     }
                     observeLiveSession(client, createdSession.sessionId, epoch, subscribeOnHost = true, forceResubscribe = true)
                     if (!initialInput.isNullOrEmpty()) enqueueSendInput(createdSession.sessionId, initialInput)
+                }
+            }
+        }
+    }
+
+    fun openTuiSession(cols: Int = DEFAULT_TUI_COLS, rows: Int = DEFAULT_TUI_ROWS) {
+        val key = resolvedThreadKey() ?: run { _uiState.update { it.copy(bannerMessage = TerminalTuiStrings.noThreadError(), bannerIsError = true) }; return }
+        val gen = ++loadGeneration; val epoch = clientEpoch; val client = activeClient; val env = resolvedEnvironmentId(_uiState.value.activeSession)
+        saveCurrentDraftAndClearBanner()
+        activeScope.launch {
+            when (val res = openTerminalTuiAndMerge(client, key, env, cols, rows, { _uiState.value.snapshot }, ::upsertPreservingWorktree)) {
+                is CoreValueResult.Failure -> if (gen == loadGeneration && epoch == clientEpoch) _uiState.update { it.copy(bannerMessage = res.message, bannerIsError = true) }
+                is CoreValueResult.Success -> if (gen == loadGeneration && epoch == clientEpoch) {
+                    val (item, snap) = res.value; closedSessionIds.remove(item.sessionId)
+                    val synced = syncStoreFromSnapshot(snap, item.sessionId)
+                    _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(synced), commandInput = it.draftsBySession[item.sessionId].orEmpty(), bannerMessage = TerminalTuiStrings.openedBanner(item.metadata.title), bannerIsError = false) }
+                    observeLiveSession(client, item.sessionId, epoch, subscribeOnHost = true, forceResubscribe = true)
                 }
             }
         }

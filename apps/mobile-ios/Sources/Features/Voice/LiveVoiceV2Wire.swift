@@ -1,9 +1,10 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Canonical wire paths, strict bounds, and Rust-backed JSON codecs for Live Voice v2,
-/// Live Voice v1 barge-in/stop, and BYOK provider management (`#6862`).
-/// Routes live parsing/validation through `RustLiveVoiceSessionBridge` (`LiveVoiceSessionHandle`)
-/// when `GoatClientCore` is linked.
+/// Live Voice v1 barge-in/stop, and BYOK provider management (`R-19D`).
 public enum LiveVoiceV2Wire {
     public static let capabilitiesPath = "/api/speech/live/v2/capabilities"
     public static let sessionsPath = "/api/speech/live/v2/sessions"
@@ -13,18 +14,10 @@ public enum LiveVoiceV2Wire {
     public static let settingsPath = "/api/speech/live/settings"
     public static let ttsPath = "/api/speech/live/tts"
 
-    public static let maxClientFrameBytes = 32 * 1024
-    public static let maxServerFrameBytes = 256 * 1024
-    public static let maxIdScalars = 256
-    public static let maxTextScalars = 8_192
-    public static let maxSdpScalars = 65_536
-    public static let maxCards = 64
+    public static let maxClientFrameBytes = 32 * 1024, maxServerFrameBytes = 256 * 1024
+    public static let maxIdScalars = 256, maxTextScalars = 8_192, maxSdpScalars = 65_536, maxCards = 64
     public static let maxSafeWireInteger: UInt64 = 9_007_199_254_740_991
-
-    public static let capabilitiesTimeoutMs: UInt64 = 10_000
-    public static let sessionStartTimeoutMs: UInt64 = 15_000
-    public static let controlTimeoutMs: UInt64 = 15_000
-    public static let ttsTimeoutMs: UInt64 = 25_000
+    public static let capabilitiesTimeoutMs: UInt64 = 10_000, sessionStartTimeoutMs: UInt64 = 15_000, controlTimeoutMs: UInt64 = 15_000, ttsTimeoutMs: UInt64 = 25_000
 
     private static let sharedRustCodec = RustLiveVoiceSessionBridge(environmentID: "codec")
 
@@ -35,30 +28,27 @@ public enum LiveVoiceV2Wire {
     public static func providerVoicesPath(provider: LiveVoiceByokProvider) -> String { "/api/speech/live/providers/\(provider.rawValue)/voices" }
 
     public static func isValidSessionID(_ value: String) -> Bool {
-        guard !value.isEmpty, value.count <= 128, value != ".", value != ".." else { return false }
-        return value.unicodeScalars.allSatisfy { isSafeTokenScalar($0) }
+        #if canImport(GoatClientCore)
+        return penIsLiveVoiceV2Route(wsPath: wsPath(sessionID: value))
+        #else
+        return RustLiveVoiceV2TransportBridge.isLiveVoiceV2Route(wsPath(sessionID: value))
+        #endif
     }
 
     public static func isSafeVoiceIdentifier(_ value: String) -> Bool {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 128 else { return false }
-        return trimmed.unicodeScalars.allSatisfy { isSafeTokenScalar($0) }
+        let t = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !t.isEmpty && t.count <= 128 && t.unicodeScalars.allSatisfy {
+            ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z") || ($0 >= "0" && $0 <= "9") || $0 == "_" || $0 == "." || $0 == "-"
+        }
     }
-
     public static func isSafeModelIdentifier(_ value: String) -> Bool { isSafeVoiceIdentifier(value) }
-
-    private static func isSafeTokenScalar(_ s: UnicodeScalar) -> Bool {
-        (s >= "a" && s <= "z") || (s >= "A" && s <= "Z") || (s >= "0" && s <= "9") || s == "_" || s == "." || s == "-"
-    }
 
     // MARK: - Encoders
 
-    public static func encodeStartRequest(_ request: LiveVoiceV2StartRequest) -> String {
-        var payload: [String: Any] = ["targetRef": request.targetRef, "media": request.media.toWireDictionary()]
-        if let m = trimmedNonEmpty(request.model) { payload["model"] = m }
-        if let v = trimmedNonEmpty(request.voice) { payload["voice"] = v }
-        if let l = trimmedNonEmpty(request.locale) { payload["locale"] = l }
-        return LiveGoatCoreClientProjections.encodeJSON(payload)
+    public static func encodeStartRequest(_ r: LiveVoiceV2StartRequest) -> String {
+        var p: [String: Any] = ["targetRef": r.targetRef, "media": r.media.toWireDictionary()]
+        if let m = trimmed(r.model) { p["model"] = m }; if let v = trimmed(r.voice) { p["voice"] = v }; if let l = trimmed(r.locale) { p["locale"] = l }
+        return LiveGoatCoreClientProjections.encodeJSON(p)
     }
 
     public static func encodeClientControl(binding: LiveVoiceV2Binding, control: LiveVoiceV2ClientControl, clientEventID: String) -> String {
@@ -68,388 +58,234 @@ public enum LiveVoiceV2Wire {
         ])
     }
 
-    public static func encodeBargeInRequest(_ request: LiveVoiceBargeInRequest) -> String {
-        var payload: [String: Any] = [:]
-        if let turnID = request.expectedTurnID, turnID <= maxSafeWireInteger { payload["expectedTurnId"] = turnID }
-        if let reason = trimmedNonEmpty(request.reason) { payload["reason"] = String(reason.prefix(128)) }
-        return LiveGoatCoreClientProjections.encodeJSON(payload)
+    public static func encodeBargeInRequest(_ r: LiveVoiceBargeInRequest) -> String {
+        var p: [String: Any] = [:]
+        if let id = r.expectedTurnID, id <= maxSafeWireInteger { p["expectedTurnId"] = id }
+        if let reason = trimmed(r.reason) { p["reason"] = String(reason.prefix(128)) }
+        return LiveGoatCoreClientProjections.encodeJSON(p)
     }
 
-    public static func encodeKeySetRequest(_ request: LiveVoiceKeySetRequest) -> String {
-        LiveGoatCoreClientProjections.encodeJSON(["apiKey": request.apiKey])
+    public static func encodeKeySetRequest(_ r: LiveVoiceKeySetRequest) -> String { LiveGoatCoreClientProjections.encodeJSON(["apiKey": r.apiKey]) }
+
+    public static func encodeSettings(_ s: LiveVoiceSettings) -> String {
+        LiveGoatCoreClientProjections.encodeJSON(["hearingProvider": s.hearingProvider.rawValue, "speakingProvider": s.speakingProvider.rawValue, "voices": s.voices, "models": s.models])
     }
 
-    public static func encodeSettings(_ settings: LiveVoiceSettings) -> String {
-        LiveGoatCoreClientProjections.encodeJSON([
-            "hearingProvider": settings.hearingProvider.rawValue,
-            "speakingProvider": settings.speakingProvider.rawValue,
-            "voices": settings.voices, "models": settings.models,
-        ])
-    }
-
-    public static func encodeTtsRequest(_ request: LiveVoiceTtsRequest) -> String {
-        var payload: [String: Any] = ["text": request.text]
-        if let provider = request.provider { payload["provider"] = provider.rawValue }
-        if let voice = trimmedNonEmpty(request.voice) { payload["voice"] = voice }
-        if let model = trimmedNonEmpty(request.model) { payload["model"] = model }
-        return LiveGoatCoreClientProjections.encodeJSON(payload)
+    public static func encodeTtsRequest(_ r: LiveVoiceTtsRequest) -> String {
+        var p: [String: Any] = ["text": r.text]
+        if let prov = r.provider { p["provider"] = prov.rawValue }; if let v = trimmed(r.voice) { p["voice"] = v }; if let m = trimmed(r.model) { p["model"] = m }
+        return LiveGoatCoreClientProjections.encodeJSON(p)
     }
 
     // MARK: - HTTP Decoders (Routed Through Rust `parseVoiceHttpResponseJson` When Linked)
 
+    private static func decodeValidatedData<T: Decodable>(_ type: T.Type, kind: String?, key: String?, status: Int, body: String, errorMsg: String) throws -> T {
+        let data: Data
+        #if canImport(GoatClientCore)
+        if let kind, let key {
+            guard let env = try sharedRustCodec.parseVoiceHttpResponseJSON(kind: kind, statusCode: status, bodyJSON: body),
+                  let inner = env[key], JSONSerialization.isValidJSONObject(inner),
+                  let serialized = try? JSONSerialization.data(withJSONObject: inner) else { throw LiveVoiceV2Error.invalidPayload(errorMsg) }
+            data = serialized
+        } else {
+            guard body.utf8.count <= maxServerFrameBytes else { throw LiveVoiceV2Error.invalidPayload(errorMsg) }
+            data = Data(body.utf8)
+        }
+        #else
+        guard body.utf8.count <= maxServerFrameBytes else { throw LiveVoiceV2Error.invalidPayload(errorMsg) }
+        data = Data(body.utf8)
+        #endif
+        do { return try JSONDecoder().decode(type, from: data) } catch { throw LiveVoiceV2Error.invalidPayload(errorMsg) }
+    }
+
     public static func decodeCapabilities(body: String, status: Int) throws -> LiveVoiceV2Capabilities {
         try checkHttpStatus(body: body, status: status, fallback: "Failed to load Live Voice v2 capabilities (\(status)).")
-        let root: [String: Any]
-        #if canImport(GoatClientCore)
-        guard let env = try sharedRustCodec.parseVoiceHttpResponseJSON(kind: "live_v2_capabilities", statusCode: status, bodyJSON: body),
-              let caps = env["capabilities"] as? [String: Any] else {
+        let d = try decodeValidatedData(WireCapabilities.self, kind: "live_v2_capabilities", key: "capabilities", status: status, body: body, errorMsg: "Invalid Live Voice v2 capabilities response.")
+        guard d.workScopes.count <= 8, d.observations.count <= 8, d.transports.count <= 8, d.providers.count <= 8 else {
             throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice v2 capabilities response.")
         }
-        root = caps
-        #else
-        guard body.utf8.count <= maxServerFrameBytes,
-              let parsed = LiveGoatCoreClientProjections.parseJSONObject(body) else {
-            throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice v2 capabilities response.")
-        }
-        root = parsed
-        #endif
-        guard let features = parseFeatures(root),
-              let rawTransports = root["transports"] as? [String], rawTransports.count <= 8,
-              let rawProviders = root["providers"] as? [String], rawProviders.count <= 8 else {
-            throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice v2 capabilities response.")
-        }
-        let transports = rawTransports.compactMap(LiveVoiceV2Transport.init(rawValue:))
-        let providers = rawProviders.compactMap(LiveVoiceV2Provider.init(rawValue:))
-        guard transports.count == rawTransports.count, providers.count == rawProviders.count else {
-            throw LiveVoiceV2Error.invalidPayload("Unsupported transport or provider in Live Voice v2 capabilities.")
-        }
-        var unavailableReason: LiveVoiceV2Code?
-        if let rawReason = root["unavailableReason"], !(rawReason is NSNull) {
-            guard let str = rawReason as? String, let parsed = LiveVoiceV2Code(rawValue: str) else {
-                throw LiveVoiceV2Error.invalidPayload("Invalid unavailableReason in Live Voice v2 capabilities.")
-            }
-            unavailableReason = parsed
-        }
-        return LiveVoiceV2Capabilities(features: features, transports: transports, providers: providers, unavailableReason: unavailableReason)
+        return LiveVoiceV2Capabilities(
+            features: LiveVoiceV2Features(canType: d.canType, canSaveSummary: d.canSaveSummary, workScopes: d.workScopes, playbackFeedback: d.playbackFeedback, observations: d.observations),
+            transports: d.transports, providers: d.providers, unavailableReason: d.unavailableReason
+        )
     }
 
     public static func decodeStarted(body: String, status: Int) throws -> LiveVoiceV2Started {
         try checkHttpStatus(body: body, status: status, fallback: "Could not start Live Voice v2 session (\(status)).")
-        let root: [String: Any]
-        #if canImport(GoatClientCore)
-        guard let env = try sharedRustCodec.parseVoiceHttpResponseJSON(kind: "live_v2_started", statusCode: status, bodyJSON: body),
-              let started = env["started"] as? [String: Any] else {
+        let d = try decodeValidatedData(WireStarted.self, kind: "live_v2_started", key: "started", status: status, body: body, errorMsg: "Invalid Live Voice v2 session start payload.")
+        guard isValidSessionID(d.sessionId), validID(d.epoch) != nil, d.expiresAt > 0, d.expiresAt <= maxSafeWireInteger,
+              d.acceptedFeatures.workScopes.count <= 8, d.acceptedFeatures.observations.count <= 8, let media = d.media.toModel() else {
             throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice v2 session start payload.")
         }
-        root = started
-        #else
-        guard body.utf8.count <= maxServerFrameBytes,
-              let parsed = LiveGoatCoreClientProjections.parseJSONObject(body) else {
-            throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice v2 session start payload.")
-        }
-        root = parsed
-        #endif
-        guard let sessionID = root["sessionId"] as? String, isValidSessionID(sessionID),
-              let epoch = validID(root["epoch"]),
-              let scopeRevision = parseUInt32(root["scopeRevision"]),
-              let featuresDict = root["acceptedFeatures"] as? [String: Any], let acceptedFeatures = parseFeatures(featuresDict),
-              let mediaDict = root["media"] as? [String: Any], let media = parseMedia(mediaDict),
-              let expiresAt = parseSafeUInt64(root["expiresAt"]), expiresAt > 0 else {
-            throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice v2 session start payload.")
-        }
-        return LiveVoiceV2Started(sessionID: sessionID, epoch: epoch, scopeRevision: scopeRevision, acceptedFeatures: acceptedFeatures, media: media, expiresAt: expiresAt)
+        let f = d.acceptedFeatures
+        return LiveVoiceV2Started(
+            sessionID: d.sessionId, epoch: d.epoch, scopeRevision: d.scopeRevision,
+            acceptedFeatures: LiveVoiceV2Features(canType: f.canType, canSaveSummary: f.canSaveSummary, workScopes: f.workScopes, playbackFeedback: f.playbackFeedback, observations: f.observations),
+            media: media, expiresAt: d.expiresAt
+        )
     }
 
     public static func decodeV1Capabilities(body: String, status: Int) throws -> LiveVoiceCapabilitiesSnapshot {
         try checkHttpStatus(body: body, status: status, fallback: "Failed to load Live Voice capabilities (\(status)).")
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(body),
-              let oauthAllowed = root["consumerOauthProxyingAllowed"] as? Bool else {
-            throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice capabilities response.")
+        let d = try decodeValidatedData(WireV1Caps.self, kind: nil, key: nil, status: status, body: body, errorMsg: "Invalid Live Voice capabilities response.")
+        guard !d.consumerOauthProxyingAllowed else { throw LiveVoiceV2Error.unsafeAuthPolicy }
+        let transports = (d.transports ?? []).compactMap(\.value).compactMap { t -> LiveVoiceTransportCapability? in
+            guard let k = LiveVoiceTransportKind(rawValue: t.transport), let p = LiveVoiceAuthPolicy(rawValue: t.authPolicy) else { return nil }
+            return LiveVoiceTransportCapability(transport: k, available: t.available, authPolicy: p, reason: t.reason, byokProviders: (t.byokProviders ?? []).compactMap(LiveVoiceByokProvider.init(rawValue:)), voices: t.voices ?? [])
         }
-        guard !oauthAllowed else { throw LiveVoiceV2Error.unsafeAuthPolicy }
-        let modes = (root["modes"] as? [String] ?? []).compactMap(LiveVoiceMode.init(rawValue:))
-        let transports: [LiveVoiceTransportCapability] = (root["transports"] as? [[String: Any]] ?? []).compactMap { item in
-            guard let kind = (item["transport"] as? String).flatMap(LiveVoiceTransportKind.init(rawValue:)),
-                  let available = item["available"] as? Bool,
-                  let policy = (item["authPolicy"] as? String).flatMap(LiveVoiceAuthPolicy.init(rawValue:)) else { return nil }
-            return LiveVoiceTransportCapability(
-                transport: kind, available: available, authPolicy: policy, reason: item["reason"] as? String,
-                byokProviders: (item["byokProviders"] as? [String] ?? []).compactMap(LiveVoiceByokProvider.init(rawValue:)),
-                voices: item["voices"] as? [String] ?? []
-            )
-        }
-        return LiveVoiceCapabilitiesSnapshot(
-            consumerOauthProxyingAllowed: false, modes: modes, transports: transports,
-            activeSessionCount: parseUInt32(root["activeSessionCount"]) ?? 0,
-            maxConcurrentSessions: parseUInt32(root["maxConcurrentSessions"]) ?? 1
-        )
+        return LiveVoiceCapabilitiesSnapshot(consumerOauthProxyingAllowed: false, modes: (d.modes ?? []).compactMap(LiveVoiceMode.init(rawValue:)), transports: transports, activeSessionCount: d.activeSessionCount ?? 0, maxConcurrentSessions: d.maxConcurrentSessions ?? 1)
     }
 
     public static func decodeBargeInResponse(body: String, status: Int) throws -> LiveVoiceBargeInResponse {
         try checkHttpStatus(body: body, status: status, fallback: "Live Voice barge-in failed (\(status)).")
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(body),
-              let sessionID = root["sessionId"] as? String, isValidSessionID(sessionID),
-              let accepted = root["accepted"] as? Bool,
-              let cancelledTurnID = parseSafeUInt64(root["cancelledTurnId"]),
-              let activeTurnID = parseSafeUInt64(root["activeTurnId"]),
-              let state = (root["state"] as? String).flatMap(LiveVoiceSessionState.init(rawValue:)) else {
+        let d = try decodeValidatedData(WireBargeIn.self, kind: nil, key: nil, status: status, body: body, errorMsg: "Invalid Live Voice barge-in response.")
+        guard isValidSessionID(d.sessionId), d.cancelledTurnId <= maxSafeWireInteger, d.activeTurnId <= maxSafeWireInteger, let s = LiveVoiceSessionState(rawValue: d.state) else {
             throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice barge-in response.")
         }
-        return LiveVoiceBargeInResponse(sessionID: sessionID, accepted: accepted, cancelledTurnID: cancelledTurnID, activeTurnID: activeTurnID, state: state)
+        return LiveVoiceBargeInResponse(sessionID: d.sessionId, accepted: d.accepted, cancelledTurnID: d.cancelledTurnId, activeTurnID: d.activeTurnId, state: s)
     }
 
     public static func decodeByokConfigSnapshot(body: String, status: Int) throws -> LiveVoiceByokConfigSnapshot {
         try checkHttpStatus(body: body, status: status, fallback: "Live Voice provider request failed (\(status)).")
-        let root: [String: Any]
-        #if canImport(GoatClientCore)
-        guard let env = try sharedRustCodec.parseVoiceHttpResponseJSON(kind: "byok_config_snapshot", statusCode: status, bodyJSON: body),
-              let snap = env["snapshot"] as? [String: Any] else {
-            throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice provider response.")
-        }
-        root = snap
-        #else
-        guard let parsed = LiveGoatCoreClientProjections.parseJSONObject(body) else {
-            throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice provider response.")
-        }
-        root = parsed
-        #endif
-        guard let oauthAllowed = root["consumerOauthProxyingAllowed"] as? Bool else {
-            throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice provider response.")
-        }
-        guard !oauthAllowed else { throw LiveVoiceV2Error.unsafeAuthPolicy }
-        guard let rawProviders = root["providers"] as? [[String: Any]],
-              let rawSettings = root["settings"] as? [String: Any] else {
-            throw LiveVoiceV2Error.invalidPayload("Invalid Live Voice provider response.")
-        }
-        let providers: [LiveVoiceProviderStatus] = rawProviders.compactMap { item in
-            guard let provider = (item["provider"] as? String).flatMap(LiveVoiceByokProvider.init(rawValue:)),
-                  let label = item["label"] as? String,
-                  let hasStoredKey = item["hasStoredKey"] as? Bool,
-                  let keySource = (item["keySource"] as? String).flatMap(LiveVoiceKeySource.init(rawValue:)),
-                  let ready = item["ready"] as? Bool,
-                  let supportsRealtime = item["supportsRealtime"] as? Bool,
-                  let supportsStt = item["supportsStt"] as? Bool,
-                  let supportsTts = item["supportsTts"] as? Bool,
-                  let defaultVoice = item["defaultVoice"] as? String else { return nil }
-            return LiveVoiceProviderStatus(
-                provider: provider, label: label, hasStoredKey: hasStoredKey, keySource: keySource,
-                ready: ready, supportsRealtime: supportsRealtime, supportsStt: supportsStt, supportsTts: supportsTts,
-                defaultVoice: defaultVoice, voices: parseVoiceOptions(item["voices"] as? [[String: Any]] ?? []),
-                reason: item["reason"] as? String
-            )
+        let d = try decodeValidatedData(WireByokSnapshot.self, kind: "byok_config_snapshot", key: "snapshot", status: status, body: body, errorMsg: "Invalid Live Voice provider response.")
+        guard !d.consumerOauthProxyingAllowed else { throw LiveVoiceV2Error.unsafeAuthPolicy }
+        let providers = d.providers.compactMap(\.value).compactMap { i -> LiveVoiceProviderStatus? in
+            guard let p = LiveVoiceByokProvider(rawValue: i.provider), let src = LiveVoiceKeySource(rawValue: i.keySource) else { return nil }
+            return LiveVoiceProviderStatus(provider: p, label: i.label, hasStoredKey: i.hasStoredKey, keySource: src, ready: i.ready, supportsRealtime: i.supportsRealtime, supportsStt: i.supportsStt, supportsTts: i.supportsTts, defaultVoice: i.defaultVoice, voices: (i.voices ?? []).compactMap(\.value).compactMap(\.toModel), reason: i.reason)
         }
         return LiveVoiceByokConfigSnapshot(
-            consumerOauthProxyingAllowed: false,
-            providers: providers,
+            consumerOauthProxyingAllowed: false, providers: providers,
             settings: LiveVoiceSettings(
-                hearingProvider: (rawSettings["hearingProvider"] as? String).flatMap(LiveVoiceHearingProvider.init(rawValue:)) ?? .local,
-                speakingProvider: (rawSettings["speakingProvider"] as? String).flatMap(LiveVoiceSpeakingProvider.init(rawValue:)) ?? .auto,
-                voices: rawSettings["voices"] as? [String: String] ?? [:],
-                models: rawSettings["models"] as? [String: String] ?? [:]
+                hearingProvider: d.settings.hearingProvider.flatMap(LiveVoiceHearingProvider.init(rawValue:)) ?? .local,
+                speakingProvider: d.settings.speakingProvider.flatMap(LiveVoiceSpeakingProvider.init(rawValue:)) ?? .auto,
+                voices: d.settings.voices ?? [:], models: d.settings.models ?? [:]
             )
         )
     }
 
     public static func decodeVoiceOptions(body: String, status: Int) -> [LiveVoiceVoiceOption] {
-        #if canImport(GoatClientCore)
-        if let env = try? sharedRustCodec.parseVoiceHttpResponseJSON(kind: "byok_provider_voices", statusCode: status, bodyJSON: body),
-           let array = env["voices"] as? [[String: Any]] {
-            return parseVoiceOptions(array)
-        }
-        #endif
-        guard (200..<300).contains(status),
-              let data = body.data(using: .utf8),
-              let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
-        return parseVoiceOptions(array)
+        guard (200..<300).contains(status) else { return [] }
+        return ((try? decodeValidatedData([LossyElement<WireVoiceOption>].self, kind: "byok_provider_voices", key: "voices", status: status, body: body, errorMsg: "")) ?? []).compactMap(\.value).compactMap(\.toModel)
     }
 
     // MARK: - Bounded WebSocket Server Frame Decoder
 
     public static func decodeServerFrame(raw: String, binding: LiveVoiceV2Binding) -> LiveVoiceV2ServerFrame? {
         guard raw.utf8.count <= maxServerFrameBytes,
-              let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
-              parseUInt32(root["v"]) == 2,
-              (root["sessionId"] as? String) == binding.sessionID,
-              (root["epoch"] as? String) == binding.epoch,
-              let seq = parseUInt32(root["seq"]),
-              let scopeRevision = parseUInt32(root["scopeRevision"]),
-              let payloadDict = root["payload"] as? [String: Any],
-              let payload = parsePayload(payloadDict) else { return nil }
-        return LiveVoiceV2ServerFrame(version: 2, sessionID: binding.sessionID, epoch: binding.epoch, seq: seq, scopeRevision: scopeRevision, payload: payload)
+              let f = try? JSONDecoder().decode(WireServerFrame.self, from: Data(raw.utf8)),
+              f.v == 2, f.sessionId == binding.sessionID, f.epoch == binding.epoch,
+              let payload = f.payload.toModel() else { return nil }
+        return LiveVoiceV2ServerFrame(version: 2, sessionID: binding.sessionID, epoch: binding.epoch, seq: f.seq, scopeRevision: f.scopeRevision, payload: payload)
     }
 
-    // MARK: - Compact Parsing Helpers
+    // MARK: - Compact Helpers & Wire DTOs
 
-    private static func trimmedNonEmpty(_ raw: String?) -> String? {
-        let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return t.isEmpty ? nil : t
-    }
+    private static func trimmed(_ raw: String?) -> String? { let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; return t.isEmpty ? nil : t }
+    private static func validID(_ s: String?) -> String? { s.flatMap { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.unicodeScalars.count <= maxIdScalars ? $0 : nil } }
+    private static func validText(_ s: String?, max: Int = maxTextScalars) -> String? { s.flatMap { $0.unicodeScalars.count <= max ? $0 : nil } }
+    private static func validNonBlank(_ s: String?, max: Int = maxTextScalars) -> String? { validText(s, max: max).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } }
 
     private static func checkHttpStatus(body: String, status: Int, fallback: String) throws {
-        guard (200..<300).contains(status) else {
-            if status == 403 {
-                throw LiveVoiceV2Error.permissionDenied("This device does not have permission for Live Voice on this computer.")
+        guard !(200..<300).contains(status) else { return }
+        if status == 403 { throw LiveVoiceV2Error.permissionDenied("This device does not have permission for Live Voice on this computer.") }
+        let p = LiveGoatCoreClientProjections.parseJSONObject(body)
+        throw LiveVoiceV2Error.serverError(code: trimmed(p?["code"] as? String) ?? "http_\(status)", message: trimmed(p?["message"] as? String) ?? fallback)
+    }
+
+    private struct WireFeatures: Decodable { let canType: Bool, canSaveSummary: Bool, workScopes: [LiveVoiceV2Scope], playbackFeedback: Bool, observations: [LiveVoiceV2Observation] }
+    private struct WireCapabilities: Decodable { let canType: Bool, canSaveSummary: Bool, workScopes: [LiveVoiceV2Scope], playbackFeedback: Bool, observations: [LiveVoiceV2Observation], transports: [LiveVoiceV2Transport], providers: [LiveVoiceV2Provider], unavailableReason: LiveVoiceV2Code? }
+    private struct WireMedia: Decodable {
+        let kind: String, answer: String?, format: LiveVoiceV2Format?, sampleRateHz: UInt32?
+        func toModel() -> LiveVoiceV2Media? {
+            switch kind {
+            case "codex_webrtc": return validNonBlank(answer, max: maxSdpScalars).map(LiveVoiceV2Media.codexWebrtc)
+            case "openai_webrtc": return validNonBlank(answer, max: maxSdpScalars).map(LiveVoiceV2Media.openaiWebrtc)
+            case "gemini_pcm", "xai_pcm", "local_stt":
+                guard let f = format, let r = sampleRateHz, r > 0 else { return nil }
+                return kind == "gemini_pcm" ? .geminiPcm(format: f, sampleRateHz: r) : (kind == "xai_pcm" ? .xaiPcm(format: f, sampleRateHz: r) : .localStt(format: f, sampleRateHz: r))
+            default: return nil
             }
-            let parsed = LiveGoatCoreClientProjections.parseJSONObject(body)
-            let code = trimmedNonEmpty(parsed?["code"] as? String) ?? "http_\(status)"
-            let message = trimmedNonEmpty(parsed?["message"] as? String) ?? fallback
-            throw LiveVoiceV2Error.serverError(code: code, message: message)
         }
     }
-
-    private static func validID(_ value: Any?) -> String? {
-        guard let s = value as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, s.unicodeScalars.count <= maxIdScalars else { return nil }
-        return s
+    private struct WireStarted: Decodable { let sessionId: String, epoch: String, scopeRevision: UInt32, acceptedFeatures: WireFeatures, media: WireMedia, expiresAt: UInt64 }
+    private struct LossyElement<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: any Decoder) { value = try? T(from: decoder) }
     }
-
-    private static func validText(_ value: Any?, maxScalars: Int = maxTextScalars) -> String? {
-        guard let s = value as? String, s.unicodeScalars.count <= maxScalars else { return nil }
-        return s
+    private struct WireV1Transport: Decodable { let transport: String, available: Bool, authPolicy: String, reason: String?, byokProviders: [String]?, voices: [String]? }
+    private struct WireV1Caps: Decodable { let consumerOauthProxyingAllowed: Bool, modes: [String]?, transports: [LossyElement<WireV1Transport>]?, activeSessionCount: UInt32?, maxConcurrentSessions: UInt32? }
+    private struct WireBargeIn: Decodable { let sessionId: String, accepted: Bool, cancelledTurnId: UInt64, activeTurnId: UInt64, state: String }
+    private struct WireVoiceOption: Decodable {
+        let id: String?, name: String?, category: String?
+        var toModel: LiveVoiceVoiceOption? { guard let id, !id.isEmpty, let name, !name.isEmpty else { return nil }; return LiveVoiceVoiceOption(id: id, name: name, category: category) }
     }
+    private struct WireByokProvider: Decodable { let provider: String, label: String, hasStoredKey: Bool, keySource: String, ready: Bool, supportsRealtime: Bool, supportsStt: Bool, supportsTts: Bool, defaultVoice: String, voices: [LossyElement<WireVoiceOption>]?, reason: String? }
+    private struct WireByokSettings: Decodable { let hearingProvider: String?, speakingProvider: String?, voices: [String: String]?, models: [String: String]? }
+    private struct WireByokSnapshot: Decodable { let consumerOauthProxyingAllowed: Bool, providers: [LossyElement<WireByokProvider>], settings: WireByokSettings }
 
-    private static func validNonBlankText(_ value: Any?, maxScalars: Int = maxTextScalars) -> String? {
-        guard let s = validText(value, maxScalars: maxScalars), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return s
-    }
-
-    private static func parseUInt32(_ value: Any?) -> UInt32? {
-        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
-        let d = n.doubleValue
-        guard d.isFinite, d >= 0, d <= Double(UInt32.max), d.rounded() == d else { return nil }
-        return UInt32(d)
-    }
-
-    private static func parseSafeUInt64(_ value: Any?) -> UInt64? {
-        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
-        let d = n.doubleValue
-        guard d.isFinite, d >= 0, d <= Double(maxSafeWireInteger), d.rounded() == d else { return nil }
-        return UInt64(d)
-    }
-
-    private static func parseFeatures(_ dict: [String: Any]) -> LiveVoiceV2Features? {
-        guard let canType = dict["canType"] as? Bool,
-              let canSaveSummary = dict["canSaveSummary"] as? Bool,
-              let playbackFeedback = dict["playbackFeedback"] as? Bool,
-              let rawScopes = dict["workScopes"] as? [String], rawScopes.count <= 8,
-              let rawObs = dict["observations"] as? [String], rawObs.count <= 8 else { return nil }
-        let scopes = rawScopes.compactMap(LiveVoiceV2Scope.init(rawValue:))
-        let obs = rawObs.compactMap(LiveVoiceV2Observation.init(rawValue:))
-        guard scopes.count == rawScopes.count, obs.count == rawObs.count else { return nil }
-        return LiveVoiceV2Features(canType: canType, canSaveSummary: canSaveSummary, workScopes: scopes, playbackFeedback: playbackFeedback, observations: obs)
-    }
-
-    private static func parseMedia(_ dict: [String: Any]) -> LiveVoiceV2Media? {
-        guard let kind = dict["kind"] as? String else { return nil }
-        switch kind {
-        case "codex_webrtc": return validNonBlankText(dict["answer"], maxScalars: maxSdpScalars).map(LiveVoiceV2Media.codexWebrtc)
-        case "openai_webrtc": return validNonBlankText(dict["answer"], maxScalars: maxSdpScalars).map(LiveVoiceV2Media.openaiWebrtc)
-        case "gemini_pcm", "xai_pcm", "local_stt":
-            guard let format = (dict["format"] as? String).flatMap(LiveVoiceV2Format.init(rawValue:)),
-                  let rate = parseUInt32(dict["sampleRateHz"]), rate > 0 else { return nil }
-            if kind == "gemini_pcm" { return .geminiPcm(format: format, sampleRateHz: rate) }
-            if kind == "xai_pcm" { return .xaiPcm(format: format, sampleRateHz: rate) }
-            return .localStt(format: format, sampleRateHz: rate)
-        default: return nil
+    private struct WireLink: Decodable { let kind: LiveVoiceV2LinkKind, targetRef: String, label: String }
+    private struct WireWork: Decodable {
+        let jobId: String, revision: UInt32, state: LiveVoiceV2WorkState, targetRef: String, title: String, activity: String?
+        let summary: String?, links: [WireLink], requestId: String?, actions: [LiveVoiceV2Action], noticeId: String?, resultCode: String?
+        func toModel() -> LiveVoiceV2Work? {
+            guard validID(jobId) != nil, validID(targetRef) != nil, validNonBlank(title) != nil, links.count <= maxCards, actions.count <= maxCards else { return nil }
+            let mappedLinks = links.compactMap { l -> LiveVoiceV2Link? in (validID(l.targetRef) != nil && validNonBlank(l.label) != nil) ? LiveVoiceV2Link(kind: l.kind, targetRef: l.targetRef, label: l.label) : nil }
+            guard mappedLinks.count == links.count else { return nil }
+            return LiveVoiceV2Work(jobID: jobId, revision: revision, state: state, targetRef: targetRef, title: title, activity: activity.flatMap(LiveVoiceV2Activity.init(rawValue:)), summary: validText(summary), links: mappedLinks, requestID: validID(requestId), actions: actions, noticeID: validID(noticeId), resultCode: validID(resultCode))
         }
     }
+    private struct WireCaption: Decodable {
+        let turnId: String, outputGeneration: String?, role: LiveVoiceV2Role, segmentId: String, utteranceId: String, rev: UInt32, op: LiveVoiceV2Op
+        let text: String?, reason: String?, heardMs: UInt32?, heardChars: UInt32?, clientEventId: String?
+        func toModel(requireText: Bool) -> LiveVoiceV2Caption? {
+            guard validID(turnId) != nil, validID(segmentId) != nil, validID(utteranceId) != nil, !(op == .interrupt && role != .assistant) else { return nil }
+            if let outputGeneration, validID(outputGeneration) == nil { return nil }
+            if let reason, validID(reason) == nil { return nil }
+            if let clientEventId, validID(clientEventId) == nil { return nil }
+            if let text, validText(text) == nil { return nil }
+            if (requireText || op == .append || op == .replace) && text == nil { return nil }
+            return LiveVoiceV2Caption(turnID: turnId, outputGeneration: outputGeneration, role: role, segmentID: segmentId, utteranceID: utteranceId, rev: rev, op: op, text: text, reason: reason, heardMs: heardMs, heardChars: heardChars, clientEventID: clientEventId)
+        }
+    }
+    private struct WireSnapSeg: Decodable { let firstSeq: UInt32, caption: WireCaption }
+    private struct WireGen: Decodable { let turnId: String, outputGeneration: String, cut: Bool }
+    private struct WireNotice: Decodable { let noticeId: String, jobId: String, text: String }
+    private struct WirePayload: Decodable {
+        let kind: String
+        let turnId: String?, outputGeneration: String?, input: LiveVoiceV2InputPhase?, output: LiveVoiceV2OutputPhase?, reason: String?
+        let role: LiveVoiceV2Role?, segmentId: String?, utteranceId: String?, rev: UInt32?, op: LiveVoiceV2Op?, text: String?, heardMs: UInt32?, heardChars: UInt32?, clientEventId: String?
+        let jobId: String?, revision: UInt32?, state: LiveVoiceV2WorkState?, targetRef: String?, title: String?, activity: String?, summary: String?, links: [WireLink]?, requestId: String?, actions: [LiveVoiceV2Action]?, noticeId: String?, resultCode: String?
+        let code: LiveVoiceV2Code?, recoverable: Bool?, retryAfterMs: UInt32?
+        let throughSeq: UInt32?, activeSegments: [WireSnapSeg]?, recentFinals: [WireSnapSeg]?, jobs: [WireWork]?, generations: [WireGen]?, notices: [WireNotice]?
 
-    private static func parsePayload(_ dict: [String: Any]) -> LiveVoiceV2Payload? {
-        guard let kind = dict["kind"] as? String else { return nil }
-        switch kind {
-        case "caption": return parseCaption(dict, requireText: false).map(LiveVoiceV2Payload.caption)
-        case "phase":
-            guard let turnID = validID(dict["turnId"]),
-                  let input = (dict["input"] as? String).flatMap(LiveVoiceV2InputPhase.init(rawValue:)),
-                  let output = (dict["output"] as? String).flatMap(LiveVoiceV2OutputPhase.init(rawValue:)) else { return nil }
-            if let rawGen = dict["outputGeneration"], !(rawGen is NSNull), validID(rawGen) == nil { return nil }
-            if let rawReason = dict["reason"], !(rawReason is NSNull), validID(rawReason) == nil { return nil }
-            return .phase(LiveVoiceV2Phase(turnID: turnID, outputGeneration: validID(dict["outputGeneration"]), input: input, output: output, reason: validID(dict["reason"])))
-        case "work": return parseWork(dict).map(LiveVoiceV2Payload.work)
-        case "error", "closed":
-            guard let code = (dict["code"] as? String).flatMap(LiveVoiceV2Code.init(rawValue:)),
-                  let recoverable = dict["recoverable"] as? Bool else { return nil }
-            var retryAfterMs: UInt32?
-            if let rawRetry = dict["retryAfterMs"], !(rawRetry is NSNull) {
-                guard let parsed = parseUInt32(rawRetry) else { return nil }
-                retryAfterMs = parsed
+        func toModel() -> LiveVoiceV2Payload? {
+            switch kind {
+            case "caption":
+                guard let t = turnId, let r = role, let s = segmentId, let u = utteranceId, let rv = rev, let o = op else { return nil }
+                return WireCaption(turnId: t, outputGeneration: outputGeneration, role: r, segmentId: s, utteranceId: u, rev: rv, op: o, text: text, reason: reason, heardMs: heardMs, heardChars: heardChars, clientEventId: clientEventId).toModel(requireText: false).map(LiveVoiceV2Payload.caption)
+            case "phase":
+                guard let t = validID(turnId), let inp = input, let out = output else { return nil }
+                if let g = outputGeneration, validID(g) == nil { return nil }; if let r = reason, validID(r) == nil { return nil }
+                return .phase(LiveVoiceV2Phase(turnID: t, outputGeneration: outputGeneration, input: inp, output: out, reason: reason))
+            case "work":
+                guard let j = jobId, let rv = revision, let st = state, let tr = targetRef, let ti = title, let ls = links, let ac = actions else { return nil }
+                return WireWork(jobId: j, revision: rv, state: st, targetRef: tr, title: ti, activity: activity, summary: summary, links: ls, requestId: requestId, actions: ac, noticeId: noticeId, resultCode: resultCode).toModel().map(LiveVoiceV2Payload.work)
+            case "error", "closed":
+                guard let c = code, let rec = recoverable else { return nil }
+                return kind == "error" ? .error(code: c, recoverable: rec, retryAfterMs: retryAfterMs) : .closed(code: c, recoverable: rec, retryAfterMs: retryAfterMs)
+            case "snapshot":
+                guard let ts = throughSeq, let rA = activeSegments, rA.count <= 256, let rF = recentFinals, rF.count <= 256,
+                      let rJ = jobs, rJ.count <= 256, let rG = generations, rG.count <= 256, let rN = notices, rN.count <= 256 else { return nil }
+                let a = rA.compactMap { s in s.caption.toModel(requireText: true).map { LiveVoiceV2SnapshotSegment(firstSeq: s.firstSeq, caption: $0) } }
+                let f = rF.compactMap { s in s.caption.toModel(requireText: true).map { LiveVoiceV2SnapshotSegment(firstSeq: s.firstSeq, caption: $0) } }
+                let j = rJ.compactMap { $0.toModel() }
+                let g = rG.compactMap { x in (validID(x.turnId) != nil && validID(x.outputGeneration) != nil) ? LiveVoiceV2GenerationState(turnID: x.turnId, outputGeneration: x.outputGeneration, cut: x.cut) : nil }
+                let n = rN.compactMap { x in (validID(x.noticeId) != nil && validID(x.jobId) != nil && validNonBlank(x.text) != nil) ? LiveVoiceV2Notice(noticeID: x.noticeId, jobID: x.jobId, text: x.text) : nil }
+                guard a.count == rA.count, f.count == rF.count, j.count == rJ.count, g.count == rG.count, n.count == rN.count else { return nil }
+                return .snapshot(LiveVoiceV2Snapshot(throughSeq: ts, activeSegments: a, recentFinals: f, jobs: j, generations: g, notices: n))
+            default: return nil
             }
-            return kind == "error" ? .error(code: code, recoverable: recoverable, retryAfterMs: retryAfterMs) : .closed(code: code, recoverable: recoverable, retryAfterMs: retryAfterMs)
-        case "snapshot":
-            guard let throughSeq = parseUInt32(dict["throughSeq"]),
-                  let rawActive = dict["activeSegments"] as? [[String: Any]], rawActive.count <= 256,
-                  let rawFinals = dict["recentFinals"] as? [[String: Any]], rawFinals.count <= 256,
-                  let rawJobs = dict["jobs"] as? [[String: Any]], rawJobs.count <= 256,
-                  let rawGens = dict["generations"] as? [[String: Any]], rawGens.count <= 256,
-                  let rawNotices = dict["notices"] as? [[String: Any]], rawNotices.count <= 256 else { return nil }
-            let active = rawActive.compactMap(parseSnapshotSegment)
-            let finals = rawFinals.compactMap(parseSnapshotSegment)
-            let jobs = rawJobs.compactMap(parseWork)
-            let gens = rawGens.compactMap { g -> LiveVoiceV2GenerationState? in
-                guard let t = validID(g["turnId"]), let gen = validID(g["outputGeneration"]), let cut = g["cut"] as? Bool else { return nil }
-                return LiveVoiceV2GenerationState(turnID: t, outputGeneration: gen, cut: cut)
-            }
-            let notices = rawNotices.compactMap { n -> LiveVoiceV2Notice? in
-                guard let nid = validID(n["noticeId"]), let jid = validID(n["jobId"]), let text = validNonBlankText(n["text"]) else { return nil }
-                return LiveVoiceV2Notice(noticeID: nid, jobID: jid, text: text)
-            }
-            guard active.count == rawActive.count, finals.count == rawFinals.count, jobs.count == rawJobs.count, gens.count == rawGens.count, notices.count == rawNotices.count else { return nil }
-            return .snapshot(LiveVoiceV2Snapshot(throughSeq: throughSeq, activeSegments: active, recentFinals: finals, jobs: jobs, generations: gens, notices: notices))
-        default: return nil
         }
     }
-
-    private static func parseSnapshotSegment(_ dict: [String: Any]) -> LiveVoiceV2SnapshotSegment? {
-        guard let firstSeq = parseUInt32(dict["firstSeq"]),
-              let captionDict = dict["caption"] as? [String: Any],
-              let caption = parseCaption(captionDict, requireText: true) else { return nil }
-        return LiveVoiceV2SnapshotSegment(firstSeq: firstSeq, caption: caption)
-    }
-
-    private static func parseCaption(_ dict: [String: Any], requireText: Bool) -> LiveVoiceV2Caption? {
-        guard let turnID = validID(dict["turnId"]), let segmentID = validID(dict["segmentId"]),
-              let utteranceID = validID(dict["utteranceId"]),
-              let role = (dict["role"] as? String).flatMap(LiveVoiceV2Role.init(rawValue:)),
-              let op = (dict["op"] as? String).flatMap(LiveVoiceV2Op.init(rawValue:)),
-              let rev = parseUInt32(dict["rev"]),
-              !(op == .interrupt && role != .assistant) else { return nil }
-        let textValue: String?
-        if let rawText = dict["text"], !(rawText is NSNull) {
-            guard let valid = validText(rawText) else { return nil }
-            textValue = valid
-        } else { textValue = nil }
-        if (requireText || op == .append || op == .replace) && textValue == nil { return nil }
-        return LiveVoiceV2Caption(
-            turnID: turnID, outputGeneration: validID(dict["outputGeneration"]), role: role, segmentID: segmentID,
-            utteranceID: utteranceID, rev: rev, op: op, text: textValue, reason: validID(dict["reason"]),
-            heardMs: parseUInt32(dict["heardMs"]), heardChars: parseUInt32(dict["heardChars"]), clientEventID: validID(dict["clientEventId"])
-        )
-    }
-
-    private static func parseWork(_ dict: [String: Any]) -> LiveVoiceV2Work? {
-        guard let jobID = validID(dict["jobId"]), let revision = parseUInt32(dict["revision"]),
-              let state = (dict["state"] as? String).flatMap(LiveVoiceV2WorkState.init(rawValue:)),
-              let targetRef = validID(dict["targetRef"]), let title = validNonBlankText(dict["title"]),
-              let rawLinks = dict["links"] as? [[String: Any]], rawLinks.count <= maxCards,
-              let rawActions = dict["actions"] as? [String], rawActions.count <= maxCards else { return nil }
-        let links = rawLinks.compactMap { l -> LiveVoiceV2Link? in
-            guard let kind = (l["kind"] as? String).flatMap(LiveVoiceV2LinkKind.init(rawValue:)),
-                  let ref = validID(l["targetRef"]), let label = validNonBlankText(l["label"]) else { return nil }
-            return LiveVoiceV2Link(kind: kind, targetRef: ref, label: label)
-        }
-        let actions = rawActions.compactMap(LiveVoiceV2Action.init(rawValue:))
-        guard links.count == rawLinks.count, actions.count == rawActions.count else { return nil }
-        return LiveVoiceV2Work(
-            jobID: jobID, revision: revision, state: state, targetRef: targetRef, title: title,
-            activity: (dict["activity"] as? String).flatMap(LiveVoiceV2Activity.init(rawValue:)),
-            summary: validText(dict["summary"]), links: links, requestID: validID(dict["requestId"]),
-            actions: actions, noticeID: validID(dict["noticeId"]), resultCode: validID(dict["resultCode"])
-        )
-    }
-
-    private static func parseVoiceOptions(_ array: [[String: Any]]) -> [LiveVoiceVoiceOption] {
-        array.compactMap { item in
-            guard let id = item["id"] as? String, !id.isEmpty, let name = item["name"] as? String, !name.isEmpty else { return nil }
-            return LiveVoiceVoiceOption(id: id, name: name, category: item["category"] as? String)
-        }
-    }
+    private struct WireServerFrame: Decodable { let v: UInt32, sessionId: String, epoch: String, seq: UInt32, scopeRevision: UInt32, payload: WirePayload }
 }

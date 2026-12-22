@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings > Archived threads (S2-P1-13 / S2-P2-6) -->
+    <string name="settings_archive_options_a11y">Opções de threads arquivadas</string>
+    <string name="settings_archive_sort_by_date">Ordenar por data de arquivamento</string>
+    <string name="settings_archive_refresh">Atualizar threads arquivadas</string>
+    <string name="settings_archive_empty_detail">As threads que você arquivar aparecerão aqui.</string>
+    <string name="settings_archive_no_match_title">Nenhuma thread correspondente</string>
+    <string name="settings_archive_no_match_detail">Tente outra busca ou ambiente.</string>
+    <string name="settings_archive_remote_manage">Gerencie esta thread em %1$s.</string>
+    <string name="settings_archive_remote_fallback">o Mac remoto</string>
+    <string name="settings_archive_unarchive_a11y">Desarquivar %1$s</string>
+    <string name="settings_archive_delete_a11y">Excluir %1$s</string>
+
+    <!-- Settings > Machines (S2-P1-14) -->
+    <string name="settings_machines_empty_detail">Emparelhe este telefone com um computador executando GOAT para acessar seus bots, threads e aprovações aqui.</string>
+    <string name="settings_machines_no_hub_selected">Nenhum Hub selecionado</string>
+    <string name="settings_machines_hub_summary">Máquina principal sempre ligada que coordena sua frota, sincronização móvel e bots.</string>
+    <string name="settings_machines_fleet_online_count">Frota %1$d/%2$d online</string>
+    <string name="settings_machines_saved_environment">Ambiente salvo</string>
+    <string name="settings_machines_pr_routing_a11y">Roteamento de pull requests de %1$s</string>
+    <string name="settings_machines_pr_routing_off_label">Desativado</string>
+    <string name="settings_machines_pr_routing_off_desc">Manter solicitações de controle de código neste ambiente.</string>
+    <string name="settings_machines_pr_routing_read_label">Ler PRs</string>
+    <string name="settings_machines_pr_routing_read_desc">Compartilhar dados de PR com outros ambientes habilitados.</string>
+    <string name="settings_machines_pr_routing_read_write_label">Ler e agir</string>
+    <string name="settings_machines_pr_routing_read_write_desc">As ações podem usar permissões de controle de código mais amplas do que o ambiente original.</string>
+    <string name="settings_machines_pr_routing_footer">Escolha ambientes confiáveis para compartilhar dados de PR e usar o acesso de controle de código entre si. Habilite ambos os ambientes. Isso se aplica apenas a este cliente.</string>
+</resources>

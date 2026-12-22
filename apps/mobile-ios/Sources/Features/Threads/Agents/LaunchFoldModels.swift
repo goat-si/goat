@@ -8,7 +8,60 @@ public enum LaunchFoldConstants {
     public static let indent = 16
     public static let maxIndent = 4
 }
-public struct LaunchGroupSummary: Sendable, Equatable { public var count: Int; public var running: Int; public var attention: Int; public var states: [LaunchChildState]; public var text: String; public var dots: [LaunchChildState] }
+public struct LaunchGroupSummary: Sendable, Equatable {
+    public var count: Int
+    public var running: Int
+    public var attention: Int
+    public var states: [LaunchChildState]
+    public var text: String
+    public var dots: [LaunchChildState]
+    /// Loaded direct children classified as subagents (`parent.threadId` / `lineageRelationship == "subagent"` / `delegate_task`).
+    public var subagentCount: Int
+    /// Loaded direct children classified as launched subthreads (`thread.launch` / organized child).
+    public var subthreadCount: Int
+
+    public init(
+        count: Int,
+        running: Int,
+        attention: Int,
+        states: [LaunchChildState],
+        text: String,
+        dots: [LaunchChildState],
+        subagentCount: Int = 0,
+        subthreadCount: Int = 0
+    ) {
+        self.count = count
+        self.running = running
+        self.attention = attention
+        self.states = states
+        self.text = text
+        self.dots = dots
+        self.subagentCount = max(0, subagentCount)
+        self.subthreadCount = max(0, subthreadCount)
+    }
+
+    /// RN `ThreadListV2LaunchGroupRow` renders only the chevron, thread count summary, and state dots
+    /// without any subagent/subthread kind icon in the Threads List.
+    public var soleChildKind: ThreadChildKind? { nil }
+
+    /// Strict RN `launchGroupSummaryText` (`packages/client-runtime/src/state/launchFold.ts:323-333`):
+    /// - EN: `"{count} thread(s) · {running} running · {attention} need(s) you"`
+    /// - KO: `"스레드 {count} · {running}개 실행 중 · {attention}건 확인 필요"`
+    /// Never displays subagent/subthread breakdowns in the Threads List.
+    public func localizedDisplayText(locale: Locale = GoatL10n.activeLocale) -> String {
+        let isKo = GoatL10n.isKoreanLocale(locale)
+        var parts: [String] = [
+            isKo ? "스레드 \(count)" : "\(count) \(count == 1 ? "thread" : "threads")",
+        ]
+        if running > 0 {
+            parts.append(isKo ? "\(running)개 실행 중" : "\(running) running")
+        }
+        if attention > 0 {
+            parts.append(isKo ? "\(attention)건 확인 필요" : "\(attention) \(attention == 1 ? "needs" : "need") you")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
 public struct LaunchGroupLayout<Child: Sendable>: Sendable { public var shown: [Child]; public var hiddenCount: Int }
 extension LaunchGroupLayout: Equatable where Child: Equatable {}
 
@@ -18,7 +71,9 @@ public func summarizeLaunchGroup(
     totalCount: Int? = nil,
     runningCount: Int? = nil,
     attentionCount: Int? = nil,
-    unloadedCount: Int = 0
+    unloadedCount: Int = 0,
+    subagentCount: Int = 0,
+    subthreadCount: Int = 0
 ) -> LaunchGroupSummary {
     let loadedRunning = states.filter { $0 == .working }.count
     let loadedAttention = states.filter { $0 == .attention }.count
@@ -47,13 +102,20 @@ public func summarizeLaunchGroup(
         attention: attention,
         states: states,
         text: parts.joined(separator: " · "),
-        dots: dots
+        dots: dots,
+        subagentCount: subagentCount,
+        subthreadCount: subthreadCount
     )
 }
 
 /// Summarizes loaded child states while rolling up host-authoritative `ThreadChildCounts` when larger
 /// (preserving real launcher counts when root-paging or host caps omit quiet children).
-public func summarizeLaunchGroup(_ states: [LaunchChildState], hostCounts: ThreadChildCounts) -> LaunchGroupSummary {
+public func summarizeLaunchGroup(
+    _ states: [LaunchChildState],
+    hostCounts: ThreadChildCounts,
+    subagentCount: Int = 0,
+    subthreadCount: Int = 0
+) -> LaunchGroupSummary {
     var loadedRunning = 0
     var loadedAttention = 0
     for state in states {
@@ -91,14 +153,23 @@ public func summarizeLaunchGroup(_ states: [LaunchChildState], hostCounts: Threa
         }
         displayStates = dots
     }
-    return buildLaunchGroupSummary(count: count, running: running, attention: attention, states: displayStates)
+    return buildLaunchGroupSummary(
+        count: count,
+        running: running,
+        attention: attention,
+        states: displayStates,
+        subagentCount: subagentCount,
+        subthreadCount: subthreadCount
+    )
 }
 
 private func buildLaunchGroupSummary(
     count: Int,
     running: Int,
     attention: Int,
-    states: [LaunchChildState]
+    states: [LaunchChildState],
+    subagentCount: Int = 0,
+    subthreadCount: Int = 0
 ) -> LaunchGroupSummary {
     var parts = ["\(count) \(count == 1 ? "thread" : "threads")"]
     if running > 0 { parts.append("\(running) running") }
@@ -109,7 +180,9 @@ private func buildLaunchGroupSummary(
         attention: attention,
         states: states,
         text: parts.joined(separator: " · "),
-        dots: Array(states.prefix(LaunchFoldConstants.maxDots))
+        dots: Array(states.prefix(LaunchFoldConstants.maxDots)),
+        subagentCount: subagentCount,
+        subthreadCount: subthreadCount
     )
 }
 

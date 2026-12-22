@@ -29,12 +29,14 @@ internal suspend fun ArtifactsController.runTogglePin(
     version: Int,
     pinned: Boolean,
 ) {
-    mutableState.update { prev -> prev.viewer?.let { prev.copy(viewer = it.copy(pinBusy = true, pinMessage = null)) } ?: prev }
+    mutableState.update { prev ->
+        prev.viewer?.let { prev.copy(actionError = null, viewer = it.copy(pinBusy = true, pinMessage = null)) } ?: prev
+    }
     val seq = currentOpenSeq()
     val id = state.artifact.artifactId
     try {
         val result = safeArtifactCall { host.setArtifactPinned(environmentId, id, version, pinned) }
-        if (stopOnDenial(result)) return
+        if (stopOnWriteDenial(result)) return
         when (result) {
             is HostCallResult.Success -> {
                 val updated = result.value.artifact
@@ -62,7 +64,7 @@ internal suspend fun ArtifactsController.runTogglePin(
                 mutableState.update { prev ->
                     val v = prev.viewer
                     if (v == null || v.artifact.artifactId != id || currentOpenSeq() != seq) prev
-                    else prev.copy(viewer = v.copy(pinBusy = false, pinMessage = message))
+                    else prev.copy(actionError = message, viewer = v.copy(pinBusy = false, pinMessage = message))
                 }
             }
         }
@@ -80,7 +82,7 @@ internal suspend fun ArtifactsController.runRename(state: ArtifactViewerState, t
     val owner = currentOpenSeq()
     try {
         val result = safeArtifactCall { host.renameArtifact(environmentId, state.artifact.artifactId, title) }
-        if (stopOnDenial(result)) return
+        if (stopOnWriteDenial(result)) return
         updateActionState(owner) { it.copy(actionBusy = false) }
         when (result) {
             is HostCallResult.Success -> {
@@ -108,7 +110,7 @@ internal suspend fun ArtifactsController.runStar(state: ArtifactViewerState) {
     val owner = currentOpenSeq()
     try {
         val result = safeArtifactCall { host.setArtifactStarred(environmentId, state.artifact.artifactId, !state.artifact.starred) }
-        if (stopOnDenial(result)) return
+        if (stopOnWriteDenial(result)) return
         updateActionState(owner) { it.copy(actionBusy = false) }
         when (result) {
             is HostCallResult.Success -> {
@@ -129,7 +131,7 @@ internal suspend fun ArtifactsController.runDelete(state: ArtifactViewerState, o
     val seq = currentOpenSeq()
     try {
         val result = safeArtifactCall { host.deleteArtifact(environmentId, state.artifact.artifactId, state.artifact.latestVersion) }
-        if (stopOnDenial(result)) return
+        if (stopOnWriteDenial(result)) return
         when (result) {
             is HostCallResult.Success -> {
                 withCacheIo { cache.remove(state.artifact.artifactId) }
@@ -196,7 +198,7 @@ private suspend fun ArtifactsController.runVersionWriteMutation(
     val owner = currentOpenSeq()
     try {
         val result = safeArtifactCall(call)
-        if (stopOnDenial(result)) return
+        if (stopOnWriteDenial(result)) return
         updateActionState(owner) { it.copy(actionBusy = false) }
         when (result) {
             is HostCallResult.Success -> {

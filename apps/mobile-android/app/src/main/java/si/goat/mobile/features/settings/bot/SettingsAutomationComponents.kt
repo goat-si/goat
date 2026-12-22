@@ -75,12 +75,14 @@ internal fun SettingsAutomationOrProjectBody(
 internal fun GoatBotProfileEditDialog(
     initialName: String,
     initialPurpose: String,
+    initialInstructions: String = "",
     onDismiss: () -> Unit,
-    onSave: (String, String) -> Unit,
+    onSave: (String, String, String?) -> Unit,
 ) {
     val colors = GoatTheme.colors
     var name by remember(initialName) { mutableStateOf(initialName) }
     var purpose by remember(initialPurpose) { mutableStateOf(initialPurpose) }
+    var instructions by remember(initialInstructions) { mutableStateOf(initialInstructions) }
     val canSave = name.trim().isNotEmpty()
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -101,10 +103,25 @@ internal fun GoatBotProfileEditDialog(
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    value = instructions,
+                    onValueChange = { instructions = it.take(si.goat.mobile.features.settings.LiveSettingsSuiteService.MAX_BOT_INSTRUCTIONS_CHARS) },
+                    label = { Text("Instructions") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(name.trim(), purpose.trim()) }, enabled = canSave) {
+            TextButton(
+                onClick = {
+                    val trimmedInstructions = instructions.trim()
+                    val instructionsArg = if (trimmedInstructions != initialInstructions.trim()) trimmedInstructions else null
+                    onSave(name.trim(), purpose.trim(), instructionsArg)
+                },
+                enabled = canSave,
+            ) {
                 Text(localizedSettingsText("Save"), color = if (canSave) colors.foreground else colors.foregroundMuted)
             }
         },

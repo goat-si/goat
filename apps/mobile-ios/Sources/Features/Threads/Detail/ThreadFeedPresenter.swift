@@ -85,6 +85,8 @@ public struct ThreadFeedMessageRow: Identifiable, Sendable, Equatable {
     public var checkpoint: ThreadFeedCheckpoint?
     /// The turn's saved artifacts, set on the row that shows the turn's meta (RN `TurnArtifactCards` by run).
     public var artifacts: [ThreadFeedArtifactRef] = []
+    /// Child/launched thread cards started or messaged in this turn (Desktop/RN `TurnThreadCards`).
+    public var turnThreadCards: [ThreadFeedTurnThreadCard] = []
     /// RN `canReadResponse` (`thread-feed/assistantReader.ts:6-19`): a settled assistant reply of at least 800
     /// UTF-16 units in a run that did not fail.
     public var canReadResponse: Bool = false
@@ -184,6 +186,9 @@ public enum ThreadFeedPresenter {
                 checkpointByRun[checkpoint.runID] = checkpoint
             }
         }
+        let turnCards = TurnThreadCardsExtractor.cardsByTerminalMessage(sourceFeed, activeRunID: activeRunID)
+        let turnThreadCardsByMessage = turnCards.byMessage
+        let coveredThreadCardRunIDs = turnCards.coveredRunIDs
         var liveFold = LiveFold(
             feed: sourceFeed,
             activeRunID: activeRunID,
@@ -219,7 +224,8 @@ public enum ThreadFeedPresenter {
                     message: message,
                     showsAssistantMeta: showsMeta,
                     checkpoint: message.checkpoint,
-                    artifacts: showsMeta ? (artifactsByMessage[message.id] ?? []) : []
+                    artifacts: showsMeta ? (artifactsByMessage[message.id] ?? []) : [],
+                    turnThreadCards: showsMeta ? (turnThreadCardsByMessage[message.id] ?? []) : []
                 )
                 if message.item.role == .assistant, !message.item.isStreaming, let runID = message.runID,
                    !failedRunIDs.contains(runID), message.item.body.utf16.count >= 800 {
@@ -252,7 +258,8 @@ public enum ThreadFeedPresenter {
                     activeRunID: activeRunID,
                     isWorking: isWorking,
                     activeTail: isActiveTailGroup,
-                    checkpointByRun: checkpointByRun
+                    checkpointByRun: checkpointByRun,
+                    coveredThreadCardRunIDs: coveredThreadCardRunIDs
                 )
             case .item(let item):
                 result.append(.item(item))
@@ -301,7 +308,8 @@ public enum ThreadFeedPresenter {
         activeRunID: String?,
         isWorking: Bool,
         activeTail: Bool,
-        checkpointByRun: [String: ThreadFeedCheckpoint]
+        checkpointByRun: [String: ThreadFeedCheckpoint],
+        coveredThreadCardRunIDs: Set<String> = []
     ) {
         if group.isSubagentGroup {
             result.append(.subagents(ThreadSubagentGroupModel(
@@ -339,7 +347,14 @@ public enum ThreadFeedPresenter {
             anchorByActivity[activity.id] = anchor
         }
         let visible = group.activities.filter { activity in
-            isVisible(activity) || (isWorking && activity.lifecycle == .inProgress && activity.runID == activeRunID)
+            // Desktop parity (`apps/web/src/components/chat/turnThreadTargets.ts:141-151`): once a run's
+            // closing assistant reply renders `TurnThreadCards`, suppress duplicate standalone `thread_created` rows.
+            if activity.kind == .threadCreated,
+               let runID = activity.runID ?? group.runID,
+               coveredThreadCardRunIDs.contains(runID) {
+                return false
+            }
+            return isVisible(activity) || (isWorking && activity.lifecycle == .inProgress && activity.runID == activeRunID)
         }
         guard !visible.isEmpty else { return }
         var run: [ThreadFeedActivity] = []
@@ -650,7 +665,7 @@ extension ThreadFeedActivity {
             indicatesFailure: indicatesFailure, isProminentItem: isProminentItem, isUsageLimit: isUsageLimit,
             questionAnswer: questionAnswer, subagent: subagent, isStreaming: false, deferredWork: deferredWork,
             delegatedChildID: delegatedChildID, notifiedChildThreadID: notifiedChildThreadID,
-            savedArtifact: savedArtifact
+            savedArtifact: savedArtifact, turnThreadCards: turnThreadCards
         )
     }
 }

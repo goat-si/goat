@@ -23,16 +23,23 @@ import androidx.compose.material.icons.automirrored.rounded.CallMerge
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.ManageSearch
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
@@ -314,10 +321,13 @@ private fun ThreadActionsMenuItem.toGoatMenuAction(): GoatMenuAction = GoatMenuA
     destructive = destructive,
 )
 
+internal fun menuItemIconForTest(id: String, title: String): ImageVector? = menuItemIcon(id, title)
+
 private fun menuItemIcon(id: String, title: String): ImageVector? = when {
     id == "board" -> Icons.Rounded.Dashboard
     id == "copy-thread" || title == "Copy thread" -> Icons.Rounded.ContentCopy
     id == "find-in-thread" || title == "Find in thread" -> Icons.Rounded.Search
+    id == "search-history" || title == "Search history" -> Icons.AutoMirrored.Rounded.ManageSearch
     id.startsWith("project-script:") || title.startsWith("Run ") -> Icons.Rounded.PlayArrow
     id == "side-chat-open" || title == "Open side chat" -> Icons.AutoMirrored.Rounded.Chat
     id == "side-chat-back" || title == "Back to main thread" -> Icons.AutoMirrored.Rounded.ArrowBack
@@ -325,6 +335,12 @@ private fun menuItemIcon(id: String, title: String): ImageVector? = when {
     id == "input-history" || title == "Computer use history" -> Icons.Rounded.History
     id == "bot-follow" || id == "bot-stop-following" ||
         title == "Ask a bot to follow…" || title == "Stop following" -> Icons.Rounded.SmartToy
+    id == "restore-workspace" || title == "Restore workspace" -> Icons.Rounded.Restore
+    id == "goal-pause" || title == "Pause goal" -> Icons.Rounded.PauseCircleOutline
+    id == "goal-resume" || title == "Resume goal" -> Icons.Rounded.PlayCircleOutline
+    id == "goal-clear" || title == "Clear goal" -> Icons.Rounded.DeleteOutline
+    id == "resume-queue" || title == "Resume queue" -> Icons.Rounded.FastForward
+    id == "revert-checkpoint" || title == "Revert last checkpoint" -> Icons.AutoMirrored.Rounded.Undo
     title == "Open files" || title == "Close files" -> Icons.Rounded.Folder
     title.startsWith("Open terminal") -> Icons.Rounded.Terminal
     title == "Open git controls" -> Icons.Rounded.AccountTree

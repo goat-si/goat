@@ -39,6 +39,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -153,6 +154,11 @@ fun UsageScreen(
         onSelectMachineScope = usageViewModel::selectPeerMachine,
         onToggleEnvironment = usageViewModel::toggleEnvironment,
         onRefresh = usageViewModel::refresh,
+        onRefreshFleet = {
+            if (!state.isSummaryRefreshing) {
+                usageViewModel.load(refresh = true)
+            }
+        },
         onEnableCursorKeychain = usageViewModel::enableCursorKeychain,
         onOpenExternalUrl = openExternalUrl,
         onOpenAccount = onOpenAccount,
@@ -180,6 +186,7 @@ fun UsageScreenContent(
     onSelectMachineScope: (nodeId: String, name: String) -> Unit = { _, _ -> },
     onToggleEnvironment: (String) -> Unit = {},
     onRefresh: () -> Unit = {},
+    onRefreshFleet: () -> Unit = onRefresh,
     onEnableCursorKeychain: (String) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
     onOpenAccount: (
@@ -196,6 +203,7 @@ fun UsageScreenContent(
 ) {
     val colors = GoatTheme.colors
     var filterMenuExpanded by remember { mutableStateOf(false) }
+    var limitsScrollToTopNonce by remember { mutableIntStateOf(0) }
 
     val showFilterButton = state.tab != UsageTab.FLEET &&
         (state.environments.isNotEmpty() || state.selectedEnvironmentIds != null)
@@ -246,7 +254,7 @@ fun UsageScreenContent(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.FilterList,
-                                contentDescription = "Filter usage environments",
+                                contentDescription = stringResource(R.string.usage_filter_environments_a11y),
                                 tint = colors.foreground,
                             )
                             if (!allSelected) {
@@ -292,31 +300,65 @@ fun UsageScreenContent(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
+            val fleetLabel = stringResource(R.string.fleet_title)
+            val remainingLabel = stringResource(R.string.usage_tab_remaining)
+            val usageLabel = stringResource(R.string.usage_tab_tokens_and_cost)
             UsageSegmentedControl(
                 options = state.availableTabs,
                 selected = state.tab,
-                labelOf = { it.label },
-                onSelect = onSelectTab,
+                labelOf = { tab ->
+                    when (tab) {
+                        UsageTab.FLEET -> fleetLabel
+                        UsageTab.LIMITS -> remainingLabel
+                        UsageTab.USAGE -> usageLabel
+                    }
+                },
+                onSelect = { tab ->
+                    if (tab == state.tab && tab == UsageTab.LIMITS) {
+                        limitsScrollToTopNonce += 1
+                    } else {
+                        onSelectTab(tab)
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
 
         when (state.tab) {
             UsageTab.FLEET -> {
-                UsageFleetPane(
-                    state = state,
-                    onSelectPeerTokens = { nodeId, name ->
-                        onSelectMachineScope(nodeId, name)
-                        onSelectTab(UsageTab.USAGE)
-                    },
-                    onOpenThread = onOpenThread,
-                    onOpenConnections = onOpenConnections,
-                    onOpenScanQr = onOpenScanQr,
-                    onNewThread = onNewThread,
+                val fleetPullState = rememberPullToRefreshState()
+                val fleetCanRefresh = !state.isNotAttached
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                )
+                        .fillMaxWidth()
+                        .pullToRefresh(
+                            isRefreshing = state.isSummaryRefreshing,
+                            state = fleetPullState,
+                            enabled = fleetCanRefresh,
+                            onRefresh = onRefreshFleet,
+                        ),
+                ) {
+                    UsageFleetPane(
+                        state = state,
+                        onSelectPeerTokens = { nodeId, name ->
+                            onSelectMachineScope(nodeId, name)
+                            onSelectTab(UsageTab.USAGE)
+                        },
+                        onOpenThread = onOpenThread,
+                        onOpenConnections = onOpenConnections,
+                        onOpenScanQr = onOpenScanQr,
+                        onNewThread = onNewThread,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (fleetCanRefresh) {
+                        PullToRefreshDefaults.Indicator(
+                            state = fleetPullState,
+                            isRefreshing = state.isSummaryRefreshing,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
+                }
             }
 
             UsageTab.LIMITS -> {
@@ -340,6 +382,7 @@ fun UsageScreenContent(
                         onEnableCursorKeychain = onEnableCursorKeychain,
                         onOpenExternalUrl = onOpenExternalUrl,
                         onRetry = onRefresh,
+                        scrollToTopNonce = limitsScrollToTopNonce,
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (state.canPullToRefresh) {
@@ -449,7 +492,7 @@ private fun UsageEnvironmentFilterMenu(
                             color = colors.foreground,
                         )
                         Text(
-                            text = "Every machine a connected host reaches",
+                            text = stringResource(R.string.usage_filter_all_machines_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                             maxLines = 2,

@@ -1,7 +1,100 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
-/// Renders parsed review diff files, hunks, suppressed large/non-text cards, and interactive
-/// tap/long-press comment lines honoring `codeWordBreak` (U5-03, U5-06, U5-07, U5-08).
+/// Indexed diff line entry preserving each line's global `file.lineRows` index across hunk collapsing.
+public struct ReviewDiffIndexedLine: Identifiable, Sendable, Equatable {
+    public var id: String { line.id }
+    public let line: ReviewRenderableLineRow
+    public let lineIndex: Int
+
+    public init(line: ReviewRenderableLineRow, lineIndex: Int) {
+        self.line = line
+        self.lineIndex = lineIndex
+    }
+}
+
+/// One diff hunk (or leading orphan lines block) with its owned lines for per-hunk collapse & copy (`S2-P2-2`).
+public struct ReviewDiffHunkGroup: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let hunk: ReviewRenderableHunkRow?
+    public let lines: [ReviewDiffIndexedLine]
+
+    public init(id: String, hunk: ReviewRenderableHunkRow?, lines: [ReviewDiffIndexedLine]) {
+        self.id = id
+        self.hunk = hunk
+        self.lines = lines
+    }
+}
+
+/// Pure, testable diff grouping & unified copy formatting (`S2-P2-2`, matching Android `DiffViewerComponents.kt:335-382`).
+public enum ThreadReviewDiffSectionHelper {
+    public static func hunkGroups(for file: ReviewRenderableFile) -> [ReviewDiffHunkGroup] {
+        var groups: [ReviewDiffHunkGroup] = []
+        var currentHunk: ReviewRenderableHunkRow?
+        var currentLines: [ReviewDiffIndexedLine] = []
+        var lineCounter = 0
+
+        func flush() {
+            if let hunk = currentHunk {
+                groups.append(ReviewDiffHunkGroup(id: hunk.id, hunk: hunk, lines: currentLines))
+            } else if !currentLines.isEmpty {
+                groups.append(ReviewDiffHunkGroup(id: "\(file.id)-preamble", hunk: nil, lines: currentLines))
+            }
+            currentHunk = nil
+            currentLines = []
+        }
+
+        for row in file.rows {
+            switch row {
+            case .hunk(let hunk):
+                flush()
+                currentHunk = hunk
+            case .line(let line):
+                currentLines.append(ReviewDiffIndexedLine(line: line, lineIndex: lineCounter))
+                lineCounter += 1
+            }
+        }
+        flush()
+        return groups
+    }
+
+    public static func formatHunkDiff(_ hunk: ReviewRenderableHunkRow, lines: [ReviewRenderableLineRow]) -> String {
+        var parts: [String] = []
+        if let context = hunk.context, !context.isEmpty {
+            parts.append("\(hunk.header) \(context)")
+        } else {
+            parts.append(hunk.header)
+        }
+        for line in lines {
+            parts.append("\(line.changeMarker)\(line.content)")
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    public static func formatFileDiff(_ file: ReviewRenderableFile) -> String {
+        var parts: [String] = [
+            "--- a/\(file.previousPath ?? file.path)",
+            "+++ b/\(file.path)",
+        ]
+        for group in hunkGroups(for: file) {
+            if let hunk = group.hunk {
+                parts.append(formatHunkDiff(hunk, lines: group.lines.map(\.line)))
+            } else {
+                for entry in group.lines {
+                    parts.append("\(entry.line.changeMarker)\(entry.line.content)")
+                }
+            }
+        }
+        return parts.joined(separator: "\n")
+    }
+}
+
+/// Renders parsed review diff files, hunks (with per-hunk collapse & copy + file diff copy),
+/// suppressed large/non-text cards, and interactive tap/long-press comment lines honoring `codeWordBreak`.
 struct ThreadReviewDiffContent: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: ThreadReviewViewModel
@@ -54,6 +147,7 @@ struct ThreadReviewDiffContent: View {
 
 private struct ReviewDiffFileSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let file: ReviewRenderableFile
     let isExpanded: Bool
     let isViewed: Bool
@@ -68,18 +162,16 @@ private struct ReviewDiffFileSection: View {
     let onTapLine: (Int) -> Void
     let onLongPressLine: (Int) -> Void
 
-    private var indexedRows: [(row: ReviewRenderableRow, lineIndex: Int?)] {
-        var lineCounter = 0
-        return file.rows.map { row in
-            switch row {
-            case .hunk:
-                return (row, nil)
-            case .line:
-                let idx = lineCounter
-                lineCounter += 1
-                return (row, idx)
-            }
-        }
+    @State private var collapsedHunkIDs: Set<String> = []
+    @State private var copiedTargetID: String?
+    @State private var copyResetTask: Task<Void, Never>?
+
+    private var hunkGroups: [ReviewDiffHunkGroup] {
+        ThreadReviewDiffSectionHelper.hunkGroups(for: file)
+    }
+
+    private var isKorean: Bool {
+        GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     var body: some View {
@@ -103,10 +195,13 @@ private struct ReviewDiffFileSection: View {
                     lineWidth: GoatTokens.Layout.borderWidth
                 )
         )
+        .onDisappear { copyResetTask?.cancel() }
     }
 
     private var headerButton: some View {
-        HStack(spacing: 4) {
+        let fileCopyID = "file:\(file.id)"
+        let fileCopied = copiedTargetID == fileCopyID
+        return HStack(spacing: 2) {
             Button(action: onToggleExpanded) {
                 HStack(spacing: 8) {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
@@ -123,7 +218,7 @@ private struct ReviewDiffFileSection: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                         if let previousPath = file.previousPath {
-                            Text("Renamed from \(previousPath)")
+                            Text(isKorean ? "\(previousPath)에서 이름 변경" : "Renamed from \(previousPath)")
                                 .font(.system(size: 12, weight: .regular))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
@@ -151,12 +246,30 @@ private struct ReviewDiffFileSection: View {
             .buttonStyle(GoatPlainChromeButtonStyle())
             .accessibilityLabel("\(file.path), +\(file.additions) -\(file.deletions)")
 
+            if !file.rows.isEmpty {
+                Button {
+                    copyDiffText(ThreadReviewDiffSectionHelper.formatFileDiff(file), targetID: fileCopyID)
+                } label: {
+                    Image(systemName: fileCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(fileCopied ? palette.focus.color : palette.foregroundMuted.color)
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(GoatPlainChromeButtonStyle())
+                .accessibilityLabel(
+                    fileCopied
+                        ? (isKorean ? "복사됨" : "Copied")
+                        : (isKorean ? "\(file.path) diff 복사" : "Copy file diff, \(file.path)")
+                )
+            }
+
             Button(action: onToggleViewed) {
                 HStack(spacing: 4) {
                     Image(systemName: isViewed ? "checkmark.square.fill" : "square")
                         .font(.system(size: 14, weight: .medium))
-                    Text("Viewed")
-                        .font(.system(size: 12, weight: .medium))
+                    Text(isKorean ? "확인함" : "Viewed")
+                        .font(.system(size: 12, weight: isKorean ? .semibold : .medium))
                 }
                 .foregroundStyle(isViewed ? palette.focus.color : palette.foregroundMuted.color)
                 .padding(.horizontal, 10)
@@ -164,7 +277,11 @@ private struct ReviewDiffFileSection: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
-            .accessibilityLabel(isViewed ? "Viewed, \(file.path)" : "Mark viewed, \(file.path)")
+            .accessibilityLabel(
+                isViewed
+                    ? (isKorean ? "확인함, \(file.path)" : "Viewed, \(file.path)")
+                    : (isKorean ? "확인 표시, \(file.path)" : "Mark viewed, \(file.path)")
+            )
             .accessibilityAddTraits(isViewed ? .isSelected : [])
         }
     }
@@ -174,15 +291,32 @@ private struct ReviewDiffFileSection: View {
         switch file.previewState {
         case .suppressed(let reason, let title, let message, let actionLabel)
             where !(reason == .large && isLargeRevealed):
+            let displayTitle: String = if isKorean {
+                reason == .nonText ? "텍스트가 아닌 파일" : "큰 diff"
+            } else {
+                title
+            }
+            let displayMessage: String = if isKorean {
+                reason == .nonText
+                    ? "이 파일 형식에서는 diff 미리보기를 사용할 수 없습니다."
+                    : "큰 diff는 기본적으로 렌더링되지 않습니다."
+            } else {
+                message
+            }
+            let displayAction: String? = if isKorean, reason == .large, actionLabel != nil {
+                "diff 불러오기"
+            } else {
+                actionLabel
+            }
             VStack(alignment: .leading, spacing: 8) {
-                Text(title)
+                Text(displayTitle)
                     .font(GoatTokens.Typography.sectionTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text(message)
+                Text(displayMessage)
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
-                if reason == .large, let actionLabel {
-                    GoatSecondaryButton(actionLabel, action: onRevealLargeDiff)
+                if reason == .large, let displayAction {
+                    GoatSecondaryButton(displayAction, action: onRevealLargeDiff)
                         .padding(.top, 2)
                 }
             }
@@ -191,7 +325,7 @@ private struct ReviewDiffFileSection: View {
 
         default:
             if file.rows.isEmpty {
-                Text("No diff lines to display.")
+                Text(isKorean ? "표시할 변경 내용이 없습니다." : "No diff lines to display.")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -210,15 +344,22 @@ private struct ReviewDiffFileSection: View {
     private func rowsStack(wrapped: Bool) -> some View {
         let fontSize = max(GoatTypography.minimumPointSize, codeFontSize)
         return VStack(alignment: .leading, spacing: 0) {
-            ForEach(indexedRows, id: \.row.id) { entry in
-                switch entry.row {
-                case .hunk(let hunk):
-                    hunkRowView(hunk, fontSize: fontSize)
-                case .line(let line):
-                    if let lineIndex = entry.lineIndex {
+            ForEach(hunkGroups) { group in
+                let isCollapsed = group.hunk.map { collapsedHunkIDs.contains($0.id) } ?? false
+                if let hunk = group.hunk {
+                    hunkRowView(
+                        hunk,
+                        lines: group.lines.map(\.line),
+                        isCollapsed: isCollapsed,
+                        wrapped: wrapped,
+                        fontSize: fontSize
+                    )
+                }
+                if !isCollapsed {
+                    ForEach(group.lines) { entry in
                         lineRowView(
-                            line,
-                            lineIndex: lineIndex,
+                            entry.line,
+                            lineIndex: entry.lineIndex,
                             wrapped: wrapped,
                             fontSize: fontSize
                         )
@@ -228,22 +369,92 @@ private struct ReviewDiffFileSection: View {
         }
     }
 
-    private func hunkRowView(_ hunk: ReviewRenderableHunkRow, fontSize: CGFloat) -> some View {
-        HStack(spacing: 8) {
-            Text(hunk.header)
-                .font(.system(size: fontSize, weight: .semibold, design: .monospaced))
-                .foregroundStyle(palette.diffHunkForeground.color)
-            if let context = hunk.context, !context.isEmpty {
-                Text(context)
-                    .font(.system(size: fontSize, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
+    private func hunkRowView(
+        _ hunk: ReviewRenderableHunkRow,
+        lines: [ReviewRenderableLineRow],
+        isCollapsed: Bool,
+        wrapped: Bool,
+        fontSize: CGFloat
+    ) -> some View {
+        let hunkCopyID = "hunk:\(hunk.id)"
+        let hunkCopied = copiedTargetID == hunkCopyID
+        return HStack(spacing: 4) {
+            Button {
+                if isCollapsed {
+                    collapsedHunkIDs.remove(hunk.id)
+                } else {
+                    collapsedHunkIDs.insert(hunk.id)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.diffHunkForeground.color)
+                        .frame(width: 16)
+                    Text(hunk.header)
+                        .font(.system(size: fontSize, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.diffHunkForeground.color)
+                    if let context = hunk.context, !context.isEmpty {
+                        Text(context)
+                            .font(.system(size: fontSize, weight: .regular, design: .monospaced))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                    }
+                    if wrapped {
+                        Spacer(minLength: 8)
+                    }
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, wrapped ? 0 : 4)
+                .padding(.vertical, 6)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(GoatPlainChromeButtonStyle())
+            .accessibilityLabel(hunk.header)
+            .accessibilityValue(isCollapsed ? (isKorean ? "접힘" : "Collapsed") : (isKorean ? "펼쳐짐" : "Expanded"))
+
+            Button {
+                copyDiffText(ThreadReviewDiffSectionHelper.formatHunkDiff(hunk, lines: lines), targetID: hunkCopyID)
+            } label: {
+                Image(systemName: hunkCopied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(hunkCopied ? palette.focus.color : palette.foregroundMuted.color)
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(GoatPlainChromeButtonStyle())
+            .accessibilityLabel(
+                hunkCopied
+                    ? (isKorean ? "복사됨" : "Copied")
+                    : (isKorean ? "변경 블록 복사" : "Copy hunk")
+            )
+
+            if !wrapped {
+                Spacer(minLength: 0)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.diffHunkSurface.color)
+    }
+
+    private func copyDiffText(_ value: String, targetID: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = value
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        #endif
+        GoatHaptics.shared.trigger(.selectionTick)
+        copiedTargetID = targetID
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            if copiedTargetID == targetID {
+                copiedTargetID = nil
+            }
+        }
     }
 
     private func lineRowView(
@@ -288,7 +499,11 @@ private struct ReviewDiffFileSection: View {
         .onLongPressGesture(minimumDuration: 0.35) { onLongPressLine(lineIndex) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityHint("Tap to comment on this line, or long press to select a range.")
+        .accessibilityHint(
+            isKorean
+                ? "탭하여 이 줄에 댓글을 남기거나 길게 눌러 범위를 선택하세요."
+                : "Tap to comment on this line, or long press to select a range."
+        )
     }
 
     private func changeBarColor(for change: ReviewChangeKind, isSelected: Bool) -> Color {

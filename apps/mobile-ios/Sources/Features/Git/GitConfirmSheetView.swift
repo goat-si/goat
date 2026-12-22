@@ -3,6 +3,7 @@ import SwiftUI
 /// Native iOS sheet for RN `GitConfirmSheet.tsx` (default-branch push / PR confirmation).
 public struct GitConfirmSheetView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
@@ -29,11 +30,29 @@ public struct GitConfirmSheetView: View {
         self.loadOnAppear = loadOnAppear
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
+    private var localizedCopy: ThreadGitDefaultBranchConfirmCopy? {
+        guard let confirmAction = viewModel.confirmAction,
+              let branchName = viewModel.status?.refName,
+              !branchName.isEmpty else {
+            return nil
+        }
+        return ThreadGitActionsLogic.resolveDefaultBranchActionDialogCopy(
+            action: confirmAction,
+            branchName: branchName,
+            terminology: viewModel.terminology,
+            locale: effectiveLocale
+        )
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             GitSheetHeader(
-                title: "Confirm action",
-                closeAccessibilityLabel: "Close confirmation",
+                title: GitL10n.confirmAction(locale: effectiveLocale),
+                closeAccessibilityLabel: GitL10n.closeConfirmation(locale: effectiveLocale),
                 onClose: closeSheet
             )
 
@@ -43,7 +62,7 @@ public struct GitConfirmSheetView: View {
 
                     if viewModel.status == nil, let errorMessage = viewModel.loadErrorMessage {
                         GitSheetLoadErrorCard(
-                            title: "Could not load git status",
+                            title: GitL10n.couldNotLoadGitStatus(locale: effectiveLocale),
                             message: errorMessage,
                             isLoading: viewModel.isLoading,
                             allowsRetry: viewModel.allowsLoadRetry
@@ -73,18 +92,18 @@ public struct GitConfirmSheetView: View {
 
     private var copyBlock: some View {
         VStack(spacing: 8) {
-            Text("CONFIRM")
+            Text(GitL10n.confirmEyebrow(locale: effectiveLocale))
                 .font(.system(size: 12, weight: .bold))
-                .tracking(1)
+                .tracking(GoatL10n.tracking(for: 1, locale: effectiveLocale))
                 .foregroundStyle(palette.foregroundMuted.color)
 
-            Text(viewModel.copy?.title ?? "Run action on default branch?")
+            Text(localizedCopy?.title ?? GitL10n.runOnDefaultBranchFallbackTitle(locale: effectiveLocale))
                 .font(.title2.weight(.bold))
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text(viewModel.copy?.description ?? "Choose how to continue.")
+            Text(localizedCopy?.description ?? GitL10n.chooseHowToContinue(locale: effectiveLocale))
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
@@ -98,7 +117,7 @@ public struct GitConfirmSheetView: View {
     private var actionButtons: some View {
         VStack(spacing: 12) {
             GitSheetActionButton(
-                viewModel.copy?.continueLabel ?? "Continue",
+                localizedCopy?.continueLabel ?? GitL10n.continueAction(locale: effectiveLocale),
                 systemImage: "arrow.right.circle",
                 tone: .secondary,
                 isDisabled: !viewModel.canContinueOnDefaultBranch
@@ -109,7 +128,7 @@ public struct GitConfirmSheetView: View {
             }
 
             GitSheetActionButton(
-                "Feature branch & continue",
+                GitL10n.featureBranchAndContinue(locale: effectiveLocale),
                 systemImage: "arrow.branch",
                 tone: .primary,
                 isDisabled: !viewModel.canContinueOnFeatureBranch

@@ -8,6 +8,9 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.find.ConversationFindEntry
+import si.goat.mobile.features.threads.find.ConversationFindMatch
+import si.goat.mobile.features.threads.find.findConversationMatches
 
 enum class GoatBotDelivery {
     QUEUED,
@@ -344,6 +347,7 @@ data class GoatBotFullSnapshot(
     val libraryFiles: List<GoatBotLibraryFile> = emptyList(),
     val memoryNotes: List<GoatBotMemoryNote> = emptyList(),
     val librarySupported: Boolean = true,
+    val libraryTruncated: Boolean = false,
     val notesSupported: Boolean = true,
     val attachmentsSupported: Boolean = true,
     val maxUploadBytes: Long? = 25L * 1024L * 1024L,
@@ -352,6 +356,7 @@ data class GoatBotFullSnapshot(
     val activeRunId: String? = null,
     val availableModels: List<ComposerModelOption> = emptyList(),
     val selectedModel: ComposerSelection? = null,
+    val deferredModelSwitch: GoatBotDeferredSwitchState? = null,
     val availability: GoatBotAvailability = if (isOnline) GoatBotAvailability.READY else GoatBotAvailability.OFFLINE,
     val refusedBy: String? = null,
     val isTaskView: Boolean = false,
@@ -443,26 +448,31 @@ data class GoatBotChatTab(
     val closedAt: String? = null,
 )
 
-/** File saved by the bot's workers (`MobileBotLibrary.tsx:95-198`). */
+/** File saved by the bot's workers (`MobileBotLibrary.tsx:95-198`, `S2-P1-8`). */
 data class GoatBotLibraryFile(
     val relativePath: String,
     val sizeBytes: Long,
     val updatedAtMillis: Long,
+    val sizeKnown: Boolean = true,
+    val mimeType: String? = null,
+    val artifactId: String? = null,
+    val artifactKind: String? = null,
+    val latestVersion: Int? = null,
 ) {
     val fileName: String
-        get() = relativePath.substringAfterLast('/')
+        get() = GoatBotFilesFormatting.fileName(relativePath)
 
     val folderLabel: String
-        get() = relativePath.substringBeforeLast('/', missingDelimiterValue = "")
+        get() = GoatBotFilesFormatting.folderName(relativePath)
 
     val isMedia: Boolean
-        get() {
-            val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            return ext in setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "mp4", "mov")
-        }
+        get() = GoatBotFilesFormatting.isMedia(relativePath, mimeType, artifactKind)
+
+    val fileKind: GoatBotFileKind
+        get() = GoatBotFilesFormatting.classifyKind(relativePath, mimeType, artifactKind)
 
     val sizeLabel: String
-        get() = formatByteSize(sizeBytes)
+        get() = if (sizeKnown) GoatBotFilesFormatting.sizeLabel(sizeBytes) else ""
 }
 
 /** Standing note kept by the bot (`MobileBotMemory.tsx:161-247`). */
@@ -498,25 +508,28 @@ data class GoatBotHeaderVisibility(
     }
 }
 
-/** Case-insensitive match finder across chat entries (`ConversationFindBar.tsx:85-100`). */
+/** Multi-occurrence match finder across chat entries (`S2-P1-11`, `ConversationFindModels.kt`). */
 object GoatBotFindMatches {
-    fun matchingEntryIds(entries: List<GoatBotEntry>, query: String): List<String> {
-        val needle = query.trim()
-        if (needle.isEmpty()) return emptyList()
-        val ordered = entries.sortedBy { it.createdAtMillis }
-        return ordered.mapNotNull { entry ->
-            val searchable = when (entry) {
-                is GoatBotEntry.User -> entry.text
-                is GoatBotEntry.Bot -> entry.text
-                is GoatBotEntry.Artifact -> entry.displayTitle
-                is GoatBotEntry.Event -> entry.text
-                is GoatBotEntry.Proposal -> "${entry.proposal.name} ${entry.proposal.purpose}"
-                is GoatBotEntry.Approval -> "${entry.request.presentation.title} ${entry.request.detail}"
-                is GoatBotEntry.WorkLog -> "${entry.title} ${entry.detail}"
-            }
-            if (searchable.contains(needle, ignoreCase = true)) entry.id else null
-        }
+    fun searchableText(entry: GoatBotEntry): String = when (entry) {
+        is GoatBotEntry.User -> entry.text
+        is GoatBotEntry.Bot -> entry.text
+        is GoatBotEntry.Artifact -> entry.displayTitle
+        is GoatBotEntry.Event -> entry.text
+        is GoatBotEntry.Proposal -> "${entry.proposal.name} ${entry.proposal.purpose.orEmpty()}".trim()
+        is GoatBotEntry.Approval -> "${entry.request.presentation.title} ${entry.request.detail}".trim()
+        is GoatBotEntry.WorkLog -> "${entry.title} ${entry.detail}".trim()
     }
+
+    fun toFindEntries(entries: List<GoatBotEntry>): List<ConversationFindEntry> =
+        entries.sortedBy { it.createdAtMillis }.map { entry ->
+            ConversationFindEntry(id = entry.id, text = searchableText(entry))
+        }
+
+    fun findMatches(entries: List<GoatBotEntry>, query: String): List<ConversationFindMatch> =
+        findConversationMatches(toFindEntries(entries), query)
+
+    fun matchingEntryIds(entries: List<GoatBotEntry>, query: String): List<String> =
+        findMatches(entries, query).map { it.entryId }
 
     fun stepIndex(current: Int, count: Int, delta: Int): Int {
         if (count <= 0) return -1

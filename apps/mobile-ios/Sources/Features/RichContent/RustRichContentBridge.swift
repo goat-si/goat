@@ -46,8 +46,11 @@ public enum RustRichContentBridge {
     private struct FfiRouteFenceData: Decodable { let route: String; let kind: String; let language: String?; let meta: FfiFenceMeta }
     private struct FfiLiveHtmlData: Decodable { let html: String; let csp: String; let isolatedBridgeScript: String? }
     private struct FfiNavDecisionData: Decodable { let action: String; let url: String? }
+    private struct FfiChartPoint: Decodable {
+        let x: Double; let y: Double; let label: String?
+    }
     private struct FfiChartSeries: Decodable {
-        let name: String; let values: [Double?]; let color: String?; let colorIndex: Int; let valuePrefix: String?; let valueSuffix: String?
+        let name: String; let values: [Double?]; let points: [FfiChartPoint]?; let color: String?; let colorIndex: Int; let valuePrefix: String?; let valueSuffix: String?
     }
     private struct FfiChartSpec: Decodable {
         let chartType: String; let orientation: String; let title: String?; let subtitle: String?; let footer: String?
@@ -314,10 +317,27 @@ public enum RustRichContentBridge {
             return .fallback(reason: "Unsupported chart kind \(result.spec.chartType)", rawJSON: rawJSON)
         }
         let series = result.spec.series.enumerated().map { idx, entry in
-            GoatChartSeries(
-                id: "series-\(idx)", name: entry.name, values: entry.values, hexColor: entry.color,
+            let decodedPoints: [GoatChartPoint]
+            if let rawPoints = entry.points {
+                decodedPoints = rawPoints.enumerated().compactMap { ptIdx, pt in
+                    guard pt.x.isFinite, pt.y.isFinite else { return nil }
+                    return GoatChartPoint(id: "series-\(idx)-pt-\(ptIdx)", x: pt.x, y: pt.y, label: pt.label)
+                }
+            } else if kind == .scatter {
+                decodedPoints = entry.values.enumerated().compactMap { ptIdx, yVal in
+                    guard let yVal, yVal.isFinite else { return nil }
+                    return GoatChartPoint(id: "series-\(idx)-pt-\(ptIdx)", x: Double(ptIdx), y: yVal, label: nil)
+                }
+            } else {
+                decodedPoints = []
+            }
+            return GoatChartSeries(
+                id: "series-\(idx)", name: entry.name, values: entry.values, points: decodedPoints, hexColor: entry.color,
                 colorIndex: entry.colorIndex, valuePrefix: entry.valuePrefix, valueSuffix: entry.valueSuffix
             )
+        }
+        if kind == .scatter, series.allSatisfy({ $0.points.isEmpty }) {
+            return .fallback(reason: "Scatter chart contains no finite coordinate points", rawJSON: rawJSON)
         }
         let spec = GoatChartSpec(
             kind: kind, title: result.spec.title, subtitle: result.spec.subtitle, footer: result.spec.footer,
@@ -332,7 +352,8 @@ public enum RustRichContentBridge {
         case "bar": return orientation == "horizontal" ? .horizontalBar : .bar
         case "grouped-bar": return .groupedBar
         case "stacked-bar": return .stackedBar
-        case "line", "scatter": return .line
+        case "line": return .line
+        case "scatter": return .scatter
         case "area": return .area
         case "donut": return .donut
         case "pie": return .pie

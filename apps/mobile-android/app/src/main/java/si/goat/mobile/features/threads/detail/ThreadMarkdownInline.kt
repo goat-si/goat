@@ -13,6 +13,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.features.threads.composer.ComposerInlineTokenPalette
+import si.goat.mobile.features.threads.composer.ComposerInlineTokenType
+import si.goat.mobile.features.threads.composer.ComposerInlineTokens
+import si.goat.mobile.features.threads.composer.appendComposerInlineHighlightedText
 
 internal const val MAX_INLINE_NESTING_DEPTH = 4
 
@@ -41,6 +45,8 @@ internal sealed interface InlineMarkdownToken {
     ) : InlineMarkdownToken
 
     data class ThreadRef(val label: String, val href: String, val threadId: String) : InlineMarkdownToken
+
+    data class FileMention(val label: String, val path: String) : InlineMarkdownToken
 }
 
 internal data class ThreadRefChipSpec(
@@ -151,10 +157,16 @@ internal fun parseInlineMarkdownTokens(
                     flushText()
                     val (label, dest, nextIndex) = parsedLink
                     val threadId = parseThreadRefId(dest)
+                    val fileMentionPath = if (threadId == null && !SAFE_EXTERNAL_URL_REGEX.matches(dest)) {
+                        ComposerInlineTokens.resolveCanonicalFileLinkPath(label, dest)
+                    } else {
+                        null
+                    }
                     when {
                         threadId != null -> tokens += InlineMarkdownToken.ThreadRef(label, dest, threadId)
                         SAFE_EXTERNAL_URL_REGEX.matches(dest) ->
                             tokens += InlineMarkdownToken.Link(label, dest, parseChildren(label, allowNestedLinks = false))
+                        fileMentionPath != null -> tokens += InlineMarkdownToken.FileMention(label, fileMentionPath)
                         else -> textBuffer.append(label)
                     }
                     i = nextIndex
@@ -281,6 +293,8 @@ internal fun buildInlineMarkdownPresentation(
     raw: String,
     colors: GoatColorTokens,
     onOpenThreadLink: ((String) -> Unit)? = null,
+    highlightComposerTokens: Boolean = false,
+    allowLeadingSlashCommand: Boolean = false,
 ): InlineMarkdownPresentation {
     val tokens = parseInlineMarkdownTokens(raw)
     val externalLinkStyles = TextLinkStyles(
@@ -296,7 +310,16 @@ internal fun buildInlineMarkdownPresentation(
     )
     val chips = mutableListOf<ThreadRefChipSpec>()
     val annotated = buildAnnotatedString {
-        appendInlineTokens(tokens, colors, externalLinkStyles, threadRefLinkStyles, onOpenThreadLink, chips)
+        appendInlineTokens(
+            tokens = tokens,
+            colors = colors,
+            externalLinkStyles = externalLinkStyles,
+            threadRefLinkStyles = threadRefLinkStyles,
+            onOpenThreadLink = onOpenThreadLink,
+            chips = chips,
+            highlightComposerTokens = highlightComposerTokens,
+            allowLeadingSlashCommand = allowLeadingSlashCommand,
+        )
     }
     return InlineMarkdownPresentation(annotated = annotated, threadChips = chips)
 }
@@ -308,32 +331,85 @@ internal fun AnnotatedString.Builder.appendInlineTokens(
     threadRefLinkStyles: TextLinkStyles,
     onOpenThreadLink: ((String) -> Unit)?,
     chips: MutableList<ThreadRefChipSpec>,
+    highlightComposerTokens: Boolean = false,
+    allowLeadingSlashCommand: Boolean = false,
 ) {
-    fun appendChildren(children: List<InlineMarkdownToken>) =
-        appendInlineTokens(children, colors, externalLinkStyles, threadRefLinkStyles, onOpenThreadLink, chips)
+    fun appendChildren(
+        children: List<InlineMarkdownToken>,
+        highlight: Boolean = highlightComposerTokens,
+        allowSlash: Boolean = false,
+    ) = appendInlineTokens(
+        tokens = children,
+        colors = colors,
+        externalLinkStyles = externalLinkStyles,
+        threadRefLinkStyles = threadRefLinkStyles,
+        onOpenThreadLink = onOpenThreadLink,
+        chips = chips,
+        highlightComposerTokens = highlight,
+        allowLeadingSlashCommand = allowSlash,
+    )
 
     fun appendStyled(style: SpanStyle, children: List<InlineMarkdownToken>) {
         pushStyle(style)
-        appendChildren(children)
+        appendChildren(children, highlight = highlightComposerTokens, allowSlash = false)
         pop()
     }
 
-    tokens.forEach { token ->
+    var precededByBoundary = true
+    tokens.forEachIndexed { index, token ->
         when (token) {
-            is InlineMarkdownToken.Text -> append(token.text)
+            is InlineMarkdownToken.Text -> {
+                if (highlightComposerTokens) {
+                    appendComposerInlineHighlightedText(
+                        text = token.text,
+                        colors = colors,
+                        includeSlashCommands = allowLeadingSlashCommand && index == 0,
+                        precededByBoundary = precededByBoundary,
+                    )
+                } else {
+                    append(token.text)
+                }
+                if (token.text.isNotEmpty()) {
+                    precededByBoundary = token.text.last().isWhitespace()
+                }
+            }
             is InlineMarkdownToken.Code -> {
                 pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = colors.groupedCard, color = colors.foreground))
                 append(token.code)
                 pop()
+                precededByBoundary = false
             }
-            is InlineMarkdownToken.Bold -> appendStyled(SpanStyle(fontWeight = FontWeight.SemiBold), token.children)
-            is InlineMarkdownToken.Italic -> appendStyled(SpanStyle(fontStyle = FontStyle.Italic), token.children)
-            is InlineMarkdownToken.Strikethrough -> appendStyled(
-                SpanStyle(textDecoration = TextDecoration.LineThrough, color = colors.foregroundMuted),
-                token.children,
-            )
-            is InlineMarkdownToken.Link -> withLink(LinkAnnotation.Url(url = token.url, styles = externalLinkStyles)) {
-                appendChildren(token.children)
+            is InlineMarkdownToken.Bold -> {
+                appendStyled(SpanStyle(fontWeight = FontWeight.SemiBold), token.children)
+                precededByBoundary = false
+            }
+            is InlineMarkdownToken.Italic -> {
+                appendStyled(SpanStyle(fontStyle = FontStyle.Italic), token.children)
+                precededByBoundary = false
+            }
+            is InlineMarkdownToken.Strikethrough -> {
+                appendStyled(
+                    SpanStyle(textDecoration = TextDecoration.LineThrough, color = colors.foregroundMuted),
+                    token.children,
+                )
+                precededByBoundary = false
+            }
+            is InlineMarkdownToken.Link -> {
+                withLink(LinkAnnotation.Url(url = token.url, styles = externalLinkStyles)) {
+                    // Never override link styling with composer token colors inside link labels.
+                    appendChildren(token.children, highlight = false, allowSlash = false)
+                }
+                precededByBoundary = false
+            }
+            is InlineMarkdownToken.FileMention -> {
+                if (highlightComposerTokens) {
+                    pushStyle(ComposerInlineTokenPalette.spanStyleFor(ComposerInlineTokenType.MENTION, colors))
+                    append(token.label)
+                    pop()
+                } else {
+                    append(token.label)
+                }
+                precededByBoundary = false
             }
             is InlineMarkdownToken.ThreadRef -> {
                 val chipId = "$THREAD_REF_CHIP_KEY_PREFIX${chips.size}"
@@ -342,6 +418,7 @@ internal fun AnnotatedString.Builder.appendInlineTokens(
                 withLink(LinkAnnotation.Url(url = token.href, styles = threadRefLinkStyles, linkInteractionListener = safeListener)) {
                     appendInlineContent(chipId, token.label)
                 }
+                precededByBoundary = false
             }
         }
     }
@@ -351,4 +428,12 @@ internal fun buildInlineMarkdownAnnotatedString(
     raw: String,
     colors: GoatColorTokens,
     onOpenThreadLink: ((String) -> Unit)? = null,
-): AnnotatedString = buildInlineMarkdownPresentation(raw, colors, onOpenThreadLink).annotated
+    highlightComposerTokens: Boolean = false,
+    allowLeadingSlashCommand: Boolean = false,
+): AnnotatedString = buildInlineMarkdownPresentation(
+    raw = raw,
+    colors = colors,
+    onOpenThreadLink = onOpenThreadLink,
+    highlightComposerTokens = highlightComposerTokens,
+    allowLeadingSlashCommand = allowLeadingSlashCommand,
+).annotated

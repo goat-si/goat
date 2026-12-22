@@ -45,7 +45,12 @@ enum ThreadRowVoiceOver {
     /// that instead.
     /// RN's provider name (only an unofficial ACP registry instance, `modelOptions.ts:23-34`), title regeneration and
     /// worktree parts need fields `ThreadSummary` does not carry.
-    static func label(_ row: ThreadListRowModel, timeLabel: String, snoozeWakeLabel: String? = nil) -> String {
+    static func label(
+        _ row: ThreadListRowModel,
+        timeLabel: String,
+        snoozeWakeLabel: String? = nil,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
         let word: String?
         if showsWoke(row) {
             word = "Woke"
@@ -55,6 +60,9 @@ enum ThreadRowVoiceOver {
             word = isUnread(row) ? "Unread" : nil
         }
         var label = row.thread.title
+        if let childKind = ThreadChildKind.classify(row.thread) {
+            label += ", \(childKind.localizedLabel(locale: locale))"
+        }
         if let word { label += ", \(word)" }
         let relative = showsRelativeTime(row) ? timeLabel : ""
         let time = row.snoozed ? (snoozeWakeLabel ?? relative) : relative

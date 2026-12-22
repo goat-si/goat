@@ -1,84 +1,32 @@
 import Foundation
 
 extension UniFFINativeClientBridge {
-    /// Priority lane for inbound Pen WebSocket frames so latency-critical RPC responses
-    /// (`read_page`, `artifact_list`, `memory_list_files`, `list_bots`, `error`), `phone_hello`,
-    /// `memory_status`, and live thread stream events NEVER queue behind initial multi-host
-    /// `card_changed` bursts on the 2-thread `"goat-pen-rs"` Tokio runtime.
     enum InboundFrameLane: Equatable, Sendable {
-        case ping
-        case transportControl
-        case urgent
-        case bulk
+        case ping, transportControl, urgent, bulk
     }
 
-    /// Zero-`JSONSerialization` depth-1 JSON top-level envelope scanner running on the Pen Tokio
-    /// callback thread to route inbound JSON text into `.ping`, `.urgent`, or `.bulk` in microseconds
-    /// without misreading nested `"type"`/`"reqId"` fields or truncating past 1 KiB.
+    /// Zero-`JSONSerialization` depth-1 JSON top-level envelope scanner routing inbound frames
+    /// into `.ping`, `.transportControl`, `.urgent`, or `.bulk` without misreading nested keys.
     enum InboundFrameLaneClassifier {
         private static let urgentFrameTypes: Set<String> = [
-            "phone_hello",
-            "command_result",
-            "page",
-            "error",
-            "memory_status",
-            "thread_event",
-            "thread_event_batch",
-            "thread_reset",
-            "thread_caught_up",
-            "item_started",
-            "text_append",
-            "thread_status",
-            "run.started",
-            "item.completed",
-            "run.finished",
-            "outbox_ack",
-            "artifact_updated",
-            "artifact_changed",
-            "phone_alert",
-            "notification_dismissed",
-            "temporary_web_session_alert",
-            "thread_find_matches",
-            "vcs_commits",
-            "vcs_diff",
-            "vcs_patch",
-            "vcs_diff_file_contents",
-            "checkpoint_restore",
-            "checkpoint_redo",
-            "card_page",
-            "git_action_progress",
-            "settings",
-            "host_status",
-            "phones",
-            "terminal_output",
-            "terminal_state",
-            "preview_frame",
-            "live_view_control_changed",
-            "computer_use_state",
+            "phone_hello", "command_result", "page", "error", "memory_status",
+            "thread_event", "thread_event_batch", "thread_reset", "thread_caught_up",
+            "item_started", "text_append", "thread_status", "run.started", "item.completed",
+            "run.finished", "outbox_ack", "artifact_updated", "artifact_changed",
+            "phone_alert", "notification_dismissed", "temporary_web_session_alert",
+            "thread_find_matches", "vcs_commits", "vcs_diff", "vcs_patch",
+            "vcs_diff_file_contents", "checkpoint_restore", "checkpoint_redo",
+            "card_page", "git_action_progress", "settings", "host_status", "phones",
+            "terminal_output", "terminal_state", "preview_frame",
+            "live_view_control_changed", "computer_use_state",
         ]
 
-        /// Authoritative bulk stream frame types that NEVER carry a top-level RPC `reqId` and must
-        /// stay serialized on `bulkQueue` (preserving `cards_reset` -> `card_changed` -> `bot_changed`
-        /// -> `cards_caught_up` and multi-part `inbox` part-index ordering).
         private static let bulkFrameTypes: Set<String> = [
-            "card_changed",
-            "cards_changed",
-            "cards_reset",
-            "card_removed",
-            "bot_changed",
-            "bot_removed",
-            "bot_upsert",
-            "bot_delete",
-            "bot_profiles",
-            "bot_work_changed",
-            "proactive_changed",
-            "cards_caught_up",
-            "inbox",
-            "projects",
-            "providers",
-            "fleet",
-            "fleet_summary",
-            "fleet_delta",
+            "card_changed", "cards_changed", "cards_reset", "card_removed",
+            "bot_changed", "bot_removed", "bot_upsert", "bot_delete",
+            "bot_profiles", "bot_work_changed", "proactive_changed",
+            "cards_caught_up", "inbox", "projects", "providers",
+            "fleet", "fleet_summary", "fleet_delta",
         ]
 
         struct ClassifiedEnvelope: Equatable, Sendable {
@@ -92,116 +40,71 @@ extension UniFFINativeClientBridge {
         }
 
         static func classifyEnvelope(rawJSON: String) -> ClassifiedEnvelope {
-            let envelope = scanTopLevelEnvelope(from: rawJSON)
-            if UniFFINativeClientBridge.isTransportNegotiationFrame(
-                frameType: envelope.type,
-                reqID: envelope.reqID
-            ) {
-                return ClassifiedEnvelope(lane: .transportControl, frameType: envelope.type, reqID: envelope.reqID)
+            let env = scanTopLevelEnvelope(from: rawJSON)
+            if UniFFINativeClientBridge.isTransportNegotiationFrame(frameType: env.type, reqID: env.reqID) {
+                return ClassifiedEnvelope(lane: .transportControl, frameType: env.type, reqID: env.reqID)
             }
-            if let frameType = envelope.type {
-                if frameType == "ping" {
-                    return ClassifiedEnvelope(lane: .ping, frameType: frameType, reqID: envelope.reqID)
-                }
-                if urgentFrameTypes.contains(frameType) {
-                    return ClassifiedEnvelope(lane: .urgent, frameType: frameType, reqID: envelope.reqID)
-                }
-                if bulkFrameTypes.contains(frameType) {
-                    return ClassifiedEnvelope(lane: .bulk, frameType: frameType, reqID: envelope.reqID)
-                }
+            if let t = env.type {
+                if t == "ping" { return ClassifiedEnvelope(lane: .ping, frameType: t, reqID: env.reqID) }
+                if urgentFrameTypes.contains(t) { return ClassifiedEnvelope(lane: .urgent, frameType: t, reqID: env.reqID) }
+                if bulkFrameTypes.contains(t) { return ClassifiedEnvelope(lane: .bulk, frameType: t, reqID: env.reqID) }
             }
-            if envelope.hasReqID {
-                return ClassifiedEnvelope(lane: .urgent, frameType: envelope.type, reqID: envelope.reqID)
-            }
-            return ClassifiedEnvelope(lane: .bulk, frameType: envelope.type, reqID: envelope.reqID)
+            return ClassifiedEnvelope(lane: env.hasReqID ? .urgent : .bulk, frameType: env.type, reqID: env.reqID)
         }
 
-        /// Depth-aware JSON top-level key scanner: tracks `{`/`}`/`[`/`]` nesting and string escapes
-        /// across the entire frame so nested `"type"` or `"reqId"` inside card titles, excerpts, or
-        /// inbox decision bodies can NEVER misclassify a frame.
         static func scanTopLevelEnvelope(from rawJSON: String) -> (type: String?, hasReqID: Bool, reqID: String?) {
             var copy = rawJSON
-            return copy.withUTF8 { bytes -> (type: String?, hasReqID: Bool, reqID: String?) in
+            return copy.withUTF8 { bytes in
                 let count = bytes.count
                 var i = 0
                 while i < count && isWhitespace(bytes[i]) { i += 1 }
-                guard i < count, bytes[i] == 0x7B else { return (nil, false, nil) } // '{'
+                guard i < count, bytes[i] == 0x7B else { return (nil, false, nil) }
                 i += 1
-                var topLevelType: String?
-                var topLevelReqID: String?
-
+                var topType: String?
+                var topReqID: String?
                 while i < count {
-                    while i < count && (isWhitespace(bytes[i]) || bytes[i] == 0x2C) { i += 1 } // whitespace / ','
-                    if i >= count || bytes[i] == 0x7D { break } // '}'
-                    guard bytes[i] == 0x22 else { return (topLevelType, topLevelReqID != nil, topLevelReqID) } // '"'
-                    guard let (key, afterKey) = readSimpleString(bytes, from: i) else {
-                        return (topLevelType, topLevelReqID != nil, topLevelReqID)
-                    }
+                    while i < count && (isWhitespace(bytes[i]) || bytes[i] == 0x2C) { i += 1 }
+                    if i >= count || bytes[i] == 0x7D { break }
+                    guard bytes[i] == 0x22, let (key, afterKey) = readSimpleString(bytes, from: i) else { break }
                     i = afterKey
                     while i < count && isWhitespace(bytes[i]) { i += 1 }
-                    guard i < count, bytes[i] == 0x3A else { return (topLevelType, topLevelReqID != nil, topLevelReqID) } // ':'
+                    guard i < count, bytes[i] == 0x3A else { break }
                     i += 1
                     while i < count && isWhitespace(bytes[i]) { i += 1 }
                     guard i < count else { break }
-
-                    if key == "type" && topLevelType == nil {
-                        if bytes[i] == 0x22, let (val, afterVal) = readSimpleString(bytes, from: i) {
-                            topLevelType = val
-                            i = afterVal
-                            // For `"error"`, keep scanning so we also capture `"reqId"` (e.g. `transport-zstd-*`).
-                            if val == "ping" || val == "transport_negotiated"
-                                || (val != "error" && (urgentFrameTypes.contains(val) || bulkFrameTypes.contains(val))) {
-                                return (topLevelType, topLevelReqID != nil, topLevelReqID)
-                            }
-                            if val == "error", topLevelReqID != nil {
-                                return (topLevelType, true, topLevelReqID)
-                            }
-                            continue
+                    if key == "type", topType == nil, bytes[i] == 0x22, let (val, afterVal) = readSimpleString(bytes, from: i) {
+                        topType = val
+                        i = afterVal
+                        if val == "ping" || val == "transport_negotiated"
+                            || (val != "error" && (urgentFrameTypes.contains(val) || bulkFrameTypes.contains(val)))
+                            || (val == "error" && topReqID != nil) {
+                            return (topType, topReqID != nil, topReqID)
                         }
-                    } else if key == "reqId" && topLevelReqID == nil {
-                        if bytes[i] == 0x22, let (val, afterVal) = readSimpleString(bytes, from: i) {
-                            if !val.isEmpty { topLevelReqID = val }
-                            i = afterVal
-                            if topLevelType != nil && topLevelReqID != nil {
-                                return (topLevelType, true, topLevelReqID)
-                            }
-                            continue
-                        }
+                        continue
                     }
-                    guard let afterValue = skipJSONValue(bytes, from: i) else {
-                        return (topLevelType, topLevelReqID != nil, topLevelReqID)
+                    if key == "reqId", topReqID == nil, bytes[i] == 0x22, let (val, afterVal) = readSimpleString(bytes, from: i) {
+                        if !val.isEmpty { topReqID = val }
+                        i = afterVal
+                        if topType != nil && topReqID != nil { return (topType, true, topReqID) }
+                        continue
                     }
+                    guard let afterValue = skipJSONValue(bytes, from: i) else { break }
                     i = afterValue
                 }
-                return (topLevelType, topLevelReqID != nil, topLevelReqID)
+                return (topType, topReqID != nil, topReqID)
             }
         }
 
-        static func readSimpleString(
-            _ bytes: UnsafeBufferPointer<UInt8>,
-            from quoteIndex: Int
-        ) -> (String, Int)? {
+        static func readSimpleString(_ bytes: UnsafeBufferPointer<UInt8>, from quoteIndex: Int) -> (String, Int)? {
             let count = bytes.count
             guard quoteIndex < count, bytes[quoteIndex] == 0x22 else { return nil }
-            var i = quoteIndex + 1
-            var hasEscape = false
+            var i = quoteIndex + 1, hasEscape = false
             while i < count {
                 let b = bytes[i]
-                if b == 0x5C { // '\\'
-                    hasEscape = true
-                    i += 2
-                    continue
-                }
-                if b == 0x22 { // '"'
-                    if !hasEscape {
-                        let value = String(decoding: bytes[(quoteIndex + 1)..<i], as: UTF8.self)
-                        return (value, i + 1)
-                    }
-                    // Escaped string (rare for keys/type/reqId): decode via JSONSerialization fragment fallback.
-                    let slice = Data(bytes[quoteIndex...i])
-                    guard let decoded = (try? JSONSerialization.jsonObject(with: slice, options: .fragmentsAllowed)) as? String else {
-                        return nil
-                    }
+                if b == 0x5C { hasEscape = true; i += 2; continue }
+                if b == 0x22 {
+                    if !hasEscape { return (String(decoding: bytes[(quoteIndex + 1)..<i], as: UTF8.self), i + 1) }
+                    guard let decoded = (try? JSONSerialization.jsonObject(with: Data(bytes[quoteIndex...i]), options: .fragmentsAllowed)) as? String else { return nil }
                     return (decoded, i + 1)
                 }
                 i += 1
@@ -213,58 +116,37 @@ extension UniFFINativeClientBridge {
             let count = bytes.count
             guard start < count else { return nil }
             let first = bytes[start]
-            if first == 0x22 { // string
+            if first == 0x22 {
                 var i = start + 1
                 while i < count {
-                    let b = bytes[i]
-                    if b == 0x5C { i += 2; continue }
-                    if b == 0x22 { return i + 1 }
+                    if bytes[i] == 0x5C { i += 2; continue }
+                    if bytes[i] == 0x22 { return i + 1 }
                     i += 1
                 }
                 return nil
             }
-            if first == 0x7B || first == 0x5B { // '{' or '['
-                var depth = 1
-                var i = start + 1
-                var inString = false
+            if first == 0x7B || first == 0x5B {
+                var depth = 1, i = start + 1, inString = false
                 while i < count && depth > 0 {
                     let b = bytes[i]
                     if inString {
                         if b == 0x5C { i += 2; continue }
                         if b == 0x22 { inString = false }
-                    } else {
-                        if b == 0x22 {
-                            inString = true
-                        } else if b == 0x7B || b == 0x5B {
-                            depth += 1
-                        } else if b == 0x7D || b == 0x5D {
-                            depth -= 1
-                        }
-                    }
+                    } else if b == 0x22 { inString = true }
+                    else if b == 0x7B || b == 0x5B { depth += 1 }
+                    else if b == 0x7D || b == 0x5D { depth -= 1 }
                     i += 1
                 }
                 return depth == 0 ? i : nil
             }
-            // Primitive (number, true, false, null)
             var i = start
-            while i < count {
-                let b = bytes[i]
-                if b == 0x2C || b == 0x7D || b == 0x5D || isWhitespace(b) {
-                    return i
-                }
-                i += 1
-            }
+            while i < count && bytes[i] != 0x2C && bytes[i] != 0x7D && bytes[i] != 0x5D && !isWhitespace(bytes[i]) { i += 1 }
             return i
         }
 
-        private static func isWhitespace(_ b: UInt8) -> Bool {
-            b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
-        }
+        private static func isWhitespace(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D }
     }
 
-    /// Epoch-fenced socket lifecycle tracker preventing closed/replaced sockets from ingesting
-    /// offloaded frames, preventing `drainChanges` from resurrecting closed sockets, and keeping
-    /// `closedSocketOrder` exact across A->B->A socket ID reuse.
     struct SocketFenceTracker: Sendable {
         var attachmentEpochsBySocket: [String: UInt64] = [:]
         var latestAttachmentEpochByEnv: [String: UInt64] = [:]
@@ -273,19 +155,12 @@ extension UniFFINativeClientBridge {
         var closedSocketOrder: [String] = []
         let maxTrackedClosedSockets: Int
 
-        init(maxTrackedClosedSockets: Int = 256) {
-            self.maxTrackedClosedSockets = max(1, maxTrackedClosedSockets)
-        }
+        init(maxTrackedClosedSockets: Int = 256) { self.maxTrackedClosedSockets = max(1, maxTrackedClosedSockets) }
 
         mutating func recordOpen(environmentID: String, socketID: String, epoch: UInt64, allowReopenFromClosed: Bool) {
-            if !allowReopenFromClosed && closedSocketIDs.contains(socketID) {
-                return
-            }
-            let currentLatest = latestAttachmentEpochByEnv[environmentID] ?? 0
-            guard epoch >= currentLatest else { return }
-            if closedSocketIDs.remove(socketID) != nil {
-                closedSocketOrder.removeAll { $0 == socketID }
-            }
+            if !allowReopenFromClosed && closedSocketIDs.contains(socketID) { return }
+            guard epoch >= (latestAttachmentEpochByEnv[environmentID] ?? 0) else { return }
+            if closedSocketIDs.remove(socketID) != nil { closedSocketOrder.removeAll { $0 == socketID } }
             attachmentEpochsBySocket[socketID] = epoch
             latestAttachmentEpochByEnv[environmentID] = epoch
             activeSocketByEnv[environmentID] = socketID
@@ -294,42 +169,27 @@ extension UniFFINativeClientBridge {
         mutating func markClosed(environmentID: String?, socketID: String) {
             attachmentEpochsBySocket.removeValue(forKey: socketID)
             if let environmentID {
-                if activeSocketByEnv[environmentID] == socketID {
-                    activeSocketByEnv.removeValue(forKey: environmentID)
-                }
+                if activeSocketByEnv[environmentID] == socketID { activeSocketByEnv.removeValue(forKey: environmentID) }
             } else {
-                for (env, active) in activeSocketByEnv where active == socketID {
-                    activeSocketByEnv.removeValue(forKey: env)
-                }
+                for (env, active) in activeSocketByEnv where active == socketID { activeSocketByEnv.removeValue(forKey: env) }
             }
             if closedSocketIDs.insert(socketID).inserted {
                 closedSocketOrder.append(socketID)
-                if closedSocketOrder.count > maxTrackedClosedSockets {
-                    let evicted = closedSocketOrder.removeFirst()
-                    closedSocketIDs.remove(evicted)
-                }
+                if closedSocketOrder.count > maxTrackedClosedSockets { closedSocketIDs.remove(closedSocketOrder.removeFirst()) }
             }
         }
 
         func isStale(environmentID: String, socketID: String, epoch: UInt64) -> Bool {
             if closedSocketIDs.contains(socketID) { return true }
-            if let active = activeSocketByEnv[environmentID], active != socketID {
-                return true
-            }
+            if let active = activeSocketByEnv[environmentID], active != socketID { return true }
             if epoch > 0 {
-                if let currentEpoch = attachmentEpochsBySocket[socketID], currentEpoch != epoch {
-                    return true
-                }
-                if let latestEnvEpoch = latestAttachmentEpochByEnv[environmentID], epoch < latestEnvEpoch {
-                    return true
-                }
+                if let current = attachmentEpochsBySocket[socketID], current != epoch { return true }
+                if let latest = latestAttachmentEpochByEnv[environmentID], epoch < latest { return true }
             }
             return false
         }
     }
 
-    /// Dual-lane asynchronous inbound frame dispatcher moving JSON parsing, Rust `ingestRawFrame`,
-    /// and Swift frame projection completely OFF the 2-thread `"goat-pen-rs"` Tokio runtime.
     final class InboundFrameDispatcher: @unchecked Sendable {
         let urgentQueue: DispatchQueue
         let bulkQueue: DispatchQueue
@@ -344,50 +204,31 @@ extension UniFFINativeClientBridge {
             self.urgentQueue = DispatchQueue(label: "\(labelPrefix).urgent", qos: .userInitiated)
             self.bulkQueue = DispatchQueue(label: "\(labelPrefix).bulk", qos: .utility)
             self.bulkCoalescer = BulkPriorityCoalescingQueue(
-                queue: self.bulkQueue,
-                maxBatchSize: maxCoalescedCardBatchSize,
-                maxBatchBytes: maxCoalescedCardBatchBytes,
-                cardCoalesceDelayNanoseconds: cardCoalesceDelayNanoseconds
+                queue: bulkQueue, maxBatchSize: maxCoalescedCardBatchSize,
+                maxBatchBytes: maxCoalescedCardBatchBytes, cardCoalesceDelayNanoseconds: cardCoalesceDelayNanoseconds
             )
         }
 
         func enqueue(lane: InboundFrameLane, work: @escaping @Sendable () -> Void) {
-            switch lane {
-            case .ping, .transportControl, .urgent:
-                urgentQueue.async(execute: work)
-            case .bulk:
-                bulkQueue.async(execute: work)
-            }
+            (lane == .bulk ? bulkQueue : urgentQueue).async(execute: work)
         }
 
         func enqueueBulk(
-            environmentID: String,
-            socketID: String,
-            attachmentEpoch: UInt64,
-            frameType: String,
-            rawJSON: String,
+            environmentID: String, socketID: String, attachmentEpoch: UInt64,
+            frameType: String, rawJSON: String,
             isStale: @escaping BulkPriorityCoalescingQueue.StalePredicate,
             deliver: @escaping BulkPriorityCoalescingQueue.DeliveryHandler
         ) {
             bulkCoalescer.enqueue(
-                environmentID: environmentID,
-                socketID: socketID,
-                attachmentEpoch: attachmentEpoch,
-                frameType: frameType,
-                rawJSON: rawJSON,
-                isStale: isStale,
-                deliver: deliver
+                environmentID: environmentID, socketID: socketID, attachmentEpoch: attachmentEpoch,
+                frameType: frameType, rawJSON: rawJSON, isStale: isStale, deliver: deliver
             )
         }
 
         func waitUntilIdle() async {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                urgentQueue.async { cont.resume() }
-            }
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in urgentQueue.async { c.resume() } }
             await bulkCoalescer.waitUntilIdle()
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                bulkQueue.async { cont.resume() }
-            }
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in bulkQueue.async { c.resume() } }
         }
     }
 }

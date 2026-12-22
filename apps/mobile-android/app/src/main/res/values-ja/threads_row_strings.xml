@@ -23,4 +23,26 @@
     <string name="thread_pr_open_action">%1$s を開く</string>
     <string name="thread_history_archived">アーカイブ済み、開くと復元</string>
     <string name="thread_history_deleted">ツールの履歴を削除済み</string>
+    <string name="thread_child_kind_subagent">サブエージェント</string>
+    <string name="thread_child_kind_subthread">サブスレッド</string>
+    <string name="thread_child_kind_side_chat">サイドチャット</string>
+    <string name="thread_child_kind_read_only">読み取り専用</string>
+    <string name="thread_agents_sheet_title">エージェント</string>
+    <string name="thread_agents_sheet_title_agents_only">エージェント</string>
+    <string name="thread_agents_sheet_title_subthreads_only">サブスレッド</string>
+    <string name="thread_agents_sheet_close">エージェントを閉じる</string>
+    <string name="thread_agents_sheet_empty">このターンにエージェントはありません。</string>
+    <string name="thread_agents_section_subagents">サブエージェント (%1$d)</string>
+    <string name="thread_agents_section_subthreads">サブスレッド (%1$d)</string>
+    <string name="thread_agents_native_hint">プロバイダー管理サブエージェント · 独立実行</string>
+    <string name="turn_thread_card_started">このターンで開始</string>
+    <string name="turn_thread_card_messaged">このターンで送信</string>
+    <string name="turn_thread_card_status_working">実行中</string>
+    <string name="turn_thread_card_status_waiting">待機中</string>
+    <string name="turn_thread_card_status_done">完了</string>
+    <string name="turn_thread_card_status_failed">失敗</string>
+    <string name="turn_thread_card_status_idle">未開始</string>
+    <string name="turn_thread_card_more">+%1$d件を表示</string>
+    <string name="turn_thread_card_deleted">削除済み</string>
+    <string name="turn_thread_card_on_host">%1$s 上</string>
 </resources>

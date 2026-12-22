@@ -280,9 +280,39 @@ extension LiveGoatCoreClient {
     }
 
     public func clearProjectOverviewComposerDrafts(environmentID: String, projectID: String) async throws {
-        _ = (environmentID, projectID)
-        // Session composer drafts on native iOS are keyed by thread/draft id; clearing project drafts is a no-op
-        // when no live project-scoped draft store holds drafts for the removed project.
+        try await clearProjectOverviewComposerDrafts(
+            environmentID: environmentID,
+            projectID: projectID,
+            draftStore: .live
+        )
+    }
+
+    public func clearProjectOverviewComposerDrafts(
+        environmentID: String,
+        projectID: String,
+        draftStore: ComposerDraftStore
+    ) async throws {
+        let trimmedEnv = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedProject = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedEnv.isEmpty, !trimmedProject.isEmpty else { return }
+        let matchingThreads = frames.liveThreads().filter {
+            $0.machineID == trimmedEnv && $0.projectID == trimmedProject
+        }
+        var keysToClear: Set<String> = [
+            ComposerDraftStore.key(environmentID: trimmedEnv, threadID: "project:\(trimmedProject)")
+        ]
+        for thread in matchingThreads {
+            keysToClear.insert(ComposerDraftStore.key(environmentID: trimmedEnv, threadID: thread.id))
+            keysToClear.insert(ComposerDraftStore.key(environmentID: nil, threadID: thread.id))
+            let wireID = Self.unwrapWireThreadID(thread.id)
+            if wireID != thread.id {
+                keysToClear.insert(ComposerDraftStore.key(environmentID: trimmedEnv, threadID: wireID))
+            }
+        }
+        for key in keysToClear where draftStore.draft(for: key) != nil {
+            draftStore.setDraft("", attachments: [], for: key)
+        }
+        draftStore.flushIfPending()
     }
 
     private static func parseGoatJsonSetupScript(_ obj: [String: Any]) -> SettingsProjectActionScript? {

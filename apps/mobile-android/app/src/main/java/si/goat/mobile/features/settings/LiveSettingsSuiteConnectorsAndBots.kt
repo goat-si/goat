@@ -59,6 +59,9 @@ internal fun LiveSettingsSuiteService.ingestBotObjectImpl(envId: String?, botObj
     if (botObj.has("excludeSharedMemory")) {
         cachedBotExcludeSharedMemoryByKey[key] = botObj.optBoolean("excludeSharedMemory", false)
     }
+    if (botObj.has("instructions")) {
+        cachedBotInstructionsByKey[key] = if (botObj.isNull("instructions")) "" else botObj.optString("instructions", "")
+    }
     botObj.optNullableString("sessionThreadId")?.let { cachedBotSessionThreadByKey[key] = it }
 }
 

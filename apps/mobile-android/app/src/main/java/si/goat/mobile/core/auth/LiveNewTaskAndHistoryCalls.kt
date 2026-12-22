@@ -4,12 +4,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.RustBackfillMachineRef
 import si.goat.mobile.core.media.LiveAttachmentUpload
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.NewTaskBranch
@@ -29,6 +31,7 @@ import si.goat.mobile.core.models.NewTaskUploadedAttachment
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
 import si.goat.mobile.core.models.PaletteProject
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.models.resolveNewTaskInteractionMode
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
@@ -60,7 +63,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Extracted NewTask catalog/RPCs, Command Palette search, extended Usage ledger, and Thread
- * fork/history pagination helper backing [LiveCloudAndNewTaskCalls].
+ * fork/history pagination helper backing [LiveCloudAndNewTaskCalls], wired to Rust R-17B
+ * `ThreadSessionHandle` `replayGap` / `history_backfill` reconciliation.
  */
 internal class LiveNewTaskAndHistoryCalls(
     private val runtime: LiveGoatCoreClientRuntime,
@@ -78,7 +82,7 @@ internal class LiveNewTaskAndHistoryCalls(
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun buildNewTaskCatalog(
-        workspace: si.goat.mobile.core.models.WorkspaceSnapshot,
+        workspace: WorkspaceSnapshot,
         runtimeCatalog: NewTaskCatalog,
         lastProject: NewTaskProjectRef?,
     ): NewTaskCatalog {
@@ -90,9 +94,7 @@ internal class LiveNewTaskAndHistoryCalls(
                 else -> NewTaskConnectionPhase.OFFLINE
             }
             NewTaskEnvironment(
-                environmentId = host.id,
-                label = host.name,
-                phase = phase,
+                environmentId = host.id, label = host.name, phase = phase,
                 statusText = fleetByEnvId[host.id]?.statusText ?: host.routeKind.label,
                 fleet = fleetByEnvId[host.id]?.fleet,
                 canOperate = phase == NewTaskConnectionPhase.CONNECTED,
@@ -105,74 +107,47 @@ internal class LiveNewTaskAndHistoryCalls(
         val seenKeys = frameProjects.mapTo(HashSet(frameProjects.size * 2)) { it.environmentId to it.id }
         val projects = ArrayList<NewTaskProject>(frameProjects.size + fleetProjectsByEnv.size * 4).apply {
             addAll(frameProjects)
-            for (list in fleetProjectsByEnv.values) {
-                for (proj in list) {
-                    if ((proj.environmentId to proj.id) !in seenKeys) add(proj)
-                }
-            }
+            fleetProjectsByEnv.values.forEach { list -> list.forEach { if ((it.environmentId to it.id) !in seenKeys) add(it) } }
         }
         // O(P) index + O(N) lookup instead of O(N * P) nested scan across 100 machines.
         val projectRefByEnvAndTitle = HashMap<Pair<String, String>, NewTaskProjectRef>(projects.size * 2)
-        for (proj in projects) {
-            projectRefByEnvAndTitle.putIfAbsent(proj.environmentId to proj.title, proj.ref)
-        }
+        projects.forEach { projectRefByEnvAndTitle.putIfAbsent(it.environmentId to it.title, it.ref) }
         val threadProjects = HashMap<String, NewTaskProjectRef>(workspace.threads.size)
         for (thread in workspace.threads) {
             val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
-            projectRefByEnvAndTitle[parsed.environmentId to thread.projectName]?.let {
-                threadProjects[parsed.threadId] = it
-            }
+            projectRefByEnvAndTitle[parsed.environmentId to thread.projectName]?.let { threadProjects[parsed.threadId] = it }
         }
         return NewTaskCatalog(
-            attached = true,
-            isLoadingConnections = workspace.isLoading,
-            hasConnections = envs.isNotEmpty(),
+            attached = true, isLoadingConnections = workspace.isLoading, hasConnections = envs.isNotEmpty(),
             hasLoadedProjects = projects.isNotEmpty() || envs.none { it.phase == NewTaskConnectionPhase.CONNECTED },
-            environments = envs,
-            projects = projects,
-            threadProjects = threadProjects,
-            lastProject = lastProject,
-            useLastProject = true,
+            environments = envs, projects = projects, threadProjects = threadProjects,
+            lastProject = lastProject, useLastProject = true,
         )
     }
 
     val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
-        runtime.workspaceFlow,
-        runtime.frames.projectsVersion,
-        runtime.newTaskCatalogFlow,
-        lastProjectFlow,
-        fleetProjectsVersion,
+        runtime.workspaceFlow, runtime.frames.projectsVersion, runtime.newTaskCatalogFlow, lastProjectFlow, fleetProjectsVersion,
     ) { workspace, _, runtimeCatalog, lastProject, _ ->
         buildNewTaskCatalog(workspace, runtimeCatalog, lastProject)
-    }.stateInWhileSubscribedOnDemand(
-        scope = runtime.scope,
-        initialValue = NewTaskCatalog(attached = true),
-    ) {
+    }.stateInWhileSubscribedOnDemand(runtime.scope, NewTaskCatalog(attached = true)) {
         buildNewTaskCatalog(runtime.workspaceFlow.value, runtime.newTaskCatalogFlow.value, lastProjectFlow.value)
     }
 
     suspend fun loadNewTaskModels(environmentId: String): CoreValueResult<NewTaskModelCatalog> {
-        val models = runtime.frames.usageAndCatalog.availableModels(environmentId)
-            .ifEmpty { fleetModelsByEnv[environmentId].orEmpty() }
-        val defaultSelection = fleetDefaultSelectionByEnv[environmentId]
-            ?.takeIf { sel -> models.any { it.id == sel.modelId } }
+        val models = runtime.frames.usageAndCatalog.availableModels(environmentId).ifEmpty { fleetModelsByEnv[environmentId].orEmpty() }
+        val defaultSelection = fleetDefaultSelectionByEnv[environmentId]?.takeIf { sel -> models.any { it.id == sel.modelId } }
             ?: models.firstOrNull()?.let { ComposerSelection(modelId = it.id, modelLabel = it.label, providerInstanceId = it.providerInstanceId) }
         return CoreValueResult.Success(NewTaskModelCatalog(models = models, defaultSelection = defaultSelection))
     }
 
     private fun resolveAbsoluteProjectCwd(environmentId: String, projectId: String): String? =
-        runtime.frames.projectsForEnvironment(environmentId)
-            .firstOrNull { it.id == projectId }?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }
+        runtime.frames.projectsForEnvironment(environmentId).firstOrNull { it.id == projectId }?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }
             ?: fleetProjectsByEnv[environmentId]?.firstOrNull { it.id == projectId }?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }
 
     suspend fun loadNewTaskBranches(
-        environmentId: String,
-        projectId: String,
-        query: String,
-        cursor: String?,
+        environmentId: String, projectId: String, query: String, cursor: String?,
     ): CoreValueResult<NewTaskBranchPage> {
-        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId)
-            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId) ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
         val params = JSONObject().put("cwd", cwd).put("limit", 100).apply {
             machineRef?.let { put("machine", it) }
@@ -191,24 +166,19 @@ internal class LiveNewTaskAndHistoryCalls(
                         val name = b.optString("name").ifBlank { continue }
                         add(
                             NewTaskBranch(
-                                name = name,
-                                current = b.optBoolean("current", false),
-                                isDefault = b.optBoolean("isDefault", false),
-                                isRemote = b.optBoolean("isRemote", false),
-                                worktreePath = if (b.isNull("worktreePath")) null else b.optString("worktreePath").ifBlank { null },
+                                name, b.optBoolean("current", false), b.optBoolean("isDefault", false), b.optBoolean("isRemote", false),
+                                if (b.isNull("worktreePath")) null else b.optString("worktreePath").ifBlank { null },
                             ),
                         )
                     }
                 }
-                val next = if (payload.isNull("nextCursor")) null else payload.optString("nextCursor").ifBlank { null }
-                CoreValueResult.Success(NewTaskBranchPage(branches = branches, nextCursor = next))
+                CoreValueResult.Success(NewTaskBranchPage(branches, if (payload.isNull("nextCursor")) null else payload.optString("nextCursor").ifBlank { null }))
             }
         }
     }
 
     suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String): CoreValueResult<NewTaskBranch> {
-        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId)
-            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId) ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
         val params = JSONObject().put("cwd", cwd).put("branch", branch).apply { machineRef?.let { put("machine", it) } }
         return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGitHostCalls.METHOD_GIT_CHECKOUT_BRANCH, params, freshCid())) {
@@ -218,37 +188,25 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     private fun buildStartThreadParams(
-        environmentId: String,
-        fallbackEnvId: String?,
-        machineRef: JSONObject?,
-        projectId: String,
-        worktreePath: String?,
-        workspaceRoot: String,
-        text: String,
-        attachments: JSONArray?,
-        runtimeModeWire: String,
-        interactionModeWire: String,
-        workspaceMode: NewTaskWorkspaceMode,
-        branch: String?,
-        startFromOrigin: Boolean,
-        selection: ComposerSelection,
+        environmentId: String, fallbackEnvId: String?, machineRef: JSONObject?, projectId: String, worktreePath: String?,
+        workspaceRoot: String, text: String, attachments: JSONArray?, runtimeModeWire: String, interactionModeWire: String,
+        workspaceMode: NewTaskWorkspaceMode, branch: String?, startFromOrigin: Boolean, selection: ComposerSelection, contextRecords: JSONArray? = null,
     ): JSONObject = JSONObject().apply {
         put("kind", "user")
         machineRef?.let { put("machine", it) }
         if (projectId.isNotBlank()) put("projectId", projectId)
-        val effectiveCwd = worktreePath?.trim()?.takeIf { it.isNotEmpty() }
-            ?: workspaceRoot.trim().takeIf { it.isNotEmpty() && it != "." }
+        val effectiveCwd = worktreePath?.trim()?.takeIf(String::isNotEmpty) ?: workspaceRoot.trim().takeIf { it.isNotEmpty() && it != "." }
         if (!effectiveCwd.isNullOrBlank()) put("cwd", effectiveCwd)
         if (text.isNotBlank()) put("text", text)
         if (attachments != null && attachments.length() > 0) put("attachments", attachments)
+        if (contextRecords != null && contextRecords.length() > 0) put("contextRecords", contextRecords)
         put("runtimeMode", runtimeModeWire)
         put("interactionMode", interactionModeWire)
-        val cleanBranch = branch?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanBranch = branch?.trim()?.takeIf(String::isNotEmpty)
         put(
             "workspaceStrategy",
             JSONObject().apply {
                 if (workspaceMode == NewTaskWorkspaceMode.WORKTREE) {
-                    // S9-03: Rust WorkspaceStrategy::Worktree expects baseRef, not branch.
                     put("type", "worktree").put("startFromOrigin", startFromOrigin)
                     cleanBranch?.let { put("baseRef", it) }
                 } else {
@@ -259,7 +217,7 @@ internal class LiveNewTaskAndHistoryCalls(
         )
         val modelId = selection.modelId.trim()
         val inst = if (modelId.isEmpty()) null else {
-            selection.providerInstanceId?.takeIf { it.isNotBlank() }
+            selection.providerInstanceId?.takeIf(String::isNotBlank)
                 ?: runtime.frames.usageAndCatalog.providerInstanceId(environmentId, modelId)
                 ?: fleetModelsByEnv[environmentId]?.firstOrNull { it.id == modelId }?.providerInstanceId
                 ?: fallbackEnvId?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, modelId) }
@@ -277,8 +235,7 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     private suspend fun uploadOrEncodeAttachments(
-        transportEnvironmentId: String?,
-        attachments: List<ComposerAttachment>,
+        transportEnvironmentId: String?, attachments: List<ComposerAttachment>,
     ): CoreValueResult<List<JSONObject>> {
         if (attachments.isEmpty()) return CoreValueResult.Success(emptyList())
         val wireObjects = ArrayList<JSONObject>(attachments.size)
@@ -286,15 +243,9 @@ internal class LiveNewTaskAndHistoryCalls(
             if (attachment.uriString != null) {
                 val socket = runtime.resolveAttachedSocket(transportEnvironmentId)
                     ?: return CoreValueResult.Failure("Connect this computer before sending attachments.", isUnavailable = true)
-                val uploadFactory = uploader
-                    ?: return CoreValueResult.Failure("Attachment upload is unavailable.", isUnavailable = true)
+                val uploadFactory = uploader ?: return CoreValueResult.Failure("Attachment upload is unavailable.", isUnavailable = true)
                 val uploaded = try {
-                    uploadFactory(socket.socketId).upload(
-                        environmentId = socket.environmentId,
-                        threadId = "",
-                        attachment = attachment,
-                        remoteMachine = null,
-                    )
+                    uploadFactory(socket.socketId).upload(socket.environmentId, "", attachment, null)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -302,9 +253,10 @@ internal class LiveNewTaskAndHistoryCalls(
                 }
                 wireObjects.add(uploaded)
             } else {
-                val encoded = LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(attachment)
-                    ?: return CoreValueResult.Failure("Attachment is missing uploaded metadata.", isUnavailable = false)
-                wireObjects.add(encoded)
+                wireObjects.add(
+                    LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(attachment)
+                        ?: return CoreValueResult.Failure("Attachment is missing uploaded metadata.", isUnavailable = false),
+                )
             }
         }
         return CoreValueResult.Success(wireObjects)
@@ -312,34 +264,18 @@ internal class LiveNewTaskAndHistoryCalls(
 
     suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
-        val baseText = request.text.trim()
-        val effectiveText = if (
-            request.workspaceMode == NewTaskWorkspaceMode.WORKTREE &&
-            !request.pullRequestReference.isNullOrBlank() &&
-            !baseText.contains(request.pullRequestReference.trim())
-        ) {
-            val ref = request.pullRequestReference.trim()
-            if (baseText.isEmpty()) ref else "$baseText\n\nPR: $ref"
-        } else baseText
+        val (effectiveText, contextRecords) = NewTaskContextWireCodec.prepareStartThreadTextAndContext(
+            request.requestId, request.text, request.pullRequestReference, request.workspaceMode == NewTaskWorkspaceMode.WORKTREE,
+        )
         val encoded = when (val uploaded = uploadOrEncodeAttachments(transportEnv, request.attachments)) {
             is CoreValueResult.Failure -> return uploaded
             is CoreValueResult.Success -> uploaded.value
         }
         val params = buildStartThreadParams(
-            environmentId = request.environmentId,
-            fallbackEnvId = transportEnv,
-            machineRef = machineRef,
-            projectId = request.projectId,
-            worktreePath = request.worktreePath,
-            workspaceRoot = request.workspaceRoot,
-            text = effectiveText,
-            attachments = if (encoded.isNotEmpty()) JSONArray(encoded) else null,
-            runtimeModeWire = request.runtimeMode.wire,
-            interactionModeWire = resolveNewTaskInteractionMode(request.interactionMode).wire,
-            workspaceMode = request.workspaceMode,
-            branch = request.branch,
-            startFromOrigin = request.startFromOrigin,
-            selection = request.selection,
+            request.environmentId, transportEnv, machineRef, request.projectId, request.worktreePath, request.workspaceRoot,
+            effectiveText, if (encoded.isNotEmpty()) JSONArray(encoded) else null, request.runtimeMode.wire,
+            resolveNewTaskInteractionMode(request.interactionMode).wire, request.workspaceMode, request.branch,
+            request.startFromOrigin, request.selection, contextRecords,
         )
         return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)) {
             is CoreValueResult.Failure -> res
@@ -347,10 +283,7 @@ internal class LiveNewTaskAndHistoryCalls(
                 val tid = runCatching { JSONObject(res.value).optNonNullString("threadId") }.getOrDefault("")
                 if (tid.isBlank()) CoreValueResult.Failure("Host returned no thread ID.")
                 else {
-                    encoded.forEach { att ->
-                        val attId = att.optNonNullString("id").trim()
-                        if (attId.isNotEmpty()) runtime.frames.recordAttachmentThread(request.environmentId, tid, attId)
-                    }
+                    encoded.forEach { att -> att.optNonNullString("id").trim().takeIf(String::isNotEmpty)?.let { runtime.frames.recordAttachmentThread(request.environmentId, tid, it) } }
                     CoreValueResult.Success(NewTaskStarted(request.environmentId, tid))
                 }
             }
@@ -363,11 +296,9 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     suspend fun findPullRequestThread(environmentId: String, projectId: String, repository: String, number: Int): CoreValueResult<String?> {
-        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId)
-            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId) ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
-        val params = JSONObject()
-            .put("cwd", cwd)
+        val params = JSONObject().put("cwd", cwd)
             .put("pullRequest", JSONObject().put("host", "github.com").put("repository", repository).put("number", number))
             .apply { machineRef?.let { put("machine", it) } }
         return when (val res = runtime.performCanonicalRpc(transportEnv, "pull_request_linked_threads", params, freshCid())) {
@@ -385,11 +316,9 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     suspend fun loadPullRequestHead(environmentId: String, projectId: String, repository: String, number: Int): CoreValueResult<NewTaskPullRequestHead> {
-        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId)
-            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId) ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
-        val params = JSONObject()
-            .put("cwd", cwd)
+        val params = JSONObject().put("cwd", cwd)
             .put("pullRequest", JSONObject().put("host", "github.com").put("repository", repository).put("number", number))
             .put("includeDetail", true)
             .apply { machineRef?.let { put("machine", it) } }
@@ -398,27 +327,26 @@ internal class LiveNewTaskAndHistoryCalls(
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
                 val detailObj = root.optJSONObject("pullRequestDetail")
-                val summaryObj = detailObj?.optJSONObject("summary") ?: root.optJSONObject("pullRequest")
-                    ?: root.optJSONObject("detail") ?: detailObj ?: root
-                val headBranch = summaryObj.optString("headBranch").ifBlank { detailObj?.optString("headBranch").orEmpty().ifBlank { "main" } }
-                val url = summaryObj.optString("url").ifBlank { detailObj?.optString("url").orEmpty() }
-                CoreValueResult.Success(NewTaskPullRequestHead(headBranch = headBranch, url = url))
+                val summaryObj = detailObj?.optJSONObject("summary") ?: root.optJSONObject("pullRequest") ?: root.optJSONObject("detail") ?: detailObj ?: root
+                CoreValueResult.Success(
+                    NewTaskPullRequestHead(
+                        headBranch = summaryObj.optString("headBranch").ifBlank { detailObj?.optString("headBranch").orEmpty().ifBlank { "main" } },
+                        url = summaryObj.optString("url").ifBlank { detailObj?.optString("url").orEmpty() },
+                    ),
+                )
             }
         }
     }
 
     suspend fun prepareFleetStartAttachments(
-        transportEnvironmentId: String,
-        requestId: String,
-        attachments: List<ComposerAttachment>,
+        transportEnvironmentId: String, requestId: String, attachments: List<ComposerAttachment>,
     ): CoreValueResult<List<NewTaskUploadedAttachment>> {
         if (attachments.isEmpty()) return CoreValueResult.Success(emptyList())
         return when (val uploaded = uploadOrEncodeAttachments(transportEnvironmentId, attachments)) {
             is CoreValueResult.Failure -> uploaded
             is CoreValueResult.Success -> {
                 val mapped = uploaded.value.mapNotNull { wire ->
-                    val id = wire.optNonNullString("id").trim()
-                    if (id.isNotEmpty()) NewTaskUploadedAttachment(id, wire.toString()) else null
+                    wire.optNonNullString("id").trim().takeIf(String::isNotEmpty)?.let { NewTaskUploadedAttachment(it, wire.toString()) }
                 }
                 if (mapped.size == attachments.size) CoreValueResult.Success(mapped)
                 else CoreValueResult.Failure("Attachment upload returned missing attachment identifier.", isUnavailable = false)
@@ -434,28 +362,18 @@ internal class LiveNewTaskAndHistoryCalls(
                 else if (att.attachmentId.isNotBlank()) put(JSONObject().put("type", "file").put("id", att.attachmentId).put("name", att.attachmentId))
             }
         }
+        val expandedText = NewTaskContextWireCodec.expandCapabilityMentionsForSend(request.text.trim())
         val params = buildStartThreadParams(
-            environmentId = request.machineEnvironmentId,
-            fallbackEnvId = request.transportEnvironmentId,
-            machineRef = runtime.machineRefJson(request.machineEnvironmentId),
-            projectId = request.projectId,
-            worktreePath = request.worktreePath,
-            workspaceRoot = request.workspaceRoot,
-            text = request.text.trim(),
-            attachments = attachmentsArr,
-            runtimeModeWire = request.runtimeMode.wire,
-            interactionModeWire = resolveNewTaskInteractionMode(request.interactionMode).wire,
-            workspaceMode = request.workspaceMode,
-            branch = request.branch,
-            startFromOrigin = request.startFromOrigin,
-            selection = request.selection,
+            request.machineEnvironmentId, request.transportEnvironmentId, runtime.machineRefJson(request.machineEnvironmentId),
+            request.projectId, request.worktreePath, request.workspaceRoot, expandedText, attachmentsArr, request.runtimeMode.wire,
+            resolveNewTaskInteractionMode(request.interactionMode).wire, request.workspaceMode, request.branch,
+            request.startFromOrigin, request.selection, NewTaskContextWireCodec.resolveStartThreadContextRecords(request.commandId, expandedText),
         )
         return when (val res = runtime.performCanonicalRpc(request.transportEnvironmentId, LiveGoatCoreClient.METHOD_START_THREAD, params, request.commandId)) {
             is CoreValueResult.Failure -> if (res.isUnavailable) NewTaskFleetStartResult.UnknownOutcome(res.message) else NewTaskFleetStartResult.Refused(res.message)
             is CoreValueResult.Success -> {
                 val tid = runCatching { JSONObject(res.value).optString("threadId") }.getOrDefault("")
-                if (tid.isBlank()) NewTaskFleetStartResult.UnknownOutcome("Host did not return thread ID.")
-                else NewTaskFleetStartResult.Started(tid)
+                if (tid.isBlank()) NewTaskFleetStartResult.UnknownOutcome("Host did not return thread ID.") else NewTaskFleetStartResult.Started(tid)
             }
         }
     }
@@ -464,10 +382,7 @@ internal class LiveNewTaskAndHistoryCalls(
         val params = JSONObject().put("machine", runtime.machineRefJson(machineEnvironmentId))
         return when (val res = runtime.performCanonicalRpc(transportEnvironmentId, LiveNotesHostCalls.METHOD_GET_MACHINE_NEW_THREAD_OPTIONS, params, freshCid())) {
             is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> {
-                hydrateFleetMachineOptions(machineEnvironmentId, res.value)
-                CoreValueResult.Success(Unit)
-            }
+            is CoreValueResult.Success -> { hydrateFleetMachineOptions(machineEnvironmentId, res.value); CoreValueResult.Success(Unit) }
         }
     }
 
@@ -493,18 +408,28 @@ internal class LiveNewTaskAndHistoryCalls(
                 for (i in 0 until modelsArr.length()) {
                     val m = modelsArr.optJSONObject(i) ?: continue
                     val slug = m.optString("slug", m.optString("id", "")).trim().ifEmpty { continue }
-                    val label = m.optString("name", m.optString("displayName", slug)).trim().ifEmpty { slug }
-                    val providerLabel = m.optString("provider", m.optString("driver", "")).trim().ifEmpty { "Provider" }
-                    val instanceId = m.optString("providerInstanceId", m.optString("instanceId", "")).trim().ifEmpty { null }
-                    add(ComposerModelOption(id = slug, label = label, provider = providerLabel, providerInstanceId = instanceId, efforts = emptyList(), modes = listOf("Code", "Plan", "Auto")))
+                    add(
+                        ComposerModelOption(
+                            id = slug,
+                            label = m.optString("name", m.optString("displayName", slug)).trim().ifEmpty { slug },
+                            provider = m.optString("provider", m.optString("driver", "")).trim().ifEmpty { "Provider" },
+                            providerInstanceId = m.optString("providerInstanceId", m.optString("instanceId", "")).trim().ifEmpty { null },
+                            efforts = emptyList(),
+                            modes = listOf("Code", "Plan", "Auto"),
+                        ),
+                    )
                 }
             }
             if (parsed.isNotEmpty()) fleetModelsByEnv[machineEnvironmentId] = parsed
         }
         (options.optJSONObject("defaultModelSelection") ?: options.optJSONObject("defaultSelection"))?.let { def ->
             val modelId = def.optString("model", def.optString("modelId", "")).trim()
-            val instanceId = def.optString("instanceId", def.optString("providerInstanceId", "")).trim().ifEmpty { null }
-            if (modelId.isNotEmpty()) fleetDefaultSelectionByEnv[machineEnvironmentId] = ComposerSelection(modelId = modelId, modelLabel = modelId, providerInstanceId = instanceId)
+            if (modelId.isNotEmpty()) {
+                fleetDefaultSelectionByEnv[machineEnvironmentId] = ComposerSelection(
+                    modelId = modelId, modelLabel = modelId,
+                    providerInstanceId = def.optString("instanceId", def.optString("providerInstanceId", "")).trim().ifEmpty { null },
+                )
+            }
         }
     }
 
@@ -512,30 +437,20 @@ internal class LiveNewTaskAndHistoryCalls(
         actions.rpcToAction(hostEnvironmentId, "update_settings", JSONObject().put("defaultExecutionMachine", machineEnvironmentId))
 
     fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> = CoreValueResult.Success(
-        runtime.frames.allProjects().map { (envId, proj) ->
-            PaletteProject(envId, proj.id, proj.title, proj.workspaceRoot, proj.pinned, proj.archived)
-        },
+        runtime.frames.allProjects().map { (envId, proj) -> PaletteProject(envId, proj.id, proj.title, proj.workspaceRoot, proj.pinned, proj.archived) },
     )
 
     suspend fun searchThreadMessagesScoped(
-        environmentIds: List<String>,
-        query: String,
-        scope: String? = null,
-        threadId: String? = null,
-        projectIds: List<String>? = null,
+        environmentIds: List<String>, query: String, scope: String? = null, threadId: String? = null, projectIds: List<String>? = null,
     ): CoreValueResult<List<ThreadMessageSearchMatch>> {
         val trimmedQuery = query.trim().take(200)
         if (trimmedQuery.codePointCount(0, trimmedQuery.length) < 2) return CoreValueResult.Success(emptyList())
         val cleanScope = scope?.trim()?.lowercase()?.takeIf { it in setOf("thread", "subtree", "project", "all") }
-        val parsedThread = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it) }
-        val rawThreadId = parsedThread?.threadId?.takeIf { it.isNotBlank() }
+        val parsedThread = threadId?.takeIf(String::isNotBlank)?.let(HostScopedThreadId::parse)
+        val rawThreadId = parsedThread?.threadId?.takeIf(String::isNotBlank)
         val isThreadOrSubtree = cleanScope == "thread" || cleanScope == "subtree"
-        if (isThreadOrSubtree && rawThreadId.isNullOrBlank()) {
-            return CoreValueResult.Failure("Search scope '$cleanScope' requires a threadId.", errorCode = "invalid_request")
-        }
-        if (cleanScope == "project" && projectIds.isNullOrEmpty()) {
-            return CoreValueResult.Failure("Search scope 'project' requires projectIds.", errorCode = "invalid_request")
-        }
+        if (isThreadOrSubtree && rawThreadId.isNullOrBlank()) return CoreValueResult.Failure("Search scope '$cleanScope' requires a threadId.", errorCode = "invalid_request")
+        if (cleanScope == "project" && projectIds.isNullOrEmpty()) return CoreValueResult.Failure("Search scope 'project' requires projectIds.", errorCode = "invalid_request")
         val explicitFilter = environmentIds.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
         val requested = when {
             isThreadOrSubtree && !parsedThread?.environmentId.isNullOrBlank() -> listOf(parsedThread!!.environmentId)
@@ -546,40 +461,24 @@ internal class LiveNewTaskAndHistoryCalls(
         val targetsByTransport = LinkedHashMap<String, Pair<Boolean, LinkedHashSet<String>>>()
         for (envId in requested) {
             val (transport, machineRef) = runtime.resolveTransportAndMachine(envId)
-            val key = transport?.takeIf { it.isNotBlank() } ?: envId
+            val key = transport?.takeIf(String::isNotBlank) ?: envId
             val entry = targetsByTransport.getOrPut(key) { false to LinkedHashSet() }
             val remoteId = machineRef?.optNonNullString("nodeId")?.trim().orEmpty()
-            if (remoteId.isNotEmpty()) {
-                entry.second.add(remoteId)
-            } else {
-                targetsByTransport[key] = true to entry.second
-            }
+            if (remoteId.isNotEmpty()) entry.second.add(remoteId) else targetsByTransport[key] = true to entry.second
         }
-        // ws.rs:193-199: thread/subtree scopes search only the receiving host's local cards and forbid `hosts`.
         val dispatchTargets = if (isThreadOrSubtree) {
-            val directOnly = targetsByTransport.filterValues { (includeLocal, _) -> includeLocal }
-            if (directOnly.isEmpty()) {
-                return CoreValueResult.Failure(
-                    "Thread-scoped search requires a direct connection to this computer.",
-                    isUnavailable = true,
-                    errorCode = "not_available",
-                )
+            targetsByTransport.filterValues { it.first }.ifEmpty {
+                return CoreValueResult.Failure("Thread-scoped search requires a direct connection to this computer.", isUnavailable = true, errorCode = "not_available")
             }
-            directOnly
-        } else {
-            targetsByTransport
-        }
+        } else targetsByTransport
         val matches = coroutineScope {
             dispatchTargets.entries.map { (transportEnv, routing) ->
                 val (includeLocal, remoteHosts) = routing
                 async {
                     val params = JSONObject().put("query", trimmedQuery).put("limit", 30).apply {
                         if (cleanScope != null) put("scope", cleanScope)
-                        if (isThreadOrSubtree) {
-                            put("threadId", rawThreadId)
-                        } else if (!includeLocal && remoteHosts.isNotEmpty()) {
-                            put("hosts", JSONArray(remoteHosts.take(32)))
-                        }
+                        if (isThreadOrSubtree) put("threadId", rawThreadId)
+                        else if (!includeLocal && remoteHosts.isNotEmpty()) put("hosts", JSONArray(remoteHosts.take(32)))
                         if (cleanScope == "project" && !projectIds.isNullOrEmpty()) put("projectIds", JSONArray(projectIds.take(200)))
                     }
                     val res = runtime.performCanonicalRpc(transportEnv, "search_threads", params, freshCid())
@@ -595,14 +494,11 @@ internal class LiveNewTaskAndHistoryCalls(
                             if (explicitFilter.isNotEmpty() && hitEnv !in explicitFilter) continue
                             add(
                                 ThreadMessageSearchMatch(
-                                    environmentId = hitEnv,
-                                    threadId = h.optNonNullString("threadId"),
-                                    messageId = h.optNonNullString("messageId").ifBlank { "hit-$i" },
-                                    source = h.optNonNullString("source").ifBlank { "assistant" },
-                                    snippet = h.optNonNullString("snippet"),
-                                    quality = if (h.has("quality") && !h.isNull("quality")) h.optDouble("quality") else null,
-                                    hits = if (h.has("hits") && !h.isNull("hits")) h.optInt("hits") else null,
-                                    messageCreatedAt = h.optNonNullString("messageCreatedAt").ifBlank { null },
+                                    hitEnv, h.optNonNullString("threadId"), h.optNonNullString("messageId").ifBlank { "hit-$i" },
+                                    h.optNonNullString("source").ifBlank { "assistant" }, h.optNonNullString("snippet"),
+                                    if (h.has("quality") && !h.isNull("quality")) h.optDouble("quality") else null,
+                                    if (h.has("hits") && !h.isNull("hits")) h.optInt("hits") else null,
+                                    h.optNonNullString("messageCreatedAt").ifBlank { null },
                                 ),
                             )
                         }
@@ -614,12 +510,11 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> {
-        val directEnvId = (target as? UsageScopedTarget.Machine)?.nodeId?.takeIf { runtime.isConnected(it) }
+        val directEnvId = (target as? UsageScopedTarget.Machine)?.nodeId?.takeIf(runtime::isConnected)
         val params = JSONObject().apply {
             if (refresh) put("refresh", true)
             when (target) {
                 UsageScopedTarget.Fleet -> put("fleet", true)
-                // P1-15: Omit `machine` when querying a directly connected host.
                 is UsageScopedTarget.Machine -> if (directEnvId == null) put("machine", runtime.machineRefJson(target.nodeId))
             }
         }
@@ -628,12 +523,11 @@ internal class LiveNewTaskAndHistoryCalls(
         return when (val res = runtime.performCanonicalRpc(directEnvId, LiveGoatCoreClient.METHOD_QUERY_USAGE, params, null)) {
             is CoreValueResult.Failure -> {
                 val lower = res.message.lowercase()
-                if (listOf("unknown_frame", "not_available", "unsupported", "invalid_request").any { lower.contains(it) }) {
+                if (listOf("unknown_frame", "not_available", "unsupported", "invalid_request").any(lower::contains)) {
                     CoreValueResult.Success(ScopedUsageLedgerData(status = ScopedLedgerResultStatus.UNSUPPORTED, viaHostLabel = viaHostLabel))
                 } else res
             }
             is CoreValueResult.Success -> {
-                // S10-05: Parse canonical query_usage response (`usageLedger` + `usageLedgerScope`).
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
                 val ledger = root.optJSONObject("usageLedger") ?: root.optJSONObject("value")?.optJSONObject("usageLedger") ?: root.optJSONObject("snapshot")
                 val reportObj = root.optJSONObject("usageLedgerScope") ?: root.optJSONObject("value")?.optJSONObject("usageLedgerScope")
@@ -641,19 +535,14 @@ internal class LiveNewTaskAndHistoryCalls(
                 val targetLabel = if (target is UsageScopedTarget.Machine) target.name.ifBlank { target.nodeId } else "All machines"
                 val summary = ledger?.let {
                     runtime.frames.usageAndCatalog.parseLedgerToEnvironmentSummary(
-                        environmentId = targetEnvId,
-                        label = targetLabel,
-                        localNodeId = targetEnvId,
-                        connected = directEnvId != null || runtime.workspaceFlow.value.hosts.any { h -> h.isOnline },
-                        ledger = it,
-                        window = UsageWindowRequest("1970-01-01", "2099-12-31", "UTC"),
+                        targetEnvId, targetLabel, targetEnvId,
+                        directEnvId != null || runtime.workspaceFlow.value.hosts.any { h -> h.isOnline },
+                        it, UsageWindowRequest("1970-01-01", "2099-12-31", "UTC"),
                     )
                 }
                 CoreValueResult.Success(
                     ScopedUsageLedgerData(
-                        status = ScopedLedgerResultStatus.READY,
-                        viaHostLabel = viaHostLabel,
-                        summary = summary,
+                        status = ScopedLedgerResultStatus.READY, viaHostLabel = viaHostLabel, summary = summary,
                         machines = parseScopedMachineReports(reportObj?.optJSONArray("machines")),
                         omittedMachines = reportObj?.optInt("omittedMachines", 0)?.coerceAtLeast(0) ?: 0,
                     ),
@@ -667,16 +556,21 @@ internal class LiveNewTaskAndHistoryCalls(
             val obj = arr?.optJSONObject(i) ?: continue
             val machineObj = obj.optJSONObject("machine")
             val nodeId = machineObj?.optString("nodeId", "")?.trim().orEmpty().ifEmpty { continue }
-            val name = machineObj?.optString("name", nodeId)?.trim().orEmpty().ifEmpty { nodeId }
             val status = when (obj.optString("status", "").trim().lowercase()) {
                 "reporting" -> UsageMachineLedgerStatus.REPORTING
                 "unsupported" -> UsageMachineLedgerStatus.UNSUPPORTED
                 else -> UsageMachineLedgerStatus.UNREACHABLE
             }
             val totalsAll = obj.optJSONObject("totals")?.optJSONObject("all")
-            val totalTokens = totalsAll?.takeIf { it.has("totalTokens") && !it.isNull("totalTokens") }?.optLong("totalTokens")
-            val costUsd = totalsAll?.takeIf { it.has("effectiveCostUsd") && !it.isNull("effectiveCostUsd") }?.optDouble("effectiveCostUsd")?.takeIf { !it.isNaN() }
-            add(UsageMachineLedgerReport(nodeId, name, status, totalTokens, costUsd))
+            add(
+                UsageMachineLedgerReport(
+                    nodeId = nodeId,
+                    name = machineObj?.optString("name", nodeId)?.trim().orEmpty().ifEmpty { nodeId },
+                    status = status,
+                    totalTokens = totalsAll?.takeIf { it.has("totalTokens") && !it.isNull("totalTokens") }?.optLong("totalTokens"),
+                    costUsd = totalsAll?.takeIf { it.has("effectiveCostUsd") && !it.isNull("effectiveCostUsd") }?.optDouble("effectiveCostUsd")?.takeIf { !it.isNaN() },
+                ),
+            )
         }
     }
 
@@ -696,11 +590,9 @@ internal class LiveNewTaskAndHistoryCalls(
         val machines = hosts.map { host ->
             val envThreads = threadsByEnv[host.id].orEmpty().filter { it.isRunning || it.needsAttention }.map { t ->
                 UsageFleetThread(
-                    threadId = t.id,
-                    environmentId = host.id,
-                    title = t.title.ifBlank { t.id },
-                    state = if (t.needsAttention) UsageFleetThreadState.ATTENTION else UsageFleetThreadState.RUNNING,
-                    agentLabel = t.projectName.ifBlank { host.name },
+                    t.id, host.id, t.title.ifBlank { t.id },
+                    if (t.needsAttention) UsageFleetThreadState.ATTENTION else UsageFleetThreadState.RUNNING,
+                    t.projectName.ifBlank { host.name },
                 )
             }
             val answering = when (reportByNode[host.id]?.status) {
@@ -725,7 +617,7 @@ internal class LiveNewTaskAndHistoryCalls(
             is CoreValueResult.Success -> {
                 val created = runCatching { JSONObject(res.value).optString("threadId") }.getOrDefault("")
                 val env = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
-                CoreActionResult.Accepted to created.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.format(env, it) }
+                CoreActionResult.Accepted to created.takeIf(String::isNotBlank)?.let { HostScopedThreadId.format(env, it) }
             }
         }
     }
@@ -734,6 +626,41 @@ internal class LiveNewTaskAndHistoryCalls(
         val scoped = runtime.resolveScopedThreadId(threadId)
         if (!inFlightOlderHistoryThreads.add(scoped.compositeId)) return CoreActionResult.Accepted
         try {
+            val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+            val gapState = runtime.frames.replayGapState(scoped.environmentId, scoped.threadId)
+            if (gapState?.replayGap != null && gapState.inFlightReqId == null) {
+                val socket = runtime.resolveAttachedSocket(transportEnv)
+                if (socket != null) {
+                    val bfReqId = "bf-${UUID.randomUUID()}"
+                    val rustMachine = machineRef?.let {
+                        RustBackfillMachineRef(it.optNonNullString("nodeId"), it.optNonNullString("name"))
+                    }
+                    val cmd = runtime.frames.beginHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, rustMachine, limit = 100)
+                    if (cmd != null) {
+                        val waiter = runtime.frames.registerBackfillWaiter(bfReqId, scoped.environmentId, scoped.compositeId)
+                        try {
+                            runtime.bridge.sendRawTextFrame(socket.socketId, cmd.wireJson)
+                            val appliedMinSeq = withTimeoutOrNull(5_000L) { waiter.await() }
+                            if (waiter.isCompleted && !waiter.isCancelled) {
+                                if (appliedMinSeq != null && appliedMinSeq > 0L) {
+                                    oldestLoadedSeqByThread.merge(scoped.compositeId, appliedMinSeq, ::minOf)
+                                    runtime.recordOldestLoadedSeq(scoped.compositeId, appliedMinSeq)
+                                }
+                                return CoreActionResult.Accepted
+                            }
+                            runtime.frames.failHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, "history_backfill timeout")
+                        } catch (cancelled: CancellationException) {
+                            runtime.frames.failHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, "cancelled")
+                            throw cancelled
+                        } catch (err: Throwable) {
+                            runtime.frames.failHistoryBackfill(scoped.environmentId, scoped.threadId, bfReqId, err.message ?: "history_backfill failed")
+                        } finally {
+                            runtime.frames.removeBackfillWaiter(bfReqId)
+                        }
+                    }
+                }
+            }
+
             val minExistingSeq = runtime.threadFlows[scoped.compositeId]?.value?.items?.mapNotNull { it.seq?.takeIf { s -> s > 0L } }?.minOrNull()
             val trackedOldest = listOfNotNull(oldestLoadedSeqByThread[scoped.compositeId], runtime.oldestLoadedSeqForThread(scoped.compositeId)).minOrNull()
             val beforeSeq = listOfNotNull(trackedOldest, minExistingSeq).minOrNull()
@@ -742,12 +669,16 @@ internal class LiveNewTaskAndHistoryCalls(
                 runtime.threadFlows[scoped.compositeId]?.update { it?.copy(hasMoreHistory = false) }
                 return CoreActionResult.Accepted
             }
-            val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
-            val params = JSONObject().put("threadId", scoped.threadId).put("before", beforeSeq).put("limit", 50).apply { machineRef?.let { put("machine", it) } }
+            val params = JSONObject().put("threadId", scoped.threadId).put("before", beforeSeq).put("limit", 50)
+                .apply { machineRef?.let { put("machine", it) } }
             return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
                 is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
                 is CoreValueResult.Success -> {
                     val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+                    val lineSeqs = page.items.mapNotNull { it.seq?.takeIf { s -> s > 0L } }
+                    val reconciled = runtime.frames.reconcilePageReadWithReplayGap(
+                        scoped.environmentId, scoped.threadId, beforeSeq, lineSeqs, page.hasMore, isInternal = false,
+                    )
                     val minSeq = page.oldestSeq ?: page.minSeq.takeIf { it > 0L } ?: Long.MAX_VALUE
                     val cursorAdvanced = minSeq < Long.MAX_VALUE && minSeq < beforeSeq
                     if (minSeq < Long.MAX_VALUE) {
@@ -757,7 +688,8 @@ internal class LiveNewTaskAndHistoryCalls(
                     page.items.forEach { item ->
                         item.attachments.forEach { att -> runtime.frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id) }
                     }
-                    val nextHasMore = page.hasMore && !(page.items.isEmpty() && minSeq == Long.MAX_VALUE) && minSeq > 1L && (minSeq == Long.MAX_VALUE || cursorAdvanced)
+                    val nextHasMore = (reconciled?.hasOlder ?: false) ||
+                        (page.hasMore && !(page.items.isEmpty() && minSeq == Long.MAX_VALUE) && minSeq > 1L && (minSeq == Long.MAX_VALUE || cursorAdvanced))
                     val flow = runtime.threadFlows.getOrPut(scoped.compositeId) { MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId)) }
                     flow.update { current ->
                         val base = current ?: runtime.defaultThreadSnapshot(scoped.compositeId)

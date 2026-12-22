@@ -83,6 +83,146 @@ extension ThreadDetailViewModel {
     public func dismissResumeFailure() {
         resumeFailureTitle = nil
     }
+
+    /// Canonical logical environment ID for composer catalog RPCs (`rescanGlobalSkills`, `list_desktop_apps`,
+    /// `computer_use_permissions`, `HostFrame::Providers` lookup, and `prompt_suggestion`).
+    /// Prefers parsed `goat2-remote:<node>:<id>` node ID over hub transport scope (`C-Gate P1-1`).
+    public var resolvedComposerEnvironmentID: String {
+        let parsed = ComposerRemoteThreadIDParser.parse(threadID)
+        if let remoteNode = parsed.remoteNodeID, !remoteNode.isEmpty {
+            return remoteNode
+        }
+        if let explicit = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        if case .loaded(let detail) = loadState {
+            let loaded = detail.summary.machineID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !loaded.isEmpty { return loaded }
+        }
+        if let scoped = parsed.scopedEnvironmentID, !scoped.isEmpty {
+            return scoped
+        }
+        return "default"
+    }
+
+    public var resolvedWorkspaceRoot: String? {
+        if case .loaded(let detail) = loadState {
+            let root = detail.workspaceRoot ?? detail.summary.projectWorkspaceRoot
+            if let root, !root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return root
+            }
+        }
+        return nil
+    }
+
+    public var resolvedThreadProviderDriver: String? {
+        if case .loaded(let detail) = loadState {
+            if let driver = detail.summary.providerID?.trimmingCharacters(in: .whitespacesAndNewlines), !driver.isEmpty {
+                return driver
+            }
+        }
+        return nil
+    }
+
+    /// Stages one or more clipboard-pasted images into the app staging directory (`W5-P1-2` / `S2-P2-6`),
+    /// enforcing `ComposerAttachmentMenuModel.remainingSlots` and per-image size bounds.
+    @discardableResult
+    public func stagePastedImages(
+        _ payloads: [ComposerPastedImagePayload],
+        stagingDirectory: URL? = nil
+    ) -> Int {
+        let oversizedCount = payloads.filter {
+            $0.wasOversized || $0.data.count > ComposerClipboardPastePolicy.maxImageBytes
+        }.count
+        let validPayloads = payloads.filter {
+            !$0.wasOversized && !$0.data.isEmpty && $0.data.count <= ComposerClipboardPastePolicy.maxImageBytes
+        }
+        guard !validPayloads.isEmpty else {
+            if oversizedCount > 0 {
+                sendErrorMessage = ComposerClipboardPastePolicy.oversizedErrorMessage(count: oversizedCount)
+            }
+            return 0
+        }
+        let remaining = ComposerAttachmentMenuModel.remainingSlots(staged: stagedAttachments.count)
+        guard remaining > 0 else {
+            sendErrorMessage = ComposerAttachmentMenuModel.attachmentLimitMessage()
+            return 0
+        }
+        let allowed = Array(validPayloads.prefix(min(remaining, ComposerClipboardPastePolicy.maxImagesPerPaste)))
+        let targetDir = stagingDirectory ?? Self.defaultAppStagingRootURL()
+        let fileManager = FileManager.default
+        do {
+            try fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        } catch {
+            sendErrorMessage = "Could not prepare attachment staging folder: \(error.localizedDescription)"
+            return 0
+        }
+
+        var stagedCount = 0
+        for payload in allowed {
+            let ext = payload.fileExtension.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "png"
+                : payload.fileExtension.lowercased()
+            let fileName = "pasted-image-\(UUID().uuidString.prefix(8)).\(ext)"
+            let stagedURL = targetDir.appendingPathComponent(fileName)
+            do {
+                try payload.data.write(to: stagedURL, options: .atomic)
+                let itemID = "att-\(stagedURL.lastPathComponent)"
+                let item = ComposerAttachmentItem(
+                    id: itemID,
+                    fileName: fileName,
+                    mimeType: payload.mimeType,
+                    sizeLabel: StorageCacheBreakdown.formatBytes(Int64(payload.data.count)),
+                    localURI: stagedURL.absoluteString
+                )
+                ownedStagedFileURLsByID[itemID] = stagedURL
+                addStagedAttachment(item)
+                stagedCount += 1
+            } catch {
+                sendErrorMessage = "Could not stage pasted image: \(error.localizedDescription)"
+            }
+        }
+        if oversizedCount > 0 {
+            sendErrorMessage = ComposerClipboardPastePolicy.oversizedErrorMessage(count: oversizedCount)
+        }
+        return stagedCount
+    }
+}
+
+/// Clipboard image payload extracted from `UIPasteboard.general` on paste (`W5-P1-2` / `S2-P2-6`).
+public struct ComposerPastedImagePayload: Sendable, Equatable {
+    public let data: Data
+    public let mimeType: String
+    public let fileExtension: String
+    public let wasOversized: Bool
+
+    public init(data: Data, mimeType: String, fileExtension: String, wasOversized: Bool = false) {
+        self.data = data
+        self.mimeType = mimeType
+        self.fileExtension = fileExtension
+        self.wasOversized = wasOversized
+    }
+}
+
+/// Pure policy deciding when `UITextView.paste(_:)` intercepts clipboard images vs delegating to text paste.
+public enum ComposerClipboardPastePolicy {
+    public static let maxImagesPerPaste = 8
+    public static let maxImageBytes = 20 * 1024 * 1024
+
+    public static func shouldInterceptImagePaste(hasImages: Bool, hasPlainText: Bool) -> Bool {
+        hasImages && !hasPlainText
+    }
+
+    public static func oversizedErrorMessage(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+        if GoatL10n.isKoreanLocale(locale) {
+            return count > 1
+                ? "붙여넣은 이미지 \(count)장이 20 MB 제한을 초과하여 건너뛰었습니다."
+                : "붙여넣은 이미지가 20 MB 제한을 초과했습니다."
+        }
+        return count > 1
+            ? "\(count) pasted images exceeded the 20 MB limit and were skipped."
+            : "Pasted image exceeds the 20 MB limit."
+    }
 }
 
 /// Local composer commands the send path treats as Send (RN `composerLocalCommand.ts:15-16`).

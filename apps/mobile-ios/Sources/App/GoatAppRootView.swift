@@ -221,6 +221,7 @@ public final class LiveRefreshCoalescer {
 private final class GoatAppRootContainer: ObservableObject {
     let workspaceViewModel: WorkspaceViewModel
     let draftLifecycleObserver: ComposerDraftLifecycleObserver
+    let incomingShareViewModel: IncomingShareInboxViewModel
 
     init(
         client: any GoatCoreClientProtocol,
@@ -229,7 +230,8 @@ private final class GoatAppRootContainer: ObservableObject {
         cutoverGate: BootstrapCutoverGate?,
         migrator: LegacyExpoSecureStoreMigrator?,
         draftStore: ComposerDraftStore,
-        hotShellStore: NativeHotShellSnapshotStore?
+        hotShellStore: NativeHotShellSnapshotStore?,
+        incomingShareViewModel: IncomingShareInboxViewModel?
     ) {
         GoatAppRootView.rootContainerCreationCountForTesting &+= 1
         self.workspaceViewModel = GoatAppRootView.makeWorkspaceViewModel(
@@ -241,6 +243,8 @@ private final class GoatAppRootContainer: ObservableObject {
             hotShellStore: hotShellStore
         )
         self.draftLifecycleObserver = ComposerDraftLifecycleObserver(store: draftStore)
+        self.incomingShareViewModel = incomingShareViewModel
+            ?? IncomingShareDraftRouter.makeDefaultInboxViewModel(client: client, identity: identity)
     }
 }
 
@@ -510,6 +514,10 @@ public struct GoatAppRootView: View {
         container.workspaceViewModel
     }
 
+    private var incomingShareViewModel: IncomingShareInboxViewModel {
+        container.incomingShareViewModel
+    }
+
     @MainActor
     internal static func makeWorkspaceViewModel(
         client: any GoatCoreClientProtocol,
@@ -541,7 +549,8 @@ public struct GoatAppRootView: View {
         draftStore: ComposerDraftStore = .live,
         memoryPressureHandler: GoatMemoryPressureHandler? = nil,
         hotShellStore: NativeHotShellSnapshotStore? = nil,
-        haptics: GoatHaptics? = nil
+        haptics: GoatHaptics? = nil,
+        incomingShareViewModel: IncomingShareInboxViewModel? = nil
     ) {
         self.draftStore = draftStore
         self.memoryPressureHandler = memoryPressureHandler
@@ -554,7 +563,8 @@ public struct GoatAppRootView: View {
             cutoverGate: cutoverGate,
             migrator: migrator,
             draftStore: draftStore,
-            hotShellStore: hotShellStore
+            hotShellStore: hotShellStore,
+            incomingShareViewModel: incomingShareViewModel
         ))
     }
 
@@ -576,10 +586,12 @@ public struct GoatAppRootView: View {
             .settingsTextSize(appearance.dynamicTypeSize)
             .tint(palette.focus.color)
             .settingsMemoryUndoObserver(workspace: workspaceViewModel)
+            .incomingShareImportAlerts(viewModel: incomingShareViewModel)
             .onChange(of: scenePhase) { _, phase in
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)
                 if phase == .active {
                     (workspaceViewModel.client as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
+                    refreshIncomingShareInbox()
                 } else if phase == .background {
                     GoatImageCache.shared.trimMemory()
                 }
@@ -605,9 +617,11 @@ public struct GoatAppRootView: View {
             }
             .onChange(of: workspaceViewModel.navigator.path) { _, _ in
                 reportPresence(for: scenePhase)
+                syncIncomingShareSheetState()
             }
             .onChange(of: workspaceViewModel.navigator.presentations) { _, _ in
                 reportPresence(for: scenePhase)
+                syncIncomingShareSheetState()
             }
             .onChange(of: workspaceViewModel.navigator.isSettingsOpen) { _, _ in
                 reportPresence(for: scenePhase)
@@ -647,6 +661,11 @@ public struct GoatAppRootView: View {
                     workspaceViewModel.markColdStartUserInteraction()
                     _ = workspaceViewModel.navigator.open(pending)
                 }
+                let pendingShare = PendingIncomingShareHandoffStore.shared.takePending()
+                if pendingShare.hasPending {
+                    workspaceViewModel.markColdStartUserInteraction()
+                    refreshIncomingShareInbox(preferredHandoffID: pendingShare.handoffID)
+                }
                 reportPresence(for: scenePhase)
                 syncMultiHostBadge()
             }
@@ -656,6 +675,21 @@ public struct GoatAppRootView: View {
             ) { notification in
                 if let link = PendingNotificationDeepLinkStore.shared.takePending()
                     ?? (notification.userInfo?["link"] as? GoatDeepLink) {
+                    workspaceViewModel.markColdStartUserInteraction()
+                    _ = workspaceViewModel.navigator.open(link)
+                }
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatIncomingShareHandoffDidReceive)
+                    .receive(on: DispatchQueue.main)
+            ) { notification in
+                let pending = PendingIncomingShareHandoffStore.shared.takePending()
+                let handoffID = pending.handoffID ?? (notification.userInfo?["handoffID"] as? String)
+                workspaceViewModel.markColdStartUserInteraction()
+                refreshIncomingShareInbox(preferredHandoffID: handoffID)
+            }
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { userActivity in
+                _ = UniversalLinkActivityRouter.handle(userActivity: userActivity) { link in
                     workspaceViewModel.markColdStartUserInteraction()
                     _ = workspaceViewModel.navigator.open(link)
                 }
@@ -697,6 +731,40 @@ public struct GoatAppRootView: View {
         )
         ForegroundPresenceStore.shared.update(resolved.foregroundSnapshot)
         (workspaceViewModel.client as? any LivePresenceAndPushClient)?.updateClientPresence(resolved.presence)
+    }
+
+    private func syncIncomingShareSheetState() {
+        incomingShareViewModel.setSheetOpen(
+            IncomingShareDraftRouter.isDraftThreadOpen(in: workspaceViewModel.navigator)
+        )
+        presentIncomingShareIfPending()
+    }
+
+    private func refreshIncomingShareInbox(preferredHandoffID: String? = nil) {
+        let shareVM = incomingShareViewModel
+        Task { @MainActor in
+            if let appGroupSource = shareVM.nativeSource as? AppGroupIncomingShareNativeSource {
+                await appGroupSource.setPreferredHandoffID(preferredHandoffID)
+            }
+            await shareVM.refresh(ingestNative: true)
+            presentIncomingShareIfPending()
+        }
+    }
+
+    private func presentIncomingShareIfPending() {
+        guard let shareID = incomingShareViewModel.shareIDToPresent,
+              let draft = incomingShareViewModel.drafts.first(where: { $0.id == shareID })
+        else {
+            return
+        }
+        let route = GoatRoute.thread(.draft(IncomingShareDraftRouter.makeThreadDraft(from: draft)))
+        if workspaceViewModel.navigator.selectDetail(route) {
+            incomingShareViewModel.setSheetOpen(true)
+            let shareVM = incomingShareViewModel
+            Task { @MainActor in
+                await shareVM.consume(id: shareID)
+            }
+        }
     }
 
     private func syncMultiHostBadge() {

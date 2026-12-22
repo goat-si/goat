@@ -174,7 +174,9 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
         } else {
             label = modelID
         }
-        let effort = Self.resolveEffort(from: optionSelections) ?? .high
+        let effort = Self.resolveEffort(from: optionSelections)
+            ?? Self.defaultEffort(for: matched)
+            ?? .high
         return ComposerConfiguration(
             modelID: modelID,
             modelLabel: label,
@@ -214,6 +216,17 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
         "reasoningeffort", "reasoning_effort", "effort", "reasoning", "thinking", "thinkinglevel", "thought_level", "thoughtlevel",
     ]
 
+    static func defaultEffort(for model: ComposerModelOption?) -> ReasoningEffortLevel? {
+        guard let descriptor = model?.optionDescriptors.first(where: ComposerProviderOptions.isReasoning),
+              case .select(let options, let currentValue, _) = descriptor.kind else {
+            return nil
+        }
+        let defaultID = currentValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? options.first(where: \.isDefault)?.id
+        guard let defaultID else { return nil }
+        return resolveEffort(from: [ProviderOptionSelection(id: descriptor.id, value: .string(defaultID))])
+    }
+
     static func resolveEffort(from options: [ProviderOptionSelection]) -> ReasoningEffortLevel? {
         for opt in options {
             let lowerID = opt.id.lowercased()
@@ -225,7 +238,7 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
             case "low", "minimal": return .low
             case "medium", "med": return .medium
             case "high": return .high
-            case "max", "xhigh": return .max
+            case "max", "xhigh", "__ultracode", "extra high": return .max
             default: continue
             }
         }
@@ -468,9 +481,17 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
                 }
             }
         } else if let matchedModel, matchedModel.optionDescriptors.isEmpty, matchedModel.supportsReasoningEffort {
-            let hasReasoningSelection = options.contains(where: { reasoningOptionIDs.contains($0.id.lowercased()) })
-            if !hasReasoningSelection {
-                options.append(ProviderOptionSelection(id: "reasoningEffort", value: .string(configuration.effort.rawValue.lowercased())))
+            let existingIndex = options.firstIndex(where: { reasoningOptionIDs.contains($0.id.lowercased()) })
+            let desiredValue = configuration.effort.rawValue.lowercased()
+            if let existingIndex {
+                if resolveEffort(from: [options[existingIndex]]) != configuration.effort {
+                    options[existingIndex] = ProviderOptionSelection(
+                        id: options[existingIndex].id,
+                        value: .string(desiredValue)
+                    )
+                }
+            } else {
+                options.append(ProviderOptionSelection(id: "reasoningEffort", value: .string(desiredValue)))
             }
         }
         return dedupeSelectionsLastWins(options)

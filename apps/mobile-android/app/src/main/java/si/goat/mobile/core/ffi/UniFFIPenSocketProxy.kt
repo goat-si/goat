@@ -157,6 +157,7 @@ internal object UniFFIPenSocketProxy {
         private val onSendRaw: (socketId: String, payloadJson: String) -> Unit,
         private val onClosed: (socketId: String, epoch: Long, code: Int, reason: String, refusalReason: String?, nowMs: Long) -> Unit,
         private val onInboundFrame: (socketId: String, text: String) -> Unit,
+        private val onInboundBinaryFrame: ((socketId: String, data: ByteArray) -> Boolean)? = null,
         private val onOpenPath: (socketId: String, path: String) -> Unit = { _, _ -> },
         private val onOfferZstd: ((socketId: String) -> Unit)? = null,
     ) {
@@ -196,6 +197,18 @@ internal object UniFFIPenSocketProxy {
 
         fun onBinaryFrame(socketId: String, data: ByteArray?) {
             if (data == null || data.isEmpty() || (socketId.isNotBlank() && closedSockets.contains(socketId))) return
+            val binaryHandler = onInboundBinaryFrame
+            if (binaryHandler != null) {
+                dispatchOffJnaThread(callbackExecutor, bulk = false) {
+                    if (socketId.isNotBlank() && closedSockets.contains(socketId)) return@dispatchOffJnaThread
+                    val consumed = runCatching { binaryHandler(socketId, data) }.getOrDefault(false)
+                    if (!consumed) {
+                        val text = String(data, StandardCharsets.UTF_8)
+                        if (text.isNotBlank()) enqueueDecodedFrame(socketId, text)
+                    }
+                }
+                return
+            }
             val text = String(data, StandardCharsets.UTF_8)
             if (text.isBlank()) return
             enqueueDecodedFrame(socketId, text)

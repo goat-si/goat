@@ -1,9 +1,12 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.features.threads.LaunchGroupKindCounts
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadProjectLabel
+import si.goat.mobile.features.threads.formatLaunchGroupSummary
+import si.goat.mobile.features.threads.isSubagentExcludedFromThreadsList
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 
@@ -87,8 +90,10 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         emptyList()
     } else {
         input.threads.filter { thread ->
+            val meta = metaMap[thread.id]
             (searching || thread.id !in excludedIds) &&
-                isListable(thread, metaMap[thread.id], searching) &&
+                (!isSubagentExcludedFromThreadsList(meta) || meta?.isCodingBotWork == true || meta?.botWorkKind == "coding") &&
+                isListable(thread, meta, searching) &&
                 threadMatchesMachine(thread, input.selectedMachineId, input.hostLabelsById) &&
                 threadMatchesProject(thread, input.selectedProjectKey)
         }
@@ -131,21 +136,26 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             listedByRawIdUnique[rawId] = if (rawId in listedByRawIdUnique) null else thread
         }
     }
-    // RN `launchFold.ts:151-177`: hidden subagent rows bridge launched children up to the first visible ancestor.
+    // RN `launchFold.ts:95,140-165`: hidden subagent rows bridge launched children up to the first visible ancestor.
     val subagentParentByEnvAndRaw = HashMap<Pair<String, String>, Pair<String, String>>()
     for (thread in input.threads) {
         val meta = metaMap[thread.id]
-        if (meta?.isSubagent != true) continue
+        if (!isSubagentExcludedFromThreadsList(meta)) continue
         val (subEnv, subRaw) = normalizeThreadRefParts(thread.id, thread.environmentId)
         if (subRaw.isEmpty()) continue
-        val rawOwner = meta.launchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: meta.rawLaunchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
+        val rawOwner = meta?.directParentThreadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: meta?.launchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: meta?.rawLaunchedByThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: thread.parentThreadId?.trim()?.takeIf { it.isNotEmpty() }
             ?: continue
-        val ownerEnvHint = meta.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: meta.rawLaunchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: thread.parentEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: ""
+        val ownerEnvHint = if (!meta?.directParentThreadId.isNullOrBlank()) {
+            subEnv.ifBlank { thread.environmentId.trim() }
+        } else {
+            meta?.launchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: meta?.rawLaunchedByEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: thread.parentEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: ""
+        }
         val (ownerEnv, ownerRaw) = normalizeThreadRefParts(rawOwner, ownerEnvHint)
         if (ownerRaw.isNotEmpty()) {
             subagentParentByEnvAndRaw[subEnv to subRaw] = ownerEnv to ownerRaw
@@ -464,19 +474,27 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         } else {
             loadedStates
         }).take(8)
+        val attentionCount = minOf(totalCount, maxOf(loadedAttentionCount, thread.childrenNeedsYou))
+        val runningCount = minOf(
+            (totalCount - attentionCount).coerceAtLeast(0),
+            maxOf(loadedWorkingCount, thread.childrenRunning),
+        )
+        val kindCounts = LaunchGroupKindCounts(
+            totalCount = totalCount,
+            subthreadCount = totalCount,
+            subagentCount = 0,
+            attentionCount = attentionCount,
+            workingCount = runningCount,
+        )
         entries += ThreadListV2Entry.LaunchGroupRow(
             parentKey = parentKey,
             depth = depth,
-            label = formatLaunchGroupLabel(
-                totalCount = totalCount,
-                states = loadedStates,
-                extraAttention = thread.childrenNeedsYou,
-                extraWorking = thread.childrenRunning,
-            ),
+            label = formatLaunchGroupSummary(kindCounts),
             states = states,
             expanded = expanded,
             disabled = !input.shelfPreferencesLoaded,
             loaded = children.size,
+            kindCounts = kindCounts,
         )
         if (!expanded) return
         val limit = launchGroupLimitFor(thread, parentKey, input.launchGroupLimits)
@@ -765,5 +783,6 @@ private fun buildThreadRowEntry(
         isSettled = isThreadSettled(thread, meta),
         canMoveUp = canMoveUp,
         canMoveDown = canMoveDown,
+        childKind = null,
     )
 }

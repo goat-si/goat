@@ -1,6 +1,7 @@
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
+import UniformTypeIdentifiers
 #endif
 
 /// Modifier keys held with a hardware Return.
@@ -287,6 +288,8 @@ struct ComposerTextEditor: UIViewRepresentable {
     /// False while the composer slot is hidden (a question is pending): the text view takes no focus, no typing and no
     /// hardware Return.
     var acceptsInput = true
+    /// Called when the person pastes one or more clipboard images without plain text (`W5-P1-2`).
+    var onPasteImages: ([ComposerPastedImagePayload]) -> Void = { _ in }
     let onSubmit: (_ alternate: Bool) -> Void
 
     static let font = UIFont.systemFont(ofSize: 16)
@@ -331,6 +334,16 @@ struct ComposerTextEditor: UIViewRepresentable {
         context.coordinator.lastAppliedPlaceholder = placeholder
         context.coordinator.lastAppliedPlaceholderHidden = hidePlaceholder
         context.coordinator.lastAppliedAccessibilityLabel = placeholder
+        let isDark = ComposerInlineTokens.isDarkInterface(for: textColor, traitCollection: view.traitCollection)
+        if ComposerInlineTokens.applyLiveComposerHighlights(
+            to: view,
+            baseFont: Self.font,
+            baseTextColor: textColor,
+            isDark: isDark
+        ) {
+            context.coordinator.lastHighlightedText = text
+            context.coordinator.lastHighlightedIsDark = isDark
+        }
         return view
     }
 
@@ -353,9 +366,11 @@ struct ComposerTextEditor: UIViewRepresentable {
             break
         case .setText(let nextText):
             view.text = nextText
+            coordinator.lastHighlightedText = nil
         case .unmarkAndSetText(let nextText):
             view.unmarkText()
             view.text = nextText
+            coordinator.lastHighlightedText = nil
         }
         if let request = cursorRequest {
             if view.markedTextRange == nil, coordinator.lastAppliedCursorRequest != request {
@@ -402,6 +417,7 @@ struct ComposerTextEditor: UIViewRepresentable {
         if !Self.colorsMatch(coordinator.lastAppliedTextColor, textColor, traits: view.traitCollection) {
             view.textColor = textColor
             coordinator.lastAppliedTextColor = textColor
+            coordinator.lastHighlightedText = nil
         }
         if !Self.colorsMatch(coordinator.lastAppliedTintColor, tintColor, traits: view.traitCollection) {
             view.tintColor = tintColor
@@ -428,6 +444,8 @@ struct ComposerTextEditor: UIViewRepresentable {
             view.accessibilityLabel = placeholder
             coordinator.lastAppliedAccessibilityLabel = placeholder
         }
+        coordinator.refreshInlineTokenHighlightsIfSafe(in: view)
+        view.onPasteImages = onPasteImages
         view.onReturn = { [weak coordinator] modifiers in
             let decision = ComposerReturnKeyDecision.decide(enterBehavior: enterBehavior, modifiers: modifiers)
             switch decision {
@@ -491,7 +509,39 @@ struct ComposerTextEditor: UIViewRepresentable {
         var lastAppliedPlaceholder: String?
         var lastAppliedPlaceholderHidden: Bool?
         var lastAppliedAccessibilityLabel: String?
+        var lastHighlightedText: String?
+        var lastHighlightedIsDark: Bool?
+        private var isApplyingHighlights = false
         init(_ parent: ComposerTextEditor) { self.parent = parent }
+
+        func refreshInlineTokenHighlightsIfSafe(in textView: UITextView) {
+            guard !isApplyingHighlights else { return }
+            let currentText = textView.text ?? ""
+            let isDark = ComposerInlineTokens.isDarkInterface(
+                for: parent.textColor,
+                traitCollection: textView.traitCollection
+            )
+            guard ComposerInlineTokens.shouldApplyLiveHighlight(
+                hasMarkedText: textView.markedTextRange != nil,
+                currentText: currentText,
+                lastHighlightedText: lastHighlightedText,
+                currentIsDark: isDark,
+                lastHighlightedIsDark: lastHighlightedIsDark
+            ) else {
+                return
+            }
+            isApplyingHighlights = true
+            defer { isApplyingHighlights = false }
+            if ComposerInlineTokens.applyLiveComposerHighlights(
+                to: textView,
+                baseFont: ComposerTextEditor.font,
+                baseTextColor: parent.textColor,
+                isDark: isDark
+            ) {
+                lastHighlightedText = currentText
+                lastHighlightedIsDark = isDark
+            }
+        }
 
         func textViewDidChange(_ textView: UITextView) {
             let outcome = ComposerIMESyncEngine.handleTextChange(
@@ -506,10 +556,12 @@ struct ComposerTextEditor: UIViewRepresentable {
                 (textView as? ComposerKeyTextView)?.placeholderLabel.isHidden = outcome.hidePlaceholder
                 lastAppliedPlaceholderHidden = outcome.hidePlaceholder
             }
+            refreshInlineTokenHighlightsIfSafe(in: textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard textView.markedTextRange == nil else { return }
+            refreshInlineTokenHighlightsIfSafe(in: textView)
             let range = textView.selectedRange
             let offset = range.location + range.length
             guard offset != lastReportedSelectionUTF16 else { return }
@@ -532,14 +584,17 @@ struct ComposerTextEditor: UIViewRepresentable {
                 (textView as? ComposerKeyTextView)?.placeholderLabel.isHidden = hidePlaceholder
                 lastAppliedPlaceholderHidden = hidePlaceholder
             }
+            refreshInlineTokenHighlightsIfSafe(in: textView)
         }
     }
 }
 
-/// `UITextView` exposing Return / Shift-Return / Command-Return / Command-Shift-Return as priority key commands.
+/// `UITextView` exposing Return / Shift-Return / Command-Return / Command-Shift-Return as priority key commands
+/// and supporting clipboard image paste (`W5-P1-2`).
 final class ComposerKeyTextView: UITextView {
     let placeholderLabel = UILabel()
     var onReturn: ((ComposerReturnKeyModifiers) -> Void)?
+    var onPasteImages: (([ComposerPastedImagePayload]) -> Void)?
     /// False while the composer slot is hidden: no focus (hardware Tab included), no typing, no Return key commands.
     var acceptsInput = true {
         didSet {
@@ -551,6 +606,137 @@ final class ComposerKeyTextView: UITextView {
 
     override var canBecomeFirstResponder: Bool {
         acceptsInput && super.canBecomeFirstResponder
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponderStandardEditActions.paste(_:)),
+           acceptsInput,
+           Self.pasteboardHasImageContent(UIPasteboard.general) {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    private enum ClipboardImageInput: Sendable {
+        case typedData(data: Data, mimeType: String, fileExtension: String)
+        case heicData(Data)
+        case uiImage(UIImage)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard acceptsInput else { return }
+        let pasteboard = UIPasteboard.general
+        let hasPlainText = Self.pasteboardHasPlainText(pasteboard)
+        let hasImages = Self.pasteboardHasImageContent(pasteboard)
+        if ComposerClipboardPastePolicy.shouldInterceptImagePaste(hasImages: hasImages, hasPlainText: hasPlainText) {
+            let rawInputs = Self.snapshotClipboardImages(from: pasteboard)
+            guard !rawInputs.isEmpty else {
+                super.paste(sender)
+                return
+            }
+            Task { @MainActor [weak self] in
+                let payloads = await Task.detached(priority: .userInitiated) {
+                    Self.encodeClipboardImagesOffMain(rawInputs)
+                }.value
+                guard !payloads.isEmpty else { return }
+                self?.onPasteImages?(payloads)
+            }
+            return
+        }
+        super.paste(sender)
+    }
+
+    private static func pasteboardHasPlainText(_ pasteboard: UIPasteboard) -> Bool {
+        if let text = pasteboard.string, !text.isEmpty { return true }
+        if let strings = pasteboard.strings, strings.contains(where: { !$0.isEmpty }) { return true }
+        return false
+    }
+
+    private static func pasteboardHasImageContent(_ pasteboard: UIPasteboard) -> Bool {
+        if pasteboard.hasImages { return true }
+        return pasteboard.contains(pasteboardTypes: [
+            UTType.png.identifier,
+            UTType.jpeg.identifier,
+            UTType.gif.identifier,
+            UTType.webP.identifier,
+            UTType.heic.identifier,
+            UTType.image.identifier,
+        ])
+    }
+
+    private static func snapshotClipboardImages(from pasteboard: UIPasteboard) -> [ClipboardImageInput] {
+        var inputs: [ClipboardImageInput] = []
+        let typedCandidates: [(typeID: String, mime: String, ext: String)] = [
+            (UTType.png.identifier, "image/png", "png"),
+            (UTType.jpeg.identifier, "image/jpeg", "jpg"),
+            (UTType.gif.identifier, "image/gif", "gif"),
+            (UTType.webP.identifier, "image/webp", "webp"),
+        ]
+        for itemDict in pasteboard.items.prefix(ComposerClipboardPastePolicy.maxImagesPerPaste) {
+            var matched: ClipboardImageInput?
+            for candidate in typedCandidates {
+                if let rawData = itemDict[candidate.typeID] as? Data, !rawData.isEmpty {
+                    matched = .typedData(data: rawData, mimeType: candidate.mime, fileExtension: candidate.ext)
+                    break
+                }
+            }
+            if matched == nil, let heicData = itemDict[UTType.heic.identifier] as? Data, !heicData.isEmpty {
+                matched = .heicData(heicData)
+            }
+            if matched == nil {
+                for value in itemDict.values {
+                    if let image = value as? UIImage {
+                        matched = .uiImage(image)
+                        break
+                    }
+                }
+            }
+            if let matched { inputs.append(matched) }
+        }
+        if inputs.isEmpty, let images = pasteboard.images {
+            for image in images.prefix(ComposerClipboardPastePolicy.maxImagesPerPaste) {
+                inputs.append(.uiImage(image))
+            }
+        }
+        return inputs
+    }
+
+    private nonisolated static func encodeUIImagePayload(_ image: UIImage, preferJPEG: Bool = false) -> ComposerPastedImagePayload {
+        if !preferJPEG, let png = image.pngData(), !png.isEmpty, png.count <= ComposerClipboardPastePolicy.maxImageBytes {
+            return ComposerPastedImagePayload(data: png, mimeType: "image/png", fileExtension: "png")
+        }
+        if let jpeg = image.jpegData(compressionQuality: 0.85), !jpeg.isEmpty {
+            if jpeg.count <= ComposerClipboardPastePolicy.maxImageBytes {
+                return ComposerPastedImagePayload(data: jpeg, mimeType: "image/jpeg", fileExtension: "jpg")
+            }
+            return ComposerPastedImagePayload(data: Data(), mimeType: "image/jpeg", fileExtension: "jpg", wasOversized: true)
+        }
+        return ComposerPastedImagePayload(data: Data(), mimeType: "image/png", fileExtension: "png", wasOversized: true)
+    }
+
+    private nonisolated static func encodeClipboardImagesOffMain(_ inputs: [ClipboardImageInput]) -> [ComposerPastedImagePayload] {
+        inputs.map { input in
+            switch input {
+            case .typedData(let rawData, let mime, let ext):
+                if rawData.count <= ComposerClipboardPastePolicy.maxImageBytes {
+                    return ComposerPastedImagePayload(data: rawData, mimeType: mime, fileExtension: ext)
+                }
+                if let img = UIImage(data: rawData) {
+                    return encodeUIImagePayload(img, preferJPEG: true)
+                }
+                return ComposerPastedImagePayload(data: Data(), mimeType: mime, fileExtension: ext, wasOversized: true)
+            case .heicData(let heicData):
+                if let img = UIImage(data: heicData) {
+                    return encodeUIImagePayload(img, preferJPEG: true)
+                }
+                if heicData.count <= ComposerClipboardPastePolicy.maxImageBytes {
+                    return ComposerPastedImagePayload(data: heicData, mimeType: "image/heic", fileExtension: "heic")
+                }
+                return ComposerPastedImagePayload(data: Data(), mimeType: "image/heic", fileExtension: "heic", wasOversized: true)
+            case .uiImage(let image):
+                return encodeUIImagePayload(image)
+            }
+        }
     }
 
     override var keyCommands: [UIKeyCommand]? {

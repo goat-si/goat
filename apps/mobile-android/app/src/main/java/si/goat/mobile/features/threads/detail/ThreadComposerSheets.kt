@@ -88,6 +88,7 @@ import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
 
 internal const val MODEL_PICKER_STAGE_TITLE = "Model & reasoning"
@@ -95,12 +96,9 @@ internal const val MODEL_FILTER_HEADER = "Model filters"
 internal const val MODEL_FILTER_SHOW_LEGACY = "Show legacy models"
 internal const val MODEL_FILTER_MANAGE_HIDDEN = "Manage hidden models"
 
-/** Runtime permission modes surfaced in the hairline footer (RN ThreadSettingsControls.tsx). */
-internal val PICKER_RUNTIME_MODES: List<String> = listOf(
-    "Full access",
-    "Supervised",
-    "Read only",
-)
+/** Canonical runtime permission modes surfaced in the hairline footer (Rust `RuntimeMode`). */
+internal val PICKER_RUNTIME_MODES: List<String> =
+    ComposerRuntimeMode.PICKER_ORDER.map { it.englishLabel }
 
 internal fun formatNoReasoningCaption(rawLabel: String): String {
     val name = rawLabel.trim()
@@ -122,6 +120,8 @@ internal fun ComposerModelPickerSheet(
     onFavoritesChanged: ((Set<String>) -> Unit)? = null,
     initialHiddenModelIds: Set<String>? = null,
     onHiddenChanged: ((Set<String>) -> Unit)? = null,
+    errorMessage: String? = null,
+    onDismissError: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -176,6 +176,15 @@ internal fun ComposerModelPickerSheet(
         BackHandler(enabled = true) {
             val folded = picker.back()
             if (folded != null) picker = folded else closeAnimated()
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                ThreadSheetActionHelper.BlockerBanner(
+                    errorMessage = errorMessage,
+                    onDismiss = { onDismissError?.invoke() },
+                )
+            }
         }
 
         val activeModel = ComposerModelOption.resolve(

@@ -18,6 +18,7 @@ public final class UsageViewModel {
     public private(set) var isLoading = false
     public private(set) var loadError: String?
     public private(set) var resetCreditStatus: String?
+    public private(set) var resetCreditIsError = false
     public private(set) var resettingAccountID: String?
 
     private let service: (any UsageServiceProtocol)?
@@ -427,15 +428,77 @@ public final class UsageViewModel {
         await reload(service, refreshing: true)
     }
 
-    public func redeemResetCredit(accountID: String) async {
+    public func dismissResetCreditStatus() {
+        resetCreditStatus = nil
+        resetCreditIsError = false
+    }
+
+    public func redeemResetCredit(
+        accountID: String,
+        environmentID: String? = nil,
+        creditID: String? = nil,
+        locale: Locale? = nil
+    ) async {
         guard let service, resettingAccountID == nil else { return }
         resettingAccountID = accountID
+        resetCreditStatus = nil
+        resetCreditIsError = false
+        let previousSnapshot = snapshot
+        let generationBefore = reloadGeneration
+        applyOptimisticCreditDecrement(accountID: accountID, environmentID: environmentID, creditID: creditID)
         defer { resettingAccountID = nil }
         do {
-            let outcome = try await service.consumeResetCredit(accountID: accountID)
-            resetCreditStatus = UsageFormatting.resetCreditOutcome(outcome)
+            let result = try await service.consumeResetCredit(
+                accountID: accountID,
+                environmentID: environmentID,
+                creditID: creditID
+            )
+            resetCreditStatus = UsageFormatting.resetCreditFeedback(result, locale: locale)
+            resetCreditIsError = result.outcome != .reset
+            if result.outcome == .reset {
+                await reload(service, refreshing: true)
+            } else if reloadGeneration == generationBefore {
+                snapshot = previousSnapshot
+            }
         } catch {
+            if reloadGeneration == generationBefore {
+                snapshot = previousSnapshot
+            }
             resetCreditStatus = error.localizedDescription
+            resetCreditIsError = true
+        }
+    }
+
+    private func applyOptimisticCreditDecrement(
+        accountID: String,
+        environmentID: String?,
+        creditID: String?
+    ) {
+        var next = snapshot
+        var mutated = false
+        for envIdx in next.environments.indices {
+            if let environmentID, !environmentID.isEmpty, next.environments[envIdx].id != environmentID {
+                continue
+            }
+            for accIdx in next.environments[envIdx].limits.indices {
+                let limit = next.environments[envIdx].limits[accIdx]
+                let matches = limit.id == accountID || limit.resetCredits?.providerInstanceID == accountID
+                guard matches, var credits = limit.resetCredits, credits.availableCount > 0 else { continue }
+                credits.availableCount = max(0, credits.availableCount - 1)
+                if let creditID, !creditID.isEmpty {
+                    credits.options = credits.options.map { opt in
+                        guard opt.creditID == creditID else { return opt }
+                        var copy = opt
+                        copy.availableCount = max(0, copy.availableCount - 1)
+                        return copy
+                    }
+                }
+                next.environments[envIdx].limits[accIdx].resetCredits = credits
+                mutated = true
+            }
+        }
+        if mutated {
+            snapshot = next
         }
     }
 

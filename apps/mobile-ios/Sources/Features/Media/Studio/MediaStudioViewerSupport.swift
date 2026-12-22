@@ -127,8 +127,10 @@ struct MediaStudioVideoStageView: View {
 struct MediaStudioShareSheet: View {
     let file: MediaDownloadedFile
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         #if canImport(UIKit) && !os(macOS)
         MediaStudioActivitySheet(fileURL: file.localFileURL)
             .ignoresSafeArea()
@@ -136,9 +138,9 @@ struct MediaStudioShareSheet: View {
         VStack(spacing: 16) {
             Text(file.fileName).font(.headline)
             ShareLink(item: file.localFileURL, preview: SharePreview(file.fileName)) {
-                Label("Share", systemImage: "square.and.arrow.up")
+                Label(MediaL10n.share(locale: effectiveLocale), systemImage: "square.and.arrow.up")
             }
-            Button("Done") { dismiss() }
+            Button(MediaL10n.done(locale: effectiveLocale)) { dismiss() }
         }
         .padding(24)
         #endif

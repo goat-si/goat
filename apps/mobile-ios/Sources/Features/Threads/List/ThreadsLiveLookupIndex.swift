@@ -53,7 +53,10 @@ extension ThreadsViewModel {
                     if [.approval, .input, .working, .waiting].contains(thread.status) {
                         activeIndices.append(offset)
                     }
-                    if !thread.isTopLevelRoot && (thread.runState == .running || thread.runState == .needsApproval) {
+                    if !thread.isTopLevelRoot
+                        && (thread.runState == .running
+                            || thread.runState == .needsApproval
+                            || [.approval, .input, .working, .waiting].contains(thread.status)) {
                         nonRootChildren.append(offset)
                     }
                     if !thread.isTopLevelRoot && thread.unreadCount > 0 {
@@ -117,6 +120,18 @@ extension ThreadsViewModel {
 
         func thread(for id: String) -> ThreadSummary? {
             indexByID[id].map { sourceThreads[$0] }
+        }
+
+        /// Matches a pager/cached `ThreadSummary` against the live workspace snapshot by exact `id` first,
+        /// falling back to canonical `(machineID, rawThreadID)` so differing scoped prefixes never let stale
+        /// host page rows shadow live working status.
+        func thread(matching row: ThreadSummary) -> ThreadSummary? {
+            if let exact = indexByID[row.id] {
+                return sourceThreads[exact]
+            }
+            let rawID = HostScopedThreadID.rawThreadID(from: row.id)
+            let scopedKey = HostScopedThreadID.format(environmentID: row.machineID, threadID: rawID)
+            return byScopedKey[scopedKey].map { sourceThreads[$0] }
         }
 
         func rootLauncher(for child: ThreadSummary) -> ThreadSummary? {
