@@ -67,15 +67,8 @@ private fun searchMatchTier(thread: ThreadSummary, needle: String): Int? {
     }
 }
 
-internal fun resolveRawStatus(thread: ThreadSummary, meta: ThreadListItemMetadata?): ThreadListStatus {
-    if (meta != null) return meta.status
-    thread.threadStatus?.let { return it }
-    return when {
-        thread.needsAttention -> ThreadListStatus.APPROVAL
-        thread.isRunning -> ThreadListStatus.WORKING
-        else -> ThreadListStatus.READY
-    }
-}
+internal fun resolveRawStatus(thread: ThreadSummary, meta: ThreadListItemMetadata?): ThreadListStatus =
+    ThreadsLiveStatusReconciler.resolveLiveRawStatus(thread, meta)
 
 internal fun liftStatus(status: ThreadListStatus, lift: ThreadListV2LaunchLift?): ThreadListStatus = when {
     status == ThreadListStatus.APPROVAL || lift == ThreadListV2LaunchLift.APPROVAL -> ThreadListStatus.APPROVAL

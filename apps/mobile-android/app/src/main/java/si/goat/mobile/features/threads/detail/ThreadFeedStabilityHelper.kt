@@ -1,12 +1,171 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 
-private const val USER_MESSAGE_CONTENT_TYPE = "thread-feed-user-message"
+/**
+ * Explicit reflection-free Compose `LazyColumn` slot content types for [ThreadFeedList].
+ * Prevents recycling `SelectionContainer`/`RichMarkdownDocument` assistant slots into system,
+ * proposed-plan, or user-message slots on scroll (which can blank/cull items until relayout).
+ */
+internal enum class ThreadFeedRowContentType {
+    USER_MESSAGE,
+    ASSISTANT_MESSAGE,
+    PROPOSED_PLAN,
+    SYSTEM_MESSAGE,
+    SESSION_CLEARED,
+    RUN_FOLD,
+    MCP_APP,
+    HTML_RENDER,
+    WORKING,
+    WORK_GROUP,
+    WORK_ROW,
+    SUBAGENTS,
+    TURN_THREAD_CARDS,
+    THINKING,
+    ERROR_ROW,
+}
+
+/**
+ * Strips rows that would emit zero Compose layout nodes (suppressed settled assistant replies or
+ * unattached MCP app rows) BEFORE entering `LazyColumn.items(...)`, so `LazyColumn(reverseLayout = true)`
+ * never measures 0-placeable ghost slots that blank or mis-anchor rows on open/scroll.
+ */
+internal fun filterVisibleFeedRows(
+    rows: List<ThreadFeedRow>,
+    hasRichScopeThreadId: Boolean = true,
+): List<ThreadFeedRow> {
+    if (rows.isEmpty()) return emptyList()
+    return rows.filter { row ->
+        when (row) {
+            is ThreadFeedRow.McpApp -> hasRichScopeThreadId
+            is ThreadFeedRow.Message -> {
+                val item = row.message.item
+                if (item.kind != ThreadMessageKind.ASSISTANT || item.isStreaming || item.attachments.isNotEmpty()) {
+                    true
+                } else if (isSessionClearedEntryId(item.id) || isProposedPlanFeedItem(item)) {
+                    true
+                } else {
+                    !Beta18NoReplySuppression.isSuppressedSettledAssistant(item.body) &&
+                        ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body).isNotBlank()
+                }
+            }
+            else -> true
+        }
+    }
+}
+
+/**
+ * Decides whether `ThreadFeedList`'s `LazyColumn(reverseLayout = true)` must immediately anchor to
+ * index `0` so newly opened/populated or shrunk feeds never render blank/culled rows until an IME
+ * resize (composer tap) triggers a relayout.
+ */
+internal fun shouldRecoverFeedScrollAnchor(
+    previousRowCount: Int,
+    currentRowCount: Int,
+    firstVisibleItemIndex: Int,
+    totalItemsCount: Int,
+    visibleItemsCount: Int,
+    isScrollInProgress: Boolean,
+    wasPinnedToBottom: Boolean = false,
+    previousBottomKey: String? = null,
+    currentBottomKey: String? = null,
+): Boolean {
+    if (currentRowCount <= 0) return false
+    if (firstVisibleItemIndex >= currentRowCount) return true
+    if (totalItemsCount > 0 && visibleItemsCount == 0) return true
+    // On first mount/open (0 -> N rows), only anchor to 0 if `listState` does not already hold an
+    // active in-bounds scrolled-up position (guards against re-entry yanking after composition exit).
+    if (previousRowCount == 0 && !isScrollInProgress && (firstVisibleItemIndex == 0 || visibleItemsCount == 0)) {
+        return true
+    }
+    // Only keep bottom pinned when Compose key-anchoring shifted index 0 -> 1 on a single tail append;
+    // never yank a user who scrolled deeper into history.
+    if (
+        wasPinnedToBottom &&
+        !isScrollInProgress &&
+        firstVisibleItemIndex <= 1 &&
+        previousBottomKey != null &&
+        currentBottomKey != null &&
+        previousBottomKey != currentBottomKey
+    ) {
+        return true
+    }
+    return false
+}
+
+/**
+ * Keeps `ThreadFeedList`'s `LazyColumn(reverseLayout = true)` anchored so opening a thread,
+ * streaming/appending tail rows while at the bottom, or shrinking/replacing rows never leaves the
+ * viewport blank or culled until an IME resize (composer tap) forces relayout.
+ */
+@Composable
+internal fun FeedScrollAnchorGuard(
+    listState: LazyListState,
+    rowCount: Int,
+    bottomRowKey: String?,
+) {
+    var prevRowCount by remember(listState) { mutableIntStateOf(0) }
+    var prevBottomKey by remember(listState) { mutableStateOf<String?>(null) }
+    var lastSettledAtBottom by remember(listState) {
+        mutableStateOf(listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+    }
+    val currentlyEmptyViewport by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            info.totalItemsCount > 0 && info.visibleItemsInfo.isEmpty()
+        }
+    }
+    val currentlyAtBottom by remember(listState) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        }
+    }
+    LaunchedEffect(listState, currentlyAtBottom, listState.isScrollInProgress, bottomRowKey) {
+        if (listState.isScrollInProgress && !currentlyAtBottom) {
+            // Immediately release bottom-pin the moment the user begins scrolling up so a concurrent
+            // streaming tail arrival on the same frame as scroll end can never yank them back.
+            lastSettledAtBottom = false
+        } else if (!listState.isScrollInProgress && bottomRowKey == prevBottomKey) {
+            lastSettledAtBottom = currentlyAtBottom
+        }
+    }
+    LaunchedEffect(listState, rowCount, bottomRowKey, currentlyEmptyViewport) {
+        val layoutInfo = listState.layoutInfo
+        val recover = shouldRecoverFeedScrollAnchor(
+            previousRowCount = prevRowCount,
+            currentRowCount = rowCount,
+            firstVisibleItemIndex = listState.firstVisibleItemIndex,
+            totalItemsCount = layoutInfo.totalItemsCount,
+            visibleItemsCount = layoutInfo.visibleItemsInfo.size,
+            isScrollInProgress = listState.isScrollInProgress,
+            wasPinnedToBottom = lastSettledAtBottom || currentlyAtBottom,
+            previousBottomKey = prevBottomKey,
+            currentBottomKey = bottomRowKey,
+        )
+        if (recover) {
+            listState.scrollToItem(0)
+            lastSettledAtBottom = true
+        } else if (!listState.isScrollInProgress) {
+            lastSettledAtBottom = currentlyAtBottom
+        }
+        prevRowCount = rowCount
+        prevBottomKey = bottomRowKey
+    }
+}
 
 private val LOCAL_ATTACHMENT_ID_PREFIXES = arrayOf(
     "local-",
@@ -135,10 +294,28 @@ internal fun deduplicateStableFeedRowKeys(rows: List<ThreadFeedRow>): List<Pair<
  * rows to a single Compose `LazyColumn` `contentType` so slot recycling preserves user photo layout
  * and image state across the pending -> confirmed handoff.
  */
-internal fun stableFeedRowContentType(row: ThreadFeedRow): Any = when {
-    row is ThreadFeedRow.PendingMessage -> USER_MESSAGE_CONTENT_TYPE
-    row is ThreadFeedRow.Message && row.message.item.kind == ThreadMessageKind.USER -> USER_MESSAGE_CONTENT_TYPE
-    else -> row::class
+internal fun stableFeedRowContentType(row: ThreadFeedRow): Any = when (row) {
+    is ThreadFeedRow.PendingMessage -> ThreadFeedRowContentType.USER_MESSAGE
+    is ThreadFeedRow.Message -> {
+        val item = row.message.item
+        when {
+            isSessionClearedEntryId(item.id) -> ThreadFeedRowContentType.SESSION_CLEARED
+            item.kind == ThreadMessageKind.USER -> ThreadFeedRowContentType.USER_MESSAGE
+            isProposedPlanFeedItem(item) -> ThreadFeedRowContentType.PROPOSED_PLAN
+            item.kind == ThreadMessageKind.SYSTEM -> ThreadFeedRowContentType.SYSTEM_MESSAGE
+            else -> ThreadFeedRowContentType.ASSISTANT_MESSAGE
+        }
+    }
+    is ThreadFeedRow.RunFold -> ThreadFeedRowContentType.RUN_FOLD
+    is ThreadFeedRow.McpApp -> ThreadFeedRowContentType.MCP_APP
+    is ThreadFeedRow.HtmlRender -> ThreadFeedRowContentType.HTML_RENDER
+    is ThreadFeedRow.Working -> ThreadFeedRowContentType.WORKING
+    is ThreadFeedRow.WorkGroup -> ThreadFeedRowContentType.WORK_GROUP
+    is ThreadFeedRow.WorkRow -> ThreadFeedRowContentType.WORK_ROW
+    is ThreadFeedRow.Subagents -> ThreadFeedRowContentType.SUBAGENTS
+    is ThreadFeedRow.TurnThreadCards -> ThreadFeedRowContentType.TURN_THREAD_CARDS
+    is ThreadFeedRow.Thinking -> ThreadFeedRowContentType.THINKING
+    is ThreadFeedRow.ErrorRow -> ThreadFeedRowContentType.ERROR_ROW
 }
 
 internal data class ThreadPlainUserRowInput(

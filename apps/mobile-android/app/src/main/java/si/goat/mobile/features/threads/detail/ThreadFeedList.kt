@@ -171,13 +171,24 @@ internal fun ThreadFeedList(
     }
     val onToggleHaptic: () -> Unit = remember(haptics) { { haptics.selection() } }
     val onReadCallback: (String) -> Unit = remember { { text: String -> readerText = text } }
-    val terminalIds = remember(rows) {
-        rows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
+    val navigator = LocalGoatNavigator.current
+    val richScope = LocalRichContentScope.current
+    val hasRichScopeThreadId = !richScope?.threadId.isNullOrBlank()
+    val visibleRows = remember(rows, hasRichScopeThreadId) {
+        filterVisibleFeedRows(rows, hasRichScopeThreadId = hasRichScopeThreadId)
+    }
+    val terminalIds = remember(visibleRows) {
+        visibleRows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
-    val keyedReversed = remember(rows) { deduplicateStableFeedRowKeys(rows.asReversed()) }
-    val serverQueuedIds = remember(rows) {
-        rows.asSequence()
+    val keyedReversed = remember(visibleRows) { deduplicateStableFeedRowKeys(visibleRows.asReversed()) }
+    FeedScrollAnchorGuard(
+        listState = listState,
+        rowCount = keyedReversed.size,
+        bottomRowKey = keyedReversed.firstOrNull()?.first,
+    )
+    val serverQueuedIds = remember(visibleRows) {
+        visibleRows.asSequence()
             .filterIsInstance<ThreadFeedRow.PendingMessage>()
             .map { it.item.id }
             .filter(ThreadControlCoordinator::isServerQueuedInputId)
@@ -185,11 +196,9 @@ internal fun ThreadFeedList(
     }
     val firstServerQueuedId = serverQueuedIds.firstOrNull()
     val lastServerQueuedId = serverQueuedIds.lastOrNull()
-    val foldRunIds = remember(rows) {
-        rows.asSequence().filterIsInstance<ThreadFeedRow.RunFold>().map { it.fold.runId }.toSet()
+    val foldRunIds = remember(visibleRows) {
+        visibleRows.asSequence().filterIsInstance<ThreadFeedRow.RunFold>().map { it.fold.runId }.toSet()
     }
-    val navigator = LocalGoatNavigator.current
-    val richScope = LocalRichContentScope.current
     val coroutineScope = rememberCoroutineScope()
     val effectiveOnOpenTurnDiff: ((ThreadFeedCheckpoint) -> Unit)? = remember(actions.onOpenTurnDiff, actions.currentEnvironmentId, richScope, navigator) {
         actions.onOpenTurnDiff ?: run {

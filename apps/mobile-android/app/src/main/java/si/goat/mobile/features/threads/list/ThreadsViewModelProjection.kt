@@ -335,36 +335,49 @@ internal fun computeThreadsHeavyProjection(
     projectOptionsCache: ThreadsProjectOptionsCache,
     holdTracker: ThreadsPriorityHoldTracker,
     wireLaunchPageSources: List<LaunchPageSourceSnapshot> = emptyList(),
+    liveWorkingGuard: ThreadsLiveWorkingGuard? = null,
 ): ThreadsHeavyProjection {
-    val hostLabelsById = workspace.hosts.associate { it.id to it.name }
+    val (reconciledThreads, reconciledMetadata) = ThreadsLiveStatusReconciler.reconcileForProjection(
+        threads = workspace.threads,
+        metadata = seamInputs.metadata,
+        workingGuard = liveWorkingGuard,
+        nowEpochMs = nowEpochMs,
+        isOffline = workspace.isOffline,
+    )
+    val effectiveWorkspace = if (reconciledThreads === workspace.threads) {
+        workspace
+    } else {
+        workspace.copy(threads = reconciledThreads)
+    }
+    val hostLabelsById = effectiveWorkspace.hosts.associate { it.id to it.name }
     val selectedMachineId = filters.selectedMachineId
     val projectOptions = projectOptionsCache.getOrCompute(
         paletteProjects = seamInputs.projects,
-        threads = workspace.threads,
-        hosts = workspace.hosts,
+        threads = effectiveWorkspace.threads,
+        hosts = effectiveWorkspace.hosts,
         selectedMachineId = selectedMachineId,
     )
     val effectiveProjectKey = filters.projectKey?.let(::normalizeProjectKey)?.takeIf { key ->
         projectOptions.any { it.key == key }
     }
     val isDisjointScope = selectedMachineId != null && filters.projectKey != null && effectiveProjectKey == null
-    val hasMoreFromHost = localState.indexHasMore ?: workspace.threadPagination.hasMore
+    val hasMoreFromHost = localState.indexHasMore ?: effectiveWorkspace.threadPagination.hasMore
     val unloadedMoreCount = when {
         localState.indexHasMore != null -> localState.indexHiddenCount
-        workspace.threadPagination.hasMore -> 1
+        effectiveWorkspace.threadPagination.hasMore -> 1
         else -> 0
     }
     val searching = localState.debouncedSearchQuery.trim().isNotEmpty()
-    val launchPages = deriveLaunchPagesIndex(workspace.threads, seamInputs.metadata, wireLaunchPageSources)
+    val launchPages = deriveLaunchPagesIndex(effectiveWorkspace.threads, reconciledMetadata, wireLaunchPageSources)
     val partition = buildThreadListV2Partition(
         ThreadListV2Input(
-            threads = workspace.threads,
-            metadataByThreadId = seamInputs.metadata,
+            threads = effectiveWorkspace.threads,
+            metadataByThreadId = reconciledMetadata,
             pendingDrafts = seamInputs.drafts,
             selectedMachineId = selectedMachineId,
             selectedProjectKey = effectiveProjectKey,
             hostLabelsById = hostLabelsById,
-            hostCount = workspace.hosts.size,
+            hostCount = effectiveWorkspace.hosts.size,
             searchQuery = localState.debouncedSearchQuery,
             messageMatchesByThreadId = localState.searchMatchesByThreadId,
             nowEpochMs = nowEpochMs,
@@ -388,7 +401,7 @@ internal fun computeThreadsHeavyProjection(
             searchHasMore = localState.searchHasMore,
             searchHiddenCount = localState.searchHiddenCount,
             isDisjointScope = isDisjointScope,
-            bots = workspace.bots,
+            bots = effectiveWorkspace.bots,
             botsFoldExpanded = localState.botsFoldExpanded,
             launchPages = launchPages,
         ),
@@ -398,7 +411,7 @@ internal fun computeThreadsHeavyProjection(
         nextPriorityRoots = partition.priorityRootKeys,
         releaseVersions = localState.priorityReleaseVersions,
     )
-    val fleetMachines = workspace.hosts.map { host ->
+    val fleetMachines = effectiveWorkspace.hosts.map { host ->
         si.goat.mobile.core.transport.FleetMachine(
             id = host.id,
             label = host.name,
@@ -413,13 +426,13 @@ internal fun computeThreadsHeavyProjection(
         )
     }
     return ThreadsHeavyProjection(
-        workspace = workspace,
+        workspace = effectiveWorkspace,
         fleetMachines = fleetMachines,
         selectedMachineId = selectedMachineId,
         selectedProjectKey = filters.projectKey,
         shelves = filters.shelves,
         availableProjects = projectOptions,
-        metadataByThreadId = seamInputs.metadata,
+        metadataByThreadId = reconciledMetadata,
         partition = partition,
         hasMorePages = hasMoreFromHost,
         isLoadingMore = localState.isLoadingMore,
@@ -532,11 +545,17 @@ internal fun projectThreadsUiState(
         else -> 0
     }
     val effectiveQuery = localState.debouncedSearchQuery
-    val launchPages = deriveLaunchPagesIndex(workspace.threads, seamInputs.metadata)
+    val (reconciledThreads, reconciledMetadata) = ThreadsLiveStatusReconciler.reconcileForProjection(
+        threads = workspace.threads,
+        metadata = seamInputs.metadata,
+        nowEpochMs = nowEpochMs,
+        isOffline = workspace.isOffline,
+    )
+    val launchPages = deriveLaunchPagesIndex(reconciledThreads, reconciledMetadata)
     val partition = buildThreadListV2Partition(
         ThreadListV2Input(
-            threads = workspace.threads,
-            metadataByThreadId = seamInputs.metadata,
+            threads = reconciledThreads,
+            metadataByThreadId = reconciledMetadata,
             pendingDrafts = seamInputs.drafts,
             selectedMachineId = selectedMachineId,
             selectedProjectKey = effectiveProjectKey,
@@ -604,7 +623,7 @@ internal fun projectThreadsUiState(
         runningTerminalsCount = runningTerminalsCount,
         terminalRoster = scopedTerminals,
         connectedTerminalMachines = connectedMachines,
-        allThreads = workspace.threads,
+        allThreads = reconciledThreads,
         flatThreads = partition.visibleThreads,
         listItems = partition.entries,
         paging = partition.paging,
@@ -618,7 +637,7 @@ internal fun projectThreadsUiState(
         workingShelfEnabled = filters.shelves.workingShelfEnabled,
         hasPrioritySeam = hasPrioritySeam,
         availableActionCalls = availableActionCalls,
-        metadataByThreadId = seamInputs.metadata,
+        metadataByThreadId = reconciledMetadata,
         rowActions = seamInputs.rowActions,
         shellSummaryCounts = seamInputs.seam.shellSummaryCounts,
         feedbackMessage = localState.feedbackMessage,
