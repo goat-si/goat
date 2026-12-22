@@ -16,7 +16,9 @@ public enum RustGithubAlertKind: String, Sendable, Equatable, Hashable {
     case warning
     case caution
 
-    public var label: String {
+    public var label: String { label(locale: GoatL10n.activeLocale) }
+
+    public func label(locale: Locale) -> String {
         switch self {
         case .note: return "Note"
         case .tip: return "Tip"
@@ -187,15 +189,32 @@ public struct RustRichMarkdownDocumentDTO: Sendable, Equatable {
     }
 }
 
+/// The `RustRichMarkdownStyle` bits a span has beyond what its `MarkdownInlineSpan` case says, by span index: bold and
+/// italic on struck text, code on a link's label. Spans without extra bits have no entry.
+public typealias MarkdownSpanStyles = [Int: UInt8]
+
 /// Pre-parsed table cell spans for zero-reparse SwiftUI table rendering.
 public struct RustRichTableCellSpans: Sendable, Equatable {
     public let headerSpans: [[MarkdownInlineSpan]]
     public let rowSpans: [[[MarkdownInlineSpan]]]
+    public var headerStyles: [MarkdownSpanStyles] = []
+    public var rowStyles: [[MarkdownSpanStyles]] = []
+}
+
+/// Where a block inside a list item starts: under the text of an item at `level`, whose list's widest marker is `marker`.
+public struct MarkdownContentIndent: Sendable, Equatable, Hashable {
+    public let level: Int
+    public let marker: String
+
+    public init(level: Int, marker: String) {
+        self.level = level
+        self.marker = marker
+    }
 }
 
 /// Projected rich Markdown document ready for `ThreadMarkdownRendererView`.
 public struct RustRichMarkdownParsedDocument: Sendable, Equatable {
-    public let blocks: [MarkdownBlock]
+    public internal(set) var blocks: [MarkdownBlock]
     public let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]]
     public let inlineSpansByBlockID: [Int: [MarkdownInlineSpan]]
     public let listItemSpansByBlockID: [Int: [[MarkdownInlineSpan]]]
@@ -203,7 +222,15 @@ public struct RustRichMarkdownParsedDocument: Sendable, Equatable {
     public let tableCellSpansByBlockID: [Int: RustRichTableCellSpans]
     public let detailsChildBlocksByBlockID: [Int: [MarkdownBlock]]
     public let blockquoteAlertByBlockID: [Int: RustGithubAlertKind]
-    public let trailingFenceOpen: Bool
+    public internal(set) var trailingFenceOpen: Bool
+    public var inlineStylesByBlockID: [Int: MarkdownSpanStyles] = [:]
+    public var listItemStylesByBlockID: [Int: [MarkdownSpanStyles]] = [:]
+    /// The widest marker of each item's list, for a list drawn in pieces: a piece alone does not know the others' markers.
+    public var listItemColumnMarkersByBlockID: [Int: [String]] = [:]
+    /// The blocks of a list or quote that holds more than text, in order. Its own block keeps the flattened text.
+    public var containerChildBlocksByBlockID: [Int: [MarkdownBlock]] = [:]
+    /// The indent of blocks that belong to a list item.
+    public var contentIndentByBlockID: [Int: MarkdownContentIndent] = [:]
 
     public static let empty = RustRichMarkdownParsedDocument(
         blocks: [],
@@ -216,4 +243,15 @@ public struct RustRichMarkdownParsedDocument: Sendable, Equatable {
         blockquoteAlertByBlockID: [:],
         trailingFenceOpen: false
     )
+
+    /// `blocks` with every list that holds more than text replaced by its pieces.
+    public var renderBlocks: [MarkdownBlock] { blocks }
+
+    /// The document of blocks held by one of this document's blocks.
+    func child(blocks: [MarkdownBlock], trailingFenceOpen: Bool) -> Self {
+        var child = self
+        child.blocks = blocks
+        child.trailingFenceOpen = trailingFenceOpen
+        return child
+    }
 }

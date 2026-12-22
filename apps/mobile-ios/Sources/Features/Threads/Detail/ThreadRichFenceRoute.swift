@@ -7,9 +7,12 @@ public enum ThreadRichFenceRoute: Equatable, Sendable {
     case chart
     case liveHtml
     case mermaid
+    case math
     case code
 
-    public static func route(language: String?, isClosed: Bool) -> ThreadRichFenceRoute {
+    public static func route(
+        language: String?, isClosed: Bool, rendersMath: Bool = GoatReadingPreferences.shared.rendersMath
+    ) -> ThreadRichFenceRoute {
         guard let language = fenceLanguage(language), let kind = RichBlockDetector.classifyFenceLanguage(language) else { return .code }
         switch kind {
         case .chartJson: return .chart
@@ -103,7 +106,7 @@ struct ThreadFencedBlockView: View {
     var body: some View {
         switch ThreadRichFenceRoute.route(language: language, isClosed: isClosed) {
         case .chart:
-            NativeChartCardView(rawJSON: code, isFinal: isClosed)
+            Self.chartCard(info: language, code: code, isClosed: isClosed)
         case .liveHtml:
             LiveHtmlWebView(
                 fragment: code,
@@ -113,7 +116,7 @@ struct ThreadFencedBlockView: View {
             )
         case .mermaid:
             MermaidDiagramView(source: code)
-        case .code:
+        case .math, .code:
             ThreadCodeBlockView(
                 language: ThreadRichFenceRoute.fenceLanguage(language),
                 code: code,
@@ -121,6 +124,10 @@ struct ThreadFencedBlockView: View {
                 isFinal: isClosed
             )
         }
+    }
+
+    static func chartCard(info: String?, code: String, isClosed: Bool) -> NativeChartCardView {
+        NativeChartCardView(rawJSON: code, isFinal: isClosed)
     }
 
     /// Nil outside a conversation that takes messages, so the visual's prompt goes nowhere.

@@ -291,7 +291,7 @@ enum ThreadMarkdownProseGroupBuilder {
     /// A paragraph with parsed spans is known to be text: its images are already in blocks of their own, and its text has
     /// lost the backticks that mark code, so image syntax in it must not be drawn.
     nonisolated static func group(
-        blocks: [MarkdownBlock], inlineSpansByBlockID: [Int: [MarkdownInlineSpan]] = [:]
+        blocks: [MarkdownBlock], inlineSpansByBlockID: [Int: [MarkdownInlineSpan]] = [:], containerIDs: Set<Int> = []
     ) -> [ThreadMarkdownRenderSegment] {
         guard !blocks.isEmpty else { return [] }
         var segments: [ThreadMarkdownRenderSegment] = []

@@ -517,6 +517,8 @@ extension ThreadMarkdownProseGroupBuilder {
         return activeParagraphStyle
     }
 
+    static func contentIndent(_ indent: MarkdownContentIndent, fontSize: CGFloat) -> CGFloat { 0 }
+
     // MARK: - Paragraph Styles & Platform Typography Helpers
 
     private static func markerColumnWidth(
