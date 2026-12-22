@@ -79,7 +79,7 @@ internal fun ThreadsOrganizeSheets(
     }
 }
 
-/** Groups and attention stay reachable above the message of an empty list. */
+/** Groups stay reachable above the message of an empty list. */
 @Composable
 internal fun ThreadsEmptyWithGroups(
     groups: ThreadsGroupsMount?,
@@ -92,11 +92,12 @@ internal fun ThreadsEmptyWithGroups(
         return
     }
     LazyColumn(modifier.fillMaxSize()) {
-        with(groups) { header(onOpenThreadByRef) }
+        with(groups) { sections(onOpenThreadByRef) }
         item(key = "threads-empty-message") {
             Box(Modifier.fillParentMaxHeight(EMPTY_MESSAGE_HEIGHT)) { message(Modifier.fillMaxSize()) }
         }
     }
 }
 
-private const val EMPTY_MESSAGE_HEIGHT = 0.6f
+/** How much of the screen the message of an empty list takes when something stands above it. */
+internal const val EMPTY_MESSAGE_HEIGHT = 0.6f

@@ -1,24 +1,7 @@
 package si.goat.mobile.features.threads.list
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Web `groupHoldsCard` (`apps/web/src/features/orchestration/sections.ts:19-22`). A group names a member by the
@@ -101,52 +84,3 @@ internal fun ThreadGroupMemberPicker(
 }
 
 private val ThreadGroupMember.pickerId: String get() = "$machineId::$threadId"
-
-/** The way to make the first group: the groups section itself only shows once a group exists. */
-@Composable
-internal fun ThreadGroupsCreateEntry(
-    state: ThreadGroupsUiState,
-    onCreateGroup: (title: String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val ko = rememberGroupsKorean()
-    var naming by remember { mutableStateOf(false) }
-    Column(modifier) {
-        TextButton(
-            onClick = { naming = true },
-            enabled = !state.creatingGroup,
-            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-        ) {
-            Icon(Icons.Outlined.Add, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(16.dp))
-            Text(
-                text = if (ko) "그룹 만들기" else "Create group",
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.foregroundMuted,
-                modifier = Modifier.padding(start = 4.dp),
-            )
-        }
-        state.errorMessage?.let { message ->
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.danger,
-                modifier = Modifier.padding(horizontal = 12.dp),
-            )
-        }
-    }
-    if (naming) {
-        GroupTitleInputDialog(
-            title = if (ko) "새 스레드 그룹" else "New thread group",
-            initialValue = "",
-            confirmLabel = if (ko) "만들기" else "Create",
-            cancelLabel = if (ko) "취소" else "Cancel",
-            placeholder = if (ko) "그룹 이름" else "Group title",
-            onDismiss = { naming = false },
-            onConfirm = { title ->
-                naming = false
-                onCreateGroup(title)
-            },
-        )
-    }
-}
