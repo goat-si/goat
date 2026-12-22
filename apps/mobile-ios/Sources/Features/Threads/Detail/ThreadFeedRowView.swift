@@ -547,40 +547,6 @@ public struct ThreadFeedRowView: View {
             if model.showsAssistantMeta, let checkpoint = model.checkpoint {
                 ThreadTurnDiffStatView(checkpoint: checkpoint, onOpen: onOpenTurnDiff)
             }
-            if model.showsAssistantMeta,
-               let runID = model.message.runID,
-               let entries = viewModel.feedDetail?.feed?.entries {
-                let targets = TurnThreadCardsProjector.targets(in: entries, forRunID: runID)
-                if !targets.isEmpty {
-                    let client = viewModel.client
-                    let scopedThreadID = viewModel.inlineDiffScopedThreadID
-                    let currentEnvID = HostScopedThreadID.environmentID(from: viewModel.threadID)
-                        ?? viewModel.machineID
-                        ?? viewModel.feedDetail?.summary.machineID
-                    let currentMachineName = viewModel.feedDetail?.summary.machineName
-                    let currentMachineNodeID = currentEnvID.flatMap {
-                        (client as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: $0)
-                    }
-                    TurnThreadCardsView(
-                        targets: targets,
-                        currentThreadID: viewModel.threadID,
-                        currentEnvironmentID: currentEnvID,
-                        currentMachineNodeID: currentMachineNodeID,
-                        currentMachineName: currentMachineName,
-                        onOpenThread: onOpenThread,
-                        resolveKeptOutput: { itemID, sourceRunID in
-                            if let detailClient = client as? any GoatCoreTurnItemDetailClient {
-                                return try? await detailClient.loadTurnItemRawJSON(
-                                    threadID: scopedThreadID,
-                                    itemID: itemID,
-                                    runID: sourceRunID ?? runID
-                                )
-                            }
-                            return try? await client.loadKeptItemOutput(threadID: scopedThreadID, itemID: itemID)
-                        }
-                    )
-                }
-            }
             if model.showsAssistantMeta, !model.artifacts.isEmpty, let onOpenArtifact {
                 // RN mounts the turn's artifact chips under its last reply (`renderMessageEntry.tsx:691`).
                 TurnArtifactCardsStackView(
@@ -601,27 +567,55 @@ public struct ThreadFeedRowView: View {
                     onOpen: onOpenArtifact
                 )
             }
-            if model.showsAssistantMeta, !model.turnThreadCards.isEmpty {
-                // Desktop/RN TurnThreadCards: inline child/launched thread cards beneath the turn's reply,
-                // enriched with live workspace thread status/title/excerpt and kept-output placement recovery.
-                let liveThreads = workspace?.untrackedThreads ?? []
-                TurnThreadCardsStackView(
-                    cards: model.turnThreadCards,
-                    onOpenThread: onOpenThread,
-                    resolveLiveThread: liveThreads.isEmpty ? nil : { card in
-                        TurnThreadCardsExtractor.matchLiveThread(for: card, in: liveThreads)
-                    },
-                    resolveKeptOutput: { [client = viewModel.client, threadID = viewModel.threadID] itemID in
-                        try? await client.loadKeptItemOutput(threadID: threadID, itemID: itemID)
-                    }
-                )
-            }
+            if model.showsAssistantMeta { turnThreadCards(model) }
         }
         .padding(.top, (displayMessage.role == .user && !isAutomationRow) ? 8 : 0)
         .padding(.bottom, displayMessage.role == .user || model.showsAssistantMeta ? 20 : 4)
         }
     }
 
+    /// The threads this reply's turn started or messaged, one card each (RN `TurnThreadCards.tsx`), under their listed titles.
+    @ViewBuilder
+    private func turnThreadCards(_ model: ThreadFeedMessageRow) -> some View {
+        let targets = model.message.runID.flatMap { runID in
+            viewModel.feedDetail?.feed.map { TurnThreadCardsProjector.targets(in: $0.entries, forRunID: runID) }
+        } ?? []
+        let liveThreads = workspace?.untrackedThreads ?? []
+        let cards = TurnThreadCardsExtractor.cards(model.turnThreadCards, covering: targets).map { card in
+            card.title?.isEmpty == false
+                ? card : card.titled(TurnThreadCardsExtractor.listedTitle(of: card.threadID, in: liveThreads))
+        }
+        if !cards.isEmpty {
+            let client = viewModel.client
+            let runID = model.message.runID
+            let scopedThreadID = viewModel.inlineDiffScopedThreadID
+            let environmentID = HostScopedThreadID.environmentID(from: viewModel.threadID)
+                ?? viewModel.machineID ?? viewModel.feedDetail?.summary.machineID
+            TurnThreadCardsStackView(
+                cards: cards,
+                onOpenThread: onOpenThread,
+                context: TurnThreadCardsContext(
+                    threadID: viewModel.threadID,
+                    environmentID: environmentID,
+                    machineNodeID: environmentID.flatMap {
+                        (client as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: $0)
+                    },
+                    machineName: viewModel.feedDetail?.summary.machineName
+                ),
+                resolveLiveThread: liveThreads.isEmpty ? nil : { card in
+                    TurnThreadCardsExtractor.matchLiveThread(for: card, in: liveThreads)
+                },
+                resolveKeptOutput: { itemID in
+                    guard let details = client as? any GoatCoreTurnItemDetailClient else {
+                        return try? await client.loadKeptItemOutput(threadID: scopedThreadID, itemID: itemID)
+                    }
+                    // Item ids can repeat across runs, so the run goes with it.
+                    let item = try? await details.loadTurnItemRawJSON(threadID: scopedThreadID, itemID: itemID, runID: runID)
+                    return item.flatMap(TurnThreadCardsExtractor.keptOutput(ofTurnItem:))
+                }
+            )
+        }
+    }
 }
 
 /// Scopes `threadMcpAppFeed` and `threadMcpAppFeedGeneration` strictly to `.mcpApp` retained items
