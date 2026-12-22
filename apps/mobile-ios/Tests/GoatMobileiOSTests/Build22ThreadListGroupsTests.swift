@@ -148,4 +148,405 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         workspace.navigator.registry.register(.thread) { _ in Text("Draft") }
         XCTAssertNotNil(ThreadsTabDestinations.workspaceDefaults(workspace).newThreadOnBranch)
     }
+
+    // MARK: I-1 first group and subscriptions
+
+    private func waitFor(_ condition: @MainActor () -> Bool) async -> Bool {
+        for _ in 0..<2_000 {
+            if condition() { return true }
+            await Task.yield()
+        }
+        return condition()
+    }
+
+    private func emit(_ fake: FakeNativeClientBridge, _ socketID: String, _ frame: [String: Any]) {
+        fake.emitInboundFrame(environmentID: Self.envID, socketID: socketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON(frame))
+    }
+
+    /// Answers the group subscription the way the host does, with an empty first snapshot by default.
+    private func answerGroups(_ store: ThreadsGroupsAndAttentionStore, _ fake: FakeNativeClientBridge, _ socketID: String,
+                              groups: [[String: Any]] = []) async throws {
+        let subID = try XCTUnwrap(Self.sentFrames(fake, type: "subscribe_thread_groups").last?["subId"] as? String)
+        emit(fake, socketID, ["type": "thread_groups", "subId": subID, "groups": groups])
+        let answered = await waitFor { store.groupsSupportedByEnvironment[Self.envID] == true }
+        XCTAssertTrue(answered)
+    }
+
+    func testTheFirstGroupCanBeMadeBeforeAnyGroupExists() async throws {
+        let (client, fake, socketID, box) = try await makeConnectedClient()
+        let viewModel = F.viewModel()
+        let store = viewModel.groupsAndAttention
+        viewModel.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.envID])
+        XCTAssertNil(store.creationEnvironmentID(selected: nil), "the machine has not answered yet")
+        try await answerGroups(store, fake, socketID)
+        XCTAssertTrue(store.allGroups.isEmpty)
+        let environmentID = try XCTUnwrap(store.creationEnvironmentID(selected: nil))
+        store.promptForNewGroup(environmentID: environmentID, thread: nil)
+        XCTAssertEqual(store.groupPrompt, .create(environmentID: Self.envID, thread: nil))
+        await store.createGroup(title: "  Release ", with: nil, environmentID: environmentID, client: client)
+        XCTAssertEqual(box.inputs(op: "create_group").first?["title"] as? String, "Release")
+        XCTAssertEqual(viewModel.resolvedThreadGroupSections(threads: []).map(\.group.title), ["Release"], "an empty group is listed")
+        XCTAssertNil(store.creationEnvironmentID(selected: "offline-mac"), "a selected machine that is offline keeps none")
+        store.stopAll()
+    }
+
+    func testAHostWithoutGroupsHidesCreateAndIsNotAskedAgainOnTheSameSocket() async throws {
+        let (client, fake, socketID, _) = try await makeConnectedClient()
+        let viewModel = F.viewModel()
+        let store = viewModel.groupsAndAttention
+        viewModel.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.envID])
+        for type in ["subscribe_thread_groups", "subscribe_attention"] {
+            let subID = try XCTUnwrap(Self.sentFrames(fake, type: type).first?["subId"] as? String)
+            emit(fake, socketID, ["type": "error", "subId": subID, "code": "not_available", "message": "no"])
+        }
+        let refused = await waitFor {
+            store.groupsSupportedByEnvironment[Self.envID] == false && store.attentionServedByEnvironment[Self.envID] == false
+        }
+        XCTAssertTrue(refused)
+        XCTAssertNil(store.creationEnvironmentID(selected: nil))
+        for _ in 0..<20 { await Task.yield() }
+        viewModel.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.envID])
+        XCTAssertEqual(Self.sentFrames(fake, type: "subscribe_thread_groups").count, 1)
+        XCTAssertEqual(Self.sentFrames(fake, type: "subscribe_attention").count, 1)
+        store.stopAll()
+    }
+
+    /// promoteConnectedSocket swaps the socket while the machine still reads as online.
+    func testANewSocketSubscribesAgainFromTheAttentionCursor() async throws {
+        let (client, fake, socketID, _) = try await makeConnectedClient()
+        let viewModel = F.viewModel()
+        let store = viewModel.groupsAndAttention
+        viewModel.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.envID])
+        let subID = try XCTUnwrap(Self.sentFrames(fake, type: "subscribe_attention").first?["subId"] as? String)
+        emit(fake, socketID, ["type": "attention", "subId": subID, "events": [[
+            "botId": "b", "botName": "GOAT", "threadId": "thr-1", "eventId": "ev-7", "sequence": 7, "kind": "approval",
+            "generation": 1, "occurredAt": "2026-12-22T01:00:00Z",
+        ]]])
+        let received = await waitFor { store.lastAttentionSequence(for: Self.envID) == 7 }
+        XCTAssertTrue(received)
+
+        fake.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: Self.envID, socketID: "sock-second", state: "connected", detail: nil)],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        XCTAssertEqual(client.liveSocketID(environmentID: Self.envID), "sock-second")
+        viewModel.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.envID])
+        XCTAssertEqual(Self.sentFrames(fake, type: "subscribe_thread_groups").count, 2)
+        let attention = Self.sentFrames(fake, type: "subscribe_attention")
+        XCTAssertEqual(attention.count, 2)
+        XCTAssertEqual(LiveGoatCoreClientProjections.uint64Value(attention.last?["afterSequence"]), 7)
+        store.stopAll()
+    }
+
+    // MARK: I-1 attention strip
+
+    private func event(_ id: String, thread: String, seq: UInt64, _ kind: ThreadAttentionKind) -> ThreadAttentionEventRecord {
+        ThreadAttentionEventRecord(environmentID: "mac-studio", botID: "b", botName: "GOAT", threadID: thread, eventID: id, sequence: seq, kind: kind)
+    }
+
+    func testReplayedHistoryStaysOutOfTheStripUnlessItsThreadStillWaits() {
+        let waiting = ThreadSummary(id: "mac-studio::ask", title: "Ask", projectName: "", machineName: "mac-studio", previewText: "",
+                                    runState: .needsApproval, unreadCount: 0, isPinned: false, machineID: "mac-studio", status: .approval)
+        let answered = ThreadSummary(id: "mac-studio::done", title: "Done", projectName: "", machineName: "mac-studio", previewText: "",
+                                     runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio", status: .ready)
+        let seen = ThreadSummary(id: "mac-studio::seen", title: "Seen", projectName: "", machineName: "mac-studio", previewText: "",
+                                 runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio", status: .ready)
+        let unseen = ThreadSummary(id: "mac-studio::unseen", title: "Unseen", projectName: "", machineName: "mac-studio", previewText: "",
+                                   runState: .idle, unreadCount: 1, isPinned: false, machineID: "mac-studio", status: .ready)
+        let events = [
+            event("seen", thread: "seen", seq: 11, .finished), event("unseen", thread: "unseen", seq: 10, .finished),
+            event("live-new", thread: "live", seq: 9, .finished), event("live-old", thread: "live", seq: 8, .failed),
+            event("ask", thread: "ask", seq: 5, .approval), event("answered", thread: "done", seq: 4, .question),
+            event("history", thread: "gone", seq: 3, .finished), event("history-ask", thread: "unknown", seq: 2, .question),
+        ]
+        let shown = ThreadAttentionProjection.visible(
+            events: events, replayedIDs: Set(["ask", "answered", "history", "history-ask"].map { "mac-studio::\($0)" }),
+            threads: [waiting, answered, seen, unseen]
+        )
+        XCTAssertEqual(shown.map(\.eventID), ["unseen", "live-new", "ask"])
+    }
+
+    func testDismissingAnEventClearsTheOlderOnesOfItsThread() async throws {
+        let (client, fake, socketID, _) = try await makeConnectedClient()
+        let store = ThreadsGroupsAndAttentionStore(startedAt: Date(timeIntervalSince1970: 0))
+        store.syncSubscriptions(client: client, environmentIDs: [Self.envID])
+        let subID = try XCTUnwrap(Self.sentFrames(fake, type: "subscribe_attention").first?["subId"] as? String)
+        let events: [[String: Any]] = [("a1", "a", 1), ("b1", "b", 2), ("a2", "a", 3)].map { id, thread, seq in
+            ["botId": "b", "botName": "GOAT", "threadId": thread, "eventId": id, "sequence": seq, "kind": "finished",
+             "generation": 1, "occurredAt": "2026-12-22T01:00:0\(seq)Z"]
+        }
+        emit(fake, socketID, ["type": "attention", "subId": subID, "events": events])
+        let received = await waitFor { store.attentionEvents.count == 3 }
+        XCTAssertTrue(received)
+        XCTAssertTrue(store.replayedAttentionEventIDs.isEmpty, "events after the store started are news")
+        store.dismissAttention(through: try XCTUnwrap(store.attentionEvents.first { $0.eventID == "a2" }))
+        XCTAssertEqual(store.attentionEvents.map(\.eventID), ["b1"])
+        store.stopAll()
+    }
+
+    // MARK: Row menu
+
+    private func row(_ thread: ThreadSummary, _ life: ThreadListLifecycle = ThreadListLifecycle(), pinned: Bool = false) -> ThreadListRowModel {
+        ThreadListRowModel(thread: thread, lifecycle: life, variant: .card, snoozed: false, pinned: pinned, canMoveUp: true, canMoveDown: true)
+    }
+
+    private func context(_ thread: ThreadSummary, locale: Locale = Locale(identifier: "en")) -> ThreadRowActionContext {
+        var context = ThreadRowActionContext(row: row(thread), capabilities: F.fullCapabilities, calls: Set(ThreadListCall.allCases))
+        context.canSetParent = true
+        context.hasDisplayParent = ThreadParentRules.hasDisplayParent(thread)
+        context.locale = locale
+        return context
+    }
+
+    private func summary(_ id: String, machine: String = "mac-studio", organized: ThreadOrganizedParentOverride = .unspecified,
+                         parent: String? = nil, sideChatOf: String? = nil, launchedBy: String? = nil, archived: Bool = false) -> ThreadSummary {
+        ThreadSummary(id: "\(machine)::\(id)", title: "Thread \(id)", projectName: "goat", machineName: machine, previewText: "",
+                      runState: .idle, unreadCount: 0, isPinned: false, isArchived: archived, machineID: machine,
+                      launchedBy: launchedBy, sideChatOfThreadID: sideChatOf, parentThreadID: parent, organizedParent: organized)
+    }
+
+    func testMoveActionsShowForMovableRowsAndTopLevelOnlyUnderAParent() {
+        let root = ThreadRowActionResolver.menu(context(summary("a")))
+        XCTAssertTrue(root.contains { $0.action == .moveUnderThread && $0.title == "Move under thread…" })
+        XCTAssertFalse(root.contains { $0.action == .moveToTopLevel })
+        let child = ThreadRowActionResolver.menu(context(summary("b", organized: .parent("a")), locale: Locale(identifier: "ko")))
+        XCTAssertEqual(child.first { $0.action == .moveUnderThread }?.title, "다른 스레드 아래로 이동…")
+        XCTAssertEqual(child.first { $0.action == .moveToTopLevel }?.title, "최상위로 이동")
+        XCTAssertFalse(ThreadParentRules.hasDisplayParent(summary("c", organized: .detached, launchedBy: "agent")))
+        XCTAssertTrue(ThreadParentRules.hasDisplayParent(summary("d", launchedBy: "agent")))
+        var fixed = context(summary("e"))
+        fixed.canSetParent = false
+        XCTAssertFalse(ThreadRowActionResolver.menu(fixed).contains { $0.action == .moveUnderThread })
+    }
+
+    func testMoveToGroupListsOtherGroupsANewOneAndLeavingTheCurrentOne() throws {
+        var grouped = context(summary("a"))
+        grouped.groups = [ThreadRowGroupOption(groupID: "g1", title: "Release", isMember: true),
+                          ThreadRowGroupOption(groupID: "g2", title: "Later", isMember: false)]
+        XCTAssertFalse(ThreadRowActionResolver.menu(grouped).contains { $0.title == "Move to group" }, "no machine keeps groups")
+        grouped.canCreateGroup = true
+        let entry = try XCTUnwrap(ThreadRowActionResolver.menu(grouped).first { $0.title == "Move to group" })
+        XCTAssertEqual(entry.children.map(\.action), [
+            .setGroupMembership(groupID: "g2", included: true), .newGroupWithThread, .setGroupMembership(groupID: "g1", included: false),
+        ])
+        XCTAssertEqual(entry.children.last?.title, "Remove from Release")
+    }
+
+    /// Web runThreadSectionPick: a person-made group gives the thread up, an agent's batch keeps it.
+    func testMovingIntoAGroupLeavesThePersonMadeOneOnly() async throws {
+        let (client, fake, socketID, box) = try await makeConnectedClient()
+        let viewModel = F.viewModel()
+        let store = viewModel.groupsAndAttention
+        viewModel.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.envID])
+        func wire(_ id: String, by: String, holds: Bool) -> [String: Any] {
+            ["groupId": id, "title": id, "ownerMachine": Self.nodeID, "createdBy": by, "rollbackOnEmpty": false, "position": 0, "revision": 1,
+             "members": holds ? [["machineId": Self.nodeID, "threadId": "thr-1", "role": "member"]] : [],
+             "createdAt": "2026-12-22T00:00:00Z", "updatedAt": "2026-12-22T00:00:00Z"]
+        }
+        try await answerGroups(store, fake, socketID, groups: [
+            wire("mine", by: "person", holds: true), wire("batch", by: "thr-agent", holds: true), wire("next", by: "person", holds: false),
+        ])
+        let direct = row(summary("thr-1", machine: Self.envID))
+        XCTAssertEqual(store.groupOptions(for: direct).filter(\.isMember).map(\.groupID).sorted(), ["batch", "mine"])
+        await viewModel.perform(.setGroupMembership(groupID: "next", included: true), on: direct, client: client,
+                                destinations: ThreadsTabDestinations(openMachines: {}), refresh: {})
+        let updates = box.inputs(op: "update_group")
+        XCTAssertEqual(updates.map { $0["groupId"] as? String }, ["next", "mine"])
+        XCTAssertNil((updates.first?["addMembers"] as? [[String: Any]])?.first?["machineId"])
+        XCTAssertEqual((updates.last?["removeMembers"] as? [[String: Any]])?.first?["machineId"] as? String, Self.nodeID)
+
+        let relayed = row(summary("thr-9", machine: "node-peer"), ThreadListLifecycle(remoteMachineName: "Peer"))
+        XCTAssertEqual(store.groupEnvironmentID(for: relayed), Self.envID, "a relayed thread uses the computer it comes through")
+        await store.move(relayed.thread, intoGroup: "next", client: client)
+        XCTAssertEqual((box.inputs(op: "update_group").last?["addMembers"] as? [[String: Any]])?.first?["machineId"] as? String, "node-peer")
+        store.stopAll()
+    }
+
+    func testAMemberOnAPairedMachineResolvesByItsThreadID() {
+        let group = ThreadGroupRecord(groupID: "g", environmentID: Self.envID, ownerMachine: Self.nodeID, members: [
+            ThreadGroupMemberRecord(machineID: "node-other", threadID: "only"), ThreadGroupMemberRecord(machineID: "node-other", threadID: "twice"),
+        ])
+        let threads = [summary("only", machine: "env-other"), summary("twice", machine: "env-other"), summary("twice", machine: "env-third")]
+        let section = ThreadGroupResolution.resolveSections(groups: [group], threads: threads).first
+        XCTAssertEqual(section?.threads.map(\.id), ["env-other::only"])
+        XCTAssertEqual(section?.unresolvedCount, 1)
+    }
+
+    func testLeavingAGroupNamesTheMemberAsTheHostKeepsIt() async throws {
+        let (client, _, _, box) = try await makeConnectedClient()
+        let store = F.viewModel().groupsAndAttention
+        let thread = summary("thr-1", machine: Self.envID)
+        let group = ThreadGroupRecord(groupID: "g", environmentID: Self.envID, ownerMachine: Self.nodeID,
+                                      members: [ThreadGroupMemberRecord(machineID: Self.nodeID, threadID: "thr-1")])
+        XCTAssertNotNil(group.member(for: thread))
+        await store.setThreadMembership(thread: thread, in: group, included: false, client: client)
+        let removed = try XCTUnwrap(box.inputs(op: "update_group").first?["removeMembers"] as? [[String: Any]])
+        XCTAssertEqual(removed.first?["machineId"] as? String, Self.nodeID)
+        XCTAssertEqual(removed.first?["threadId"] as? String, "thr-1")
+    }
+
+    // MARK: I-8 parent
+
+    func testPickerOffersOnlyThreadsThatCanHoldTheSource() {
+        let source = summary("source")
+        let threads = [
+            source, summary("free"), summary("child", organized: .parent("source")), summary("grandchild", organized: .parent("child")),
+            summary("other-machine", machine: "mbp"), summary("archived", archived: true), summary("side", sideChatOf: "free"),
+            summary("subagent", parent: "free"), summary("unloaded-parent", organized: .parent("not-loaded")),
+        ]
+        let ids = ThreadParentRules.candidates(for: source, in: threads, query: "").map(\.id)
+        XCTAssertEqual(ids, ["mac-studio::free", "mac-studio::unloaded-parent"])
+        XCTAssertEqual(ThreadParentRules.candidates(for: source, in: threads, query: "FREE").map(\.id), ["mac-studio::free"])
+        XCTAssertFalse(ThreadParentRules.candidates(for: summary("child", organized: .parent("free")), in: threads, query: "")
+            .contains { $0.id == "mac-studio::free" }, "the current parent is not a move")
+    }
+
+    func testMoveUnderAndToTopLevelCallSetThreadParent() async throws {
+        let (client, _, _, box) = try await makeConnectedClient()
+        let viewModel = F.viewModel()
+        let child = summary("child", machine: Self.envID), parent = summary("parent", machine: Self.envID)
+        await viewModel.perform(.moveUnderThread, on: row(child), client: client,
+                                destinations: ThreadsTabDestinations(openMachines: {}), refresh: {})
+        XCTAssertEqual(viewModel.groupsAndAttention.parentPickerThread, child)
+        var refreshes = 0
+        await viewModel.setThreadParent(child, to: parent, client: client, refresh: { refreshes += 1 })
+        await viewModel.perform(.moveToTopLevel, on: row(child), client: client,
+                                destinations: ThreadsTabDestinations(openMachines: {}), refresh: { refreshes += 1 })
+        let moves = box.calls.filter { $0.method == "set_thread_parent" }.map(\.params)
+        XCTAssertEqual(moves.map { $0["threadId"] as? String }, ["child", "child"])
+        XCTAssertEqual(moves.first?["parentThreadId"] as? String, "parent")
+        XCTAssertTrue(moves.last?["parentThreadId"] is NSNull)
+        XCTAssertEqual(refreshes, 2)
+        XCTAssertEqual(viewModel.preferences.expandedLaunchGroups[parent.id], true, "the parent unfolds to show the thread")
+        XCTAssertNil(viewModel.alert)
+        await viewModel.setThreadParent(child, to: nil, client: PreviewGoatCoreClient(), refresh: {})
+        XCTAssertEqual(viewModel.alert?.title, "Could not move thread")
+    }
+
+    // MARK: I-27 arrange
+
+    private func plan(_ moved: String, _ ordered: [String], _ keys: [String: String?]) -> [PinnedArrangementPlan.Assignment]? {
+        PinnedArrangementPlan.assignments(moved: moved, ordered: ordered, keysByID: keys)
+    }
+
+    func testArrangingWritesOneKeyBetweenTheNewNeighbours() throws {
+        let keys: [String: String?] = ["a": "bm", "b": "cm", "c": "dm"]
+        let top = try XCTUnwrap(plan("c", ["c", "a", "b"], keys))
+        XCTAssertEqual(top.map(\.threadID), ["c"])
+        XCTAssertLessThan(top[0].orderKey, "bm")
+        let middle = try XCTUnwrap(plan("a", ["b", "a", "c"], keys))
+        XCTAssertTrue(middle.count == 1 && middle[0].orderKey > "cm" && middle[0].orderKey < "dm")
+        XCTAssertNil(plan("a", ["gone", "a"], keys), "the list changed")
+        var hidden = keys
+        hidden["hidden"] = middle[0].orderKey
+        let beside = try XCTUnwrap(plan("a", ["b", "a", "c"], hidden))
+        XCTAssertTrue(beside.count == 1 && beside[0].orderKey > middle[0].orderKey && beside[0].orderKey < "dm", "a hidden pin keeps its key")
+    }
+
+    func testArrangingUnkeyedPinsSpreadsNewKeysAroundHiddenOnes() throws {
+        let spread = LiveGoatCoreClient.generateSpreadPinOrderKeys(count: 4)
+        let written = try XCTUnwrap(plan("c", ["a", "c", "b"], ["a": nil, "hidden": spread[1], "b": nil, "c": nil]))
+        XCTAssertEqual(written.map(\.threadID), ["a", "c", "b"])
+        XCTAssertEqual(written.map(\.orderKey), [spread[0], spread[2], spread[3]])
+    }
+
+    func testDragsAcrossMachinesSendOneReorderEachAndPlanFromKeysJustWritten() async throws {
+        let (client, fake, socketID, box) = try await makeConnectedClient()
+        emit(fake, socketID, ["type": "cards_changed", "cards": [("p1", "bm"), ("p2", "cm"), ("p3", "dm")].map { id, key in
+            ["id": id, "title": id, "status": "idle", "pinnedAt": "2026-12-20T09:00:00Z", "pinOrderKey": key, "updatedAt": "2026-12-20T09:00:00Z"]
+        }])
+        await client.waitForDrainIdle()
+        let threads = try await client.loadWorkspaceSnapshot().threads
+        let lifecycle = try await client.loadThreadListLifecycle(threadIDs: threads.map(\.id))
+        let model = ArrangeThreadsModel()
+        func pinned() -> [ThreadSummary] { model.pinned(threads: threads, lifecycle: lifecycle, now: F.now) }
+        func shown() -> [String] { pinned().map(\.title) }
+        XCTAssertEqual(shown(), ["p1", "p2", "p3"])
+        XCTAssertTrue(pinned().allSatisfy { ArrangeThreadsModel.canMove($0, lifecycle: lifecycle) })
+        await model.move(pinned(), from: IndexSet(integer: 2), to: 0, client: client, refresh: {})
+        XCTAssertEqual(shown(), ["p3", "p1", "p2"], "held until the host reports it")
+        await model.move(pinned(), from: IndexSet(integer: 2), to: 1, client: client, refresh: {})
+        XCTAssertEqual(shown(), ["p3", "p2", "p1"])
+        let reorders = box.calls.filter { $0.method == "reorder_pinned_thread" }.map(\.params)
+        XCTAssertEqual(reorders.map { $0["threadId"] as? String }, ["p3", "p2"])
+        let first = try XCTUnwrap(reorders.first?["orderKey"] as? String), second = try XCTUnwrap(reorders.last?["orderKey"] as? String)
+        XCTAssertTrue(first < second && second < "bm", "the second drag lands after the key the first one wrote")
+        model.hostOrderChanged()
+        XCTAssertEqual(shown(), ["p1", "p2", "p3"], "then the host's order wins")
+        XCTAssertTrue(model.writtenKeys.isEmpty)
+
+        await model.move(pinned(), from: IndexSet(integer: 2), to: 0, client: PreviewGoatCoreClient(), refresh: {})
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(shown(), ["p1", "p2", "p3"], "a failed move goes back")
+    }
+
+    func testTheTabSuppliesArrangeThreadsAndOpensTheSheet() {
+        let viewModel = F.viewModel()
+        let workspace = isolatedWorkspace(PreviewGoatCoreClient())
+        XCTAssertNil(ThreadsTabDestinations.workspaceDefaults(workspace).arrangeThreads)
+        ThreadsTabDestinations.workspaceDefaults(workspace, viewModel: viewModel).arrangeThreads?()
+        XCTAssertTrue(viewModel.groupsAndAttention.isArrangePresented)
+    }
+
+    // MARK: I-27 new thread on branch
+
+    private func branchClient(_ refs: [NewTaskBranchRef]) -> PreviewGoatCoreClient {
+        let client = PreviewGoatCoreClient()
+        client.newTask.lock.withLock { client.newTask.branchesByCwd["/repo"] = refs }
+        return client
+    }
+
+    func testBranchDraftStartsWhereTheBranchIsCheckedOut() async throws {
+        let client = branchClient([
+            NewTaskBranchRef(name: "main", current: true), NewTaskBranchRef(name: "feature", worktreePath: "/worktrees/feature"),
+            NewTaskBranchRef(name: "feature-2"),
+        ])
+        func workspace(_ name: String) async throws -> NewTaskWorkspaceSelection {
+            try await ThreadBranchDraft.workspace(branch: name, folder: "/repo", environmentID: "mac-studio", client: client)
+        }
+        let main = try await workspace("main")
+        XCTAssertTrue(main.mode == .local && main.worktreePath == nil && main.branch?.name == "main")
+        let feature = try await workspace("feature")
+        XCTAssertTrue(feature.mode == .local && feature.worktreePath == "/worktrees/feature")
+        let elsewhere = try await workspace("feature-2")
+        XCTAssertTrue(elsewhere.mode == .worktree && elsewhere.branch?.name == "feature-2" && elsewhere.worktreePath == nil)
+        do {
+            _ = try await workspace("gone")
+            XCTFail("a deleted branch opens nothing")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "The branch “gone” is no longer in this project.")
+        }
+        XCTAssertTrue(client.newTask.lock.withLock { client.newTask.switchedRefs.isEmpty }, "the project folder keeps its branch")
+    }
+
+    func testNewThreadOnBranchOpensADraftOnThatBranch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("b22-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let drafts = NewTaskDraftStore(fileURL: directory.appendingPathComponent("drafts.json"), scheduler: { _, work in work() })
+        let client = branchClient([NewTaskBranchRef(name: "feature", worktreePath: "/worktrees/feature")])
+        let workspace = isolatedWorkspace(client)
+        NewTaskDestinations.register(into: workspace.navigator.registry, workspace: workspace, store: drafts)
+        let thread = ThreadSummary(id: "thr", title: "T", projectName: "goat", machineName: "mac-studio", previewText: "", runState: .idle,
+                                   unreadCount: 0, isPinned: false, machineID: "mac-studio", projectID: "project-1", projectWorkspaceRoot: "/repo")
+        let viewModel = F.viewModel()
+        let destinations = ThreadsTabDestinations.workspaceDefaults(workspace, viewModel: viewModel, draftStore: drafts)
+        let context = viewModel.rowActionContext(for: row(thread, ThreadListLifecycle(branch: "feature")), destinations: destinations, client: client)
+        XCTAssertTrue(ThreadRowActionResolver.menu(context).contains { $0.action == .newThreadOnBranch })
+
+        await viewModel.perform(.newThreadOnBranch, on: row(thread, ThreadListLifecycle(branch: "feature")), client: client,
+                                destinations: destinations, refresh: {})
+        XCTAssertNil(viewModel.alert)
+        guard case .thread(.draft(let draft))? = workspace.navigator.path.last else { return XCTFail("no draft opened") }
+        let record = try XCTUnwrap(drafts.record(NewTaskFlowStore.draftID(for: draft)))
+        XCTAssertEqual(record.environmentId, "mac-studio")
+        XCTAssertEqual(record.projectId, "project-1")
+        XCTAssertEqual(record.workspace.branch?.name, "feature")
+        XCTAssertEqual(record.workspace.worktreePath, "/worktrees/feature")
+
+        await viewModel.perform(.newThreadOnBranch, on: row(thread, ThreadListLifecycle(branch: "gone")), client: client,
+                                destinations: destinations, refresh: {})
+        XCTAssertEqual(viewModel.alert?.title, "Could not start a thread on this branch")
+        XCTAssertEqual(drafts.records.count, 1, "a failed start leaves no draft behind")
+    }
 }

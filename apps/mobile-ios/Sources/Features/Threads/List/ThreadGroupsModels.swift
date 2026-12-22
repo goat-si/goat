@@ -129,6 +129,24 @@ public struct ThreadGroupRecord: Identifiable, Sendable, Equatable {
     }
 }
 
+extension ThreadGroupRecord {
+    /// The member entry for a thread, whichever ID the host keeps for its own machine.
+    func member(for thread: ThreadSummary) -> ThreadGroupMemberRecord? {
+        let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
+        return members.first { member in
+            member.threadID == rawID && (member.machineID == thread.machineID
+                || (thread.machineID == environmentID && (member.machineID == ownerMachine || member.machineID == "local")))
+        }
+    }
+}
+
+/// The group prompt the Threads tab shows.
+enum ThreadGroupPrompt: Equatable {
+    case create(environmentID: String, thread: ThreadSummary?)
+    case rename(ThreadGroupRecord)
+    case delete(ThreadGroupRecord)
+}
+
 public struct ThreadGroupDeleteOutcome: Sendable, Equatable {
     public let groupID: String
     public let deleted: Bool
@@ -220,11 +238,14 @@ public enum ThreadGroupResolution {
     ) -> [ResolvedThreadGroupSection] {
         var byMachineAndRaw: [String: [String: ThreadSummary]] = [:]
         var byRawFallback: [String: ThreadSummary] = [:]
+        var ambiguousRawIDs = Set<String>()
         for thread in threads where !thread.isArchived {
             let raw = HostScopedThreadID.rawThreadID(from: thread.id)
             byMachineAndRaw[thread.machineID, default: [:]][raw] = thread
             if byRawFallback[raw] == nil {
                 byRawFallback[raw] = thread
+            } else {
+                ambiguousRawIDs.insert(raw)
             }
         }
         let targetRepoIdentity = projectFilter.flatMap { ThreadProjectRepositoryCatalog.repositoryIdentity(fromUnifiedKey: $0) }
@@ -246,7 +267,9 @@ public enum ThreadGroupResolution {
             for member in group.members {
                 let card = byMachineAndRaw[member.machineID]?[member.threadID]
                     ?? byMachineAndRaw[group.environmentID]?[member.threadID]
-                    ?? (member.machineID == "local" ? byRawFallback[member.threadID] : nil)
+                    // A member names its machine by node ID, and the phone lists a machine it is paired with under its own
+                    // environment ID, so a thread ID only one machine has is that member.
+                    ?? (member.machineID == "local" || !ambiguousRawIDs.contains(member.threadID) ? byRawFallback[member.threadID] : nil)
                 if let card {
                     if seenIDs.insert(card.id).inserted {
                         matched.append(card)
