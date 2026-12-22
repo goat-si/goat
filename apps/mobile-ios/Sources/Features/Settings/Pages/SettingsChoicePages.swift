@@ -31,12 +31,12 @@ public struct SettingsKeyboardPage: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable private var model: SettingsKeyboardPageModel
-    private let promptSuggestionsHost: @MainActor () -> String?
+    private let promptSuggestionsHost: (@MainActor () -> String?)?
     private let onOpen: (SettingsRouteRequest) -> Void
 
     public init(
         model: SettingsKeyboardPageModel,
-        promptSuggestionsHost: @escaping @MainActor () -> String? = { nil },
+        promptSuggestionsHost: (@MainActor () -> String?)? = nil,
         onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }
     ) {
         self.model = model
@@ -45,6 +45,12 @@ public struct SettingsKeyboardPage: View {
     }
 
     public func open(_ request: SettingsRouteRequest) { onOpen(request) }
+
+    /// The switch goes with its host: a late answer from a computer that is gone shows nothing.
+    var promptSuggestions: SettingsPromptSuggestionsState? {
+        if let promptSuggestionsHost, promptSuggestionsHost() == nil { return nil }
+        return model.promptSuggestions
+    }
 
     public var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -63,7 +69,7 @@ public struct SettingsKeyboardPage: View {
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            if let suggestions = model.promptSuggestions {
+            if let suggestions = promptSuggestions {
                 Section {
                     // RN HostPromptSuggestionsSetting.tsx:91-98 renders no leading icon on Prompt suggestions.
                     SettingsSymbolToggle(
@@ -93,7 +99,7 @@ public struct SettingsKeyboardPage: View {
                 }
             }
         }
-        .task(id: promptSuggestionsHost()) { await model.loadPromptSuggestions() }
+        .task(id: promptSuggestionsHost?()) { await model.loadPromptSuggestions() }
     }
 }
 

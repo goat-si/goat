@@ -249,12 +249,12 @@ final class Build22SettingsFleetConnectionsTests: XCTestCase {
             }
             return (true, "{}", nil)
         }
-        var machines = [machine()]
-        let service = LivePromptSuggestionsService(client: client, machines: { machines })
+        let machines = Machines([machine()])
+        let service = LivePromptSuggestionsService(client: client, machines: { machines.records })
         _ = await service.load()
         let write = Task { await service.setEnabled(false) }
         await fulfillment(of: [started], timeout: 10)
-        machines = []
+        machines.records = []
         let reloaded = await service.load()
         XCTAssertNil(reloaded)
         release.signal()
@@ -274,6 +274,8 @@ final class Build22SettingsFleetConnectionsTests: XCTestCase {
         let model = SettingsPageDestinations.keyboardModel(context, open: { _ in })
         await model.loadPromptSuggestions()
         XCTAssertTrue(model.showsPromptSuggestions)
+        XCTAssertNotNil(SettingsKeyboardPage(model: model, promptSuggestionsHost: { Self.hostID }).promptSuggestions)
+        XCTAssertNil(SettingsKeyboardPage(model: model, promptSuggestionsHost: { nil }).promptSuggestions, "no host, no switch")
     }
 
     // MARK: - P1-33 fleet thread rows
@@ -586,12 +588,15 @@ final class Build22SettingsFleetConnectionsTests: XCTestCase {
         XCTAssertEqual(model.updateCheckText, "Server updates: 1 · Runtime updates: 2")
         XCTAssertFalse(model.isCheckingForUpdates)
 
-        bridge.inner.rpcResponder = { _, _ in (true, Self.json(["fleetUpdateCheck": ["errors": [["host": "local"]]]]), nil) }
-        await model.checkForUpdates()
-        XCTAssertEqual(model.updateCheckText, "Could not check every update source. Try again.", "a failed source is never called up to date")
+        for check in [["errors": [["host": "local"]]], ["runtimes": [["updateAvailable": false, "reason": "latest_version_feed_unreachable"]]],
+                      ["appAndServers": [["updateAvailable": false, "reason": "unable to determine latest release version"]]]].map({ Self.json(["fleetUpdateCheck": $0]) }) {
+            bridge.inner.rpcResponder = { _, _ in (true, check, nil) }
+            await model.checkForUpdates()
+            XCTAssertEqual(model.updateCheckText, "Could not check every update source. Try again.", check)
+        }
         bridge.inner.rpcResponder = { _, _ in (true, Self.json(["fleetUpdateCheck": [
             "checkedAt": "2026-12-22T10:00:00Z", "appAndServers": [["id": "goat", "updateAvailable": false]],
-            "runtimes": [["id": "codex", "updateAvailable": false], ["id": "claude"]],
+            "runtimes": [["id": "codex", "updateAvailable": false], ["id": "pi", "reason": "latest_version_no_feed"]],
         ]]), nil) }
         await model.checkForUpdates()
         XCTAssertEqual(model.updateCheckText, "Up to date")
