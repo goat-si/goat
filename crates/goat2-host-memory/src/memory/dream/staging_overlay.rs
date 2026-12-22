@@ -223,16 +223,23 @@ impl DiskStagingSession {
             let staged_rel = format!("files/{idx:04}-{}.md", sanitize_slug(&plan.path));
             let staged_abs = resolve_no_symlinks(&session.staging_dir, Path::new(&staged_rel))?;
             atomic_write_bytes_no_symlinks(&staged_abs, plan.new_content.as_bytes())?;
+            let new_sha256 = if plan.retire {
+                sha256_str_hex("")
+            } else {
+                sha256_str_hex(&plan.new_content)
+            };
             session.manifest.entries.push(StagedFileEntry {
                 path: plan.path.clone(),
                 staged_rel,
                 base_sha256: plan.base_sha256.clone(),
-                new_sha256: sha256_str_hex(&plan.new_content),
+                new_sha256,
                 is_l1: plan.is_l1,
                 family: plan.family.clone(),
                 allow_shrink: plan.allow_shrink,
                 archive_deps: plan.archive_deps.clone(),
                 archived_demoted_keys: plan.archived_demoted_keys.clone(),
+                archive_entries: plan.archive_entries.clone(),
+                retire: plan.retire,
             });
         }
 

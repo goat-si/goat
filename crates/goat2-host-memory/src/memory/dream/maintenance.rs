@@ -43,16 +43,24 @@ async fn demote_oversized_l1_file(
         }
         if let FileItem::Bullet(b) = item
             && !history
-            && b.owned_by_dream
             && !item_is_pinned(&items, idx)
         {
-            candidates.push((b.dream_date, idx));
+            let date = b.dream_date.or_else(|| {
+                b.raw_lines
+                    .first()
+                    .and_then(|l| extract_leading_date_tag(strip_bullet_prefix(l.trim())))
+            });
+            candidates.push((!b.owned_by_dream, date, idx));
         }
     }
-    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
     let mut keep = vec![true; items.len()];
     let mut moved = Vec::new();
-    for (_, idx) in candidates {
+    for (_, _, idx) in candidates {
         let remaining = render_filtered_items(&items, &keep);
         if remaining.chars().count() <= target_chars
             && remaining.len() <= goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
@@ -182,7 +190,7 @@ pub(super) async fn prune_and_decay_memory_files(
             content: plan.rendered,
             base_revision: Some(doc.revision),
             require_base_if_exists: true,
-            allow_shrink: false,
+            allow_shrink: true,
             actor: DREAM_ACTOR.to_owned(),
             source: Some("dream:maintenance".to_owned()),
         };

@@ -456,7 +456,13 @@ pub fn purge_files_and_history_with_bot_scope(
         |run| tombstone.matches_text_selector(&run.summary),
     )?;
 
-    outcome.scrubbed_history_entries = page_scrubbed.saturating_add(runs_scrubbed);
+    // 4b. Scrub device-local `.archive/<path>` under identical thread & bot scope rules.
+    let archive_scrubbed =
+        crate::archive::scrub_archive_for_tombstone(root, tombstone, thread_scope, bot_scope)?;
+
+    outcome.scrubbed_history_entries = page_scrubbed
+        .saturating_add(runs_scrubbed)
+        .saturating_add(archive_scrubbed);
     outcome.removed_files.sort();
     outcome.updated_files.sort();
     Ok(outcome)

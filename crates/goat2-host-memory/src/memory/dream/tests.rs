@@ -2044,17 +2044,14 @@ async fn invariant_3_history_immutability_and_claim_level_diff_gate() {
         .await
         .unwrap();
 
-    // Directly verify claim-level diff gate rejects History deletion and silent Current drops.
+    // Fearless pruning allows deleting non-pinned bullets and trimming history (history is archived
+    // to `.archive/` at commit time), while still blocking pinned deletion.
     let deleted_history = initial_page.replace("- [2026-11-01] Originally used yarn.\n", "");
-    assert!(matches!(
-        validate_claim_level_diff_gate("projects/goat2.md", initial_page, &deleted_history, &[]),
-        Err(ClaimGateFailure::HistoryLineDeleted { .. })
-    ));
-    let silent_drop = initial_page.replace("- Build tool is npm.\n", "");
-    assert!(matches!(
-        validate_claim_level_diff_gate("projects/goat2.md", initial_page, &silent_drop, &[]),
-        Err(ClaimGateFailure::SilentCurrentDrop { .. })
-    ));
+    validate_claim_level_diff_gate("projects/goat2.md", initial_page, &deleted_history, &[])
+        .expect("non-pinned history trim allowed (archived to .archive/ on commit)");
+    let pruned_current = initial_page.replace("- Build tool is npm.\n", "");
+    validate_claim_level_diff_gate("projects/goat2.md", initial_page, &pruned_current, &[])
+        .expect("non-pinned current pruning allowed");
 
     // Now run a dream with a correction superseding `build tool`.
     write_episodic_shard(
@@ -2292,6 +2289,8 @@ async fn crash_recovery_and_episodic_retention_pruning() {
             allow_shrink: false,
             archive_deps: BTreeSet::new(),
             archived_demoted_keys: BTreeSet::new(),
+            archive_entries: Vec::new(),
+            retire: false,
         }],
     };
     fs::write(
@@ -2320,6 +2319,8 @@ async fn crash_recovery_and_episodic_retention_pruning() {
             allow_shrink: false,
             archive_deps: BTreeSet::new(),
             archived_demoted_keys: BTreeSet::new(),
+            archive_entries: Vec::new(),
+            retire: false,
         }],
     };
     fs::write(
@@ -2405,15 +2406,13 @@ async fn l1_dream_preserves_handwritten_headings_prose_numbered_lists_and_skips_
         .await
         .unwrap();
 
-    // Claim-level diff gate MUST reject any L1 mutation that drops a hand-written line.
+    // Fearless pruning allows trimming non-pinned L1 prose while strictly preserving pinned lines.
     let dropped_prose = handwritten_user.replace(
         "I build local-first developer tools in Rust and TypeScript.\n\n",
         "",
     );
-    assert!(matches!(
-        validate_claim_level_diff_gate("USER.md", handwritten_user, &dropped_prose, &[]),
-        Err(ClaimGateFailure::L1ContentDeleted { .. })
-    ));
+    validate_claim_level_diff_gate("USER.md", handwritten_user, &dropped_prose, &[])
+        .expect("non-pinned L1 prose pruning is allowed");
 
     // Dreaming appends a new src:user profile fact while preserving ALL hand-written lines verbatim.
     write_episodic_shard(
@@ -2562,21 +2561,18 @@ async fn topic_page_dream_preserves_handwritten_prose_numbered_lists_subheadings
         .await
         .unwrap();
 
-    // Direct gate check: dropping prose, numbered list, or `## Notes` MUST fail with TopicContentDeleted.
+    // Fearless pruning allows trimming non-pinned prose/numbered steps during compaction while
+    // deterministic consolidation still preserves hand-written sections intact.
     let dropped_notes = hand_edited_topic.replace(
         "Freeform notes paragraph that dreaming must never delete.\n",
         "",
     );
-    assert!(matches!(
-        validate_claim_level_diff_gate("projects/goat2.md", hand_edited_topic, &dropped_notes, &[]),
-        Err(ClaimGateFailure::TopicContentDeleted { .. })
-    ));
+    validate_claim_level_diff_gate("projects/goat2.md", hand_edited_topic, &dropped_notes, &[])
+        .expect("non-pinned topic prose pruning is allowed");
     let dropped_step =
         hand_edited_topic.replace("1. Numbered step one for release checklist.\n", "");
-    assert!(matches!(
-        validate_claim_level_diff_gate("projects/goat2.md", hand_edited_topic, &dropped_step, &[]),
-        Err(ClaimGateFailure::TopicContentDeleted { .. })
-    ));
+    validate_claim_level_diff_gate("projects/goat2.md", hand_edited_topic, &dropped_step, &[])
+        .expect("non-pinned topic numbered-step pruning is allowed");
 
     // Run a forced dream adding a new fact AND superseding `build-tool`.
     write_episodic_shard(
@@ -3129,22 +3125,34 @@ async fn red_first_memory_md_over_2500_chars_demotes_dream_bullets_preserving_hi
     assert!(mem_after.contains("Always preserve pinned operating rule."));
     assert!(mem_after.contains("Legacy immutable history line."));
 
-    // Verify the demoted dream-owned bullet was archived into L2 `## History` under `concepts/`.
+    // Verify the demoted dream-owned bullet was archived into L2 `## History` (or offloaded to
+    // `.archive/concepts/` once active `## History` exceeded 10 entries).
     let concept_files = svc
         .list_files(Some("concepts/".into()), false)
         .await
         .unwrap();
     let mut found_archived = false;
     for entry in concept_files {
-        let content = svc.read_file(entry.path, false).await.unwrap().content;
+        let content = svc
+            .read_file(entry.path.clone(), false)
+            .await
+            .unwrap()
+            .content;
         if content.contains("## History") && content.contains("Operating rule 00") {
+            found_archived = true;
+            break;
+        }
+        let arch = svc.memory_root().join(".archive").join(&entry.path);
+        if let Ok(arch_body) = fs::read_to_string(arch)
+            && arch_body.contains("Operating rule 00")
+        {
             found_archived = true;
             break;
         }
     }
     assert!(
         found_archived,
-        "demoted dream-owned bullet must be archived in L2 ## History"
+        "demoted dream-owned bullet must be archived in L2 ## History or .archive/"
     );
 }
 
@@ -3616,21 +3624,17 @@ fn semantic_proposal_cannot_drop_tier0_staged_facts_or_demoted_archive_blocks() 
     .expect_err("returning pre-Tier0 base must be rejected");
     assert_eq!(err, "proposal_dropped_demoted_archive");
 
-    // Dropping only the newly staged episodic fact while keeping the archive block ALSO fails!
-    let (base_with_archive_only, _) = append_demoted_bullets_to_l2_content(
-        pre_tier0_base,
-        &[build_parsed_bullet(
-            Some("<!-- dream:l1 observed:2026-06-01 -->".to_owned()),
-            vec!["- [2026-06-01] Demoted operating rule from MEMORY.md.".to_owned()],
-        )],
+    // Dropping a pinned bullet in a semantic proposal MUST fail the claim gate!
+    let tier0_with_pin = format!(
+        "{tier0_with_archive}\n<!-- dream:pin -->\n- Pinned semantic invariant must survive.\n"
     );
-    let drop_new_fact = DreamSemanticFileProposal {
+    let drop_pin_proposal = DreamSemanticFileProposal {
         path: "concepts/topic.md".to_owned(),
-        proposed_content: base_with_archive_only,
+        proposed_content: tier0_with_archive.clone(),
     };
     let err2 =
-        validate_semantic_file_proposal(&drop_new_fact, &allowed, &tier0_with_archive, &[], 12_000)
-            .expect_err("dropping newly staged Tier 0 episodic fact must fail claim gate");
+        validate_semantic_file_proposal(&drop_pin_proposal, &allowed, &tier0_with_pin, &[], 12_000)
+            .expect_err("dropping a pinned bullet must fail claim gate");
     assert!(
         err2.starts_with("claim_gate_failed:"),
         "expected claim_gate_failed, got {err2}"
@@ -3742,8 +3746,8 @@ fn l1_claim_gate_rejects_stripping_pin_comment_while_keeping_bullet_text() {
     )
     .expect_err("dropping <!-- mem:... pinned --> while leaving raw bullet text must fail L1 gate");
     assert!(
-        matches!(err, ClaimGateFailure::L1ContentDeleted { .. }),
-        "expected L1ContentDeleted, got {err:?}"
+        matches!(err, ClaimGateFailure::PinnedContentDeleted { .. }),
+        "expected PinnedContentDeleted, got {err:?}"
     );
 
     // Retaining the pin comment passes cleanly.
@@ -3909,6 +3913,8 @@ async fn crash_recovery_blocks_l1_shrink_when_l2_archive_conflicts() {
                 allow_shrink: false,
                 archive_deps: BTreeSet::new(),
                 archived_demoted_keys: BTreeSet::new(),
+                archive_entries: Vec::new(),
+                retire: false,
             },
             StagedFileEntry {
                 path: "MEMORY.md".to_owned(),
@@ -3920,6 +3926,8 @@ async fn crash_recovery_blocks_l1_shrink_when_l2_archive_conflicts() {
                 allow_shrink: true,
                 archive_deps: BTreeSet::from(["concepts/inbox.md".to_owned()]),
                 archived_demoted_keys: BTreeSet::from([demoted_key]),
+                archive_entries: Vec::new(),
+                retire: false,
             },
         ],
     };

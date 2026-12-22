@@ -46,17 +46,20 @@ pub struct AntiWipeoutConfig {
 }
 
 impl Default for AntiWipeoutConfig {
+    /// Catastrophic-only wipeout ceilings: welcomes heavy diet/compression (e.g. 16 KB -> 2 KB =
+    /// 87.5% shrink, collapsing 10 verbose bullets into 2 crisp ones = 80% bullet drop) while
+    /// still blocking catastrophic >=95% annihilation or blanking an active page to an empty shell.
     fn default() -> Self {
         Self {
-            min_chars_for_truncation_check: 256,
-            max_single_file_char_drop_pct: 65,
-            min_live_bullets_for_ratio: 3,
-            max_l2_unaccounted_bullet_loss_pct: 60,
-            max_l1_unaccounted_bullet_loss_pct: 50,
-            min_batch_base_chars: 512,
-            max_batch_char_drop_pct: 40,
-            min_batch_base_bullets: 4,
-            max_batch_bullet_loss_pct: 50,
+            min_chars_for_truncation_check: 2_048,
+            max_single_file_char_drop_pct: 95,
+            min_live_bullets_for_ratio: 12,
+            max_l2_unaccounted_bullet_loss_pct: 95,
+            max_l1_unaccounted_bullet_loss_pct: 95,
+            min_batch_base_chars: 4_096,
+            max_batch_char_drop_pct: 95,
+            min_batch_base_bullets: 20,
+            max_batch_bullet_loss_pct: 95,
         }
     }
 }
@@ -144,20 +147,20 @@ impl AntiWipeoutGuard {
             cleanup,
         );
 
-        // 1. History truncation check: non-tombstoned `## History` lines must never shrink.
-        if stats.unaccounted_history_drops > 0 {
-            return Err(AntiWipeoutViolation::HistoryTruncation {
-                path: path.to_owned(),
-                base_history_lines: stats.base_history_lines,
-                surviving_history_lines: stats
-                    .base_history_lines
-                    .saturating_sub(stats.unaccounted_history_drops),
-            });
+        // 1. Retiring/emptying a redundant page-family part (`<dir>/<stem>/part-<n>.md`) is
+        //    explicitly allowed so part-family compaction can retire emptied trailing parts.
+        //    Active main pages and L1 (`USER.md`, `MEMORY.md`) still forbid empty/heading-only
+        //    shell replacement whenever substantive lines would vanish unaccounted.
+        let is_part_page = goat2_memory::parts::parse_member_path(path)
+            .is_some_and(|m| matches!(m.member, goat2_memory::parts::FamilyMember::Part(_)));
+        if is_part_page && stats.new_substantive_lines == 0 {
+            return Ok(());
         }
 
-        // 2. Empty or heading/frontmatter-only shell replacement of a populated file.
-        if stats.base_substantive_lines > 0
-            && stats.new_substantive_lines == 0
+        // 2. Empty or heading/frontmatter-only shell replacement of a populated active page
+        //    (including wiping all active `## Current` bullets while leaving only `## History`).
+        if ((stats.base_substantive_lines > 0 && stats.new_substantive_lines == 0)
+            || (stats.base_active_substantive_lines > 0 && stats.new_active_substantive_lines == 0))
             && stats.unaccounted_substantive_drops > 0
         {
             return Err(AntiWipeoutViolation::EmptyOrHeadingOnlyReplacement {
@@ -166,7 +169,9 @@ impl AntiWipeoutGuard {
             });
         }
 
-        // 3. Severe unaccounted live-bullet wipeout (L1 stricter than L2).
+        // 3. Catastrophic unaccounted live-bullet wipeout: welcomes heavy legitimate compression
+        //    (e.g. 100 verbose one-offs -> 2-5 dense evergreen bullets), blocking only near-total
+        //    annihilation (>= 95% drop AND leaving fewer than 2 surviving live bullets!).
         let is_l1 = matches!(path, "USER.md" | "MEMORY.md");
         if stats.unaccounted_bullet_drops > 0 {
             let max_loss_pct = if is_l1 {
@@ -174,12 +179,9 @@ impl AntiWipeoutGuard {
             } else {
                 self.config.max_l2_unaccounted_bullet_loss_pct
             };
-            let min_bullets = if is_l1 {
-                2
-            } else {
-                self.config.min_live_bullets_for_ratio
-            };
+            let min_bullets = self.config.min_live_bullets_for_ratio;
             if stats.base_live_bullets >= min_bullets
+                && stats.new_live_bullets < 2
                 && stats.unaccounted_bullet_drops * 100 >= stats.base_live_bullets * max_loss_pct
             {
                 return Err(AntiWipeoutViolation::SevereBulletWipeout {
@@ -191,11 +193,11 @@ impl AntiWipeoutGuard {
             }
         }
 
-        // 4. Severe character truncation (including small files `>= 256` Unicode chars below the
-        //    4 KiB shrink gate) whenever unaccounted substantive content was dropped.
+        // 4. Catastrophic character truncation (> 95% on files >= 2,048 chars leaving < 120 chars).
         if stats.unaccounted_substantive_drops > 0
             && stats.base_chars >= self.config.min_chars_for_truncation_check
             && stats.new_chars < stats.base_chars
+            && stats.new_chars < 120
         {
             let dropped_chars = stats.base_chars - stats.new_chars;
             if dropped_chars * 100 > stats.base_chars * self.config.max_single_file_char_drop_pct {
@@ -245,6 +247,8 @@ impl AntiWipeoutGuard {
         let mut total_base_chars = 0usize;
         let mut total_new_chars = 0usize;
         let mut total_base_bullets = 0usize;
+        let mut total_new_bullets = 0usize;
+        let mut existing_files_checked = 0usize;
         let mut total_unaccounted_bullet_drops = 0usize;
         let mut total_unaccounted_substantive_drops = 0usize;
         let mut total_unaccounted_char_loss = 0usize;
@@ -272,10 +276,17 @@ impl AntiWipeoutGuard {
                 d.archived_demoted_keys,
                 cleanup,
             );
+            let is_part_page = goat2_memory::parts::parse_member_path(d.path)
+                .is_some_and(|m| matches!(m.member, goat2_memory::parts::FamilyMember::Part(_)));
+            if is_part_page && stats.new_substantive_lines == 0 {
+                continue;
+            }
 
+            existing_files_checked += 1;
             total_base_chars = total_base_chars.saturating_add(stats.base_chars);
             total_new_chars = total_new_chars.saturating_add(stats.new_chars);
             total_base_bullets = total_base_bullets.saturating_add(stats.base_live_bullets);
+            total_new_bullets = total_new_bullets.saturating_add(stats.new_live_bullets);
             total_unaccounted_bullet_drops =
                 total_unaccounted_bullet_drops.saturating_add(stats.unaccounted_bullet_drops);
             total_unaccounted_substantive_drops = total_unaccounted_substantive_drops
@@ -286,16 +297,27 @@ impl AntiWipeoutGuard {
             }
         }
 
-        if total_unaccounted_substantive_drops == 0 && total_unaccounted_bullet_drops == 0 {
+        if existing_files_checked == 0
+            || (total_unaccounted_substantive_drops == 0 && total_unaccounted_bullet_drops == 0)
+        {
             return Ok(());
         }
 
-        let char_wipeout = total_base_chars >= self.config.min_batch_base_chars
+        // Only treat batch-wide >95% shrink as catastrophic wipeout when surviving content across
+        // the touched existing files collapses below 2 evergreen bullets per file (or <120 chars
+        // per file), so heavy legitimate diet/compaction of bloated pages into dense evergreen
+        // bullets is welcomed.
+        let near_empty_chars = total_new_chars < existing_files_checked.saturating_mul(120);
+        let near_empty_bullets = total_new_bullets < existing_files_checked.saturating_mul(2);
+
+        let char_wipeout = near_empty_chars
+            && total_base_chars >= self.config.min_batch_base_chars
             && total_unaccounted_char_loss > 0
             && total_unaccounted_char_loss.saturating_mul(100)
                 > total_base_chars.saturating_mul(self.config.max_batch_char_drop_pct);
 
-        let bullet_wipeout = total_base_bullets >= self.config.min_batch_base_bullets
+        let bullet_wipeout = near_empty_bullets
+            && total_base_bullets >= self.config.min_batch_base_bullets
             && total_unaccounted_bullet_drops.saturating_mul(100)
                 >= total_base_bullets.saturating_mul(self.config.max_batch_bullet_loss_pct);
 
@@ -318,11 +340,12 @@ struct FileDeltaStats {
     new_chars: usize,
     base_substantive_lines: usize,
     new_substantive_lines: usize,
+    base_active_substantive_lines: usize,
+    new_active_substantive_lines: usize,
     unaccounted_substantive_drops: usize,
     base_live_bullets: usize,
+    new_live_bullets: usize,
     unaccounted_bullet_drops: usize,
-    base_history_lines: usize,
-    unaccounted_history_drops: usize,
 }
 
 fn is_structural_only_line(trimmed: &str, in_frontmatter: bool) -> bool {
@@ -406,39 +429,18 @@ fn analyze_file_delta(
         .filter(|l| !l.is_empty())
         .collect();
 
-    let new_history_lines_exact: BTreeSet<String> = new_sections
-        .history_lines
-        .iter()
-        .map(|l| l.trim().to_owned())
-        .filter(|l| !l.is_empty())
-        .collect();
-
     let new_history_norms: BTreeSet<String> = new_sections
         .history_lines
         .iter()
         .map(|l| normalize_for_dedup(strip_bullet_metadata(l)))
         .filter(|n| !n.is_empty())
         .collect();
-
-    // Check `## History` lines for non-tombstoned drops.
-    let mut base_history_lines = 0usize;
-    let mut unaccounted_history_drops = 0usize;
-    for old_h in &base_sections.history_lines {
-        let trimmed = old_h.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        base_history_lines += 1;
-        if new_history_lines_exact.contains(trimmed) {
-            continue;
-        }
-        let tombstoned = tombstones
-            .iter()
-            .any(|t| t.matches_item(Some(path), None, None, trimmed));
-        if !tombstoned {
-            unaccounted_history_drops += 1;
-        }
-    }
+    let base_history_exact: BTreeSet<String> = base_sections
+        .history_lines
+        .iter()
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .collect();
 
     // Collect live bullets in `new_content` for equivalence & synthesis checks.
     let new_items = parse_file_items(new_content);
@@ -519,11 +521,15 @@ fn analyze_file_delta(
         }
     }
 
-    // Analyze all substantive lines (bullets + prose + numbered lists + table rows).
+    // Analyze all active substantive lines (bullets + prose + numbered lists + table rows),
+    // excluding `## History` entries which are archived separately to `.archive/<path>`.
     let base_sub = collect_substantive_lines(base_content);
     let new_sub = collect_substantive_lines(new_content);
     let mut unaccounted_substantive_drops = 0usize;
     for line in &base_sub {
+        if base_history_exact.contains(line) {
+            continue;
+        }
         if new_trimmed_lines.contains(line) {
             continue;
         }
@@ -542,15 +548,31 @@ fn analyze_file_delta(
         unaccounted_substantive_drops += 1;
     }
 
+    let new_history_exact: BTreeSet<String> = new_sections
+        .history_lines
+        .iter()
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let base_active_substantive_lines = base_sub
+        .iter()
+        .filter(|l| !base_history_exact.contains(*l))
+        .count();
+    let new_active_substantive_lines = new_sub
+        .iter()
+        .filter(|l| !new_history_exact.contains(*l))
+        .count();
+
     FileDeltaStats {
         base_chars,
         new_chars,
         base_substantive_lines: base_sub.len(),
         new_substantive_lines: new_sub.len(),
+        base_active_substantive_lines,
+        new_active_substantive_lines,
         unaccounted_substantive_drops,
         base_live_bullets,
+        new_live_bullets: new_live_clean_bullets.len(),
         unaccounted_bullet_drops,
-        base_history_lines,
-        unaccounted_history_drops,
     }
 }

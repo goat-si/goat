@@ -30,6 +30,14 @@ impl MemoryService {
             .await
     }
 
+    /// Appends one history run record to `<memory_root>/.history/runs.jsonl` under the store lock.
+    pub(crate) async fn append_history_run(
+        &self,
+        run: MemoryHistoryRun,
+    ) -> Result<MemoryHistoryRun, MemoryError> {
+        self.run_blocking(move |s| s.append_history_run(run)).await
+    }
+
     /// Reverts a recorded history run (or one file within it) through the store's non-destructive
     /// 3-way reverse merge with tombstone re-checks (Invariants #4 and #10), recording a revertible
     /// `Revert` run.
@@ -378,9 +386,13 @@ impl MemoryService {
         let out = self
             .run_blocking(move |s| {
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
-                apply_family_writes(s, writes, &opts, |path| {
+                apply_family_writes(s, writes, &opts, |path, is_removed| {
                     if let Some(guard) = mutation.as_ref() {
-                        guard.record_sync_from_disk(path);
+                        if is_removed {
+                            guard.record_remove(path);
+                        } else {
+                            guard.record_sync_from_disk(path);
+                        }
                     }
                 })
             })
@@ -612,7 +624,9 @@ impl MemoryService {
                         return Ok(None);
                     }
                 }
-                if let Err(err) = store.preflight_edits(writes.iter().map(|w| &w.req), &opts) {
+                if let Err(err) = store
+                    .preflight_edits(writes.iter().filter(|w| !w.retire).map(|w| &w.req), &opts)
+                {
                     return match err {
                         MemoryError::Io(_)
                         | MemoryError::Sqlite(_)
@@ -622,9 +636,13 @@ impl MemoryService {
                 }
                 staging.mark_committing()?;
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
-                let results = apply_family_writes(store, writes, &opts, |path| {
+                let results = apply_family_writes(store, writes, &opts, |path, is_removed| {
                     if let Some(guard) = &mutation {
-                        guard.record_sync_from_disk(path);
+                        if is_removed {
+                            guard.record_remove(path);
+                        } else {
+                            guard.record_sync_from_disk(path);
+                        }
                     }
                 })?
                 .into_iter()

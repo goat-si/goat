@@ -178,7 +178,7 @@ impl MemoryService {
         result: Result<TransactionalDreamResult, MemoryError>,
         run_id: String,
     ) -> Result<TransactionalDreamResult, MemoryError> {
-        let outcome = match result {
+        let mut outcome = match result {
             Ok(outcome) => outcome,
             Err(err) => {
                 self.dream
@@ -205,15 +205,48 @@ impl MemoryService {
         }
         if !opts.dry_run
             && !outcome.cancelled
+            && self.is_enabled()
+            && !matches!(
+                outcome.note.as_deref(),
+                Some("project_only" | "no_clean_episodic_signal")
+            )
+            && outcome.report.status == goat2_contracts::MemoryDreamStatus::Completed
+        {
+            // Bounded post-run automatic `## History` archival (>10 entries -> `.archive/<path>`)
+            // and retirement of emptied redundant `part-<n>.md` pages.
+            match crate::memory::dream::run_compaction_and_archive_sweep(
+                self,
+                false,
+                crate::memory::dream::DEFAULT_COMPACTION_SWEEP_MAX_PAGES,
+            )
+            .await
+            {
+                Ok(sweep) if !sweep.file_changes.is_empty() => {
+                    outcome.file_changes.extend(sweep.file_changes);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(%e, "post-dream history archival and part compaction sweep failed");
+                }
+            }
+        }
+        if !opts.dry_run
+            && !outcome.cancelled
             && outcome.report.status == goat2_contracts::MemoryDreamStatus::Completed
         {
             let summary = crate::memory::dream::format_dream_history_summary(&outcome);
             let files: Vec<MemoryHistoryRunFileDiff> = outcome
                 .file_changes
                 .iter()
-                .filter(|f| f.after_revision.is_some())
+                .filter(|f| {
+                    f.after_revision.is_some() || (f.retired && f.before_revision.is_some())
+                })
                 .map(|f| MemoryHistoryRunFileDiff {
-                    page_id: resolve_page_id(&f.path, &f.after_content, Some(&f.before_content)),
+                    page_id: if f.retired {
+                        resolve_page_id(&f.path, &f.before_content, None)
+                    } else {
+                        resolve_page_id(&f.path, &f.after_content, Some(&f.before_content))
+                    },
                     path: f.path.clone(),
                     before_revision: f.before_revision.clone(),
                     after_revision: f.after_revision.clone(),

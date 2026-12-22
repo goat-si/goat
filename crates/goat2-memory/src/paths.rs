@@ -14,6 +14,7 @@ use crate::MemoryError;
 pub const L1_FILES: &[&str] = &["MEMORY.md", "USER.md", "TAXONOMY.md"];
 pub const FORGOTTEN_PATH: &str = "forgotten.jsonl";
 pub const HISTORY_DIR: &str = ".history";
+pub const ARCHIVE_DIR: &str = ".archive";
 pub const INDEX_DIR: &str = ".index";
 pub const SYNC_DIR: &str = ".sync";
 pub const DREAM_DIR: &str = ".dream";

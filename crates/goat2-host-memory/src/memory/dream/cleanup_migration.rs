@@ -337,12 +337,15 @@ pub(super) async fn scan_legacy_cleanup(
                     new_content: cleaned,
                     facts_added: 0,
                     facts_moved_to_history: 0,
+                    facts_removed: 0,
                     family: None,
                     family_order: 0,
                     gate: None,
-                    allow_shrink: false,
+                    allow_shrink: true,
                     archived_demoted_keys: BTreeSet::new(),
                     archive_deps: BTreeSet::new(),
+                    archive_entries: Vec::new(),
+                    retire: false,
                 });
             }
         }

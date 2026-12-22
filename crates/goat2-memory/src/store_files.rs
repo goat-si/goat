@@ -748,4 +748,106 @@ impl MemoryStore {
         };
         append_history_run(&self.root, run, self.config.history_global_max_bytes)
     }
+
+    /// Appends rotated/trimmed `## History` entries idempotently to `.archive/<path>` under the
+    /// store's serialized lock, re-reading live `forgotten.jsonl` tombstones fail-closed.
+    pub fn archive_history_entries(
+        &self,
+        logical_path: &str,
+        entries: &[Vec<String>],
+    ) -> Result<usize, MemoryError> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let tombstones = read_tombstones(&self.root)?;
+        crate::archive::append_entries_to_archive(&self.root, logical_path, entries, &tombstones)
+    }
+
+    /// Retires an emptied redundant page-family part (`<dir>/<stem>/part-<n>.md`) as part of a
+    /// transactional Dreaming commit: pins its pre-image in `.history/<pageId>.jsonl`, removes the
+    /// file atomically, cleans FTS5/vector indexes, emits a Pen 2 `Delete` sync op, and returns
+    /// `(page_id, before_revision, computed_diff)` so the caller includes it in the single
+    /// revertible `Dreaming` run record.
+    ///
+    /// Fail-closed: refuses any path that is not a `FamilyMember::Part(_)`.
+    pub fn retire_part_file_for_dream(
+        &mut self,
+        path: &str,
+        actor: &str,
+    ) -> Result<(String, String, crate::history::ComputedDiff), MemoryError> {
+        let info = classify_path(path)?;
+        let is_part = crate::parts::parse_member_path(&info.path)
+            .is_some_and(|m| matches!(m.member, crate::parts::FamilyMember::Part(_)));
+        if !info.writable_by_edit || !is_part {
+            return Err(MemoryError::InvalidRequest(format!(
+                "only page-family part pages (<dir>/<stem>/part-<n>.md) may be retired by dreaming: {}",
+                info.path
+            )));
+        }
+        let existing =
+            safe_read_to_string(&self.root, Path::new(&info.path))?.ok_or_else(|| {
+                MemoryError::NotFound {
+                    path: info.path.clone(),
+                }
+            })?;
+        let page_id = page_id_for_doc(&info.path, &existing);
+        let prev_rev = revision_for(existing.as_bytes());
+        let now_str = now_rfc3339();
+        let ts_ms = now_ms();
+
+        let pinned_existing = pin_history_revision(&self.root, &page_id, &prev_rev)?;
+        if !pinned_existing {
+            append_history_for_page(
+                &self.root,
+                &page_id,
+                &info.path,
+                MemoryHistoryEntry {
+                    revision: prev_rev.clone(),
+                    previous_revision: None,
+                    at: now_str,
+                    actor: actor.to_owned(),
+                    source: Some("dream_retire_preimage".to_owned()),
+                    content: existing.clone(),
+                },
+                self.config.history_max_versions,
+                self.config.history_max_bytes_per_file,
+                AppendHistoryOptions {
+                    pinned: true,
+                    autosave: false,
+                    coalesce_window_secs: self.config.history_autosave_coalesce_secs,
+                    global_max_bytes: self.config.history_global_max_bytes,
+                },
+            )?;
+        }
+
+        let _ = atomic_remove(&self.root, Path::new(&info.path))?;
+        self.index.remove_doc(&info.path)?;
+        self.bump_mutation_epoch();
+        if self.vector_index.is_available() {
+            let _ = self.vector_index.remove_path(&info.path);
+        }
+
+        if info.synced {
+            let prior_base = self.sync_db.get_lww(&info.path)?.map(|r| (r.hlc, r.origin));
+            let op = self.sync_db.append_local_op(
+                &info.path,
+                MemoryOpKind::Delete,
+                None,
+                None,
+                None,
+                prior_base,
+                ts_ms,
+            )?;
+            self.sync_db.set_lww(&LwwRecord {
+                path: info.path.clone(),
+                hlc: op.hlc,
+                origin: self.device_id.clone(),
+                content_sha256: String::new(),
+                deleted: true,
+            })?;
+        }
+
+        let computed = compute_unified_diff(&info.path, &existing, "");
+        Ok((page_id, prev_rev, computed))
+    }
 }

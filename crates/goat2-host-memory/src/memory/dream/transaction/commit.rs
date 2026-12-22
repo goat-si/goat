@@ -183,7 +183,13 @@ impl MemoryDreamEngine {
                         source: Some(format!("dream:{run_id}")),
                     },
                     base_sha256: plan.base_sha256.clone(),
-                    new_sha256: sha256_str_hex(&plan.new_content),
+                    new_sha256: if plan.retire {
+                        sha256_str_hex("")
+                    } else {
+                        sha256_str_hex(&plan.new_content)
+                    },
+                    archive_entries: plan.archive_entries.clone(),
+                    retire: plan.retire,
                 })
                 .collect();
             let concurrent_edit = |path: &str| MemoryDreamConflict {
@@ -291,7 +297,27 @@ impl MemoryDreamEngine {
                             ),
                             facts_added: plan.facts_added,
                             facts_moved_to_history: plan.facts_moved_to_history,
-                            facts_removed: 0,
+                            facts_removed: plan.facts_removed,
+                            retired: false,
+                        });
+                    }
+                    Some(Ok(FamilyWriteOutcome::Retired {
+                        before_revision,
+                        unified_diff,
+                        facts_removed,
+                        ..
+                    })) => {
+                        file_changes.push(DreamRunFileChange {
+                            path: plan.path.clone(),
+                            before_content: plan.base_content.clone(),
+                            after_content: String::new(),
+                            before_revision: Some(before_revision),
+                            after_revision: None,
+                            unified_diff,
+                            facts_added: 0,
+                            facts_moved_to_history: 0,
+                            facts_removed,
+                            retired: true,
                         });
                     }
                     Some(Ok(FamilyWriteOutcome::AlreadyWritten)) => {
@@ -447,7 +473,13 @@ impl MemoryDreamEngine {
                         source: Some(format!("dream:{run_id}")),
                     },
                     base_sha256: plan.base_sha256.clone(),
-                    new_sha256: sha256_str_hex(&plan.new_content),
+                    new_sha256: if plan.retire {
+                        sha256_str_hex("")
+                    } else {
+                        sha256_str_hex(&plan.new_content)
+                    },
+                    archive_entries: plan.archive_entries.clone(),
+                    retire: plan.retire,
                 };
                 match service
                     .write_family_v2(vec![write], dream_commit_write_options())
@@ -469,7 +501,27 @@ impl MemoryDreamEngine {
                                 ),
                                 facts_added: plan.facts_added,
                                 facts_moved_to_history: plan.facts_moved_to_history,
-                                facts_removed: 0,
+                                facts_removed: plan.facts_removed,
+                                retired: false,
+                            });
+                        }
+                        Some(Ok(FamilyWriteOutcome::Retired {
+                            before_revision,
+                            unified_diff,
+                            facts_removed,
+                            ..
+                        })) => {
+                            file_changes.push(DreamRunFileChange {
+                                path: plan.path.clone(),
+                                before_content: plan.base_content.clone(),
+                                after_content: String::new(),
+                                before_revision: Some(before_revision),
+                                after_revision: None,
+                                unified_diff,
+                                facts_added: 0,
+                                facts_moved_to_history: 0,
+                                facts_removed,
+                                retired: true,
                             });
                         }
                         Some(Ok(FamilyWriteOutcome::AlreadyWritten)) => {}

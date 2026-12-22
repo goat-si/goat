@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Detailed claim-level diff gate error (Invariant #2 and #3).
+/// Detailed claim-level diff gate error (Fearless Pruning + Rock-Solid Safety Invariants).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimGateFailure {
     SecretOrPii {
@@ -28,6 +28,10 @@ pub enum ClaimGateFailure {
         missing_line: String,
     },
     TopicContentDeleted {
+        path: String,
+        missing_line: String,
+    },
+    PinnedContentDeleted {
         path: String,
         missing_line: String,
     },
@@ -230,26 +234,29 @@ pub fn validate_claim_level_diff_gate_with_archive(
     )
 }
 
-/// Full claim-level diff gate with optional one-time legacy cleanup migration options.
+/// Full claim-level diff gate enforcing true safety invariants while enabling fearless pruning
+/// and aggressive semantic compaction:
+/// 1. Secret & PII scan (zero credentials or PII).
+/// 2. Bounded L1 character & byte caps (`USER.md <= 2,000` chars, `MEMORY.md <= 2,500` chars).
+/// 3. Atomic pin preservation across L1, L2 `## Current`, and `## History` (every non-tombstoned
+///    pinned bullet or non-bullet line carrying `<!-- dream:pin -->`, `<!-- mem:... pinned -->`,
+///    `[pinned]`, `[core]`, `pinned:`, `core preference`, `core:true`, or `provenance:core` MUST
+///    survive with its pin intact, preserving multiset counts).
+///
+/// Non-pinned obsolete bullets, completed one-off tasks, verbose prose, duplicates, and heavy
+/// lossy compression (e.g. 16 KB -> 2 KB) are explicitly allowed; `.history/` pins pre-images
+/// within the 16 MiB history retention window and `.archive/<path>` durably preserves rotated or
+/// trimmed `## History` entries under the store lock.
 pub fn validate_claim_level_diff_gate_with_cleanup(
     path: &str,
     base_content: &str,
     new_content: &str,
     tombstones: &[ForgetTombstone],
-    archived_demoted_keys: &BTreeSet<String>,
-    cleanup: CleanupGateOptions<'_>,
+    _archived_demoted_keys: &BTreeSet<String>,
+    _cleanup: CleanupGateOptions<'_>,
 ) -> Result<(), ClaimGateFailure> {
     if let Err(rules) = scan_for_secrets_and_pii(new_content) {
         return Err(ClaimGateFailure::SecretOrPii { rules });
-    }
-
-    let is_l1 = matches!(path, "USER.md" | "MEMORY.md");
-    let allow_archived_l1_shrink = is_l1 && !archived_demoted_keys.is_empty();
-    if !allow_archived_l1_shrink && violates_shrink_gate(base_content.len(), new_content.len()) {
-        return Err(ClaimGateFailure::ShrinkGate {
-            old_bytes: base_content.len(),
-            new_bytes: new_content.len(),
-        });
     }
 
     if path == "USER.md" {
@@ -272,358 +279,151 @@ pub fn validate_claim_level_diff_gate_with_cleanup(
         }
     }
 
-    // L1 non-deletion gate:
-    // - All non-bullet lines (headings, prose, numbered lists, standalone comments) and `## History`
-    //   lines MUST survive verbatim unless tombstoned.
-    // - Pinned bullets MUST survive verbatim (or as an ordered-equivalent pinned bullet).
-    // - Non-pinned non-History bullets may be omitted ONLY when:
-    //   (a) tombstoned, OR
-    //   (b) an ordered-equivalent bullet survives in `new_content` (duplicate collapse), OR
-    //   (c) the bullet is explicitly dream-owned AND proven present in `archived_demoted_keys`.
-    if is_l1 && !base_content.is_empty() {
-        let old_items = parse_file_items(base_content);
-        let new_items = parse_file_items(new_content);
-        let new_trimmed_lines: BTreeSet<String> = new_content
-            .lines()
-            .map(|l| l.trim().to_owned())
-            .filter(|l| !l.is_empty())
-            .collect();
+    if !base_content.is_empty() {
+        validate_pinned_items_preserved(path, base_content, new_content, tombstones, None)?;
+    }
 
-        // Collect surviving non-History and History bullets in `new_content` with their pin status.
-        let mut new_in_history = false;
-        let mut new_live_bullets: Vec<(&ParsedBullet, bool)> = Vec::new();
-        let mut new_history_bullets: Vec<(&ParsedBullet, bool)> = Vec::new();
-        for (idx, item) in new_items.iter().enumerate() {
-            if let FileItem::RawLine(line) = item
-                && line.trim().starts_with("## ")
-            {
-                new_in_history = line.trim() == "## History";
-            }
-            if let FileItem::Bullet(b) = item {
-                let pinned = item_is_pinned(&new_items, idx);
-                if new_in_history {
-                    new_history_bullets.push((b, pinned));
-                } else {
-                    new_live_bullets.push((b, pinned));
-                }
-            }
-        }
+    Ok(())
+}
 
-        let bullets_match_raw = |a: &ParsedBullet, b: &ParsedBullet| -> bool {
-            let a_lines: Vec<&str> = a
-                .raw_lines
-                .iter()
-                .map(|l| l.trim())
-                .filter(|l| !l.is_empty())
-                .collect();
-            let b_lines: Vec<&str> = b
-                .raw_lines
-                .iter()
-                .map(|l| l.trim())
-                .filter(|l| !l.is_empty())
-                .collect();
-            a_lines == b_lines
-        };
+/// Canonical representation of one pinned unit extracted from a Markdown memory page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PinnedUnit {
+    pub display: String,
+    pub canonical_key: String,
+    pub raw_joined: String,
+    pub clean_text: String,
+    pub memory_id: Option<String>,
+}
 
-        let mut old_in_history = false;
-        for (idx, item) in old_items.iter().enumerate() {
-            if let FileItem::RawLine(line) = item {
-                let trimmed = line.trim();
-                if trimmed.starts_with("## ") {
-                    old_in_history = trimmed == "## History";
-                }
-                if trimmed.is_empty() {
+fn is_standalone_pin_comment(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with("<!--") && is_bullet_pinned(Some(t), "")
+}
+
+/// Extracts every explicitly pinned item (bullets with attached or preceding `<!-- dream:pin -->` /
+/// `<!-- mem:... pinned -->` comments, multi-line pinned bullets, non-bullet pinned lines, and
+/// pinned entries inside `## History`) atomically across `content`.
+pub(super) fn extract_pinned_units(content: &str) -> Vec<PinnedUnit> {
+    let items = parse_file_items(content);
+    let mut out = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        match item {
+            FileItem::Bullet(b) => {
+                if !item_is_pinned(&items, idx) {
                     continue;
                 }
-                let is_tombstoned = tombstones
+                let raw_joined = b
+                    .raw_lines
                     .iter()
-                    .any(|t| t.matches_item(Some(path), None, None, trimmed));
-                if !is_tombstoned && !new_trimmed_lines.contains(trimmed) {
-                    // During one-time legacy cleanup migration, allow dropping a `<!-- dream:l1 ... -->`
-                    // comment header ONLY when its immediately following non-pinned bullet is an
-                    // obviously broken fragment or was relocated to another staged file.
-                    let allowed_cleanup_comment = cleanup.allow_broken_fragments
-                        && trimmed.starts_with("<!-- dream:l1")
-                        && !trimmed.contains("dream:pin")
-                        && matches!(old_items.get(idx + 1), Some(FileItem::Bullet(b))
-                        if is_obviously_broken_dream_fragment(&b.clean_text)
-                            || cleanup.cross_file_preserved_claims.is_some_and(|set| {
-                                set.contains(&normalize_for_dedup(&b.clean_text))
-                            }));
-                    if !allowed_cleanup_comment {
-                        return Err(ClaimGateFailure::L1ContentDeleted {
-                            path: path.to_owned(),
-                            missing_line: trimmed.to_owned(),
-                        });
-                    }
-                }
-            } else if let FileItem::Bullet(old_b) = item {
-                let old_pinned = item_is_pinned(&old_items, idx);
-                let joined = old_b.raw_lines.join(" ");
-                let pool = if old_in_history {
-                    &new_history_bullets
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let canonical = normalize_for_dedup(strip_bullet_metadata(&b.clean_text));
+                let canonical_key = if canonical.is_empty() {
+                    normalize_for_dedup(&raw_joined)
                 } else {
-                    &new_live_bullets
+                    canonical
                 };
-                // Exact survival MUST check pin preservation on the surviving parsed bullet;
-                // stripping `<!-- mem:... pinned ... -->` while keeping raw bullet text must fail.
-                let exact_survives = pool.iter().any(|(new_b, new_pinned)| {
-                    (!old_pinned || *new_pinned) && bullets_match_raw(old_b, new_b)
-                });
-                if exact_survives {
-                    continue;
-                }
-                let is_tombstoned = tombstones.iter().any(|t| {
-                    t.matches_item(
-                        Some(path),
-                        old_b.memory_id.as_deref(),
-                        None,
-                        &old_b.clean_text,
-                    ) || t.matches_item(Some(path), old_b.memory_id.as_deref(), None, &joined)
-                });
-                if is_tombstoned {
-                    continue;
-                }
-                if old_in_history {
-                    return Err(ClaimGateFailure::HistoryLineDeleted {
-                        missing_line: old_b
-                            .raw_lines
-                            .first()
-                            .cloned()
-                            .unwrap_or_else(|| old_b.clean_text.clone()),
-                    });
-                }
-                let equiv_survives = new_live_bullets.iter().any(|(new_b, new_pinned)| {
-                    (!old_pinned || *new_pinned)
-                        && are_ordered_equivalent_claims(&old_b.clean_text, &new_b.clean_text)
-                });
-                if equiv_survives {
-                    continue;
-                }
-                if cleanup.allow_broken_fragments && !old_pinned {
-                    let is_dream_owned = old_b.owned_by_dream
-                        || matches!(
-                            old_items.get(idx.saturating_sub(1)),
-                            Some(FileItem::RawLine(prev))
-                                if idx > 0
-                                    && prev.trim().starts_with("<!-- dream:l1")
-                                    && !prev.contains("dream:pin")
-                        );
-                    let relocated = cleanup
-                        .cross_file_preserved_claims
-                        .is_some_and(|set| set.contains(&normalize_for_dedup(&old_b.clean_text)));
-                    if (is_dream_owned && is_obviously_broken_dream_fragment(&old_b.clean_text))
-                        || relocated
-                    {
-                        continue;
-                    }
-                }
-                let archived_demotion_proven = !old_pinned
-                    && old_b.owned_by_dream
-                    && archived_demoted_keys.contains(&canonical_dedup_key(&old_b.clean_text));
-                if archived_demotion_proven {
-                    continue;
-                }
-                return Err(ClaimGateFailure::L1ContentDeleted {
-                    path: path.to_owned(),
-                    missing_line: old_b
+                out.push(PinnedUnit {
+                    display: b
                         .raw_lines
                         .first()
                         .cloned()
-                        .unwrap_or_else(|| old_b.clean_text.clone()),
+                        .unwrap_or_else(|| b.clean_text.clone()),
+                    canonical_key,
+                    raw_joined,
+                    clean_text: b.clean_text.clone(),
+                    memory_id: b.memory_id.clone(),
                 });
             }
-        }
-    }
-
-    // Topic-page claim-level diff gate (`## Current` and `## History`).
-    let base_sections = parse_topic_sections(base_content);
-    let new_sections = parse_topic_sections(new_content);
-
-    // 1. Invariant #3: ZERO existing `## History` lines may ever be deleted by dreaming.
-    let new_history_lines: BTreeSet<String> = new_sections
-        .history_lines
-        .iter()
-        .map(|l| l.trim().to_owned())
-        .filter(|l| !l.is_empty())
-        .collect();
-    for old_hist in &base_sections.history_lines {
-        let trimmed = old_hist.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        // Allow tombstoned lines to be scrubbed, never non-tombstoned history lines.
-        let is_tombstoned = tombstones
-            .iter()
-            .any(|t| t.matches_item(Some(path), None, None, trimmed));
-        if !is_tombstoned && !new_history_lines.contains(trimmed) {
-            return Err(ClaimGateFailure::HistoryLineDeleted {
-                missing_line: trimmed.to_owned(),
-            });
-        }
-    }
-
-    // 2. Zero silent `## Current` drops: every existing `## Current` claim must either remain
-    //    in `## Current`, appear in `## History` (superseded), or be tombstoned.
-    if !base_sections.current_claims.is_empty() {
-        let new_current_norms: BTreeSet<String> = new_sections
-            .current_claims
-            .iter()
-            .map(|c| normalize_for_dedup(&c.text))
-            .collect();
-        let new_history_joined = new_sections
-            .history_lines
-            .iter()
-            .map(|l| normalize_for_dedup(strip_history_claim_wrappers(l)))
-            .collect::<Vec<_>>();
-
-        for old_claim in &base_sections.current_claims {
-            let norm = normalize_for_dedup(&old_claim.text);
-            if norm.is_empty() {
-                continue;
-            }
-            let norm_no_date = normalize_for_dedup(strip_leading_date_tag(&old_claim.text));
-            let norm_no_meta = normalize_for_dedup(strip_bullet_metadata(&old_claim.text));
-            if new_current_norms.contains(&norm) {
-                continue;
-            }
-            let moved_to_history = new_history_joined.iter().any(|h| {
-                !h.is_empty()
-                    && (h == &norm
-                        || (!norm_no_date.is_empty() && h == &norm_no_date)
-                        || (!norm_no_meta.is_empty() && h == &norm_no_meta))
-            });
-            if moved_to_history {
-                continue;
-            }
-            if is_l1 {
-                let equiv_in_current = new_sections
-                    .current_claims
-                    .iter()
-                    .any(|c| are_ordered_equivalent_claims(&old_claim.text, &c.text));
-                let archived_in_l2 =
-                    archived_demoted_keys.contains(&canonical_dedup_key(&old_claim.text));
-                if equiv_in_current || archived_in_l2 {
+            FileItem::RawLine(line) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed == "---" || is_standalone_pin_comment(trimmed) {
                     continue;
                 }
-            } else if is_lossless_topic_synthesis(&old_claim.text, &new_sections.current_claims) {
-                continue;
-            }
-            let is_tombstoned = tombstones
-                .iter()
-                .any(|t| t.matches_item(Some(path), None, None, &old_claim.text));
-            let relocated = !is_l1
-                && cleanup.cross_file_preserved_claims.is_some_and(|set| {
-                    set.contains(&norm)
-                        || (!norm_no_date.is_empty() && set.contains(&norm_no_date))
-                        || (!norm_no_meta.is_empty() && set.contains(&norm_no_meta))
-                });
-            let allowed_cleanup_drop = cleanup.allow_broken_fragments
-                && (is_obviously_broken_dream_fragment(&old_claim.text)
-                    || cleanup.cross_file_preserved_claims.is_some_and(|set| {
-                        set.contains(&norm)
-                            || (!norm_no_date.is_empty() && set.contains(&norm_no_date))
-                            || (!norm_no_meta.is_empty() && set.contains(&norm_no_meta))
-                    }));
-            if !is_tombstoned && !relocated && !allowed_cleanup_drop {
-                return Err(ClaimGateFailure::SilentCurrentDrop {
-                    missing_claim: old_claim.text.clone(),
+                let preceded_by_pin_comment = idx
+                    .checked_sub(1)
+                    .and_then(|prev| match items.get(prev) {
+                        Some(FileItem::RawLine(prev_line)) => {
+                            Some(is_standalone_pin_comment(prev_line))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+                if !preceded_by_pin_comment && !is_bullet_pinned(None, trimmed) {
+                    continue;
+                }
+                let canonical_key = normalize_for_dedup(trimmed);
+                out.push(PinnedUnit {
+                    display: trimmed.to_owned(),
+                    canonical_key,
+                    raw_joined: trimmed.to_owned(),
+                    clean_text: trimmed.to_owned(),
+                    memory_id: None,
                 });
             }
         }
     }
+    out
+}
 
-    // 3. Topic-page lossless line-survival check: every non-empty line from prior topic page
-    //    (headings, prose, numbered lists, sub-headings, extra sections) MUST survive verbatim
-    //    unless it was a superseded bullet moved to `## History`, a losslessly synthesized/enriched
-    //    or relocated bullet, its attached `<!-- fact:... -->` comment, an `updated:` frontmatter
-    //    timestamp, or tombstoned.
-    if !matches!(path, "USER.md" | "MEMORY.md") && !base_content.is_empty() {
-        let new_trimmed_lines: BTreeSet<String> = new_content
-            .lines()
-            .map(|l| l.trim().to_owned())
-            .filter(|l| !l.is_empty())
-            .collect();
-        let new_history_norms: BTreeSet<String> = new_sections
-            .history_lines
-            .iter()
-            .map(|l| normalize_for_dedup(strip_history_claim_wrappers(l)))
-            .filter(|n| !n.is_empty())
-            .collect();
-
-        let bullet_accounted_for = |bullet_line: &str| -> bool {
-            let trimmed_b = bullet_line.trim();
-            if new_trimmed_lines.contains(trimmed_b) {
-                return true;
-            }
-            if tombstones
-                .iter()
-                .any(|t| t.matches_item(Some(path), None, None, trimmed_b))
-            {
-                return true;
-            }
-            let norm = normalize_for_dedup(strip_bullet_prefix(trimmed_b));
-            let norm_no_date =
-                normalize_for_dedup(strip_leading_date_tag(strip_bullet_prefix(trimmed_b)));
-            let norm_no_meta = normalize_for_dedup(strip_bullet_metadata(trimmed_b));
-            if (!norm.is_empty() && new_history_norms.contains(&norm))
-                || (!norm_no_date.is_empty() && new_history_norms.contains(&norm_no_date))
-                || (!norm_no_meta.is_empty() && new_history_norms.contains(&norm_no_meta))
-            {
-                return true;
-            }
-            if is_lossless_topic_synthesis(trimmed_b, &new_sections.current_claims) {
-                return true;
-            }
-            let relocated = cleanup.cross_file_preserved_claims.is_some_and(|set| {
-                (!norm.is_empty() && set.contains(&norm))
-                    || (!norm_no_date.is_empty() && set.contains(&norm_no_date))
-                    || (!norm_no_meta.is_empty() && set.contains(&norm_no_meta))
-            });
-            if relocated {
-                return true;
-            }
-            if cleanup.allow_broken_fragments && is_obviously_broken_dream_fragment(trimmed_b) {
-                return true;
-            }
-            false
-        };
-
-        let base_lines: Vec<&str> = base_content.lines().collect();
-        for (idx, old_line) in base_lines.iter().enumerate() {
-            let trimmed = old_line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("updated:") {
-                continue;
-            }
-            if new_trimmed_lines.contains(trimmed) {
-                continue;
-            }
-            if tombstones
-                .iter()
-                .any(|t| t.matches_item(Some(path), None, None, trimmed))
-            {
-                continue;
-            }
-            if is_bullet_line(old_line) && bullet_accounted_for(old_line) {
-                continue;
-            }
-            if cleanup.allow_broken_fragments && is_broken_dash_fact_marker(trimmed) {
-                continue;
-            }
-            if trimmed.starts_with("<!-- fact:")
-                && trimmed.ends_with("-->")
-                && let Some(next_line) = base_lines.get(idx + 1)
-                && is_bullet_line(next_line)
-                && bullet_accounted_for(next_line)
-            {
-                continue;
-            }
-            return Err(ClaimGateFailure::TopicContentDeleted {
-                path: path.to_owned(),
-                missing_line: trimmed.to_owned(),
-            });
-        }
+/// Validates that every non-tombstoned pinned unit in `base_content` survives WITH its pin marker
+/// intact in `new_content` (or in `cross_file_preserved_pins` for verified same-family commits),
+/// preserving multiset multiplicity so duplicate pinned items cannot lose copies.
+pub(super) fn validate_pinned_items_preserved(
+    path: &str,
+    base_content: &str,
+    new_content: &str,
+    tombstones: &[ForgetTombstone],
+    cross_file_preserved_pins: Option<&[PinnedUnit]>,
+) -> Result<(), ClaimGateFailure> {
+    let base_pins = extract_pinned_units(base_content);
+    if base_pins.is_empty() {
+        return Ok(());
     }
 
+    let mut available: Vec<PinnedUnit> = extract_pinned_units(new_content);
+    if let Some(extra) = cross_file_preserved_pins {
+        available.extend(extra.iter().cloned());
+    }
+    let mut consumed = vec![false; available.len()];
+
+    for old_pin in &base_pins {
+        let is_tombstoned = tombstones.iter().any(|t| {
+            t.matches_item(
+                Some(path),
+                old_pin.memory_id.as_deref(),
+                None,
+                &old_pin.clean_text,
+            ) || t.matches_item(
+                Some(path),
+                old_pin.memory_id.as_deref(),
+                None,
+                &old_pin.raw_joined,
+            )
+        });
+        if is_tombstoned {
+            continue;
+        }
+        let matched = available.iter().enumerate().position(|(idx, cand)| {
+            if consumed[idx] {
+                return false;
+            }
+            cand.raw_joined == old_pin.raw_joined
+                || (!old_pin.canonical_key.is_empty()
+                    && cand.canonical_key == old_pin.canonical_key)
+                || are_ordered_equivalent_claims(&old_pin.clean_text, &cand.clean_text)
+        });
+        if let Some(idx) = matched {
+            consumed[idx] = true;
+            continue;
+        }
+        return Err(ClaimGateFailure::PinnedContentDeleted {
+            path: path.to_owned(),
+            missing_line: old_pin.display.clone(),
+        });
+    }
     Ok(())
 }

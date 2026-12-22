@@ -386,6 +386,7 @@ impl MemoryDreamEngine {
             let bounds = AgenticDreamBounds::default();
             for (project, digests) in groups {
                 let cleanup = project.is_none() && needs_cleanup_migration;
+                let compaction_targets = scan_compaction_targets(service, project.as_deref()).await;
                 let (user_l1_chars, rules_l1_chars) = if project.is_none() {
                     (
                         service
@@ -468,6 +469,7 @@ impl MemoryDreamEngine {
                                     .collect()
                             })
                             .unwrap_or_default(),
+                        compaction_targets: compaction_targets.clone(),
                         cancel_flag: Arc::clone(&self.cancel_flag),
                         cancel_notify: Arc::clone(&self.cancel_notify),
                     };
@@ -510,7 +512,7 @@ impl MemoryDreamEngine {
                         });
                     match result {
                         Ok(out) => {
-                            batch.accept(&req, out, &ts_str, opts.require_l1_approval);
+                            batch.accept(&req, out, &ts_str, opts.require_l1_approval, &tombstones);
                             if reason.is_some() {
                                 batch.reason = reason;
                             }
@@ -727,13 +729,16 @@ impl MemoryDreamEngine {
                         // Fact counts are reported once per family.
                         facts_added: if first { added } else { 0 },
                         facts_moved_to_history: if first { moved } else { 0 },
+                        facts_removed: 0,
                         family: is_family.then(|| path.clone()),
                         family_order: out.order,
                         gate: is_family.then(|| (merged_base.clone(), consolidated.clone())),
                         // A split shrinks single files; the family gate above already proved no loss.
-                        allow_shrink: is_family,
+                        allow_shrink: true,
                         archived_demoted_keys: BTreeSet::new(),
                         archive_deps: BTreeSet::new(),
+                        archive_entries: Vec::new(),
+                        retire: false,
                     });
                     first = false;
                 }

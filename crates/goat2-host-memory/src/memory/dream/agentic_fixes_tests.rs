@@ -228,6 +228,7 @@ async fn issue3_memory_edit_partial_patch_mode_avoids_silent_drop_and_secret_ora
                 ],
                 edits: Vec::new(),
                 move_to_history: Vec::new(),
+                remove_lines: Vec::new(),
             },
             Some("append partial patch note".to_owned()),
         )
@@ -255,6 +256,7 @@ async fn issue3_memory_edit_partial_patch_mode_avoids_silent_drop_and_secret_ora
                     new_text: "- Existing architectural invariant #1 (verified).".to_owned(),
                 }],
                 move_to_history: Vec::new(),
+                remove_lines: Vec::new(),
             },
             None,
         )
@@ -272,6 +274,7 @@ async fn issue3_memory_edit_partial_patch_mode_avoids_silent_drop_and_secret_ora
                     new_text: "- [2026-11-01] Tampered history.".to_owned(),
                 }],
                 move_to_history: Vec::new(),
+                remove_lines: Vec::new(),
             },
             None,
         )
@@ -293,6 +296,7 @@ async fn issue3_memory_edit_partial_patch_mode_avoids_silent_drop_and_secret_ora
                     ),
                     replacement: Some("- New architectural invariant #2.".to_owned()),
                 }],
+                remove_lines: Vec::new(),
             },
             None,
         )
@@ -323,6 +327,7 @@ async fn issue3_memory_edit_partial_patch_mode_avoids_silent_drop_and_secret_ora
                 append_current: vec!["Keep host-core net prod lines <= 0.".to_owned()],
                 edits: Vec::new(),
                 move_to_history: Vec::new(),
+                remove_lines: Vec::new(),
             },
             None,
         )
@@ -358,6 +363,7 @@ async fn issue3_memory_edit_partial_patch_mode_avoids_silent_drop_and_secret_ora
                     new_text: "redacted".to_owned(),
                 }],
                 move_to_history: Vec::new(),
+                remove_lines: Vec::new(),
             },
             None,
         )
@@ -373,6 +379,7 @@ async fn issue3_memory_edit_partial_patch_mode_avoids_silent_drop_and_secret_ora
                     new_text: "redacted".to_owned(),
                 }],
                 move_to_history: Vec::new(),
+                remove_lines: Vec::new(),
             },
             None,
         )

@@ -527,6 +527,8 @@ async fn a_family_write_checks_every_member_before_writing_any() {
         },
         base_sha256: sha256_str_hex(base),
         new_sha256: sha256_str_hex(new),
+        archive_entries: Vec::new(),
+        retire: false,
     };
     let res = svc
         .write_family_v2(
@@ -658,6 +660,8 @@ fn an_external_edit_to_a_written_receiver_stops_the_family() {
         },
         base_sha256: sha256_str_hex(base),
         new_sha256: sha256_str_hex(new),
+        archive_entries: Vec::new(),
+        retire: false,
     };
     let root = dir.path().to_path_buf();
     // An editor rewrites the receiver on disk (outside the store lock) right after it was written
@@ -669,7 +673,7 @@ fn an_external_edit_to_a_written_receiver_stops_the_family() {
             w("projects/goat2.md", &main_base, "## Current\n- a\n"),
         ],
         &dream_commit_write_options(),
-        |path| {
+        |path, _| {
             if path == "projects/goat2/part-2.md" {
                 fs::write(root.join(path), "## Current\n- edited away\n").unwrap();
             }

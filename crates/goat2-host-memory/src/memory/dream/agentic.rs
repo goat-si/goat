@@ -100,6 +100,8 @@ pub struct AgenticDreamRequest {
     pub cleanup_migration_mode: bool,
     /// Existing pages flagged for audit during the one-time legacy cleanup migration.
     pub cleanup_flagged_pages: Vec<String>,
+    /// Pre-run bloat radar (oversized L1, bloated pages, sprawling part families, >10 history).
+    pub compaction_targets: CompactionTargets,
     /// Shared cancellation flag set by [`MemoryDreamEngine::cancel_current_dream`].
     pub cancel_flag: Arc<AtomicBool>,
     /// Notifier woken immediately when [`MemoryDreamEngine::cancel_current_dream`] is called.
@@ -585,7 +587,7 @@ impl DreamMemorySandbox {
     ) -> Result<Value, String> {
         if patch.is_empty() {
             self.consume_tool_call()?;
-            return Err("memory_edit requires either 'content' or at least one of 'append_current', 'edits', or 'move_to_history'".to_owned());
+            return Err("memory_edit requires either 'content' or at least one of 'append_current', 'edits', 'move_to_history', or 'remove_lines'".to_owned());
         }
         let trimmed = path.trim().to_owned();
         if !self.is_visible_to_dream_agent(&trimmed) {
@@ -670,9 +672,11 @@ impl DreamMemorySandbox {
             }
         }
 
+        let is_part_page = goat2_memory::parts::parse_member_path(&trimmed)
+            .is_some_and(|m| matches!(m.member, goat2_memory::parts::FamilyMember::Part(_)));
         let normalized = normalize_markdown_trailing_newline(&content);
-        if normalized.trim().is_empty() {
-            return Err("proposed content must not be empty".to_owned());
+        if normalized.trim().is_empty() && !is_part_page {
+            return Err("proposed content must not be empty (only redundant part-<n>.md pages may be emptied to retire them)".to_owned());
         }
         if normalized.len() > MEMORY_PAGE_MAX_BYTES {
             return Err(format!(
@@ -768,19 +772,6 @@ impl DreamMemorySandbox {
             allow_broken_fragments: self.cleanup_migration_mode,
             cross_file_preserved_claims: cross_file_claims.as_ref(),
         };
-        if let Err(wipeout_err) = AntiWipeoutGuard::default().check_single_file(
-            &trimmed,
-            &base_content,
-            &normalized,
-            &self.tombstones,
-            &empty_archive,
-            cleanup_opts,
-        ) {
-            return Err(format!(
-                "anti-wipeout guard rejected edit to {trimmed}: {wipeout_err:?}. \
-                 Preserve existing substantive content or move superseded facts to ## History."
-            ));
-        }
         if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
             &trimmed,
             &base_content,
@@ -791,8 +782,21 @@ impl DreamMemorySandbox {
         ) {
             return Err(format!(
                 "claim-level diff gate rejected edit to {trimmed}: {gate_err:?}. \
-                 Keep existing ## History lines verbatim, preserve pinned/hand-written L1 lines, \
-                 and move any superseded ## Current facts into ## History with date/source instead of deleting them."
+                 Keep secrets/PII out, stay within L1 char budgets (USER.md <= {MEMORY_USER_L1_MAX_CHARS}, MEMORY.md <= {MEMORY_RULES_L1_MAX_CHARS}), \
+                 and preserve every pinned bullet (<!-- dream:pin --> / [pinned])."
+            ));
+        }
+        if let Err(wipeout_err) = AntiWipeoutGuard::default().check_single_file(
+            &trimmed,
+            &base_content,
+            &normalized,
+            &self.tombstones,
+            &empty_archive,
+            cleanup_opts,
+        ) {
+            return Err(format!(
+                "anti-wipeout guard rejected edit to {trimmed}: {wipeout_err:?}. \
+                 Do not blank an active main/L1 page to an empty shell (or annihilate >=95% of a large page); keep distilled evergreen facts."
             ));
         }
 

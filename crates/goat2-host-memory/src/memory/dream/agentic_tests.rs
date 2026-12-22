@@ -390,18 +390,18 @@ async fn sandbox_enforces_claim_gate_self_correction_and_agentic_run_covers_both
                     .contains("Default build tool is npm.")
             );
 
-            // Turn 2: Attempt a silent drop of a Current claim -> sandbox MUST reject!
+            // Turn 2: Attempt catastrophic blanking of Current -> sandbox MUST reject!
             let bad_drop = req
                 .sandbox
                 .propose_edit(
                     "entities/goat-project.md".to_owned(),
-                    "# GOAT Project\n\n## Current\n- Default build tool is pnpm.\n\n## History\n- [2026-11-01] Initialized repository.\n".to_owned(),
-                    Some("bad drop".to_owned()),
+                    "# GOAT Project\n\n## Current\n\n## History\n- [2026-11-01] Initialized repository.\n".to_owned(),
+                    Some("bad blanking".to_owned()),
                 )
                 .await;
             assert!(
                 bad_drop.is_err(),
-                "silent drop of Current fact must be rejected by sandbox claim gate"
+                "blanking Current on active main page must be rejected by anti-wipeout guard"
             );
 
             // Attempt a junk slug -> sandbox MUST reject!
@@ -717,18 +717,18 @@ async fn agentic_store_audit_runs_on_legacy_migration_allows_relocation_and_bloc
             let prompt = build_agentic_dream_turn_prompt(&req);
             assert!(prompt.contains("ONE-TIME LEGACY STORE AUDIT & CLEANUP MODE"));
 
-            // Attempting to silently delete a unique genuine fact MUST STILL FAIL even in cleanup mode!
+            // Attempting to blank active `tasks/open.md` to an empty shell MUST STILL FAIL!
             let bad_drop = req
                 .sandbox
                 .propose_edit(
                     "tasks/open.md".to_owned(),
-                    "# Open Tasks\n\n## Current\n- [2026-12-10] Ship release v2.\n".to_owned(),
+                    "# Open Tasks\n\n## Current\n".to_owned(),
                     None,
                 )
                 .await;
             assert!(
                 bad_drop.is_err(),
-                "silent drop of unrelocated rule must remain blocked by Claim Gate"
+                "blanking active tasks/open.md must remain blocked by anti-wipeout guard"
             );
 
             // Stage destination page FIRST (`concepts/workflow.md`) with relocated rule, then remove
@@ -851,17 +851,18 @@ async fn cleanup_migration_protects_unapproved_l1_relocations_approves_staged_l1
                 )
                 .await
                 .expect("stage USER.md");
+            // Blanking active `tasks/open.md` to an empty shell is still rejected in-loop.
             let bad_reloc = req
                 .sandbox
                 .propose_edit(
                     "tasks/open.md".to_owned(),
-                    "# Open Tasks\n\n## Current\n- [2026-12-10] Ship release v2.\n".to_owned(),
-                    Some("Drop rule moved to unapproved L1".to_owned()),
+                    "# Open Tasks\n\n## Current\n".to_owned(),
+                    Some("Blank tasks/open.md".to_owned()),
                 )
                 .await;
             assert!(
                 bad_reloc.is_err(),
-                "removing a fact relocated only into unapproved L1 must be rejected in-loop"
+                "blanking active tasks/open.md must be rejected in-loop"
             );
             Ok(AgenticDreamOutput {
                 staged_edits: req.sandbox.snapshot_staged_edits(),

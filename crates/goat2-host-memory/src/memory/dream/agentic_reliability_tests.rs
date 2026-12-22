@@ -48,19 +48,29 @@ fn claim_gate_allows_date_tagged_history_move_provenance_enrichment_and_safe_syn
         "lossless synthesis preserving polarity/numbers/paths/backticks must pass"
     );
 
-    // 3. Polarity inversion or numeric change MUST still be rejected.
+    // 3. Lossless topic synthesis helper still rejects polarity inversion or numeric change,
+    //    while claim gate allows fearless non-pinned pruning and blocks pinned deletions.
     let inverted = "# Build\n\n## Current\n- Build server never listens on port 8080 at `crates/goat2-host/src/main.rs`.\n- Build server uses kache 2.4.0.\n\n## History\n- [2026-11-01] Initial setup.\n";
+    let inverted_claims = parse_topic_sections(inverted).current_claims;
     assert!(
-        validate_claim_level_diff_gate("playbooks/build.md", base_synth, inverted, &[]).is_err(),
-        "polarity inversion must be rejected by claim gate"
+        !is_lossless_topic_synthesis(
+            "- Build server listens on port 8080 at `crates/goat2-host/src/main.rs`.",
+            &inverted_claims
+        ),
+        "polarity inversion must not be classified as lossless synthesis"
     );
 
     let changed_port = "# Build\n\n## Current\n- Build server listens on port 9090 at `crates/goat2-host/src/main.rs`.\n- Build server uses kache 2.4.0.\n\n## History\n- [2026-11-01] Initial setup.\n";
+    let changed_claims = parse_topic_sections(changed_port).current_claims;
     assert!(
-        validate_claim_level_diff_gate("playbooks/build.md", base_synth, changed_port, &[])
-            .is_err(),
-        "numeric change without History move must be rejected by claim gate"
+        !is_lossless_topic_synthesis(
+            "- Build server listens on port 8080 at `crates/goat2-host/src/main.rs`.",
+            &changed_claims
+        ),
+        "numeric change must not be classified as lossless synthesis"
     );
+    validate_claim_level_diff_gate("playbooks/build.md", base_synth, changed_port, &[])
+        .expect("fearless pruning allows direct update of non-pinned facts");
 }
 
 #[tokio::test]

@@ -1,4 +1,5 @@
-//! Partial patch operations (`append_current`, `edits`, `move_to_history`) for `memory_edit`.
+//! Partial patch operations (`append_current`, `edits`, `move_to_history`, `remove_lines`)
+//! for `memory_edit`.
 
 use super::super::*;
 
@@ -26,11 +27,17 @@ pub struct MemoryPatchRequest {
     pub append_current: Vec<String>,
     pub edits: Vec<MemoryTextEdit>,
     pub move_to_history: Vec<MemoryMoveToHistory>,
+    /// Exact unique active bullets/lines outside `## History` to prune/delete directly (refuses
+    /// pinned lines and ambiguous duplicate matches; cleans attached non-pinned metadata comments).
+    pub remove_lines: Vec<String>,
 }
 
 impl MemoryPatchRequest {
     pub fn is_empty(&self) -> bool {
-        self.append_current.is_empty() && self.edits.is_empty() && self.move_to_history.is_empty()
+        self.append_current.is_empty()
+            && self.edits.is_empty()
+            && self.move_to_history.is_empty()
+            && self.remove_lines.is_empty()
     }
 }
 
@@ -199,13 +206,130 @@ pub(super) fn apply_memory_patch(
         working = rebuilt;
     }
 
-    // 2. Sequential exact unique search-and-replace patches.
+    // 1b. Direct fearless pruning (`remove_lines`, strictly outside ## History, refusing pins and
+    //     ambiguous duplicate matches, cleanly dropping multi-line bullet continuations and
+    //     immediately preceding non-pinned metadata comments).
+    for needle in &patch.remove_lines {
+        let target = needle.as_str();
+        if target.trim().is_empty() {
+            return Err("remove_lines entry must not be empty".to_owned());
+        }
+        let history_offset = find_history_heading_byte_offset(&working).unwrap_or(working.len());
+        let active_slice = &working[..history_offset];
+        let matches: Vec<(usize, &str)> = active_slice.match_indices(target).collect();
+        if matches.is_empty() {
+            return Err(format!(
+                "remove_lines entry not found outside ## History in {path}"
+            ));
+        }
+        if matches.len() > 1 {
+            return Err(format!(
+                "remove_lines entry matched {} places in {path}; include more surrounding context",
+                matches.len()
+            ));
+        }
+        let mut match_start = matches[0].0;
+        let mut match_end = match_start + target.len();
+        // Expand to full line boundaries so removing a partial bullet line never leaves debris.
+        let line_start = active_slice[..match_start]
+            .rfind('\n')
+            .map_or(0, |pos| pos + 1);
+        let line_end = active_slice[match_end..]
+            .find('\n')
+            .map_or(active_slice.len(), |rel| match_end + rel);
+        let matched_block = &active_slice[line_start..line_end];
+
+        // Check immediately preceding line for a pin comment or removable metadata comment.
+        let prev_line_range = if line_start > 0 {
+            let before_nl = line_start - 1;
+            let prev_start = active_slice[..before_nl]
+                .rfind('\n')
+                .map_or(0, |pos| pos + 1);
+            Some((prev_start, before_nl))
+        } else {
+            None
+        };
+        let prev_line = prev_line_range.map(|(s, e)| active_slice[s..e].trim());
+        if is_bullet_pinned(prev_line, matched_block) {
+            return Err(format!(
+                "remove_lines cannot delete pinned content in {path}"
+            ));
+        }
+
+        // If removing a bullet, also consume indented continuation lines (checking none are pinned).
+        let mut block_end = line_end;
+        if is_bullet_line(matched_block) {
+            while block_end < active_slice.len() {
+                let next_start = block_end + 1;
+                if next_start >= active_slice.len() {
+                    break;
+                }
+                let next_end = active_slice[next_start..]
+                    .find('\n')
+                    .map_or(active_slice.len(), |rel| next_start + rel);
+                let next_line = &active_slice[next_start..next_end];
+                let next_t = next_line.trim();
+                if next_t.is_empty()
+                    || next_t.starts_with("<!--")
+                    || next_t.starts_with('#')
+                    || is_bullet_line(next_line)
+                    || (!next_line.starts_with(' ') && !next_line.starts_with('\t'))
+                {
+                    break;
+                }
+                if is_bullet_pinned(None, next_line) {
+                    return Err(format!(
+                        "remove_lines cannot delete pinned continuation line in {path}"
+                    ));
+                }
+                block_end = next_end;
+            }
+        }
+        match_start = line_start;
+        match_end = block_end;
+
+        // Also drop an immediately preceding non-pinned metadata comment (`<!-- fact:... -->`,
+        // `<!-- mem:... -->`, `<!-- dream:l1 ... -->`) attached to this removed bullet.
+        if let Some((prev_start, _)) = prev_line_range
+            && let Some(prev_trimmed) = prev_line
+            && (prev_trimmed.starts_with("<!-- fact:")
+                || prev_trimmed.starts_with("<!-- mem:")
+                || prev_trimmed.starts_with("<!-- dream:l1"))
+            && prev_trimmed.ends_with("-->")
+            && !is_bullet_pinned(Some(prev_trimmed), "")
+        {
+            match_start = prev_start;
+        }
+
+        let mut prefix = &active_slice[..match_start];
+        let mut suffix = &active_slice[match_end..];
+        if (prefix.is_empty() || prefix.ends_with('\n')) && suffix.starts_with('\n') {
+            suffix = &suffix[1..];
+        } else if prefix.ends_with('\n') && suffix.is_empty() {
+            prefix = &prefix[..prefix.len() - 1];
+        }
+        let mut rebuilt = String::with_capacity(working.len());
+        rebuilt.push_str(prefix);
+        rebuilt.push_str(suffix);
+        rebuilt.push_str(&working[history_offset..]);
+        working = rebuilt;
+    }
+
+    // 2. Sequential exact unique search-and-replace patches (strictly outside ## History so
+    //    historical entries cannot be tampered with in place).
     for edit in &patch.edits {
         if edit.old_text.is_empty() {
             return Err("edits.old_text must not be empty".to_owned());
         }
-        let matches: Vec<(usize, &str)> = working.match_indices(&edit.old_text).collect();
+        let history_offset = find_history_heading_byte_offset(&working).unwrap_or(working.len());
+        let active_slice = &working[..history_offset];
+        let matches: Vec<(usize, &str)> = active_slice.match_indices(&edit.old_text).collect();
         if matches.is_empty() {
+            if working[history_offset..].contains(&edit.old_text) {
+                return Err(format!(
+                    "edits cannot rewrite ## History entries in {path}; active history is auto-archived beyond 10 entries"
+                ));
+            }
             return Err(format!("edits.old_text not found in {path}"));
         }
         if matches.len() > 1 {

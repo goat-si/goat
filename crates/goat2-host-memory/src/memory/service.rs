@@ -134,19 +134,33 @@ impl std::error::Error for SendFenceBusy {}
 /// ([MemoryService::send_fence_pause]).
 pub const SEND_FENCE_PAUSE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// One member write of [MemoryService::write_family_v2]: applied only while the file still hashes
-/// to `base_sha256` (an empty file hashes like `""`); a file already at `new_sha256` is skipped.
+/// One member write (or part retirement) of [MemoryService::write_family_v2]: applied only while
+/// the file still hashes to `base_sha256` (an empty/missing file hashes like `""`); a file already
+/// at `new_sha256` is skipped.
 #[derive(Debug, Clone)]
 pub struct FamilyWrite {
     pub req: EditRequest,
     pub base_sha256: String,
     pub new_sha256: String,
+    /// Non-tombstoned `## History` entries to durably append to `.archive/<path>` under the store
+    /// lock (re-checking live tombstones fail-closed) immediately before mutating/retiring this file.
+    pub archive_entries: Vec<Vec<String>>,
+    /// When `true` (strictly restricted to `FamilyMember::Part(_)` pages), atomically retires this
+    /// emptied redundant part page (pinning its pre-image in `.history/`, removing from disk, FTS,
+    /// vectors, and emitting a Pen 2 `Delete` op) after every earlier write in the family settles.
+    pub retire: bool,
 }
 
 /// Outcome of one member of [MemoryService::write_family_v2].
 #[derive(Debug, Clone)]
 pub enum FamilyWriteOutcome {
     Written(MemoryEditResult),
+    Retired {
+        page_id: String,
+        before_revision: String,
+        unified_diff: String,
+        facts_removed: u32,
+    },
     AlreadyWritten,
 }
 
@@ -173,16 +187,17 @@ fn current_sha(s: &MemoryStore, path: &str) -> Result<String, MemoryError> {
 }
 
 /// Body of [MemoryService::write_family_v2] (run under the store lock). Every member's hash is
-/// checked before the first write; then, right before each further write, every member this call
-/// already wrote (or found written) is re-read from disk and must still hold exactly its new
-/// content. An external editor that changed a receiver after it was written therefore stops the
-/// family before the member losing lines to that receiver is written. `after_write` runs after
-/// each successful write (watcher bookkeeping; tests use it to mutate the disk in between).
+/// checked before the first write; then, right before each further write or part retirement, every
+/// member this call already wrote (or found written) is re-read from disk and must still hold
+/// exactly its new content. An external editor that changed a receiver after it was written
+/// therefore stops the family before any member losing lines or retiring is mutated.
+///
+/// `after_write(path, is_removed)` runs after each successful write (`false`) or retirement (`true`).
 pub(crate) fn apply_family_writes(
     s: &mut MemoryStore,
     writes: Vec<FamilyWrite>,
     opts: &WriteV2Options,
-    mut after_write: impl FnMut(&str),
+    mut after_write: impl FnMut(&str, bool),
 ) -> Result<Vec<Result<FamilyWriteOutcome, MemoryError>>, MemoryError> {
     let conflict = |path: &str| MemoryError::Conflict {
         current_revision: path.to_owned(),
@@ -190,6 +205,16 @@ pub(crate) fn apply_family_writes(
     };
     let mut already = Vec::with_capacity(writes.len());
     for w in &writes {
+        if w.retire {
+            let is_part = goat2_memory::parts::parse_member_path(&w.req.path)
+                .is_some_and(|m| matches!(m.member, goat2_memory::parts::FamilyMember::Part(_)));
+            if !is_part {
+                return Err(MemoryError::InvalidRequest(format!(
+                    "only page-family part pages may be retired: {}",
+                    w.req.path
+                )));
+            }
+        }
         let sha = current_sha(s, &w.req.path)?;
         if sha == w.new_sha256 {
             already.push(true);
@@ -210,6 +235,9 @@ pub(crate) fn apply_family_writes(
         }
         let path = w.req.path.clone();
         if done {
+            if !w.archive_entries.is_empty() {
+                let _ = s.archive_history_entries(&path, &w.archive_entries)?;
+            }
             results.push(Ok(FamilyWriteOutcome::AlreadyWritten));
             settled.push((path, w.new_sha256));
             continue;
@@ -218,9 +246,36 @@ pub(crate) fn apply_family_writes(
             results.push(Err(conflict(&path)));
             return Ok(results);
         }
+        // Durably archive rotated/trimmed `## History` entries under the store lock (re-checking
+        // live tombstones fail-closed) BEFORE mutating or retiring the live file.
+        if !w.archive_entries.is_empty()
+            && let Err(e) = s.archive_history_entries(&path, &w.archive_entries)
+        {
+            results.push(Err(e));
+            break;
+        }
+        if w.retire {
+            match s.retire_part_file_for_dream(&path, &w.req.actor) {
+                Ok((page_id, before_revision, computed)) => {
+                    after_write(&path, true);
+                    results.push(Ok(FamilyWriteOutcome::Retired {
+                        page_id,
+                        before_revision,
+                        unified_diff: computed.unified_diff,
+                        facts_removed: computed.facts_removed,
+                    }));
+                    settled.push((path, w.new_sha256));
+                }
+                Err(e) => {
+                    results.push(Err(e));
+                    break;
+                }
+            }
+            continue;
+        }
         match s.write_file_v2(w.req, opts.clone()) {
             Ok((res, _)) => {
-                after_write(&path);
+                after_write(&path, false);
                 results.push(Ok(FamilyWriteOutcome::Written(res)));
                 settled.push((path, w.new_sha256));
             }

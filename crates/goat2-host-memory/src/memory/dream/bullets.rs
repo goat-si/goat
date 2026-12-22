@@ -204,15 +204,22 @@ pub(super) fn parse_mem_id_from_comment(comment: &str) -> Option<String> {
 pub(super) fn is_bullet_pinned(comment: Option<&str>, text: &str) -> bool {
     if let Some(c) = comment {
         let lc = c.to_ascii_lowercase();
-        if lc.contains("pinned") || lc.contains("core:true") || lc.contains("provenance:core") {
+        if lc.contains("pinned")
+            || lc.contains("dream:pin")
+            || lc.contains("core:true")
+            || lc.contains("provenance:core")
+        {
             return true;
         }
     }
     let lt = text.to_ascii_lowercase();
-    lt.contains("[pinned]")
+    lt.contains("dream:pin")
+        || lt.contains("[pinned]")
         || lt.contains("[core]")
         || lt.contains("pinned:")
         || lt.contains("core preference")
+        || lt.contains("core:true")
+        || lt.contains("provenance:core")
 }
 
 pub(super) fn strip_leading_date_tag(text: &str) -> &str {

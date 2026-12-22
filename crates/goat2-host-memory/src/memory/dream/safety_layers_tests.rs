@@ -111,12 +111,15 @@ fn disk_staging_session_drops_staged_but_preserves_committing_for_crash_recovery
         new_content: "# Alpha\n\n## Current\n- Fact one.\n".to_owned(),
         facts_added: 1,
         facts_moved_to_history: 0,
+        facts_removed: 0,
         family: None,
         family_order: 0,
         gate: None,
         allow_shrink: false,
         archived_demoted_keys: BTreeSet::new(),
         archive_deps: BTreeSet::new(),
+        archive_entries: Vec::new(),
+        retire: false,
     };
 
     // Dropping while in `Staged` cleans up `.dream/<runId>/` automatically (atomic rollback).
@@ -180,28 +183,46 @@ fn anti_wipeout_blocks_small_file_wipeout_empty_shell_history_truncation_and_bat
         AntiWipeoutViolation::EmptyOrHeadingOnlyReplacement { .. }
     ));
 
-    // 2. Small L1 file losing >= 50% of live bullets without archive proof is blocked.
-    let wiped_l1 = "# USER.md\n- User prefers Rust and TypeScript.\n";
-    let err2 = guard
+    // 2. Normal 50% pruning on small L1 is welcomed, while catastrophic >=95% wipeout of a large
+    //    L1 file is still blocked.
+    let pruned_l1 = "# USER.md\n- User prefers Rust and TypeScript.\n";
+    guard
         .check_single_file(
             "USER.md",
             base_l1,
-            wiped_l1,
+            pruned_l1,
             &[],
             &empty_archive,
             CleanupGateOptions::default(),
         )
-        .expect_err("50% L1 bullet wipeout must be blocked");
+        .expect("normal 50% L1 pruning must be allowed");
+    let mut huge_l1 = String::from("# USER.md\n");
+    for i in 0..20 {
+        huge_l1.push_str(&format!(
+            "- Distinct user preference item #{i} with unique detail.\n"
+        ));
+    }
+    let wiped_huge_l1 = "# USER.md\n- Distinct user preference item #0 with unique detail.\n";
+    let err2 = guard
+        .check_single_file(
+            "USER.md",
+            &huge_l1,
+            wiped_huge_l1,
+            &[],
+            &empty_archive,
+            CleanupGateOptions::default(),
+        )
+        .expect_err("catastrophic >=95% L1 bullet wipeout must be blocked");
     assert!(matches!(
         err2,
         AntiWipeoutViolation::SevereBulletWipeout { is_l1: true, .. }
     ));
 
-    // 3. History truncation is blocked immediately.
+    // 3. History rotation/trimming is allowed (archived to `.archive/<path>` at commit time).
     let base_topic =
         "# Alpha\n\n## Current\n- Current fact.\n\n## History\n- Old fact 1.\n- Old fact 2.\n";
     let trunc_hist = "# Alpha\n\n## Current\n- Current fact.\n\n## History\n- Old fact 1.\n";
-    let err3 = guard
+    guard
         .check_single_file(
             "entities/alpha.md",
             base_topic,
@@ -210,11 +231,7 @@ fn anti_wipeout_blocks_small_file_wipeout_empty_shell_history_truncation_and_bat
             &empty_archive,
             CleanupGateOptions::default(),
         )
-        .expect_err("history truncation must be blocked");
-    assert!(matches!(
-        err3,
-        AntiWipeoutViolation::HistoryTruncation { .. }
-    ));
+        .expect("history rotation must pass anti-wipeout");
 
     // 4. Legitimate Current -> History supersession + duplicate collapse passes cleanly!
     let base_dups = "# Alpha\n\n## Current\n- Uses PostgreSQL 16.\n- Uses PostgreSQL 16.\n- Uses PostgreSQL 16.\n- Uses Redis 7.\n\n## History\n";
@@ -230,24 +247,30 @@ fn anti_wipeout_blocks_small_file_wipeout_empty_shell_history_truncation_and_bat
         )
         .expect("legitimate dedup + supersession must pass");
 
-    // 5. Batch aggregate wipeout across multiple files (each dropping 50% unaccounted bullets).
-    let file_a_base = "# A\n\n## Current\n- Fact A1 alpha detail.\n- Fact A2 beta detail.\n";
-    let file_a_new = "# A\n\n## Current\n- Fact A1 alpha detail.\n";
-    let file_b_base = "# B\n\n## Current\n- Fact B1 gamma detail.\n- Fact B2 delta detail.\n";
-    let file_b_new = "# B\n\n## Current\n- Fact B1 gamma detail.\n";
+    // 5. Catastrophic batch aggregate wipeout (>=95% across multiple large files) is still blocked.
+    let mut file_a_base = String::from("# A\n\n## Current\n");
+    let mut file_b_base = String::from("# B\n\n## Current\n");
+    for i in 0..20 {
+        file_a_base.push_str(&format!(
+            "- Distinct alpha item #{i} with unique content.\n"
+        ));
+        file_b_base.push_str(&format!("- Distinct beta item #{i} with unique content.\n"));
+    }
+    let file_a_new = "# A\n\n## Current\n- Distinct alpha item #0 with unique content.\n";
+    let file_b_new = "# B\n\n## Current\n- Distinct beta item #0 with unique content.\n";
     let batch_err = guard
         .check_batch(
             &[
                 AntiWipeoutFileDelta {
                     path: "entities/a.md",
-                    base_content: file_a_base,
+                    base_content: &file_a_base,
                     new_content: file_a_new,
                     archived_demoted_keys: &empty_archive,
                     allow_broken_fragments: false,
                 },
                 AntiWipeoutFileDelta {
                     path: "entities/b.md",
-                    base_content: file_b_base,
+                    base_content: &file_b_base,
                     new_content: file_b_new,
                     archived_demoted_keys: &empty_archive,
                     allow_broken_fragments: false,
@@ -255,7 +278,7 @@ fn anti_wipeout_blocks_small_file_wipeout_empty_shell_history_truncation_and_bat
             ],
             &[],
         )
-        .expect_err("distributed multi-file 50% wipeout must be blocked");
+        .expect_err("catastrophic multi-file >=95% wipeout must be blocked");
     assert!(matches!(
         batch_err,
         AntiWipeoutViolation::AggregateBatchWipeout { .. }
@@ -296,14 +319,14 @@ fn anti_wipeout_blocks_small_file_wipeout_empty_shell_history_truncation_and_bat
             &[
                 AntiWipeoutFileDelta {
                     path: "entities/a.md",
-                    base_content: file_a_base,
+                    base_content: &file_a_base,
                     new_content: file_a_new,
                     archived_demoted_keys: &empty_archive,
                     allow_broken_fragments: false,
                 },
                 AntiWipeoutFileDelta {
                     path: "entities/b.md",
-                    base_content: file_b_base,
+                    base_content: &file_b_base,
                     new_content: file_b_new,
                     archived_demoted_keys: &empty_archive,
                     allow_broken_fragments: false,
@@ -596,12 +619,15 @@ async fn sandbox_rejects_prompt_injection_and_wipeout_and_recovery_guards_runnin
         new_content: "# Project\n".to_owned(),
         facts_added: 0,
         facts_moved_to_history: 0,
+        facts_removed: 0,
         family: None,
         family_order: 0,
         gate: None,
         allow_shrink: false,
         archived_demoted_keys: BTreeSet::new(),
         archive_deps: BTreeSet::new(),
+        archive_entries: Vec::new(),
+        retire: false,
     };
     let sess = DiskStagingSession::materialize_to_disk(
         svc.memory_root(),

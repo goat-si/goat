@@ -39,17 +39,9 @@ pub(super) struct L1PlanResult {
 }
 
 /// Plans bounded L1 consolidation for `USER.md` or `MEMORY.md`:
-/// 1. Preserves all headings, prose, numbered lists, `## History` lines, pinned bullets, and
-///    hand-written bullets verbatim (except tombstoned lines).
-/// 2. Collapses strictly ordered-equivalent duplicate unpinned non-`## History` bullets
-///    (`are_ordered_equivalent_claims`), keeping the highest-priority survivor (pinned > user-owned
-///    > newest date > latest position).
-/// 3. Appends deduplicated new `src:user` claims stamped with `<!-- dream:l1 observed:YYYY-MM-DD -->`.
-/// 4. If the result exceeds `max_chars` (or `MEMORY_L1_FILE_MAX_BYTES`), demotes ONLY explicitly
-///    dream-owned unpinned non-`## History` bullets (oldest date first) down to `target_chars` so
-///    callers can archive them into L2 `## History` BEFORE committing L1. Hand-written bullets
-///    (even dated ones) are NEVER auto-demoted; if they alone exceed `max_chars`, `budget_full` is
-///    reported and no hand-written line is dropped.
+/// preserves pinned items, deduplicates non-History bullets, appends clean `src:user` claims, and
+/// demotes oldest non-pinned bullets (dream-owned first, then non-pinned hand-written bullets if
+/// still over budget) to L2 `## History` down to `target_chars`.
 pub(super) fn plan_l1_consolidation(
     path: &str,
     heading: &str,
@@ -258,15 +250,17 @@ pub(super) fn plan_l1_consolidation(
         items.push(FileItem::RawLine(String::new()));
     }
 
-    // 3. Demote oldest explicitly dream-owned unpinned non-`## History` bullets if the existing
-    //    file already exceeds `max_chars` (or byte cap) so L1 fits within its prompt slot budget.
+    // 3. Demote oldest unpinned non-`## History` bullets if the existing file already exceeds
+    //    `max_chars` (or byte cap) so L1 fits within its prompt slot budget. Prefer dream-owned
+    //    bullets first (oldest date first), then non-pinned hand-written bullets if still over
+    //    budget — NEVER touching pinned bullets (`<!-- dream:pin -->`, `[pinned]`, etc.).
     let mut demoted_bullets: Vec<ParsedBullet> = Vec::new();
     let current_rendered = render_file_items(&items);
     if current_rendered.chars().count() > max_chars
         || current_rendered.len() > goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
     {
         let mut hist = false;
-        let mut candidates: Vec<(Option<NaiveDate>, usize)> = Vec::new();
+        let mut candidates: Vec<(bool, Option<NaiveDate>, usize)> = Vec::new();
         for (idx, item) in items.iter().enumerate() {
             if let FileItem::RawLine(line) = item
                 && line.trim().starts_with("## ")
@@ -275,17 +269,26 @@ pub(super) fn plan_l1_consolidation(
             }
             if !hist
                 && let FileItem::Bullet(b) = item
-                && b.owned_by_dream
                 && !item_is_pinned(&items, idx)
+                && (!pressure || b.owned_by_dream)
             {
-                candidates.push((b.dream_date, idx));
+                let date = b.dream_date.or_else(|| {
+                    b.raw_lines
+                        .first()
+                        .and_then(|l| extract_leading_date_tag(strip_bullet_prefix(l.trim())))
+                });
+                // Dream-owned (`!b.owned_by_dream == false`) sorts before hand-written (`true`).
+                candidates.push((!b.owned_by_dream, date, idx));
             }
         }
-        // Oldest dream date first; ties break by earliest position in file.
-        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        candidates.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
 
         let mut keep_after_demote = vec![true; items.len()];
-        for (_, idx) in candidates {
+        for (_, _, idx) in candidates {
             let rendered = render_filtered_items(&items, &keep_after_demote);
             if rendered.chars().count() <= target_chars
                 && rendered.len() <= goat2_contracts::limits::MEMORY_L1_FILE_MAX_BYTES
@@ -628,6 +631,7 @@ pub(super) struct CandidateFilePlan {
     pub new_content: String,
     pub facts_added: u32,
     pub facts_moved_to_history: u32,
+    pub facts_removed: u32,
     /// Main page of the page family this file belongs to (all members commit together, in
     /// `family_order`, and are skipped together).
     pub family: Option<String>,
@@ -639,6 +643,10 @@ pub(super) struct CandidateFilePlan {
     pub archived_demoted_keys: BTreeSet<String>,
     /// L2 target paths whose commit MUST succeed before this L1 file may shrink.
     pub archive_deps: BTreeSet<String>,
+    /// Non-tombstoned `## History` entries to append to `.archive/<path>` under store lock.
+    pub archive_entries: Vec<Vec<String>>,
+    /// True when this plan retires an emptied redundant `part-<n>.md` page.
+    pub retire: bool,
 }
 
 /// Stage 2 L1 consolidation output (USER.md plan, MEMORY.md plan or pending approval, and L2
@@ -741,7 +749,6 @@ pub(super) async fn stage_l1_and_archive_plans(
             }
         }
         if l1_plan.new_l1_content != base_content {
-            let allow_shrink = !user_archived_keys.is_empty() || l1_plan.duplicates_pruned > 0;
             plans.push(CandidateFilePlan {
                 path: "USER.md".to_owned(),
                 is_l1: true,
@@ -751,12 +758,15 @@ pub(super) async fn stage_l1_and_archive_plans(
                 new_content: l1_plan.new_l1_content,
                 facts_added: l1_plan.facts_added,
                 facts_moved_to_history: u32::try_from(user_archived_keys.len()).unwrap_or(u32::MAX),
+                facts_removed: l1_plan.duplicates_pruned,
                 family: None,
                 family_order: 0,
                 gate: None,
-                allow_shrink,
+                allow_shrink: true,
                 archived_demoted_keys: user_archived_keys,
                 archive_deps: user_archive_deps,
+                archive_entries: Vec::new(),
+                retire: false,
             });
         }
     }
@@ -908,7 +918,6 @@ pub(super) async fn stage_l1_and_archive_plans(
                     path: Some("MEMORY.md".to_owned()),
                 });
             } else {
-                let allow_shrink = !mem_archived_keys.is_empty() || l1_plan.duplicates_pruned > 0;
                 plans.push(CandidateFilePlan {
                     path: "MEMORY.md".to_owned(),
                     is_l1: true,
@@ -919,12 +928,15 @@ pub(super) async fn stage_l1_and_archive_plans(
                     facts_added: l1_plan.facts_added,
                     facts_moved_to_history: u32::try_from(mem_archived_keys.len())
                         .unwrap_or(u32::MAX),
+                    facts_removed: l1_plan.duplicates_pruned,
                     family: None,
                     family_order: 0,
                     gate: None,
-                    allow_shrink,
+                    allow_shrink: true,
                     archived_demoted_keys: mem_archived_keys,
                     archive_deps: mem_archive_deps,
+                    archive_entries: Vec::new(),
+                    retire: false,
                 });
             }
         }
@@ -961,12 +973,15 @@ pub(super) async fn stage_l1_and_archive_plans(
                     new_content: updated,
                     facts_added: 0,
                     facts_moved_to_history: u32::try_from(bullets.len()).unwrap_or(u32::MAX),
+                    facts_removed: 0,
                     family: None,
                     family_order: 0,
                     gate: None,
                     allow_shrink: false,
                     archived_demoted_keys: BTreeSet::new(),
                     archive_deps: BTreeSet::new(),
+                    archive_entries: Vec::new(),
+                    retire: false,
                 });
             }
         }
