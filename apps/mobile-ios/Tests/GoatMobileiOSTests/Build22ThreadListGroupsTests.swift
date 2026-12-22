@@ -105,6 +105,7 @@ final class Build22ThreadListGroupsTests: XCTestCase {
             #if canImport(AppKit)
             window.contentView?.layoutSubtreeIfNeeded()
             #endif
+            // discipline-allow: test-fixed-sleep bounded poll that lets SwiftUI run; the condition is checked every round
             try? await Task.sleep(for: .milliseconds(20))
         }
         return condition()
@@ -548,5 +549,81 @@ final class Build22ThreadListGroupsTests: XCTestCase {
                                 destinations: destinations, refresh: {})
         XCTAssertEqual(viewModel.alert?.title, "Could not start a thread on this branch")
         XCTAssertEqual(drafts.records.count, 1, "a failed start leaves no draft behind")
+    }
+
+    // MARK: Renders
+
+    /// Opt-in PNGs (GOAT_SNAPSHOT_DIR=<dir>): the tab with no groups, with groups and attention, and both sheets.
+    func testWriteOrganizeSnapshots() async throws {
+        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write PNGs")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (client, fake, socketID, _) = try await makeConnectedClient()
+        let cards: [[String: Any]] = [("p1", "Release checklist", "bm"), ("p2", "Relay reconnect fix", "cm"), ("p3", "Docs pass", "dm")].map { id, title, key in
+            ["id": id, "title": title, "status": "idle", "pinnedAt": "2026-12-20T09:00:00Z", "pinOrderKey": key, "updatedAt": "2026-12-20T09:00:00Z"]
+        } + [("t1", "Thread groups on the phone"), ("t2", "Branch picker polish")].map { id, title in
+            ["id": id, "title": title, "status": "idle", "updatedAt": "2026-12-20T08:00:00Z", "workspace": ["root": "/repo", "branch": "main"]]
+        }
+        emit(fake, socketID, ["type": "cards_changed", "cards": cards])
+        await client.waitForDrainIdle()
+        let workspace = isolatedWorkspace(client)
+        await workspace.refresh()
+        let viewModel = F.viewModel()
+        let store = viewModel.groupsAndAttention
+        await viewModel.loadLifecycle(threads: workspace.threads, client: client)
+        viewModel.syncThreadGroupsAndAttention(client: client, connectedMachineIDs: [Self.envID])
+        try await answerGroups(store, fake, socketID)
+        let source = try XCTUnwrap(workspace.threads.first { $0.title == "Branch picker polish" })
+        func write(_ name: String, _ view: some View) async throws {
+            for (language, scheme) in [("en", ColorScheme.light), ("ko", ColorScheme.dark)] {
+                GoatL10n.setActiveLocale(Locale(identifier: language))
+                let palette = GoatColorPalette.resolved(for: scheme)
+                let data = await render(view.environment(\.goatPalette, palette).environment(\.colorScheme, scheme)
+                    .environment(\.locale, Locale(identifier: language)).environment(\.scenePhase, .active))
+                try XCTUnwrap(data).write(to: directory.appendingPathComponent("\(name)-\(language)-\(scheme == .dark ? "dark" : "light").png"))
+            }
+            GoatL10n.setActiveLocale(Locale(identifier: "en"))
+        }
+        try await write("tab-first-group", ThreadsTabView(workspace: workspace, viewModel: viewModel))
+        try await answerGroups(store, fake, socketID, groups: [["groupId": "g", "title": "Build 22", "ownerMachine": Self.nodeID, "createdBy": "person",
+            "rollbackOnEmpty": false, "position": 0, "revision": 1, "createdAt": "2026-12-22T00:00:00Z", "updatedAt": "2026-12-22T00:00:00Z",
+            "members": [["machineId": Self.nodeID, "threadId": "t1", "role": "member"], ["machineId": Self.nodeID, "threadId": "p2", "role": "member"]]]])
+        let subID = try XCTUnwrap(Self.sentFrames(fake, type: "subscribe_attention").last?["subId"] as? String)
+        emit(fake, socketID, ["type": "attention", "subId": subID, "events": [["botId": "b", "botName": "GOAT", "threadId": "bot-1", "eventId": "e", "sequence": 1,
+            "kind": "approval", "generation": 1, "occurredAt": "2099-01-01T00:00:00Z"]]])
+        let ready = await waitFor { !store.attentionEvents.isEmpty && !store.allGroups.isEmpty }
+        XCTAssertTrue(ready)
+        try await write("tab-groups", ThreadsTabView(workspace: workspace, viewModel: viewModel))
+        try await write("arrange", ArrangeThreadsSheetView(viewModel: viewModel, workspace: workspace, refresh: {}, onClose: {}))
+        try await write("move-under", ThreadParentPickerSheet(source: source, threads: workspace.threads, onClose: {}, onPick: { _ in }))
+        store.stopAll()
+    }
+
+    private func render(_ view: some View) async -> Data? {
+        let size = CGSize(width: 390, height: 844)
+        #if canImport(AppKit)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        window.contentView = hosting
+        window.orderFrontRegardless()
+        defer { window.contentView = nil; window.close() }
+        // discipline-allow: test-fixed-sleep layout settles before an opt-in render; no child process or deadline
+        try? await Task.sleep(for: .milliseconds(700))
+        guard let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return nil }
+        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+        return bitmap.representation(using: .png, properties: [:])
+        #else
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        // discipline-allow: test-fixed-sleep layout settles before an opt-in render; no child process or deadline
+        try? await Task.sleep(for: .milliseconds(900))
+        // A hostless test window has no scene, so drawHierarchy would be black.
+        return UIGraphicsImageRenderer(size: size).pngData { window.layer.render(in: $0.cgContext) }
+        #endif
     }
 }

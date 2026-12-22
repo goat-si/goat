@@ -115,6 +115,8 @@ struct ArrangeThreadsSheetView: View {
                         Text(ThreadOrganizeCopy.text("Pin a thread to arrange it here.", "스레드를 고정하면 여기에서 정렬할 수 있습니다.", language))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
                             .listRowBackground(Color.clear)
                     }
                     ForEach(pinned) { thread in
@@ -201,6 +203,8 @@ struct ArrangeThreadsSheetView: View {
                 ? ThreadOrganizeCopy.text("Unpin \(thread.title)", "\(thread.title) 고정 해제", language)
                 : ThreadOrganizeCopy.text("Pin \(thread.title)", "\(thread.title) 고정", language))
         }
+        .padding(.vertical, 4)
+        .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
         .listRowBackground(Color.clear)
     }
 }

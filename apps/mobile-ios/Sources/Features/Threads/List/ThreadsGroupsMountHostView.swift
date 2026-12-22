@@ -168,6 +168,9 @@ private struct ThreadGroupPrompts: ViewModifier {
 
 /// Title and close button shared by the organize sheets.
 struct ThreadOrganizeSheetHeader: View {
+    /// List rows of these sheets line up with the title.
+    static let rowInsets = EdgeInsets(top: 0, leading: GoatTokens.Layout.screenHorizontalPadding, bottom: 0, trailing: 6)
+
     @Environment(\.goatPalette) private var palette
     let title: String
     var subtitle: String?
@@ -234,6 +237,7 @@ struct ThreadParentPickerSheet: View {
                         : ThreadOrganizeCopy.text("No threads match.", "일치하는 스레드가 없습니다.", language))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
+                        .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
@@ -249,12 +253,15 @@ struct ThreadParentPickerSheet: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
                     .listRowBackground(Color.clear)
                 }
                 if matches.count > limit {
                     Button(ThreadOrganizeCopy.text("Show more", "더 보기", language)) { limit += Self.pageSize }
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
                         .listRowBackground(Color.clear)
                 }
             }
