@@ -162,6 +162,17 @@ final class Build24InlineMathTests: XCTestCase {
         XCTAssertFalse(NativeInlineMath.boxes(tall, size: 16, unbrokenWidth: 160).isEmpty)
     }
 
+    /// A piece that cannot be cut shrinks to the line, but not until nobody can read it.
+    func testAFormulaTooWideToReadShowsItsSource() {
+        func bracketed(_ terms: Int) -> String { #"\left( "# + (1...terms).map { "a_{\($0)}" }.joined(separator: " + ") + #" \right)"# }
+        XCTAssertFalse(NativeInlineMath.boxes(bracketed(15), size: 16, unbrokenWidth: 160).isEmpty)
+        XCTAssertTrue(NativeInlineMath.boxes(bracketed(60), size: 16, unbrokenWidth: 160).isEmpty)
+        XCTAssertTrue(NativeInlineMath.boxes(#"\text{"# + String(repeating: "long words ", count: 45) + "}", size: 16, unbrokenWidth: 160).isEmpty)
+        // Without the brackets the same sum wraps.
+        let open = (1...60).map { "a_{\($0)}" }.joined(separator: " + ")
+        XCTAssertGreaterThan(NativeInlineMath.boxes(open, size: 16, unbrokenWidth: 160).count, 50)
+    }
+
     /// The line fragment TextKit proposes includes the indents of a list or a quote.
     func testAWideFormulaStaysInsideAnIndentedLine() throws {
         let style = NSMutableParagraphStyle()

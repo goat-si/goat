@@ -48,6 +48,8 @@ enum NativeInlineMath {
     /// Points covered by one formula, several times a full line of tall fractions. Text from anyone may hold larger ones,
     /// and those show their source.
     private static let maximumArea: CGFloat = 200_000
+    /// Ems of a piece that cannot be cut. Shrunk to the line of a phone, its text is then still about 7 points.
+    private static let maximumEms: CGFloat = 50
 
     private final class Entry: @unchecked Sendable {
         let pieces: [NativeInlineMathPiece]
@@ -97,7 +99,7 @@ enum NativeInlineMath {
     static func boxes(_ latex: String, size: CGFloat, unbrokenWidth: CGFloat) -> [NativeMathBox] {
         guard let node = try? NativeMathParser.parse(latex) else { return [] }
         let boxes = NativeMathLayout.inlinePieces(node, size: size, unbrokenWidth: unbrokenWidth)
-        guard boxes.allSatisfy({ !$0.drawings.isEmpty && $0.width > 0 && $0.height > 0 }),
+        guard boxes.allSatisfy({ !$0.drawings.isEmpty && $0.width > 0 && $0.width <= size * maximumEms && $0.height > 0 }),
               boxes.reduce(0, { $0 + $1.width * $1.height }) <= maximumArea
         else { return [] }
         return boxes
