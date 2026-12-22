@@ -81,12 +81,12 @@ Renderer: no idle animation or render loop found in the code.
 | B3 | The same coalescing per root for Files status and cold ignore settings | Eight concurrent calls run at most two reads |
 | B5 | New-thread options and the workspace status marker stop starting git per project for facts that are in `.git` and `commondir` files, or share one read | The second request starts nothing |
 | C1 | After a failed dial, append and snapshot calls to that peer answer `Unreachable` without dialing until a wait ends | 60 s of appends to a dead peer: bounded dials |
-| C2 | One detached dial per peer shared by its callers, bounded at `election_min_ms` for voters and unknown peers and 8 s for learners | A dial of 3 s with a 2.25 s deadline comes up on relay timings |
+| C2 | Detached dials shared by a peer's callers, bounded at `election_min_ms` for voters and unknown peers and 8 s for learners. An append starts a second dial when the newest one is older than an append's deadline, for voters until they are silent for `leaderless_ms()` and for learners during their first 20 s. Votes and other urgent calls have a dial of their own. | A dial of 3 s with a 2.25 s deadline comes up on relay timings |
 | C3 | Look at the local view for a pending or stale voter change first. An error of that look still takes the old path. | An idle leader sends no extra heartbeats in 10 passes |
-| C4 | A sync round says who asked, through the debounce. Only a person clears a wait, also for "sync all". A machine that answered "disabled" is parked by `member_gen`, apart from the per-connection backoff, and tried once per hour. It leaves the park when it connects to us for memory, joins again, our setting changes, or a person asks. | 10 reconnects of a disabled machine: 1 dial |
+| C4 | (as built: an accepted or inbound session ends the park; our own next dial then waits for the next round, at most 5 minutes, while the peer's session already syncs) A sync round says who asked, through the debounce. Only a person clears a wait, also for "sync all". A machine that answered "disabled" is parked by `member_gen`, apart from the per-connection backoff, and tried once per hour. It leaves the park when it connects to us for memory, joins again, our setting changes, or a person asks. | 10 reconnects of a disabled machine: 1 dial |
 | C5 | Backoff to 60 s for the unlinked probe, reset by an offline-to-online change, an inbound stream or a new observer | 10 minutes against a refusing machine: bounded probes |
 | C6 | The transport reports each peer once as unreachable, every 5 minutes with duration and count, and once as recovered. The openraft heartbeat and replication warnings for the same failures go to debug. Errors stay. | A dead peer for 60 s gives one line |
-| D1 | `service.dial` from the host remembers 4404 per relay and node after two in a row, 5 s doubling to 30 s, at most 5 s for `goat2-raft`. A remembered relay counts as failed at once. Direct addresses are always tried. | 10 dials in 3 s cause at most two upgrades per relay |
+| D1 | `service.dial` from the host remembers 4404 per relay and node after two in a row, 5 s doubling to 30 s, at most 2 s for `goat2-raft`, because the Raft side paces itself. A remembered relay counts as failed at once. Direct addresses are always tried. | 10 dials in 3 s cause at most two upgrades per relay |
 | D2 | At most 16 relay handshakes at once **per relay**, so a dead relay delays only itself. Uplinks are exempt. | A burst of 100 dials never exceeds the limit; a dead relay does not delay a healthy one |
 | D3 | A renewed uplink pushes only to members whose last push failed or is older than the current record set | Renewing with everyone up to date pushes nothing; a member that missed a revoke still gets it |
 | E1 | `ThreadPaths` resolves each thread folder once per pass, off the async workers. The check right before a removal still builds a fresh context and resolves again. | A scan with last-used times resolves each folder at most twice, with the same holders |
@@ -101,7 +101,8 @@ Raft (C1, C2):
   does not. A new leader term starts a new streak.
 - Voters, and peers whose role is unknown: no wait until the streak is longer than `leaderless_ms()`, then at most
   `election_min_ms`. The election a silent peer can cause is then already due. During a joint change both voter sets count.
-- Learners never campaign: at most 15 s, so adding a machine again stays inside its 20 s limit.
+- Learners never campaign: at most `election_min_ms` during the first 20 s, so adding a machine again stays inside its
+  20 s limit, then at most 15 s.
 - The wait ends at once on an inbound Raft stream, a Pen offline-to-online change, a membership or route change. Each
   reset has an epoch, so an older dial that fails late sets no new wait. An online change must not close open lines.
 - Local refusals (not attached, no route, not authorized) set no wait.
@@ -150,14 +151,104 @@ Two independent plan audits (claude-opus-5-6, high, read-only), both GO-WITH-FIX
 
 ## Verification Proofs
 
-Pending.
+Each regression test failed first, on the baseline or with the fixed code removed. Counts come from test seams, mock
+networks and virtual time.
+
+Raft, a machine that is off (relay timings):
+
+| Measure | Before | After |
+|---|---|---|
+| Dials per minute, voter refuses / hangs | 35 / 29 | 15 / 7 |
+| Dials per minute, learner refuses / hangs | 34 / 30 | 4 / 2 |
+| 10 minutes with one voter and two learners off, dials to each | 298, 347, 297 | 74, 47, 31 |
+| Heartbeats of an idle leader in 20 s with 10 Hub passes | 51 | 21 |
+| Log lines per minute for a dead machine | 57 | 1 |
+
+- In that 10 minute run (3 voters, 3 learners) the term does not change, the leader keeps its lease and writes commit.
+- Relay restart sweep, 12 heartbeat phases with writes active: no election up to 6.5 s (relay) and 2.2 s (direct), with
+  the gate off and on. Past that both elect about equally often (relay 7 s: 5 against 6 of 144; direct 2.8 s: 43 against 39).
+
+Memory sync and probe:
+
+| Dials | Before | After |
+|---|---|---|
+| Sync off on the other machine, 10 reconnects and 50 writes | 41 | 1 |
+| A failing machine that flaps 60 times in 10 minutes | 120 | 8 |
+| 30 minutes with a healthy, a sync-off, an offline and a flapping machine | 125, 121, 0, 120 | 125, 1, 0, 16 |
+| Online without GOAT, 10 minutes observed | 40 | 12 |
+
+All 60 writes of the 30 minute run reach the healthy machine.
+
+Pen:
+
+| Measure | Before | After |
+|---|---|---|
+| 10 dials in 3 s to an offline member, upgrades per relay | 10 | 2 |
+| Relay handshakes at once in a burst of 100 dials | 100 | 16 |
+| Pushes when two uplinks are renewed and 3 members are current | 6 | 0 |
+
+git processes:
+
+| Case | Before | After |
+|---|---|---|
+| Turn list of a finished run | 17 | 3 |
+| Eight identical turn lists at once | 136 | 3 |
+| Eight Files status calls at once | 24 | 6 |
+| Four cold listings at once | 16 | 4 |
+| Second new-thread options request, two projects | 2 | 0 |
+
+Store and status:
+
+| Measure | Before | After |
+|---|---|---|
+| CPU per host status, a real host process with 3,201 threads | 6.62 ms | 0.19 ms |
+| Idle CPU of that host with five windows open | 0.37% | 0.13% |
+| Who started the run, log of 30,303 lines | 403 to 587 ms | first call 150 to 191 ms, then under 0.1 ms |
+| Lines read on an async worker by one `thread.send` | 3,003 | 0 |
+| Segment opens for one whole read of 6 segments | 16 | 6 |
+| Reads of one thread folder in a cleanup scan of 6 worktrees | 12 | at most 2 |
+
+The two host rows compare the shipped nightly built from `d5373ad510` with a release build of this branch, on copies of the
+same seeded store in a scratch data home, without a mesh.
+
+Not a fair claim: a CPU figure for the whole host in daily use. That needs the next nightly on the same Mac.
+
+### Reviews
+
+One red team per lane (claude-opus-5-6, high, read-only), a second round for every lane but store, then one new reviewer
+for the whole branch. Blocking findings, all fixed with a failing test first:
+
+- Pen: a renewal over a silently dead uplink could miss a revoke.
+- git: a viewer's queued read could cost a turn its checkpoint.
+- Memory sync: a machine that had turned sync on again could stay parked when one round failed.
+
+The review of the whole branch passed with 0 P0 and 0 P1.
+
+### Test runs
+
+- Every changed crate except `goat2-host`, on the merged branch before the last small fixes, macOS: 7,013 passed, 29
+  failed. The same 29 fail on the baseline on this Mac: 26 need a screen helper that does not start here, and three are
+  `a_run_stopped_after_editing_files_keeps_its_turn_diff`, `force_stop_answers_when_the_engine_never_stops` and
+  `scheduled_cleanup_snapshots_removes_restores_and_expires_managed_bare_repo_worktree`.
+- Pen: `go test ./...` has one failure, `TestServiceDialEndsWhenTheDaemonStopsUnderBackpressure`, also on the baseline.
+- The results of CI on Linux are in the pull request.
+
+NOT RUN: a live mesh, real sleep and wake, a real older version on the other side, Windows, a renderer profile with script
+names, the full `goat2-host` integration suite on macOS.
 
 ## Open Gaps
 
-1. (P2) Relay race losers finish their handshake. Cancelling early would reach the node as an aborted handshake.
-2. (P2) Host status is computed once per subscriber. It is cheap after A1 and A4, but one shared task would be cheaper.
+1. (P2) Relay race losers finish their handshake. Cancelling after the upgrade would reach the node as an aborted handshake.
+2. (P2) Host status is computed once per subscriber. It is cheap now, but one shared task would be cheaper.
 3. (P2) On macOS a change of the watched folder set makes every Files subscriber read all its open folders again.
 4. (P2) The peer boundary check starts one git process per request.
 5. (P2) The Hub's board wake pass reads a card and a board summary per remote child every 5 s.
 6. (P2) The Rust Pen (`GOAT_PEN_IMPL=rust`, opt-in) has the same missing offline memory.
-7. (P3) Go never ends idle threads, so a running Pen keeps its thread count until it restarts.
+7. (P2) `thread.send` still reads the sender's whole log once per call for `scheduled_ancestry`, now off the async workers and
+   in one pass.
+8. (P2) A run facts view that was read before a log line was damaged keeps its answer. This also holds for the approval
+   gates, which already worked this way for sealed segments. New lines are always read.
+9. (P2) A failed push is repeated at the next renewal of a node that holds the record. If no such node ever renews, the
+   next sync delivers it. A retry a few minutes after the failure would close this.
+10. (P2) The Raft gate and Pen's memory are tested together only through a stand-in for Pen's memory.
+11. (P3) Go never ends idle threads, so a running Pen keeps its thread count until it restarts.
