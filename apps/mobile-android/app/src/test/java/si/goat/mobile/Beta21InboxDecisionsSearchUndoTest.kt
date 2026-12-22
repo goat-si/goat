@@ -45,15 +45,19 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxDecisionOption
+import si.goat.mobile.features.inbox.InboxHandoffAction
+import si.goat.mobile.features.inbox.InboxHandoffHuman
 import si.goat.mobile.features.inbox.InboxQuestion
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxQueueSnapshot
+import si.goat.mobile.features.inbox.InboxQueueViewModel
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.inbox.InboxScreen
+import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.inbox.registerInboxDestinations
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
@@ -64,6 +68,7 @@ import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadsIndexPageRequest
 import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.find.HistorySearchController
@@ -148,6 +153,9 @@ class Beta21InboxDecisionsSearchUndoTest {
         var refreshes = 0
         var sideChatResult: Pair<CoreActionResult, String?> = CoreActionResult.Accepted to "env_1::side_1"
         var decisionResult: CoreActionResult = CoreActionResult.Accepted
+        var secretResult: CoreActionResult = CoreActionResult.Accepted
+        var handoffResult: CoreActionResult = CoreActionResult.Accepted
+        val indexRequests = mutableListOf<ThreadsIndexPageRequest>()
 
         override fun threadKey(environmentId: String, threadId: String) = "$environmentId::${threadId.substringAfter("::")}"
         override suspend fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> = CoreValueResult.Success(projects)
@@ -159,6 +167,11 @@ class Beta21InboxDecisionsSearchUndoTest {
         override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult =
             CoreActionResult.Accepted.also { this.answers += ref.requestId to answers }
         override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult = decisionResult
+        override suspend fun answerInboxSecret(ref: InboxRequestRef, answer: InboxSecretReply): CoreActionResult = secretResult
+        override suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult = handoffResult
+        override suspend fun openInboxHandoff(ref: InboxRequestRef): CoreValueResult<InboxHandoffHuman> =
+            (handoffResult as CoreActionResult.Rejected).let { CoreValueResult.Failure(it.message, errorCode = it.reason) }
+        override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = base.loadThreadsIndexPage(request).also { indexRequests += request }
         override suspend fun getComposerFileAttachmentCapability(environmentId: String) =
             CoreValueResult.Success(ComposerFileAttachmentCapability(supported = true))
         override suspend fun loadThreadAttachment(environmentId: String, threadId: String?, attachmentId: String): HostCallResult<HostMediaPayload> =
@@ -169,6 +182,9 @@ class Beta21InboxDecisionsSearchUndoTest {
     }
 
     private companion object {
+        /** What the live client makes of the host's `remote_outdated` refusal: its code and message, without the reason. */
+        val OUTDATED = CoreActionResult.Rejected("Update GOAT 2 on Laptop", reason = "failed_precondition")
+
         fun host(id: String, name: String, online: Boolean = true) =
             HostConnectionSummary(id, name, ConnectionRouteKind.PEN_RELAY, "$name.local", isActive = id == "env_1", isOnline = online)
     }
@@ -390,17 +406,61 @@ class Beta21InboxDecisionsSearchUndoTest {
     @Test
     fun anOutdatedMachineIsNamedWithAWayToUpdateAndCheckAgain() {
         val client = Client(items = listOf(decision("b", "Ship the release?", env = "env_2"), question("a")))
-        client.decisionResult = CoreActionResult.Rejected("This host runs an older GOAT 2.", reason = "remote_outdated")
+        client.decisionResult = OUTDATED
         val navigator = navigatorFor(client)
         decisions(client, navigator).use { screen ->
             screen.tap("Submit decision")
-            screen.awaitText("Update GOAT 2 on Laptop")
+            screen.awaitText("Machine settings")
             screen.tap("Check again")
             assertEquals(1, client.refreshes)
             assertFalse(screen.texts().any { it.contains("Update GOAT 2 on Laptop") })
             screen.tap("Submit decision")
             screen.tap("Machine settings")
             assertEquals(GoatRoute.SettingsEnvironmentDetail("env_2"), navigator.topRoute)
+        }
+    }
+
+    @Test
+    fun secretAndHandoffRefusalsFromAnOutdatedMachineAreRecognised() = runTest(UnconfinedTestDispatcher()) {
+        val secret = question("s").copy(kind = InboxQueueKind.SECRET, secretCanAnswer = true, questions = emptyList())
+        val handoff = question("h").copy(kind = InboxQueueKind.HANDOFF, handoffActions = setOf(InboxHandoffAction.OPENED), questions = emptyList())
+        val client = Client(items = listOf(secret, handoff)).apply { secretResult = OUTDATED; handoffResult = OUTDATED }
+        val actions = InboxQueueViewModel(client, backgroundScope)
+        actions.secret(secret, InboxSecretReply.Decline())
+        assertEquals(setOf("s"), actions.actions.value.outdated)
+        actions.handoff(handoff, InboxHandoffAction.OPENED)
+        assertEquals(setOf("s", "h"), actions.actions.value.outdated)
+        client.secretResult = CoreActionResult.Rejected("The value is not allowed.", reason = "failed_precondition")
+        actions.secret(secret, InboxSecretReply.Decline())
+        assertEquals("Another refusal is not about the machine", setOf("h"), actions.actions.value.outdated)
+    }
+
+    @Test
+    fun aRefusedAnswerThatWasSkippedIsNotALoadingError() {
+        val client = Client(items = listOf(decision("b", "Ship the release?"), question("a")))
+        client.decisionResult = CoreActionResult.Rejected("You cannot answer this.")
+        decisions(client).use { screen ->
+            screen.tap("Submit decision")
+            screen.tap("Skip")
+            screen.awaitText("You cannot answer this.")
+            assertFalse(screen.texts().contains("Some decisions could not be loaded."))
+            assertFalse(screen.texts().contains("Retry"))
+            screen.tap("Show request")
+            screen.awaitText("Ship the release?")
+        }
+    }
+
+    @Test
+    fun unreadableThreadsOfAnUnpairedMachineAreForgotten() {
+        hello("env_9")
+        HostLiveFeatureFrameBus.dispatch(
+            "env_9",
+            JSONObject().put("type", "inbox").put("items", JSONArray())
+                .put("unreadable", JSONObject().put("threadIds", JSONArray(listOf("thr_7"))).put("total", 1)),
+        )
+        decisions(Client()).use { screen ->
+            screen.awaitText("No pending thread requests")
+            assertFalse(screen.texts().contains("Some decisions could not be loaded."))
         }
     }
 
@@ -569,6 +629,11 @@ class Beta21InboxDecisionsSearchUndoTest {
             awaitEquals("Every workspace is its own project", 4) { labels().size }
             val options = viewModel.uiState.value.availableProjects
             awaitEquals("A project key of another mode shows all projects", 3) { titles().size }
+            viewModel.updateSearchQuery("work")
+            awaitEquals("The host searches all projects too", listOf<String?>(null)) {
+                client.indexRequests.filter { it.searchQuery == "work" }.map { it.projectKey }
+            }
+            viewModel.updateSearchQuery("")
             assertEquals("Projects with the same name can be told apart", 4, options.map { it.label to it.machines }.distinct().size)
             viewModel.selectProject(options.single { it.machines.orEmpty().contains("Laptop") }.key)
             awaitEquals("Only the picked workspace", listOf("Laptop work")) { titles() }
@@ -608,6 +673,8 @@ class Beta21InboxDecisionsSearchUndoTest {
             assertEquals(9L, added.sizeBytes)
             val stored = context.contentResolver.openInputStream(android.net.Uri.parse(added.uriString))!!.use { it.readBytes() }
             assertArrayEquals("hello zip".toByteArray(), stored)
+            val path = requireNotNull(android.net.Uri.parse(added.uriString).path)
+            assertTrue("A file from a host stays out of device backups", path.startsWith(context.noBackupFilesDir.path))
         }
     }
 
@@ -652,6 +719,8 @@ class Beta21InboxDecisionsSearchUndoTest {
             val search = requireNotNull(services.historySearch)
             val request = HistorySearchRequest("port", HistorySearchScope.ALL, "env_1::thr_1")
             assertEquals("Laptop is offline.", runCatching { search.search(request) }.exceptionOrNull()?.message)
+            studio = CoreValueResult.Failure("Studio is busy.")
+            assertEquals("Studio is busy.", runCatching { search.search(request) }.exceptionOrNull()?.message)
             studio = hit
             assertEquals("Matches that were found are still shown", 1, search.search(request).hits.size)
             studio = empty

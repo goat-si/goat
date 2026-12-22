@@ -147,7 +147,7 @@ fun InboxScreen(
         if (navigator.canOpen(GoatRouteName.Thread) && !item.environmentId.isNullOrBlank() && item.threadId.isNotBlank()) ({
             navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(item.environmentId, item.threadId))))
         }) else null
-    val openSideChat: ((String) -> Unit)? = if (navigator.canOpen(GoatRouteName.Thread)) navigator::openInboxThread else null
+    val openSideChat = navigator.inboxSideChatOpener()
 
     val empty = queue.items.isEmpty() && queue.checkingItem == null && !queue.isLoading && queue.unreachable.isEmpty()
     if (empty) {

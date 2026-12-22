@@ -131,8 +131,7 @@ class ThreadsViewModel(
         ThreadsPartitionSeamInputs(metadata, drafts, projects)
     }
 
-    /** The host's index knows no path keys, so it then answers for all projects. */
-    private val indexProjectKey: String? get() = filterStore.selectedProjectKey?.takeUnless(::isPathProjectKey)
+    private val indexProjectKey: String? get() = indexProjectKey(filterStore.selectedProjectKey)
     private val projectOptionsCache = ThreadsProjectOptionsCache()
     private val priorityHoldTracker = ThreadsPriorityHoldTracker()
     private val liveWorkingGuard = ThreadsLiveWorkingGuard()

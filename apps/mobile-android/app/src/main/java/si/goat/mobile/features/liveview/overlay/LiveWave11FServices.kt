@@ -410,9 +410,9 @@ internal class LiveWave11FThreadServices(
                     )
                 }
             }
+            // "No matches" would be wrong while a machine could not be searched. The call below hides such failures.
+            if (collected.isEmpty()) failure?.let { throw HistorySearchFailedException(it) }
             if (anySuccess) {
-                // "No matches" would be wrong while a machine could not be searched.
-                if (collected.isEmpty()) failure?.let { throw HistorySearchFailedException(it) }
                 return@HistorySearchClient HistorySearchResult(hits = collected, localOnly = localOnly)
             }
         }

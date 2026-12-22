@@ -75,14 +75,15 @@ internal fun DecisionNoticesSection(
         if (notices.unreadableMore > 0) MutedText(
             pluralStringResource(R.plurals.decisions_notice_unreadable_more, notices.unreadableMore, notices.unreadableMore),
         )
-        notices.failedAnswers.forEach { (item, message) ->
-            NoticeCard(item.threadTitle, message) {
-                GoatInboxActionPill(stringResource(R.string.decisions_notice_show_request), false, true) { onShowRequest(item) }
-            }
-        }
         GoatInboxActionPill(stringResource(R.string.decisions_notice_retry), false, !refreshing) { runRefresh() }
     }
     refreshError?.let { GoatInboxError(it) }
+    // Loading again does not send an answer again, so these offer the request itself.
+    notices.failedAnswers.forEach { (item, message) ->
+        NoticeCard(item.threadTitle, message) {
+            GoatInboxActionPill(stringResource(R.string.decisions_notice_show_request), false, true) { onShowRequest(item) }
+        }
+    }
     if (notices.olderApprovals.isNotEmpty()) {
         val count = notices.olderApprovals.size
         MutedText(pluralStringResource(R.plurals.decisions_notice_older_approvals, count, count))

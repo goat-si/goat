@@ -17,8 +17,15 @@ import si.goat.mobile.features.threads.ThreadListStatus
  */
 internal const val OLDER_APPROVAL_AGE_MS: Long = 5 * 60_000L
 
-/** The host's refusal code when the other machine runs an older GOAT 2. */
-internal const val REMOTE_OUTDATED = "remote_outdated"
+/**
+ * Whether the host refused because the request's machine runs an older GOAT 2 (`remote_outdated`).
+ *
+ * The native client hands over the code and message of a refusal but not its reason (crates/goat2-client-ffi
+ * ingest/parser.rs `RawErrorObj`), so the refusal is also known by the host's own sentence, which it does not translate
+ * (crates/goat2-host-core/src/mcp/remote_dispatch/ui_control.rs:46-56,65-79).
+ */
+internal fun isMachineOutdated(reason: String?, message: String): Boolean =
+    reason == "remote_outdated" || reason == "failed_precondition" && message.startsWith("Update GOAT 2 on ")
 
 /** Threads a host left out of its inbox because it could not read them (`InboxUnreadable`). [total] can exceed the named ones. */
 internal data class InboxUnreadableThreads(val threadIds: List<String>, val total: Int)
@@ -55,8 +62,8 @@ internal data class DecisionNotices(
     val failedAnswers: List<DecisionFailedAnswer> = emptyList(),
     val olderApprovals: List<DecisionThreadRow> = emptyList(),
 ) {
-    val hasErrors: Boolean get() = unreadable.isNotEmpty() || unreadableMore > 0 || failedAnswers.isNotEmpty()
-    val isEmpty: Boolean get() = !hasErrors && outdated.isEmpty() && olderApprovals.isEmpty()
+    val hasErrors: Boolean get() = unreadable.isNotEmpty() || unreadableMore > 0
+    val isEmpty: Boolean get() = !hasErrors && failedAnswers.isEmpty() && outdated.isEmpty() && olderApprovals.isEmpty()
 }
 
 internal fun decisionNotices(
@@ -77,7 +84,8 @@ internal fun decisionNotices(
     )
     val threads = workspace.threads.associateBy { key(it.environmentId, HostScopedThreadId.parse(it.id).threadId) }
 
-    val unread = unreadable.filterKeys(::reachable)
+    // Hosts keep their last list here, so one that is no longer paired is left out.
+    val unread = unreadable.filterKeys { it in hosts && reachable(it) }
     val unreadRows = unread.flatMap { (environmentId, found) -> found.threadIds.map { row(environmentId, it, threads[key(environmentId, it)]) } }
     val unreadKeys = unreadRows.mapTo(HashSet()) { key(it.environmentId, it.threadId) }
 

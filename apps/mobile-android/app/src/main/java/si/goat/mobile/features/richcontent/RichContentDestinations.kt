@@ -78,10 +78,10 @@ private class ComposerDraftTarget(
     override suspend fun addFile(name: String, mimeType: String, bytes: ByteArray): String? {
         val capability = (client.getComposerFileAttachmentCapability(environmentId) as? CoreValueResult.Success)?.value
         val maxBytes = capability?.takeIf { it.supported && it.attachmentUploadsEnabled }?.maxUploadBytes
-        val file = File(attachmentFolder(), File(name).name.ifBlank { "file" })
+        val file = newAttachmentFile()
         val candidate = CandidateAttachmentInput(
             id = "att-zip-${UUID.randomUUID()}",
-            name = file.name,
+            name = File(name).name.ifBlank { "file" },
             uriString = Uri.fromFile(file).toString(),
             mimeType = mimeType,
             sizeBytes = bytes.size.toLong(),
@@ -89,22 +89,28 @@ private class ComposerDraftTarget(
         fun outcome() = validatePickedFileCandidates(drafts.get(threadKey).attachments.size, maxBytes, listOf(candidate))
         outcome().error?.let { return it.resolve(context.resources) }
         requireNotNull(file.parentFile).mkdirs()
-        file.writeBytes(bytes)
         var error: String? = null
-        // Checked again with the draft locked: another file can have taken the last place meanwhile.
-        drafts.mutate(threadKey) { draft ->
-            val checked = validatePickedFileCandidates(draft.attachments.size, maxBytes, listOf(candidate))
-            error = checked.error?.resolve(context.resources)
-            if (error == null) draft.appendDraftFiles(checked.accepted) else draft
+        var added = false
+        try {
+            file.writeBytes(bytes)
+            // Checked again with the draft locked: another file can have taken the last place meanwhile.
+            drafts.mutate(threadKey) { draft ->
+                val checked = validatePickedFileCandidates(draft.attachments.size, maxBytes, listOf(candidate))
+                error = checked.error?.resolve(context.resources)
+                added = error == null
+                if (added) draft.appendDraftFiles(checked.accepted) else draft
+            }
+        } finally {
+            if (!added) file.delete()
         }
-        if (error != null) file.parentFile?.deleteRecursively()
         return error
     }
 
-    private fun attachmentFolder(): File {
-        val root = File(context.filesDir, "composer-attachments")
+    /** Named by id, since a name from an archive can be too long for a file. Device backups leave this folder out. */
+    private fun newAttachmentFile(): File {
+        val root = File(context.noBackupFilesDir, "composer-attachments")
         val oldest = System.currentTimeMillis() - KEEP_ATTACHMENTS_MS
-        root.listFiles()?.filter { it.lastModified() < oldest }?.forEach { it.deleteRecursively() }
+        root.listFiles()?.filter { it.lastModified() < oldest }?.forEach { it.delete() }
         return File(root, UUID.randomUUID().toString())
     }
 

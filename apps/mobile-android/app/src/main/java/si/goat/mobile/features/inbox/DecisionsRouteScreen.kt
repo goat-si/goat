@@ -227,7 +227,7 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient, target: GoatDecisi
                     GoatInboxActionCard {
                         InboxRequestBody(item.copy(paused = item.paused || item == queue.checkingItem), true, actions, actionState,
                             onApprove = { actions.approve(item, it, grouped = false) }, onOpenThread = null, decisionsRoute = true,
-                            onOpenSideChat = if (canOpenThread) navigator::openInboxThread else null)
+                            onOpenSideChat = navigator.inboxSideChatOpener())
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

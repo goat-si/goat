@@ -315,6 +315,7 @@ class InboxQueueViewModel(
                         }
                         is CoreValueResult.Failure -> CoreActionResult.Rejected(
                             opened.message.ifBlank { "Could not open this handoff. Check its status and your permissions." },
+                            reason = opened.errorCode,
                         )
                     }
                 } else {
@@ -325,7 +326,7 @@ class InboxQueueViewModel(
                             handoffClipboard?.clearNow()
                             CoreActionResult.Accepted
                         }
-                        is CoreActionResult.Rejected -> CoreActionResult.Rejected(res.message.ifBlank { "Could not answer the request. Try again." })
+                        is CoreActionResult.Rejected -> res.copy(message = res.message.ifBlank { "Could not answer the request. Try again." })
                         is CoreActionResult.Unavailable -> CoreActionResult.Unavailable(res.reason.ifBlank { "Could not answer the request. Try again." })
                         is CoreActionResult.QueuedOffline -> CoreActionResult.QueuedOffline(res.outboxId, res.message.ifBlank { "Could not answer the request. Try again." })
                     }
@@ -363,8 +364,10 @@ class InboxQueueViewModel(
                 val latest = current(live)
                 if (latest == null || !latest.acceptsSecret(answer))
                     CoreActionResult.Rejected("Could not answer the request. Try again.")
-                else when (client.answerInboxSecret(requireNotNull(latest.requestRef()), answer)) {
+                else when (val res = client.answerInboxSecret(requireNotNull(latest.requestRef()), answer)) {
                     CoreActionResult.Accepted -> { onAccepted(); CoreActionResult.Accepted }
+                    is CoreActionResult.Rejected -> res.takeIf { isMachineOutdated(it.reason, it.message) }
+                        ?: CoreActionResult.Rejected("Could not answer the request. Try again.")
                     else -> CoreActionResult.Rejected("Could not answer the request. Try again.")
                 }
             } catch (e: CancellationException) { throw e
@@ -385,7 +388,7 @@ class InboxQueueViewModel(
                     is CoreActionResult.QueuedOffline -> result.message
                 }
                 setError(id, error)
-                if ((result as? CoreActionResult.Rejected)?.reason == REMOTE_OUTDATED) state.update { it.copy(outdated = it.outdated + id) }
+                if (result is CoreActionResult.Rejected && isMachineOutdated(result.reason, result.message)) state.update { it.copy(outdated = it.outdated + id) }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
                 setError(id, e.message?.trim()?.takeIf(String::isNotEmpty) ?: "Could not send answer.")

@@ -18,9 +18,19 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 private const val WORKSPACE_KEY_PREFIX = "project-path:"
 private const val REPOSITORY_PATH_KEY_PREFIX = "repository-path:"
 
-/** True for a key that names a path. The host's thread index cannot filter by such a key. */
+/** True for a key that names a path. */
 internal fun isPathProjectKey(key: String): Boolean =
     key.startsWith(WORKSPACE_KEY_PREFIX) || key.startsWith(REPOSITORY_PATH_KEY_PREFIX)
+
+private fun SettingsProjectGrouping.fitsProjectKey(key: String): Boolean = when (this) {
+    SettingsProjectGrouping.REPOSITORY -> !isPathProjectKey(key)
+    SettingsProjectGrouping.REPOSITORY_PATH -> !key.startsWith(WORKSPACE_KEY_PREFIX)
+    SettingsProjectGrouping.SEPARATE -> key.startsWith(WORKSPACE_KEY_PREFIX) || key == SCRATCH_PROJECT_KEY
+}
+
+/** The project to ask a host's thread index for, or null for all: the list ignores [key] too, or the index has no such key. */
+internal fun indexProjectKey(key: String?): String? =
+    key?.takeIf { !isPathProjectKey(it) && ThreadProjectGroupingSetting.mode.value.fitsProjectKey(it) }
 
 /**
  * Groups projects the way Settings > Project grouping says (RN `deriveLogicalProjectKey`, projectGrouping.ts:129-189).
@@ -39,11 +49,7 @@ class ThreadProjectGrouping internal constructor(
     private val keys = HashMap<PaletteProject, String>().apply { projects.forEach { put(it, deriveKey(it)) } }
 
     /** Whether [key] could have been picked in this mode. A key kept from another mode shows all projects, as in RN. */
-    internal fun fits(key: String): Boolean = when (mode) {
-        SettingsProjectGrouping.REPOSITORY -> !isPathProjectKey(key)
-        SettingsProjectGrouping.REPOSITORY_PATH -> !key.startsWith(WORKSPACE_KEY_PREFIX)
-        SettingsProjectGrouping.SEPARATE -> key.startsWith(WORKSPACE_KEY_PREFIX) || key == SCRATCH_PROJECT_KEY
-    }
+    internal fun fits(key: String): Boolean = mode.fitsProjectKey(key)
 
     internal fun projectKey(project: PaletteProject): String = keys[project] ?: deriveKey(project)
 
