@@ -104,6 +104,8 @@ pub enum ArtifactStoreError {
     CapacityExceeded { bytes: i64, max: i64 },
     #[error("artifact wire contract violation `{code}`: {reason}")]
     ContractViolation { code: String, reason: String },
+    #[error("artifact cache storage failed: {reason}")]
+    Persistence { reason: String },
 }
 
 /// Capabilities declared by an artifact (`goat2-contracts::ArtifactCapabilities`).
