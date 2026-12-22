@@ -224,8 +224,9 @@ public struct ThreadMarkdownRendererView: View {
 
                     case .mathBlock(_, let latex):
                         if GoatReadingPreferences.shared.rendersMath {
-                            MarkdownMathBlockView(
+                            NativeMathBlockView(
                                 latex: latex,
+                                isMuted: isMutedProse,
                                 insideBorderedSurface: insideBorderedSurface
                             )
                         } else {
@@ -517,31 +518,6 @@ private struct MarkdownDetailsFoldView: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(insideBorderedSurface ? palette.screen.color : palette.card.color)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
-    }
-}
-
-/// Display LaTeX math block (`$$...$$` / `\[...\]`) (`P0-04`).
-private struct MarkdownMathBlockView: View {
-    @Environment(\.goatPalette) private var palette
-    let latex: String
-    let insideBorderedSurface: Bool
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Text(latex)
-                .goatScaledFont(size: ThreadRNFeedStyle.codeDesignSize, design: .monospaced)
-                .foregroundStyle(palette.foreground.color)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(insideBorderedSurface ? palette.screen.color : palette.recessedTray.color)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
