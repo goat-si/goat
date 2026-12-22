@@ -140,6 +140,8 @@ pub async fn run_shell_script_with_env(
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let mut cmd = tokio::process::Command::new(shell);
     cmd.no_console_window();
+    // As for setup scripts: this host's own wiring and a folder inherited from GOAT 1 stay out.
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.arg("-l").arg("-c").arg(command).current_dir(cwd);
     let home = goat2_engine_api::home::home_dir();
     let scratch_target = worktree.unwrap_or(cwd);
