@@ -11,17 +11,18 @@
 //!   aborted while still in `Staged` (never deleting a `Committing` directory so crash recovery
 //!   can safely roll forward).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use goat2_memory::MemoryError;
+use goat2_memory::forget::read_tombstones;
 use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
 
 use super::{
-    CandidateFilePlan, DreamStagingManifest, StagedAgentEdit, StagedFileEntry, StagingState,
-    WATERMARK_DIR, atomic_write_bytes_no_symlinks, sha256_str_hex,
+    CandidateFilePlan, DreamStagingManifest, PendingL1Approval, StagedAgentEdit, StagedFileEntry,
+    StagingState, WATERMARK_DIR, atomic_write_bytes_no_symlinks, sha256_str_hex,
 };
 
 /// Result of attempting to look up or reserve a slot in [`DreamStagingOverlay`].
