@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "../../test-fixtures/headlessChrome.ts";
+import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./testing/headlessChrome.test.harness.ts";
 import { createAutomationDomHelpers } from "./AutomationDomHelpers.ts";
 import type { FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createOopifRouter } from "./OopifRouting.ts";
