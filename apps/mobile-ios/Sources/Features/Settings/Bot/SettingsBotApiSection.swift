@@ -16,6 +16,16 @@ struct SettingsBotApiSection: View {
     private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
 
     var body: some View {
+        if model.hasNoBots {
+            EmptyView()
+        } else {
+            section
+                // Another bot's calls load when the person opens them.
+                .onChange(of: model.selectedID) { _, _ in callsOpen = false }
+        }
+    }
+
+    private var section: some View {
         Section {
             if model.bots.count > 1 {
                 Picker(SettingsBotApiCopy.bot(locale), selection: Binding(
@@ -57,8 +67,6 @@ struct SettingsBotApiSection: View {
             .onChange(of: callsOpen) { _, open in
                 if open, model.attempts == nil { Task { await model.refreshAttempts() } }
             }
-            // Another bot's calls load when the person opens them.
-            .onChange(of: model.selectedID) { _, _ in callsOpen = false }
     }
 
     @ViewBuilder

@@ -16,6 +16,8 @@ final class SettingsBotApiModel {
     private let loadAttempts: @MainActor (String) async throws -> [BotApiAttemptRecord]
     private(set) var bots: [SettingsBotApiBot] = []
     private(set) var selectedID: String?
+    /// The computer answered and has no bot: there is nothing to show.
+    private(set) var hasNoBots = false
     private(set) var status: BotApiStatusRecord?
     private(set) var statusError: String?
     private(set) var loading = false
@@ -35,7 +37,7 @@ final class SettingsBotApiModel {
         do {
             let listed = try await loadBots()
             guard !Task.isCancelled else { return }
-            bots = listed
+            bots = listed; hasNoBots = listed.isEmpty
         } catch {
             guard !(error is CancellationError), !Task.isCancelled else { return }
             statusError = SettingsBotErrorFormatter.message(error, fallback: SettingsBotApiCopy.failed())

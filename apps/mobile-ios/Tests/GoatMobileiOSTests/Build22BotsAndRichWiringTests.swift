@@ -307,6 +307,9 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         let en = Locale(identifier: "en"), ko = Locale(identifier: "ko")
         XCTAssertEqual([BotStallDockCopy.stop(locale: en), BotStallDockCopy.wait(locale: en)], ["Stop", "Keep waiting"])
         XCTAssertEqual([BotStallDockCopy.stop(locale: ko), BotStallDockCopy.wait(locale: ko)], ["중지", "계속 기다리기"])
+        let stall = BotWorkStallNotice(threadID: "t", runID: "r", lastActivityAt: Self.stalledSince, title: "Docs")
+        XCTAssertTrue(BotStallDockCopy.line(stall, locale: en).hasPrefix("“Docs”: no progress since "))
+        XCTAssertTrue(BotStallDockCopy.line(stall, locale: ko).hasSuffix(" 이후 진행 없음"))
     }
 
     // MARK: - I-24: pasted images
@@ -357,12 +360,28 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
 
     func testLiveHtmlPromptNeedsARecentTouchAndEachTouchSendsOnce() {
         let gate = LiveHtmlTouchGate()
+        func touch(from start: CGPoint = .zero, to end: CGPoint = CGPoint(x: 4, y: 4), at now: TimeInterval) {
+            gate.touchBegan(at: start)
+            gate.touchEnded(at: end, now: now)
+        }
         XCTAssertFalse(gate.consumeTouch(at: 10), "a script cannot send by itself")
-        gate.recordTouchEnd(at: 10)
+        touch(at: 10)
         XCTAssertFalse(gate.consumeTouch(at: 11.6))
-        gate.recordTouchEnd(at: 20)
+        touch(at: 20)
         XCTAssertTrue(gate.consumeTouch(at: 21.5))
         XCTAssertFalse(gate.consumeTouch(at: 21.5))
+        touch(to: CGPoint(x: 0, y: 40), at: 30)
+        XCTAssertFalse(gate.consumeTouch(at: 30.1), "a scroll over the visual is not a tap on it")
+        gate.touchBegan(at: .zero)
+        gate.touchCancelled()
+        gate.touchEnded(at: .zero, now: 40)
+        XCTAssertFalse(gate.consumeTouch(at: 40.1))
+    }
+
+    func testTheVisualAsksTheTouchGateBeforeItSends() throws {
+        let view = try source("Features/RichContent/Renderers/LiveHtmlWebView.swift")
+        XCTAssertTrue(view.contains("if touchGate.takePrompt() { onSendPrompt?(prompt) }"))
+        XCTAssertTrue(view.contains(".background(LiveHtmlTouchObserver(gate: touchGate))"))
     }
 
     func testBotLiveHtmlPromptSendsAMessageAndKeepsTheDraft() async throws {

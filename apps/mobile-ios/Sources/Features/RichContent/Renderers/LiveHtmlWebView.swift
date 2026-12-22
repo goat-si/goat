@@ -74,9 +74,20 @@ public struct LiveHtmlHeightCoalescer: Sendable, Equatable {
 @MainActor
 final class LiveHtmlTouchGate {
     static let window: TimeInterval = 1.5
+    /// Farther than this is a scroll that started on the visual, which asks for nothing.
+    static let tapTravel: CGFloat = 10
+    private var touchStart: CGPoint?
     private var lastTouchEnd: TimeInterval?
 
-    func recordTouchEnd(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) { lastTouchEnd = now }
+    /// Points are in the window, so the feed moving under the finger counts as travel.
+    func touchBegan(at point: CGPoint) { touchStart = point }
+    func touchCancelled() { touchStart = nil }
+
+    func touchEnded(at point: CGPoint, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        defer { touchStart = nil }
+        guard let start = touchStart, hypot(point.x - start.x, point.y - start.y) <= Self.tapTravel else { return }
+        lastTouchEnd = now
+    }
 
     func takePrompt(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         #if canImport(UIKit)
@@ -138,19 +149,31 @@ private struct LiveHtmlTouchObserver: UIViewRepresentable {
             delegate = self
         }
 
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard numberOfTouches == 1, let touch = touches.first else { return gate.touchCancelled() }
+            gate.touchBegan(at: touch.location(in: nil))
+        }
+
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-            gate.recordTouchEnd()
+            if let touch = touches.first { gate.touchEnded(at: touch.location(in: nil)) }
             state = .failed
         }
 
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            gate.touchCancelled()
+            state = .failed
+        }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let marker, let window = marker.window,
-                  marker.convert(marker.bounds, to: window).contains(touch.location(in: window)) else { return false }
+            guard let marker, let window = marker.window else { return false }
+            let own = marker.convert(marker.bounds, to: window)
+            guard own.contains(touch.location(in: window)) else { return false }
             var view = touch.view
             while let candidate = view, !(candidate is WKWebView) { view = candidate.superview }
-            return view != nil
+            // This visual's own web view fills the marker; one in a sheet over it does not.
+            guard let touched = view.map({ $0.convert($0.bounds, to: window) }) else { return false }
+            return abs(touched.minX - own.minX) < 1 && abs(touched.minY - own.minY) < 1
+                && abs(touched.width - own.width) < 1 && abs(touched.height - own.height) < 1
         }
 
         func gestureRecognizer(

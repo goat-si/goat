@@ -70,7 +70,8 @@ public final class BotWorkController {
         guard !stallsMissingNotice.isEmpty,
               let signals = try? await client.loadBotChatSignals(botID: serviceBotID, chatID: chatID),
               !Task.isCancelled else { return }
-        notices = signals.stallNotices
+        // An older stall's notice can have left the newest page; the ledger decides whether it still counts.
+        notices = notices.filter { !signals.stallNotices.contains($0) } + signals.stallNotices
     }
 
     public var currentStalls: [BotWorkStallNotice] {
@@ -126,10 +127,15 @@ public final class BotWorkController {
 }
 
 public enum BotStallDockCopy {
-    public static func line(title: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale)
-            ? "“\(title)” 작업이 진행되지 않고 있습니다."
-            : "“\(title)” hasn’t shown progress recently."
+    public static func line(_ stall: BotWorkStallNotice, locale: Locale) -> String {
+        let time = RFC3339FastParser.parseDate(stall.lastActivityAt).map { date in
+            date.formatted(Date.FormatStyle(
+                date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened
+            ).locale(locale))
+        } ?? stall.lastActivityAt
+        return GoatL10n.isKoreanLocale(locale)
+            ? "“\(stall.title)”: \(time) 이후 진행 없음"
+            : "“\(stall.title)”: no progress since \(time)"
     }
 
     public static func label(locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "멈춘 작업" : "Stalled work" }
@@ -187,7 +193,7 @@ public struct BotStallDockView: View {
     private func card(_ stall: BotWorkStallNotice, locale: Locale) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button { onOpenTask(stall) } label: {
-                Text(BotStallDockCopy.line(title: stall.title, locale: locale))
+                Text(BotStallDockCopy.line(stall, locale: locale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foreground.color)
                     .multilineTextAlignment(.leading)

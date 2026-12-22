@@ -97,6 +97,8 @@ final class GoatBotChatApprovalController {
     /// The card a typed answer binds to, read while it is on screen.
     private(set) var target: Target?
     private(set) var isSending = false
+    /// The answer on its way: Send tapped again with the same text adds nothing.
+    private var sendingText: String?
     private(set) var error: String?
 
     /// The only open request of the chat, when it is a card the person can answer now.
@@ -120,14 +122,16 @@ final class GoatBotChatApprovalController {
     /// The composer's send: an answer to the card when it is one, else the message it always was.
     @discardableResult
     func submit(_ viewModel: GoatBotFullViewModel, locale: Locale = GoatL10n.activeLocale) -> Task<Void, Never>? {
-        guard isAnswer(viewModel) else {
+        let text = viewModel.composerText, opened = viewModel.generation
+        if sendingText == text { return nil }
+        guard sendingText == nil, isAnswer(viewModel) else {
             viewModel.sendWithComposerTriggers()
             return nil
         }
-        guard !isSending else { return nil }
-        let text = viewModel.composerText, opened = viewModel.generation
+        sendingText = text
         return Task {
             let answer = await self.answer(viewModel, locale: locale)
+            sendingText = nil
             guard viewModel.generation == opened, viewModel.composerText == text else { return }
             switch answer {
             case .sent: viewModel.composerText = ""
@@ -172,6 +176,7 @@ final class GoatBotChatApprovalController {
             // The card stays locked until the host's log closes it, as a tapped answer does.
             return .sent
         } catch {
+            self.target = nil // The next try binds the request as it is then.
             guard viewModel.generation == opened else { return .refused }
             viewModel.approvalsInFlight.remove(card.requestID)
             if let refusal = error as? LiveStructuredRPCError, refusal.reason == "invalid_params" { return .fallback }
@@ -190,11 +195,12 @@ final class GoatBotChatApprovalController {
             botID: viewModel.canonicalServiceBotID(for: bot), chatID: chatID
         ) else { return .unconfirmed }
         guard signals.canAnswerFromChat else { return .notAnswerable }
-        guard let request = signals.openRequests.first(where: { $0.requestID == card.requestID }),
-              Self.shows(card, request) else { return .unconfirmed }
+        guard let request = signals.openRequests.first(where: { $0.requestID == card.requestID }) else { return .unconfirmed }
+        // A sign-in or handoff card takes no typed answer, so the words stay a message.
         guard signals.openRequests.count == 1, let binding = GoatBotTypedApproval.binding(for: request) else {
             return .notAnswerable
         }
+        guard Self.shows(card, request) else { return .unconfirmed }
         return .ready(Target(binding: binding, environmentID: signals.environmentID))
     }
 
