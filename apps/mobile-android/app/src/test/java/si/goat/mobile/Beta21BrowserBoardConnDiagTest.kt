@@ -51,6 +51,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -94,8 +95,10 @@ import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.features.pairing.pairing.ConnectionHopResult
 import si.goat.mobile.features.pairing.pairing.ConnectionPhase
+import si.goat.mobile.features.pairing.pairing.HostConnectionFailure
 import si.goat.mobile.features.pairing.pairing.LivePairingHost
 import si.goat.mobile.features.pairing.pairing.SavedEnvironment
+import si.goat.mobile.features.pairing.pairing.diagnoseHostConnection
 import si.goat.mobile.features.threads.board.BoardAuthor
 import si.goat.mobile.features.threads.board.BoardEvent
 import si.goat.mobile.features.threads.board.BoardEventKind
@@ -273,18 +276,17 @@ class Beta21BrowserBoardConnDiagTest {
         assertNotNull(vm.uiState.value.frame)
     }
 
-    /** The thread's "View browser" chip opens the view without naming a tab. */
+    /** Such a view follows the thread's newest tab, so the tab the control state names may not be the one on screen. */
     @Test
-    fun aViewOpenedWithoutATabCanCloseTheOneTheHostNames() = browserTest {
+    fun aViewOpenedWithoutATabNeverGuessesWhichOneToClose() = browserTest {
         val client = BrowserClient()
         val vm = browserViewModel(client, tabId = null)
         assertFalse(vm.uiState.value.canCloseTab)
         vm.onControlState(RemoteBrowserControlState("thr-1", RemoteBrowserSurface.BROWSER, "tab-9", RemoteBrowserController.AGENT))
-        assertTrue(vm.uiState.value.canCloseTab)
-        vm.closeTab(vm.uiState.value.openTabId!!)
+        assertFalse(vm.uiState.value.canCloseTab)
+        vm.closeTab("tab-9")
         runCurrent()
-        assertEquals(listOf("thr-1" to "tab-9"), client.closed)
-        assertEquals("windowGone", vm.uiState.value.unavailableReason)
+        assertTrue(client.closed.isEmpty())
     }
 
     @Test
@@ -666,12 +668,11 @@ class Beta21BrowserBoardConnDiagTest {
 
     /** A repeating timer would keep the shipped client busy for as long as the app runs. */
     @Test
-    fun aConnectedMachineIsNotReadAgainAndAgain() = linkTest { link ->
-        link.connect()
-        runCurrent()
+    fun aWaitingMachineIsNotReadAgainAndAgain() = linkTest { link ->
         var reads = 0
         val host = LivePairingHost(
             scope = backgroundScope,
+            // Offline and waiting: only an offline machine asks the supervisor.
             workspaceFlow = MutableStateFlow(link.client.workspace.value),
             pairingController = LiveGoatCoreClientPairing(
                 bridge = FakeNativeClientBridge(), penChannel = PenChannel.DEV, secretStore = HostStore(),
@@ -683,12 +684,13 @@ class Beta21BrowserBoardConnDiagTest {
             onSelectHost = { CoreActionResult.Accepted },
             onReconnectHost = { CoreActionResult.Accepted },
             onForgetHost = { CoreActionResult.Accepted },
-            supervisorStateFor = { reads += 1; SupervisorHostState.Connected("s", 0L, 0L) },
+            supervisorStateFor = { reads += 1; SupervisorHostState.Backoff(1, Long.MAX_VALUE, "transport_closed") },
         )
         backgroundScope.launch { host.connections.collect {} }
         testScheduler.advanceTimeBy(5_000L)
         runCurrent()
         val settled = reads
+        assertTrue("the machine was read at all", settled > 0)
         testScheduler.advanceTimeBy(600_000L)
         runCurrent()
         assertEquals(settled, reads)
@@ -701,6 +703,17 @@ class Beta21BrowserBoardConnDiagTest {
         assertEquals("GOAT on Alpha did not accept this device", diagnosis.headline)
         assertTrue(diagnosis.steps.toString(), diagnosis.steps.any { it.contains("pair this phone with it again") })
         assertEquals(ConnectionPhase.ERROR, link.row.phase)
+    }
+
+    @Test
+    fun aTimeoutBlamesNeitherSide() {
+        val diagnosis = diagnoseHostConnection(
+            host = "Alpha", routeKind = ConnectionRouteKind.PEN_RELAY, refused = false,
+            failure = HostConnectionFailure("pending_dial_timeout", 2, null), dialFailure = null,
+        )!!
+        assertEquals("This device can't reach GOAT on Alpha", diagnosis.headline)
+        assertEquals("Check this device's internet connection.", diagnosis.steps.first())
+        assertEquals("pending_dial_timeout", diagnosis.facts.toMap()["Cause"])
     }
 
     @Test

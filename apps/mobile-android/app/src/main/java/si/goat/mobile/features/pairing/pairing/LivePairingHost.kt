@@ -403,7 +403,6 @@ internal fun diagnoseHostConnection(
 ): ConnectionDiagnosis? {
     if (!refused && failure == null) return null
     val reason = failure?.reason.orEmpty()
-    val checkHost = "On $host, check Settings > Connections."
     val failedHop: PenHop
     var provenHops = false
     val headline: String
@@ -437,15 +436,9 @@ internal fun diagnoseHostConnection(
             steps = listOf("Wait a minute. GOAT retries on its own.", "On the same network, add a direct address for $host.")
             cause = reason
         }
-        "timeout" in reason -> {
-            failedHop = PenHop.SERVER
-            headline = "$host did not answer in time"
-            steps = listOf("Make sure $host is awake and online.", checkHost)
-            cause = reason
-        }
         else -> {
             failedHop = PenHop.SERVER
-            // A dropped socket does not say which side lost it, so the text blames neither.
+            // A dropped or timed-out socket does not say which side lost it, so the text blames neither.
             headline = "This device can't reach GOAT on $host"
             steps = listOf(
                 "Check this device's internet connection.",

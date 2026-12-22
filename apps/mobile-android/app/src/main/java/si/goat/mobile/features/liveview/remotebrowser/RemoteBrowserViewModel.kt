@@ -77,13 +77,13 @@ data class RemoteBrowserUiState(
     val canReleaseControl: Boolean
         get() = hasControlLease && pendingReleaseCount == 0 && !addressOpening && !stopInFlight
 
-    /** The tab on screen. A view opened without one learns it from the host's control state. */
-    val openTabId: String?
-        get() = (selectedTabId ?: control.tabId)?.ifBlank { null }
-
-    /** The host closes a tab only for a caller with live control access (Rust connection/dispatch.rs LiveViewCloseTab). */
+    /**
+     * The host closes a tab only for a caller with live control access (Rust connection/dispatch.rs LiveViewCloseTab).
+     * A view opened without a tab id follows the thread's newest tab (headless_browser/fallback.rs:320-337), so it cannot
+     * name the one on screen and offers no close.
+     */
     val canCloseTab: Boolean
-        get() = control.surface == RemoteBrowserSurface.BROWSER && openTabId != null && closingTabId == null &&
+        get() = control.surface == RemoteBrowserSurface.BROWSER && !selectedTabId.isNullOrBlank() && closingTabId == null &&
             phoneMayOperate && hostAdvertisesControl && liveAccess == RemoteBrowserLiveAccess.CONTROL &&
             unavailableReason != "windowGone" && unavailableReason != "disconnected"
 
@@ -213,7 +213,7 @@ class RemoteBrowserViewModel(
             is RemoteBrowserFrame.Image -> {
                 disconnected = false
                 val state = _uiState.value
-                if (state.liveAccess == RemoteBrowserLiveAccess.OFF || state.openTabId in closedTabIds) return
+                if (state.liveAccess == RemoteBrowserLiveAccess.OFF || state.selectedTabId in closedTabIds) return
                 if (state.desktopStopped && !isFrameAfterStop(frame, state.stopAckAtMs)) return
                 withLiveStoreSession {
                     liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.STREAMING)
@@ -294,7 +294,7 @@ class RemoteBrowserViewModel(
     fun closeTab(tabId: String) {
         val snap = _uiState.value
         // Live hosts push no tab list, so the open tab may be the only one this view knows.
-        if (!snap.canCloseTab || (tabId != snap.openTabId && snap.tabs.none { it.tabId == tabId })) return
+        if (!snap.canCloseTab || (tabId != snap.selectedTabId && snap.tabs.none { it.tabId == tabId })) return
         _uiState.update { it.copy(closingTabId = tabId, errorMessage = null) }
         viewModelScope.launch {
             var failure: Throwable? = null
@@ -306,7 +306,7 @@ class RemoteBrowserViewModel(
                 failure = error
             }
             val now = _uiState.value
-            val reportedClosed = if (tabId == now.openTabId) {
+            val reportedClosed = if (tabId == now.selectedTabId) {
                 now.unavailableReason == "windowGone"
             } else {
                 now.tabs.none { it.tabId == tabId }
@@ -332,7 +332,7 @@ class RemoteBrowserViewModel(
             _uiState.update { it.copy(control = it.control.copy(controller = RemoteBrowserController.NONE, canOperate = false)) }
         }
         if (snap.tabs.any { it.tabId == tabId }) onTabs(snap.tabs.filterNot { it.tabId == tabId }, snap.ownersReady)
-        if (_uiState.value.openTabId == tabId) {
+        if (_uiState.value.selectedTabId == tabId) {
             _uiState.update { it.copy(frame = null, streamUnavailableReason = "windowGone") }
         }
     }
