@@ -48,7 +48,10 @@ and the pull is not wired.
 
 - Red first: 13 of 14 recovery tests failed with the new method names bound to the old behaviour. The 14th
   guards that an unlisted phone stays blocked.
-- Full macOS suite, failing tests: 68 on the base, 64 on the branch, none new.
+- Full macOS suite, failing tests: 68 on the base, 64 to 66 on the branch. Of the tests that failed only on
+  the branch, testOfflineOutboxAutoDrainsOnReconnectWithoutManualRetry is intermittent on the base too
+  (25 repeats: 3 failures on the base, 1 on the branch). Two voice tests each failed in one run and passed
+  in others. They were not repeated on the base.
 - Simulator build with the Rust bindings and the integration hooks: succeeded.
 - Independent review of f1c43d9df5: no P0 or P1. Its four P2 findings are fixed after it, three of them red
   first. The fixes themselves had no second review.
