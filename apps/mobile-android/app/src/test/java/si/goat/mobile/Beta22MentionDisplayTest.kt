@@ -131,6 +131,17 @@ class Beta22MentionDisplayTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
+    fun textOverAMentionArrivesAsItWasPasted() {
+        val mention = "[@Browser](capability:browser)"
+        fun replaceAll(old: String, new: String) =
+            ComposerMentionLinks.keepWhole(TextFieldValue(old, TextRange(0, old.length)), TextFieldValue(new, TextRange(new.length))).text
+        assertEquals("[Bug] crash", replaceAll("$mention open x", "[Bug] crash"))
+        assertEquals("go [@Phone](capability:phone) now", replaceAll("go $mention", "go [@Phone](capability:phone) now"))
+        assertEquals("", replaceAll("go $mention", ""))
+        assertEquals("A parenthesis after a mention goes alone", "(see $mention", ComposerMentionLinks.keepWhole("(see $mention)", "(see $mention"))
+    }
+
+    @Test
     fun thePickedMentionIsANameInTheRealComposer() {
         val drafts = ThreadDraftStore(persistence = null).apply { put(key, ThreadDraftEntry(draftText = draft)) }
         mounted(HostClient(snapshot()), drafts) {

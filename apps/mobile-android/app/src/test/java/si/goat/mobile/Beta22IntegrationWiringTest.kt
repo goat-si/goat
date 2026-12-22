@@ -1,10 +1,15 @@
 package si.goat.mobile
 
 import android.net.Uri
+import android.os.Looper
+import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelProvider
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.time.Duration
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -24,6 +29,7 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.features.bots.LiveGoatBotOutbox
@@ -37,9 +43,17 @@ import si.goat.mobile.features.threads.detail.DurableAttachmentCopies
 import si.goat.mobile.features.threads.detail.ThreadDraftEntry
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.detail.ThreadViewModel
+import si.goat.mobile.features.threads.detail.parseStoredUsagePage
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatTerminalTarget
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
+import si.goat.mobile.navigation.rememberLazyWorkspaceComposerHooks
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** What the Beta .22 lanes only do together: drafts across a restart, and one lane's data on another lane's screen. */
@@ -150,11 +164,60 @@ class Beta22IntegrationWiringTest : Beta22ThreadSteerSyncHarness() {
 
     @Test
     fun theComposerShowsNoContextRing() {
-        val answered = mutableListOf<String>()
-        val client = HostClient(snapshot(), answer = { method -> answered += method; null })
-        mounted(client) {
-            assertNotNull("The composer is on screen", find("Add attachment") ?: findContaining("ttach"))
+        val page = """{"page":{"lines":[{"seq":5,"type":"run.finished","at":"2026-12-22T00:00:00Z","tokenUsage":{"usedTokens":50,"maxTokens":100}}],"hasMore":false}}"""
+        assertEquals("The thread did report its usage", 0.5f, requireNotNull(parseStoredUsagePage(page)?.reading?.usage?.fraction), 0.01f)
+        mounted(HostClient(snapshot(), answer = { method -> page.takeIf { method == "read_page" } })) {
+            assertNotNull("The composer is on screen: ${shown()}", findContaining("ttach"))
             assertNull(findContaining("context used"))
         }
+    }
+
+    @Test
+    fun aDraftIsNotForgottenBecauseOtherThreadsWereOpened() {
+        val drafts = ThreadDraftStore.forProcess()
+        drafts.put(key, ThreadDraftEntry(draftText = "Still writing"))
+        repeat(80) { drafts.put("env::opened-$it", ThreadDraftEntry(expandedRunFoldIds = setOf("fold"))) }
+        drafts.put("env::other", ThreadDraftEntry(draftText = "Another"))
+        assertEquals("Still writing", drafts.get(key).draftText)
+        val restored = afterAppKill()
+        assertEquals(listOf("Still writing", "Another"), listOf(key, "env::other").map { restored.get(it).draftText })
+    }
+
+    @Test
+    fun theComposerHandsItsDraftOverWithTheMessage() = runTest(UnconfinedTestDispatcher()) {
+        var savedAtHandOver: String? = null
+        val drafts = ThreadDraftStore.forProcess().apply { put(key, ThreadDraftEntry(draftText = "Ship it")) }
+        val host = HostClient(snapshot())
+        val client = object : GoatCoreClient by host {
+            override suspend fun sendMessageWithOptions(
+                threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>,
+            ): CoreActionResult {
+                requireNotNull(currentCoroutineContext()[ThreadDraftHandOver]).onOutboxAccepted()
+                savedAtHandOver = ThreadDraftStore.createSharedPreferencesPersistence(app).loadAll()[key]?.draftText
+                return CoreActionResult.Accepted
+            }
+        }
+        val model = ThreadViewModel(threadId = key, coreClient = client, scope = backgroundScope, draftStore = drafts)
+        backgroundScope.launch { model.uiState.collect {} }
+        testScheduler.runCurrent()
+        model.sendMessage()
+        testScheduler.runCurrent()
+        assertNull("Nothing is left to come back while the host has not answered yet", savedAtHandOver)
+        assertEquals("", drafts.get(key).draftText)
+    }
+
+    @Test
+    fun newTerminalOpensThePickerWithoutAnyThread() {
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry().apply { register(GoatRouteName.ThreadTerminal) {} })
+        var open: (() -> Unit)? = null
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            controller.get().setContent { open = rememberLazyWorkspaceComposerHooks(navigator, PreviewGoatCoreClient(), "env-1").openTerminalLauncher }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+            requireNotNull(open).invoke()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+        assertEquals(GoatRoute.ThreadTerminal(GoatThreadRef("env-1", ""), GoatTerminalTarget.New), navigator.stack.last().route)
     }
 }

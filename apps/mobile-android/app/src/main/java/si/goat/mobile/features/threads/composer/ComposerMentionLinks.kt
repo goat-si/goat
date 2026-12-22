@@ -69,6 +69,8 @@ internal object ComposerMentionLinks {
             )
             return if (snapped == next.selection) next else next.copy(selection = snapped)
         }
+        // Text typed or pasted over a selection replaces exactly that. Its ends are never inside a mention.
+        if (!previous.selection.collapsed && replaces(previous, next.text)) return next
         val edit = editBetween(previous.text, next.text, next.selection.max)
         val touched = links.filter { link ->
             if (edit.removedEnd > edit.removedStart) {
@@ -86,10 +88,24 @@ internal object ComposerMentionLinks {
         return TextFieldValue(previous.text.replaceRange(from, to, inserted), TextRange(from + inserted.length))
     }
 
-    /** For fields that hold plain strings: without a caret, the edit is where the two texts differ. */
+    /**
+     * For fields that hold plain strings. Without a caret, one of two equal letters may have gone away: if either reading
+     * leaves every mention whole, that is the one meant.
+     */
     fun keepWhole(previous: String, next: String): String {
-        val caret = next.length - previous.commonSuffixWith(next).length
-        return keepWhole(TextFieldValue(previous, TextRange(previous.length)), TextFieldValue(next, TextRange(caret))).text
+        val common = previous.commonSuffixWith(next).length
+        val least = (minOf(previous.length, next.length) - previous.commonPrefixWith(next).length).coerceIn(0, common)
+        val before = TextFieldValue(previous, TextRange(previous.length))
+        val whole = (common downTo least).firstNotNullOfOrNull { suffix ->
+            next.takeIf { keepWhole(before, TextFieldValue(next, TextRange(next.length - suffix))).text == next }
+        }
+        return whole ?: keepWhole(before, TextFieldValue(next, TextRange(next.length - common))).text
+    }
+
+    private fun replaces(previous: TextFieldValue, next: String): Boolean {
+        val kept = previous.text.length - previous.selection.length
+        return next.length >= kept && next.startsWith(previous.text.substring(0, previous.selection.min)) &&
+            next.endsWith(previous.text.substring(previous.selection.max))
     }
 
     private fun snapCaret(links: List<ComposerMentionLink>, before: Int, now: Int): Int {

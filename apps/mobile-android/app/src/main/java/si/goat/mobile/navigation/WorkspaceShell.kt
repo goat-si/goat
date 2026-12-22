@@ -343,7 +343,7 @@ private fun WorkspaceAdaptiveShell(
 }
 
 @Composable
-private fun rememberLazyWorkspaceComposerHooks(
+internal fun rememberLazyWorkspaceComposerHooks(
     navigator: GoatNavigator,
     coreClient: GoatCoreClient,
     selectedMachineId: String?,

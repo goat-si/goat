@@ -804,6 +804,14 @@ class Beta18SlashSteerForceStopPasteTest {
         }
         val capped = ThreadDraftStore(maxEntries = 1, persistence = persistence)
         assertEquals("newer", capped.get("thr-new").draftText)
-        assertEquals("", capped.get("thr-old").draftText)
+        assertEquals("The limit is for opened threads, not for unsent text", "older", capped.get("thr-old").draftText)
+
+        val many = (1..ThreadDraftStore.MAX_SAVED_DRAFTS + 1).associate { "thr-$it" to PersistedThreadDraft(draftText = "$it", updatedAtMs = it.toLong()) }
+        val full = ThreadDraftStore(persistence = object : ThreadDraftPersistence {
+            override fun loadAll(): Map<String, PersistedThreadDraft> = many
+            override fun saveAll(drafts: Map<String, PersistedThreadDraft>) = Unit
+        })
+        assertEquals("Only the oldest beyond the saved limit goes", "", full.get("thr-1").draftText)
+        assertEquals("2", full.get("thr-2").draftText)
     }
 }

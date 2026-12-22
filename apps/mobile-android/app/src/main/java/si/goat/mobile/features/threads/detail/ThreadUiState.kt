@@ -538,7 +538,8 @@ class ThreadDraftStore(
             lastPersistenceError = error.message ?: "Could not load drafts."
             return
         }
-        for ((threadId, record) in loaded.entries.sortedByDescending { it.value.updatedAtMs }.take(maxEntries)) {
+        // The newest is read last, so it also counts as the most recently used.
+        for ((threadId, record) in loaded.entries.sortedBy { it.value.updatedAtMs }.takeLast(MAX_SAVED_DRAFTS)) {
             if (record.isEmpty || threadId in touchedKeys) continue
             val flow = getOrCreateLocked(threadId)
             if (flow.value.isSending) continue
@@ -582,6 +583,8 @@ class ThreadDraftStore(
             val entry = flow.value
             if (id != keepThreadId &&
                 !entry.isSending &&
+                // Text and files nobody sent are the person's work; only opened threads are forgotten.
+                entry.draftText.isEmpty() && entry.attachments.isEmpty() &&
                 entry.inFlightActionTokens.isEmpty() &&
                 flow.subscriptionCount.value == 0
             ) {
@@ -594,6 +597,9 @@ class ThreadDraftStore(
     companion object {
         @Volatile
         var defaultPersistence: ThreadDraftPersistence? = null
+
+        /** Drafts of threads nobody opens again would otherwise add up forever. */
+        internal const val MAX_SAVED_DRAFTS: Int = 200
 
         fun createSharedPreferencesPersistence(context: Context): ThreadDraftPersistence =
             SharedPreferencesThreadDraftPersistence(
