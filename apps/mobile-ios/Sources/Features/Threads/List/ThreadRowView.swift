@@ -130,7 +130,7 @@ struct ThreadRowView: View, Equatable {
     private var thread: ThreadSummary { row.thread }
     private var isSlim: Bool { row.variant == .slim }
     private var isReceded: Bool {
-        !isSlim && ThreadRowEmphasis.shouldRecede(status: ThreadRowVoiceOver.status(row), selected: isSelected)
+        !isSlim && ThreadRowEmphasis.shouldRecede(status: ThreadRowTrailing.effectiveStatus(row), selected: isSelected)
     }
 
     var body: some View {
@@ -218,7 +218,7 @@ struct ThreadRowView: View, Equatable {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default) { onOpen() }
         .threadRowPullRequestAction(pullRequest, open: onOpenPullRequest)
-        .threadRowDismissWokeAction(canDismissWoke && ThreadRowVoiceOver.showsWoke(row) && !isSlim) { onAction(.dismissWoke) }
+        .threadRowDismissWokeAction(canDismissWoke && ThreadRowTrailing.showsWoke(row) && !isSlim) { onAction(.dismissWoke) }
         .contextMenu { ThreadRowMenuContent(entries: ThreadRowActionResolver.layoutMenu(menu, nested: true), onAction: onAction) }
         .swipeActions(edge: .trailing, allowsFullSwipe: swipe.primary != nil) {
             if let primary = swipe.primary {
@@ -378,7 +378,7 @@ struct ThreadRowView: View, Equatable {
         }
     }
 
-    private var isUnread: Bool { ThreadRowVoiceOver.isUnread(row) }
+    private var isUnread: Bool { ThreadRowTrailing.isUnread(row) }
 
     /// RN's row pull request badge (`thread-list-v2-items.tsx:1199-1238`): glyph and monospaced label in the state's
     /// tint; its own tap target inside the row.
@@ -412,7 +412,7 @@ struct ThreadRowView: View, Equatable {
     }
 
     private var accessibilityLabel: String {
-        ThreadRowVoiceOver.label(
+        ThreadRowTrailing.accessibilityLabel(
             row,
             timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date()),
             snoozeWakeLabel: resolvedSnoozeWakeLabel,

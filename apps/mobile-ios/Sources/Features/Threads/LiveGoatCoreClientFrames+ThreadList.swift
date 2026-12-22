@@ -278,6 +278,12 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             let reason = nonEmpty(hold["reason"])?.lowercased() ?? ""
             return (reason.isEmpty || reason == "unowned_turn") ? nonEmpty(hold["nativeTurnId"]) : nil
         }
+        let isWorking = !fenced && (
+            status == .working
+                || (status != .waiting && status != .failed && status != .limited && status != .ready
+                    && nonEmpty(obj["activeRunId"]) != nil
+                    && !LiveGoatCoreClientFrames.isWaitingRunControl(from: obj))
+        )
         return LiveThreadCardLifecycleRecord(
             transportEnvironmentID: transportEnvironmentID, rawThreadID: rawThreadID,
             appliedSeq: (obj["appliedSeq"] as? UInt64) ?? (obj["appliedSeq"] as? NSNumber)?.uint64Value ?? 0,
@@ -286,7 +292,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             snoozedAtMs: LiveGoatCoreClientFrames.parseRFC3339Ms(obj["snoozedAt"] as? String),
             wokeAt: wokeAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }, wokeAtMs: wokeAtMs,
             unread: (obj["unread"] as? Bool) ?? false, openAsks: openAsks,
-            isWorking: !fenced && (nonEmpty(obj["activeRunId"]) != nil || rawStatus == "running"),
+            isWorking: isWorking,
             isWaiting: !fenced && status == .waiting, needsInput: hasQuestion,
             hasOpenApprovalOrOtherRequest: hasOtherRequest, hasChildAttention: !fenced && childrenNeedsYou > 0,
             isQueuedOnHost: !fenced && rawStatus == "queued",
@@ -321,22 +327,103 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 }
 
 extension LiveGoatCoreClientFrames {
+    private static let workingRawStatuses: Set<String> = ["running", "working", "preparing", "starting"]
+    private static let runtimeWorkingStatuses: Set<String> = ["preparing", "queued", "starting", "running", "working", "waiting"]
+
+    /// True when the card's active run is waiting on provider retry (not `exhausted`), start-hold
+    /// while starting (`isRunStartHeld`), or `blockedOnThreadWait` while running.
+    static func isWaitingRunControl(from obj: [String: Any]) -> Bool {
+        if let pw = obj["providerWait"] as? [String: Any] {
+            let state = ((pw["state"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if state != "exhausted" { return true }
+        }
+        if (obj["startHold"] as? [String: Any]) != nil { return true }
+        let raw = ((obj["status"] as? String) ?? "idle").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let runtimeStatus = (((obj["runtime"] as? [String: Any])?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let activityStatus = ((obj["activityRunStatus"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let latestRunStatus = (((obj["latestRun"] as? [String: Any])?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isStarting = raw == "starting" || runtimeStatus == "starting" || activityStatus == "starting" || latestRunStatus == "starting"
+        if isStarting && (obj["latestRunStartHeld"] as? Bool) == true { return true }
+        let hasActiveRun = !((obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        if (obj["blockedOnThreadWait"] as? Bool) == true
+            && (raw == "running" || runtimeStatus == "running" || activityStatus == "running" || hasActiveRun) {
+            return true
+        }
+        return false
+    }
+
+    /// Matches `packages/shared/src/orchestrationV2PendingBackgroundWork.ts:89-105` (`backgroundWorkHoldsCompletion`)
+    /// plus `crates/goat2-contracts/src/card.rs:25` (`activeBackgroundProcesses` with `mode == "completion"`).
+    static func backgroundWorkHoldsCompletion(from obj: [String: Any]) -> Bool {
+        if let tasks = obj["pendingBackgroundTasks"] as? [[String: Any]] {
+            for task in tasks {
+                if (task["awaited"] as? Bool) == true { return true }
+                let kind = ((task["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if kind == "subagent" || kind == "background_task" { return true }
+            }
+        }
+        if let processes = obj["activeBackgroundProcesses"] as? [[String: Any]] {
+            for proc in processes {
+                let mode = ((proc["mode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if mode == "completion" { return true }
+            }
+        }
+        return false
+    }
+
     static func resolveThreadListStatus(from obj: [String: Any]) -> ThreadListStatus {
         if (obj["fenced"] as? [String: Any]) != nil { return .ready }
-        let raw = ((obj["status"] as? String) ?? "idle").lowercased()
+        let raw = ((obj["status"] as? String) ?? "idle").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pendingSubagent = ((obj["pendingSubagentRequest"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let ny = obj["needsYou"] as? [String: Any] {
-            switch ((ny["kind"] as? String) ?? "").lowercased() {
+            switch ((ny["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "usage_limit": return .limited
             case "question": return .input
             case "decision", "handoff", "secret", "signin", "resend": return .request
             default: return .approval
             }
         }
-        if ((obj["openAsks"] as? Int) ?? 0) > 0 || raw == "needs_you" { return .approval }
-        if (obj["providerWait"] as? [String: Any]) != nil || (obj["startHold"] as? [String: Any]) != nil || raw == "queued" || raw == "waiting" { return .waiting }
-        if !((obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty || raw == "running" || raw == "working" { return .working }
-        if raw == "failed" || raw == "error" { return .failed }
+        if ((obj["hasPendingApprovals"] as? Bool) == true) || pendingSubagent == "approval"
+            || ((obj["openAsks"] as? Int) ?? 0) > 0 || raw == "needs_you" {
+            return .approval
+        }
+        if ((obj["hasPendingUserInput"] as? Bool) == true) || pendingSubagent == "user_input" {
+            return .input
+        }
+        if ((obj["pendingGuestMessageCount"] as? Int) ?? 0) > 0 {
+            return .request
+        }
+        if isWaitingRunControl(from: obj) {
+            return .waiting
+        }
+        let runtimeObj = obj["runtime"] as? [String: Any]
+        let runtimeStatus = ((runtimeObj?["status"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let activityStatus = ((obj["activityRunStatus"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let latestRunStatus = (((obj["latestRun"] as? [String: Any])?["status"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasActiveRun = !((obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        if hasActiveRun
+            || workingRawStatuses.contains(raw)
+            || runtimeWorkingStatuses.contains(activityStatus)
+            || runtimeWorkingStatuses.contains(runtimeStatus)
+            || workingRawStatuses.contains(latestRunStatus) {
+            return .working
+        }
+        if raw != "failed" && raw != "error" && runtimeStatus != "failed" && backgroundWorkHoldsCompletion(from: obj) {
+            return .working
+        }
+        if raw == "queued" || raw == "waiting" || runtimeStatus == "idle" {
+            return .waiting
+        }
         if raw == "limited" || raw == "usage_limit" { return .limited }
+        if runtimeStatus == "failed" {
+            let errClass = ((runtimeObj?["lastErrorClass"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return errClass == "usage_limit" ? .limited : .failed
+        }
+        if raw == "failed" || raw == "error" { return .failed }
         return .ready
     }
 

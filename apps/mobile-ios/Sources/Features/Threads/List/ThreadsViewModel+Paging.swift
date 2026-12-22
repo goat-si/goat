@@ -404,7 +404,12 @@ extension ThreadsViewModel {
         if !listed.isEmpty && !liveIndex.indexByID.isEmpty {
             let preserveSearchSnippet = !isBrowsing
             listed = listed.compactMap { row -> ThreadSummary? in
-                guard let fresher = liveIndex.thread(for: row.id) else { return row }
+                // Trust fresher live workspace card directly (matched by exact id OR canonical machine+rawID)
+                // so live working <-> ready transitions beat stale paged rows without stale async lifecycle
+                // re-promoting freshly finished threads or hijacking Working-shelf rows into Priority.
+                guard let fresher = liveIndex.thread(matching: row) else {
+                    return Self.reconcileUnindexedPagerRow(row, lifecycle: lifecycle)
+                }
                 if fresher.isArchived { return nil }
                 if preserveSearchSnippet && !row.previewText.isEmpty && fresher.previewText != row.previewText {
                     return ThreadSummary(
@@ -424,6 +429,7 @@ extension ThreadsViewModel {
                         projectTitle: fresher.projectTitle,
                         projectWorkspaceRoot: fresher.projectWorkspaceRoot,
                         updatedAt: fresher.updatedAt,
+                        lastPromptAt: fresher.lastPromptAt,
                         providerID: fresher.providerID,
                         botSession: fresher.botSession,
                         botWorkKind: fresher.botWorkKind,
@@ -604,6 +610,60 @@ extension ThreadsViewModel {
             }
         }
         return (listed, launcherRollups)
+    }
+
+    /// Fallback for stale pager rows absent from `liveIndex` (e.g. cold page-2/pinned rows before live
+    /// card delivery): promotes `.input` (always Priority rank 0) without re-promoting finished live cards
+    /// or hijacking Working-shelf rows (`status == .ready && lifecycle.isWorking`) out of the Working shelf.
+    nonisolated static func reconcileUnindexedPagerRow(
+        _ thread: ThreadSummary,
+        lifecycle: ThreadListLifecycleSnapshot
+    ) -> ThreadSummary {
+        guard thread.status == .ready, !lifecycle.lifecycles.isEmpty else { return thread }
+        let life: ThreadListLifecycle
+        if let exact = lifecycle.lifecycles[thread.id] {
+            life = exact
+        } else {
+            let scoped = HostScopedThreadID.format(
+                environmentID: thread.machineID,
+                threadID: HostScopedThreadID.rawThreadID(from: thread.id)
+            )
+            guard let matched = lifecycle.lifecycles[scoped] else { return thread }
+            life = matched
+        }
+        guard life.needsInput else { return thread }
+        return ThreadSummary(
+            id: thread.id,
+            title: thread.title,
+            projectName: thread.projectName,
+            machineName: thread.machineName,
+            previewText: thread.previewText,
+            runState: .needsApproval,
+            unreadCount: thread.unreadCount,
+            isPinned: thread.isPinned,
+            isArchived: thread.isArchived,
+            isOwnedAgent: thread.isOwnedAgent,
+            machineID: thread.machineID,
+            status: .input,
+            projectID: thread.projectID,
+            projectTitle: thread.projectTitle,
+            projectWorkspaceRoot: thread.projectWorkspaceRoot,
+            updatedAt: thread.updatedAt,
+            lastPromptAt: thread.lastPromptAt,
+            providerID: thread.providerID,
+            botSession: thread.botSession,
+            botWorkKind: thread.botWorkKind,
+            launchedBy: thread.launchedBy,
+            launchedByVia: thread.launchedByVia,
+            launchedByEnvironmentID: thread.launchedByEnvironmentID,
+            lineageParentThreadID: thread.lineageParentThreadID,
+            lineageRelationship: thread.lineageRelationship,
+            sideChatOfThreadID: thread.sideChatOfThreadID,
+            parentThreadID: thread.parentThreadID,
+            launchOrigin: thread.launchOrigin,
+            organizedParent: thread.organizedParent,
+            childCounts: thread.childCounts
+        )
     }
 
     private var trimmedSearch: String { searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }

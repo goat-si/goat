@@ -101,6 +101,7 @@ public final class ThreadsViewModel {
     @ObservationIgnored internal var linkedPullRequestLoadedAt: [String: Date] = [:]
     @ObservationIgnored internal var inFlightActionThreadIDs: Set<String> = []
     @ObservationIgnored internal var lastLiveLifecycleSignalAt: Date?
+    @ObservationIgnored internal var liveLifecycleThrottleTask: Task<Void, Never>?
     static let liveLifecycleThrottleSeconds: TimeInterval = 1.5
     /// Bumped when a sheet or pushed screen over the list closes, so the rows read their data again.
     public internal(set) var rowDataToken: UInt64 = 0
@@ -506,10 +507,28 @@ public final class ThreadsViewModel {
             return
         }
         let current = now()
-        if let last = lastLiveLifecycleSignalAt,
-           current.timeIntervalSince(last) < Self.liveLifecycleThrottleSeconds {
-            return
+        if let last = lastLiveLifecycleSignalAt {
+            let elapsed = current.timeIntervalSince(last)
+            if elapsed < Self.liveLifecycleThrottleSeconds {
+                // Coalesce onto the trailing edge instead of dropping live working/status transitions.
+                guard liveLifecycleThrottleTask == nil else { return }
+                let delay = max(0.05, Self.liveLifecycleThrottleSeconds - elapsed)
+                liveLifecycleThrottleTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard let self, !Task.isCancelled else { return }
+                    self.liveLifecycleThrottleTask = nil
+                    guard self.isTabActive else {
+                        self.pendingLifecycleRefreshOnActivate = true
+                        return
+                    }
+                    self.lastLiveLifecycleSignalAt = self.now()
+                    self.liveLifecycleToken &+= 1
+                }
+                return
+            }
         }
+        liveLifecycleThrottleTask?.cancel()
+        liveLifecycleThrottleTask = nil
         lastLiveLifecycleSignalAt = current
         liveLifecycleToken &+= 1
     }
