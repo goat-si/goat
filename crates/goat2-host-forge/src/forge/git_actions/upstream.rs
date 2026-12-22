@@ -48,6 +48,23 @@ async fn tracked_base(git: &Git, cwd: &Path, branch: &str) -> Option<String> {
     (out.success() && value.starts_with("refs/remotes/")).then(|| value.to_owned())
 }
 
+/// The base recorded for a branch and its full ref. Both come from one generation of keys, so a ref
+/// left by an earlier build never overrides a newer base.
+pub(super) async fn recorded_base(
+    git: &Git,
+    cwd: &Path,
+    branch: &str,
+) -> (Option<String>, Option<String>) {
+    for key in ["goat2-merge-base", "t3-merge-base"] {
+        let base = read_config_value(git, cwd, &format!("branch.{branch}.{key}")).await;
+        let full = read_config_value(git, cwd, &format!("branch.{branch}.{key}-ref")).await;
+        if base.is_some() || full.is_some() {
+            return (base, full);
+        }
+    }
+    (None, None)
+}
+
 /// Port of resolveBaseBranchForNoUpstream.
 pub(super) async fn resolve_base(
     git: &Git,
@@ -56,11 +73,9 @@ pub(super) async fn resolve_base(
     remote: Option<&str>,
     default: Option<&str>,
 ) -> Option<String> {
-    let full_key = format!("branch.{branch}.t3-merge-base-ref");
-    let base_key = format!("branch.{branch}.t3-merge-base");
     let legacy_key = format!("branch.{branch}.gh-merge-base");
-    let full = read_config_value(git, cwd, &full_key).await;
-    let base = match read_config_value(git, cwd, &base_key).await {
+    let (recorded, full) = recorded_base(git, cwd, branch).await;
+    let base = match recorded {
         Some(v) => Some(v),
         None => read_config_value(git, cwd, &legacy_key).await,
     };

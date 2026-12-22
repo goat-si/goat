@@ -642,7 +642,7 @@ pub struct MemoryEffectivePromptPreview {
 #[serde(rename_all = "snake_case")]
 pub enum MemoryDreamModelMode {
     /// Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`
-    /// -> T3-style lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).
+    /// -> lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).
     #[default]
     Auto,
     /// Explicitly pinned provider/model chosen by the person via the Memory tab model picker.

@@ -93,7 +93,7 @@ describe("PreviewManager recordings", () => {
     await kit.register("tab_b", 42);
     await kit.manager.startRecording("tab_a");
     assert.deepEqual(calls(kit.host.executeJavaScript).at(-1), [
-      'globalThis["__t3DesktopPreviewRecordingCapture"]?.("tab_a") === true',
+      'globalThis["__goat2DesktopPreviewRecordingCapture"]?.("tab_a") === true',
       true,
     ]);
     assert.deepEqual(kit.grant({ frameTreeNodeId: 999 }), {});

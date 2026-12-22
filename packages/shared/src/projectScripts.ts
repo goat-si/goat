@@ -1,5 +1,4 @@
 import type { GoatProjectFile, ProjectId, ProjectScript, ServerSettings } from "@goat2/contracts";
-import { withLegacyEnvNames } from "@goat2/contracts/legacyT3Names";
 
 type ProjectScriptSettings = Pick<
   ServerSettings,
@@ -102,9 +101,7 @@ export function projectScriptRuntimeEnv(
   if (input.worktreePath) {
     env.GOAT_WORKTREE_PATH = input.worktreePath;
   }
-  // User scripts written before the GOAT rename read the legacy names. Applied after
-  // overrides, so an overridden GOAT name carries its value to the legacy one.
-  return withLegacyEnvNames(input.extraEnv ? { ...env, ...input.extraEnv } : env);
+  return input.extraEnv ? { ...env, ...input.extraEnv } : env;
 }
 
 export function setupProjectScript(scripts: readonly ProjectScript[]): ProjectScript | null {

@@ -45,7 +45,7 @@ function makeImg(id: string): ChatImageAttachment {
 }
 
 describe("MessageImageCollage", () => {
-  it("classifies 1, 2, 3, and 4+ image counts into T3 mobile collage layouts", () => {
+  it("classifies 1, 2, 3, and 4+ image counts into mobile collage layouts", () => {
     expect(resolveCollageLayoutMode(1)).toBe("single");
     expect(resolveCollageLayoutMode(2)).toBe("pair");
     expect(resolveCollageLayoutMode(3)).toBe("triple");

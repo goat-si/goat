@@ -516,7 +516,7 @@ public final class SettingsProjectOverviewModel {
             case .loading:
                 notice = "Loading repository actions…"
             case .missing:
-                notice = "No actions. This checkout has no goat.json or t3.json."
+                notice = "No actions. This checkout has no goat.json."
             case .invalid:
                 notice = "\(file.relativePath) is invalid, so its actions are ignored. Check the JSON syntax and icon values."
             case .valid:

@@ -38,7 +38,7 @@ exit 1
     flows.start_with_owner(
         &goat2_contracts::ProviderInstanceId::from("grok"),
         methods(),
-        Some(CredentialOwner::T3),
+        Some(CredentialOwner::Goat2),
         tx,
         move |flow| async move {
             run_official_grok_login(Path::new("grok"), &env, &["PRIVATE_VALUE".into()], &flow).await

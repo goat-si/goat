@@ -110,7 +110,7 @@ fn grok_takes_the_instance_binary_and_environment_but_not_its_acp_arguments() {
     let get = |name: &str| launch.env.get(&OsString::from(name)).cloned();
     assert_eq!(get("XAI_API_KEY"), Some("instance-key".into()));
     assert_eq!(get("GROK_EXTRA"), Some("1".into()));
-    assert_eq!(get("GROK_OAUTH2_REFERRER"), Some("t3code".into()));
+    assert_eq!(get("GROK_OAUTH2_REFERRER"), Some("goat2".into()));
     assert_eq!(get("GOAT_THREAD_ID"), None);
     assert_eq!(get("GOAT2_HOST_TOKEN"), None);
 }

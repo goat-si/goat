@@ -42,12 +42,12 @@ describe("@goat2/shared/goatMcpToolPresentation Universal Code Mode", () => {
     expect(resolveGoatMcpToolDefinition(rawName)).toEqual({
       displayName: "Run code mode",
       labels: ["Run", "Running", "Ran", "code mode"],
-      icon: "t3-code",
+      icon: "goat2",
       summaryAction: "code-run",
     });
     expect(resolveGoatMcpToolPresentation(rawName)).toEqual({
       displayName: "Run code mode",
-      logo: "t3-code",
+      logo: "goat2",
     });
   });
 
@@ -65,7 +65,7 @@ describe("@goat2/shared/goatMcpToolPresentation Universal Code Mode", () => {
       expect(resolved.toolName).toBe("goat_run");
       expect(resolved.input).toEqual({ code: "return 1;" });
       expect(resolved.definition?.labels).toEqual(["Run", "Running", "Ran", "code mode"]);
-      expect(resolved.presentation).toEqual({ displayName: "Run code mode", logo: "t3-code" });
+      expect(resolved.presentation).toEqual({ displayName: "Run code mode", logo: "goat2" });
     }
   });
 
@@ -77,7 +77,7 @@ describe("@goat2/shared/goatMcpToolPresentation Universal Code Mode", () => {
     expect(resolved.toolName).toBe("mcp__goat__goat_run");
     expect(resolved.input).toEqual({ code: "await goat.project.list()" });
     expect(resolved.definition?.labels).toEqual(["Run", "Running", "Ran", "code mode"]);
-    expect(resolved.presentation).toEqual({ displayName: "Run code mode", logo: "t3-code" });
+    expect(resolved.presentation).toEqual({ displayName: "Run code mode", logo: "goat2" });
   });
 
   it("keeps goat_screen_run as screen code and never matches goat_run", () => {
@@ -97,7 +97,7 @@ describe("@goat2/shared/goatMcpToolPresentation Universal Code Mode", () => {
       ]);
       expect(resolveGoatMcpToolPresentation(screenName)).toEqual({
         displayName: "Run screen code",
-        logo: "t3-code",
+        logo: "goat2",
       });
     }
   });

@@ -1,5 +1,5 @@
 // Seam (lane F, wp8 / thread sidebar): replaces v1 apps/web/src/components/ProjectFavicon.tsx @916b5cc. GOAT 2 project
-// logo (owner 2026-12-11, retiring the coloured T3 monogram fallback): a project draws the icon a person chose (monogram
+// logo (owner 2026-12-11, retiring the coloured monogram fallback): a project draws the icon a person chose (monogram
 // or emoji), else its repository's own logo (assets/projectLogo.ts through the host's workspace asset rules), else a
 // neutral monochrome folder. A coloured monogram of the title is never generated.
 // Listed in docs/PROVENANCE.md (v1 bridge table).

@@ -72,11 +72,26 @@ async fn dirty_checkout_is_refused_without_mutation() {
 #[tokio::test]
 async fn fork_branch_avoids_parent_ref_conflicts() {
     let root = repo("checkout_branch_conflict");
-    git(&root, &["branch", "t3code"]);
+    git(&root, &["branch", "goat2"]);
     let branch = choose_branch(&Git::default(), &root, 7, "topic/fix", true)
         .await
         .unwrap();
     assert_eq!(branch, "goat-pr-7-topic-fix");
+}
+
+#[tokio::test]
+async fn fork_branch_from_an_earlier_build_is_reused() {
+    let root = repo("checkout_branch_legacy");
+    git(&root, &["branch", "goat2"]);
+    git(&root, &["branch", "t3code/pr-7/topic/fix"]);
+    let reused = choose_branch(&Git::default(), &root, 7, "topic/fix", true)
+        .await
+        .unwrap();
+    assert_eq!(reused, "t3code/pr-7/topic/fix");
+    let other = choose_branch(&Git::default(), &root, 8, "topic/fix", true)
+        .await
+        .unwrap();
+    assert_eq!(other, "goat-pr-8-topic-fix");
 }
 
 #[tokio::test]
@@ -85,7 +100,7 @@ async fn fork_branch_uses_v1_sanitized_head_name() {
     let branch = choose_branch(&Git::default(), &root, 7, "Feature/Fix.Bug", true)
         .await
         .unwrap();
-    assert_eq!(branch, "t3code/pr-7/feature/fix-bug");
+    assert_eq!(branch, "goat2/pr-7/feature/fix-bug");
     assert_eq!(sanitize_branch_fragment("Crème/Æther's"), "creme/aethers");
 }
 
@@ -377,7 +392,7 @@ async fn fork_worktree_is_reused_and_preserves_same_named_branch() {
     )
     .await
     .unwrap();
-    assert_eq!(branch, "t3code/pr-7/pr-head");
+    assert_eq!(branch, "goat2/pr-7/pr-head");
     assert!(on_head);
     assert_eq!(git(&path, &["rev-parse", "HEAD"]).trim(), head);
     assert_eq!(

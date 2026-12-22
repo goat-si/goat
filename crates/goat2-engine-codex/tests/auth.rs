@@ -926,7 +926,7 @@ async fn an_api_key_is_handed_to_codex_and_never_shown() {
 fn probe_api_key_ready() -> Vec<Entry> {
     let mut e = session(Vec::new());
     if let Entry::EmitInbound { frame, .. } = &mut e[1] {
-        frame["result"]["userAgent"] = json!("T3 Code/0.167.0 (Mac OS 26.1.0; arm64) vscode/0.0.0");
+        frame["result"]["userAgent"] = json!("goat2/0.167.0 (Mac OS 26.1.0; arm64) vscode/0.0.0");
     }
     e.push(Entry::ExpectOutbound {
         label: None,

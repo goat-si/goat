@@ -141,13 +141,16 @@ async fn push_shared_base_preserves_main_and_records_base() {
         git_output(&work, &["rev-parse", "HEAD"])
     );
     assert_eq!(
-        git_output(&work, &["config", "--get", "branch.feat/x.t3-merge-base"]),
+        git_output(
+            &work,
+            &["config", "--get", "branch.feat/x.goat2-merge-base"]
+        ),
         "main"
     );
     assert_eq!(
         git_output(
             &work,
-            &["config", "--get", "branch.feat/x.t3-merge-base-ref"]
+            &["config", "--get", "branch.feat/x.goat2-merge-base-ref"]
         ),
         "refs/remotes/origin/main"
     );

@@ -12,7 +12,7 @@ extension ThreadMcpAppHost {
             let requested = params["protocolVersion"] as? String
             respond(id, [
                 "protocolVersion": requested == Self.protocolVersion ? requested ?? Self.protocolVersion : Self.protocolVersion,
-                "hostInfo": ["name": "t3-code", "version": options.hostVersion],
+                "hostInfo": ["name": "goat2", "version": options.hostVersion],
                 "hostCapabilities": [
                     "openLinks": [String: Any](),
                     "serverTools": [String: Any](),

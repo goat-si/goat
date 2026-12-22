@@ -127,7 +127,7 @@ pub struct PullRequestSearchSeen {
     pub number: NonZeroU32,
 }
 
-/// Continuation of a cross-repository search (T3 Code `ProviderAcrossListCursor` plus a scope hash).
+/// Continuation of a cross-repository search (`ProviderAcrossListCursor` plus a scope hash).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestSearchCursor {

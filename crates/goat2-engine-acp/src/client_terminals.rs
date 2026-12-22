@@ -519,7 +519,7 @@ impl ClientTerminals {
         let stderr = child.take_stderr();
         inner.next += 1;
         let number = inner.next;
-        let id = format!("t3-term-{number}");
+        let id = format!("goat2-term-{number}");
         let (exit_tx, exit_rx) = watch::channel(None);
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let command_line = std::iter::once(command.to_owned())
@@ -858,7 +858,7 @@ mod tests {
             inner.terminals.insert(
                 number,
                 Terminal {
-                    id: format!("t3-term-{number}"),
+                    id: format!("goat2-term-{number}"),
                     session_id: "s".into(),
                     command_line: "x".into(),
                     buffer,
@@ -874,13 +874,21 @@ mod tests {
         assert_eq!(total, MAX_RETAINED_OUTPUT_BYTES);
         // The oldest lost its output first.
         assert_eq!(inner.terminals[&1].buffer.bytes, 2 * 1024 * 1024);
-        assert!(inner.require("s", "t3-term-1", "terminal/output").is_err());
         assert!(
             inner
-                .require("other", "t3-term-2", "terminal/output")
+                .require("s", "goat2-term-1", "terminal/output")
                 .is_err()
         );
-        assert!(inner.require("s", "t3-term-2", "terminal/output").is_ok());
+        assert!(
+            inner
+                .require("other", "goat2-term-2", "terminal/output")
+                .is_err()
+        );
+        assert!(
+            inner
+                .require("s", "goat2-term-2", "terminal/output")
+                .is_ok()
+        );
     }
 
     #[test]

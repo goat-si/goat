@@ -78,10 +78,10 @@ internal const val LEGACY_WORKTREE_BRANCH_PREFIX: String = "t3"
 internal const val LEGACY_WORKTREE_LONG_BRANCH_PREFIX: String = "t3code"
 
 private const val TEMP_BRANCH_PREFIXES: String =
-    "(?:$WORKTREE_BRANCH_PREFIX|$LEGACY_WORKTREE_BRANCH_PREFIX|$LEGACY_WORKTREE_LONG_BRANCH_PREFIX)"
+    "(?:goat2|$WORKTREE_BRANCH_PREFIX|$LEGACY_WORKTREE_BRANCH_PREFIX|$LEGACY_WORKTREE_LONG_BRANCH_PREFIX)"
 
 /**
- * Matches generated worktree branch prefixes (`goat/`, `t3/`, `t3code/`, or flat 8-hex-char
+ * Matches generated worktree branch prefixes (`goat2/`, `goat/`, `t3/`, `t3code/`, or flat 8-hex-char
  * `goat-abcd1234` forms).
  *
  * Ported from `packages/shared/src/paletteSearchBranches.ts:9-11`.

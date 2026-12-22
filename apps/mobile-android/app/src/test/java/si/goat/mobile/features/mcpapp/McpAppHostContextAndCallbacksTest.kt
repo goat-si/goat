@@ -137,7 +137,7 @@ class McpAppHostContextAndCallbacksTest {
             assertEquals(22, lightContext.styleVariables.size)
             assertEquals("en-US", lightContext.locale)
             assertEquals("UTC", lightContext.timeZone)
-            assertEquals("t3-code/${BuildConfig.VERSION_NAME}", lightContext.userAgent)
+            assertEquals("goat2/${BuildConfig.VERSION_NAME}", lightContext.userAgent)
             assertEquals("mobile", lightContext.platform)
             assertTrue(lightContext.touch)
             assertFalse(lightContext.hover)
@@ -254,7 +254,7 @@ class McpAppHostContextAndCallbacksTest {
             assertEquals(22, firstContext.styleVariables.size)
             assertEquals("en-US", firstContext.locale)
             assertEquals("America/Los_Angeles", firstContext.timeZone)
-            assertEquals("t3-code/${BuildConfig.VERSION_NAME}", firstContext.userAgent)
+            assertEquals("goat2/${BuildConfig.VERSION_NAME}", firstContext.userAgent)
             assertEquals("mobile", firstContext.platform)
             assertTrue(firstContext.touch)
             assertFalse(firstContext.hover)
@@ -336,8 +336,8 @@ class McpAppHostContextAndCallbacksTest {
         assertEquals(lightTheme.variables["--font-mono"], vars["--font-mono"])
         assertEquals(lightTheme.variables["--radius"], vars["--border-radius-md"])
 
-        assertEquals("t3-code/2.3.4", mcpAppUserAgent("2.3.4"))
-        assertEquals("t3-code/0.0.0", mcpAppUserAgent("   "))
+        assertEquals("goat2/2.3.4", mcpAppUserAgent("2.3.4"))
+        assertEquals("goat2/0.0.0", mcpAppUserAgent("   "))
     }
 
     @Test

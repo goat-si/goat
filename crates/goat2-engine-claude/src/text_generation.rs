@@ -557,9 +557,10 @@ async fn run_attempt(
     launch.env_remove_prefixes = crate::launch::REMOVED_ENV_PREFIXES
         .map(String::from)
         .to_vec();
-    launch
-        .env_set
-        .push(("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into()));
+    launch.env_set.push((
+        "CLAUDE_CODE_ENTRYPOINT".into(),
+        crate::launch::CLAUDE_ENTRYPOINT.into(),
+    ));
     launch.env_set.extend(
         env_overrides
             .into_iter()

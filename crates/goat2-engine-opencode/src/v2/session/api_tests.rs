@@ -93,8 +93,8 @@ fn debug_never_prints_a_body() {
 #[test]
 fn path_segments_are_percent_encoded() {
     assert_eq!(
-        segment("msg_t3_steer_a:b c/d"),
-        "msg_t3_steer_a%3Ab%20c%2Fd"
+        segment("msg_goat2_steer_a:b c/d"),
+        "msg_goat2_steer_a%3Ab%20c%2Fd"
     );
     assert_eq!(
         Api::session_path("s 1", "/inbox"),

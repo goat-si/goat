@@ -70,7 +70,7 @@ pub struct CreateWorktreeInput {
     pub ref_name: String,
     /// The branch the worktree creates (`-b`); `None` checks out `ref_name` itself.
     pub new_branch: Option<String>,
-    /// The base recorded for the new branch (`branch.<b>.t3-merge-base`).
+    /// The base recorded for the new branch (`branch.<b>.goat2-merge-base`).
     pub base_ref_name: Option<String>,
     /// An explicit folder; `None` = a generated folder in the managed directory.
     pub path: Option<PathBuf>,
@@ -905,7 +905,7 @@ pub async fn create_worktree_cancellable(
         if base.base_ref.starts_with("refs/remotes/") {
             // The base key names a branch on this machine; this one keeps the remote it came from.
             write.push((
-                format!("branch.{branch}.t3-merge-base-ref"),
+                format!("branch.{branch}.goat2-merge-base-ref"),
                 base.base_ref.clone(),
             ));
         }

@@ -500,8 +500,7 @@ pub struct ThreadOptions {
     pub developer_instructions: Option<String>,
     /// `(url, token)` of the GOAT MCP server.
     pub goat_mcp: Option<(String, String)>,
-    /// GOAT thread id forwarded into external stdio MCP server env (`GOAT_THREAD_ID`,
-    /// `T3CODE_THREAD_ID`), matching GOAT v1 `goatCodexMcpServers.ts:10-19`.
+    /// GOAT thread id forwarded into external stdio MCP server env as `GOAT_THREAD_ID`.
     pub thread_id: Option<String>,
     /// External MCP servers already filtered against user `config/read`.
     pub external_mcp: Vec<goat2_engine_api::ResolvedExternalMcpServer>,
@@ -563,7 +562,6 @@ impl ThreadOptions {
                     let mut env_map = crate::protocol::mcp_headers::sanitize_stdio_env(env);
                     if let Some(thread_id) = &self.thread_id {
                         env_map.insert("GOAT_THREAD_ID".to_string(), thread_id.clone());
-                        env_map.insert("T3CODE_THREAD_ID".to_string(), thread_id.clone());
                     }
                     serde_json::json!({
                         "command": command,

@@ -21,7 +21,7 @@ final class ThreadFeedLinkTests: XCTestCase {
         let cases: [(String, ThreadFeedLink)] = [
             // packages/shared/src/markdownLinks.test.ts:86-95,127-159
             ("C:%5Crepo%5Cimage.png", .file(path: "C:\\repo\\image.png", line: nil)),
-            ("</D:/Programme/t3code/ChatMarkdown.tsx:1>", .file(path: "D:/Programme/t3code/ChatMarkdown.tsx", line: 1)),
+            ("</D:/Programme/exampleapp/ChatMarkdown.tsx:1>", .file(path: "D:/Programme/exampleapp/ChatMarkdown.tsx", line: 1)),
             ("app/(marketing)/page.tsx:12", .file(path: "app/(marketing)/page.tsx", line: 12)),
             ("pages/posts/%5Bid%5D.tsx", .file(path: "pages/posts/[id].tsx", line: nil)),
             ("/chat/settings#L3", .unsupported),
@@ -44,7 +44,7 @@ final class ThreadFeedLinkTests: XCTestCase {
             ("AGENTS.md", .file(path: "AGENTS.md", line: nil)),
             ("docs/My%20Folder/checklist.xml", .file(path: "docs/My Folder/checklist.xml", line: nil)),
             ("/chat/settings", .unsupported),
-            ("file:///D:/Programme/t3code/OpenInPicker.tsx#L69", .file(path: "D:/Programme/t3code/OpenInPicker.tsx", line: 69)),
+            ("file:///D:/Programme/exampleapp/OpenInPicker.tsx#L69", .file(path: "D:/Programme/exampleapp/OpenInPicker.tsx", line: 69)),
             ("file://localhost/home/me/notes.md", .file(path: "/home/me/notes.md", line: nil)),
             ("src/main.ts:12:5", .file(path: "src/main.ts", line: 12)),
             ("src/main.ts#L18C2", .file(path: "src/main.ts", line: 18)),

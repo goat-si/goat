@@ -46,7 +46,7 @@ export function toolGroupSummaryIconName(
     case "command":
       return "terminal";
     case "thread-create":
-      return "t3-code";
+      return "goat2";
     case "browser":
       return "browser";
     case "device":
@@ -182,7 +182,7 @@ export function workEntryIconName(workEntry: TimelineWorkEntry): WorkEntryIconNa
       case "background_task":
         return "zap";
       case "system":
-        return "t3-code";
+        return "goat2";
       case "goat_bot_event":
         return "bot";
       default:

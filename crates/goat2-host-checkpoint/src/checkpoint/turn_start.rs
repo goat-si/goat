@@ -14,8 +14,10 @@ use super::git::{Git, Overflow};
 
 /// v1 `HEAD_MOVES_SCAN_LIMIT`.
 const HEAD_MOVES_SCAN_LIMIT: usize = 512;
-/// v1 `HEAD_MARK_TRAILER` (kept as is: checkpoints written by v1 carry it).
-const HEAD_MARK_TRAILER: &str = "T3-Head-Moved-At";
+/// v1 `HEAD_MARK_TRAILER` under GOAT 2's name.
+const HEAD_MARK_TRAILER: &str = "Goat2-Head-Moved-At";
+/// The spelling in checkpoints written by v1 and earlier GOAT 2 builds.
+const LEGACY_HEAD_MARK_TRAILER: &str = "T3-Head-Moved-At";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadMove {
@@ -95,9 +97,12 @@ pub fn head_mark_trailer(mark: Option<&str>) -> String {
 }
 
 fn parse_head_mark(message: &str) -> Option<(String, usize)> {
-    // "^T3-Head-Moved-At: (\d+) (\d+)$" with the m flag.
+    // "^(Goat2|T3)-Head-Moved-At: (\d+) (\d+)$" with the m flag.
     message.lines().find_map(|line| {
-        let rest = line.strip_prefix(HEAD_MARK_TRAILER)?.strip_prefix(": ")?;
+        let rest = line
+            .strip_prefix(HEAD_MARK_TRAILER)
+            .or_else(|| line.strip_prefix(LEGACY_HEAD_MARK_TRAILER))?
+            .strip_prefix(": ")?;
         let (at, count) = rest.split_once(' ')?;
         if at.is_empty() || !at.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -352,12 +357,15 @@ mod unit {
         assert_eq!(head_mark_for(&moves, Some("b")), None);
         assert_eq!(
             head_mark_trailer(Some("20 2")),
-            "\n\nT3-Head-Moved-At: 20 2"
+            "\n\nGoat2-Head-Moved-At: 20 2"
         );
-        assert_eq!(
-            parse_head_mark("goat checkpoint ref=x\n\nT3-Head-Moved-At: 20 2\n"),
-            Some(("20".into(), 2))
-        );
+        for trailer in ["Goat2-Head-Moved-At", "T3-Head-Moved-At"] {
+            assert_eq!(
+                parse_head_mark(&format!("goat checkpoint ref=x\n\n{trailer}: 20 2\n")),
+                Some(("20".into(), 2)),
+                "{trailer}"
+            );
+        }
     }
 
     #[test]

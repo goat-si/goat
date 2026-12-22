@@ -39,7 +39,7 @@ describe("findPromptLinkProjects", () => {
     const projects = [
       {
         id: "fork",
-        repositoryIdentity: identity("github.com/goat-si/goat", "github.com/me/t3code"),
+        repositoryIdentity: identity("github.com/goat-si/goat", "github.com/me/exampleapp"),
       },
       { id: "none", repositoryIdentity: null },
       { id: "recent", repositoryIdentity: identity("github.com/Goat-SI/Goat") },
@@ -48,7 +48,7 @@ describe("findPromptLinkProjects", () => {
     const ids = (owner: string, name: string) =>
       findPromptLinkProjects(projects, { owner, name }).map((project) => project.id);
     expect(ids("goat-si", "goat")).toEqual(["recent", "older"]);
-    expect(ids("me", "t3code")).toEqual(["fork"]);
+    expect(ids("me", "exampleapp")).toEqual(["fork"]);
     expect(ids("gitlab", "x")).toEqual([]);
   });
 });

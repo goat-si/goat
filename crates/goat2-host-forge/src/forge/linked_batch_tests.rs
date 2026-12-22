@@ -1,7 +1,7 @@
 //! Host-wide linked pull request batches (RL-C4): due linked pull requests of every thread share
 //! fingerprint requests per credential and forge host (at most ten per request), the same pull
 //! request is asked and read once, and the watch sweep and linked refreshes share a fingerprint
-//! either one fetched in the last minute. T3 Code reads linked pull requests per project and pull
+//! either one fetched in the last minute. The upstream version reads linked pull requests per project and pull
 //! request across threads (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:558-566,
 //! 821-845` @ e4cf750abd) and batches fingerprint aliases per credential
 //! (`packages/source-control-github/src/server/gitHubGraphQlClient.ts:239-245`).

@@ -13,7 +13,7 @@ describe("resolveGoatMcpToolPresentation", () => {
   it("presents a task move as continuing work on another machine", () => {
     expect(resolveGoatMcpToolPresentation("mcp__goat__channel_task_move")).toEqual({
       displayName: "Continue a GOAT task on another machine",
-      logo: "t3-code",
+      logo: "goat2",
     });
     expect(resolveGoatMcpToolDefinition("channel_task_move")?.summaryAction).toBe(
       "channel-task-move",
@@ -168,7 +168,7 @@ it.each(["goat_review_findings_record", "goat_review_findings_export", "channel_
   (tool) => {
     for (const name of [tool, `mcp__t3-code__${tool}`, `T3-code.${tool}`]) {
       expect(resolveGoatMcpToolDefinition(name)?.labels).toHaveLength(4);
-      expect(resolveGoatMcpToolPresentation(name)?.logo).toBe("t3-code");
+      expect(resolveGoatMcpToolPresentation(name)?.logo).toBe("goat2");
       expect(resolveGoatMcpToolDefinition(name)?.summaryAction).toBeDefined();
     }
   },

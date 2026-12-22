@@ -5,8 +5,8 @@
 
 use serde_json::{Map, Value, json};
 
-/// Marker for updates GOAT does not understand (v1 `_t3_unknown`).
-pub const UNKNOWN_UPDATE: &str = "_t3_unknown";
+/// Marker for updates GOAT does not understand (v1 `_goat2_unknown`).
+pub const UNKNOWN_UPDATE: &str = "_goat2_unknown";
 
 fn valid_notice(update: &Map<String, Value>) -> bool {
     // v1 decodeNoticeUpdate: severity string, non-empty title, optional nullable description/_meta.

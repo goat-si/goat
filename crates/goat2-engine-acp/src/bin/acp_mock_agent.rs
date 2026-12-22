@@ -490,7 +490,7 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
             let mut result = json!({
                 "protocolVersion": answered,
                 "agentCapabilities": caps,
-                "agentInfo": {"name": env("GOAT_ACP_AGENT_NAME").unwrap_or_else(|| "t3-acp-mock-agent".into()), "version": env("GOAT_ACP_AGENT_VERSION").unwrap_or_else(|| "0.0.0".into())},
+                "agentInfo": {"name": env("GOAT_ACP_AGENT_NAME").unwrap_or_else(|| "goat2-acp-mock-agent".into()), "version": env("GOAT_ACP_AGENT_VERSION").unwrap_or_else(|| "0.0.0".into())},
                 "authMethods": []
             });
             if let Some(method_id) = env("GOAT_ACP_AUTH_METHOD_ID") {

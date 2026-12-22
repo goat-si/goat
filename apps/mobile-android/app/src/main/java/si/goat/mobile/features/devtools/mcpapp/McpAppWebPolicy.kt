@@ -289,7 +289,7 @@ fun buildMcpAppOuterDocument(
         "<body><iframe id=\"app\" sandbox=\"allow-scripts allow-forms\" allow=\"$safeAllow\"></iframe>\n" +
         "<script>(function(){var frame=document.getElementById(\"app\"),secret=$safeSecret,loads=0,live=true;\n" +
         "var send=function(m){var u=navigator.userActivation;window.$bridgeName.postMessage(JSON.stringify({secret:secret,active:!!(u&&u.isActive)&&document.activeElement===frame,message:m}));};\n" +
-        "frame.addEventListener(\"load\",function(){loads+=1;if(loads>1&&live){live=false;send({t3:\"navigated\"});}});\n" +
+        "frame.addEventListener(\"load\",function(){loads+=1;if(loads>1&&live){live=false;send({goat2:\"navigated\"});}});\n" +
         "window.addEventListener(\"message\",function(e){if(live&&e.source===frame.contentWindow)send(e.data);});\n" +
         "window.$LEGACY_MCP_APP_RECEIVE_GLOBAL=window.$GOAT_MCP_APP_RECEIVE_GLOBAL=function(m){live&&frame.contentWindow&&frame.contentWindow.postMessage(m,\"*\");};\n" +
         "frame.src=$safeSrc;})();</script></body></html>"
@@ -330,7 +330,7 @@ fun parseMcpAppRelayMessage(
     if (!envelope.has("message")) return null
     val messageValue = envelope.opt("message")
     if (messageValue == null || messageValue === JSONObject.NULL) return null
-    if (messageValue is JSONObject && messageValue.opt("t3") == "navigated") {
+    if (messageValue is JSONObject && messageValue.opt("goat2") == "navigated") {
         return McpAppRelayEvent.NavigatedAway
     }
     val userActivated = envelope.opt("active") as? Boolean == true

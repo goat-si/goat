@@ -1,4 +1,4 @@
-// Seam (goat2_chat_media_parity S2): T3-quality inline image/video collage and standalone
+// Seam (goat2_chat_media_parity S2): inline image/video collage and standalone
 // natural-aspect-ratio attachment renderer for both user and assistant message rows.
 // Renders standalone images at natural aspect ratio (never squished to a 2-col 100px box),
 // 2/3/4+ multi-media collages, sized shimmer placeholders while minting, clear error+Retry

@@ -37,7 +37,7 @@ export interface TerminalGrid {
 }
 
 /**
- * Optional OSC 7501 structured terminal program state (T3 wire contract, backward-compatible when absent).
+ * Optional OSC 7501 structured terminal program state (backward-compatible when absent).
  */
 export interface TerminalProgramState {
   readonly state: "idle" | "working" | "done" | "blocked" | "error";

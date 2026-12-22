@@ -307,6 +307,9 @@ pub(crate) const REMOVED_ENV: [&str; 15] = [
     "DEBUG",
 ];
 
+/// `CLAUDE_CODE_ENTRYPOINT` on every Claude launch.
+pub(crate) const CLAUDE_ENTRYPOINT: &str = "goat2";
+
 /// GOAT's own agent identity must not leak into the Claude child (same rule as the Codex driver).
 pub(crate) const REMOVED_ENV_PREFIXES: [&str; 2] = ["GOAT_", "T3CODE_"];
 pub(crate) const REMOVED_HOST_IDENTITY: [&str; 4] = [

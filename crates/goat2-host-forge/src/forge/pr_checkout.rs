@@ -580,7 +580,12 @@ async fn choose_branch(
         })
     };
     let suffix = sanitize_branch_fragment(head);
-    let preferred = format!("t3code/pr-{number}/{suffix}");
+    // A pull request checked out by an earlier build keeps its branch.
+    let legacy = format!("t3code/pr-{number}/{suffix}");
+    if branches.contains(&legacy.as_str()) {
+        return Ok(legacy);
+    }
+    let preferred = format!("goat2/pr-{number}/{suffix}");
     if creatable(&preferred) {
         return Ok(preferred);
     }

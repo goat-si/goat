@@ -36,7 +36,7 @@ export type WorkEntryIconName =
   | "square-pen"
   | "terminal"
   | "pull-request"
-  | "t3-code"
+  | "goat2"
   | "wrench"
   | "x"
   | "zap";
@@ -60,7 +60,7 @@ export function workIconNameToGlyphKind(name: WorkEntryIconName): WorkLogGlyphKi
       return "command";
     case "brain":
       return "thought";
-    case "t3-code":
+    case "goat2":
     case "bot":
     case "hammer":
     case "wrench":
@@ -311,7 +311,7 @@ function WorkEntryIcon({ name, className }: { name: WorkEntryIconName; className
           <circle cx="7" cy="7" r="1.25" fill="currentColor" stroke="none" />
         </MicroGlyphSvg>
       );
-    case "t3-code":
+    case "goat2":
     case "bot":
     case "hammer":
     case "wrench":

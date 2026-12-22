@@ -9613,11 +9613,19 @@
     },
     "CredentialOwner": {
       "description": "v1 `ProviderAuthState.credentialOwner`.",
-      "enum": [
-        "provider",
-        "t3"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "provider"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "t3",
+          "description": "GOAT holds the credential. Written as `t3` until every peer reads `goat2`.",
+          "type": "string"
+        }
+      ]
     },
     "CursorNameLabel": {
       "description": "When the bot name badge is shown beside the agent cursor.",
@@ -18074,7 +18082,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> T3-style lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
+          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
           "type": "string"
         },
         {
@@ -26576,7 +26584,7 @@
     },
     "PullRequestSearchCursor": {
       "additionalProperties": false,
-      "description": "Continuation of a cross-repository search (T3 Code `ProviderAcrossListCursor` plus a scope hash).",
+      "description": "Continuation of a cross-repository search (`ProviderAcrossListCursor` plus a scope hash).",
       "properties": {
         "scopeHash": {
           "pattern": "^[0-9a-f]{64}$",

@@ -60,8 +60,20 @@ fn child_text(event: &Value, texts: Option<&Texts>) -> (String, String) {
     (key, value)
 }
 
-fn is_own_user_input(inbox_id: &str) -> bool {
-    inbox_id.starts_with("msg_t3_turn_") || inbox_id.starts_with("msg_t3_steer_")
+pub(super) const TURN_INPUT_PREFIX: &str = "msg_goat2_turn_";
+pub(super) const STEER_INPUT_PREFIX: &str = "msg_goat2_steer_";
+/// Earlier GOAT 2 builds left these in OpenCode's durable inbox.
+const LEGACY_TURN_INPUT_PREFIX: &str = "msg_t3_turn_";
+const LEGACY_STEER_INPUT_PREFIX: &str = "msg_t3_steer_";
+
+pub(super) fn is_own_steer(inbox_id: &str) -> bool {
+    inbox_id.starts_with(STEER_INPUT_PREFIX) || inbox_id.starts_with(LEGACY_STEER_INPUT_PREFIX)
+}
+
+pub(super) fn is_own_user_input(inbox_id: &str) -> bool {
+    inbox_id.starts_with(TURN_INPUT_PREFIX)
+        || inbox_id.starts_with(LEGACY_TURN_INPUT_PREFIX)
+        || is_own_steer(inbox_id)
 }
 
 impl Inner {

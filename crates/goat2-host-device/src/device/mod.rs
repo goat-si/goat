@@ -376,6 +376,21 @@ fn physical_ios_agent_config_path(
     physical_ios_agent_configs_dir(data_dir).join(format!("physical-ios-{session}.json"))
 }
 
+/// Every file name a session's credentials can have: the current one, then the one earlier builds
+/// used.
+fn physical_ios_agent_config_paths(
+    data_dir: &Path,
+    thread_id: &str,
+    host: &str,
+    udid: &str,
+) -> [PathBuf; 2] {
+    let legacy = agent::legacy_agent_device_session(thread_id, host, udid);
+    [
+        physical_ios_agent_config_path(data_dir, thread_id, host, udid),
+        physical_ios_agent_configs_dir(data_dir).join(format!("physical-ios-{legacy}.json")),
+    ]
+}
+
 fn read_local_host_base_url_from_host_json(data_dir: &Path) -> Option<String> {
     let path = data_dir.join("host.json");
     let meta = std::fs::symlink_metadata(&path).ok()?;

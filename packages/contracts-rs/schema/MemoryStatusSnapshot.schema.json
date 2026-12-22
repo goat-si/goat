@@ -112,7 +112,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> T3-style lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
+          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
           "type": "string"
         },
         {

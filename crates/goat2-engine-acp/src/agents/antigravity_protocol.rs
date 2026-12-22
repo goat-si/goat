@@ -561,7 +561,7 @@ pub fn sanitize_tool_payload(payload: &Value) -> Option<Value> {
 
 /// v1 `UNREAD_TOOL_CONTENT` (:482-483).
 fn unread_tool_content() -> Value {
-    json!({"type": "_t3_unknown", "originalType": "unread", "raw": null})
+    json!({"type": "_goat2_unknown", "originalType": "unread", "raw": null})
 }
 
 /// v1 `AcpWireSchema.ToolCallContent` decode: the entry still has what its type needs.
@@ -2106,7 +2106,7 @@ mod tests {
         assert_eq!(content.len(), 3);
         assert_eq!(content[0]["path"], "/w/a.txt");
         assert_eq!(content[1]["type"], "diff");
-        assert_eq!(content[2]["type"], "_t3_unknown");
+        assert_eq!(content[2]["type"], "_goat2_unknown");
         let normalized = normalize_tool_command(out);
         assert_eq!(normalized["update"]["kind"], "execute");
         assert!(
