@@ -400,6 +400,7 @@ public struct GoatBotChatView: View {
                     }
                     Color.clear
                         .frame(height: 1)
+                        .modifier(ChatFeedTailProbe(tail: scrollTracker.tail) { recoverIfStranded(proxy: proxy) })
                         .id(Self.bottomAnchorID)
                         .accessibilityHidden(true)
                 }
@@ -412,7 +413,7 @@ public struct GoatBotChatView: View {
             // Keep initialOffset only for first bottom landing; omit sizeChanges/alignment anchors on
             // LazyVStack so iOS 18/26 never culls visible rows to blank white when a disclosure collapses.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .scrollDismissesKeyboard(.interactively)
+            .modifier(GoatBotFeedInteractionModifier(viewModel: viewModel, tracker: scrollTracker) { recoverIfStranded(proxy: proxy) })
             .modifier(ThreadFeedTopEdgeEffectModifier())
             .overlay(alignment: .top) {
                 ZStack(alignment: .top) {

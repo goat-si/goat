@@ -8,6 +8,8 @@ struct GoatBotFeedScrollGeometry: Equatable, Sendable {
     let nearBottom: Bool
     let contentFits: Bool
     let topFadeBucket: UInt8
+    /// Empty space below the last row fills the bottom of the viewport.
+    var pastEnd = false
 
     static func measure(
         offsetY: CGFloat,
@@ -30,7 +32,11 @@ struct GoatBotFeedScrollGeometry: Equatable, Sendable {
             roundedViewportHeight: Int(safeContainer.rounded()),
             nearBottom: nearBottom,
             contentFits: contentFits,
-            topFadeBucket: bucket
+            topFadeBucket: bucket,
+            pastEnd: ChatFeedEnd.isPastEnd(
+                offsetY: offsetY, contentHeight: safeContent, containerHeight: safeContainer,
+                insetTop: safeInsetTop, insetBottom: safeInsetBottom
+            )
         )
     }
 }
@@ -141,7 +147,7 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         }
         if new.nearBottom || new.contentFits {
             isFollowingBottom = true
-            consecutiveUnsettledAnchors = 0
+            if !new.pastEnd { consecutiveUnsettledAnchors = 0 }
         } else if userScrolling {
             isFollowingBottom = false
             consecutiveUnsettledAnchors = 0
@@ -149,6 +155,12 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         }
 
         guard isFollowingBottom, !userScrolling else { return false }
+        if new.pastEnd {
+            // "Near the bottom" from the far side: the chat is stranded in empty space below its last row.
+            guard consecutiveUnsettledAnchors < Self.maxConsecutiveUnsettledAnchors else { return false }
+            consecutiveUnsettledAnchors += 1
+            return true
+        }
         if let old, new.roundedContentHeight < old.roundedContentHeight {
             // Content shrank (e.g. collapsed row): never trigger an aggressive re-anchor storm while
             // UIScrollView clamps bounds, which triggers LazyVStack viewport culling on iOS 18/26.
@@ -185,6 +197,28 @@ final class GoatBotFeedScrollTracker {
     var viewportHeight: CGFloat = 0
     var contentFits: Bool = true
     var lastDividerFrame: CGRect?
+    /// Where the chat's last row really is.
+    let tail = ChatFeedTail()
+    var pastEnd = false
+    var stabilizeTask: Task<Void, Never>?
+
+    /// False once the screen is covered or closed: nothing lays out rows then.
+    var isOnScreen = true
+
+    var tailPlacement: ChatFeedTailPlacement { tail.placement(contentFits: contentFits, pastEnd: pastEnd) }
+
+    /// A finger, a bounce, a fold and a jump to a found message keep their own offset.
+    private var isAtRest: Bool {
+        isOnScreen && !anchor.userScrolling && !anchor.isDisclosureSettling && !anchor.isProgrammaticJumpSettling
+    }
+
+    /// The reader sees empty space where the newest row should be.
+    var isStranded: Bool {
+        isAtRest && tailPlacement.isStranded(following: anchor.isFollowingBottom, pastEnd: pastEnd)
+    }
+
+    /// Whether the chat may be moved to its end now.
+    var mayMoveToEnd: Bool { (isAtRest && anchor.isFollowingBottom) || isStranded }
 
     func cancelPendingScroll() {
         lastScrollWorkItem?.cancel()

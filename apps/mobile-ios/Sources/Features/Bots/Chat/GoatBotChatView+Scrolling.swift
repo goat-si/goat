@@ -10,10 +10,40 @@ extension GoatBotChatView {
     }
 
     func anchorToBottom(proxy: ScrollViewProxy) {
+        scrollToEnd(proxy: proxy)
+        guard scrollTracker.stabilizeTask == nil else { return }
+        // Rows measured by that scroll change the content height again: repeat until the last row is really on screen.
+        scrollTracker.stabilizeTask = Task { @MainActor in
+            defer { scrollTracker.stabilizeTask = nil }
+            var stabilizer = ChatFeedTailStabilizer()
+            while true {
+                try? await Task.sleep(for: .milliseconds(ChatFeedTailStabilizer.sampleIntervalMs))
+                guard scrollTracker.mayMoveToEnd, !viewModel.feedItems.isEmpty else { return }
+                switch stabilizer.step(scrollTracker.tailPlacement) {
+                case .wait: continue
+                case .scrollToRow(let fromEnd): scrollToEnd(proxy: proxy, via: viewModel.rows.suffix(fromEnd).first?.id)
+                case .scrollToEnd: scrollToEnd(proxy: proxy)
+                case .finished: return
+                }
+            }
+        }
+    }
+
+    /// Empty space fills the viewport (`ChatFeedEnd`): bring the newest row back.
+    func recoverIfStranded(proxy: ScrollViewProxy) {
+        guard scrollTracker.isStranded, !viewModel.feedItems.isEmpty else { return }
+        anchorToBottom(proxy: proxy)
+    }
+
+    private func scrollToEnd(proxy: ScrollViewProxy, via rowID: String? = nil) {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            if let rowID {
+                proxy.scrollTo(rowID, anchor: .top)
+            } else {
+                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            }
         }
     }
 
@@ -55,7 +85,7 @@ extension GoatBotChatView {
                 generation: gen,
                 contentFits: scrollTracker.contentFits
             )
-            if shouldClamp, !viewModel.feedItems.isEmpty {
+            if shouldClamp || scrollTracker.isStranded, !viewModel.feedItems.isEmpty {
                 anchorToBottom(proxy: proxy)
             }
         }
@@ -105,5 +135,40 @@ extension GoatBotChatView {
             }
         }
         .padding(.bottom, 12)
+    }
+}
+
+/// Keyboard and end-of-feed care for the live bot chat, applied once to its scroll view.
+struct GoatBotFeedInteractionModifier: ViewModifier {
+    let viewModel: GoatBotFullViewModel
+    let tracker: GoatBotFeedScrollTracker
+    /// Brings the chat back to its last row when it shows only empty space.
+    let recoverIfStranded: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                tracker.isOnScreen = true
+                recoverIfStranded()
+            }
+            .onDisappear { tracker.isOnScreen = false }
+            .modifier(ChatKeyboardDismissModifier(scope: .anyInput) {
+                ChatComposerActivity(focusRequest: UInt64(viewModel.composerFocusRequestRevision), draft: viewModel.composerText)
+            })
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                ChatFeedEnd.isPastEnd(
+                    offsetY: geometry.contentOffset.y, contentHeight: geometry.contentSize.height,
+                    containerHeight: geometry.containerSize.height,
+                    insetTop: geometry.contentInsets.top, insetBottom: geometry.contentInsets.bottom
+                )
+            } action: { _, pastEnd in
+                tracker.pastEnd = pastEnd
+                recoverIfStranded()
+            }
+            .onScrollPhaseChange { _, phase in
+                // A bounce past the end returns by itself; only a chat at rest in empty space needs help.
+                guard phase == .idle else { return }
+                Task { @MainActor in recoverIfStranded() }
+            }
     }
 }
