@@ -59,6 +59,9 @@ data class ThreadGroupCardInfo(
     val status: String,
     val needsYou: Boolean = false,
     val openPrCount: Int = 0,
+    /** The machine id the groups' host uses for this thread; null when the thread is on that host itself. */
+    val wireMachineId: String? = null,
+    val canJoinGroup: Boolean = false,
 )
 
 data class ThreadGroupsFramePayload(

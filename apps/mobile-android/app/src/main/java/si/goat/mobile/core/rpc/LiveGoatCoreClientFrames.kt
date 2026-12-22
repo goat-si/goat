@@ -39,6 +39,7 @@ import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -409,7 +410,7 @@ internal class LiveGoatCoreClientFrames(
                 botRoster.accept(environmentId, socketId, root)
         }
         when (type) {
-            "phone_hello" -> handlePhoneHello(environmentId, socketId, root)
+            "phone_hello" -> { ThreadHostAccessStore.acceptFrame(environmentId, root); handlePhoneHello(environmentId, socketId, root) }
             "projects" -> { clearCardDigestsForEnv(environmentId); cardsStore.handleProjectsFrame(environmentId, root) }
             "thread_groups" -> { handleThreadGroupsFrame(targetEnv, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
             "providers" -> { usageAndCatalog.handleProvidersFrame(environmentId, root, targetEnv); threadModels.providers(targetEnv) }
@@ -419,7 +420,7 @@ internal class LiveGoatCoreClientFrames(
             "fleet" -> if (fleetState.handleFleetFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
             "fleet_summary" -> if (fleetState.handleFleetSummaryFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
             "fleet_delta" -> if (fleetState.handleFleetDeltaFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
-            "host_status" -> handleHostStatusFrame(environmentId, root)
+            "host_status" -> { ThreadHostAccessStore.acceptFrame(environmentId, root); handleHostStatusFrame(environmentId, root) }
             "cards_reset" -> { clearCardDigestsForEnv(environmentId); cardsStore.handleCardsReset(environmentId, root) }
             "card_changed", "cards_changed" -> {
                 val list = if (type == "card_changed") listOfNotNull(root.optJSONObject("card"))

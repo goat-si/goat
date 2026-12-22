@@ -6,6 +6,8 @@ import si.goat.mobile.features.threads.ThreadHistoryArchive
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadPrLinkKind
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
+import si.goat.mobile.features.threads.list.ThreadHostRoute
 
 internal data class ProjectCardPageRecord(
     val environmentId: String,
@@ -87,6 +89,11 @@ internal object LiveGoatCoreClientCardMetadata {
         val remoteMachine = obj.optJSONObject("machine")
         val isRemote = remoteMachine != null && cardEnvId != transportEnvironmentId
         val remoteName = remoteMachine?.optNonNullString("name")?.ifBlank { null }
+        val remoteNodeId = remoteMachine?.optNonNullString("nodeId")?.trim()?.ifEmpty { null }
+        if (isRemote && remoteNodeId != null) {
+            ThreadHostAccessStore.recordRoute(cardEnvId, ThreadHostRoute(transportEnvironmentId, remoteNodeId, remoteName))
+        }
+        val hostAccess = ThreadHostAccessStore.snapshot.value.accessFor(cardEnvId)
 
         val kindRaw = obj.optNonNullString("kind").trim().lowercase()
         val lineageObj = obj.optJSONObject("lineage")
@@ -184,7 +191,8 @@ internal object LiveGoatCoreClientCardMetadata {
             snoozedUntilLabel = snoozedLabel,
             wokeAtEpochMs = wokeAtMs,
             hasUnseenCompletion = unread,
-            canOperate = true,
+            canOperate = hostAccess?.canOperate != false,
+            operateScopePending = hostAccess?.canOperate == null,
             providerId = providerId,
             projectId = projectId,
             projectWorkspaceRoot = projectRoot,
@@ -218,15 +226,17 @@ internal object LiveGoatCoreClientCardMetadata {
             remoteMachineName = remoteName,
             settlementSupported = true,
             snoozeSupported = true,
-            canSnooze = true,
+            canSnooze = canSnoozeCard(rawStatus, needsYouKind, isFenced = !obj.isNull("fenced")),
             pinningSupported = true,
             pinReorderSupported = true,
             activeReorderSupported = false,
             autoSettleOptOutSupported = true,
             autoSettleDisabled = obj.optNonNullString("autoSettleDisabledAt").isNotBlank(),
-            remoteThreadCommandsSupported = true,
+            remoteThreadCommandsSupported = hostAccess?.remoteThreadCommands != false,
             titleRegenerationSupported = true,
-            canMarkUnread = !unread,
+            // RN canMarkThreadUnread and threadCanArchive: a read thread that finished a run and is not running.
+            canMarkUnread = !unread && obj.optNonNullString("latestRunCompletedAt").isNotBlank() &&
+                !hasActiveRun && rawStatus != "running" && rawStatus != "working",
             canTurnIntoProject = projectId.isBlank() && hasWorkspace,
             canArchive = !isArchived,
             branchName = branchName,
@@ -244,6 +254,16 @@ internal object LiveGoatCoreClientCardMetadata {
             isWorkerKind = kindRaw == "worker",
         )
     }
+
+    /**
+     * RN `canSnooze` (`packages/client-runtime/src/state/threadSettled.ts:129-157`) over the card's own fields: a
+     * request other than a question, or a run that has not started yet, would wake the thread at once. The kinds
+     * follow `requestKind` in `goat2/shellProjection.ts:113-125`. A fenced card shows no live request.
+     */
+    private fun canSnoozeCard(rawStatus: String, needsYouKind: String, isFenced: Boolean): Boolean =
+        isFenced || (rawStatus != "queued" && needsYouKind !in SNOOZE_BLOCKING_REQUESTS)
+
+    private val SNOOZE_BLOCKING_REQUESTS = setOf("approval", "secret", "handoff", "signin")
 
     fun parseCardPages(
         environmentId: String,

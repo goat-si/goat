@@ -20,6 +20,9 @@ fun resolveThreadTitleRename(title: String, originalTitle: String): ThreadTitleR
 
 /**
  * Pure port of RN `threadDeletionMessage` (`features/home/useThreadListActions.ts:255-287`).
+ *
+ * [softDeleteReceipts] is the host's own `host_status.softDeleteReceipts`: only true promises 7 days of recovery,
+ * false says the delete is permanent, and null (no answer yet, or an older host) promises nothing.
  */
 fun formatThreadDeletionMessage(
     title: String,

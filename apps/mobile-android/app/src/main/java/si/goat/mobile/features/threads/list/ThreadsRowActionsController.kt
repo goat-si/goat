@@ -9,8 +9,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadListActionCall
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadMoveDirection
 import si.goat.mobile.features.threads.ThreadsListActionsClient
 
@@ -96,6 +98,11 @@ internal class ThreadsRowActionsController(
     ) {
         val thread = entry.thread
         _state.update { it.copy(revealedSwipeRowKey = null, openMenuRowKey = null) }
+        val refusal = refusalFor(action, metadata?.withHostAccess(hostAccessFor(thread.environmentId)))
+        if (refusal != null) {
+            _state.update { it.copy(alert = refusal) }
+            return
+        }
 
         when (action) {
             ThreadRowAction.CopyThread -> {
@@ -128,7 +135,13 @@ internal class ThreadsRowActionsController(
                 val client = actionsClient ?: return
                 if (ThreadListActionCall.DELETE !in availableActionCalls) return
                 scope.launch {
-                    val softDelete = client.readSoftDeleteReceipts(thread.environmentId)
+                    // A live host says in host_status whether it keeps deleted threads. Its list_delete_receipts
+                    // answers either way, so a successful call is no proof that this delete can be undone.
+                    val softDelete = if (client is LiveViewHostRpc) {
+                        hostAccessFor(thread.environmentId)?.softDeleteReceipts
+                    } else {
+                        client.readSoftDeleteReceipts(thread.environmentId)
+                    }
                     val message = formatThreadDeletionMessage(
                         title = thread.title,
                         isRemoteMachine = metadata?.isRemoteMachine == true,
@@ -139,6 +152,10 @@ internal class ThreadsRowActionsController(
                         it.copy(deleteDialog = ThreadDeleteDialogState(thread.id, thread.title, message))
                     }
                 }
+                return
+            }
+            ThreadRowAction.MarkUnread -> {
+                ManualUnreadThreads.mark(thread.id, clockEpochMs())
                 return
             }
             else -> Unit
@@ -187,11 +204,15 @@ internal class ThreadsRowActionsController(
                     val nowMs = clockEpochMs()
                     val wokeMs = metadata?.wokeAtEpochMs
                     val visitedAt = if (wokeMs != null && wokeMs > nowMs) wokeMs else nowMs
-                    handleResult("Could not mark thread read", client.markThreadRead(thread.id, visitedAt))
+                    handleResult("Could not mark thread read", client.markThreadRead(thread.id, visitedAt)) {
+                        ManualUnreadThreads.clear(thread.id)
+                    }
                 }
 
-                ThreadRowAction.MarkUnread -> {
-                    handleResult("Could not mark thread unread", client.markThreadUnread(thread.id))
+                is ThreadRowAction.SetParent -> {
+                    val rpc = client as? LiveViewHostRpc ?: return@launch
+                    val access = ThreadHostAccessStore.snapshot.value
+                    handleResult("Could not move thread", setThreadParentOnHost(rpc, thread, action.parentThreadId, access))
                 }
 
                 ThreadRowAction.Pin -> {
@@ -254,6 +275,45 @@ internal class ThreadsRowActionsController(
         }
     }
 
+    private fun hostAccessFor(environmentId: String): ThreadHostAccess? =
+        ThreadHostAccessStore.snapshot.value.accessFor(environmentId)
+
+    /**
+     * RN `checkThreadOperationPermission` and the `canSnooze` guard (`useThreadListActions.ts:126-140,455-464`).
+     * A menu can stay open while the host's answer or the thread changes, so the action checks again.
+     */
+    private fun refusalFor(action: ThreadRowAction, metadata: ThreadListItemMetadata?): ThreadsActionAlertState? {
+        if (metadata == null) return null
+        val snoozes = action is ThreadRowAction.Snooze || action == ThreadRowAction.CustomSnooze
+        val worksWithoutScope = when (action) {
+            ThreadRowAction.CopyThread,
+            ThreadRowAction.CopyThreadId,
+            is ThreadRowAction.NewThreadOnBranch,
+            -> true
+            // Until the host answers, settle, snooze and their undo stay available, because they can queue.
+            ThreadRowAction.Settle,
+            ThreadRowAction.Unsettle,
+            ThreadRowAction.Unsnooze,
+            -> metadata.operateScopePending
+            else -> snoozes && metadata.operateScopePending
+        }
+        if (!metadata.canOperate && !worksWithoutScope) {
+            return ThreadsActionAlertState("Could not change thread", "This connection cannot change threads.")
+        }
+        if (snoozes && !metadata.canSnooze) {
+            val waitsOnPerson = metadata.status == ThreadListStatus.APPROVAL || metadata.status == ThreadListStatus.REQUEST
+            return ThreadsActionAlertState(
+                "Could not snooze thread",
+                if (waitsOnPerson) {
+                    "This thread is waiting on you. Respond to the pending request before snoozing it."
+                } else {
+                    "This thread is still starting a turn. Try again once it's running."
+                },
+            )
+        }
+        return null
+    }
+
     fun submitRename(draftTitle: String) {
         val target = _state.value.renameDialog ?: return
         when (val resolution = resolveThreadTitleRename(draftTitle, target.originalTitle)) {
@@ -281,7 +341,9 @@ internal class ThreadsRowActionsController(
         _state.update { it.copy(deleteDialog = null) }
         invalidateUndoFor(target.threadId)
         scope.launch {
-            handleResult("Could not delete thread", client.deleteThread(target.threadId))
+            handleResult("Could not delete thread", client.deleteThread(target.threadId)) {
+                ManualUnreadThreads.clear(target.threadId)
+            }
         }
     }
 

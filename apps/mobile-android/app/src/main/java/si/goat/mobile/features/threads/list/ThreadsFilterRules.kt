@@ -5,9 +5,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.PaletteProject
 import si.goat.mobile.features.devtools.TerminalStatus
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.newtask.NewTaskDraftState
+import si.goat.mobile.features.threads.newtask.newTaskPendingDraftTitle
+import si.goat.mobile.features.threads.newtask.resolveDraftProject
 
 /** RN features/home/ThreadListFilters.tsx:25,323-326. */
 internal fun usesProjectSheet(projectCount: Int): Boolean = projectCount > 8
@@ -267,4 +271,31 @@ internal fun threadMatchesProject(thread: ThreadSummary, selectedProjectKey: Str
         projectName = thread.projectName,
     ) ?: SCRATCH_PROJECT_KEY
     return key == normalizeProjectKey(selectedProjectKey)
+}
+
+/**
+ * The saved new-task drafts in the list's machine, project and search scope (RN `useThreadListV2.ts:440-457`).
+ * A draft without a project belongs to no machine or project, so either filter hides it.
+ */
+internal fun filterNewTaskDrafts(
+    drafts: List<NewTaskDraftState>,
+    catalog: NewTaskCatalog,
+    selectedMachineId: String?,
+    selectedProjectKey: String?,
+    searchQuery: String,
+): List<NewTaskDraftState> {
+    val query = searchQuery.trim()
+    return drafts.filter { draft ->
+        (selectedMachineId == null || draft.project?.environmentId == selectedMachineId) &&
+            (selectedProjectKey == null || draftProjectKey(draft, catalog) == normalizeProjectKey(selectedProjectKey)) &&
+            (query.isEmpty() || newTaskPendingDraftTitle(draft).contains(query, ignoreCase = true))
+    }
+}
+
+/** The same key [buildThreadProjectOptions] gives the draft's project in the filter. */
+private fun draftProjectKey(draft: NewTaskDraftState, catalog: NewTaskCatalog): String? {
+    val project = resolveDraftProject(catalog, draft.project) ?: return null
+    if (project.isScratch || project.id == SCRATCH_PROJECT_KEY) return SCRATCH_PROJECT_KEY
+    return canonicalRepositoryIdentity(workspaceRoot = project.workspaceRoot, projectName = project.title.trim())
+        ?: SCRATCH_PROJECT_KEY
 }
