@@ -206,6 +206,13 @@ extension ThreadDetailViewModel {
             return false
         }
 
+        // An open approval takes the message first: as its decline feedback, or after being declined.
+        switch await redirectPendingApprovals(draft: rawDraft, attachments: attachmentsSnapshot) {
+        case .proceed: break
+        case .responded: return true
+        case .blocked: return false
+        }
+
         if isMachineOffline {
             return await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
         }

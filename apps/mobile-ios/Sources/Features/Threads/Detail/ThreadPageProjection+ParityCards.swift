@@ -130,8 +130,13 @@ extension LiveGoatCoreClientProjections {
             ?? "pending").lowercased()
         let state = ThreadHumanHandoffState(rawValue: rawState) ?? .pending
         let canCancel = (handoffObj?["canCancel"] as? Bool) ?? true
-        let expiresAt = (entry["expiresAt"] as? String)?.parityTrimmedNonEmpty
-            ?? (handoffObj?["expiresAt"] as? String)?.parityTrimmedNonEmpty
+        let targetPath = ((handoffObj?["target"] as? [String: Any])?["path"] as? String)?.parityTrimmedNonEmpty
+        let requestExpiry = (entry["expiresAt"] as? String)?.parityTrimmedNonEmpty
+        let handoffExpiry = (handoffObj?["expiresAt"] as? String)?.parityTrimmedNonEmpty
+        // A computer use grant ends at the handoff's own expiry, whatever the request line carried.
+        let expiresAt = targetPath == ThreadHumanHandoffCard.computerUseGrantPath
+            ? (handoffExpiry ?? requestExpiry)
+            : (requestExpiry ?? handoffExpiry)
 
         return ThreadHumanHandoffCard(
             decisionID: requestID,
@@ -143,7 +148,8 @@ extension LiveGoatCoreClientProjections {
             state: state,
             canCancel: canCancel,
             canRespond: (entry["canRespond"] as? Bool) ?? true,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            targetPath: targetPath
         )
     }
 
@@ -678,7 +684,8 @@ extension LiveGoatCoreClientProjections {
                 state: card.state,
                 canCancel: card.canCancel,
                 canRespond: card.canRespond,
-                expiresAt: card.expiresAt ?? existing?.expiresAt
+                expiresAt: card.expiresAt ?? existing?.expiresAt,
+                targetPath: card.targetPath ?? existing?.targetPath
             )
             messages[idx] = messages[idx].replacing(humanHandoff: merged)
             return

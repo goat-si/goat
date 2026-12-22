@@ -9,12 +9,57 @@ public struct ThreadPendingRequestsView: View {
     @State private var secretIndex = 0
     @State private var handoffIndex = 0
     @State private var questionCollapsed = false
+    /// Bumped when a computer use grant ends, so its card leaves without waiting for a host update.
+    @State private var grantClock = 0
+    /// Opens a child thread whose request shows here; nil hides the control (the shell has no thread destination).
+    private var onOpenThread: ((ThreadSummary) -> Void)?
 
     public init(viewModel: ThreadDetailViewModel) {
         self.viewModel = viewModel
     }
 
+    /// Offers "Open worker" on child requests.
+    func opensChildThreads(_ open: ((ThreadSummary) -> Void)?) -> Self {
+        var copy = self
+        copy.onOpenThread = open
+        return copy
+    }
+
     public var body: some View {
+        VStack(spacing: 0) {
+            // RN shows child requests above the parent's own cards (ThreadDetailScreen.tsx:1687-1694).
+            ThreadChildRequestsSection(viewModel: viewModel, onOpenThread: onOpenThread)
+            ownRequests
+        }
+        // Hoisted outside the conditional card slot so errors surface even if the last pending card closes (P1-3).
+        .alert(
+            viewModel.pendingRequestError?.title ?? "",
+            isPresented: Binding(
+                get: { viewModel.pendingRequestError != nil },
+                set: { if !$0 { viewModel.pendingRequestError = nil } }
+            ),
+            presenting: viewModel.pendingRequestError
+        ) { _ in
+            Button("OK", role: .cancel) { viewModel.pendingRequestError = nil }
+        } message: { error in
+            Text(error.message)
+        }
+        .task(id: nextGrantEnd) {
+            guard let end = nextGrantEnd else { return }
+            try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow) + 0.05))
+            if !Task.isCancelled { grantClock &+= 1 }
+        }
+    }
+
+    private var nextGrantEnd: Date? {
+        _ = grantClock
+        let now = Date()
+        return viewModel.messages.compactMap { $0.humanHandoff?.computerUseGrantLiveUntil(now: now) }.min()
+    }
+
+    @ViewBuilder
+    private var ownRequests: some View {
+        let _ = grantClock
         let approvals = ThreadPendingRequests.approvals(in: viewModel.messages)
         let questions = ThreadPendingRequests.questions(in: viewModel.messages)
         let secrets = ThreadPendingRequests.secretRequests(in: viewModel.messages)
@@ -59,6 +104,8 @@ public struct ThreadPendingRequestsView: View {
                             ThreadHumanHandoffCardView(
                                 card: handoff,
                                 isResponding: viewModel.isDecisionBusy(handoff.decisionID),
+                                human: viewModel.handoffHuman(decisionID: handoff.decisionID),
+                                isOffline: viewModel.isMachineOffline,
                                 onAction: { action in
                                     Task { _ = await viewModel.respondToHumanHandoff(decisionID: handoff.decisionID, action: action) }
                                 }
@@ -122,19 +169,6 @@ public struct ThreadPendingRequestsView: View {
             .onChange(of: handoffs.count) { _, count in handoffIndex = min(handoffIndex, max(0, count - 1)) }
             }
         }
-        // Hoisted outside the conditional card slot so errors surface even if the last pending card closes (P1-3).
-        .alert(
-            viewModel.pendingRequestError?.title ?? "",
-            isPresented: Binding(
-                get: { viewModel.pendingRequestError != nil },
-                set: { if !$0 { viewModel.pendingRequestError = nil } }
-            ),
-            presenting: viewModel.pendingRequestError
-        ) { _ in
-            Button("OK", role: .cancel) { viewModel.pendingRequestError = nil }
-        } message: { error in
-            Text(error.message)
-        }
     }
 }
 
@@ -154,8 +188,11 @@ enum ThreadPendingRequests {
         pending(messages.compactMap(\.secretRequest), id: \.decisionID) { !$0.isPending }
     }
 
-    static func humanHandoffs(in messages: [ThreadMessageItem]) -> [ThreadHumanHandoffCard] {
-        pending(messages.compactMap(\.humanHandoff), id: \.decisionID) { !$0.isPending }
+    /// Open handoffs, and approved computer use grants while they still last (they offer "End computer use").
+    static func humanHandoffs(in messages: [ThreadMessageItem], now: Date = Date()) -> [ThreadHumanHandoffCard] {
+        pending(messages.compactMap(\.humanHandoff), id: \.decisionID) {
+            !$0.isPending && $0.computerUseGrantLiveUntil(now: now) == nil
+        }
     }
 
     static func usageLimitRecoveries(in messages: [ThreadMessageItem]) -> [ThreadUsageLimitRecoveryCard] {
@@ -235,9 +272,9 @@ struct ThreadPendingApprovalCard: View {
 
     var body: some View {
         let presentation = ThreadApprovalPresentation.resolve(approval)
-        let options = approval.options.isEmpty ? presentation.fallbackOptions : approval.options
+        let options = approval.offeredOptions(fallback: presentation.fallbackOptions)
         let warning = options.compactMap(\.warning).first
-        let disabled = isResponding || !approval.canRespond || isClosed
+        let disabled = isResponding || isClosed
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
@@ -279,7 +316,7 @@ struct ThreadPendingApprovalCard: View {
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
-            } else {
+            } else if !options.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     ThreadWrappingButtons {
                         ForEach(options, id: \.decision) { option in
@@ -309,11 +346,23 @@ struct ThreadPendingApprovalCard: View {
                 .foregroundStyle(colors.foreground.color)
                 .lineLimit(1)
                 .padding(.horizontal, 16)
-                .frame(minHeight: 42)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 .background(Capsule().fill(colors.background.color))
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+    }
+}
+
+extension ThreadInlineApprovalCard {
+    /// The choices the card offers: none once the provider process is gone, and only this exact call for a code cell
+    /// approval (RN `singleCallApprovalOptions`, `threadProjection.ts:249-262`).
+    func offeredOptions(fallback: [ThreadApprovalOption]) -> [ThreadApprovalOption] {
+        guard canRespond else { return [] }
+        guard singleCallOnly else { return options.isEmpty ? fallback : options }
+        if options.isEmpty { return ThreadApprovalPresentation.singleCallOptions }
+        let allowed = options.filter { [.accept, .decline, .cancel].contains($0.decision) }
+        return allowed.isEmpty ? [ThreadApprovalOption(decision: .cancel, label: "Dismiss")] : allowed
     }
 }
 

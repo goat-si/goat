@@ -147,7 +147,7 @@ public struct ThreadDetailView: View {
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)
             ThreadDetailResendCardsContainerView(viewModel: viewModel)
-            ThreadPendingRequestsView(viewModel: viewModel)
+            ThreadPendingRequestsView(viewModel: viewModel).opensChildThreads(sideChatOpener)
             if let tasks = ThreadTasksProgressSnapshot.latest(
                 in: currentLoadedDetail?.feed, isBusy: viewModel.isStreamingActive, keepsListAcrossRuns: viewModel.resolvedThreadProviderDriver == "claudeAgent"
             ) {
