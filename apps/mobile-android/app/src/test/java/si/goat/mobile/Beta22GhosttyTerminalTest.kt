@@ -373,7 +373,7 @@ class Beta22GhosttyTerminalTest {
         runCurrent()
         assertEquals("nothing is sent before the shell is back", emptyList<String>(), host.inputs)
         assertEquals(3, vm.uiState.value.activeHeldInputCount)
-        host.attach("% ", epoch = 8L)
+        host.attach("% ", epoch = 8L, reset = true)
         runCurrent()
         assertEquals("the host attached to the same shell again", listOf("l", "s", "\t"), host.inputs)
         assertEquals(0, vm.uiState.value.activeHeldInputCount)
@@ -471,6 +471,44 @@ class Beta22GhosttyTerminalTest {
     }
 
     @Test
+    fun aHostThatLostTheShellWhileThisPhoneWasAwayTooIsNotTrusted() = runTest(UnconfinedTestDispatcher()) {
+        val host = Beta22FakeHost()
+        val vm = openTerminal(host)
+        host.attach("% ")
+        vm.sendLiveInput("a")
+        host.exit("core_disconnected")
+        vm.reconnectActiveSession()
+        runCurrent()
+        vm.sendLiveInput("b")
+        host.attach("maybe new % ", epoch = 8L)
+        runCurrent()
+        assertEquals(listOf("a"), host.inputs)
+        assertTrue(vm.uiState.value.heldInputDropped)
+    }
+
+    @Test
+    fun aTerminalOpenedOfflineIsSubscribedOnceThePhoneIsBack() = runTest(UnconfinedTestDispatcher()) {
+        val host = Beta22FakeHost()
+        val vm = openTerminal(host)
+        host.attach("% ")
+        host.connected = false
+        vm.selectSession("t1")
+        vm.sendLiveInput("ls")
+        advanceTimeBy(5_000)
+        val before = host.subscriptions
+        host.connected = true
+        advanceTimeBy(1_500)
+        assertEquals("subscribed again, once", before + 1, host.subscriptions)
+        assertEquals("which shell is there is still unknown", emptyList<String>(), host.inputs)
+        host.attach("more")
+        runCurrent()
+        assertEquals(listOf("ls"), host.inputs)
+        assertFalse(vm.uiState.value.isActiveReconnecting)
+        advanceTimeBy(5_000)
+        assertEquals(before + 1, host.subscriptions)
+    }
+
+    @Test
     fun arrowKeysFollowTheRunningProgram() = runTest(UnconfinedTestDispatcher()) {
         val host = Beta22FakeHost()
         val vm = openTerminal(host)
@@ -479,8 +517,10 @@ class Beta22GhosttyTerminalTest {
         vm.sendQuickKey(TerminalQuickKey.ARROW_UP)
         host.output("\u001B[?1l")
         vm.sendQuickKey(TerminalQuickKey.ARROW_UP)
+        host.output("\u001B[?1h")
+        vm.sendLiveInput("한\u001B[D")
         runCurrent()
-        assertEquals(listOf("\u001B[A", "\u001BOA", "\u001B[A"), host.inputs)
+        assertEquals(listOf("\u001B[A", "\u001BOA", "\u001B[A", "한\u001BOD"), host.inputs)
     }
 
     @Test
@@ -667,23 +707,6 @@ class Beta22GhosttyTerminalTest {
             }
             capture(picker, "new-terminal-$suffix")
         }
-    }
-
-    private fun demoHtop(grid: Pair<Int, Int>): String = buildString {
-        val (cols, rows) = grid
-        append("\u001B[?1049h\u001B[2J")
-        for (cpu in 1..4) {
-            val used = cpu * (cols - 14) / 5
-            append("\u001B[$cpu;2H\u001B[36m$cpu\u001B[0;1m[\u001B[0;32m").append("|".repeat(used)).append("\u001B[$cpu;${cols - 7}H\u001B[90m${cpu * 20}.0%\u001B[0;1m]\u001B[0m")
-        }
-        append("\u001B[6;1H\u001B[30;42m").append("  PID USER      CPU% Command".padEnd(cols)).append("\u001B[0m")
-        listOf("  411 jun       80.0 cargo test", "  212 jun        4.1 vim 메모.md", "    1 root       0.0 init").forEachIndexed { index, line ->
-            append("\u001B[${7 + index};1H")
-            if (index == 0) append("\u001B[30;46m").append(line.padEnd(cols)).append("\u001B[0m") else append(line)
-        }
-        append("\u001B[$rows;1H")
-        for ((key, label) in listOf("F1" to "Help", "F3" to "Search", "F10" to "Quit")) append(key).append("\u001B[30;46m$label\u001B[0m ")
-        append("\u001B[?25l")
     }
 
     private fun TestScope.openTerminal(host: Beta22FakeHost): TerminalViewModel =

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.devtools.terminal
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.TerminalSessionItem
 import si.goat.mobile.features.devtools.TerminalSnapshot
@@ -45,6 +46,14 @@ internal suspend fun <T> runTerminalOp(screenIsActive: () -> Boolean, block: sus
     } catch (ex: Exception) {
         CoreValueResult.Failure(ex.message ?: "Terminal operation failed.")
     }
+
+/** The client keeps no subscription it could not send, so this sends it again until one goes out or the host answers. */
+internal suspend fun subscribeWhenConnected(output: TerminalRawOutput, subscribe: suspend () -> Boolean) {
+    val attachments = output.attachment.value.count
+    do delay(SUBSCRIBE_RETRY_MS) while (output.attachment.value.count == attachments && !subscribe())
+}
+
+private const val SUBSCRIBE_RETRY_MS = 1_000L
 
 /** The store's copy of [item]. The store does not know worktrees, so that path is carried over. */
 internal fun RustTerminalStoreAdapter.upsertPreservingWorktree(item: TerminalSessionItem): TerminalSessionItem =

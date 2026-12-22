@@ -29,6 +29,6 @@
     <string name="b22_terminal_read_only">Lecture seule. Ce téléphone ne peut pas écrire dans les terminaux de cette machine.</string>
     <string name="b22_terminal_no_read_title">Pas d’accès au terminal</string>
     <string name="b22_terminal_no_read_detail">Ce téléphone a été associé sans l’autorisation de voir les terminaux de cette machine.</string>
-    <string name="b22_terminal_queue_dropped">Le shell a redémarré. La saisie faite pendant la reconnexion n’a pas été envoyée.</string>
+    <string name="b22_terminal_queue_dropped">C’est peut-être un nouveau shell. La saisie faite pendant la reconnexion n’a pas été envoyée.</string>
     <string name="b22_terminal_open_failed">Impossible d’ouvrir le terminal. Réessayez.</string>
 </resources>

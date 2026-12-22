@@ -366,30 +366,33 @@ class TerminalViewModel(
         }
     }
 
-    private fun observeLiveSession(
-        client: GoatCoreClient,
-        sessionId: String,
-        epoch: Long,
-        subscribeOnHost: Boolean,
-        forceResubscribe: Boolean = false,
-    ) {
+    private fun observeLiveSession(client: GoatCoreClient, sessionId: String, epoch: Long, subscribeOnHost: Boolean, forceResubscribe: Boolean = false) {
         val streamClient = client as? LiveTerminalStreamClient ?: return
         if (!forceResubscribe && observedSessionId == sessionId && streamObserveJob?.isActive == true) return
         if (observedSessionId != sessionId || forceResubscribe) unsubscribeActiveSubscription(client)
         observedSessionId = sessionId
         streamObserveJob?.cancel()
         streamObserveJob = activeScope.launch {
-            if (subscribeOnHost) {
+            suspend fun subscribe(): String? {
+                var failure: String? = null
                 val session = _uiState.value.sessions.firstOrNull { it.sessionId == sessionId }
                 val rawTid = session?.threadId?.takeIf { it.isNotBlank() }
                     ?: threadId?.let { HostScopedThreadId.parse(it).threadId }?.takeIf { it.isNotBlank() }
-                subscribeLiveTerminalSession(client, sessionId, session, rawTid, resolvedEnvironmentId(session)) { error ->
-                    _uiState.update { it.copy(bannerMessage = error, bannerIsError = true) }
-                }?.let { (env, subId) ->
-                    activeSubscription = ActiveSubscription(sessionId, env, subId)
+                subscribeLiveTerminalSession(client, sessionId, session, rawTid, resolvedEnvironmentId(session)) { failure = it }
+                    ?.let { (env, subId) -> activeSubscription = ActiveSubscription(sessionId, env, subId) }
+                return failure
+            }
+            val output = client.terminalRawOutput(sessionId)
+            val failure = if (subscribeOnHost) subscribe() else null
+            if (failure != null) {
+                _uiState.update { it.withBanner(failure, isError = true) }
+                output?.connectionLost()
+                if (output != null) launch {
+                    subscribeWhenConnected(output) { subscribe() == null }
+                    _uiState.update { if (it.bannerMessage == failure) it.withBanner(null) else it }
                 }
             }
-            client.terminalRawOutput(sessionId)?.let { output -> launch { output.attachment.collect { releaseHeldInput(sessionId) } } }
+            output?.let { launch { it.attachment.collect { releaseHeldInput(sessionId) } } }
             streamClient.observeTerminalSession(sessionId).filterNotNull().collect { liveItem ->
                 if (epoch != clientEpoch || liveItem.sessionId in closedSessionIds) return@collect
                 val wasDropped = _uiState.value.sessions.any { it.sessionId == sessionId && !it.status.isInteractive }
@@ -740,7 +743,7 @@ class TerminalViewModel(
         val output = rawOutput(failedItem.sessionId)
         if (failure.isUnavailable && output != null) {
             // The phone attaches again on its own. Only that shows which shell is there now.
-            output.detached(before)
+            output.connectionLost(before)
             if (remaining.isNotEmpty()) held.putBack(failedItem.sessionId, remaining.map { it.payload }, before.shell)
             _uiState.update { it.copy(heldInputs = held.counts()) }
             return releaseHeldInput(failedItem.sessionId)

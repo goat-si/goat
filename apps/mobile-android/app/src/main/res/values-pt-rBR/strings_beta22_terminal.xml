@@ -29,6 +29,6 @@
     <string name="b22_terminal_read_only">Somente leitura. Este telefone não pode digitar nos terminais desta máquina.</string>
     <string name="b22_terminal_no_read_title">Sem acesso ao terminal</string>
     <string name="b22_terminal_no_read_detail">Este telefone foi pareado sem permissão para ver os terminais desta máquina.</string>
-    <string name="b22_terminal_queue_dropped">O shell foi reiniciado, então o que você digitou durante a reconexão não foi enviado.</string>
+    <string name="b22_terminal_queue_dropped">Este pode ser um shell novo, então o que você digitou durante a reconexão não foi enviado.</string>
     <string name="b22_terminal_open_failed">Não foi possível abrir o terminal. Tente de novo.</string>
 </resources>

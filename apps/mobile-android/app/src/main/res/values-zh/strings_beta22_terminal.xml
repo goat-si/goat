@@ -29,6 +29,6 @@
     <string name="b22_terminal_read_only">仅供查看。这部手机无权在这台机器的终端中输入。</string>
     <string name="b22_terminal_no_read_title">没有终端权限</string>
     <string name="b22_terminal_no_read_detail">这部手机配对时没有获得查看这台机器终端的权限。</string>
-    <string name="b22_terminal_queue_dropped">Shell 已重新启动，因此未发送重新连接期间输入的内容。</string>
+    <string name="b22_terminal_queue_dropped">这可能是新的 Shell，因此未发送重新连接期间输入的内容。</string>
     <string name="b22_terminal_open_failed">无法打开终端。请重试。</string>
 </resources>

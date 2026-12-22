@@ -34,6 +34,9 @@ internal class Beta22FakeHost(
     val resizes = mutableListOf<Pair<Int, Int>>()
     val access = MutableStateFlow(TerminalAccess())
     var connected = true
+
+    /** Subscriptions that went out. One tried without a connection is lost, as in LiveGoatCoreClientRuntime. */
+    var subscriptions = 0
     private var position = 0L
     private var epoch = 7L
     private var resume: JSONObject? = null
@@ -45,14 +48,16 @@ internal class Beta22FakeHost(
     /**
      * What the host sends when this phone subscribes, or attaches again after a lost connection: the status, where the
      * output resumes, the output so far in as many frames as it takes, then the grid (host-ports terminal/ws/output.rs).
-     * Another [epoch] is another shell.
+     * Another [epoch] is another shell, or the same one when the host itself lost it; the host then sends a [reset].
      */
-    fun attach(vararg history: String, epoch: Long = this.epoch) {
+    fun attach(vararg history: String, epoch: Long = this.epoch, reset: Boolean = false) {
         if (epoch != this.epoch) position = 0L
         this.epoch = epoch
         frames.handleTerminalStatus("env-1", frame("terminal_status").put("status", "running").put("live", true))
         resume = frame("terminal_resume").put("cursor", cursor())
-        history.forEach(::output)
+        history.forEachIndexed { index, data ->
+            frames.handleTerminalOutput("env-1", outputFrame(data).put("reset", reset && index == 0))
+        }
         frames.handleTerminalResized("env-1", frame("terminal_resized").put("cols", 80).put("rows", 24))
     }
 
@@ -133,7 +138,7 @@ internal class Beta22FakeHost(
     override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?) =
         answer(method, params)
     override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?) =
-        if (connected) "sub-1" else null
+        if (connected) "sub-1".also { subscriptions += 1 } else null
     override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
     override fun terminalRawOutput(sessionId: String) = frames.rawOutput(sessionId)
     override fun terminalAccess(environmentId: String?) = access
@@ -144,3 +149,21 @@ internal fun routed(raw: String) = RustNormalizedHostFrame(
     machineName = null, threadId = null, itemId = null, botId = null, boardId = null, terminalId = null, cwd = null, sequence = null,
     epoch = null, ok = null, count = null, errorCode = null, errorMessage = null, hasReplayGap = false, requiresResync = false, rawJson = raw,
 )
+
+/** What htop draws first on a terminal of this size. */
+internal fun demoHtop(grid: Pair<Int, Int>): String = buildString {
+    val (cols, rows) = grid
+    append("\u001B[?1049h\u001B[2J")
+    for (cpu in 1..4) {
+        val used = cpu * (cols - 14) / 5
+        append("\u001B[$cpu;2H\u001B[36m$cpu\u001B[0;1m[\u001B[0;32m").append("|".repeat(used)).append("\u001B[$cpu;${cols - 7}H\u001B[90m${cpu * 20}.0%\u001B[0;1m]\u001B[0m")
+    }
+    append("\u001B[6;1H\u001B[30;42m").append("  PID USER      CPU% Command".padEnd(cols)).append("\u001B[0m")
+    listOf("  411 jun       80.0 cargo test", "  212 jun        4.1 vim 메모.md", "    1 root       0.0 init").forEachIndexed { index, line ->
+        append("\u001B[${7 + index};1H")
+        if (index == 0) append("\u001B[30;46m").append(line.padEnd(cols)).append("\u001B[0m") else append(line)
+    }
+    append("\u001B[$rows;1H")
+    for ((key, label) in listOf("F1" to "Help", "F3" to "Search", "F10" to "Quit")) append(key).append("\u001B[30;46m$label\u001B[0m ")
+    append("\u001B[?25l")
+}

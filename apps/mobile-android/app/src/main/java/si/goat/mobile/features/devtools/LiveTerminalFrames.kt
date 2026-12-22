@@ -76,8 +76,8 @@ internal class LiveTerminalFrameState(
         var resume: JSONObject? = null
         var replaying: Boolean = false
 
-        /** The host lost its own connection to the shell, which runs on. It attaches again under a new epoch. */
-        var hostLostShell: Boolean = false
+        /** The replay comes from a subscription sent again, so this phone was away and missed what happened. */
+        var phoneReturned: Boolean = false
 
         /**
          * The part of a frame that is not on screen yet. A new subscription without a cursor replays the terminal's whole
@@ -290,6 +290,7 @@ internal class LiveTerminalFrameState(
     private fun noteReplayLocked(environmentId: String, terminalId: String, buf: TerminalBuffer) {
         val resume = resumeFor(environmentId, terminalId) ?: return
         if (resume === buf.resume) return
+        buf.phoneReturned = buf.resume?.optString("subId") == resume.optString("subId")
         buf.resume = resume
         buf.replaying = true
     }
@@ -299,8 +300,7 @@ internal class LiveTerminalFrameState(
         val resume = buf.resume?.takeIf { buf.replaying && it.optNonNullString("subId") == subId } ?: return
         buf.replaying = false
         val epoch = resume.optJSONObject("cursor")?.optLong("epoch") ?: buf.session.cursor.epoch
-        rawOutput(terminalId).attached(epoch, sameShell = buf.hostLostShell)
-        buf.hostLostShell = false
+        rawOutput(terminalId).attached(epoch, phoneReturned = buf.phoneReturned)
     }
 
     /** Diagnostic counter incremented each time a session's scrollback list is rebuilt/copied. */
@@ -534,6 +534,8 @@ internal class LiveTerminalFrameState(
             }
             // Another epoch is another buffer: a new shell, or one that was cleared.
             val startsOver = reset || (cursorObj != null && buf.shownUntil?.let { it.epoch != frameCursor.epoch } == true)
+            // Within one subscription, the host marks its own return to the shell with a reset.
+            if (reset) buf.phoneReturned = false
             if (startsOver) {
                 buf.resetOutput()
                 buf.shownUntil = null
@@ -651,8 +653,10 @@ internal class LiveTerminalFrameState(
                 else -> TerminalStatus.EXITED
             }
             buf.awaitingNewShell = nextStatus == TerminalStatus.RECONNECTING
-            buf.hostLostShell = reason.equals("core_disconnected", ignoreCase = true)
-            if (nextStatus == TerminalStatus.RECONNECTING || nextStatus == TerminalStatus.ERROR) rawOutput(terminalId).detached()
+            rawOutput(terminalId).run {
+                hostLostShell = reason.equals("core_disconnected", ignoreCase = true)
+                if (nextStatus == TerminalStatus.RECONNECTING || nextStatus == TerminalStatus.ERROR) detached()
+            }
             buf.programMeta = buf.programMeta.copy(hasRunningSubprocess = false, needsYou = false)
             buf.session = buf.session.copy(
                 status = nextStatus,

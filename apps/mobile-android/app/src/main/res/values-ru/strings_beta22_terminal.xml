@@ -29,6 +29,6 @@
     <string name="b22_terminal_read_only">Только просмотр. Этому телефону нельзя вводить команды в терминалах этого компьютера.</string>
     <string name="b22_terminal_no_read_title">Нет доступа к терминалу</string>
     <string name="b22_terminal_no_read_detail">Этот телефон подключён без разрешения видеть терминалы этого компьютера.</string>
-    <string name="b22_terminal_queue_dropped">Оболочка перезапустилась, поэтому ввод, набранный во время переподключения, не отправлен.</string>
+    <string name="b22_terminal_queue_dropped">Возможно, это новая оболочка, поэтому ввод, набранный во время переподключения, не отправлен.</string>
     <string name="b22_terminal_open_failed">Не удалось открыть терминал. Попробуйте ещё раз.</string>
 </resources>
