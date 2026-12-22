@@ -4266,7 +4266,8 @@ async fn non_hub_transactional_dream_triggers_sync_against_elected_pen_hub() {
         matches!(
             trigger,
             crate::memory::service::SyncTrigger::SyncNow {
-                device_id: Some(ref dev)
+                device_id: Some(ref dev),
+                origin: crate::memory::service::SyncOrigin::Automatic,
             } if dev == "dev-zzz-hub"
         ),
         "expected SyncNow targeting Pen Hub, got {trigger:?}"

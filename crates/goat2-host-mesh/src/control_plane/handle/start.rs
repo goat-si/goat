@@ -180,6 +180,7 @@ impl ControlPlaneHandle {
         let transport = Arc::new(crate::control_plane::transport::ClusterTransport::new(
             dialer.clone(),
             automatic.then(|| (info.node_id, info.lineage.clone())),
+            config.timings,
         ));
         let authorizer = leader.as_ref().map(|leader| {
             let agreed = leader.node_id;

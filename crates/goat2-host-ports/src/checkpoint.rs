@@ -63,7 +63,7 @@ pub async fn serve_commit_diff(
 /// such thread.
 pub async fn serve_diff(
     store: &dyn crate::store::ThreadStore,
-    svc: &CheckpointService,
+    svc: &std::sync::Arc<CheckpointService>,
     thread_id: &ThreadId,
     scope: &DiffScope,
     run_id: Option<&RunId>,
@@ -100,6 +100,7 @@ pub async fn serve_diff(
     };
     Some(
         serve_diff_in_cwd(
+            ListCaller::Local,
             store,
             svc,
             thread_id,
@@ -113,11 +114,13 @@ pub async fn serve_diff(
     )
 }
 
-/// `vcs_diff` executed against an already-validated canonical workspace directory.
+/// `vcs_diff` executed against an already-validated canonical workspace directory, for a window of this
+/// machine or for another machine (`caller`).
 #[allow(clippy::too_many_arguments)]
 pub async fn serve_diff_in_cwd(
+    caller: ListCaller,
     store: &dyn crate::store::ThreadStore,
-    svc: &CheckpointService,
+    svc: &std::sync::Arc<CheckpointService>,
     thread_id: &ThreadId,
     cwd: &str,
     scope: &DiffScope,
@@ -129,7 +132,8 @@ pub async fn serve_diff_in_cwd(
     // reads as active (waiting), never as missing.
     let latest = store.latest_run_started(thread_id).ok().flatten();
     let active = store.fold(thread_id).and_then(|f| f.active_run_id);
-    svc.diff_list_with(
+    svc.diff_list_for(
+        caller,
         thread_id,
         cwd,
         scope,

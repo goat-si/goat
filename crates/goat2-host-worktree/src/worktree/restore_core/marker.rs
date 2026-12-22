@@ -1,6 +1,7 @@
 //! The `RestorePending` marker (v1 `restorePending.ts`).
 
 use super::*;
+use crate::worktree::git_link_file;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -60,22 +61,33 @@ pub fn sidecar_marker(data_dir: &Path, worktree_path: &Path) -> PathBuf {
         .join(marker_filename(worktree_path))
 }
 
-pub fn worktree_admin_from_dotgit(worktree_path: &Path) -> Option<PathBuf> {
-    let pointer = std::fs::read_to_string(worktree_path.join(".git")).ok()?;
+/// The folder a `.git` file names, as written there.
+fn dotgit_target(worktree_path: &Path) -> Option<PathBuf> {
+    let pointer = git_link_file::read(&worktree_path.join(".git")).ok()?;
     let rest = pointer.strip_prefix("gitdir:")?.trim();
-    if rest.is_empty() {
-        return None;
-    }
-    let target = Path::new(rest);
-    Some(if target.is_absolute() {
-        normalize(target)
-    } else {
-        normalize(&worktree_path.join(target))
-    })
+    (!rest.is_empty()).then(|| worktree_path.join(rest))
+}
+
+pub fn worktree_admin_from_dotgit(worktree_path: &Path) -> Option<PathBuf> {
+    dotgit_target(worktree_path).map(|target| normalize(&target))
 }
 
 pub fn legacy_marker(worktree_path: &Path) -> Option<PathBuf> {
     worktree_admin_from_dotgit(worktree_path).map(|admin| admin.join(MARKER_FILENAME))
+}
+
+/// The git folder a linked worktree, a submodule or a separate git dir shares, read from the files
+/// that name it (`.git`, then `commondir` when there is one). `None` when they name no repository.
+fn common_dir_from_files(root: &Path) -> Option<PathBuf> {
+    let admin = dotgit_target(root)?;
+    let common = match git_link_file::read(&admin.join("commondir")) {
+        Ok(text) => admin.join(text.trim()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => admin,
+        Err(_) => return None,
+    };
+    let common = std::fs::canonicalize(common).ok()?;
+    (common.join("HEAD").is_file() && common.join("objects").is_dir())
+        .then(|| crate::worktree::verbatim::plain_path(&common).into_owned())
 }
 
 pub async fn common_git_dir(
@@ -87,6 +99,10 @@ pub async fn common_git_dir(
         let standard = root.join(".git");
         if standard.is_dir() {
             return Some(standard);
+        }
+        // A thread's workspace status asks this on every change: no git for a folder the files name.
+        if let Some(common) = common_dir_from_files(root) {
+            return Some(common);
         }
         if let Ok(out) = git_text(
             git,
@@ -101,7 +117,7 @@ pub async fn common_git_dir(
         }
     }
     let admin = worktree_admin_from_dotgit(worktree_path)?;
-    let commondir = std::fs::read_to_string(admin.join("commondir")).ok()?;
+    let commondir = git_link_file::read(&admin.join("commondir")).ok()?;
     let trimmed = commondir.trim();
     if trimmed.is_empty() {
         return None;
@@ -243,3 +259,7 @@ pub async fn clear_pending(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "marker_tests.rs"]
+mod tests;

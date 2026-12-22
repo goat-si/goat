@@ -28,10 +28,12 @@ pub(crate) async fn plan_facts(
     if let Some(p) = progress {
         p.add_total(candidates.len());
     }
+    let paths = ThreadPaths::resolve(&ctx.threads).await;
     let ownerless_paths: Vec<PathBuf> = candidates
         .iter()
         .filter(|f| {
-            threads_within(&ctx.threads, &f.entry.path)
+            paths
+                .within(&ctx.threads, &f.entry.path)
                 .iter()
                 .all(|t| !by_id.contains_key(t.thread_id.as_str()))
         })
@@ -42,7 +44,7 @@ pub(crate) async fn plan_facts(
     let mut ranked: Vec<(PathBuf, i64)> = candidates
         .iter()
         .map(|f| {
-            let holders = threads_within(&ctx.threads, &f.entry.path);
+            let holders = paths.within(&ctx.threads, &f.entry.path);
             let at = holders
                 .iter()
                 .filter_map(|t| by_id.get(t.thread_id.as_str()).copied())
@@ -68,7 +70,7 @@ pub(crate) async fn plan_facts(
     }
     let mut slots: Vec<Slot> = Vec::with_capacity(candidates.len());
     for facts in candidates {
-        let holders = threads_within(&ctx.threads, &facts.entry.path);
+        let holders = paths.within(&ctx.threads, &facts.entry.path);
         let owners: Vec<&ThreadCard> = holders
             .iter()
             .filter_map(|t| by_id.get(t.thread_id.as_str()).copied())

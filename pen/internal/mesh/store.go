@@ -548,6 +548,13 @@ func (s *Store) View() *View {
 	return s.view
 }
 
+// Revision counts the changes of the record set since it was loaded: two equal revisions of one store are the same set.
+func (s *Store) Revision() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changes
+}
+
 // heads are the set's tips (records no stored record names in prev), by hash.
 func (s *Store) heads() []string {
 	referenced := map[string]bool{}

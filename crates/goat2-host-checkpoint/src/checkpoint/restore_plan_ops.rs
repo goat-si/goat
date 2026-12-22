@@ -736,7 +736,7 @@ impl CheckpointService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
-        self.seal_seq
+        self.restore_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 

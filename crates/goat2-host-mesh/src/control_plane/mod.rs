@@ -17,6 +17,8 @@ mod fleet_failover_tests;
 mod test_cluster;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transport_tests;
 
 pub use goat2_control::state::LineageId;
 pub use goat2_control::wire::SERVICE as RAFT_SERVICE;
