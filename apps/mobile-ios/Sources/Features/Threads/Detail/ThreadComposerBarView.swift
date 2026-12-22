@@ -360,7 +360,6 @@ public struct ThreadComposerBarView: View {
                 cursorRequest = end
             }
 
-            ThreadContextUsageMeterView(viewModel: viewModel)
             composerCapsule
                 .animation(.snappy(duration: 0.18), value: layoutMode)
         }
