@@ -69,6 +69,7 @@ impl ColdStartLinkBuffer {
             source: PendingNavigationSource::DeepLink,
             scheme: Some(parsed.scheme),
             target: parsed.target,
+            prompt: parsed.prompt,
             received_at_ms,
         };
         Ok(self.enqueue_or_dispatch(nav))
@@ -85,6 +86,7 @@ impl ColdStartLinkBuffer {
             source: PendingNavigationSource::PushTap,
             scheme: None,
             target,
+            prompt: None,
             received_at_ms,
         };
         Ok(self.enqueue_or_dispatch(nav))
@@ -114,6 +116,7 @@ impl ColdStartLinkBuffer {
         if let Some(last) = self.queue.back()
             && last.source == nav.source
             && last.target == nav.target
+            && last.prompt == nav.prompt
         {
             return DispatchOutcome::Deduplicated {
                 pending_count: self.queue.len() as u32,

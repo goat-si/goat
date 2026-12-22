@@ -1,17 +1,27 @@
 use url::Url;
 
+use super::prompt::{read_prompt, split_prompt};
 use super::routes::route_segments_to_target;
-use super::{AppLinkScheme, BlockedLinkReason, DeepLinkError, ParsedDeepLink};
+use super::{AppLinkScheme, BlockedLinkReason, DeepLinkError, DeepLinkTarget, ParsedDeepLink};
 
-/// Maximum accepted raw deep-link URL length in bytes.
+/// Maximum accepted raw deep-link URL length in bytes, not counting the prompt of a thread link.
 pub const MAX_DEEP_LINK_URL_BYTES: usize = 4096;
 
 /// Maximum length of a single identifier segment (environment, thread, request, bot, etc.).
 pub(super) const MAX_ID_SEGMENT_BYTES: usize = 256;
 
 /// Allowlisted HTTPS universal-link hosts for GOAT 2.
-pub const ALLOWED_UNIVERSAL_HOSTS: &[&str] =
-    &["app.trygoat.ai", "trygoat.ai", "app.goat.si", "goat.si"];
+pub const ALLOWED_UNIVERSAL_HOSTS: &[&str] = &[
+    "app.trygoat.ai",
+    "nightly.app.trygoat.ai",
+    "trygoat.ai",
+    "app.goat.si",
+    "goat.si",
+    "www.goat.si",
+];
+
+/// HTTPS hosts trusted for a Pen pairing link only, never for navigation.
+pub const PEN_PAIRING_HOSTS: &[&str] = &["pair.goat.si", "goat2.app"];
 
 const DANGEROUS_SCHEMES: &[&str] = &[
     "javascript",
@@ -25,8 +35,38 @@ const DANGEROUS_SCHEMES: &[&str] = &[
 
 const BLOCKED_APPROVAL_PREFIXES: &[&str] = &["approve", "mesh-join", "web-login"];
 
+/// Whether `https://<host><path>` is where GOAT serves Pen pairing links (`…/pair?pen=<base64url>`).
+pub fn is_https_pen_route(host: &str, path: &str) -> bool {
+    let is = |known: &str| host.eq_ignore_ascii_case(known);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    if path.is_empty() {
+        return is("pair.goat.si");
+    }
+    (path.eq_ignore_ascii_case("/pair") || path.eq_ignore_ascii_case("/mobile/pair"))
+        && ALLOWED_UNIVERSAL_HOSTS
+            .iter()
+            .chain(PEN_PAIRING_HOSTS)
+            .any(|known| is(known))
+}
+
 /// Strictly parse and validate an incoming deep link or universal HTTPS link.
+///
+/// The free-text `prompt` of a thread link is checked apart from the rest of the URL. A prompt on any other link gets no
+/// such exception: the whole URL must pass the strict checks, and the prompt is ignored.
 pub fn parse_deep_link(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
+    if let Some(link) = split_prompt(raw_url)
+        && let Ok(parsed) = parse_strict(&link.url)
+        && matches!(parsed.target, DeepLinkTarget::Thread { .. })
+    {
+        return Ok(ParsedDeepLink {
+            prompt: read_prompt(&link.prompt),
+            ..parsed
+        });
+    }
+    parse_strict(raw_url)
+}
+
+fn parse_strict(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
     if raw_url.len() > MAX_DEEP_LINK_URL_BYTES {
         return Err(DeepLinkError::Malformed {
             reason: format!("URL exceeds maximum length of {MAX_DEEP_LINK_URL_BYTES} bytes"),
@@ -77,6 +117,8 @@ pub fn parse_deep_link(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
         "goat2" => AppLinkScheme::Goat2,
         "goat2-native" => AppLinkScheme::Goat2Native,
         "goat2-native-dev" => AppLinkScheme::Goat2NativeDev,
+        "goat2-dev" => AppLinkScheme::Goat2Dev,
+        "goat2-preview" => AppLinkScheme::Goat2Preview,
         "https" => AppLinkScheme::HttpsUniversal,
         _ => {
             return Err(DeepLinkError::Blocked {
@@ -127,7 +169,11 @@ pub fn parse_deep_link(raw_url: &str) -> Result<ParsedDeepLink, DeepLinkError> {
     }
 
     let target = route_segments_to_target(&head, &segments[1..], &parsed)?;
-    Ok(ParsedDeepLink { scheme, target })
+    Ok(ParsedDeepLink {
+        scheme,
+        target,
+        prompt: None,
+    })
 }
 
 pub(super) fn contains_control_char(s: &str) -> bool {
@@ -178,7 +224,7 @@ fn contains_encoded_backslash(s: &str) -> bool {
     false
 }
 
-fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
+pub(super) fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
     let h = hex_nibble(hi)?;
     let l = hex_nibble(lo)?;
     Some((h << 4) | l)
@@ -299,6 +345,9 @@ fn extract_route_segments(
                     reason: BlockedLinkReason::UntrustedHost,
                     detail: "universal link is missing a host".into(),
                 })?;
+            if is_https_pen_route(&host, parsed.path()) {
+                return Ok(vec!["pair".into()]);
+            }
             if !ALLOWED_UNIVERSAL_HOSTS.contains(&host.as_str()) {
                 return Err(DeepLinkError::Blocked {
                     reason: BlockedLinkReason::UntrustedHost,
@@ -306,7 +355,11 @@ fn extract_route_segments(
                 });
             }
         }
-        AppLinkScheme::Goat2 | AppLinkScheme::Goat2Native | AppLinkScheme::Goat2NativeDev => {
+        AppLinkScheme::Goat2
+        | AppLinkScheme::Goat2Native
+        | AppLinkScheme::Goat2NativeDev
+        | AppLinkScheme::Goat2Dev
+        | AppLinkScheme::Goat2Preview => {
             if parsed.port().is_some() {
                 return Err(DeepLinkError::Blocked {
                     reason: BlockedLinkReason::MalformedTarget,

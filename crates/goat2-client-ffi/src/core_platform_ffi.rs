@@ -9,6 +9,7 @@
 //! - Panic-contained, lock-safe handles (`Mutex` poison maps to `FfiCorePlatformError::Poisoned`).
 //! - Zero `unwrap()` / `expect()` in production code.
 
+mod approval_qr;
 mod convert;
 mod handles;
 mod types;
@@ -20,13 +21,21 @@ pub use goat2_client_core::diagnostics::DiagnosticsError;
 pub use goat2_client_core::links::DeepLinkError;
 pub use goat2_client_core::preferences::PreferencesError;
 
+pub use approval_qr::{
+    FfiApprovalQrScan, FfiApprovalQrTarget, FfiApprovalTranscriptError, FfiMeshJoinApproveV1,
+    FfiMeshJoinQrPayload, FfiTempWebGrantV1, FfiTempWebQrPayload,
+    approval_mesh_join_approve_v1_transcript, approval_phone_bind_pair_v1_transcript,
+    approval_phone_bind_session_v1_transcript, approval_temp_web_grant_v1_transcript,
+    classify_approval_qr_payload,
+};
 pub use handles::{
     DeepLinkRouterHandle, DiagnosticsCollectorHandle, PreferencesStoreHandle, parse_deep_link_url,
     redact_diagnostic_text,
 };
 pub use types::{
     FfiAgentVisibilityScope, FfiAppLinkScheme, FfiBlockedLinkReason, FfiClientPreferences,
-    FfiCorePlatformError, FfiDeepLinkTarget, FfiDiagnosticEntry, FfiDiagnosticField,
-    FfiDiagnosticSeverity, FfiDispatchOutcome, FfiNotificationPrivacyMode, FfiParsedDeepLink,
-    FfiPendingNavigation, FfiPendingNavigationSource, FfiThemePreference,
+    FfiCorePlatformError, FfiDeepLinkPrompt, FfiDeepLinkTarget, FfiDiagnosticEntry,
+    FfiDiagnosticField, FfiDiagnosticSeverity, FfiDispatchOutcome, FfiNotificationPrivacyMode,
+    FfiParsedDeepLink, FfiPendingNavigation, FfiPendingNavigationSource, FfiRefusedPromptReason,
+    FfiThemePreference,
 };
